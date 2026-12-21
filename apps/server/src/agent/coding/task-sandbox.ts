@@ -7,6 +7,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import type {
   AskpassSpec,
   HostPathWorktreeSpec,
@@ -20,8 +21,10 @@ import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
 import type { CodingRun } from "./coding-run.js";
-import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
+import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
 import type { TaskFailure, WorktreeAssignment } from "./types.js";
+
+const log = logger.child({ component: "coding.task-sandbox" });
 
 const HOME_VOLUME_PREFIX = "cogmo-task-home";
 export const WORKTREE_DIR_IN_CONTAINER = "/workspace";
@@ -181,6 +184,33 @@ export async function reapTaskSandbox(
   stepId: string,
 ): Promise<void> {
   await run.stepRun(stepId, () => sandbox.deleteByTaskId(run.taskId).catch(() => {}));
+}
+
+/**
+ * The `releaseTaskSandbox` activity: remove every container labelled with the
+ * task, and report whether none is left. `stamp` writes
+ * `resource_usage.sandbox.deleted_at` once removal is confirmed (a no-op
+ * when the task has no sandbox block). A daemon that refuses is logged and
+ * leaves the containers to the reaper's TTL pass.
+ */
+export async function releaseTaskSandbox(
+  deps: { runInTx: Transactor; store: CodingStore; sandbox: Pick<SandboxClient, "deleteByTaskId"> },
+  args: { taskId: string; stamp: boolean },
+): Promise<"removed" | "unconfirmed"> {
+  const removed = await deps.sandbox.deleteByTaskId(args.taskId).then(
+    () => true,
+    (deleteErr: unknown) => {
+      log.warn({ err: deleteErr, taskId: args.taskId }, "task sandbox removal unconfirmed");
+      return false;
+    },
+  );
+  if (!removed) return "unconfirmed";
+  if (args.stamp) {
+    await deps.runInTx((tx) =>
+      deps.store.setTaskSandboxDeletedAt(tx, args.taskId, new Date().toISOString()),
+    );
+  }
+  return "removed";
 }
 
 function ryukEnv(siblings: SandboxCapabilities["siblingContainers"]): Record<string, string> {

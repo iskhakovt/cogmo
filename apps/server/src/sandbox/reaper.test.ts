@@ -310,15 +310,10 @@ describe("runReap — TTL pass", () => {
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
   });
 
-  it.each([
-    { code: 404, label: "404 ('no such container')" },
-    { code: 409, label: "409 ('removal already in progress')" },
-  ])("swallows remove rejection with statusCode $label", async ({ code }) => {
-    // 409 is moby's `SetRemovalInProgress` race-protection (daemon/delete.go);
-    // fires when reaper + `deleteByTaskId` hit the same container.
+  it("swallows remove rejection with statusCode 404 ('no such container')", async () => {
     const { docker, killCalls } = fakeDocker({
       containers: [{ Id: "c-rm-race", Created: LONG_AGO, Labels: labels() }],
-      failRemove: new Map([["c-rm-race", code]]),
+      failRemove: new Map([["c-rm-race", 404]]),
     });
     const cogmoId = await insertContainer({
       dockerId: "c-rm-race",
@@ -329,6 +324,24 @@ describe("runReap — TTL pass", () => {
     expect(result.ttlReaped).toBe(1);
     expect(killCalls).toEqual(["c-rm-race"]);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
+  });
+
+  it("leaves a row whose removal is in progress (409) live for the next tick", async () => {
+    // 409 is moby's `SetRemovalInProgress` race-protection (daemon/delete.go);
+    // fires when reaper + `deleteByTaskId` hit the same container.
+    const { docker, killCalls } = fakeDocker({
+      containers: [{ Id: "c-rm-race", Created: LONG_AGO, Labels: labels() }],
+      failRemove: new Map([["c-rm-race", 409]]),
+    });
+    const cogmoId = await insertContainer({
+      dockerId: "c-rm-race",
+      ttlMs: -1000,
+      status: "running",
+    });
+    const result = await reap(docker);
+    expect(result.ttlReaped).toBe(0);
+    expect(killCalls).toEqual(["c-rm-race"]);
+    expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("running");
   });
 
   it("does not reap containers with future TTL", async () => {

@@ -151,12 +151,12 @@ export const codingTasks = pgTable(
     // NULL-not-equal unique semantics let those coexist. Same shape as
     // `skill_runs.idempotency_key`.
     idempotencyKey: text("idempotency_key"),
-    // Inngest run that most recently claimed this task through a status
-    // transition. A claim step whose result is lost re-runs and reads its own
-    // committed write as `stale` — indistinguishable from a duplicate
-    // delivery by status alone, and the two want opposite handling: resume,
-    // versus don't mint a second sandbox and paid CLI session. Recording the
-    // claimant makes them distinguishable.
+    // The run that most recently claimed this task through a status
+    // transition: a Temporal run's token `<workflowId>@<runId>`, or an
+    // Inngest run id. Every write a Temporal run makes to the row carries it,
+    // so a write from a run that no longer owns the task matches nothing, and
+    // a claim whose result was lost reads its own committed write as owned
+    // (design/coding-delegation.md → Ownership).
     claimedByRunId: text("claimed_by_run_id"),
     // The latest skills-repo pre-submit verdict, keyed by the verify run and
     // fix pass that wrote it; null until the task's first, and on every other

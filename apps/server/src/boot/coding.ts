@@ -7,19 +7,22 @@
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
 import { createCodingLeafActivities } from "../agent/coding/leaf-activities.js";
-import {
-  createCodingExecuteOrchestrator,
-  createCodingOrchestrator,
-} from "../agent/coding/orchestrator.js";
+import { createCodingExecuteOrchestrator } from "../agent/coding/orchestrator.js";
 import { createCodingTaskReconcile } from "../agent/coding/reconcile-on-failure.js";
 import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
+import {
+  type CodingTaskStoreActivities,
+  createCodingTaskActivities,
+  createCodingTaskStoreActivities,
+} from "../agent/coding/task-activities.js";
 import { createCodingVerifyOrchestrator } from "../agent/coding/verify-orchestrator.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
 import { createSandboxReaperActivities } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
 import type { BootstrapOptions, CoreDeps, SandboxDeps } from "./stages.js";
 
@@ -28,6 +31,7 @@ export function createCodingRuntime(
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
   publisher: EventPublisher,
+  owedRelay: Pick<OwedEventRelay, "wake">,
   opts: BootstrapOptions,
 ) {
   const codingBackend = new ClaudeCodeBackend();
@@ -41,7 +45,8 @@ export function createCodingRuntime(
       {
         runInTx: core.runInTx,
         codingStore: core.codingStore,
-        inngest: publisher,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
         sandboxAvailable: sandbox.codingSandbox !== null,
       },
       conversationId,
@@ -63,12 +68,22 @@ export function createCodingRuntime(
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
 
-  // Register the durable orchestrators only when a coding-capable sandbox
-  // is configured. The orchestrators branch on
+  // Register the durable orchestrators and the plan run's sandbox activities
+  // only when a coding-capable sandbox is configured. They branch on
   // `capabilities.workingTreeTransport`, never on which sandbox provider is
-  // behind it.
+  // behind it. The database-only activities, and a sandbox release with
+  // nothing to remove, are registered either way.
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const codingFunctions: any[] = [];
+  const storeActivityDeps = {
+    runInTx: core.runInTx,
+    store: core.codingStore,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
+    planStream: (taskId: string) => codingStreamingRegistry.planStream(taskId),
+  };
+  let taskActivities: CodingTaskStoreActivities =
+    createCodingTaskStoreActivities(storeActivityDeps);
   if (sandbox.codingSandbox) {
     // Every coding function reads tasks and repos, and authenticates to
     // GitHub through the stored identity: the plan/execute orchestrators use
@@ -94,11 +109,17 @@ export function createCodingRuntime(
       ...sandboxTaskDeps,
       backend: codingBackend,
       worktreesDir: env.COGMO_WORKTREES_DIR,
-      openPlanStream: async (taskId: string) => codingStreamingRegistry.planStream(taskId),
       openExecuteStream: async (taskId: string) => codingStreamingRegistry.executeStream(taskId),
     };
-    codingFunctions.push(createCodingOrchestrator(orchestratorDeps, inngest, publisher));
     codingFunctions.push(createCodingExecuteOrchestrator(orchestratorDeps, inngest, publisher));
+    // The plan run's activities (`codingTaskFunctions`), each loading what it
+    // needs by task id.
+    taskActivities = createCodingTaskActivities({
+      ...sandboxTaskDeps,
+      ...storeActivityDeps,
+      backend: codingBackend,
+      worktreesDir: env.COGMO_WORKTREES_DIR,
+    });
     codingFunctions.push(
       createCodingVerifyOrchestrator(
         {
@@ -132,6 +153,7 @@ export function createCodingRuntime(
   const { sandboxDocker, sandboxInstanceId, sandboxVolumeNameLock } = sandbox;
   const codingActivities = {
     ...leafActivities,
+    ...taskActivities,
     // Sandbox reaper — runs every minute, kills TTL-expired containers,
     // discovers orphans tagged with dead instance ids, marks stale DB rows
     // exited. See `src/sandbox/reaper.ts`.

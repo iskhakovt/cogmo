@@ -45,31 +45,42 @@ const { laneAlarm } = proxyActivities<FlowActivities>({
 type JobOutcome =
   | { kind: "ran" }
   | { kind: "duplicate" }
-  | { kind: "failed"; reason: FailureReason; failure: ApplicationFailureInfo | null };
+  | {
+      kind: "failed";
+      reason: FailureReason;
+      failure: ApplicationFailureInfo | null;
+      /** The child's first execution's run id; absent when it never started. */
+      childRunId: string | null;
+    };
 
-function failureOf(error: ChildWorkflowFailure): Extract<JobOutcome, { kind: "failed" }> {
+function failureOf(
+  error: ChildWorkflowFailure,
+  childRunId: string | null,
+): Extract<JobOutcome, { kind: "failed" }> {
   const reason = match(error.cause)
     .with(P.instanceOf(TimeoutFailure), () => "timed_out" as const)
     .with(P.instanceOf(CancelledFailure), () => "cancelled" as const)
     .with(P.instanceOf(TerminatedFailure), () => "terminated" as const)
     .otherwise(() => "failed" as const);
-  return { kind: "failed", reason, failure: applicationFailureOf(error.cause) };
+  return { kind: "failed", reason, failure: applicationFailureOf(error.cause), childRunId };
 }
 
 async function runJob(job: Job): Promise<JobOutcome> {
+  let childRunId: string | null = null;
   try {
     const child = await startChild(job.workflowType, {
       workflowId: job.jobId,
       args: [job.event],
       workflowIdReusePolicy: "REJECT_DUPLICATE",
     });
+    childRunId = child.firstExecutionRunId;
     await child.result();
     return { kind: "ran" };
   } catch (error) {
     if (error instanceof WorkflowExecutionAlreadyStartedError) return { kind: "duplicate" };
-    if (error instanceof ChildWorkflowFailure) return failureOf(error);
+    if (error instanceof ChildWorkflowFailure) return failureOf(error, childRunId);
     if (isCancellation(error)) throw error;
-    return { kind: "failed", reason: "lane_error", failure: null };
+    return { kind: "failed", reason: "lane_error", failure: null, childRunId };
   }
 }
 
@@ -79,6 +90,7 @@ async function report(job: Job, outcome: Extract<JobOutcome, { kind: "failed" }>
     await reportFailure({
       functionId,
       jobId,
+      ...(outcome.childRunId !== null && { childRunId: outcome.childRunId }),
       event,
       reason: outcome.reason,
       failure: outcome.failure,

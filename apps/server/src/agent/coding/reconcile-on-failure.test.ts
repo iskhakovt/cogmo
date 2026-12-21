@@ -25,7 +25,7 @@ function basePayload(
   }>,
 ) {
   return {
-    functionId: overrides?.functionId ?? "coding-task-start",
+    functionId: overrides?.functionId ?? "coding-task-execute",
     runId: overrides?.runId ?? "01KRM7A886F293XVTJPVB9CZ91",
     errorMessage: overrides?.errorMessage ?? "connect_worker_stopped_responding",
     taskId:
@@ -109,13 +109,12 @@ describe("reconcileCodingTaskFailure", () => {
   });
 
   // Inngest deployments may prefix the function id with the app id
-  // (`<app>/coding-task-start`). The reconcile's matcher needs to accept
+  // (`<app>/coding-task-execute`). The reconcile's matcher needs to accept
   // both bare and prefixed forms — pin the contract.
   it.each([
-    "coding-task-start",
     "coding-task-execute",
     "coding-task-verify",
-    "cogmo-coding-task-start",
+    "cogmo-coding-task-verify",
     "cogmo/coding-task-execute",
   ])("matches coding orchestrator id variant %s", (functionId) => {
     expect(matchesCodingOrchestrator(functionId)).toBe(true);
@@ -127,9 +126,12 @@ describe("reconcileCodingTaskFailure", () => {
     "coding-announce-task-failure",
     "skill-runner",
     // Suffix collision guard: a function literally named
-    // "x-coding-task-start" is intentionally accepted (real app-prefix
+    // "x-coding-task-execute" is intentionally accepted (real app-prefix
     // shape), but a substring without a separator must NOT match.
-    "coding-task-start-followup",
+    "coding-task-execute-followup",
+    // The plan run is on Temporal, where its lane reports its failures.
+    "coding-task-start",
+    "cogmo-coding-task-start",
   ])("does NOT match non-coding-orchestrator id %s", (functionId) => {
     expect(matchesCodingOrchestrator(functionId)).toBe(false);
   });
@@ -274,7 +276,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
         makeFailureEvent({
           taskId: "task-001",
           runId: "run-aaa",
-          functionId: "cogmo-coding-task-start",
+          functionId: "cogmo-coding-task-execute",
         }),
       ],
       steps: [
@@ -483,7 +485,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
           makeFailureEvent({
             taskId: "task-skip",
             runId: "run-skip",
-            functionId: "cogmo-coding-task-start",
+            functionId: "cogmo-coding-task-execute",
           }),
         ],
         steps: [{ id: "reconcile", handler: () => cachedResult }],

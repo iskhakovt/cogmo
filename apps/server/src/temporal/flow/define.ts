@@ -21,6 +21,11 @@ export interface FunctionConfig<N extends EventName, C extends EventName> {
   /** The handler workflow. It takes the triggering event, or `CronArgs` for a `cron` alone. */
   workflowType: string;
   trigger?: N;
+  /**
+   * Which triggering events start a run: a `false` starts and enqueues
+   * nothing, so no other event's data reaches the function's history.
+   */
+  where?: (data: DataOf<N>) => boolean;
   /** At most `limit` runs per key at once, in arrival order. Functions naming one `scope` share its lanes. */
   concurrency?: { scope?: string; key?: (data: DataOf<N>) => string; limit: number };
   /**
@@ -49,6 +54,7 @@ export interface RegisteredFunction {
   id: string;
   workflowType: string;
   trigger: EventName | null;
+  where: ((event: FlowEvent) => boolean) | null;
   lane: { scope: string; limit: number; key: Keyed | null } | null;
   debounce: { key: Keyed; order: Keyed | null; periodMs: number; timeoutMs: number | null } | null;
   cancelOn: { event: EventName; key: Keyed; order: Keyed | null } | null;
@@ -86,7 +92,7 @@ function configErrors<N extends EventName, C extends EventName>(
     [
       trigger === undefined &&
         cron !== undefined &&
-        [concurrency, debounce, cancelOn, idempotency].some((c) => c !== undefined),
+        [concurrency, debounce, cancelOn, idempotency, config.where].some((c) => c !== undefined),
       "a cron alone takes no flow control: its Schedule's overlap policy is the single flight",
     ],
     [
@@ -143,7 +149,7 @@ export function defineFunction<N extends EventName, C extends EventName>(
 ): RegisteredFunction {
   const errors = configErrors(config);
   if (errors.length > 0) throw new Error(`function ${config.id}: ${errors.join("; ")}`);
-  const { trigger, concurrency, debounce, cancelOn, idempotency } = config;
+  const { trigger, where, concurrency, debounce, cancelOn, idempotency } = config;
   const triggered = (event: FlowEvent): TriggerEvent<N> => {
     if (trigger === undefined) throw new Error(`${config.id} has no trigger`);
     return { name: trigger, id: event.id, data: dataOf(event, trigger) };
@@ -155,6 +161,7 @@ export function defineFunction<N extends EventName, C extends EventName>(
     id: config.id,
     workflowType: config.workflowType,
     trigger: trigger ?? null,
+    where: where ? (event) => where(triggered(event).data) : null,
     lane: concurrency
       ? {
           scope: concurrency.scope ?? config.id,

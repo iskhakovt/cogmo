@@ -82,7 +82,7 @@ beforeAll(async () => {
   // exactly one of them — sharing a trigger would let both decoys
   // throw in parallel and the reconcile would pick up whichever's
   // `inngest/function.failed` event landed first.
-  const makeDecoy = (id: "coding-task-start" | "coding-task-execute", triggerEvent: string) =>
+  const makeDecoy = (id: "coding-task-verify" | "coding-task-execute", triggerEvent: string) =>
     testInngest.createFunction(
       { id, retries: 0, triggers: [{ event: triggerEvent }] },
       async ({ event }) => {
@@ -91,7 +91,7 @@ beforeAll(async () => {
         );
       },
     );
-  const decoyStart = makeDecoy("coding-task-start", TRIGGER_START);
+  const decoyVerify = makeDecoy("coding-task-verify", TRIGGER_VERIFY);
   const decoyExecute = makeDecoy("coding-task-execute", TRIGGER_EXECUTE);
 
   // A "non-coding" decoy too — its function_id will be
@@ -112,7 +112,7 @@ beforeAll(async () => {
     apps: [
       {
         client: testInngest,
-        functions: [reconcileFn, captureFailed, decoyStart, decoyExecute, nonCodingDecoy],
+        functions: [reconcileFn, captureFailed, decoyVerify, decoyExecute, nonCodingDecoy],
       },
     ],
   });
@@ -175,7 +175,7 @@ async function sendInngestEvent(name: string, data: Record<string, unknown>): Pr
  * emits the real system event environment-wide on that decoy's
  * terminal failure, which the reconcile picks up.
  */
-const TRIGGER_START = "test/reconcile/trigger-start";
+const TRIGGER_VERIFY = "test/reconcile/trigger-verify";
 const TRIGGER_EXECUTE = "test/reconcile/trigger-execute";
 
 async function waitForTaskStatus(
@@ -219,19 +219,19 @@ describe("coding-task-reconcile — Inngest integration", () => {
   it("flips a non-terminal coding_tasks row to failed and emits coding/task/failed when a coding orchestrator's run fails", async () => {
     const { taskId } = await seedRepoAndTask("planning");
 
-    // Fire the decoy `coding-task-start` — it throws, Inngest emits
+    // Fire the decoy `coding-task-verify` — it throws, Inngest emits
     // `inngest/function.failed` with `function_id` =
-    // `cogmo-reconcile-itest-coding-task-start` (the test app id +
+    // `cogmo-reconcile-itest-coding-task-verify` (the test app id +
     // function id). The real reconcile function's suffix-matcher
     // accepts that shape, picks up the event, and flips our row.
-    await sendInngestEvent(TRIGGER_START, { taskId });
+    await sendInngestEvent(TRIGGER_VERIFY, { taskId });
 
     const reloaded = await waitForTaskStatus(taskId, "failed");
     expect(reloaded.status).toBe("failed");
     expect(reloaded.failureReason).toBe("run_terminated");
-    expect(reloaded.failureDetail).toMatch(/decoy coding-task-start failure/);
+    expect(reloaded.failureDetail).toMatch(/decoy coding-task-verify failure/);
     expect(reloaded.failureDetail).toMatch(/run_id [^\s)]+/);
-    expect(reloaded.failureDetail).toMatch(/function_id [^\s)]*coding-task-start/);
+    expect(reloaded.failureDetail).toMatch(/function_id [^\s)]*coding-task-verify/);
 
     const failedEvent = await waitForFailedEvent(taskId);
     expect(failedEvent.reason).toBe("run_terminated");

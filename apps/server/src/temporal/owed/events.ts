@@ -10,6 +10,9 @@ import { z } from "zod";
 import type { DefinedEvent } from "../../inngest/durable.js";
 import {
   boundaryResolvedEvent,
+  codingTaskFailed,
+  codingTaskPlanApproved,
+  codingTaskStart,
   inboundArrived,
   inboundReady,
   scheduledTaskFire,
@@ -22,6 +25,9 @@ export const OWED_EVENT_TYPES = [
   scheduledTaskFire,
   skillCronFire,
   inboundReady,
+  codingTaskStart,
+  codingTaskPlanApproved,
+  codingTaskFailed,
 ] as const;
 
 type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
@@ -36,6 +42,9 @@ export const OwedEventSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal(scheduledTaskFire.name), data: scheduledTaskFire.schema }),
   z.object({ name: z.literal(skillCronFire.name), data: skillCronFire.schema }),
   z.object({ name: z.literal(inboundReady.name), data: inboundReady.schema }),
+  z.object({ name: z.literal(codingTaskStart.name), data: codingTaskStart.schema }),
+  z.object({ name: z.literal(codingTaskPlanApproved.name), data: codingTaskPlanApproved.schema }),
+  z.object({ name: z.literal(codingTaskFailed.name), data: codingTaskFailed.schema }),
 ]);
 
 export type OwedEventBody = z.infer<typeof OwedEventSchema>;

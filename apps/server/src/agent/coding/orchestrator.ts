@@ -1,11 +1,9 @@
 /**
- * The plan (`coding-task-start`) and execute (`coding-task-execute`)
- * orchestrators. Each is a sequence of named stages over one coding task;
- * the stages live in their own modules, and this file owns the order, the
- * early exits and the failure channel around them.
+ * The execute orchestrator (`coding-task-execute`): a sequence of named
+ * stages over one coding task. The stages live in their own modules, and
+ * this file owns the order, the early exits and the failure channel around
+ * them.
  *
- *   plan:    claim → allocate worktree → plan sandbox → plan session →
- *            persist plan → plan gate
  *   execute: claim → execute sandbox → execute session → hand off to
  *            verify; on the skills repo also a fix pass, claimed on a
  *            pre-submit refusal
@@ -15,16 +13,11 @@ import type { Inngest } from "inngest";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { type EventPublisher, fromStepTools } from "../../inngest/durable.js";
-import {
-  codingTaskPlanApproved,
-  codingTaskPresubmitRefused,
-  codingTaskStart,
-} from "../../inngest/events.js";
+import { codingTaskPlanApproved, codingTaskPresubmitRefused } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 import type { loadCodingSandboxEnv } from "./auth.js";
 import type { BackendUsage, CodingBackend } from "./backend.js";
 import { type CodingRun, codingRun, loadTaskAndRepo } from "./coding-run.js";
@@ -41,25 +34,15 @@ import {
   persistSessionUsage,
   runExecuteSession,
 } from "./execute-session.js";
-import { parkPlanAtGate } from "./plan-gate-stage.js";
-import { preparePlanSandbox } from "./plan-sandbox.js";
-import { runPlanSession } from "./plan-session.js";
-import {
-  type ExecuteStreamHandle,
-  NULL_EXECUTE_STREAM,
-  NULL_PLAN_STREAM,
-  type PlanStreamHandle,
-} from "./progress-stream.js";
-import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
+import { type ExecuteStreamHandle, NULL_EXECUTE_STREAM } from "./progress-stream.js";
+import type { CodingRepoRow, CodingStore } from "./store/index.js";
 import {
   describeRecordedFailure,
-  describeTaskFailure,
   failTaskFromCatch,
   type RecordedFailure,
-  recordTaskFailed,
 } from "./task-failure.js";
-import { CLAIMS, claimTask, reclaimEndedTask } from "./task-lifecycle.js";
-import { checkTaskCredentials, lazySession, reapTaskSandbox } from "./task-sandbox.js";
+import { CLAIMS, claimTask } from "./task-lifecycle.js";
+import { lazySession } from "./task-sandbox.js";
 import { safeTeardownWorktree } from "./teardown.js";
 import type { TaskFailure, WorktreeAssignment } from "./types.js";
 
@@ -85,8 +68,6 @@ export interface CodingOrchestratorDeps {
   worktreesDir: string;
   /** Host root for per-task askpass material, which a failure's WIP push provisions. */
   askpassBaseDir: string;
-  /** The task's plan progress. Bootstrap passes the registry's; defaults to `NULL_PLAN_STREAM`. */
-  openPlanStream?: (taskId: string) => Promise<PlanStreamHandle>;
   /** The task's execute progress. Bootstrap passes the registry's; defaults to `NULL_EXECUTE_STREAM`. */
   openExecuteStream?: (taskId: string) => Promise<ExecuteStreamHandle>;
   /**
@@ -97,68 +78,17 @@ export interface CodingOrchestratorDeps {
   loadCodingSandboxEnv?: typeof loadCodingSandboxEnv;
 }
 
-export interface CodingOrchestratorResult {
-  /**
-   * `skipped` covers two different outcomes, distinguishable in the logs:
-   * a duplicate `coding/task/start` that another run already claimed (nothing
-   * happened), and a task cancelled while `plan-cli` was streaming (the
-   * worktree and sandbox were reclaimed on the way out).
-   */
-  status: "awaiting_approval" | "failed" | "skipped";
-  plan?: string;
-  failure?: TaskFailure;
-}
-
 export interface CodingExecuteResult {
   status: "pending_verify" | "failed" | "skipped";
   failure?: TaskFailure;
-}
-
-/** A plan session that ended cleanly without a plan. */
-const NO_PLAN_PRODUCED: TaskFailure = {
-  reason: "no_plan_produced",
-  detail: "plan phase produced no plan",
-};
-
-/**
- * `retries: 0`: the plan-mode `claude` session can't resume mid-stream, so
- * a retry after the session id is captured would start a fresh CLI session
- * that doesn't match what's persisted, and replay the streamed plan too.
- * Failures are terminal for the task; the user re-delegates.
- */
-export function createCodingOrchestrator(
-  deps: CodingOrchestratorDeps,
-  inngest: Inngest,
-  publisher: EventPublisher,
-) {
-  return inngest.createFunction(
-    {
-      id: "coding-task-start",
-      triggers: [codingTaskStart],
-      retries: 0,
-      // Sequentialize per task — guards against duplicate fires.
-      concurrency: { limit: 1, key: "event.data.taskId" },
-    },
-    async ({ event, step, runId }) => {
-      const durable = fromStepTools(step, publisher);
-      return runCodingTask({
-        taskId: event.data.taskId,
-        runId,
-        deps,
-        stepRun: durable.run,
-        stepSendEvent: durable.sendEvent,
-      });
-    },
-  );
 }
 
 /**
  * Consumes `coding/task/plan-approved` and runs `claude -p --resume <sid>
  * --permission-mode bypassPermissions` in the task container (recreating it
  * if the reaper got it first). Sandbox isolation is the security boundary;
- * the CLI resolves every tool call locally. `retries: 0` for the same
- * reason as the plan function: file edits inside the container are not
- * idempotent under retry.
+ * the CLI resolves every tool call locally. `retries: 0`: file edits inside
+ * the container are not idempotent under retry.
  *
  * Also consumes `coding/task/presubmit-refused`, a skills-repo fix pass: a
  * fresh session in a fresh sandbox, with no plan gate.
@@ -214,217 +144,6 @@ interface ExecuteRunParams extends RunParams {
   trigger: ExecuteTrigger;
 }
 
-/**
- * The plan orchestration. `stepRun` is Inngest's `step.run` in production
- * and an inline shim in tests, so this runs without booting Inngest.
- */
-export async function runCodingTask(params: RunParams): Promise<CodingOrchestratorResult> {
-  const { deps } = params;
-  const run = codingRun(params, log);
-  const { task, repo } = await loadTaskAndRepo(deps, run.taskId);
-
-  // A duplicate `coding/task/start` returns here, before `sandbox.create`
-  // mints a second container and `plan-cli` pays for a second session.
-  // `delegate`'s `task-start-<id>` emit id collapses a re-send inside the
-  // bus's dedup window; this claim holds outside it.
-  const claim = await claimTask(run, deps, CLAIMS.plan);
-  if (claim.kind === "lost") {
-    run.log.info(
-      { claim: claim.transition },
-      "plan: status transition lost the race (already started or terminated)",
-    );
-    return { status: "skipped" };
-  }
-
-  // Null on a fresh task until allocation; the catch tears down whatever
-  // allocation got as far as assigning.
-  let assignment = task.worktreeAssignment;
-  // Ahead of the try, so a failure before the CLI streams still reaches it.
-  const stream = await (deps.openPlanStream ?? (async () => NULL_PLAN_STREAM))(run.taskId);
-  try {
-    const credentials = await checkTaskCredentials(run, deps);
-    if (credentials.isErr()) {
-      // A run in flight across the deploy that added `check-credentials`
-      // meets it after allocation, maybe with a container: tear those down.
-      const allocated = task.worktreeAssignment;
-      return allocated === null
-        ? await endPlanUncredentialed(run, deps, stream, credentials.error)
-        : await endPlanFailed(
-            run,
-            deps,
-            { repo, assignment: allocated, stream },
-            credentials.error,
-          );
-    }
-    const worktree = await allocateTaskWorktree(run, deps, {
-      repo,
-      persisted: assignment,
-      onAssigned: (next) => {
-        assignment = next;
-      },
-    });
-    return await planInWorktree(run, deps, { task, repo, worktree, stream });
-  } catch (err) {
-    run.log.error({ err }, "coding task failed");
-    const recorded = await failTaskFromCatch(run, deps, err);
-    if (assignment) {
-      await safeTeardownWorktree(deps, {
-        repo,
-        taskId: run.taskId,
-        worktreeAssignment: assignment,
-      }).catch(() => {});
-    }
-    await deps.sandbox.deleteByTaskId(run.taskId).catch(() => {});
-    // Best-effort — don't let a delivery failure mask the original error.
-    await stream.fail(describeRecordedFailure(recorded)).catch(() => {});
-    return planResultOf(recorded);
-  }
-}
-
-/** The worktree is allocated: create the task container, run the plan session, and park or fail. */
-async function planInWorktree(
-  run: CodingRun,
-  deps: CodingOrchestratorDeps,
-  args: {
-    task: CodingTaskRow;
-    repo: CodingRepoRow;
-    worktree: WorktreeAssignment;
-    stream: PlanStreamHandle;
-  },
-): Promise<CodingOrchestratorResult> {
-  const { task, repo, worktree, stream } = args;
-  const exit = { repo, assignment: worktree, stream };
-  const state = await preparePlanSandbox(run, deps, { task, repo, assignment: worktree });
-  const session = await runPlanSession(run, deps, { task, repo, state, stream });
-  return await match(session)
-    .with({ kind: "errored" }, ({ failure }) => endPlanFailed(run, deps, exit, failure))
-    .with({ kind: "completed", plan: P.string.minLength(1) }, ({ plan }) =>
-      parkPlan(run, deps, { task, repo, assignment: worktree, plan, stream }),
-    )
-    .with({ kind: "completed" }, () => endPlanFailed(run, deps, exit, NO_PLAN_PRODUCED))
-    .exhaustive();
-}
-
-/** How a plan failure exit reads to the run's caller. */
-function planResultOf(recorded: RecordedFailure): CodingOrchestratorResult {
-  return match(recorded)
-    .with(
-      { kind: "recorded" },
-      ({ failure }): CodingOrchestratorResult => ({ status: "failed", failure }),
-    )
-    .with({ kind: "ended" }, (): CodingOrchestratorResult => ({ status: "skipped" }))
-    .exhaustive();
-}
-
-/** The plan is in: persist it, then park the task at the gate. */
-async function parkPlan(
-  run: CodingRun,
-  deps: CodingOrchestratorDeps,
-  args: {
-    task: CodingTaskRow;
-    repo: CodingRepoRow;
-    assignment: WorktreeAssignment;
-    plan: string;
-    stream: PlanStreamHandle;
-  },
-): Promise<CodingOrchestratorResult> {
-  await run.stepRun("persist-plan", () =>
-    deps.runInTx((tx) => deps.store.setTaskPlan(tx, run.taskId, args.plan)),
-  );
-  const gate = await parkPlanAtGate(run, deps, args);
-  return match(gate)
-    .with("left_planning", (): CodingOrchestratorResult => ({ status: "skipped" }))
-    .with(
-      "parked",
-      (): CodingOrchestratorResult => ({ status: "awaiting_approval", plan: args.plan }),
-    )
-    .exhaustive();
-}
-
-/**
- * `check-credentials` found a credential missing before allocation, so no
- * worktree or sandbox exists to tear down. A task cancelled since the claim
- * stays cancelled.
- */
-async function endPlanUncredentialed(
-  run: CodingRun,
-  deps: CodingOrchestratorDeps,
-  stream: PlanStreamHandle,
-  failure: TaskFailure,
-): Promise<CodingOrchestratorResult> {
-  const recorded = await recordTaskFailed(run, deps, failure, "transition-failed");
-  return await match(recorded)
-    .with({ kind: "ended" }, async (): Promise<CodingOrchestratorResult> => {
-      await stream.fail("Task cancelled while planning.").catch((streamErr: unknown) => {
-        run.log.warn({ err: streamErr }, "plan stream fail notification failed");
-      });
-      return { status: "skipped" };
-    })
-    .with(
-      { kind: "recorded" },
-      async ({ failure: recorded }): Promise<CodingOrchestratorResult> => {
-        await stream.fail(describeTaskFailure(recorded)).catch((streamErr: unknown) => {
-          run.log.warn({ err: streamErr }, "plan stream fail notification failed");
-        });
-        return { status: "failed", failure: recorded };
-      },
-    )
-    .exhaustive();
-}
-
-/**
- * The plan session failed or produced no plan. A task that already ended
- * under the run (a Cancel during `plan-cli`) is reclaimed, not failed.
- */
-async function endPlanFailed(
-  run: CodingRun,
-  deps: CodingOrchestratorDeps,
-  args: { repo: CodingRepoRow; assignment: WorktreeAssignment; stream: PlanStreamHandle },
-  failure: TaskFailure,
-): Promise<CodingOrchestratorResult> {
-  const recorded = await recordTaskFailed(run, deps, failure, "transition-failed");
-  return await match(recorded)
-    .with({ kind: "ended" }, async (): Promise<CodingOrchestratorResult> => {
-      await reclaimEndedTask(run, deps, {
-        repo: args.repo,
-        assignment: args.assignment,
-        sandbox: { kind: "reap", stampStepId: "persist-sandbox-deleted" },
-        notify: { stream: args.stream, message: "Task cancelled while planning." },
-      });
-      return { status: "skipped" };
-    })
-    .with(
-      { kind: "recorded" },
-      async ({ failure: recorded }): Promise<CodingOrchestratorResult> => {
-        await tearDownFailedPlan(run, deps, args, recorded);
-        return { status: "failed", failure: recorded };
-      },
-    )
-    .exhaustive();
-}
-
-/** The failure is committed: reap the worktree and sandbox, then tell the stream. */
-async function tearDownFailedPlan(
-  run: CodingRun,
-  deps: CodingOrchestratorDeps,
-  args: { repo: CodingRepoRow; assignment: WorktreeAssignment; stream: PlanStreamHandle },
-  failure: TaskFailure,
-): Promise<void> {
-  await run.stepRun("teardown-worktree", () =>
-    safeTeardownWorktree(deps, {
-      repo: args.repo,
-      taskId: run.taskId,
-      worktreeAssignment: args.assignment,
-    }),
-  );
-  await reapTaskSandbox(run, deps.sandbox, "teardown");
-  // The status is committed: a subscriber error must not reach the catch
-  // and write a second failed status that masks this reason.
-  await args.stream.fail(describeTaskFailure(failure)).catch((streamErr: unknown) => {
-    run.log.warn({ err: streamErr }, "plan stream fail notification failed");
-  });
-}
-
 /** How an execute failure exit reads to the run's caller. */
 function executeResultOf(recorded: RecordedFailure): CodingExecuteResult {
   return match(recorded)
@@ -461,7 +180,8 @@ async function publishExecute(
 }
 
 /**
- * The execute orchestration. Same `stepRun` injection as `runCodingTask`.
+ * The execute orchestration. `stepRun` is Inngest's `step.run` in production
+ * and an inline shim in tests, so this runs without booting Inngest.
  */
 export async function runCodingExecute(params: ExecuteRunParams): Promise<CodingExecuteResult> {
   const { deps, trigger } = params;

@@ -239,19 +239,23 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
 
   /**
    * Pull `image` if the daemon lacks it. Idempotent. `resourceLimits`
-   * is ignored: `create()` applies each session's own.
+   * is ignored: `create()` applies each session's own. `signal` aborts a pull.
    */
-  ensureImagePresent(image: string, resourceLimits?: ResourceLimits): Promise<void>;
+  ensureImagePresent(
+    image: string,
+    resourceLimits?: ResourceLimits,
+    signal?: AbortSignal,
+  ): Promise<void>;
 
   /** Mint a new session per `spec`. */
   create(spec: SessionSpec): Promise<SandboxSession<TState>>;
 
   /**
    * Re-attach to an existing session via its serialized state. Pure
-   * factory — verifies the underlying sandbox is still reachable, throws
-   * if it's gone. Used by orchestrators that crossed an Inngest
-   * `step.run` boundary (which can only return JSON-serializable values,
-   * not handles).
+   * factory — verifies the underlying sandbox is still reachable, throws if
+   * it's gone or another process instance started it. Used by orchestrators
+   * that crossed an Inngest `step.run` boundary (which can only return
+   * JSON-serializable values, not handles).
    */
   resume(state: TState): Promise<SandboxSession<TState>>;
 
@@ -274,7 +278,8 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
   /**
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
-   * handle. Used at task-failure paths and the reaper. Idempotent.
+   * handle. Used at task-failure paths and the reaper. Idempotent. Resolves
+   * only once no container of the task is left; rejects otherwise.
    */
   deleteByTaskId(taskId: string): Promise<void>;
 

@@ -1,9 +1,11 @@
 import { Bot } from "grammy";
 import { z } from "zod";
+import { loadCodingProgressSnapshot } from "../../../agent/coding/progress-snapshot.js";
 import { logger, maskInLogs } from "../../../logger.js";
 import type { AdapterDeps, AdapterModule, AdapterSetupResult } from "../../adapter-module.js";
 import { TelegramAdapter } from "./adapter.js";
 import { registerCallbackQueries } from "./callback-routes.js";
+import { createCodingProgressFollower } from "./coding-progress-follower.js";
 import { publishCommandMenu, registerCommands } from "./command-routes.js";
 import { commandComposer } from "./forwarded.js";
 import { createInboundDispatch } from "./inbound-dispatch.js";
@@ -39,7 +41,25 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   // An empty apiRoot means Telegram's own server, for the bot and its file downloads alike.
   const apiRoot = parsed.data.apiRoot || TELEGRAM_API_ROOT;
   const bot = new Bot(token, { client: { apiRoot } });
-  const adapter = new TelegramAdapter(bot, attachments);
+  const coding = deps.codingProgress;
+  const codingProgress = coding
+    ? createCodingProgressFollower(
+        {
+          registry: coding.streamingRegistry,
+          snapshot: (taskId) =>
+            loadCodingProgressSnapshot(
+              { runInTx: coding.runInTx, store: coding.codingStore },
+              taskId,
+            ),
+        },
+        {
+          sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
+          editMessageText: (chatId, messageId, text, opts) =>
+            bot.api.editMessageText(chatId, messageId, text, opts),
+        },
+      )
+    : null;
+  const adapter = new TelegramAdapter(bot, attachments, codingProgress);
   const profileDialogs = new ProfileDialogs();
   const repoDialogs = new RepoDialogs();
   // Ahead of every handler, so nothing runs outside a private chat or for a

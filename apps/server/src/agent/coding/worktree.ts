@@ -25,6 +25,8 @@ export interface AllocateWorktreeParams {
   remoteUrl: string;
   /** The assignment's `baseSha` to cut `branch` at; null cuts at the parent's HEAD. */
   baseSha: string | null;
+  /** Kills the clone and checkout in flight. */
+  signal?: AbortSignal;
 }
 
 export interface AllocateWorktreeResult {
@@ -71,7 +73,7 @@ export interface AllocateWorktreeResult {
 export async function allocateWorktree(
   params: AllocateWorktreeParams,
 ): Promise<AllocateWorktreeResult> {
-  const { repoPath, branch, worktreePath, remoteUrl, baseSha } = params;
+  const { repoPath, branch, worktreePath, remoteUrl, baseSha, signal } = params;
   await mkdir(dirname(worktreePath), { recursive: true });
 
   const existing = await classifyPath(worktreePath);
@@ -100,12 +102,12 @@ export async function allocateWorktree(
   const staging = stagingPathFor(worktreePath);
   await rm(staging, { recursive: true, force: true });
   log.info({ worktreePath, branch }, "materializing standalone clone");
-  await execFileP("git", ["clone", "--no-hardlinks", repoPath, staging]);
+  await execFileP("git", ["clone", "--no-hardlinks", repoPath, staging], { signal });
   // `-B` rather than `-b`: the parent repo may carry this branch from a
   // crashed prior attempt (it gets copied into the clone's refs), and the
   // task always starts from its base, or the parent's HEAD tip without one.
-  await git(staging, ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])]);
-  await git(staging, ["remote", "set-url", "origin", remoteUrl]);
+  await git(staging, ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])], signal);
+  await git(staging, ["remote", "set-url", "origin", remoteUrl], signal);
   await rename(staging, worktreePath);
   return { adopted: false };
 }
@@ -234,6 +236,6 @@ async function headBranch(path: string): Promise<string | null> {
   }
 }
 
-async function git(cwd: string, args: readonly string[]): Promise<void> {
-  await execFileP("git", ["-C", cwd, ...args]);
+async function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
+  await execFileP("git", ["-C", cwd, ...args], { signal });
 }

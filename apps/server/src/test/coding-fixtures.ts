@@ -130,22 +130,22 @@ export function statefulCodingStore(
   const store = mock<CodingStore>();
   store.getTask.mockImplementation(async () => task);
   store.getRepoById.mockImplementation(async () => repo);
-  store.transitionTaskStatus.mockImplementation(
-    async (_tx, _id, from, to, claimedByRunId, fixPasses) => {
-      // Mirrors the real store, including the claim's adoption arm: a row
-      // already at the target with no claimant is bound to this run. Without
-      // that here, a replay test would see the caller's tolerance path rather
-      // than the transition's, which is where production resolves it.
-      const adoptable =
-        claimedByRunId !== undefined && task.status === to && task.claimedByRunId === null;
-      const atPass = fixPasses === undefined || task.presubmitFixPasses === fixPasses;
-      if ((task.status !== from && !adoptable) || !atPass) {
-        return { kind: "stale", status: task.status, claimedByRunId: task.claimedByRunId };
-      }
-      task = { ...task, status: to, ...(claimedByRunId !== undefined && { claimedByRunId }) };
-      return { kind: "transitioned" };
-    },
-  );
+  store.transitionTaskStatus.mockImplementation(async (_tx, _id, from, to, opts = {}) => {
+    // Mirrors the real store, including the claim's adoption arm: a row
+    // already at the target with no claimant is bound to this run. Without
+    // that here, a replay test would see the caller's tolerance path rather
+    // than the transition's, which is where production resolves it.
+    const { claim: claimedByRunId, fixPasses, claimant } = opts;
+    const adoptable =
+      claimedByRunId !== undefined && task.status === to && task.claimedByRunId === null;
+    const atPass = fixPasses === undefined || task.presubmitFixPasses === fixPasses;
+    const owned = claimant === undefined || task.claimedByRunId === claimant;
+    if ((task.status !== from && !adoptable) || !atPass || !owned) {
+      return { kind: "stale", status: task.status, claimedByRunId: task.claimedByRunId };
+    }
+    task = { ...task, status: to, ...(claimedByRunId !== undefined && { claimedByRunId }) };
+    return { kind: "transitioned" };
+  });
   store.transitionTaskPendingFix.mockImplementation(async (_tx, _id, { runId, fixPass }) => {
     const verdict = task.presubmitVerdict;
     const owed =

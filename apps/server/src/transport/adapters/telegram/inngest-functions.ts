@@ -1,62 +1,14 @@
-/** The Inngest functions a Telegram channel serves: coding progress, skill deploy outcomes and coding failure notices. */
+/** The Inngest functions a Telegram channel serves: skill deploy outcomes and coding failure notices. */
 
 import type { Bot } from "grammy";
-import { startCodingProgressSubscriber } from "../../../agent/coding/progress-subscriber.js";
-import {
-  codingTaskFailureNotice,
-  codingTaskStart,
-  skillsDeployOutcome,
-} from "../../../inngest/events.js";
+import { codingTaskFailureNotice, skillsDeployOutcome } from "../../../inngest/events.js";
 import type { AdapterDeps, AdapterSetupResult } from "../../adapter-module.js";
 import { postCodingFailureNotice } from "./coding-failure-notice-poster.js";
 import { postSkillsDeployOutcome } from "./skills-deploy-outcome-poster.js";
 
 export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResult["functions"] {
   const { inngest, channelId } = deps;
-  // Coding-progress wiring — listen for coding/task/start, find the
-  // Telegram session attached to the task's conversation, and subscribe
-  // a per-task message renderer that edits in place as plan + execute
-  // events stream through the registry.
   const functions: AdapterSetupResult["functions"] = [];
-  if (deps.codingProgress) {
-    const { codingStore, runInTx, transportStore, streamingRegistry } = deps.codingProgress;
-    functions.push(
-      inngest.createFunction(
-        {
-          id: `telegram-coding-progress-${channelId}`,
-          triggers: [codingTaskStart],
-          retries: 0,
-          concurrency: { limit: 1, key: "event.data.taskId" },
-        },
-        async ({ event }) => {
-          const taskId = event.data.taskId;
-          const task = await runInTx((tx) => codingStore.getTask(tx, taskId));
-          const taskConversationId = task?.conversationId;
-          if (!taskConversationId) return { skipped: "no conversation" };
-
-          const sessions = await runInTx((tx) =>
-            transportStore.getActiveSessionsForConversation(tx, taskConversationId),
-          );
-          const tgSession = sessions.find((s) => s.channelId === channelId);
-          if (!tgSession) return { skipped: "no telegram session for this conversation" };
-
-          startCodingProgressSubscriber({
-            taskId,
-            chatId: Number(tgSession.platformAddress),
-            goal: task.goal,
-            bot: {
-              sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
-              editMessageText: (chatId, messageId, text, opts) =>
-                bot.api.editMessageText(chatId, messageId, text, opts),
-            },
-            registry: streamingRegistry,
-          });
-          return { subscribed: true };
-        },
-      ),
-    );
-  }
-
   // Skill deploy outcomes — listen on skills/deploy/outcome and post the
   // outcome into the originating conversation's session: what went live
   // with a Disable button, a pending deploy with Approve / Deny, or the

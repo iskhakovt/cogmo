@@ -11,7 +11,9 @@ import { lookup } from "node:dns/promises";
 import { metrics } from "@opentelemetry/api";
 import { match } from "ts-pattern";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
+import { codingTaskFunctions } from "../agent/coding/task-functions.js";
 import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
+import { rearmCodingTasks } from "../agent/cutover/rearm-coding-tasks.js";
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
 import { rearmInbound } from "../agent/cutover/rearm-inbound.js";
@@ -44,6 +46,10 @@ import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import {
+  codingProgressFunction,
+  createCodingProgressActivities,
+} from "../transport/coding-progress.js";
+import {
   createPipelineGatePromptActivities,
   pipelineGatePromptFunction,
 } from "../transport/pipeline-gate-prompt.js";
@@ -75,6 +81,8 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...modelCatalogFunctions(),
     ...boundaryFunctions(),
     ...codingLeafFunctions(),
+    ...codingTaskFunctions(),
+    codingProgressFunction,
     idleTimerFunction(sessionTiming().idleTimeoutMs),
     debounceRouterFunction(sessionTiming().debounceConfig),
     ...pipelineGateFunctions(),
@@ -90,9 +98,17 @@ async function cutoverAtBoot(
   core: CoreDeps,
   dispatcher: Dispatcher,
   idleTimeoutMs: number,
+  codingSandbox: "configured" | "absent",
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
   const gateDeps = { runInTx: core.runInTx, runStore: core.pipelineRunStore, dispatcher };
+  const codingDeps = {
+    runInTx: core.runInTx,
+    store: core.codingStore,
+    owedEvents: core.owedEventStore,
+    dispatcher,
+    codingSandbox,
+  };
   const outcome = await runCutover(
     { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
     {
@@ -101,6 +117,7 @@ async function cutoverAtBoot(
         // After the idle timers, so a re-armed inbound above a re-armed reply cancels its window.
         { name: "debounce-router", rearm: (bounds) => rearmInbound(deps, bounds) },
         { name: "pipeline-gate-waiter", rearm: (bounds) => rearmGateWaiters(gateDeps, bounds) },
+        { name: "coding-task", rearm: (bounds) => rearmCodingTasks(codingDeps, bounds) },
       ],
     },
   );
@@ -135,7 +152,6 @@ export async function bootstrapRuntime(
 ): Promise<RuntimeDeps> {
   const { publisher } = orchestration;
   await loadLiveModelCatalog(core);
-  const coding = createCodingRuntime(core, sandbox, skillRunner, publisher, opts);
 
   // Tool clients live with the agent loop that consumes them. Core
   // exposes credentials as strings; runtime turns them into clients.
@@ -163,7 +179,12 @@ export async function bootstrapRuntime(
   // The cutover's re-arm, under the bootstrap lock, before the relay and the
   // channels admit anything and before `serve` starts the worker
   // (design/orchestration-temporal.md → Cutover → Boot).
-  await cutoverAtBoot(core, orchestration.dispatcher, timing.idleTimeoutMs);
+  await cutoverAtBoot(
+    core,
+    orchestration.dispatcher,
+    timing.idleTimeoutMs,
+    sandbox.codingSandbox ? "configured" : "absent",
+  );
 
   // Before the channels start, so an edge's first tap has a relay to wake.
   const owedRelay = startOwedEventRelay({
@@ -173,6 +194,8 @@ export async function bootstrapRuntime(
     dispatcher: orchestration.dispatcher,
     bounds: OWED_RELAY_BOUNDS,
   });
+  // After the relay, which the plan run's owed writes wake.
+  const coding = createCodingRuntime(core, sandbox, skillRunner, publisher, owedRelay, opts);
 
   const transport = await startTransport(core, {
     publisher,
@@ -256,6 +279,13 @@ export async function bootstrapRuntime(
     ...createDebounceRouterActivities({
       runInTx: core.runInTx,
       transportStore: core.transportStore,
+    }),
+    ...createCodingProgressActivities({
+      runInTx: core.runInTx,
+      transportStore: core.transportStore,
+      channelActions: transport.channelActions,
+      taskConversation: async (taskId) =>
+        (await core.runInTx((tx) => core.codingStore.getTask(tx, taskId)))?.conversationId ?? null,
     }),
     ...createPipelineGatePromptActivities({
       runInTx: core.runInTx,

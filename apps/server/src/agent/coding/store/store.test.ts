@@ -1655,19 +1655,6 @@ describe("DrizzleCodingStore", () => {
       ).toBe("chk_coding_tasks_pr_metadata_after_push");
     });
 
-    it("failQueuedTask writes the reason and detail on a queued task only", async () => {
-      const id = await seedTask();
-      const failure = { reason: "start_emit_failed" as const, detail: "fetch failed" };
-      expect(await tx((trx) => store.failQueuedTask(trx, id, failure))).toBe(true);
-      const row = await tx((trx) => store.getTask(trx, id));
-      expect([row?.status, row?.failureReason, row?.failureDetail]).toEqual([
-        "failed",
-        "start_emit_failed",
-        "fetch failed",
-      ]);
-      expect(await tx((trx) => store.failQueuedTask(trx, id, failure))).toBe(false);
-    });
-
     describe("the pre-submit's fix passes", () => {
       const KEY = {
         runId: REFUSED_PRESUBMIT_VERDICT.runId,
@@ -1798,7 +1785,9 @@ describe("DrizzleCodingStore", () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "pending_fix");
         const claim = (from: CodingTaskStatus, to: "executing" | "verifying", n: number) =>
-          tx((trx) => store.transitionTaskStatus(trx, id, from, to, "run-1", n));
+          tx((trx) =>
+            store.transitionTaskStatus(trx, id, from, to, { claim: "run-1", fixPasses: n }),
+          );
 
         expect(await claim("pending_fix", "executing", 0)).toEqual({
           kind: "stale",
@@ -1912,5 +1901,201 @@ describe("DrizzleCodingStore", () => {
         tx((trx) => store.addTaskResourceUsage(trx, id, { cpu_seconds: 1 }, 1)),
       ).rejects.toThrow();
     });
+  });
+});
+
+describe("run-token ownership", () => {
+  const TOKEN = "coding-task-start-t@run-1";
+  const FAILURE = { reason: "unexpected_error", detail: "boom" } as const;
+
+  async function claimedTask(): Promise<string> {
+    const repoId = await seedRepo();
+    const t = await tx((trx) =>
+      store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+    );
+    const claim = await tx((trx) =>
+      store.transitionTaskStatus(trx, t.id, "queued", "planning", { claim: TOKEN }),
+    );
+    expect(claim).toEqual({ kind: "transitioned" });
+    return t.id;
+  }
+
+  /** A claimed task with the plan its gate requires. */
+  async function plannedTask(): Promise<string> {
+    const id = await claimedTask();
+    await tx((trx) => store.setOwnedTaskFields(trx, id, TOKEN, { plan: "1. step" }));
+    return id;
+  }
+
+  it("getTaskClaim reads the status and the token the claim stamped", async () => {
+    const id = await claimedTask();
+
+    expect(await tx((trx) => store.getTaskClaim(trx, id))).toEqual({
+      status: "planning",
+      claimedByRunId: TOKEN,
+    });
+    expect(
+      await tx((trx) => store.getTaskClaim(trx, "019d0000-0000-7000-8000-00000000dead")),
+    ).toBeUndefined();
+  });
+
+  it("transitionTaskStatus with a claimant moves only the claimant's row", async () => {
+    const id = await plannedTask();
+
+    const other = await tx((trx) =>
+      store.transitionTaskStatus(trx, id, "planning", "awaiting_approval", {
+        claimant: "other@run-2",
+      }),
+    );
+    expect(other).toEqual({ kind: "stale", status: "planning", claimedByRunId: TOKEN });
+
+    const own = await tx((trx) =>
+      store.transitionTaskStatus(trx, id, "planning", "awaiting_approval", { claimant: TOKEN }),
+    );
+    expect(own).toEqual({ kind: "transitioned" });
+  });
+
+  it("setOwnedTaskFields writes under the token and reports where the task went otherwise", async () => {
+    const id = await claimedTask();
+
+    expect(
+      await tx((trx) => store.setOwnedTaskFields(trx, id, TOKEN, { sessionId: "sess-1" })),
+    ).toEqual({ kind: "written" });
+    expect((await tx((trx) => store.getTask(trx, id)))?.sessionId).toBe("sess-1");
+
+    expect(
+      await tx((trx) => store.setOwnedTaskFields(trx, id, "other@run-2", { plan: "p" })),
+    ).toEqual({ kind: "left", via: "moved", status: "planning" });
+    await tx((trx) => store.cancelTaskIfActive(trx, id, "user_cancelled"));
+    expect(await tx((trx) => store.setOwnedTaskFields(trx, id, TOKEN, { plan: "p" }))).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "cancelled",
+    });
+    expect((await tx((trx) => store.getTask(trx, id)))?.plan).toBeNull();
+  });
+
+  it("failTaskIfOwned fails the owned row, then reads its own landed write as ours", async () => {
+    const id = await claimedTask();
+
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, TOKEN, FAILURE))).toEqual({
+      kind: "failed",
+    });
+    const failed = await tx((trx) => store.getTask(trx, id));
+    expect(failed?.status).toBe("failed");
+    expect(failed?.failureReason).toBe("unexpected_error");
+
+    // A retry whose first write committed.
+    expect(
+      await tx((trx) =>
+        store.failTaskIfOwned(trx, id, TOKEN, { reason: "cli_exit_error", detail: "x" }),
+      ),
+    ).toEqual({ kind: "ours", reason: "unexpected_error" });
+    // Another run's token sees a task that ended.
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, "other@run-2", FAILURE))).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "failed",
+    });
+  });
+
+  it("failTaskIfOwned leaves a parked or cancelled task alone", async () => {
+    const id = await plannedTask();
+    await tx((trx) =>
+      store.transitionTaskStatus(trx, id, "planning", "awaiting_approval", { claimant: TOKEN }),
+    );
+
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, TOKEN, FAILURE))).toEqual({
+      kind: "left",
+      via: "moved",
+      status: "awaiting_approval",
+    });
+    await tx((trx) => store.cancelTaskIfActive(trx, id, "user_cancelled"));
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, TOKEN, FAILURE))).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "cancelled",
+    });
+    expect(
+      await tx((trx) =>
+        store.failTaskIfOwned(trx, "019d0000-0000-7000-8000-00000000dead", TOKEN, FAILURE),
+      ),
+    ).toEqual({ kind: "not_found" });
+  });
+
+  it("failTaskAtTrigger fails only the exact pending state the trigger names", async () => {
+    const repoId = await seedRepo();
+    const queued = await tx((trx) =>
+      store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+    );
+    expect(
+      await tx((trx) => store.failTaskAtTrigger(trx, queued.id, { status: "queued" }, FAILURE)),
+    ).toEqual({ kind: "failed" });
+
+    const parked = await tx((trx) =>
+      store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+    );
+    await parkCodingTaskAt(tx, store, parked.id, "awaiting_approval");
+    const approvedAt = new Date("2026-12-01T10:00:00.000Z");
+    await tx((trx) => store.approvePlanIfPending(trx, parked.id, approvedAt));
+    const earlier = new Date(approvedAt.getTime() - 1000);
+    expect(
+      await tx((trx) =>
+        store.failTaskAtTrigger(
+          trx,
+          parked.id,
+          { status: "awaiting_approval", approvedAt: earlier },
+          FAILURE,
+        ),
+      ),
+    ).toEqual({ kind: "not_at_trigger" });
+    expect(
+      await tx((trx) => store.failTaskAtTrigger(trx, parked.id, { status: "queued" }, FAILURE)),
+    ).toEqual({ kind: "not_at_trigger" });
+    expect((await tx((trx) => store.getTask(trx, parked.id)))?.status).toBe("awaiting_approval");
+    expect(
+      await tx((trx) =>
+        store.failTaskAtTrigger(
+          trx,
+          parked.id,
+          { status: "awaiting_approval", approvedAt },
+          FAILURE,
+        ),
+      ),
+    ).toEqual({ kind: "failed" });
+  });
+
+  it("listTasksForCutover lists non-terminal tasks created before the bound, oldest first", async () => {
+    const repoId = await seedRepo();
+    const insert = () =>
+      tx((trx) =>
+        store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+      );
+    const first = await insert();
+    const second = await insert();
+    const ended = await insert();
+    await tx((trx) => store.cancelTaskIfActive(trx, ended.id, "user_cancelled"));
+    await parkCodingTaskAt(tx, store, second.id, "awaiting_approval");
+    const bound = new Date(Date.now() + 60_000);
+
+    const listed = await tx((trx) => store.listTasksForCutover(trx, bound));
+
+    expect(listed).toEqual([
+      {
+        id: first.id,
+        status: "queued",
+        triggerSource: "user",
+        planApprovedAt: null,
+        presubmitFixPasses: 0,
+      },
+      {
+        id: second.id,
+        status: "awaiting_approval",
+        triggerSource: "user",
+        planApprovedAt: null,
+        presubmitFixPasses: 0,
+      },
+    ]);
+    expect(await tx((trx) => store.listTasksForCutover(trx, new Date(0)))).toEqual([]);
   });
 });

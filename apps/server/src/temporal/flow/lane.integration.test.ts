@@ -180,9 +180,17 @@ describe("lane", () => {
       const entry = expectDefined(begun(flow.journal, reportOf(event))[0], "report");
       return { eventId: entry.eventId, data: entry.data };
     };
+    // Each report names the child's execution: its id, and the run id in the event's.
     const expected = (event: FlowEvent, reason: string, failure: unknown) => ({
-      eventId: `failed:turn:${event.id}`,
-      data: { functionId: "turn", jobId: `turn:${event.id}`, event, reason, failure },
+      eventId: expect.stringMatching(new RegExp(`^failed:turn:${event.id}@[0-9a-f-]{36}$`)),
+      data: {
+        functionId: "turn",
+        jobId: `turn:${event.id}`,
+        childRunId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        event,
+        reason,
+        failure,
+      },
     });
     expect(report(failing)).toEqual(
       expected(failing, "failed", { type: "boom", details: [{ kind: "boom" }] }),
@@ -233,6 +241,7 @@ describe("lane", () => {
     expect(report(timedOut)).toEqual({
       functionId: "turn",
       jobId: `turn:${timedOut.id}`,
+      childRunId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       event: timedOut,
       reason: "timed_out",
       failure: null,
