@@ -1153,6 +1153,17 @@ describe("TelegramAdapter", () => {
     expect(mockBotApi.sendMessage).toHaveBeenCalledWith(12345, "response");
   });
 
+  it("deliver sends a media-only reply's photo with no empty text message before it", async () => {
+    const { adapter } = await createAdapter();
+    await adapter.deliver("12345", {
+      text: "",
+      images: [{ data: Buffer.from("png"), mediaType: "image/png" }],
+    });
+
+    expect(mockBotApi.sendMessage).not.toHaveBeenCalled();
+    expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(1);
+  });
+
   describe("streaming", () => {
     async function createStreamingAdapter() {
       const { adapter } = await createAdapter();
@@ -1993,6 +2004,27 @@ describe("TelegramAdapter", () => {
         output: JSON.stringify({ path: "generated/a.jpg", mediaType: "image/jpeg" }),
       } as const;
 
+      it("opens a handle per chat of a run, each with its own text and media", async () => {
+        const adapter = await createStreamingAdapter();
+        const first = await adapter.openStream("42", "run-1");
+        const second = await adapter.openStream("43", "run-1");
+        expect(second).not.toBe(first);
+
+        await first.push(text("to 42"));
+        await second.push(text("to 43"));
+        await first.push(image);
+        await second.push(image);
+        await first.finish();
+
+        expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "to 42");
+        expect(mockBotApi.sendMessage).toHaveBeenCalledWith(43, "to 43");
+        expect(mockBotApi.sendPhoto.mock.calls.map(([chatId]) => chatId)).toEqual([42, 43]);
+        expect(first.sentMedia()).toEqual(["generated/a.jpg"]);
+        expect(second.sentMedia()).toEqual(["generated/a.jpg"]);
+        // The first chat's clean finish leaves the second's record and handle in place.
+        expect(await adapter.openStream("43", "run-1")).toBe(second);
+      });
+
       it("does not resend a photo from the handle that replaces a failed one", async () => {
         const adapter = await createStreamingAdapter();
         const first = await adapter.openStream("42", "run-1");
@@ -2021,6 +2053,44 @@ describe("TelegramAdapter", () => {
         await (await adapter.openStream("42", "run-1")).push(image);
 
         expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(2);
+      });
+
+      it("reports a photo it sent, past a clean finish", async () => {
+        const adapter = await createStreamingAdapter();
+        const handle = await adapter.openStream("42", "run-1");
+        await handle.push(image);
+        await handle.finish();
+
+        expect(handle.sentMedia()).toEqual(["generated/a.jpg"]);
+      });
+
+      it("does not report a photo whose send failed", async () => {
+        const adapter = await createStreamingAdapter();
+        const handle = await adapter.openStream("42", "run-1");
+        mockBotApi.sendPhoto.mockRejectedValueOnce(new Error("network blip"));
+
+        expect(await handle.push(image)).toEqual(ok(undefined));
+        await handle.finish();
+
+        expect(handle.sentMedia()).toEqual([]);
+      });
+
+      it("reports from the replacing handle a photo the failed one sent", async () => {
+        const adapter = await createStreamingAdapter();
+        const first = await adapter.openStream("42", "run-1");
+        await first.push(text("Drawing"));
+        await first.push(image);
+        mockBotApi.editMessageText.mockRejectedValueOnce(
+          new Error("Call to 'editMessageText' failed! (400: Bad Request: chat not found)"),
+        );
+        await vi.advanceTimersByTimeAsync(600);
+        await first.push(text("…"));
+
+        const retry = await adapter.openStream("42", "run-1");
+        await retry.push(text("Drawing"));
+        await retry.finish();
+
+        expect(retry.sentMedia()).toEqual(["generated/a.jpg"]);
       });
     });
 

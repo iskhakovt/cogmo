@@ -88,7 +88,7 @@ CHECK chk_turns_settlement_wake: (settlement_wake <> 'none') =
 
 ### `turn_inputs`
 
-`turn_id` (UUID FK `turns.id`, NOT NULL, UNIQUE) and `inputs` (JSONB NOT NULL, `FrozenTurnInputsSchema`): the snapshot (profile, model, summarization model), the frozen tool table as text, voice mode, batch-delivery flag, core-memory scope, model limits, last-token count, and the view's pins (the compaction cutoff, the attachment cutoff, the system-prompt epoch, the turn-context row id). Insert-once through `ON CONFLICT (turn_id) DO UPDATE` with a no-op SET, returning the stored row.
+`turn_id` (UUID FK `turns.id`, NOT NULL, UNIQUE) and `inputs` (JSONB NOT NULL, `FrozenTurnInputsSchema`): the snapshot (profile, model, summarization model), the frozen tool table as text, voice mode, core-memory scope, model limits, last-token count, and the view's pins (the compaction cutoff, the attachment cutoff, the system-prompt epoch, the turn-context row id). Insert-once through `ON CONFLICT (turn_id) DO UPDATE` with a no-op SET, returning the stored row.
 
 ### `turn_iterations`
 
@@ -147,7 +147,7 @@ One row per reply, session and part: the obligation to deliver, recorded in the 
 | `session_id` | UUID FK `channel_sessions.id` ON DELETE CASCADE, NOT NULL | |
 | `part` | `reply_delivery_part` NOT NULL: `text`, `voice` | |
 | `status` | `reply_delivery_status` NOT NULL: `owed`, `streamed`, `delivered`, `skipped`, `failed` | |
-| `reason` | `reply_delivery_reason`: `refused`, `no_text`, `out_of_attempts` | `(status IN ('skipped', 'failed')) = (reason IS NOT NULL)` |
+| `reason` | `reply_delivery_reason`: `refused`, `no_text`, `out_of_attempts` | `(status IN ('owed', 'streamed', 'delivered') AND reason IS NULL) OR (status = 'skipped' AND reason IN ('refused', 'no_text')) OR (status = 'failed' AND reason = 'out_of_attempts')`, NULL-safe |
 
 `INDEX reply_deliveries_owed_idx ON (created_at) WHERE status = 'owed'`.
 
@@ -157,7 +157,7 @@ stateDiagram-v2
   [*] --> streamed
   [*] --> skipped: no_text
   owed --> delivered
-  owed --> skipped: refused
+  owed --> skipped: refused, no_text
   owed --> failed: out_of_attempts
 ```
 
@@ -412,9 +412,9 @@ On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(f
 
 **Coverage.** `finishStream(complete)` returns a session as streamed only when its handle was opened by iteration 1 and holds every iteration sealed by the lease stored on its row, and the adapter closed it without error. Any other session is left to final delivery. `finishStream(stopped)` and `finishStream(failed)` end each handle with the adapter's abort.
 
-**Final delivery.** `resolveReplyTargets` returns the turn's targets (the `inbound_ids` sessions, the receive-all overlay, broadcast for `scheduled`) and parts (`voice` where the voice mode asks). `persistTurn` records a row per target and part: `streamed` for a covered session's `text`, `owed` otherwise. `deliverToSession` sends each `owed` row: the reply and the turn's generated media through the adapter's batch `deliver`, or the synthesized voice.
+**Final delivery.** `resolveReplyTargets` returns the turn's targets (the `inbound_ids` sessions, the receive-all overlay, broadcast for `scheduled`) and parts (`voice` where the voice mode asks and the session's adapter has `sendVoice`). `persistTurn` records a row per target and part: `streamed` for a covered session's `text` when its handle reports every generated medium sent or its adapter has no batch `deliver`, `owed` otherwise. `deliverToSession` sends each `owed` row: the reply (unless the session was covered) and the media its handle didn't send through the adapter's batch `deliver`, or the synthesized voice; a part that would reach the chat empty settles `skipped` (`no_text`), or fails the attempt when every outstanding download failed.
 
-**Residuals**, each as on Inngest today: a stale attempt's push that reaches the handle before the larger lease does is visible until rewritten, and in another process stays a stray message; a covered session's media are what its stream sent; a `deliverToSession` that sent and died before its transition sends again, since no adapter takes a key: at-least-once, a duplicate being visible where a lost reply is silent.
+**Residuals**, each as on Inngest today: a stale attempt's push that reaches the handle before the larger lease does is visible until rewritten, and in another process stays a stray message; final delivery sends a session the media its stream handle didn't report sent; a `deliverToSession` that sent and died before its transition sends again, since no adapter takes a key: at-least-once, a duplicate being visible where a lost reply is silent; and a `voice` row's attempt synthesizes again, so TTS is billed once per attempt.
 
 ## Tools under activities
 

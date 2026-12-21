@@ -68,13 +68,22 @@ const ACK_REFUSAL = {
   description: "cogmo: stop() confirms the handled updates itself",
 } as const;
 
+/**
+ * A run's stream into one chat. `:` never appears in a server-minted run id,
+ * so no two pairs share a key.
+ */
+function streamKey(runId: string, platformAddress: string): string {
+  return `${runId}:${platformAddress}`;
+}
+
 export class TelegramAdapter implements Adapter, StreamingAdapter {
   #bot: Bot;
   #attachments: AttachmentStore;
   /** Null when coding isn't wired: `follow_coding_task` is then unsupported. */
   #codingProgress: CodingProgressFollower | null;
+  /** Each run's open handle per chat, by {@link streamKey}. */
   #activeStreams = new Map<string, SettlingStreamHandle>();
-  /** Each run's delivered media paths, kept past a failed handle for the one replacing it. */
+  /** Each run's delivered media paths per chat, kept past a failed handle for the one replacing it. */
   #sentMedia = new Map<string, Set<string>>();
   #polling: PollingState = { kind: "idle" };
   /** Highest update id whose middleware has run to completion. */
@@ -261,7 +270,8 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
     if (isRenderedMessage(content)) {
       // A reply past Telegram's cap goes out as several messages. A split can
       // cut through a tag pair, which the parse fallback turns into plain text.
-      for (const part of splitAtCap(content.text)) {
+      // A media-only reply has no text to send.
+      for (const part of splitAtCap(content.text).filter((text) => text !== "")) {
         await this.#sendRendered(chatId, part, content.parseMode);
       }
       // Send any attached images as separate photo messages after the text.
@@ -300,9 +310,10 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
   }
 
   /**
-   * Open the run's stream, or hand back the one already open: Inngest
-   * re-invokes the turn at every step boundary, and each invocation opens
-   * again. A handle leaves the run once it settles, so an open after a
+   * Open the run's stream into the chat, or hand back the one already open:
+   * Inngest re-invokes the turn at every step boundary, and each invocation
+   * opens again. A run reaching two chats has a handle and a media record per
+   * chat. A handle leaves the run once it settles, so an open after a
    * failure — the retry of the step it failed — starts a fresh one.
    */
   async openStream(
@@ -310,7 +321,8 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
     runId: string,
     opts?: StreamOpts,
   ): Promise<StreamHandle> {
-    const existing = this.#activeStreams.get(runId);
+    const key = streamKey(runId, platformAddress);
+    const existing = this.#activeStreams.get(key);
     if (existing) return existing;
 
     const handle = new TelegramStreamHandle(
@@ -323,18 +335,19 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
         allowEdits: opts?.allowEdits ?? true,
       },
       {
-        has: (path) => this.#sentMedia.get(runId)?.has(path) ?? false,
+        has: (path) => this.#sentMedia.get(key)?.has(path) ?? false,
         add: (path) => {
-          const paths = this.#sentMedia.get(runId) ?? new Set<string>();
-          this.#sentMedia.set(runId, paths.add(path));
+          const paths = this.#sentMedia.get(key) ?? new Set<string>();
+          this.#sentMedia.set(key, paths.add(path));
         },
+        values: () => this.#sentMedia.get(key)?.values() ?? [],
       },
     );
-    this.#activeStreams.set(runId, handle);
+    this.#activeStreams.set(key, handle);
     void handle.done.then((outcome) => {
-      if (this.#activeStreams.get(runId) === handle) this.#activeStreams.delete(runId);
+      if (this.#activeStreams.get(key) === handle) this.#activeStreams.delete(key);
       // Kept after a failure: the run's retry opens a fresh handle, which must not resend.
-      if (outcome.isOk()) this.#sentMedia.delete(runId);
+      if (outcome.isOk()) this.#sentMedia.delete(key);
     });
     return handle;
   }

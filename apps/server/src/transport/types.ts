@@ -172,6 +172,12 @@ export interface StreamHandle {
   finish(): Promise<Result<void, string>>;
   /** Close the stream showing `error`; resolves once the stream has settled. */
   abort(error: string): Promise<Result<void, string>>;
+  /**
+   * The object paths of the generated media the run's stream delivered to the
+   * chat, across the handles the run opened there, read after `finish`. Empty
+   * for a stream that shows no media.
+   */
+  sentMedia(): ReadonlyArray<string>;
 }
 
 export function isStreamingAdapter(
