@@ -183,7 +183,8 @@ export interface AgentLoopResult {
   requests: LoopRequests;
 }
 
-const DEFAULT_MAX_ITERATIONS = 20;
+/** The iteration cap: a loop that reaches it ends on the degraded off-ramp. */
+export const DEFAULT_MAX_ITERATIONS = 20;
 
 /**
  * Run the agentic loop: call LLM → execute tools → repeat until done.

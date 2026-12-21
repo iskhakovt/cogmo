@@ -54,10 +54,6 @@ export function recordProviderFailures(currentStep: () => string | null): Provid
   let first: ProviderFailure | null = null;
   const recorded = new WeakSet<Error>();
 
-  const plain = (failure: Omit<ProviderFailure, "step">): Error =>
-    new Error(
-      `provider call failed: ${failure.kind}${failure.status === null ? "" : ` (HTTP ${failure.status})`}`,
-    );
   const fail = (err: unknown, record: boolean): Error => {
     const failure = { ...classifyProviderFailure(err), step: currentStep() };
     const thrown = plain(failure);
@@ -107,6 +103,28 @@ export function recordProviderFailures(currentStep: () => string | null): Provid
     first: () => first,
     owns: (error) => error instanceof Error && recorded.has(error),
   };
+}
+
+/**
+ * `provider`, whose `chat` and `countTokens` failures rethrow plain, as their
+ * kind and status, and are not recorded: for a call whose failure only reaches
+ * a log, while its resolution's errors keep their type.
+ */
+export function withPlainFailures(provider: LlmProvider): LlmProvider {
+  return wrapProvider(provider, async (body) => {
+    try {
+      return await body();
+    } catch (err) {
+      throw plain(classify(err));
+    }
+  });
+}
+
+/** The error a wrapped call rethrows: its kind and status, nothing the provider said. */
+function plain(failure: Omit<ProviderFailure, "step">): Error {
+  return new Error(
+    `provider call failed: ${failure.kind}${failure.status === null ? "" : ` (HTTP ${failure.status})`}`,
+  );
 }
 
 function wrapProvider(
