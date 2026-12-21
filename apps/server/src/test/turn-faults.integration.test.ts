@@ -370,10 +370,10 @@ function waitForStream(prompt: string, count: number): Promise<void> {
 
 /**
  * Waits until no further delivery can come, then checks the reply reached the
- * client once: one feed entry, and one call to the adapter for it. No call can
- * follow once the session's delivery rows are all settled, since an attempt
- * sends only for an `owed` row, and every `deliverToSession` attempt the turn
- * started has ended, since one in flight may already have read its row `owed`.
+ * client once: one feed entry, and one call to the adapter for it. Settled
+ * delivery rows mean no new send, since an attempt sends only for an `owed`
+ * row. Finished `deliverToSession` attempts mean none is in flight with a row
+ * it already read `owed`.
  */
 async function deliveredOnce(started: StartedTurn, text: string): Promise<void> {
   const { address, sessionId } = started;
@@ -387,7 +387,7 @@ async function deliveredOnce(started: StartedTurn, text: string): Promise<void> 
       if (rows.length === 0 || rows.some((r) => r.status === "owed"))
         throw new Error(`a delivery to ${address} is still owed`);
       const begun = linesOf(turn.id, "deliverToSession", "started").length;
-      if (linesOf(turn.id, "deliverToSession", "ended").length < begun)
+      if (begun === 0 || linesOf(turn.id, "deliverToSession", "ended").length !== begun)
         throw new Error(`a delivery attempt to ${address} is still running`);
     },
     { timeout: 60_000, interval: 250 },
@@ -530,7 +530,7 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
     // when its delivery is counted.
     await vi.waitFor(
       () => {
-        if (linesOf(turn.id, "llmIteration", "ended").length < 2)
+        if (!linesOf(turn.id, "llmIteration", "ended").some((l) => l.attempt === 1))
           throw new Error("the late attempt has not ended yet");
       },
       { timeout: 60_000, interval: 250 },
