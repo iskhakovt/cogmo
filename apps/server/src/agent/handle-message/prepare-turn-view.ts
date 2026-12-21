@@ -29,7 +29,7 @@ export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServi
   attachmentReader: AttachmentReader;
   attachments: Pick<AttachmentStore, "download">;
   prefixViolation: PrefixViolationPolicy;
-  shouldSummarize?: NonNullable<CompactTurnDeps["shouldSummarize"]>;
+  shouldSummarize: CompactTurnDeps["shouldSummarize"];
 }
 
 export interface PrepareTurnViewArgs {

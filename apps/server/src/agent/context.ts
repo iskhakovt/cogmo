@@ -75,6 +75,12 @@ export interface ContextManagerDeps {
    * to hand the split back instead.
    */
   canSummarizePrefix?: (splitIdx: number) => boolean;
+  /**
+   * Whether the caller abandoned this compaction, read once `summarize`
+   * returns: true returns the input unchanged, with no cut and no further
+   * count. The view is the caller's to discard. Omitted means never.
+   */
+  abandoned?: () => boolean;
 }
 
 /**
@@ -440,7 +446,9 @@ export async function compactMessages(
         summarize,
         DEFAULT_KEEP_TURNS,
         deps.canSummarizePrefix,
+        deps.abandoned,
       );
+      if (deps.abandoned?.()) return { messages: [...messages], didCompact: false };
       if (summarized.summarizedCount > 0) {
         result = summarized.messages;
         messagesSummarized = summarized.summarizedCount;
@@ -552,6 +560,7 @@ async function summarizePrefix(
   summarize: (system: string, messages: Message[]) => Promise<string>,
   keepTurns: number,
   canSummarize: ContextManagerDeps["canSummarizePrefix"],
+  abandoned: ContextManagerDeps["abandoned"],
 ): Promise<{ messages: Message[]; summarizedCount: number; summary: string | null }> {
   const unchanged = { messages, summarizedCount: 0, summary: null };
   // Keep the last keepTurns messages (user/assistant pairs)
@@ -567,6 +576,7 @@ async function summarizePrefix(
   const suffix = messages.slice(splitIdx);
 
   const summary = await summarize(system, prefix);
+  if (abandoned?.()) return unchanged;
 
   // The summary replaces `prefix` entirely, so an empty one would leave
   // the header below standing in for that whole span of the conversation.

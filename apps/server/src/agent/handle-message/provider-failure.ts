@@ -45,11 +45,14 @@ export interface ProviderFailures {
   memory(memory: MemoryProvider): MemoryProvider;
   /** The first failure recorded, if any. */
   first(): ProviderFailure | null;
+  /** Whether `error` is one the recorder threw for a failure it recorded. */
+  owns(error: unknown): boolean;
 }
 
 /** A recorder of provider failures; `currentStep` names the step a failing call ran under. */
 export function recordProviderFailures(currentStep: () => string | null): ProviderFailures {
   let first: ProviderFailure | null = null;
+  const recorded = new WeakSet<Error>();
 
   const plain = (failure: Omit<ProviderFailure, "step">): Error =>
     new Error(
@@ -57,8 +60,12 @@ export function recordProviderFailures(currentStep: () => string | null): Provid
     );
   const fail = (err: unknown, record: boolean): Error => {
     const failure = { ...classify(err), step: currentStep() };
-    if (record && first === null) first = failure;
-    return plain(failure);
+    const thrown = plain(failure);
+    if (record) {
+      if (first === null) first = failure;
+      recorded.add(thrown);
+    }
+    return thrown;
   };
   async function call<T>(body: () => Promise<T>, record: boolean): Promise<T> {
     try {
@@ -98,6 +105,7 @@ export function recordProviderFailures(currentStep: () => string | null): Provid
       reflect: (...args) => call(() => memory.reflect(...args), false),
     }),
     first: () => first,
+    owns: (error) => error instanceof Error && recorded.has(error),
   };
 }
 

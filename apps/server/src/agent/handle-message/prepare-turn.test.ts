@@ -1,4 +1,5 @@
 import { err, ok } from "neverthrow";
+import * as R from "remeda";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
@@ -12,6 +13,7 @@ import {
   preparationRowCounts,
   readOpenTurn,
   seedRows,
+  type TurnPreparation,
   turnPreparation,
 } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
@@ -88,9 +90,16 @@ function spiedWrites() {
     clear: () => {
       for (const spy of Object.values(spies)) spy.mockClear();
     },
+    spies,
     expectNone: () => {
       for (const [name, spy] of Object.entries(spies)) {
         expect(spy.mock.calls, name).toHaveLength(0);
+      }
+    },
+    /** Each write's call count; a write `counts` doesn't name made none. */
+    expectCalls: (counts: Partial<Record<keyof typeof spies, number>>) => {
+      for (const [name, spy] of R.entries(spies)) {
+        expect(spy.mock.calls, name).toHaveLength(counts[name] ?? 0);
       }
     },
   };
@@ -129,20 +138,16 @@ describe("prepareTurn", () => {
     expect(prep.countTokens).not.toHaveBeenCalled();
   });
 
-  it("re-runs an attempt that died before its inputs, writing no row twice", async () => {
-    const base = new DrizzleAgentStore();
-    const insertOrRecoverTurnInputs = vi
-      .fn<typeof base.insertOrRecoverTurnInputs>()
-      .mockRejectedValueOnce(new Error("connection lost"))
-      .mockImplementation((trx, id, inputs) => base.insertOrRecoverTurnInputs(trx, id, inputs));
-    const prep = await turnPreparation(tx, {
-      agentStore: { ...base, insertOrRecoverTurnInputs },
-    });
+  it("re-runs an attempt that died before its inputs, recovering its rows and adding the inputs", async () => {
+    const writes = spiedWrites();
+    writes.spies.insertOrRecoverTurnInputs.mockRejectedValueOnce(new Error("connection lost"));
+    const prep = await turnPreparation(tx, { agentStore: writes.agentStore });
     const ids = await seedRows(tx, prep, HISTORY);
     prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
     const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
     await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("connection lost");
     const partial = await preparationRowCounts(db);
+    writes.clear();
 
     const retried = await prepareTurn(prep.deps, { turnId });
 
@@ -157,6 +162,13 @@ describe("prepareTurn", () => {
       turnInputs: 0,
     });
     await expect(preparationRowCounts(db)).resolves.toEqual({ ...partial, turnInputs: 1 });
+    // Its writes: the turn context's keyed insert, which recovers the stored
+    // row, and the inputs under the conversation's lock.
+    writes.expectCalls({
+      insertOrRecoverTurnContext: 1,
+      insertOrRecoverTurnInputs: 1,
+      lockConversationForTurn: 1,
+    });
     // The retry loads under the stored summary, so it summarizes nothing again.
     expect(prep.chat).toHaveBeenCalledTimes(1);
     await expect(tx((trx) => store.getTurnInputs(trx, turnId))).resolves.toMatchObject({
@@ -380,6 +392,126 @@ describe("prepareTurn's compaction", () => {
     expect(frozenByOther).toBe(true);
     expect(prep.chat).not.toHaveBeenCalled();
     expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+  });
+});
+
+describe("prepareTurn beside an attempt that prepares the turn", () => {
+  /**
+   * Run `other` while this attempt's first count is in flight, then answer
+   * that count with `count`; returns how many counts were made by then.
+   */
+  function overlapAtFirstCount(
+    prep: TurnPreparation,
+    other: () => Promise<unknown>,
+    count: () => Promise<number>,
+  ): () => number {
+    let made = -1;
+    prep.countTokens.mockImplementationOnce(async () => {
+      await other();
+      made = prep.countTokens.mock.calls.length;
+      return count();
+    });
+    return () => made;
+  }
+
+  it("abandons its compaction, counting nothing more, when the other froze first", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    const madeByThen = overlapAtFirstCount(
+      prep,
+      () => prepareTurn(prep.deps, { turnId }),
+      async () => {
+        // Any count after this one is refused.
+        prep.countTokens.mockRejectedValue(httpError(402));
+        return OVER_BUDGET;
+      },
+    );
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    expect(prep.chat).not.toHaveBeenCalled();
+    expect(prep.countTokens).toHaveBeenCalledTimes(madeByThen());
+  });
+
+  it("freezes the voice decision of the turn context the other stored", async () => {
+    const stt = { name: "openai", stt: vi.fn().mockResolvedValue({ text: "spoken words" }) };
+    const prep = await turnPreparation(tx, {
+      voiceResolver: mockVoiceResolver(mockVoiceBundle({ stt })),
+    });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, VOICE);
+    // The other attempt decides against voice, stores its turn context, and
+    // dies before its inputs.
+    const other = () =>
+      prepareTurn(
+        {
+          ...prep.deps,
+          deliveryRouter: voiceRouter(false),
+          agentStore: {
+            ...prep.deps.agentStore,
+            insertOrRecoverTurnInputs: () => Promise.reject(new Error("connection lost")),
+          },
+        },
+        { turnId },
+      ).catch(() => undefined);
+    overlapAtFirstCount(prep, other, async () => 100);
+
+    const prepared = await prepareTurn(
+      { ...prep.deps, deliveryRouter: voiceRouter(true) },
+      { turnId },
+    );
+
+    const turn = await readOpenTurn(tx, turnId);
+    const context = await tx((trx) =>
+      store.getTurnContext(trx, expectDefined(turn.userMessageId, "user row")),
+    );
+    expect(context?.context.voiceMode).toBe(false);
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    await expect(tx((trx) => store.getTurnInputs(trx, turnId))).resolves.toMatchObject({
+      voiceMode: false,
+    });
+  });
+
+  it("marks nothing rejected for a refusal that lands after the other prepared the turn", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, [
+      { type: "image", path: "inbound/photo.jpg", mediaType: "image/jpeg" },
+    ]);
+    overlapAtFirstCount(
+      prep,
+      () => prepareTurn(prep.deps, { turnId }),
+      () => Promise.reject(httpError(400)),
+    );
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "prepared", voice: false }));
+    await expect(
+      tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, ["inbound/photo.jpg"])),
+    ).resolves.toEqual([]);
+  });
+});
+
+describe("prepareTurn's catch", () => {
+  it("surfaces an unrelated throw that follows a recorded failure", async () => {
+    const prep = await turnPreparation(tx);
+    await seedRows(tx, prep, HISTORY);
+    // The count after the summary fails and compaction's catch swallows it;
+    // the catch's own log line then throws.
+    prep.countTokens.mockResolvedValueOnce(OVER_BUDGET).mockRejectedValueOnce(httpError(503));
+    const warn = vi.spyOn(logger, "warn").mockImplementation((...args: unknown[]) => {
+      if (args.includes("summarization failed, falling through to truncation")) {
+        throw new Error("log sink down");
+      }
+    });
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+
+    try {
+      await expect(prepareTurn(prep.deps, { turnId })).rejects.toThrow("log sink down");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

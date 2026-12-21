@@ -243,7 +243,8 @@ export function createHandleMessage(deps: HandleMessageDeps) {
       const { frozen, service, turnModel, compacted, finalize } = await prepareTurnView(
         durable,
         stepRun,
-        deps,
+        // Every summarization compaction asks for runs: its step memoizes the call.
+        { ...deps, shouldSummarize: async () => true },
         {
           conversationId,
           runId,

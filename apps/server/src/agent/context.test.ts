@@ -1739,6 +1739,28 @@ describe("prefix veto", () => {
     expect(result.event?.messagesSummarized).toBe(1);
   });
 
+  it("returns the input unchanged, cutting and counting nothing more, once the caller abandons", async () => {
+    let abandoned = false;
+    const summarize = vi.fn(async () => {
+      abandoned = true;
+      return "";
+    });
+    const countTokens = vi.fn().mockResolvedValue(990);
+    const messages = sevenMessages();
+
+    const result = await compactMessages(
+      "system",
+      messages,
+      undefined,
+      { ...summarizeDeps(summarize), countTokens, abandoned: () => abandoned },
+      false,
+    );
+
+    expect(result).toEqual({ messages, didCompact: false });
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(countTokens).toHaveBeenCalledOnce();
+  });
+
   it("skips the LLM call when the caller vetoes the split", async () => {
     const summarize = vi.fn().mockResolvedValue("a summary");
     const canSummarizePrefix = vi.fn().mockReturnValue(false);

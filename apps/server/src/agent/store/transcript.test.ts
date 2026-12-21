@@ -1464,6 +1464,21 @@ describe("turn contexts", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("reads a message's stored turn context, and none for a message without one", async () => {
+    const { conversationId, stamp, row } = await seedUserRow();
+    const bare = await insertUserRow(conversationId, stamp);
+    const stored = await tx((trx) =>
+      store.insertOrRecoverTurnContext(trx, {
+        messageId: row.id,
+        rendered: "<turn_context>first</turn_context>\n\n",
+        context: CONTEXT,
+      }),
+    );
+
+    await expect(tx((trx) => store.getTurnContext(trx, row.id))).resolves.toEqual(stored);
+    await expect(tx((trx) => store.getTurnContext(trx, bare.id))).resolves.toBeUndefined();
+  });
+
   it("lists a conversation's turn contexts after the cutoff, and no other conversation's", async () => {
     const { userId, profileId, conversationId, stamp, row: a } = await seedUserRow();
     // A reply in between, which has no turn context.

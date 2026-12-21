@@ -70,6 +70,26 @@ describe("recordProviderFailures", () => {
     expect(failures.first()).toEqual({ kind: "billing", status: 402, step: null });
   });
 
+  it("owns the errors it threw for failures it recorded, and no other", async () => {
+    const failures = recordProviderFailures(() => null);
+    const { provider } = await failures.resolver(
+      constantResolver(
+        mockProvider({
+          countTokens: vi.fn().mockRejectedValue(httpError(402)),
+          chat: vi.fn().mockRejectedValue(httpError(503)),
+        }),
+      ),
+    )("model");
+
+    const counted = await provider.countTokens(COUNT).catch((error: unknown) => error);
+    const chatted = await provider.chat(COUNT).catch((error: unknown) => error);
+
+    expect(failures.owns(counted)).toBe(true);
+    expect(failures.owns(chatted)).toBe(false);
+    expect(failures.owns(new Error("provider call failed: billing (HTTP 402)"))).toBe(false);
+    expect(failures.owns("provider call failed")).toBe(false);
+  });
+
   it("rethrows a failed chat plain without recording it", async () => {
     const failures = recordProviderFailures(() => null);
     const { provider } = await failures.resolver(

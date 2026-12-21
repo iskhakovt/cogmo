@@ -35,10 +35,11 @@ export interface CompactTurnDeps {
   resolveProvider: LlmProviderResolver;
   /**
    * Consulted before the summarization call, with the cutoff of the span it
-   * would summarize: false skips the call, and compaction goes on as if the
-   * summary came back empty. Absent, every summarization runs.
+   * would summarize: false abandons the compaction, with no call, no cut and
+   * no further count, and the view comes back unchanged for the caller to
+   * discard.
    */
-  shouldSummarize?: (cutoff: string) => Promise<boolean>;
+  shouldSummarize: (cutoff: string) => Promise<boolean>;
 }
 
 export interface CompactTurnArgs {
@@ -152,6 +153,7 @@ export async function compactTurn(
       // prefix is the previously-stored summary and nothing else.
       canSummarizePrefix: (candidate) => summarizedSpan(args.messageIds, candidate) !== null,
       summarize: summarizer.summarize,
+      abandoned: summarizer.declined,
     },
     skipBudgetStrategies,
   );
@@ -242,13 +244,17 @@ function prefixSummarizer(
 ): {
   summarize: (system: string, msgs: Message[]) => Promise<string>;
   outcome: () => PrefixSummary | null;
+  /** Whether `shouldSummarize` declined the call. */
+  declined: () => boolean;
 } {
   const { turnModel, summarizationModel, delivery, turnLogger } = args;
   let outcome: PrefixSummary | null = null;
+  let declined = false;
   const summarize = async (system: string, msgs: Message[]): Promise<string> => {
     const span = summarizedSpan(args.messageIds, msgs.length);
-    if (deps.shouldSummarize !== undefined && span !== null) {
-      if (!(await deps.shouldSummarize(span.cutoff))) return "";
+    if (span !== null && !(await deps.shouldSummarize(span.cutoff))) {
+      declined = true;
+      return "";
     }
     // Resolve the summarization provider lazily — only when
     // compaction actually picks the SUMMARIZE strategy. Resolving
@@ -322,7 +328,7 @@ function prefixSummarizer(
     outcome = { text: summarized.text, truncated: summarized.stopReason === "max_tokens" };
     return summarized.text;
   };
-  return { summarize, outcome: () => outcome };
+  return { summarize, outcome: () => outcome, declined: () => declined };
 }
 
 /**
