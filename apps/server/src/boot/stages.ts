@@ -6,7 +6,7 @@
 import type { S3Client } from "@aws-sdk/client-s3";
 import type { Octokit } from "@octokit/rest";
 import type Docker from "dockerode";
-import type { CodingOrchestratorDeps } from "../agent/coding/orchestrator.js";
+import type { loadCodingSandboxEnv } from "../agent/coding/auth.js";
 import type { DrizzleCodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { FileWorkspace } from "../agent/files.js";
@@ -129,7 +129,7 @@ export interface BootstrapOptions {
    * fallback to metered API-key billing for users who forgot to run
    * `claude setup-token`).
    */
-  codingAuthOverride?: CodingOrchestratorDeps["loadCodingSandboxEnv"];
+  codingAuthOverride?: typeof loadCodingSandboxEnv;
   /** Test seam — stub injected by replay tests in lieu of real GitHub. */
   octokitFactory?: (pat: string) => Octokit;
   /**

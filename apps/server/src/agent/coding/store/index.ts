@@ -6,6 +6,7 @@ import {
   eq,
   getTableColumns,
   inArray,
+  isNotNull,
   isNull,
   lt,
   ne,
@@ -249,8 +250,17 @@ export interface OwnedTaskFields {
   plan?: string;
 }
 
-function leftRow(status: CodingTaskStatus): TaskLeftRow {
+/** Where a task at `status` went from a run that no longer owns it. */
+export function leftRow(status: CodingTaskStatus): TaskLeftRow {
   return { kind: "left", via: isTerminalCodingTaskStatus(status) ? "ended" : "moved", status };
+}
+
+/** True when `token` owns a task at `status` claimed by `claimedByRunId`. */
+export function ownsTask(
+  row: { status: CodingTaskStatus; claimedByRunId: string | null },
+  token: string,
+): boolean {
+  return row.claimedByRunId === token && RUN_LIVE_STATUSES.includes(row.status);
 }
 
 /** A trigger's exact pending state, which the job it starts never claimed. */
@@ -414,37 +424,49 @@ export interface CodingStore {
   ): Promise<{ kind: "recorded" } | { kind: "left"; status: CodingTaskStatus }>;
 
   /**
-   * **Shallow-merge** `patch` into the existing `resource_usage` JSONB
-   * column via Postgres `||` — atomic, single statement, no read.
-   * Top-level fields in `patch` overwrite the existing values; nested
-   * objects (`memory_bytes`, `sandbox`, `provisioned`) are replaced
-   * wholesale, not deep-merged. Callers wanting to extend one nested
-   * field's keys must either use a targeted method (e.g.
-   * `setTaskSandboxDeletedAt`) or pass the full nested object.
+   * An owning run's **shallow merge** of `patch` into `resource_usage`, iff
+   * the task is at a live status claimed by `token`; otherwise it reports
+   * where the task went. Postgres `||`: top-level fields in `patch`
+   * overwrite, nested objects (`sandbox`, `provisioned`) are replaced
+   * wholesale. Extending one nested field's keys goes through a targeted
+   * method (`setTaskSandboxDeletedAt`).
    */
-  setTaskResourceUsage(tx: Transaction, id: string, patch: Partial<ResourceUsage>): Promise<void>;
+  setTaskResourceUsage(
+    tx: Transaction,
+    id: string,
+    token: string,
+    patch: Partial<ResourceUsage>,
+  ): Promise<{ kind: "written" } | TaskLeftRow>;
 
   /**
-   * Adds fix pass `fixPass`'s session `usage` to the row's `resource_usage`
-   * counters in one UPDATE, a missing counter read as 0, and records the
-   * pass in `counted_fix_pass`. `already_counted`: the counters include this
-   * pass or a later one, and nothing is written.
+   * An owning run's addition of fix pass `fixPass`'s session `usage` to the
+   * row's `resource_usage` counters in one UPDATE, a missing counter read as
+   * 0, recording the pass in `counted_fix_pass`, iff the task is at a live
+   * status claimed by `token`. `already_counted`: the run owns the task and
+   * the counters include this pass or a later one, so nothing is written.
    */
   addTaskResourceUsage(
     tx: Transaction,
     id: string,
+    token: string,
     usage: SessionUsage,
     fixPass: number,
-  ): Promise<{ kind: "added" } | { kind: "already_counted" }>;
+  ): Promise<{ kind: "added" } | { kind: "already_counted" } | TaskLeftRow>;
 
   /**
    * Stamp `resource_usage.sandbox.deleted_at` to `deletedAt` via
-   * `jsonb_set` — single atomic UPDATE, no read. No-op when the
-   * `sandbox` block isn't present (resume-path tasks that never wrote
-   * one, or pre-3c.5 rows) or when `deleted_at` is already set
-   * (idempotency under Inngest replay).
+   * `jsonb_set` — single atomic UPDATE, no read — iff `claimant` is the
+   * row's claimant, so a run another has taken the task from stamps nothing.
+   * No-op when the `sandbox` block isn't present (resume-path tasks that
+   * never wrote one, or pre-3c.5 rows) or when `deleted_at` is already set
+   * (idempotency under replay).
    */
-  setTaskSandboxDeletedAt(tx: Transaction, id: string, deletedAt: string): Promise<void>;
+  setTaskSandboxDeletedAt(
+    tx: Transaction,
+    id: string,
+    claimant: string,
+    deletedAt: string,
+  ): Promise<void>;
 
   /**
    * Count non-terminal tasks for a repo. Used to enforce
@@ -860,33 +882,32 @@ export class DrizzleCodingStore implements CodingStore {
   async setTaskResourceUsage(
     tx: Transaction,
     id: string,
+    token: string,
     patch: Partial<ResourceUsage>,
-  ): Promise<void> {
-    // Validate the patch on its own so a malformed patch fails here at
-    // the write boundary rather than at the next `fromDriver` read.
-    // The raw-SQL update below bypasses the `jsonbZod` toDriver path
-    // that would otherwise run validation. ResourceUsageSchema's
-    // top-level fields are all optional already, but `.partial()`
-    // signals intent and is robust to a future required field.
+  ): Promise<{ kind: "written" } | TaskLeftRow> {
+    // Validated here: the raw-SQL merge below bypasses the `jsonbZod`
+    // toDriver path that would otherwise run validation.
     const validated = ResourceUsageSchema.partial().parse(patch);
-    await tx
+    const updated = await tx
       .update(codingTasks)
       .set({
-        // Postgres JSONB `||` is shallow-merge — top-level keys in the
-        // patch overwrite the existing column, nested objects replace
-        // wholesale (matches the contract on the interface). COALESCE
-        // handles the null-column case before any writes.
+        // JSONB `||` is a shallow merge; COALESCE covers a null column.
         resourceUsage: sql`COALESCE(${codingTasks.resourceUsage}, '{}'::jsonb) || ${JSON.stringify(validated)}::jsonb`,
       })
-      .where(eq(codingTasks.id, id));
+      .where(ownedBy(id, token))
+      .returning({ id: codingTasks.id });
+    if (updated.length > 0) return { kind: "written" };
+    const row = await this.getTaskClaim(tx, id);
+    return row ? leftRow(row.status) : { kind: "not_found" };
   }
 
   async addTaskResourceUsage(
     tx: Transaction,
     id: string,
+    token: string,
     usage: SessionUsage,
     fixPass: number,
-  ): Promise<{ kind: "added" } | { kind: "already_counted" }> {
+  ): Promise<{ kind: "added" } | { kind: "already_counted" } | TaskLeftRow> {
     // Validated here: the raw-SQL merge below bypasses the `jsonbZod`
     // toDriver path that would otherwise run validation.
     const added = JSON.stringify(SessionUsageSchema.parse(usage));
@@ -906,32 +927,44 @@ export class DrizzleCodingStore implements CodingStore {
       })
       .where(
         and(
-          eq(codingTasks.id, id),
+          ownedBy(id, token),
           // A JSONB path, which the typed API does not reach.
           lt(sql`COALESCE((${usageJson}->>'counted_fix_pass')::int, 0)`, fixPass),
         ),
       )
       .returning({ id: codingTasks.id });
-    return updated.length > 0 ? { kind: "added" } : { kind: "already_counted" };
+    if (updated.length > 0) return { kind: "added" };
+    const row = await this.getTaskClaim(tx, id);
+    if (!row) return { kind: "not_found" };
+    return ownsTask(row, token) ? { kind: "already_counted" } : leftRow(row.status);
   }
 
-  async setTaskSandboxDeletedAt(tx: Transaction, id: string, deletedAt: string): Promise<void> {
+  async setTaskSandboxDeletedAt(
+    tx: Transaction,
+    id: string,
+    claimant: string,
+    deletedAt: string,
+  ): Promise<void> {
     // `jsonb_set` updates the nested `sandbox.deleted_at` path
-    // atomically. The WHERE clause gates on (a) the `sandbox` block
-    // existing (resume-path tasks may not have one) and (b)
+    // atomically. The WHERE clause gates on (a) the claimant, (b) the
+    // `sandbox` block existing (resume-path tasks may not have one) and (c)
     // `deleted_at` being unset, which makes the call idempotent under
-    // Inngest replay even if the cached return path were ever skipped.
-    await tx.execute(sql`
-      UPDATE coding_tasks
-      SET resource_usage = jsonb_set(
-        resource_usage,
-        '{sandbox,deleted_at}',
-        to_jsonb(${deletedAt}::text)
-      )
-      WHERE id = ${id}
-        AND resource_usage->'sandbox' IS NOT NULL
-        AND (resource_usage->'sandbox'->>'deleted_at') IS NULL
-    `);
+    // replay even if the cached return path were ever skipped.
+    const usageJson = codingTasks.resourceUsage;
+    await tx
+      .update(codingTasks)
+      .set({
+        resourceUsage: sql`jsonb_set(${usageJson}, '{sandbox,deleted_at}', to_jsonb(${deletedAt}::text))`,
+      })
+      .where(
+        and(
+          eq(codingTasks.id, id),
+          eq(codingTasks.claimedByRunId, claimant),
+          // JSONB paths, which the typed API does not reach.
+          isNotNull(sql`${usageJson}->'sandbox'`),
+          isNull(sql`${usageJson}->'sandbox'->>'deleted_at'`),
+        ),
+      );
   }
 
   async countActiveTasksForRepo(tx: Transaction, repoId: string): Promise<number> {

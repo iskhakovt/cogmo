@@ -236,7 +236,7 @@ export async function stampSandboxDeleted(
 ): Promise<void> {
   await run.stepRun(stepId, () =>
     deps.runInTx((tx) =>
-      deps.store.setTaskSandboxDeletedAt(tx, run.taskId, new Date().toISOString()),
+      deps.store.setTaskSandboxDeletedAt(tx, run.taskId, run.runId, new Date().toISOString()),
     ),
   );
 }

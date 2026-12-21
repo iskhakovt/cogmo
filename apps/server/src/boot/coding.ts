@@ -7,7 +7,6 @@
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
 import { createCodingLeafActivities } from "../agent/coding/leaf-activities.js";
-import { createCodingExecuteOrchestrator } from "../agent/coding/orchestrator.js";
 import { createCodingTaskReconcile } from "../agent/coding/reconcile-on-failure.js";
 import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
@@ -68,7 +67,7 @@ export function createCodingRuntime(
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
 
-  // Register the durable orchestrators and the plan run's sandbox activities
+  // Register the verify orchestrator and the coding runs' sandbox activities
   // only when a coding-capable sandbox is configured. They branch on
   // `capabilities.workingTreeTransport`, never on which sandbox provider is
   // behind it. The database-only activities, and a sandbox release with
@@ -81,12 +80,13 @@ export function createCodingRuntime(
     owedEvents: core.owedEventStore,
     relay: owedRelay,
     planStream: (taskId: string) => codingStreamingRegistry.planStream(taskId),
+    executeStream: (taskId: string) => codingStreamingRegistry.executeStream(taskId),
   };
   let taskActivities: CodingTaskStoreActivities =
     createCodingTaskStoreActivities(storeActivityDeps);
   if (sandbox.codingSandbox) {
     // Every coding function reads tasks and repos, and authenticates to
-    // GitHub through the stored identity: the plan/execute orchestrators use
+    // GitHub through the stored identity: the plan and execute runs use
     // it to push dirty/unpushed worktrees to `refs/cogmo-wip/<taskId>` on
     // failure (`safeTeardownWorktree`); verify uses it to sign and push.
     const repoDeps = {
@@ -105,15 +105,8 @@ export function createCodingRuntime(
       askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
       ...(opts.codingAuthOverride && { loadCodingSandboxEnv: opts.codingAuthOverride }),
     };
-    const orchestratorDeps = {
-      ...sandboxTaskDeps,
-      backend: codingBackend,
-      worktreesDir: env.COGMO_WORKTREES_DIR,
-      openExecuteStream: async (taskId: string) => codingStreamingRegistry.executeStream(taskId),
-    };
-    codingFunctions.push(createCodingExecuteOrchestrator(orchestratorDeps, inngest, publisher));
-    // The plan run's activities (`codingTaskFunctions`), each loading what it
-    // needs by task id.
+    // The plan and execute runs' activities (`codingTaskFunctions`), each
+    // loading what it needs by task id.
     taskActivities = createCodingTaskActivities({
       ...sandboxTaskDeps,
       ...storeActivityDeps,
@@ -125,6 +118,8 @@ export function createCodingRuntime(
         {
           ...sandboxTaskDeps,
           ...octokit,
+          owedEvents: core.owedEventStore,
+          relay: owedRelay,
           presubmit: {
             skillRunner,
             skillsRepoPath: env.COGMO_SKILLS_PATH,

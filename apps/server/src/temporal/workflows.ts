@@ -2,6 +2,7 @@
 
 export { announceTaskFailureWorkflow } from "../agent/coding/announce-task-failure.workflow.js";
 export { autoRegisterSkillWorkflow } from "../agent/coding/auto-register-skill.workflow.js";
+export { codingExecuteWorkflow } from "../agent/coding/execute.workflow.js";
 export { codingPlanWorkflow } from "../agent/coding/plan.workflow.js";
 export { codingRunFailedWorkflow } from "../agent/coding/run-failed.workflow.js";
 export { cooldownLapseWakeWorkflow } from "../agent/cooldown-lapse-wake.workflow.js";

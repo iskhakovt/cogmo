@@ -765,8 +765,8 @@ stateDiagram-v2
 |-|-|-|-|-|
 | — | `starting` | `create` | `INSERT`; `docker_id` UNIQUE | row |
 | `starting` | `running` | `create`, after `start` | `WHERE id = $1 AND status = 'starting'` | `started_at` |
-| `starting` | `reaped` | `create` (`start_failed`), after kill + remove; a 409 leaves the row for the reaper's TTL pass | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
-| `starting` | `reaped` | `create` (`cascade`), after kill + remove, when its anchor update finds its registration torn down; a 409 leaves the row for the reaper's TTL pass | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
+| `starting` | `reaped` | `create` (`start_failed`), after kill + remove; a 409 leaves the row for the reaper's passes | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
+| `starting` | `reaped` | `create` (`cascade`), after kill + remove, when its anchor update finds its registration torn down; a 409 leaves the row for the reaper's passes | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
 | `starting`, `running`; `exited` when the stale pass, a proxy `DELETE` or a cut-off create's late-row write wrote it after the pass read the row | `reaped` | reaper TTL pass (`ttl_expired`), once the daemon confirms the container gone; a 409 (another removal in progress) leaves the row for the next tick | `status <> 'reaped'` | `exited_at` (`coalesce`), `reaped_reason` |
 | `starting`, `running`, `exited` | `reaped` | `deleteByTaskId` (`cascade`), once the daemon confirms the container gone (after a 409, by waiting for a 404) | `status <> 'reaped'` | `exited_at` (`coalesce`: kept when the row was `exited`), `reaped_reason` |
 | `starting`, `running`, `exited` | `reaped` | reaper orphan pass (`dead_instance`), boot `reconcileCrashedInstances` (`crash_reconcile`), for a listed daemon object with a row the daemon confirms gone; a 409 leaves it for the reaper's next tick | same | same |

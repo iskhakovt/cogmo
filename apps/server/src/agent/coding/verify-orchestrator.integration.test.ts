@@ -53,6 +53,7 @@ import {
 } from "../../secrets/github.js";
 import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { idlePresubmitDeps, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { makeStepRun, makeStepSendEvent } from "../../test/factories.js";
@@ -479,6 +480,8 @@ function makeDeps(opts: {
     defaultResourceLimits: { cpus: 1, memory_bytes: 1 << 30, pids: 64 },
     taskTtlMs: 60_000,
     presubmit: idlePresubmitDeps(),
+    owedEvents: new DrizzleOwedEventStore(),
+    relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
     // The fake's "container" is the host, so the push stage's scratch repo
     // goes in the test's own directory rather than the host's `/tmp`.
     salvageScratchGitDir: join(workspaceRoot, "scratch.git"),

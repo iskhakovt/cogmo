@@ -25,7 +25,7 @@ function basePayload(
   }>,
 ) {
   return {
-    functionId: overrides?.functionId ?? "coding-task-execute",
+    functionId: overrides?.functionId ?? "coding-task-verify",
     runId: overrides?.runId ?? "01KRM7A886F293XVTJPVB9CZ91",
     errorMessage: overrides?.errorMessage ?? "connect_worker_stopped_responding",
     taskId:
@@ -109,16 +109,14 @@ describe("reconcileCodingTaskFailure", () => {
   });
 
   // Inngest deployments may prefix the function id with the app id
-  // (`<app>/coding-task-execute`). The reconcile's matcher needs to accept
+  // (`<app>/coding-task-verify`). The reconcile's matcher needs to accept
   // both bare and prefixed forms — pin the contract.
-  it.each([
-    "coding-task-execute",
-    "coding-task-verify",
-    "cogmo-coding-task-verify",
-    "cogmo/coding-task-execute",
-  ])("matches coding orchestrator id variant %s", (functionId) => {
-    expect(matchesCodingOrchestrator(functionId)).toBe(true);
-  });
+  it.each(["coding-task-verify", "cogmo-coding-task-verify", "cogmo/coding-task-verify"])(
+    "matches coding orchestrator id variant %s",
+    (functionId) => {
+      expect(matchesCodingOrchestrator(functionId)).toBe(true);
+    },
+  );
 
   it.each([
     "handle-message",
@@ -126,12 +124,15 @@ describe("reconcileCodingTaskFailure", () => {
     "coding-announce-task-failure",
     "skill-runner",
     // Suffix collision guard: a function literally named
-    // "x-coding-task-execute" is intentionally accepted (real app-prefix
+    // "x-coding-task-verify" is intentionally accepted (real app-prefix
     // shape), but a substring without a separator must NOT match.
-    "coding-task-execute-followup",
-    // The plan run is on Temporal, where its lane reports its failures.
+    "coding-task-verify-followup",
+    // The plan and execute runs are on Temporal, where their lanes report their failures.
     "coding-task-start",
     "cogmo-coding-task-start",
+    "coding-task-execute",
+    "cogmo-coding-task-execute",
+    "coding-task-execute-fix",
   ])("does NOT match non-coding-orchestrator id %s", (functionId) => {
     expect(matchesCodingOrchestrator(functionId)).toBe(false);
   });
@@ -172,7 +173,7 @@ describe("reconcileCodingTaskFailure", () => {
     const result = await reconcileCodingTaskFailure(
       { runInTx: fakeRunInTx, store },
       basePayload({
-        functionId: "coding-task-execute",
+        functionId: "coding-task-verify",
         runId: "01XYZ",
         taskId: "abc-123",
         errorMessage: "The worker stopped responding to the request.",
@@ -192,7 +193,7 @@ describe("reconcileCodingTaskFailure", () => {
     );
     expect(result.failure.reason).toBe("run_terminated");
     expect(result.failure.detail).toMatch(/run_id 01XYZ/);
-    expect(result.failure.detail).toMatch(/function_id coding-task-execute/);
+    expect(result.failure.detail).toMatch(/function_id coding-task-verify/);
     expect(result.failure.detail).toContain("The worker stopped responding");
   });
 
@@ -276,7 +277,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
         makeFailureEvent({
           taskId: "task-001",
           runId: "run-aaa",
-          functionId: "cogmo-coding-task-execute",
+          functionId: "cogmo-coding-task-verify",
         }),
       ],
       steps: [
@@ -320,7 +321,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
         makeFailureEvent({
           taskId: "task-002",
           runId: "run-bbb",
-          functionId: "cogmo-coding-task-execute",
+          functionId: "cogmo-coding-task-verify",
         }),
       ],
       steps: [
@@ -433,7 +434,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
         makeFailureEvent({
           taskId: "task-002",
           runId: "run-bbb",
-          functionId: "cogmo-coding-task-execute",
+          functionId: "cogmo-coding-task-verify",
         }),
       ],
       steps: [
@@ -485,7 +486,7 @@ describe("createCodingTaskReconcile — durable wrapper", () => {
           makeFailureEvent({
             taskId: "task-skip",
             runId: "run-skip",
-            functionId: "cogmo-coding-task-execute",
+            functionId: "cogmo-coding-task-verify",
           }),
         ],
         steps: [{ id: "reconcile", handler: () => cachedResult }],
