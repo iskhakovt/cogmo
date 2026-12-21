@@ -598,6 +598,7 @@ const codingTaskFailureReasons = [
   "credentials_unavailable",
   "run_terminated",
   "cutover_abandoned",
+  "sandbox_not_released",
   "start_emit_failed",
   "unexpected_error",
   "user_cancelled",

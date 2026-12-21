@@ -1,5 +1,5 @@
 {
-  "id": "acea9214-52bd-449d-a51c-92ca951d8099",
+  "id": "5a0a4cf5-02fa-4a9a-8d75-c405a489b64b",
   "prevId": "907a3862-c747-46d1-ac25-ab02378f3539",
   "version": "7",
   "dialect": "postgresql",
@@ -5909,6 +5909,7 @@
         "credentials_unavailable",
         "run_terminated",
         "cutover_abandoned",
+        "sandbox_not_released",
         "start_emit_failed",
         "unexpected_error",
         "user_cancelled",

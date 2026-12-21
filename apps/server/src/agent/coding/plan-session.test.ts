@@ -305,7 +305,7 @@ describe("runPlanSession", () => {
       BOUNDS,
     );
 
-    expect(result._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "unexpected_error" });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "sandbox_not_released" });
     expect(fake.sandbox.create).not.toHaveBeenCalled();
     expect(plan).not.toHaveBeenCalled();
     const row = await tx((trx) => store.getTask(trx, taskId));

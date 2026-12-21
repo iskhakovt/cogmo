@@ -93,15 +93,16 @@ export async function runPlanSession(
 }
 
 const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
-  reason: "unexpected_error",
+  reason: "sandbox_not_released",
   detail: "the task's previous container could not be removed",
 };
 
 /**
  * The task's live root container, else a new one. A container another
  * process started (a restart, or a crash reconcile that failed to remove it)
- * may still run that process's execs, so it is removed before the create; a
- * removal the daemon refused fails the task rather than run beside it.
+ * may still run that process's execs, so it is removed before the create.
+ * `deleteByTaskId` resolves only once each container is confirmed gone; a
+ * removal refused or unconfirmed fails the task rather than run beside it.
  */
 async function attachContainer(
   deps: PlanSessionDeps,

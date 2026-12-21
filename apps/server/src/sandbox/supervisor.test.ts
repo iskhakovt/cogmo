@@ -1039,6 +1039,56 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
     expect(reaped?.reapedReason).toBe("cascade");
   });
 
+  it("deleteByTaskId waits for a removal another path has in progress to finish", async () => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, container } = fakeDocker({ dockerId: "docker-removing" });
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: inst.id,
+    });
+    await sandbox.create(SPEC);
+    // The crash reconcile is removing the same container.
+    container.remove.mockRejectedValue(
+      Object.assign(new Error("in progress"), { statusCode: 409 }),
+    );
+    container.inspect.mockReset();
+    container.inspect
+      .mockResolvedValueOnce({ State: { Status: "removing" }, HostConfig: {} })
+      .mockRejectedValue(Object.assign(new Error("no such container"), { statusCode: 404 }));
+
+    await sandbox.deleteByTaskId(TASK_ID);
+
+    expect(container.inspect).toHaveBeenCalledTimes(2);
+  });
+
+  it("deleteByTaskId rejects when a removal in progress is not confirmed gone", async () => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, container } = fakeDocker({ dockerId: "docker-stuck" });
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: inst.id,
+    });
+    await sandbox.create(SPEC);
+    container.remove.mockRejectedValue(
+      Object.assign(new Error("in progress"), { statusCode: 409 }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const deleted = sandbox.deleteByTaskId(TASK_ID);
+      const settled = expect(deleted).rejects.toThrow(/docker-stuck/);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("create kills and removes the container it started when its row was finished mid-start", async () => {
     const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-midstart" });
@@ -1970,6 +2020,43 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
 
     expect(session.state.dockerId).toBe("docker-resume-1");
     expect(container.inspect).toHaveBeenCalledOnce();
+  });
+
+  it("resume: refuses a checkpointed container another instance started, before its reconcile", async () => {
+    const previous = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const taskId = "019d0000-0000-7000-8000-000000000b06";
+    const row = await tx((trx) =>
+      store.insertContainer(trx, {
+        dockerId: "docker-checkpointed",
+        parentId: null,
+        rootTaskId: taskId,
+        depth: 0,
+        image: "alpine",
+        runtime: "runc",
+        labels: {},
+        resourceLimits: RESOURCE_LIMITS,
+        ttlExpiresAt: new Date(Date.now() + 60_000),
+        instanceId: previous.id,
+      }),
+    );
+    const { docker } = mockDockerFacade();
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: current.id,
+    });
+
+    await expect(
+      sandbox.resume({
+        type: "local-docker",
+        taskId,
+        containerRowId: row.id,
+        dockerId: "docker-checkpointed",
+      }),
+    ).rejects.toThrow(/another instance/);
   });
 
   it("resume: throws when no DB row exists for the docker id (orphan state blob)", async () => {

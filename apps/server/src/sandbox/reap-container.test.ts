@@ -80,7 +80,7 @@ describe("reapContainer", () => {
   it("removes the daemon object first, then moves the row to reaped", async () => {
     const { deps: d, store, order } = deps();
     const result = await reapContainer(d, ARGS);
-    expect(result.isOk() && result.value).toEqual({ kind: "transitioned" });
+    expect(result.isOk() && result.value).toEqual({ kind: "transitioned", removal: "gone" });
     expect(killAndRemove).toHaveBeenCalledWith(docker, "c1");
     expect(order).toEqual(["kill+remove", "transition"]);
     expect(store.transitionContainerStatus).toHaveBeenCalledWith(expect.anything(), {
@@ -95,7 +95,11 @@ describe("reapContainer", () => {
     const { deps: d, store } = deps();
     store.transitionContainerStatus.mockResolvedValue({ kind: "stale", status: "reaped" });
     const result = await reapContainer(d, { ...ARGS, reason: "cascade" });
-    expect(result.isOk() && result.value).toEqual({ kind: "stale", status: "reaped" });
+    expect(result.isOk() && result.value).toEqual({
+      kind: "stale",
+      status: "reaped",
+      removal: "gone",
+    });
   });
 
   it("returns the daemon error and leaves the row untouched when the daemon refuses", async () => {

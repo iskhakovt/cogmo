@@ -45,6 +45,7 @@ const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
   credentials_unavailable: "Credentials unavailable",
   run_terminated: "The run terminated abnormally",
   cutover_abandoned: "The upgrade abandoned the run",
+  sandbox_not_released: "The task's previous container could not be removed",
   start_emit_failed: "The task could not be started",
   unexpected_error: "Unexpected error",
   user_cancelled: "Cancelled by the user",

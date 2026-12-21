@@ -3,7 +3,11 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { DockerFacade } from "./docker-facade.js";
-import { type DaemonError, killAndRemoveContainer } from "./kill-and-remove-container.js";
+import {
+  type ContainerRemoval,
+  type DaemonError,
+  killAndRemoveContainer,
+} from "./kill-and-remove-container.js";
 import type {
   ContainerReapReason,
   ContainerRow,
@@ -34,12 +38,13 @@ export interface ReapContainerArgs {
  * running container that no pass looks at again. A daemon refusal is
  * returned as `DaemonError` with the row untouched. `stale` means another
  * path reaped the row while this one was killing the container; it is logged
- * at debug and returned for the caller's accounting.
+ * at debug and returned for the caller's accounting. `removal` says whether
+ * the daemon confirmed the container gone or another removal still holds it.
  */
 export async function reapContainer(
   deps: ReapContainerDeps,
   args: ReapContainerArgs,
-): Promise<Result<ContainerTransitionResult, DaemonError>> {
+): Promise<Result<ContainerTransitionResult & { removal: ContainerRemoval["kind"] }, DaemonError>> {
   const removed = await killAndRemoveContainer(deps.docker, args.dockerId);
   if (removed.isErr()) return err(removed.error);
   const result = await deps.runInTx((tx) =>
@@ -57,7 +62,7 @@ export async function reapContainer(
       log.debug({ ...fields, status }, "container row already finished by another path"),
     )
     .exhaustive();
-  return ok(result);
+  return ok({ ...result, removal: removed.value.kind });
 }
 
 /**

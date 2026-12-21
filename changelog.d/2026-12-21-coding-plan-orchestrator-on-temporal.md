@@ -2,4 +2,4 @@ The coding plan orchestrator runs on Temporal. A run claims its task under a run
 
 Telegram's coding progress is a `follow_coding_task` channel action that renders the stored plan or failure, started by the `coding-progress` workflow. At the cutover, queued and planning tasks are re-armed and tasks that cannot be resumed fail as `cutover_abandoned`.
 
-A coding session never attaches to a container another process instance started: after a restart the plan session removes the task's containers and creates one, or fails the task with a recorded reason when the removal is refused.
+After a restart, no coding run attaches to a container another process started: the plan session removes the task's containers and creates one only once they are confirmed gone, failing as `sandbox_not_released` otherwise, and an execute or verify run fails its task.

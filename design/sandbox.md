@@ -45,6 +45,7 @@ interface SandboxClient<TState> {
   ensureImagePresent(image: string): Promise<void>;
 
   create(spec: SessionSpec): Promise<SandboxSession<TState>>;
+  /** Throws if the sandbox is gone or another process instance started it. */
   resume(state: TState): Promise<SandboxSession<TState>>;
 
   /**
@@ -63,7 +64,8 @@ interface SandboxClient<TState> {
   /**
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
-   * handle. Used by failure cascades and the reaper. Idempotent.
+   * handle. Used by failure cascades and the reaper. Idempotent. Resolves
+   * only once no container of the task is left; rejects otherwise.
    */
   deleteByTaskId(taskId: string): Promise<void>;
 
@@ -730,6 +732,7 @@ Task teardown (`deleteByTaskId`):
 
 1. The proxy's `unregisterTask` (Proxy Design → Teardown order), which waits for the admitted creates only, so a child created during teardown has its row before the next step lists the task's rows, and never for a stream (`logs -f`, `/events`, attach, exec), which ends with the socket's connections. A failure here is logged and the cascade runs all the same.
 2. Cascade reap of every row in the task scope that is not `reaped`, depth DESC (`cascade`).
+3. A container whose removal the daemon answered 409 (another path, such as boot's crash reconcile, is removing it) is inspected every 500 ms for up to 20 s until a 404 confirms it gone. One still reported then rejects the delete, after the networks and volumes are reaped.
 
 `[proposed]` A session with an `egressSocket` gets its socket the same way: listening before step 2 of startup, mounted with a `Mounts` bind that refuses a missing source, and closed and removed after the container at teardown ([skills.md → Session socket](skills.md#session-socket)).
 

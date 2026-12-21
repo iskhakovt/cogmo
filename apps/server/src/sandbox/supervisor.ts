@@ -60,6 +60,37 @@ type DockerodeMountSettings = Docker.MountSettings;
 
 const log = logger.child({ component: "sandbox" });
 
+/** How long a delete waits for another path's removal to finish, and how often it looks. */
+const REMOVAL_CONFIRM_POLLS = 40;
+const REMOVAL_CONFIRM_INTERVAL_MS = 500;
+
+/**
+ * The containers in `dockerIds` the daemon still reports after polling for up
+ * to 20 seconds; a 404 confirms one gone, any other answer keeps waiting.
+ */
+async function confirmContainersGone(
+  docker: DockerFacade,
+  dockerIds: ReadonlyArray<string>,
+): Promise<string[]> {
+  let left = [...dockerIds];
+  for (let poll = 0; poll < REMOVAL_CONFIRM_POLLS && left.length > 0; poll++) {
+    const inspected = await Promise.all(
+      left.map(async (dockerId) => {
+        const answer = await boundedDaemonCall((abortSignal) =>
+          docker.getContainer(dockerId).inspect({ abortSignal }),
+        );
+        const gone = answer.isErr() && answer.error.statusCode === 404;
+        return { dockerId, gone };
+      }),
+    );
+    left = inspected.filter((c) => !c.gone).map((c) => c.dockerId);
+    if (left.length > 0) {
+      await new Promise((resolve) => setTimeout(resolve, REMOVAL_CONFIRM_INTERVAL_MS));
+    }
+  }
+  return left;
+}
+
 const LABEL_PARENT = "cogmo.parent";
 const LABEL_DEPTH = "cogmo.depth";
 
@@ -508,6 +539,11 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     if (!row) {
       throw new Error(`resume: no DB row for docker id ${state.dockerId}`);
     }
+    // As `tryResumeByTaskId`: another instance's container may still run its
+    // execs, and boot's crash reconcile may be about to kill it.
+    if (row.instanceId !== this.#instanceId) {
+      throw new Error(`resume: container ${state.dockerId} belongs to another instance`);
+    }
     return this.#wrapSession(state);
   }
 
@@ -570,6 +606,9 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       // The first container the daemon refused stops the containers' cascade;
       // the networks and volumes are reaped all the same.
       let refused: { error: unknown } | undefined;
+      // Containers another path (the reaper, boot's crash reconcile) is still
+      // removing: the delete resolves only once each is confirmed gone.
+      const removing: string[] = [];
       for (const row of ordered) {
         if (row.status === "reaped") continue;
         const reaped = await reapContainer(this.#reapDeps(), {
@@ -582,11 +621,21 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           refused = { error: reaped.error.error };
           break;
         }
+        match(reaped.value.removal)
+          .with("removal_in_progress", () => removing.push(row.dockerId))
+          .with("gone", () => undefined)
+          .exhaustive();
       }
+      const surviving = await confirmContainersGone(this.#docker, removing);
       const unread = await this.#cascadeNetworksAndVolumes(taskId);
       // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
       // a rejection; the daemon's error is rethrown as it came, once, here.
       if (refused !== undefined) throw refused.error;
+      if (surviving.length > 0) {
+        throw new Error(
+          `cascade: task ${taskId}'s containers ${surviving.join(", ")} not confirmed gone`,
+        );
+      }
       if (unread.length > 0) {
         throw new Error(`cascade: task ${taskId}'s ${unread.join(" and ")} rows unread`);
       }

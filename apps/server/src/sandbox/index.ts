@@ -253,7 +253,7 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
   /**
    * Re-attach to an existing session via its serialized state. Pure
    * factory — verifies the underlying sandbox is still reachable, throws
-   * if it's gone. Used by orchestrators that crossed an Inngest
+   * if it's gone or another process instance started it. Used by orchestrators that crossed an Inngest
    * `step.run` boundary (which can only return JSON-serializable values,
    * not handles).
    */
@@ -278,7 +278,8 @@ export interface SandboxClient<TState extends SandboxSessionState = SandboxSessi
   /**
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
-   * handle. Used at task-failure paths and the reaper. Idempotent.
+   * handle. Used at task-failure paths and the reaper. Idempotent. Resolves
+   * only once no container of the task is left; rejects otherwise.
    */
   deleteByTaskId(taskId: string): Promise<void>;
 
