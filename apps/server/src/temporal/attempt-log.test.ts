@@ -1,6 +1,7 @@
 import { Writable } from "node:stream";
 import type { Context } from "@temporalio/activity";
 import { ActivityCancellationDetails, ApplicationFailure } from "@temporalio/common";
+import type { ActivityExecuteInput } from "@temporalio/worker";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -9,10 +10,21 @@ import { expectDefined } from "../test/assertions.js";
 import { type AttemptKeyExtractor, type AttemptKeys, logActivityAttempts } from "./attempt-log.js";
 import { heartbeating } from "./heartbeat.js";
 
-const activity = vi.hoisted(() => ({ current: null as unknown }));
+const activity = vi.hoisted(() => ({ current: null as unknown, beatRecordThrows: false }));
 
 // `heartbeating` reads the attempt's context the way the worker gives it one.
 vi.mock("@temporalio/activity", () => ({ Context: { current: () => activity.current } }));
+
+vi.mock("./heartbeat.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./heartbeat.js")>();
+  return {
+    ...actual,
+    beatRecordOf: (context: Context) => {
+      if (activity.beatRecordThrows) throw new Error("record unreadable");
+      return actual.beatRecordOf(context);
+    },
+  };
+});
 
 /** Content no line may carry: a message, a name, an address. */
 const PLANTED = "Remind Alice at alice@example.com about the lease";
@@ -25,6 +37,14 @@ interface AttemptOptions {
   cancel?: ActivityCancellationDetails | undefined;
   /** The lines, by message, whose `logger.info` call throws. */
   throwOn?: ReadonlyArray<string>;
+  /** The lines, by message, whose `logger.info` call returns a rejected promise. */
+  rejectOn?: ReadonlyArray<string>;
+  /** The calling workflow's id. */
+  workflowId?: string;
+  /** The `Context` properties whose read throws. */
+  brokenReads?: ReadonlyArray<"info" | "cancellationSignal">;
+  /** The interceptor's input, in place of one built from `args`. */
+  input?: ActivityExecuteInput;
 }
 
 interface Attempt {
@@ -36,18 +56,33 @@ interface Attempt {
   bodyRuns: () => number;
 }
 
-function fakeContext(controller: AbortController, details: { current: unknown }): Context {
+function fakeContext(
+  controller: AbortController,
+  details: { current: unknown },
+  options: AttemptOptions,
+): Context {
   const ctx = mock<Context>({
     info: mock<Context["info"]>({
       activityId: "7",
       activityType: "llmIteration",
       attempt: 2,
-      workflowExecution: { workflowId: "handle-message:wake-1", runId: "run-1" },
+      workflowType: "handleMessage",
+      workflowExecution: {
+        workflowId: options.workflowId ?? "handle-message:wake-1",
+        runId: RUN_ID,
+      },
     }),
     cancellationSignal: controller.signal,
     heartbeat: vi.fn(),
   });
   Object.defineProperty(ctx, "cancellationDetails", { get: () => details.current });
+  for (const name of options.brokenReads ?? []) {
+    Object.defineProperty(ctx, name, {
+      get: () => {
+        throw new Error(PLANTED);
+      },
+    });
+  }
   return ctx;
 }
 
@@ -63,21 +98,26 @@ function attempt(options: AttemptOptions): Attempt {
     }),
   );
   const throwOn = options.throwOn ?? [];
+  const rejectOn = options.rejectOn ?? [];
   const write = logger.info.bind(logger);
-  vi.spyOn(logger, "info").mockImplementation((fields: unknown, msg?: string) => {
+  // A plain function, not a spy: a spy handles every promise it returns, hiding an unhandled one.
+  logger.info = (fields: unknown, msg?: string) => {
     if (msg !== undefined && throwOn.includes(msg)) throw new Error("logger down");
+    if (msg !== undefined && rejectOn.includes(msg))
+      return Promise.reject(new Error("logger down"));
     write(fields, msg);
-  });
+    return undefined;
+  };
   const controller = new AbortController();
   const details = { current: undefined as unknown };
-  const ctx = fakeContext(controller, details);
+  const ctx = fakeContext(controller, details, options);
   activity.current = ctx;
   const execute = expectDefined(
     logActivityAttempts(logger, options.keys)(ctx).inbound?.execute,
     "execute",
   );
   let bodyRuns = 0;
-  const settled = execute({ args: options.args ?? [], headers: {} }, async () => {
+  const settled = execute(options.input ?? { args: options.args ?? [], headers: {} }, async () => {
     bodyRuns += 1;
     if ("cancel" in options) {
       details.current = options.cancel;
@@ -110,6 +150,7 @@ const TurnArgsSchema = z.object({ turnId: z.string(), generation: z.number() });
 
 const TURN_ID = "0193f1a2-7b3c-7d4e-8f50-6a7b8c9d0e1f";
 const CONVERSATION_ID = "0193f1a2-7b3c-7d4e-8f50-6a7b8c9d0e2a";
+const RUN_ID = "0193f1a2-7b3c-7d4e-8f50-6a7b8c9d0e3b";
 const STARTED = "activity attempt started";
 const ENDED = "activity attempt ended";
 
@@ -117,9 +158,26 @@ const IDS = {
   activityType: "llmIteration",
   activityId: "7",
   attempt: 2,
-  workflowId: "handle-message:wake-1",
-  runId: "run-1",
+  workflowType: "handleMessage",
+  runId: RUN_ID,
 };
+
+/** Waits a real macrotask, after which Node has reported any rejection left unhandled. */
+async function unhandledRejections(run: () => Promise<void>): Promise<unknown[]> {
+  vi.useRealTimers();
+  const seen: unknown[] = [];
+  const listener = (reason: unknown): void => {
+    seen.push(reason);
+  };
+  process.on("unhandledRejection", listener);
+  try {
+    await run();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    process.off("unhandledRejection", listener);
+  }
+  return seen;
+}
 
 describe("logActivityAttempts", () => {
   beforeEach(() => {
@@ -155,7 +213,7 @@ describe("logActivityAttempts", () => {
         "pid",
         "runId",
         "time",
-        "workflowId",
+        "workflowType",
       ].sort(),
     );
   });
@@ -411,5 +469,80 @@ describe("logActivityAttempts", () => {
     expect(endLine(expectDefined(runs[0])).outcome).toBe("other");
     expect(endLine(expectDefined(runs[2])).outcome).toBe("other");
     expect(endLine(expectDefined(runs[3])).failureType).toBe("other");
+  });
+
+  it("writes no workflow id, which can hold a stage slug, on either line", async () => {
+    const run = attempt({ workflowId: "gate-review-alice-smith", next: async () => undefined });
+    await run.settled;
+    expect(run.lines).toHaveLength(2);
+    expect(run.raw).not.toContain("alice");
+    for (const line of run.lines) expect(line).not.toHaveProperty("workflowId");
+  });
+
+  it("runs the activity once when reading its arguments throws", async () => {
+    const result = { kind: "final" };
+    const input = {
+      headers: {},
+      get args(): unknown[] {
+        throw new Error(PLANTED);
+      },
+    };
+    const run = attempt({ input, keys: () => ({}), next: async () => result });
+    expect(await run.settled).toBe(result);
+    expect(run.bodyRuns()).toBe(1);
+    for (const line of run.lines) expect(line).toMatchObject({ keys: "extractor_failed" });
+  });
+
+  it("counts an extractor that returns a promise as failed, and leaves no rejection unhandled", async () => {
+    // Intentionally not synchronous, as the extractor's contract requires.
+    const keys = (async () => {
+      throw new Error(PLANTED);
+    }) as unknown as AttemptKeyExtractor;
+    let run: Attempt | undefined;
+    const unhandled = await unhandledRejections(async () => {
+      run = attempt({ keys, next: async () => ({ kind: "final" }) });
+      await run.settled;
+    });
+    expect(unhandled).toEqual([]);
+    for (const line of expectDefined(run, "run").lines) {
+      expect(line).toMatchObject({ keys: "extractor_failed" });
+    }
+  });
+
+  it("leaves no rejection unhandled when the logger returns a rejected promise", async () => {
+    const result = { kind: "final" };
+    let run: Attempt | undefined;
+    const unhandled = await unhandledRejections(async () => {
+      run = attempt({ rejectOn: [STARTED, ENDED], next: async () => result });
+      expect(await run.settled).toBe(result);
+    });
+    expect(unhandled).toEqual([]);
+    expect(expectDefined(run, "run").bodyRuns()).toBe(1);
+  });
+
+  it("marks a line whose attempt reads failed: the ids, the cancellation, the beat record", async () => {
+    const ids = attempt({ brokenReads: ["info"], next: async () => ({ kind: "final" }) });
+    await ids.settled;
+    for (const line of ids.lines) expect(line).toMatchObject({ context: "read_failed" });
+
+    const cancellation = attempt({
+      brokenReads: ["cancellationSignal"],
+      next: async () => ({ kind: "final" }),
+    });
+    await cancellation.settled;
+    expect(cancellation.lines[0]).not.toHaveProperty("context");
+    expect(endLine(cancellation)).toMatchObject({ ...IDS, context: "read_failed" });
+
+    activity.beatRecordThrows = true;
+    try {
+      const beats = attempt({ next: async () => ({ kind: "final" }) });
+      await beats.settled;
+      expect(beats.lines[0]).not.toHaveProperty("context");
+      expect(endLine(beats)).toMatchObject({ ...IDS, context: "read_failed" });
+    } finally {
+      activity.beatRecordThrows = false;
+    }
+    const raw = ids.raw + cancellation.raw;
+    expect(raw).not.toContain("Alice");
   });
 });

@@ -10,13 +10,14 @@
  * `other`.
  *
  * Logging never changes how an attempt runs: whatever the extractor, the
- * result's inspection or the logger throws, the activity runs once, its result
- * is returned and its error rethrown unchanged.
+ * result's inspection or the logger throws or returns, the activity runs once,
+ * its result is returned and its error rethrown unchanged. A read of the
+ * attempt's `Context` that fails marks the line `context: "read_failed"`.
  */
 
 import type { Context } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
-import type { ActivityInterceptorsFactory } from "@temporalio/worker";
+import type { ActivityExecuteInput, ActivityInterceptorsFactory } from "@temporalio/worker";
 import type { Logger } from "pino";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -38,7 +39,11 @@ export interface AttemptKeys {
   lease?: number;
 }
 
-/** Picks an attempt's domain keys from its activity's arguments; `src/temporal/` reads none itself. */
+/**
+ * Picks an attempt's domain keys from its activity's arguments; `src/temporal/` reads none itself.
+ * It must be synchronous and total and must not mutate its input: it gets the activity's own
+ * arguments, uncopied, since a payload can be large and a copy can itself throw.
+ */
 export type AttemptKeyExtractor = (attempt: {
   activityType: string;
   attempt: number;
@@ -69,6 +74,15 @@ const KIND = /^[a-z][a-z_]{0,63}$/;
 
 type Fields = Record<string, unknown>;
 
+/** A line whose read of the attempt's `Context` failed: its ids, its cancellation or its beat record. */
+const CONTEXT_UNREAD = { context: "read_failed" } as const;
+
+/** A line whose extractor threw or answered with a promise. */
+const EXTRACTOR_FAILED = { keys: "extractor_failed" } as const;
+
+/** An extractor's answer as an object whose values are read one key at a time. */
+const AnswerSchema = z.record(z.string(), z.unknown());
+
 export function logActivityAttempts(
   logger: Logger,
   keysOf?: AttemptKeyExtractor,
@@ -76,7 +90,10 @@ export function logActivityAttempts(
   return (ctx) => ({
     inbound: {
       execute: async (input, next) => {
-        const fields = { ...total(() => idsOf(ctx), {}), ...keyFields(keysOf, ctx, input.args) };
+        const fields = {
+          ...total(() => idsOf(ctx), CONTEXT_UNREAD),
+          ...keyFields(keysOf, ctx, input),
+        };
         write(logger, fields, "activity attempt started");
         const startedAt = performance.now();
         const ended = (settlement: Fields): void =>
@@ -85,10 +102,10 @@ export function logActivityAttempts(
             {
               ...fields,
               ...settlement,
-              ...total(() => cancellationFields(ctx), {}),
+              ...total<Fields>(() => cancellationFields(ctx), CONTEXT_UNREAD),
               durationMs: Math.round(performance.now() - startedAt),
               // Present only for an activity whose work runs inside `heartbeating`.
-              ...total(() => beatRecordOf(ctx), undefined),
+              ...total<Fields | undefined>(() => beatRecordOf(ctx), CONTEXT_UNREAD),
             },
             "activity attempt ended",
           );
@@ -116,48 +133,70 @@ function total<T>(build: () => T, fallback: T): T {
   }
 }
 
-/** Writes a line; a logger that throws loses the line and nothing else. */
+/** Writes a line; a logger that throws, or returns a promise that rejects, loses the line and nothing else. */
 function write(logger: Logger, fields: Fields, msg: string): void {
   try {
-    logger.info(fields, msg);
+    // A `void` method at the type level; at run time a logger may still hand back a promise.
+    const returned: unknown = logger.info(fields, msg);
+    settleQuietly(returned);
   } catch {
     // The logger is the only channel a failed write could be reported on.
   }
 }
 
+/** Whether `value` is a thenable; reading its `then` may throw, which the caller's guard catches. */
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
+/** Gives a thenable a no-op rejection handler, so its rejection is never unhandled. */
+function settleQuietly(value: unknown): boolean {
+  if (!isThenable(value)) return false;
+  Promise.resolve(value).catch(() => undefined);
+  return true;
+}
+
 function idsOf(ctx: Context): Fields {
-  const { activityId, activityType, attempt, workflowExecution } = ctx.info;
+  const { activityId, activityType, attempt, workflowExecution, workflowType } = ctx.info;
   return {
     activityType,
     activityId,
     attempt,
-    workflowId: workflowExecution?.workflowId,
+    // The workflow id is left off: some embed a slug a model wrote.
+    workflowType,
     runId: workflowExecution?.runId,
   };
 }
 
-/** The extractor's keys whose values have their key's type; a throw reads as the `keys` marker. */
+/**
+ * The extractor's keys whose values have their key's type. A throw, or a thenable answer, reads as
+ * the `keys` marker.
+ */
 function keyFields(
   keysOf: AttemptKeyExtractor | undefined,
   ctx: Context,
-  args: ReadonlyArray<unknown>,
+  input: ActivityExecuteInput,
 ): Fields {
   if (keysOf === undefined) return {};
-  return total<Fields>(
-    () => {
-      const { activityType, attempt } = ctx.info;
-      const answer = keysOf({ activityType, attempt, args });
-      return R.pipe(
-        R.keys(KEY_SCHEMAS),
-        R.flatMap((name) => {
-          const parsed = KEY_SCHEMAS[name].safeParse(answer[name]);
-          return parsed.success ? [[name, parsed.data] as const] : [];
-        }),
-        R.fromEntries(),
-      );
-    },
-    { keys: "extractor_failed" },
-  );
+  return total<Fields>(() => {
+    const { activityType, attempt } = ctx.info;
+    const answer: unknown = keysOf({ activityType, attempt, args: input.args });
+    if (settleQuietly(answer)) return EXTRACTOR_FAILED;
+    const keys = AnswerSchema.parse(answer);
+    return R.pipe(
+      R.keys(KEY_SCHEMAS),
+      R.flatMap((name) => {
+        const parsed = KEY_SCHEMAS[name].safeParse(keys[name]);
+        return parsed.success ? [[name, parsed.data] as const] : [];
+      }),
+      R.fromEntries(),
+    );
+  }, EXTRACTOR_FAILED);
 }
 
 /** `Context.cancellationDetails`' flags in precedence order, each with the value it reads as. */
@@ -182,7 +221,10 @@ function cancellationOf(ctx: Context): Cancellation {
   return CANCELLATION_FLAGS.find(([flag]) => details[flag])?.[1] ?? "unknown";
 }
 
-/** A result's kind, unwrapping `resultActivity`'s `{ ok, value }` and `{ ok, error }`. */
+/**
+ * A result's kind, unwrapping `resultActivity`'s `{ ok, value }` and `{ ok, error }`. Matching reads
+ * the result's accessors; results are plain data this repo's own activities return.
+ */
 function outcomeOf(result: unknown): string | undefined {
   const kind = match(result)
     .with({ ok: true, value: { kind: P.select() } }, (k) => k)
