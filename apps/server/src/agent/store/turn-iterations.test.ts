@@ -204,6 +204,25 @@ describe("DrizzleTurnIterationStore", () => {
     });
   });
 
+  describe("holdIteration", () => {
+    const hold = (turnId: string, iteration: number, lease: number) =>
+      tx((trx) => store.holdIteration(trx, { turnId, iteration, lease }));
+
+    it("is held only by the lease of an open row of an open turn", async () => {
+      const { conv, turn } = await openTurn();
+      expect(await hold(turn.id, 1, 11)).toEqual({ kind: "not_found" });
+      await claim(turn.id, 1, 11);
+
+      expect(await hold(turn.id, 1, 11)).toEqual({ kind: "held" });
+      expect(await hold(turn.id, 1, 12)).toMatchObject({
+        kind: "stale",
+        iteration: { status: "open", lease: 11 },
+      });
+      await failTurn(conv.conversationId, turn.executionKey);
+      expect(await hold(turn.id, 1, 11)).toEqual({ kind: "turn_stale", status: "failed" });
+    });
+  });
+
   describe("recordIterationOutcome", () => {
     it("stores the outcome only under the lease that holds the row, once", async () => {
       const { turn } = await openTurn();

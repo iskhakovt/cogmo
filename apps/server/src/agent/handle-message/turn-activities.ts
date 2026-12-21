@@ -316,7 +316,7 @@ export interface FailTurnAndArmArgs {
 }
 
 /**
- * `turnWorkflow`'s activities, step 5 (design/turn-workflow.md → Activities).
+ * `turnWorkflow`'s activities (design/turn-workflow.md → Activities).
  * A provider failure kind out of attempts reaches the workflow as a failure
  * {@link TurnProviderFailureSchema} reads; a timeout as a `TimeoutFailure`.
  * `llmIteration`'s `stale` reaches only an attempt a larger lease superseded,

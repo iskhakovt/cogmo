@@ -498,6 +498,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     getTurnIteration: vi.fn().mockResolvedValue(undefined),
     listTurnIterations: vi.fn().mockResolvedValue([]),
     claimIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    holdIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
     recordIterationOutcome: vi.fn().mockResolvedValue({ kind: "not_found" }),
     completeIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
     insertCapIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),

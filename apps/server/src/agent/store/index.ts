@@ -420,6 +420,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly getTurnIteration = this.#turnIterations.getTurnIteration.bind(this.#turnIterations);
   readonly listTurnIterations = this.#turnIterations.listTurnIterations.bind(this.#turnIterations);
   readonly claimIteration = this.#turnIterations.claimIteration.bind(this.#turnIterations);
+  readonly holdIteration = this.#turnIterations.holdIteration.bind(this.#turnIterations);
   readonly recordIterationOutcome = this.#turnIterations.recordIterationOutcome.bind(
     this.#turnIterations,
   );

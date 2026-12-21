@@ -91,7 +91,7 @@ Other tracking docs:
 - **Language:** TypeScript on Node.js
 - **Framework:** None — raw Anthropic SDK + OpenAI SDK (for OpenAI-compatible providers); Vercel AI SDK for image generation only ([design/image-generation.md](design/image-generation.md))
 - **Memory:** Hindsight (self-hosted server + HTTP client) — PostgreSQL + pgvector managed by Hindsight
-- **Orchestration:** Temporal (self-hosted) — durable workflows, lanes, Schedules; the chat turn runs on it. Inngest (self-hosted) runs the functions the release train has not moved ([design/orchestration-temporal.md](design/orchestration-temporal.md))
+- **Orchestration:** Temporal (self-hosted) — durable workflows, lanes, Schedules; the chat turn runs on it. Inngest (self-hosted) runs `pipeline-stage-runner`, `direct-inbound` and the Telegram adapter's notice functions ([design/orchestration-temporal.md](design/orchestration-temporal.md))
 - **Interface:** Telegram (primary) and a browser web UI, adapter pattern for others
 - **Storage:** PostgreSQL via Drizzle; S3-compatible object storage for files and attachments
 - **Deployment:** one Docker image running a single Node.js process ([deploy.md](deploy.md))

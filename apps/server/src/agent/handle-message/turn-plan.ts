@@ -6,10 +6,13 @@
  * types only.
  */
 
-import { ActivityFailure, isCancellation, TimeoutFailure } from "@temporalio/workflow";
+import { TimeoutFailure } from "@temporalio/workflow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
-import { readActivityFailure } from "../../temporal/activity-failure.js";
+import {
+  readActivityFailure,
+  rethrowUnlessActivityFailure,
+} from "../../temporal/activity-failure.js";
 import type { TurnDegradeReasonValue } from "../store/schema.js";
 import type { IterationCall } from "./llm-iteration.js";
 import { type TurnFailKind, TurnProviderFailureSchema } from "./turn-activities.js";
@@ -67,9 +70,8 @@ export function shouldContinueAsNew(position: HistoryPosition, historyLimit: num
  * A pausing kind fails the turn with its kind.
  */
 export function failKindOf(error: unknown): TurnFailKind {
-  if (!isCancellation(error) && error instanceof ActivityFailure) {
-    if (error.cause instanceof TimeoutFailure) return "timed_out";
-  }
+  rethrowUnlessActivityFailure(error);
+  if (error.cause instanceof TimeoutFailure) return "timed_out";
   return readActivityFailure(error, TurnProviderFailureSchema).kind;
 }
 

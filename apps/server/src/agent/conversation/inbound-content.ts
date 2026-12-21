@@ -70,7 +70,7 @@ const InboundDocumentBlockSchema = z
 /**
  * Voice clip from a channel that supports voice messages (Telegram). Always
  * path-based — bytes are uploaded to AttachmentStore by the adapter and the
- * orchestrator transcribes inside a durable `step.run("transcribe-voice")`.
+ * turn's preparation transcribes it once, keyed on the turn's user row.
  * Storing the OGG persistently allows future re-transcription with a better
  * model and downstream observability of voice fraction. See design/voice.md.
  * `forwarded` marks a clip someone other than the user recorded; its
@@ -120,8 +120,8 @@ export interface DocumentRef {
 
 /**
  * Inbound voice reference — S3 path to OGG/Opus, needs transcription before
- * sending to LLM. The orchestrator resolves voice refs to text via a durable
- * step.run("transcribe-voice") boundary.
+ * sending to LLM. The turn's preparation resolves voice refs to text before
+ * it writes the user row.
  */
 export interface VoiceRef {
   type: "voice_ref";

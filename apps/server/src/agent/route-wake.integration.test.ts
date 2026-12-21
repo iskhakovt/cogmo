@@ -92,7 +92,7 @@ function callsOf(wakeEventId: string): RouteWakeArgs[] {
 }
 
 /** Dispatch one `inbound/ready`; resolves to its run's workflow id. */
-async function ready(data: InboundReadyData, id = `ready-${randomUUID()}`): Promise<string> {
+async function ready(data: InboundReadyData, id: string): Promise<string> {
   expect((await flow.dispatcher.emit([{ name: "inbound/ready", id, data }])).isOk()).toBe(true);
   return flowWorkflowId(routeWakeFunction.id, id);
 }
@@ -159,12 +159,12 @@ describe("route-wake", () => {
   it("reads each origin: a window event without one, a settlement and a lapse", async () => {
     const conversationId = randomUUID();
     const turnId = randomUUID();
-    const [bare, settlement, lapse] = [1, 2, 3].map(() => `ready-${randomUUID()}`);
-    scripts.set(expectDefined(bare, "bare"), [{ ok: true, value: { kind: "none" } }]);
-    scripts.set(expectDefined(settlement, "settlement"), [
-      { ok: true, value: { kind: "forwarded" } },
-    ]);
-    scripts.set(expectDefined(lapse, "lapse"), [{ ok: true, value: { kind: "deferred", turnId } }]);
+    const bare = `ready-${randomUUID()}`;
+    const settlement = `ready-${randomUUID()}`;
+    const lapse = `ready-${randomUUID()}`;
+    scripts.set(bare, [{ ok: true, value: { kind: "none" } }]);
+    scripts.set(settlement, [{ ok: true, value: { kind: "forwarded" } }]);
+    scripts.set(lapse, [{ ok: true, value: { kind: "deferred", turnId } }]);
 
     const results = await Promise.all([
       ready({ conversationId, triggerInboundId: null }, bare).then(resultOf),
@@ -182,15 +182,15 @@ describe("route-wake", () => {
       { kind: "forwarded" },
       { kind: "deferred", turnId },
     ]);
-    expect(callsOf(expectDefined(bare, "bare"))[0]?.wake).toEqual({
+    expect(callsOf(bare)[0]?.wake).toEqual({
       origin: "window",
       triggerInboundId: null,
     });
-    expect(callsOf(expectDefined(settlement, "settlement"))[0]?.wake).toEqual({
+    expect(callsOf(settlement)[0]?.wake).toEqual({
       origin: "settlement",
       turnId,
     });
-    expect(callsOf(expectDefined(lapse, "lapse"))[0]?.wake).toEqual({ origin: "cooldown_lapse" });
+    expect(callsOf(lapse)[0]?.wake).toEqual({ origin: "cooldown_lapse" });
   });
 
   it("returns a deleted conversation as its result, without failing", async () => {

@@ -3,8 +3,9 @@
  * conversation: admission's outcomes, a plain turn through the turn lane,
  * tool groups by parallel safety and retry class, the degrade sources and the
  * cap, `turn_failed` and `stale`, each provider kind out of attempts and the
- * exit that follows, deliveries out of attempts, a native cancel,
- * continue-as-new under a lowered history bound, and no content in history.
+ * exit that follows, deliveries and telemetry emits out of attempts, a native
+ * cancel and the lane's report of it, continue-as-new under a lowered history
+ * bound, and no content in history.
  * The fakes make no model call, so the file has no cassette.
  */
 
@@ -20,7 +21,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resultActivity } from "../temporal/activity.js";
 import { FLOW_CAPS, flowWorkflowId } from "../temporal/flow/dispatcher.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import { type FlowHarness, recordHistory, startFlowHarness } from "../temporal/test/harness.js";
+import {
+  type FlowHarness,
+  recordHistory,
+  startFlowHarness,
+  until,
+} from "../temporal/test/harness.js";
 import { expectDefined } from "../test/assertions.js";
 import { cooldownClearedEventId } from "./cooldown.js";
 import type { CompleteIterationVerdict } from "./handle-message/complete-iteration.js";
@@ -28,6 +34,7 @@ import type { IterationCall, LlmIterationVerdict } from "./handle-message/llm-it
 import type { PreparedTurn } from "./handle-message/prepare-turn.js";
 import type { ProviderFailureKind } from "./handle-message/provider-failure.js";
 import type { SessionStream } from "./handle-message/reply-deliveries.js";
+import { createTurnReportActivities } from "./handle-message/report-turn-failure.js";
 import type { ToolCallVerdict } from "./handle-message/tool-call.js";
 import {
   type AdmitTurnVerdict,
@@ -303,10 +310,16 @@ const activities: TurnActivities = {
 let flow: FlowHarness;
 
 beforeAll(async () => {
+  const reportActivities = createTurnReportActivities({
+    failTurnAndArm: async (args) => {
+      const written = await activities.failTurnAndArm(args);
+      return written.ok ? ok(written.value) : err(written.error);
+    },
+  });
   flow = await startFlowHarness(
-    turnFunctions().filter((fn) => fn.id === "handle-message"),
+    turnFunctions().filter((fn) => fn.id === "handle-message" || fn.id === "report-turn-failure"),
     FLOW_CAPS,
-    { activities: { ...activities } },
+    { activities: { ...activities, ...reportActivities } },
   );
 });
 
@@ -846,6 +859,49 @@ describe("turnWorkflow: the exit's other outcomes", () => {
     expect(failed.result).toEqual({ status: "failed", kind: "bad_request" });
     expect(names(failed).at(-1)).toBe("notifyTurnFailure");
   });
+
+  it("delivers, notifies and ends while the telemetry emits run out of attempts", async () => {
+    const turnId = randomUUID();
+    const delivery = randomUUID();
+    flow.inngestFaults.remaining = 1_000;
+    try {
+      const completed = await runScripted(
+        script({
+          iterations: [{ kind: "degrade", reason: "refusal" }],
+          persist: {
+            kind: "persisted",
+            replyMessageId: randomUUID(),
+            clearedCooldownEpoch: new Date(Date.now() - 5_000).toISOString(),
+            owedDeliveryIds: [delivery],
+          },
+        }),
+        "turnWorkflow",
+      );
+      expect(completed.result).toMatchObject({ status: "completed" });
+      expect(names(completed).slice(-2)).toEqual(["deliverToSession", "announceReply"]);
+
+      const failed = await runScripted(
+        script({
+          admit: { kind: "admitted", turnId, createdAt: new Date().toISOString() },
+          iterations: [{ fail: "auth" }],
+          fail: {
+            kind: "armed",
+            turnId,
+            lastErroredAt: new Date().toISOString(),
+            cooldownSeconds: 60,
+            consecutiveFailures: 1,
+            causeClass: "B",
+          },
+        }),
+        "turnWorkflow",
+      );
+      expect(failed.result).toEqual({ status: "failed", kind: "auth" });
+      expect(names(failed).at(-1)).toBe("notifyTurnFailure");
+      for (const ran of [completed, failed]) expect(emitted(ran.conversationId)).toEqual([]);
+    } finally {
+      flow.inngestFaults.remaining = 0;
+    }
+  });
 });
 
 /** Start a scripted turn, cancel it once `activity` has started, and wait for it to close. */
@@ -880,10 +936,10 @@ function expectCancelled(failure: unknown): void {
 }
 
 describe("turnWorkflow: a native cancel", () => {
-  it("fails the turn cancelled through a non-cancellable exit and ends cancelled", async () => {
+  it("fails the turn cancelled through a non-cancellable exit, leaves the notice to the lane's report and ends cancelled", async () => {
     const ran = await cancelDuring(script({ iterations: [{ kind: "block" }] }), "llmIteration");
     expectCancelled(ran.failure);
-    expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
+    expect(names(ran).slice(-2)).toEqual(["finishStream", "failTurnAndArm"]);
     expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["cancelled"]);
   });
 
@@ -894,7 +950,7 @@ describe("turnWorkflow: a native cancel", () => {
     );
     expectCancelled(ran.failure);
     expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["cancelled"]);
-    expect(names(ran).at(-1)).toBe("notifyTurnFailure");
+    expect(names(ran).at(-1)).toBe("failTurnAndArm");
   });
 
   it("rethrows a cancel that arrived while admission opened no turn, writing no exit", async () => {
@@ -904,6 +960,63 @@ describe("turnWorkflow: a native cancel", () => {
     );
     expectCancelled(ran.failure);
     expect(names(ran)).toEqual(["admitTurn"]);
+  });
+});
+
+/**
+ * Start a scripted turn through the turn lane, cancel its job once `activity`
+ * has started, and wait for the lane's report of it to close.
+ */
+async function cancelOnLane(s: Script, activity: keyof TurnActivities): Promise<{ calls: Call[] }> {
+  const conversationId = randomUUID();
+  scripts.set(conversationId, s);
+  const event = wakeEvent(conversationId);
+  expect((await flow.dispatcher.emit([event])).isOk()).toBe(true);
+  const jobId = flowWorkflowId("handle-message", event.id);
+  await until(() => ranSoFar(conversationId, activity) > 0, 15_000);
+  const job = flow.temporal.client.workflow.getHandle(jobId);
+  const { runId } = await job.describe();
+  await job.cancel();
+  const reportId = `report-turn-failure:failed:${jobId}@${runId}`;
+  await until(async () => {
+    try {
+      await flow.temporal.client.workflow.getHandle(reportId).describe();
+      return true;
+    } catch {
+      return false;
+    }
+  }, 15_000);
+  await flow.temporal.client.workflow.getHandle(reportId).result();
+  return { calls: calls.get(conversationId) ?? [] };
+}
+
+describe("turnWorkflow: a native cancel and the lane's report", () => {
+  it("sends one failure notice for a cancelled turn: the report's", async () => {
+    const turnId = randomUUID();
+    const ran = await cancelOnLane(
+      script({
+        admit: { kind: "admitted", turnId, createdAt: new Date().toISOString() },
+        iterations: [{ kind: "block" }],
+        fail: { kind: "failed", turnId },
+      }),
+      "llmIteration",
+    );
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+    expect(callsOf(ran, "notifyTurnFailure").map((c) => c.args)).toEqual([
+      { conversationId: expect.any(String), turnId },
+    ]);
+  });
+
+  it("sends no failure notice for a cancelled run that opened no turn", async () => {
+    const ran = await cancelOnLane(
+      script({ admit: { kind: "none" }, admitDelayMs: 1_000, fail: { kind: "no_turn" } }),
+      "admitTurn",
+    );
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["cancelled"]);
+    expect(callsOf(ran, "notifyTurnFailure")).toEqual([]);
   });
 });
 

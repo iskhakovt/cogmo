@@ -11,14 +11,9 @@
  * a lane report changes nothing twice. History holds ids, kinds and counts
  * only. The run's phase is readable through `turnReconcileStateQuery`. */
 
-import {
-  ActivityFailure,
-  defineQuery,
-  isCancellation,
-  proxyActivities,
-  setHandler,
-} from "@temporalio/workflow";
+import { defineQuery, proxyActivities, setHandler } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
+import { rethrowUnlessActivityFailure } from "../temporal/activity-failure.js";
 import type { CronArgs } from "../temporal/flow/types.js";
 import {
   TURN_ACTIVITY_OPTIONS,
@@ -124,7 +119,7 @@ async function deliver(delivery: OwedDelivery): Promise<{ delivered: number; fai
       .with({ kind: P.union("settled", "gone") }, () => ({ delivered: 0, failed: 0 }))
       .exhaustive();
   } catch (error) {
-    if (isCancellation(error) || !(error instanceof ActivityFailure)) throw error;
+    rethrowUnlessActivityFailure(error);
     const failed = await failDelivery(delivery);
     return match(failed)
       .with({ kind: "failed" }, () => ({ delivered: 0, failed: 1 }))

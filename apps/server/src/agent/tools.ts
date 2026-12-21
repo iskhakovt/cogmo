@@ -94,9 +94,9 @@ export interface ToolSpec {
    * The flag is part of the frozen tool table, so changing it opens a
    * `configuration` epoch in each conversation.
    *
-   * No effect when `StepRunner` is not provided (e.g. unit tests, agent loops
-   * running outside Inngest). See `design/crash-recovery.md` → Tool
-   * durability policy.
+   * No effect without a `StepRunner`: a chat turn's tool calls are
+   * activities, whose replay is `retry`'s. See `design/crash-recovery.md` →
+   * Tool durability policy.
    */
   durable?: boolean;
   /**

@@ -4,11 +4,11 @@ Which inbound messages a chat turn consumes, which turn owns them, and what wake
 
 ## Problem
 
-A turn's batch is a range of ids. The last chat reply records `messages.last_inbound_message_id`, and `load-inbound` reads every non-`pipeline` inbound of the conversation with `id > cursor` (`src/agent/handle-message/admit-turn.ts:136-144`, `src/transport/store/index.ts:808-831`). Ids are UUIDv7 generated at INSERT: they order by allocation, and rows become visible in commit order.
+A batch held as a range of ids, a cursor on the last reply with every inbound above it read as the next turn's, loses rows. Ids are UUIDv7 generated at INSERT: they order by allocation, and rows become visible in commit order.
 
-- **The late-commit strand.** An inbound that allocated a lower id and commits after a turn's `load-inbound` is below the cursor once that turn persists, and no later turn reads it. No writer prevents it: `sessions.emit` takes a `FOR SHARE` lock on its session, which conflicts with a close and not with another emit (`src/transport/namespaces/sessions.ts:160-181`, `src/transport/store/index.ts:710-724`); `dispatchScheduledFire` and `resolveBoundary` take none on the conversation (`src/agent/scheduling/dispatch-fire.ts:49-104`, `src/transport/boundary/resolve-boundary.ts:80-175`).
-- **Ownership is inferred.** Whether another reply owns a turn's inbounds is read from ranges and content: the pre-iteration check asks `isCursorAnswered` and `isCursorRebatched`; the persist transaction asks `findLastAssistantMessageByInbound` with `jsonb` equality and `isCursorRebatched`, which reads `first_inbound_message_id` (`src/agent/handle-message/is-turn-superseded.ts:28-37`, `persist-turn.ts:110-132`, `src/agent/store/transcript.ts:504-560`). They are predicate reads under REPEATABLE READ, with their residuals, and a batch sharing one inbound with another under a different cursor passes both.
-- **Other readers assume the range**: reply routing (`getSourceSessions`, `src/transport/store/index.ts:923-950`), the turn row lookup by cursor (`src/agent/store/transcript.ts:418-438`), the rejected-attachment marks (`src/agent/handle-message/mark-rejected-attachments.ts:76-81`), the idle check (`src/agent/conversation/check-conversation-idle.ts:37`).
+- **The late-commit strand.** An inbound that allocated a lower id and commits after a turn read its batch is below the cursor once that turn persists, and no later turn reads it. No writer prevents it: a session's emit takes a `FOR SHARE` lock on its session, which conflicts with a close and not with another emit, and a scheduled fire or a boundary resolution takes none on the conversation.
+- **Ownership is inferred.** Whether another reply owns a turn's inbounds is read from ranges and content, by predicate reads under REPEATABLE READ with their residuals, and a batch sharing one inbound with another under a different cursor passes them.
+- **Other readers assume the range**: reply routing, the turn row lookup, the rejected-attachment marks, the idle check.
 
 ## Options
 

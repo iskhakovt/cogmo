@@ -154,6 +154,30 @@ describe("reportTurnFailureWorkflow", () => {
     await recordHistory(flow, "report-turn-failure", workflowId, null);
   });
 
+  it("notifies and returns while the entered emit runs out of attempts", async () => {
+    const turnId = randomUUID();
+    flow.inngestFaults.remaining = 1_000;
+    try {
+      const job = await startTurn(
+        {
+          kind: "armed",
+          turnId,
+          lastErroredAt: "2026-12-21T10:00:00.000Z",
+          cooldownSeconds: 30,
+          consecutiveFailures: 1,
+          causeClass: "B",
+        },
+        "auth",
+      );
+
+      expect((await report(job)).result).toMatchObject({ kind: "armed", turnId });
+      expect(notices(job.conversationId)).toEqual([{ conversationId: job.conversationId, turnId }]);
+      expect(entered(job.conversationId)).toEqual([]);
+    } finally {
+      flow.inngestFaults.remaining = 0;
+    }
+  });
+
   it("fails a turn whose workflow died with a type that is no kind as internal", async () => {
     const turnId = randomUUID();
     const job = await startTurn(

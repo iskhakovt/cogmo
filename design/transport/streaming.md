@@ -144,57 +144,7 @@ Each adapter decides how to render `StreamEvent`s. The interface delivers typed 
 
 ## Orchestrator Changes
 
-Each LLM iteration runs inside `step.run("llm-iter<N>")` — streaming does not require leaving the durable boundary. Tokens are pushed to the delivery handle from inside the step body as they arrive; only the iteration's final content blocks are the step's return value. On an Inngest replay the cached outcome is returned without re-emitting, so the user never sees the turn re-streamed. Durable steps handle everything before and after; delivery is unified — the orchestrator calls the delivery router once, which handles both streaming and batch. (The sketch below predates the durable-iteration change and shows the loop invocation shape only; see [../crash-recovery.md](../crash-recovery.md) for the current durability map.)
-
-```typescript
-inngest.createFunction({
-  id: "handle-message",
-  triggers: [{ event: "inbound/ready" }],
-  concurrency: conversationTurnConcurrency, // env-scoped, keyed on conversationId
-}, async ({ event, step, runId }) => {
-  const { conversationId } = event.data;
-  // runId from Inngest — stable across retries of the same invocation
-
-  // ──── DURABLE: load context ────
-  const { systemPrompt, history, model, service, maxInboundId } =
-    await step.run("prepare", async () => {
-      // load conversation, inbound messages, build user turn,
-      // assemble system prompt, load history
-      // ... (existing steps collapsed)
-    });
-
-  // ──── NON-DURABLE: resolve targets + stream ────
-  const delivery = await deliveryRouter.prepare(conversationId, runId);
-
-  let result: AgentLoopResult;
-  try {
-    result = await runStreamingAgentLoop({
-      provider, model, systemPrompt, history, tools, service,
-      onEvent: (event) => delivery.push(event),
-    });
-    await delivery.finish();
-  } catch (err) {
-    await delivery.abort(err instanceof Error ? err.message : "Unknown error");
-    throw err; // re-throw for Inngest retry
-  }
-
-  // ──── DURABLE: persist ────
-  const assistantMsg = await step.run("persist", async () => {
-    return agentStore.insertMessage({
-      conversationId, role: "assistant",
-      content: result.text, lastInboundMessageId: maxInboundId,
-    });
-  });
-
-  // ──── NON-DURABLE: batch delivery ────
-  await delivery.deliverBatch(result.text);
-
-  // ──── DURABLE: notify ────
-  await fromStepTools(step, publisher).sendEvent("send-response", responseReady.create({
-    conversationId, messageId: assistantMsg.id,
-  }));
-});
-```
+A chat turn streams from its activities: each `llmIteration` pushes tokens to the turn's stream handle as they arrive and stores only the iteration's outcome, `finishStream` closes the key and reports what each session was shown, `persistTurn` writes the reply with its delivery rows, and `deliverToSession` sends what the stream didn't cover ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)). An agentic pipeline stage, an Inngest function, runs the loop inside its steps and delivers through the router itself, as below.
 
 **`response/ready` is now a notification, not a delivery trigger.** It signals that the response is persisted — consumed by the Observer (correction extraction), metrics, logging. No per-channel respond functions needed.
 

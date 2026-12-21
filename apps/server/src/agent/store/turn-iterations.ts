@@ -92,6 +92,10 @@ export type ClaimIterationOutcome =
   | { kind: "out_of_order"; previous: TurnIteration["status"] | null }
   | GuardMiss;
 
+/** {@link TurnIterationStore.holdIteration}'s answer. */
+export type IterationHold =
+  { kind: "held" } | { kind: "stale"; iteration: TurnIteration } | GuardMiss;
+
 /** A guarded write on a tool call. `iteration_stale`: the iteration is not `awaiting_tools`. */
 export type ToolCallTransition =
   | { kind: "transitioned"; toolResult: TurnToolResult }
@@ -168,6 +172,18 @@ export interface TurnIterationStore {
     tx: Transaction,
     args: { turnId: string; iteration: number; lease: number },
   ): Promise<ClaimIterationOutcome>;
+
+  /**
+   * Whether `lease` holds iteration `iteration` of an open turn, writing
+   * nothing: the turn, then the row, read `FOR SHARE`, so a Fail or a larger
+   * lease's claim committed after the caller's snapshot raises `40001`, and
+   * one that comes later waits for the caller's commit. `stale` carries the
+   * row as found.
+   */
+  holdIteration(
+    tx: Transaction,
+    args: { turnId: string; iteration: number; lease: number },
+  ): Promise<IterationHold>;
 
   /**
    * `open` → the verdict, `WHERE status = 'open' AND lease = lease`; an
@@ -425,6 +441,25 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
       .returning();
     if (claimed !== undefined) return { kind: "claimed", iteration: rowToIteration(claimed) };
     return { kind: "stale", iteration: await this.#iteration(tx, turnId, iteration) };
+  }
+
+  async holdIteration(
+    tx: Transaction,
+    args: { turnId: string; iteration: number; lease: number },
+  ): Promise<IterationHold> {
+    const { turnId, iteration, lease } = args;
+    const miss = await this.#openTurn(tx, turnId);
+    if (miss !== null) return miss;
+    const [row] = await tx
+      .select()
+      .from(turnIterations)
+      .where(iterationKey(turnId, iteration))
+      .for("share");
+    if (row === undefined) return { kind: "not_found" };
+    const found = rowToIteration(row);
+    return found.status === "open" && found.lease === lease
+      ? { kind: "held" }
+      : { kind: "stale", iteration: found };
   }
 
   async recordIterationOutcome(

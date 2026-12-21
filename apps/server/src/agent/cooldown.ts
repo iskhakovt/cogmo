@@ -35,7 +35,7 @@ export function nextCooldownState(prior: CooldownState | null, now: Date): Coold
 
 /**
  * `true` when the conversation is in the Open state — an inbound should
- * skip `handle-message`'s main flow and get a terse in-cooldown reply.
+ * open no turn and get a terse in-cooldown reply.
  * Once the cooldown elapses (Half-open), the predicate returns `false`
  * and the next inbound runs as a normal probe turn.
  */

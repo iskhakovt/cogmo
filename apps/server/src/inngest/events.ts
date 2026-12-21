@@ -111,8 +111,7 @@ export const conversationDegraded = eventType("conversation/degraded", {
  * Discriminator for `conversation/cooldown/entered.causeClass`.
  * Matches `design/agent-resilience.md` → Failure taxonomy:
  *  - `"A"` — transport/infra transient that exhausted its retries.
- *  - `"B"` — provider-permanent / non-retriable (rewrapped as
- *    `NonRetriableError` upstream).
+ *  - `"B"` — provider-permanent: a provider failure no retry fixes.
  *  - `"invariant"` — history-invariant violation.
  *  - `"bug"` — programmer-bug exception or otherwise unclassified.
  *

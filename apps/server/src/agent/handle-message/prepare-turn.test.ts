@@ -18,6 +18,7 @@ import {
   turnPreparation,
 } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
+import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { profiles } from "../store/schema.js";
 import { buildTurnInputs, prepareTurn } from "./prepare-turn.js";
@@ -283,6 +284,22 @@ describe("prepareTurn", () => {
     const prepared = await prepareTurn(prep.deps, { turnId });
 
     expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    expect(prep.countTokens).not.toHaveBeenCalled();
+    await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0 });
+  });
+
+  it("fails a turn whose rows were deleted before its user row rows_deleted, writing no row", async () => {
+    const prep = await turnPreparation(tx);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 1");
+    await db.delete(inboundMessages);
+
+    const prepared = await prepareTurn(prep.deps, { turnId });
+
+    expect(prepared).toEqual(ok({ kind: "turn_failed" }));
+    expect(await tx((trx) => store.getTurn(trx, turnId))).toMatchObject({
+      status: "failed",
+      failureKind: "rows_deleted",
+    });
     expect(prep.countTokens).not.toHaveBeenCalled();
     await expect(preparationRowCounts(db)).resolves.toMatchObject({ messages: 0 });
   });

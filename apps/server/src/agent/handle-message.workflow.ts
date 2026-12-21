@@ -9,11 +9,12 @@
  * A failure out of attempts, a terminal provider kind among them, runs the
  * exit (design/turn-workflow.md → Failure exit and cooldown ordering):
  * `finishStream(failed)`, whose own failure is logged; Fail inside
- * `CancellationScope.nonCancellable`, retried without limit; the `entered`
- * emit when it armed the cooldown; the failure notice per the kind table; and
- * a `failed` result, so the lane reports nothing. A pausing kind fails the
- * turn with its kind. The workflow's own cancellation is an abandon with kind
- * `cancelled`, its exit non-cancellable, and is rethrown.
+ * `CancellationScope.nonCancellable`, retried without limit; the failure
+ * notice per the kind table; the `entered` telemetry when Fail armed the
+ * cooldown; and a `failed` result, so the lane reports nothing. A pausing
+ * kind fails the turn with its kind. The workflow's own cancellation is an
+ * abandon with kind `cancelled`, its exit non-cancellable, and is rethrown;
+ * its notice is the lane report's, which every cancelled job gets.
  *
  * The phase is readable through `turnStateQuery`. A run continues as new at
  * an iteration boundary once the server suggests it or the history passes
@@ -46,6 +47,7 @@ import {
   cooldownEnteredEventId,
 } from "./cooldown.js";
 import {
+  TELEMETRY_EMIT_OPTIONS,
   TOOL_CALL_OPTIONS,
   TURN_ACTIVITY_OPTIONS,
   TURN_LOCAL_ACTIVITY_OPTIONS,
@@ -103,13 +105,7 @@ const toolCallBy = R.mapValues(
   (options) => proxyActivities<TurnActivities>(options).toolCall,
 );
 
-const { emit } = proxyActivities<FlowActivities>({
-  startToCloseTimeout: "30s",
-  retry: { initialInterval: "1s", maximumInterval: "30s", maximumAttempts: Infinity },
-});
-
-/** A turn's wall-clock bound from its admission (design/turn-workflow.md → Pauses). */
-const PAUSE_CEILING_MS = 24 * 60 * 60 * 1000;
+const { emit: emitTelemetry } = proxyActivities<FlowActivities>(TELEMETRY_EMIT_OPTIONS);
 
 /** History events past which a run continues as new at its next iteration boundary. */
 const TURN_HISTORY_LIMIT = 8_000;
@@ -127,7 +123,7 @@ export type TurnPhase =
       step: "stream" | "targets" | "persist" | "deliver" | "announce";
     }
   | { kind: "failing"; turnId: string | null; failureKind: TurnFailKind }
-  | { kind: "done"; outcome: "skipped" | "completed" | "failed" };
+  | { kind: "done"; outcome: TurnWorkflowResult["status"] };
 
 export const turnStateQuery = defineQuery<TurnPhase>("turnState");
 
@@ -135,10 +131,7 @@ export const turnStateQuery = defineQuery<TurnPhase>("turnState");
 export interface TurnCarry {
   turnId: string;
   nextIteration: number;
-  /** The pause ceiling, epoch milliseconds, fixed at admission. */
-  deadline: number;
   generation: number;
-  prepared: { voice: boolean };
 }
 
 /**
@@ -231,15 +224,7 @@ export async function runTurn(
     .with({ kind: "result" }, async (r) => r.result)
     .with({ kind: "fail" }, ({ failKind }) => exit(run, failKind))
     .exhaustive();
-  run.phase = {
-    kind: "done",
-    outcome: match(result.status)
-      .returnType<"skipped" | "completed" | "failed">()
-      .with("skipped", () => "skipped")
-      .with("completed", () => "completed")
-      .with("superseded", "failed", () => "failed")
-      .exhaustive(),
-  };
+  run.phase = { kind: "done", outcome: result.status };
   // A result returned after a cancel request would swallow it.
   if (CancellationScope.current().consideredCancelled) {
     throw new CancelledFailure("turn cancelled");
@@ -322,7 +307,7 @@ async function admitAndPrepare(run: Run): Promise<Ended> {
       }
       return done({ status: "skipped", reason: "cooldown" });
     })
-    .with({ kind: "admitted" }, async ({ turnId, createdAt }) => {
+    .with({ kind: "admitted" }, async ({ turnId }) => {
       run.turnId = turnId;
       const decided = await decide(run, turnId);
       return match(decided)
@@ -334,14 +319,8 @@ async function admitAndPrepare(run: Run): Promise<Ended> {
           return match(prepared)
             .returnType<Promise<Ended>>()
             .with({ kind: "turn_failed" }, async () => superseded(turnId))
-            .with({ kind: "prepared" }, ({ voice }) =>
-              iterate(run, {
-                turnId,
-                nextIteration: 1,
-                deadline: Date.parse(createdAt) + PAUSE_CEILING_MS,
-                generation,
-                prepared: { voice },
-              }),
+            .with({ kind: "prepared" }, () =>
+              iterate(run, { turnId, nextIteration: 1, generation }),
             )
             .exhaustive();
         })
@@ -507,7 +486,7 @@ async function degradeAndFinish(
   return finish(run, turnId, reason);
 }
 
-/** The ending: close the stream, persist the reply and its deliveries, then emit, deliver and announce. */
+/** The ending: close the stream, persist the reply and its deliveries, deliver and announce it, then its telemetry. */
 async function finish(
   run: Run,
   turnId: string,
@@ -525,9 +504,6 @@ async function finish(
     .with(
       { kind: "persisted" },
       async ({ replyMessageId, clearedCooldownEpoch, owedDeliveryIds }) => {
-        const events = endingEvents(run, { turnId, clearedCooldownEpoch, degraded });
-        // Telemetry after the commit: an event refused is logged, the reply stands.
-        if (events.length > 0) await bestEffort(run, "emit", () => emit(events));
         run.phase = { kind: "finishing", turnId, step: "deliver" };
         for (const deliveryId of owedDeliveryIds) {
           const delivery = { deliveryId, conversationId: run.conversationId, turnId };
@@ -552,6 +528,9 @@ async function finish(
             )
             .exhaustive();
         });
+        // Telemetry after the reply: out of attempts it is logged, and the reply stands.
+        const events = endingEvents(run, { turnId, clearedCooldownEpoch, degraded });
+        if (events.length > 0) await bestEffort(run, "emit", () => emitTelemetry(events));
         return done({ status: "completed", turnId, replyMessageId });
       },
     )
@@ -618,7 +597,15 @@ async function closeFailedStream(run: Run): Promise<void> {
 /** Whom the exit's failure notice names, or that it sends none. */
 type Notice = { kind: "owed"; turnId: string | null } | { kind: "none" };
 
-/** Fail with `kind`, then what an armed cooldown and the kind owe. Its callers run it non-cancellable. */
+/** Fail's `entered` telemetry, for an arming Fail. */
+type Entered = FlowEventOf<"conversation/cooldown/entered">;
+
+/**
+ * Fail with `kind`, then the failure notice the kind owes, then an armed
+ * cooldown's telemetry. A `cancelled` exit sends no notice: the lane reports
+ * every cancelled job, and the report sends it. Its callers run it
+ * non-cancellable.
+ */
 async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
   const { conversationId, executionKey } = run;
   run.phase = { kind: "failing", turnId: run.turnId, failureKind: kind };
@@ -628,53 +615,52 @@ async function writeExit(run: Run, kind: TurnFailKind): Promise<void> {
     log.warn("turn: conversation not found at the exit", { conversationId, kind });
     return;
   }
-  const notice = await match(written.value)
-    .returnType<Promise<Notice>>()
-    .with({ kind: "armed" }, async (armed) => {
-      await emit([
-        {
-          name: "conversation/cooldown/entered",
-          id: cooldownEnteredEventId(writeKey),
-          data: {
-            conversationId,
-            runId: executionKey,
-            lastErroredAt: armed.lastErroredAt,
-            cooldownSeconds: armed.cooldownSeconds,
-            consecutiveFailures: armed.consecutiveFailures,
-            causeClass: armed.causeClass,
-          },
+  const [notice, entered] = match(written.value)
+    .returnType<[Notice, Entered | null]>()
+    .with({ kind: "armed" }, (armed) => [
+      { kind: "owed", turnId: run.turnId ?? armed.turnId },
+      {
+        name: "conversation/cooldown/entered",
+        id: cooldownEnteredEventId(writeKey),
+        data: {
+          conversationId,
+          runId: executionKey,
+          lastErroredAt: armed.lastErroredAt,
+          cooldownSeconds: armed.cooldownSeconds,
+          consecutiveFailures: armed.consecutiveFailures,
+          causeClass: armed.causeClass,
         },
-      ]);
-      return { kind: "owed", turnId: run.turnId ?? armed.turnId };
-    })
-    .with({ kind: "failed" }, async (failed) => ({
-      kind: "owed",
-      turnId: run.turnId ?? failed.turnId,
-    }))
+      },
+    ])
+    .with({ kind: "failed" }, (failed) => [
+      { kind: "owed", turnId: run.turnId ?? failed.turnId },
+      null,
+    ])
     // The admitted turn, if admission returned one; none when it never did.
-    .with({ kind: "no_turn" }, async () => ({ kind: "owed", turnId: run.turnId }))
-    .with({ kind: "settled" }, async (settled) => {
+    .with({ kind: "no_turn" }, () => [{ kind: "owed", turnId: run.turnId }, null])
+    .with({ kind: "settled" }, (settled) => {
       log.info("turn: already terminal at the exit", {
         conversationId,
         turnId: settled.turnId,
         status: settled.status,
       });
-      return { kind: "none" };
+      return [{ kind: "none" }, null];
     })
-    .with({ kind: "superseded" }, async () => {
+    .with({ kind: "superseded" }, () => {
       log.info("turn: exit write superseded", { conversationId, kind });
-      return { kind: "none" };
+      return [{ kind: "none" }, null];
     })
     .exhaustive();
   await match(notice)
     .with({ kind: "none" }, async () => undefined)
     .with({ kind: "owed" }, async ({ turnId }) => {
-      if (!owesFailureNotice(kind)) return;
+      if (!owesFailureNotice(kind) || kind === "cancelled") return;
       await bestEffort(run, "notifyTurnFailure", () =>
         notifyTurnFailure({ conversationId, turnId }),
       );
     })
     .exhaustive();
+  if (entered !== null) await bestEffort(run, "emit", () => emitTelemetry([entered]));
 }
 
 /**

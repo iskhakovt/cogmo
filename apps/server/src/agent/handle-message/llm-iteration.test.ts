@@ -665,6 +665,53 @@ describe("llmIteration", () => {
     },
   );
 
+  it("marks nothing rejected once cancelled after the refusal", async () => {
+    const prep = await turnPreparation(tx);
+    const photo = "inbound/photo.jpg";
+    const { turnId } = await preparedTurn(db, tx, prep, [
+      { type: "image", path: photo, mediaType: "image/jpeg" },
+    ]);
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const gate = { armed: false };
+    // biome-ignore lint/correctness/useYield: a stream that fails before its first frame
+    const { provider } = scripted(async function* () {
+      gate.armed = true;
+      throw Object.assign(new Error("the provider said something private"), { status: 400 });
+    });
+    const d: LlmIterationDeps = {
+      ...deps(prep, provider, streams().router),
+      runInTx: async (cb) => {
+        if (gate.armed) controller.abort(reason);
+        return tx(cb);
+      },
+    };
+
+    await expect(cancellable(d, turnId, controller)).rejects.toBe(reason);
+    await expect(
+      tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, [photo])),
+    ).resolves.toEqual([]);
+  });
+
+  it("marks nothing rejected once a larger lease holds the iteration", async () => {
+    const prep = await turnPreparation(tx);
+    const photo = "inbound/photo.jpg";
+    const { turnId } = await preparedTurn(db, tx, prep, [
+      { type: "image", path: photo, mediaType: "image/jpeg" },
+    ]);
+    const { provider } = scripted(async function* () {
+      await tx((trx) => store.claimIteration(trx, { turnId, iteration: 1, lease: 12 }));
+      throw Object.assign(new Error("the provider said something private"), { status: 400 });
+    });
+
+    const result = await run(deps(prep, provider, streams().router), turnId, 1, 11);
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "stale" });
+    await expect(
+      tx((trx) => transportStore.listRejectedAttachmentOriginals(trx, [photo])),
+    ).resolves.toEqual([]);
+  });
+
   it("marks nothing rejected for a refusal after the first iteration", async () => {
     const prep = await turnPreparation(tx);
     const photo = "inbound/photo.jpg";

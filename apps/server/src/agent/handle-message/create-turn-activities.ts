@@ -12,12 +12,10 @@
 
 import { Context } from "@temporalio/activity";
 import type { Result } from "neverthrow";
-import { match } from "ts-pattern";
 import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { resultActivity } from "../../temporal/activity.js";
 import { heartbeating } from "../../temporal/heartbeat.js";
-import type { TransportStore } from "../../transport/store/index.js";
 import { announceReply } from "./announce-reply.js";
 import { type CompleteIterationDeps, completeIteration } from "./complete-iteration.js";
 import { type DegradedReplyDeps, degradedReply } from "./degraded-reply.js";
@@ -27,7 +25,7 @@ import { type FinishStreamDeps, finishStream } from "./finish-stream.js";
 import { type LlmIterationDeps, llmIteration } from "./llm-iteration.js";
 import { type LoadTurnFlagsDeps, loadTurnFlags } from "./load-turn-flags.js";
 import { type NotifyTurnDeps, notifyInCooldown, notifyTurnFailure } from "./notify-turn.js";
-import { type PersistTurnRowsDeps, persistTurnRows } from "./persist-turn-rows.js";
+import { type PersistTurnDeps, persistTurn } from "./persist-turn.js";
 import { type PrepareTurnDeps, prepareTurn } from "./prepare-turn.js";
 import { type ResolveReplyTargetsDeps, resolveReplyTargets } from "./resolve-reply-targets.js";
 import { type ToolCallDeps, toolCall } from "./tool-call.js";
@@ -37,8 +35,6 @@ import type {
   ConversationNotFound,
   FailTurnAndArmArgs,
   FailTurnVerdict,
-  PersistTurnArgs,
-  PersistTurnVerdict,
   PrepareTurnArgs,
   TurnActivities,
 } from "./turn-activities.js";
@@ -60,7 +56,6 @@ export interface TurnActivityEdges {
   failTurn(args: FailTurnAndArmArgs): Promise<Result<FailTurnVerdict, ConversationNotFound>>;
   /** What `announceReply` publishes `response/ready` through. */
   publisher: EventPublisher;
-  transportStore: Pick<TransportStore, "listOwedReplyDeliveries">;
 }
 
 /**
@@ -75,7 +70,7 @@ export type TurnActivityDeps = PrepareTurnDeps &
   DegradedReplyDeps &
   FinishStreamDeps &
   ResolveReplyTargetsDeps &
-  PersistTurnRowsDeps &
+  PersistTurnDeps &
   DeliverOwedReplyDeps &
   FailDeliveryDeps &
   LoadTurnFlagsDeps &
@@ -173,31 +168,4 @@ function lease(generation: number): number {
     throw new RangeError(`turn activity: attempt ${attempt} takes no lease`);
   }
   return 10 * generation + attempt;
-}
-
-/**
- * Complete, then the reply's delivery rows still `owed`, in the order the
- * workflow delivers them: on a replay of a committed Complete too, so a retry
- * after a lost result still delivers what the first attempt owed.
- */
-async function persistTurn(
-  deps: TurnActivityDeps,
-  args: PersistTurnArgs,
-): Promise<PersistTurnVerdict> {
-  const persisted = await persistTurnRows(deps, args);
-  return match(persisted)
-    .returnType<Promise<PersistTurnVerdict>>()
-    .with({ kind: "persisted" }, async ({ replyMessageId, clearedCooldownEpoch }) => {
-      const owed = await deps.runInTx((tx) =>
-        deps.transportStore.listOwedReplyDeliveries(tx, replyMessageId),
-      );
-      return {
-        kind: "persisted",
-        replyMessageId,
-        clearedCooldownEpoch,
-        owedDeliveryIds: owed.map(({ id }) => id),
-      };
-    })
-    .with({ kind: "turn_failed" }, async () => ({ kind: "turn_failed" }))
-    .exhaustive();
 }

@@ -52,7 +52,7 @@ const USAGE = { inputTokens: 10, outputTokens: 5 };
 const heartbeat = vi.fn<() => void>();
 
 /** Run what follows as attempt `n` of an activity, cancelled through `controller`. */
-function asAttempt(n: number, controller = new AbortController()): void {
+function asAttempt(n: number, controller: AbortController): void {
   const context = mock<Context>({ info: { attempt: n }, heartbeat });
   // Defined after the mock is built, so the signal stays the real one: the
   // mock would wrap a default in a proxy, which `AbortSignal.any` refuses.
@@ -170,32 +170,32 @@ describe("createTurnActivities", () => {
       return result;
     };
 
-    asAttempt(1);
+    asAttempt(1, new AbortController());
     expect(record(await a.prepareTurn({ turnId }))).toEqual({
       ok: true,
       value: { kind: "prepared", voice: false },
     });
 
-    asAttempt(2);
+    asAttempt(2, new AbortController());
     expect(record(await a.llmIteration({ turnId, iteration: 1, generation: 0 }))).toEqual({
       ok: true,
       value: { kind: "tools", calls: [{ position: 0, parallelSafe: false, retry: "safe" }] },
     });
     expect(await iterationLease(turnId, 1)).toBe(2);
 
-    asAttempt(1);
+    asAttempt(1, new AbortController());
     expect(record(await a.toolCall({ turnId, iteration: 1, position: 0, generation: 0 }))).toEqual({
       kind: "ok",
     });
     expect(await toolLease(turnId)).toBe(1);
 
-    asAttempt(3);
+    asAttempt(3, new AbortController());
     expect(record(await a.completeIteration({ turnId, iteration: 1, generation: 0 }))).toEqual({
       kind: "continue",
     });
 
     // A later generation's first attempt holds a lease above every lease of the one before.
-    asAttempt(1);
+    asAttempt(1, new AbortController());
     expect(record(await a.llmIteration({ turnId, iteration: 2, generation: 1 }))).toEqual({
       ok: true,
       value: { kind: "final" },
@@ -250,7 +250,7 @@ describe("createTurnActivities", () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const turn = await boundTurn(says("unused"));
-    asAttempt(1);
+    asAttempt(1, new AbortController());
     expect(await turn.activities.prepareTurn({ turnId: turn.turnId })).toMatchObject({ ok: true });
     heartbeat.mockClear();
     const slow = mockProvider({
@@ -290,7 +290,7 @@ describe("createTurnActivities", () => {
     "throws llmIteration's HTTP $status as $kind, carrying none of the provider's text",
     async ({ status, kind, nonRetryable }) => {
       const turn = await boundTurn({ error: Object.assign(new Error(MARKER), { status }) });
-      asAttempt(1);
+      asAttempt(1, new AbortController());
       await turn.activities.prepareTurn({ turnId: turn.turnId });
 
       const failure = await failureOf(
@@ -310,7 +310,7 @@ describe("createTurnActivities", () => {
     async ({ status, kind, nonRetryable }) => {
       const turn = await boundTurn();
       turn.countTokens.mockRejectedValue(Object.assign(new Error(MARKER), { status }));
-      asAttempt(1);
+      asAttempt(1, new AbortController());
 
       const failure = await failureOf(turn.activities.prepareTurn({ turnId: turn.turnId }));
 
@@ -321,7 +321,7 @@ describe("createTurnActivities", () => {
 
   it("returns llmIteration's stale as an outcome for an attempt a larger lease superseded", async () => {
     const turn = await boundTurn(says("unused"));
-    asAttempt(1);
+    asAttempt(1, new AbortController());
     await turn.activities.prepareTurn({ turnId: turn.turnId });
     await tx((trx) => store.claimIteration(trx, { turnId: turn.turnId, iteration: 1, lease: 15 }));
 
@@ -347,9 +347,9 @@ describe("createTurnActivities", () => {
 
   it("refuses an attempt past the ninth, which would take the next generation's lease", async () => {
     const turn = await boundTurn(says("unused"));
-    asAttempt(1);
+    asAttempt(1, new AbortController());
     await turn.activities.prepareTurn({ turnId: turn.turnId });
-    asAttempt(10);
+    asAttempt(10, new AbortController());
 
     await expect(
       turn.activities.llmIteration({ turnId: turn.turnId, iteration: 1, generation: 0 }),

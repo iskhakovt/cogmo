@@ -822,10 +822,10 @@ export interface ToolHistorySummary {
  * message array, keyed by tool name.
  *
  * Derives from the message array rather than maintaining a separate
- * counter — Inngest function replay re-executes everything outside
- * `step.run` from the top, so a closure-held counter would silently
- * reset mid-turn. Scanning the already-built message array reflects
- * the actual current state regardless of replay topology. See
+ * counter — a replay rebuilds the loop from stored rows or step results,
+ * so a closure-held counter would silently reset mid-turn. Scanning the
+ * already-built message array reflects the actual current state regardless
+ * of replay topology. See
  * `design/agent-resilience.md` → "Implementation note: derive, don't
  * store".
  *

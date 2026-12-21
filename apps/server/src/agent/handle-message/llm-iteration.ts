@@ -477,10 +477,12 @@ function settledOutcome(held: Ownership): IterationOutcome | null {
 }
 
 /**
- * A provider failure as the attempt returns it, once the rows say no other
- * attempt settled the iteration. A 400 or 413 on the turn's first iteration
- * marks the originals its rows carried rejected first, so the next turn sends
- * their placeholders (design/transport/attachments.md → Rejected attachments).
+ * A provider failure as the attempt returns it, while this lease holds the
+ * iteration of an open turn; otherwise what the rows hold. A 400 or 413 on
+ * the turn's first iteration marks the originals its rows carried rejected,
+ * in the transaction that finds the lease holding and refused once the
+ * attempt has seen its cancellation, so the next turn sends their
+ * placeholders (design/transport/attachments.md → Rejected attachments).
  */
 async function failed(
   deps: LlmIterationDeps,
@@ -490,24 +492,25 @@ async function failed(
   failure: { kind: ProviderFailureKind; status: number | null },
   turnLogger: Logger,
 ): Promise<IterationOutcome> {
-  const answer = settledOutcome(await ownership(deps, args, tools));
-  if (answer !== null) return answer;
-  turnLogger.warn({ kind: failure.kind, status: failure.status }, "the turn's iteration failed");
+  const { turnId, iteration, lease } = args;
   const rejection =
     failure.status === null
       ? null
-      : rejectionOf({ status: failure.status, step: llmIterStepId(args.iteration) });
-  if (rejection !== null) {
-    const marked = await deps.runInTx((tx) =>
-      markTurnOriginals(tx, deps, {
-        conversationId: turn.conversationId,
-        executionKey: turn.executionKey,
-        rejection,
-      }),
-    );
-    if (marked > 0) {
-      turnLogger.info({ rejection, marked }, "the provider refused the turn's attachments");
-    }
+      : rejectionOf({ status: failure.status, step: llmIterStepId(iteration) });
+  const marked = await writeUnlessCancelled(deps.runInTx, args.signal, async (tx) => {
+    const held = await deps.agentStore.holdIteration(tx, { turnId, iteration, lease });
+    if (held.kind !== "held") return null;
+    if (rejection === null) return 0;
+    return markTurnOriginals(tx, deps, {
+      conversationId: turn.conversationId,
+      executionKey: turn.executionKey,
+      rejection,
+    });
+  });
+  if (marked === null) return settledOrStale(deps, args, tools);
+  turnLogger.warn({ kind: failure.kind, status: failure.status }, "the turn's iteration failed");
+  if (marked > 0) {
+    turnLogger.info({ rejection, marked }, "the provider refused the turn's attachments");
   }
   return err({ kind: failure.kind });
 }

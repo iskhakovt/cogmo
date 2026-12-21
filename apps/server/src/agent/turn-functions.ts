@@ -7,7 +7,7 @@
  * file and is exported from `temporal/workflows.ts`.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
 
 /** The turn function's id, which prefixes every turn workflow's id (its execution key). */
@@ -50,7 +50,8 @@ export function turnFunctions(): RegisteredFunction[] {
         key: (data) =>
           match(data.event)
             .with({ name: "turn/wake" }, ({ data: wake }) => wake.conversationId)
-            .otherwise(() => data.jobId),
+            .with({ name: P.not("turn/wake") }, () => data.jobId)
+            .exhaustive(),
         limit: 1,
       },
     }),

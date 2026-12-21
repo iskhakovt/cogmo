@@ -152,7 +152,7 @@ Every `messages` row carries `profile_id` and `model` — both NOT NULL, both st
 
 **Why both:** profiles can be switched mid-conversation (`/profile switch coder` updates `conversations.profile_id` for future turns), and `profile.model` can be edited independently (`/model claude-opus-4-6`). Storing only `conversations.profile_id` would lose the historical profile; storing only the profile would lose the historical model. Both are needed to answer "what was active for this turn?".
 
-**Snapshot semantic:** at turn-start the orchestrator reads `conversations.profile_id` and resolves `profile.model`. That `(profile_id, model)` pair is the turn snapshot, stamped on every row produced by the turn — user batch, intermediate assistant, tool_result, final assistant. All share the same stamp. This makes the invariant trivially NOT NULL on every row regardless of role.
+**Snapshot semantic:** at turn-start the orchestrator reads `conversations.profile_id` and resolves `profile.model`. That `(profile_id, model)` pair is the turn snapshot, stamped on every row produced by the turn — user batch, intermediate assistant, tool_result, final assistant. All share the same stamp, except after a switch between two attempts of a turn's preparation ([turn-workflow.md → Failure modes](../turn-workflow.md#failure-modes)). This makes the invariant trivially NOT NULL on every row regardless of role.
 
 **Switch effective time:** profile and model changes take effect on the *next* turn. In-flight turns and running compactions finish on their existing snapshot. A `/profile switch` issued mid-turn updates `conversations.profile_id` but the running turn keeps stamping its original snapshot; the next turn picks up the new value.
 

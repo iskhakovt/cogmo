@@ -200,31 +200,44 @@ async function replay(
     .with({ status: "open" }, async (open) => {
       const turn = await admittedTurn(tx, deps, open);
       if (turn.rows.length > 0) return decided({ kind: "admitted", turn });
-      const failed = await deps.turnStore.failTurn(tx, locked, open.executionKey, "rows_deleted");
-      return match(failed)
-        .returnType<Promise<Result<Decided, AdmitWakeError>>>()
-        .with({ kind: "transitioned" }, async ({ turn: emptied }) =>
-          match(emptied.settlementWake)
-            .returnType<Promise<Result<Decided, AdmitWakeError>>>()
-            .with("owed", async () => {
-              const outcomes = await deps.owedEvents.record(tx, [
-                buildTurnSettledEvent({
-                  conversationId: emptied.conversationId,
-                  turnId: emptied.id,
-                }),
-              ]);
-              return ok({ admission: { kind: "none" }, recorded: 1, refused: refusedOf(outcomes) });
-            })
-            .with("none", "consumed", "redriven", async () => decided({ kind: "none" }))
-            .exhaustive(),
-        )
-        .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
-          // The conversation write holds the open turn open for the transaction.
-          throw new Error(`admission: Fail of emptied turn ${open.id} read ${kind}`);
-        })
-        .exhaustive();
+      const emptied = await failEmptiedTurn(tx, deps, locked, open);
+      return ok({ admission: { kind: "none" }, ...emptied });
     })
     .with({ status: "completed" }, { status: "failed" }, async () => decided({ kind: "settled" }))
+    .exhaustive();
+}
+
+/**
+ * An open turn none of whose rows is left, every one deleted with its
+ * channel, failed `rows_deleted` in `tx` behind the conversation write,
+ * recording the settlement wake when rows were deferred to it. The caller
+ * wakes the relay after the commit for what it recorded.
+ */
+export async function failEmptiedTurn(
+  tx: Transaction,
+  deps: { turnStore: Pick<TurnStore, "failTurn">; owedEvents: Pick<OwedEventStore, "record"> },
+  locked: LockedConversation,
+  open: Turn,
+): Promise<{ recorded: number; refused: ReturnType<typeof refusedOf> }> {
+  const failed = await deps.turnStore.failTurn(tx, locked, open.executionKey, "rows_deleted");
+  return match(failed)
+    .returnType<Promise<{ recorded: number; refused: ReturnType<typeof refusedOf> }>>()
+    .with({ kind: "transitioned" }, async ({ turn: emptied }) =>
+      match(emptied.settlementWake)
+        .returnType<Promise<{ recorded: number; refused: ReturnType<typeof refusedOf> }>>()
+        .with("owed", async () => {
+          const outcomes = await deps.owedEvents.record(tx, [
+            buildTurnSettledEvent({ conversationId: emptied.conversationId, turnId: emptied.id }),
+          ]);
+          return { recorded: 1, refused: refusedOf(outcomes) };
+        })
+        .with("none", "consumed", "redriven", async () => ({ recorded: 0, refused: [] }))
+        .exhaustive(),
+    )
+    .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
+      // The conversation write holds the open turn open for the transaction.
+      throw new Error(`Fail of emptied turn ${open.id} read ${kind}`);
+    })
     .exhaustive();
 }
 
