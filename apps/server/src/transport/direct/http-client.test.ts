@@ -135,6 +135,14 @@ describe("DirectHttpClient", () => {
       );
     });
 
+    it("reads an interrupted state", async () => {
+      const { client } = fakeFetch(() => json(200, { state: "interrupted" }));
+
+      expect((await client.status("i1", SIGNAL))._unsafeUnwrap()).toEqual({
+        state: "interrupted",
+      });
+    });
+
     it("reads a state it does not know as running", async () => {
       const { client } = fakeFetch(() => json(200, { state: "deferred", until: "later" }));
 

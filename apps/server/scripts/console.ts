@@ -36,7 +36,7 @@ const TOKEN = process.env.COGMO_DIRECT_TOKEN;
 function describe(outcome: LineOutcome): string | null {
   return match(outcome)
     .with({ kind: "answered" }, () => null)
-    .with({ kind: "failed" }, () => null)
+    .with({ kind: "failed" }, { kind: "interrupted" }, () => null)
     .with({ kind: "timed_out" }, () => "(timeout — no reply received)")
     .with({ kind: "unauthorized" }, () => "(the token was refused: rotated, revoked or unknown)")
     .with({ kind: "refused" }, ({ error }) => `(the server refused the message: ${error.kind})`)
@@ -98,7 +98,13 @@ async function main() {
     return match(outcome)
       .with({ kind: "answered" }, () => true)
       .with({ kind: "unauthorized" }, () => bye(1))
-      .with({ kind: "failed" }, { kind: "timed_out" }, { kind: "refused" }, () => false)
+      .with(
+        { kind: "failed" },
+        { kind: "interrupted" },
+        { kind: "timed_out" },
+        { kind: "refused" },
+        () => false,
+      )
       .exhaustive();
   }
 

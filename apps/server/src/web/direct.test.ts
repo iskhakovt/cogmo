@@ -336,6 +336,15 @@ describe("GET /api/direct/messages/{inboundMessageId}", () => {
     expect(DirectStatusSchema.parse(await res.json())).toEqual(answered);
   });
 
+  it("answers an interrupted status", async () => {
+    directStatus.mockResolvedValue(ok({ state: "interrupted" }));
+
+    const res = await getStatus({ authorization: `Bearer ${TOKEN}` }, INBOUND_ID);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ state: "interrupted" });
+  });
+
   it.each([
     ["no Authorization header", {}],
     ["a session cookie alone", { cookie: "__Host-cogmo_session=abc" }],

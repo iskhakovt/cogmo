@@ -33,8 +33,11 @@ export interface ReadDirectStatusArgs {
  * transaction from its inbound row and the turns that held it
  * (design/transport/direct-ingress.md → Status). Only the client holding the
  * token reads it: a row on any other session, and an id that is no UUID,
- * are `not_found`. A keyed row is never `legacy` or `exempt`, so one that is
- * throws, as does an `answered` row whose turn is not `completed`.
+ * are `not_found`. A row its newest turn released is back in the queue, so
+ * `pending`. A keyed row is never `legacy` or `exempt`, so one that is
+ * throws, as does an `answered` row whose turn is neither `completed` nor
+ * `interrupted`, and a `pending` row whose newest turn is `interrupted`,
+ * which answers every row it holds.
  */
 export async function readDirectStatus(
   deps: ReadDirectStatusDeps,
@@ -57,14 +60,22 @@ export async function readDirectStatus(
     .returnType<Promise<DirectStatus>>()
     .with("claimed", async () => ({ state: "running" }))
     .with("answered", async () => {
-      const reply =
+      const answer =
         inbound.turnId === null
           ? undefined
           : await transportStore.findTurnReply(tx, inbound.turnId);
-      if (!reply) {
-        throw new Error(`inbound ${args.inboundMessageId}: answered, its turn not completed`);
+      if (!answer) {
+        throw new Error(`inbound ${args.inboundMessageId}: answered, its turn not ended`);
       }
-      return { state: "answered", messageId: reply.messageId, text: prose(reply.content) };
+      return match(answer)
+        .returnType<DirectStatus>()
+        .with({ kind: "completed" }, ({ messageId, content }) => ({
+          state: "answered",
+          messageId,
+          text: prose(content),
+        }))
+        .with({ kind: "interrupted" }, () => ({ state: "interrupted" }))
+        .exhaustive();
     })
     .with("pending", async () => {
       const turn = await transportStore.findNewestTurnHolding(tx, {
@@ -78,11 +89,15 @@ export async function readDirectStatus(
           state: "failed",
           failureKind,
         }))
-        .with({ status: "open" }, { status: "paused" }, { status: "completed" }, () => ({
-          state: "pending",
-        }))
-        .with({ status: "interrupted" }, { status: "failed", failureKind: "released" }, () => {
-          throw new Error(`inbound ${args.inboundMessageId}: pending, its turn stopped`);
+        .with(
+          { status: "open" },
+          { status: "paused" },
+          { status: "completed" },
+          { status: "failed", failureKind: "released" },
+          () => ({ state: "pending" }),
+        )
+        .with({ status: "interrupted" }, () => {
+          throw new Error(`inbound ${args.inboundMessageId}: pending, its turn interrupted`);
         })
         .exhaustive();
     })
