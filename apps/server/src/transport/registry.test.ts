@@ -264,7 +264,6 @@ describe("startChannels", () => {
     expect(adapterDeps.codingProgress).toEqual({
       runInTx: deps.runInTx,
       codingStore,
-      transportStore: deps.transportStore,
       streamingRegistry,
     });
     expect(adapterDeps.skillsDeploy).toEqual({

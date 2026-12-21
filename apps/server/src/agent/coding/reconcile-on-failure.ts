@@ -15,12 +15,12 @@ import { type TaskFailure, TaskFailureSchema } from "./types.js";
 
 const log = logger.child({ component: "coding.reconcile-on-failure" });
 
-/** Matched by suffix to accept both bare and `<app>-`/`<app>/` prefixed forms. */
-const CODING_ORCHESTRATOR_FUNCTION_IDS = [
-  "coding-task-start",
-  "coding-task-execute",
-  "coding-task-verify",
-] as const;
+/**
+ * The orchestrators still on Inngest, matched by suffix to accept both bare
+ * and `<app>-`/`<app>/` prefixed forms. The plan run's failures reach
+ * `coding-task-run-failed` through its lane.
+ */
+const CODING_ORCHESTRATOR_FUNCTION_IDS = ["coding-task-execute", "coding-task-verify"] as const;
 
 export function matchesCodingOrchestrator(functionId: string): boolean {
   return CODING_ORCHESTRATOR_FUNCTION_IDS.some(

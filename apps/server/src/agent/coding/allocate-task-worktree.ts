@@ -1,83 +1,74 @@
 /**
- * The plan phase's `allocate-worktree` stage: derive the task's branch and
- * host worktree, persist the assignment, and cut the branch.
+ * The plan's `allocateTaskWorktree` activity: derive the task's branch and
+ * host worktree, persist the assignment under the run's token, and cut the
+ * branch.
  */
 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { err, ok, type Result } from "neverthrow";
 import type { SandboxClient } from "../../sandbox/index.js";
-import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
+import { loadTaskAndRepo, type TaskStoreDeps } from "./coding-run.js";
+import { exitOfLeft, type RunOwner } from "./fail-owned-task.js";
+import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow } from "./store/index.js";
-import type { HostPathWorktreeAssignment, WorktreeAssignment } from "./types.js";
+import type { HostPathWorktreeAssignment } from "./types.js";
 import { allocateWorktree, readHeadSha } from "./worktree.js";
 
-interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
+export interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
   sandbox: Pick<SandboxClient, "capabilities">;
   /** Host root for per-task git worktrees — `${worktreesDir}/<repo>/<id-short>`. */
   worktreesDir: string;
 }
 
 /**
- * Idempotent reconcile: an assignment a previous attempt persisted is
- * reused; otherwise one is derived from the task id, its base the commit
- * the parent repo's HEAD names, and persisted before the branch is cut at
- * that base. `onAssigned` hears it at that moment, so the failure path can
- * tear down a half-materialised worktree even when the step throws.
+ * Idempotent on the row: an assignment already persisted is reused;
+ * otherwise one is derived from the task id, its base the commit the parent
+ * repo's HEAD names, and persisted under the run's token before the branch
+ * is cut at that base. A run that no longer owns the task writes nothing and
+ * cuts nothing.
  *
  * The worktree is a standalone host clone on the task branch. An empty
  * parent names no HEAD, so its assignment carries no base, and the branch
- * is cut at the parent's current HEAD on a retry. A saved base the parent
- * no longer holds fails the checkout, so the step throws. A persisted
- * `git-remote` assignment is an invariant violation: only a terminal row
- * from an earlier release holds one. The run reads the assignment from the
- * task row, where the step wrote it.
+ * is cut at the parent's current HEAD. A saved base the parent no longer
+ * holds fails the checkout, which throws. A persisted `git-remote`
+ * assignment is an invariant violation: only a terminal row from an earlier
+ * release holds one.
  */
 export async function allocateTaskWorktree(
-  run: CodingRun,
   deps: AllocateTaskWorktreeDeps,
-  args: {
-    repo: CodingRepoRow;
-    persisted: WorktreeAssignment | null;
-    onAssigned: (assignment: WorktreeAssignment) => void;
-  },
-): Promise<WorktreeAssignment> {
-  const { repo } = args;
-  let assignment = args.persisted;
-  const assign = async (next: HostPathWorktreeAssignment): Promise<WorktreeAssignment> => {
-    assignment = next;
-    args.onAssigned(next);
-    await deps.runInTx((tx) => deps.store.setTaskWorktreeAssignment(tx, run.taskId, next));
-    return next;
-  };
-
-  await run.stepRun("allocate-worktree", async () => {
-    const transport = deps.sandbox.capabilities.workingTreeTransport;
-    if (transport !== "bind-mount") {
-      throw new Error(`coding needs a bind-mount backend, got ${transport}`);
-    }
-    const hostPath =
-      assignment ??
-      (await assign(
-        await hostPathAssignment(repo, {
-          branch: taskBranchFor(run.taskId),
-          worktreePath: worktreePathFor(deps.worktreesDir, repo.name, run.taskId),
-        }),
-      ));
-    if (hostPath.type !== "host-path") {
-      throw new Error(`allocate-worktree requires a host-path assignment, got ${hostPath.type}`);
-    }
-    await allocateWorktree({
-      repoPath: repo.localPath,
-      branch: hostPath.branch,
-      worktreePath: hostPath.worktreePath,
-      remoteUrl: repo.remoteUrl,
-      baseSha: hostPath.baseSha ?? null,
-    });
-  });
-
-  if (!assignment) {
-    throw new Error("allocate-worktree completed without setting worktreeAssignment");
+  args: RunOwner,
+): Promise<Result<"allocated", RunExit>> {
+  const transport = deps.sandbox.capabilities.workingTreeTransport;
+  if (transport !== "bind-mount") {
+    throw new Error(`coding needs a bind-mount backend, got ${transport}`);
   }
-  return assignment;
+  const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  const persisted = task.worktreeAssignment;
+  if (persisted !== null && persisted.type !== "host-path") {
+    throw new Error(`allocate-worktree requires a host-path assignment, got ${persisted.type}`);
+  }
+  const assignment =
+    persisted ??
+    (await hostPathAssignment(repo, {
+      branch: taskBranchFor(args.taskId),
+      worktreePath: worktreePathFor(deps.worktreesDir, repo.name, args.taskId),
+    }));
+  if (persisted === null) {
+    const written = await deps.runInTx((tx) =>
+      deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
+        worktreeAssignment: assignment,
+      }),
+    );
+    if (written.kind !== "written") return err(exitOfLeft(written));
+  }
+  await allocateWorktree({
+    repoPath: repo.localPath,
+    branch: assignment.branch,
+    worktreePath: assignment.worktreePath,
+    remoteUrl: repo.remoteUrl,
+    baseSha: assignment.baseSha ?? null,
+  });
+  return ok("allocated");
 }
 
 /** A fresh host-path assignment, its base the commit the parent's HEAD names. */

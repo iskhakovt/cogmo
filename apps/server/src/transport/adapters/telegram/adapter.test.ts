@@ -161,7 +161,7 @@ describe("TelegramAdapter", () => {
 
     /** An adapter on the mocked bot that hasn't started polling. */
     function bareAdapter(): TelegramAdapter {
-      return new TelegramAdapter(new MockBot("fake"), mockAttachmentStore());
+      return new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), null);
     }
 
     /** The adapter's projection, which a Telegram adapter always has. */
@@ -468,7 +468,7 @@ describe("TelegramAdapter", () => {
         const { Bot: GrammyBot } = await vi.importActual<typeof import("grammy")>("grammy");
         const api = fakeBotApi(polls, hold);
         const bot = new GrammyBot("123:fake", { botInfo: BOT_INFO, client: { fetch: api.fetch } });
-        const adapter = new TelegramAdapter(bot, mockAttachmentStore());
+        const adapter = new TelegramAdapter(bot, mockAttachmentStore(), null);
         adapter.startPolling();
         return { adapter, calls: api.calls };
       }
@@ -599,7 +599,7 @@ describe("TelegramAdapter", () => {
           { ok: true, result: [{ update_id: 41 }, { update_id: 42 }, { update_id: 43 }] },
         ]);
         const bot = new GrammyBot("123:fake", { botInfo: BOT_INFO, client: { fetch: api.fetch } });
-        const adapter = new TelegramAdapter(bot, mockAttachmentStore());
+        const adapter = new TelegramAdapter(bot, mockAttachmentStore(), null);
         bot.use(async (ctx) => {
           if (ctx.update.update_id === 42) {
             handling.resolve();
@@ -713,7 +713,7 @@ describe("TelegramAdapter", () => {
           { ok: true, result: [{ update_id: 41, message: { text: "hi" } }] },
         ]);
         const bot = new GrammyBot("123:fake", { botInfo: BOT_INFO, client: { fetch: api.fetch } });
-        const adapter = new TelegramAdapter(bot, mockAttachmentStore());
+        const adapter = new TelegramAdapter(bot, mockAttachmentStore(), null);
         bot.use((ctx) => handled(ctx.update));
         adapter.startPolling();
         await vi.advanceTimersByTimeAsync(0);
@@ -2295,6 +2295,36 @@ describe("TelegramAdapter", () => {
         expect.stringContaining("Approve the plan?"),
         { reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }) },
       );
+    });
+
+    it("follows a coding task through its follower", async () => {
+      const follow = vi.fn(() => "following" as const);
+      const adapter = new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), { follow });
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "follow_coding_task",
+        platformAddress: "42",
+        taskId: "task-1",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "follow_coding_task",
+        outcome: "following",
+      });
+      expect(follow).toHaveBeenCalledWith(
+        expect.objectContaining({ platformAddress: "42", taskId: "task-1" }),
+      );
+    });
+
+    it("answers unsupported to a coding follow when coding isn't wired", async () => {
+      const adapter = new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), null);
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      expect(
+        await act({ kind: "follow_coding_task", platformAddress: "42", taskId: "task-1" }),
+      ).toEqual({ kind: "unsupported" });
     });
   });
 

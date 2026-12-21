@@ -16,7 +16,7 @@ import {
 } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
-import type { OwedEventStore } from "../../temporal/store/index.js";
+import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { codingAuthSecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import {
@@ -28,9 +28,18 @@ import {
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { createTransport } from "../../transport/transport.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 import type { CodingBackend, CodingEvent } from "./backend.js";
+import { checkTaskCredentials } from "./check-task-credentials.js";
+import { claimCodingTask } from "./claim-coding-task.js";
+import { createTaskSandbox } from "./create-task-sandbox.js";
+import { ensureTaskImage } from "./ensure-task-image.js";
 import { findEndedCodingTasks } from "./find-ended-coding-tasks.js";
-import { runCodingExecute, runCodingTask } from "./orchestrator.js";
+import { runCodingExecute } from "./orchestrator.js";
+import { type Gate, notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
+import { runPlanSession } from "./plan-session.js";
+import { loadCodingProgressSnapshot } from "./progress-snapshot.js";
+import { NULL_PLAN_STREAM, type PlanStreamHandle } from "./progress-stream.js";
 import { startCodingProgressSubscriber } from "./progress-subscriber.js";
 import { createCodingService } from "./service.js";
 import { type CodingRepoRow, DrizzleCodingStore } from "./store/index.js";
@@ -248,6 +257,55 @@ function fakeSandbox(): {
   return { sandbox, createCalls, stopCalls, liveContainerDockerIds };
 }
 
+const owedEvents = new DrizzleOwedEventStore();
+const relay = { wake: vi.fn().mockResolvedValue(undefined) };
+
+/** The event names owed and still pending. */
+async function owedNames(): Promise<string[]> {
+  const due = await tx((trx) => owedEvents.listDue(trx, { afterId: null, limit: 100 }));
+  return due.flatMap((d) => (d.kind === "parsed" ? [d.row.event.name] : []));
+}
+
+/**
+ * The plan run's activities in `codingPlanWorkflow`'s order, called as use
+ * cases: the workflow's own branching is the integration tier's.
+ */
+async function planTask(
+  taskId: string,
+  args: {
+    sandbox: SandboxClient<LocalDockerSessionState>;
+    backend: CodingBackend;
+    planStream?: (id: string) => PlanStreamHandle;
+  },
+): Promise<Gate> {
+  const deps = {
+    runInTx: tx,
+    store,
+    owedEvents,
+    relay,
+    sandbox: args.sandbox,
+    backend: args.backend,
+    secretsStore: codingAuthSecrets(),
+    devbaseImage: "cogmo/devbase:test",
+    defaultResourceLimits: RESOURCE_LIMITS,
+    taskTtlMs: 60_000,
+    worktreesDir: join(baseDir, "worktrees"),
+    askpassBaseDir: join(baseDir, "askpass"),
+    planStream: args.planStream ?? (() => NULL_PLAN_STREAM),
+  };
+  const owner = { taskId, token: `coding-task-start-${taskId}@run-test` };
+  expect(await claimCodingTask(deps, { ...owner, claim: "plan" })).toEqual({ kind: "owned" });
+  expectOk(await checkTaskCredentials(deps, { ...owner, phase: "plan" }));
+  expectOk(await allocateTaskWorktree(deps, owner));
+  await ensureTaskImage(deps, { taskId });
+  const state = expectOk(await createTaskSandbox(deps, { ...owner, phase: "plan" }));
+  const bounds = { cancellation: new AbortController().signal, intervalMs: 60_000 };
+  expectOk(await runPlanSession(deps, { ...owner, state }, bounds));
+  const { gate } = expectOk(await parkPlan(deps, owner));
+  await notifyPlanFinalized(deps, { taskId, autoApproved: gate !== "human_tap" });
+  return gate;
+}
+
 /** A registry that sweeps against the test database, on a timer the test fires. */
 function sweptRegistry(): {
   registry: CodingStreamingRegistry;
@@ -285,17 +343,10 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     const collected: CodingStreamEvent[] = [];
 
     // ── Step 1: delegate via Service.coding ────────────────────────────
-    // Use the real service so the admission check + insert path is
-    // exercised. Inngest is a stub here — we drive the orchestrator
-    // directly below to keep the test in-process.
-    const inngestSend = vi.fn().mockResolvedValue({ ids: ["evt-start"] });
+    // The real service, so the admission check + insert path is exercised;
+    // the plan run is driven directly below.
     const service = createCodingService(
-      {
-        runInTx: tx,
-        codingStore: store,
-        inngest: { send: inngestSend } as any,
-        sandboxAvailable: true,
-      },
+      { runInTx: tx, codingStore: store, owedEvents, relay, sandboxAvailable: true },
       conversationId,
     );
 
@@ -307,13 +358,8 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     if (submitResult.status !== "queued") throw new Error("type guard");
     const taskId = submitResult.taskId;
 
-    // delegate emitted the start event — Inngest would consume it. Assert
-    // the contract before advancing.
-    expect(inngestSend).toHaveBeenCalledWith({
-      name: "coding/task/start",
-      data: { taskId },
-      id: `task-start-${taskId}`,
-    });
+    // The admission owed the start the plan run consumes.
+    expect(await owedNames()).toEqual(["coding/task/start"]);
 
     // Subscribe the test observer to the registry so we can see what the
     // Telegram subscriber would have rendered.
@@ -321,7 +367,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       collected.push(e);
     });
 
-    // ── Step 2: orchestrator runs the plan flow ────────────────────────
+    // ── Step 2: the plan run ───────────────────────────────────────────
     const backend = flowBackend({
       planEvents: [
         { kind: "session_started", sessionId: "sess-from-plan" },
@@ -344,28 +390,13 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       ],
     });
 
-    const planResult = await runCodingTask({
-      taskId,
-      runId: "run-test",
-      deps: {
-        runInTx: tx,
-        store,
-        sandbox,
-        backend,
-        secretsStore: codingAuthSecrets(),
-        devbaseImage: "cogmo/devbase:test",
-        defaultResourceLimits: RESOURCE_LIMITS,
-        taskTtlMs: 60_000,
-        worktreesDir: join(baseDir, "worktrees"),
-        askpassBaseDir: join(baseDir, "askpass"),
-        openPlanStream: async (id) => registry.planStream(id),
-      },
-      stepRun,
-      stepSendEvent,
+    const gate = await planTask(taskId, {
+      sandbox,
+      backend,
+      planStream: (id) => registry.planStream(id),
     });
 
-    expect(planResult.status).toBe("awaiting_approval");
-    expect(planResult.plan).toBe("## Plan\n1. Edit foo.ts\n");
+    expect(gate).toBe("human_tap");
 
     const afterPlan = await tx((trx) => store.getTask(trx, taskId));
     expect(afterPlan?.status).toBe("awaiting_approval");
@@ -525,27 +556,13 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       askpassBaseDir: join(baseDir, "askpass"),
     };
 
-    const sentEvents: { name: string; data: unknown }[] = [];
-    const recordingStepSendEvent = (async (_: string, payload: unknown) => {
-      sentEvents.push(payload as { name: string; data: unknown });
-      return { ids: [] };
-    }) as never;
-
-    const planResult = await runCodingTask({
-      taskId: task.id,
-      runId: "run-plan",
-      deps,
-      stepRun,
-      stepSendEvent: recordingStepSendEvent,
-    });
-    expect(planResult.status).toBe("awaiting_approval");
+    expect(await planTask(task.id, { sandbox, backend })).toBe("no_interactive_gate");
 
     const afterPlan = await tx((trx) => store.getTask(trx, task.id));
     expect(afterPlan?.status).toBe("awaiting_approval");
     expect(afterPlan?.planApprovedAt).toBeInstanceOf(Date);
-    const approved = sentEvents.filter((e) => e.name === "coding/task/plan-approved");
-    expect(approved).toHaveLength(1);
-    expect(approved[0]?.data).toMatchObject({ taskId: task.id });
+    // The gate's plan-approved is owed with the park.
+    expect(await owedNames()).toEqual(["coding/task/plan-approved"]);
 
     // Straight into execute on that event — no Transport.approvePlan call,
     // because no human is in this loop.
@@ -621,7 +638,13 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     startCodingProgressSubscriber({
       taskId,
       chatId: 100,
-      goal: "ship the slice",
+      snapshot: async () => ({
+        goal: "ship the slice",
+        status: "planning",
+        plan: null,
+        planApproved: false,
+        failure: null,
+      }),
       bot: {
         sendMessage: vi.fn(async (_, text, opts) => {
           sent.push({
@@ -687,40 +710,26 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     startCodingProgressSubscriber({
       taskId: task.id,
       chatId: 100,
-      goal: task.goal,
+      snapshot: () => loadCodingProgressSnapshot({ runInTx: tx, store }, task.id),
       bot,
       registry,
       editIntervalMs: 0,
     });
 
     const { sandbox } = fakeSandbox();
-    const planResult = await runCodingTask({
-      taskId: task.id,
-      runId: "run-plan",
-      deps: {
-        runInTx: tx,
-        store,
-        sandbox,
-        backend: flowBackend({
-          planEvents: [
-            { kind: "session_started", sessionId: "sess-revise" },
-            { kind: "plan_ready", plan: "## Plan\n1. Edit foo.ts\n" },
-            { kind: "complete", exitCode: 0, isError: false },
-          ],
-          executeEvents: [],
-        }),
-        secretsStore: codingAuthSecrets(),
-        devbaseImage: "cogmo/devbase:test",
-        defaultResourceLimits: RESOURCE_LIMITS,
-        taskTtlMs: 60_000,
-        worktreesDir: join(baseDir, "worktrees"),
-        askpassBaseDir: join(baseDir, "askpass"),
-        openPlanStream: async (id) => registry.planStream(id),
-      },
-      stepRun,
-      stepSendEvent,
+    const gate = await planTask(task.id, {
+      sandbox,
+      backend: flowBackend({
+        planEvents: [
+          { kind: "session_started", sessionId: "sess-revise" },
+          { kind: "plan_ready", plan: "## Plan\n1. Edit foo.ts\n" },
+          { kind: "complete", exitCode: 0, isError: false },
+        ],
+        executeEvents: [],
+      }),
+      planStream: (id) => registry.planStream(id),
     });
-    expect(planResult.status).toBe("awaiting_approval");
+    expect(gate).toBe("human_tap");
     await tick();
     expect(bot.sendMessage).toHaveBeenCalledTimes(1);
 

@@ -181,7 +181,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
           codingProgress: {
             runInTx: deps.runInTx,
             codingStore: deps.codingStore,
-            transportStore: deps.transportStore,
             streamingRegistry: deps.codingStreamingRegistry,
           },
         }),

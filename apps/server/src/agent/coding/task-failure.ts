@@ -10,7 +10,7 @@
  */
 
 import { match, P } from "ts-pattern";
-import { codingTaskFailed } from "../../inngest/events.js";
+import { buildCodingTaskFailedEvent } from "../../inngest/events.js";
 import { describeError } from "../../util/describe-error.js";
 import { redactSecretsInText } from "../../util/redact-secrets.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
@@ -44,6 +44,7 @@ const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
   pr_open_failed: "PR open failed",
   credentials_unavailable: "Credentials unavailable",
   run_terminated: "The run terminated abnormally",
+  cutover_abandoned: "The upgrade abandoned the run",
   start_emit_failed: "The task could not be started",
   unexpected_error: "Unexpected error",
   user_cancelled: "Cancelled by the user",
@@ -70,10 +71,10 @@ export function describeRecordedFailure(recorded: RecordedFailure): string {
  * repeat fire for the same task inside the bus's dedup window.
  */
 async function emitTaskFailed(run: CodingRun, failure: TaskFailure): Promise<void> {
-  await run.stepSendEvent("emit-task-failed", {
-    ...codingTaskFailed.create({ taskId: run.taskId, reason: failure.reason }),
-    id: `task-failed-${run.taskId}`,
-  });
+  await run.stepSendEvent(
+    "emit-task-failed",
+    buildCodingTaskFailedEvent({ taskId: run.taskId, reason: failure.reason }),
+  );
 }
 
 /**

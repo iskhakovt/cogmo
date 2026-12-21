@@ -86,6 +86,11 @@ describe("defineFunction", () => {
       "a cron alone takes no flow control",
     ],
     [
+      "a cron alone with a where",
+      () => defineFunction({ ...base, cron, where: () => true }),
+      "a cron alone takes no flow control",
+    ],
+    [
       "a cron with a trigger and no lane",
       () => defineFunction({ ...base, trigger: "model-catalog/refresh.requested", cron }),
       "one unkeyed lane",

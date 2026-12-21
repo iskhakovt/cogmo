@@ -177,6 +177,7 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   }
 
   async function trigger(fn: RegisteredFunction, event: FlowEvent): Promise<void> {
+    if (fn.where !== null && !fn.where(event)) return;
     if (fn.debounce === null) return run(fn, event, runId(fn, event));
     const order = fn.debounce.order;
     await client.signalWithStart<typeof debounceWindowWorkflow, [WindowArrival]>(

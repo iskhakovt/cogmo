@@ -52,6 +52,7 @@ const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
   pr_open_failed: false,
   credentials_unavailable: false,
   run_terminated: false,
+  cutover_abandoned: false,
   start_emit_failed: false,
   unexpected_error: false,
   user_cancelled: false,

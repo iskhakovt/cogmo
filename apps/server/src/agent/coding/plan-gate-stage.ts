@@ -1,161 +1,127 @@
 /**
- * The plan phase's gate stage: park the finished plan at
- * `awaiting_approval`, and clear the gate in-run when no human tap is owed.
+ * The plan's gate stage: `parkPlan`, the plan's hand-off, and
+ * `notifyPlanFinalized`, the notice after it (design/coding-delegation.md →
+ * Ownership).
  */
 
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import { codingTaskPlanApproved } from "../../inngest/events.js";
-import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
+import { buildCodingTaskPlanApprovedEvent } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
+import { refusedOf } from "../../temporal/store/index.js";
+import type { TaskStoreDeps } from "./coding-run.js";
+import { exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
 import { planGateEmission } from "./plan-gate.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
-import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
-import { advanceTask, reclaimIfEnded } from "./task-lifecycle.js";
-import type { TeardownDeps } from "./teardown.js";
-import type { WorktreeAssignment } from "./types.js";
+import type { RunExit } from "./run-exit.js";
+import { type CodingTaskRow, isTerminalCodingTaskStatus } from "./store/index.js";
 
-interface PlanGateDeps extends TaskStoreDeps, TeardownDeps {}
+const log = logger.child({ component: "coding.plan-gate" });
 
 /** Who clears a task's plan gate. */
-type Gate = "human_tap" | "profile_autoapprove" | "no_interactive_gate";
+export type Gate = "human_tap" | "profile_autoapprove" | "no_interactive_gate";
 
 /**
- * `parked`: the plan awaits approval (and, if this run cleared the gate,
- * execute has been handed off). `left_planning`: the task moved out of
- * `planning` under this run, which no longer owns it.
+ * Every trigger parks the plan at `awaiting_approval`, and the execute run
+ * stays the only writer of `executing`. What differs is who clears the gate:
+ * the human's tap for a `user` task with autoapprove off; this hand-off for
+ * autoapprove on, and for `evolution` / `signal_pipeline`, which have no
+ * interactive gate (the PR merge is their human checkpoint).
+ *
+ * One transaction: `planning → awaiting_approval` under the run's token and,
+ * when the gate clears here, the `plan_approved_at` stamp and
+ * `plan-approved-<taskId>` owed. `approvedAt` is minted per attempt;
+ * `planGateEmission` reuses a stamp already there.
  */
-type PlanGateOutcome = "parked" | "left_planning";
-
-/**
- * Every trigger parks the plan at `awaiting_approval` — the status means
- * "plan is ready, the approval gate is what happens next" — and
- * `coding-task-execute` stays the only writer of `executing`. What differs
- * is who clears the gate: the human's Telegram tap (a separate run) for a
- * `user` task with autoapprove off; this run for autoapprove on, and for
- * `evolution` / `signal_pipeline`, which have no interactive gate by design
- * (the PR merge is their human checkpoint).
- */
-export async function parkPlanAtGate(
-  run: CodingRun,
-  deps: PlanGateDeps,
-  args: {
-    task: CodingTaskRow;
-    repo: CodingRepoRow;
-    assignment: WorktreeAssignment;
-    plan: string;
-    stream: PlanStreamHandle;
-  },
-): Promise<PlanGateOutcome> {
-  const { task, stream } = args;
-  const gate = await resolveGate(run, deps, task);
-
-  // Conditional on `planning`: `plan-cli` runs for minutes, and a Cancel
-  // landing inside it takes `cancelTaskIfActive`'s `FOR UPDATE` path and
-  // writes `cancelled`. An unconditional write here would resurrect that
-  // task, render an approval keyboard for work the user already cancelled,
-  // and put the row back into `countActiveTasksForRepo`.
-  const awaiting = await advanceTask(run, deps, {
-    stepId: "set-status-plan-ready",
-    from: "planning",
-    to: "awaiting_approval",
-  });
-  if (awaiting.kind === "left") {
-    run.log.info(
-      { awaiting: awaiting.transition, via: awaiting.via },
-      "plan: task left `planning` mid-session — stopping",
+export async function parkPlan(
+  deps: OwnedWriteDeps,
+  args: RunOwner,
+): Promise<Result<{ gate: Gate }, RunExit>> {
+  const task = await deps.runInTx((tx) => deps.store.getTask(tx, args.taskId));
+  if (!task) throw new Error(`coding task not found: ${args.taskId}`);
+  const gate = await resolveGate(deps, task);
+  const approvedAt = new Date();
+  const handOff = await deps.runInTx(async (tx) => {
+    const moved = await deps.store.transitionTaskStatus(
+      tx,
+      args.taskId,
+      "planning",
+      "awaiting_approval",
+      { claimant: args.token },
     );
-    await reclaimIfEnded(run, deps, awaiting, {
-      repo: args.repo,
-      assignment: args.assignment,
-      sandbox: { kind: "reap", stampStepId: "persist-sandbox-deleted" },
-      notify: { stream, message: "Task cancelled while planning." },
-    });
-    return "left_planning";
-  }
-
-  const clearsGateInRun = gate !== "human_tap";
-  // Durable because two more boundaries follow when this run clears the
-  // gate, and a bare-body finalize would re-render the plan message on
-  // each. Once the status is committed a subscriber error must not regress
-  // the task to failed, so it is logged, not thrown.
-  await run.stepRun("notify-plan-finalized", async () => {
-    await stream
-      .finalize(args.plan, { autoApproved: clearsGateInRun })
-      .catch((streamErr: unknown) => {
-        run.log.warn(
-          { err: streamErr },
-          "plan stream finalize notification failed (task already awaiting_approval)",
-        );
-      });
-    return null;
+    if (moved.kind !== "transitioned") return { kind: "not_moved" as const, moved };
+    if (gate === "human_tap") return { kind: "parked" as const, owed: false, refused: [] };
+    const approval = await deps.store.approvePlanIfPending(tx, args.taskId, approvedAt);
+    const emission = planGateEmission(approval, approvedAt);
+    // The transition above parked the task in this transaction.
+    if (emission === null) throw new Error(`a parked task's gate did not clear: ${approval.kind}`);
+    const recorded = await deps.owedEvents.record(tx, [
+      buildCodingTaskPlanApprovedEvent({ taskId: args.taskId, approvedAt: emission.approvedAt }),
+    ]);
+    return { kind: "parked" as const, owed: true, refused: refusedOf(recorded) };
   });
-  if (clearsGateInRun) await clearGateInRun(run, deps, gate);
-  return "parked";
+  if (handOff.kind === "not_moved") {
+    return err(
+      match(handOff.moved)
+        .returnType<RunExit>()
+        .with({ kind: "stale" }, ({ status }) =>
+          exitOfLeft({
+            kind: "left",
+            via: isTerminalCodingTaskStatus(status) ? "ended" : "moved",
+            status,
+          }),
+        )
+        .with({ kind: "not_found" }, (row) => exitOfLeft(row))
+        .exhaustive(),
+    );
+  }
+  if (handOff.refused.length > 0) {
+    log.error({ taskId: args.taskId, refused: handOff.refused }, "plan-approved refused");
+  }
+  if (handOff.owed) void deps.relay.wake();
+  return ok({ gate });
 }
 
 /**
- * Exhaustive over `coding_trigger_source` on purpose: a new member is a
- * compile error here rather than a silent default into the ungated arm,
- * which would hand it an unattended `--permission-mode bypassPermissions`
- * session. Only the user path pays for the autoapprove read — skipping it
- * keeps a step boundary off the automated path.
+ * Exhaustive over `coding_trigger_source`: a new member is a compile error
+ * rather than a default into the ungated arm, which would hand it an
+ * unattended `--permission-mode bypassPermissions` session.
  */
-async function resolveGate(
-  run: CodingRun,
-  deps: TaskStoreDeps,
-  task: CodingTaskRow,
-): Promise<Gate> {
-  const autoapproveMode =
-    task.triggerSource === "user"
-      ? ((await run.stepRun("resolve-autoapprove-mode", () =>
-          deps.runInTx((tx) => deps.store.getCodingAutoapproveModeForTask(tx, run.taskId)),
-        )) ?? "off")
-      : "off";
+async function resolveGate(deps: TaskStoreDeps, task: CodingTaskRow): Promise<Gate> {
   return match(task.triggerSource)
-    .with("user", (): Gate => (autoapproveMode === "on" ? "profile_autoapprove" : "human_tap"))
-    .with("evolution", "signal_pipeline", (): Gate => "no_interactive_gate")
+    .returnType<Promise<Gate>>()
+    .with("user", async () => {
+      const mode = await deps.runInTx((tx) =>
+        deps.store.getCodingAutoapproveModeForTask(tx, task.id),
+      );
+      return mode === "on" ? "profile_autoapprove" : "human_tap";
+    })
+    .with("evolution", "signal_pipeline", async () => "no_interactive_gate")
     .exhaustive();
 }
 
+export interface NotifyPlanFinalizedDeps extends TaskStoreDeps {
+  planStream(taskId: string): PlanStreamHandle;
+}
+
 /**
- * The same two effects as the Telegram approve callback: stamp
- * `plan_approved_at`, emit `coding/task/plan-approved`. The timestamp
- * records when the gate cleared, not that a human cleared it.
- * `approvePlanIfPending` is atomic against a Cancel landing between
- * `set-status-plan-ready` and here, which leaves the task cancelled.
+ * The plan's notice after its hand-off, the plan read from the row.
+ * `autoApproved` tells the renderer the gate cleared in the run, so it shows
+ * no keyboard. A failed delivery is logged: the task is parked.
  */
-async function clearGateInRun(run: CodingRun, deps: TaskStoreDeps, gate: Gate): Promise<void> {
-  // `approvedAt` is minted inside the step, so a replay's cached return
-  // carries the original. `planGateEmission` is the decision the Telegram
-  // callback makes too; see it for why a stamp already there still owes an
-  // emit.
-  const approveResult = await run.stepRun("auto-approve-plan", async () => {
-    const approvedAt = new Date();
-    const result = await deps.runInTx((tx) =>
-      deps.store.approvePlanIfPending(tx, run.taskId, approvedAt),
-    );
-    return { kind: result.kind, emission: planGateEmission(result, approvedAt) };
-  });
-  if (!approveResult.emission) {
-    // `not_pending` / `not_found`: the task left `awaiting_approval` under
-    // us (a cancel, or a sibling run's failure cascade), so the emit is
-    // correctly withheld.
-    run.log.info(
-      { gate, kind: approveResult.kind },
-      "plan gate not cleared — task no longer awaiting approval",
-    );
+export async function notifyPlanFinalized(
+  deps: NotifyPlanFinalizedDeps,
+  args: { taskId: string; autoApproved: boolean },
+): Promise<void> {
+  const task = await deps.runInTx((tx) => deps.store.getTask(tx, args.taskId));
+  if (!task?.plan) {
+    log.warn({ taskId: args.taskId }, "plan finalized with no plan on the row");
     return;
   }
-  await run.stepSendEvent("emit-plan-approved", {
-    ...codingTaskPlanApproved.create({
-      taskId: run.taskId,
-      approvedAt: approveResult.emission.approvedAt,
-    }),
-    // Collapses the recovery arm's deliberate re-emits — from this step and
-    // from the Telegram tap alike — into one execute run inside the bus's
-    // window. Safe across the task's lifetime because a Revise cancels the
-    // task and re-plans under a fresh `taskId`; an in-place re-plan flow
-    // would need a new id.
-    id: `plan-approved-${run.taskId}`,
-  });
-  run.log.info({ gate, kind: approveResult.kind }, "plan gate cleared in-run — execute handed off");
+  await deps
+    .planStream(args.taskId)
+    .finalize(task.plan, { autoApproved: args.autoApproved })
+    .catch((streamErr: unknown) => {
+      log.warn({ err: streamErr, taskId: args.taskId }, "plan finalize notification failed");
+    });
 }

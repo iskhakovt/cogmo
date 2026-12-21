@@ -1,6 +1,5 @@
 /**
- * Inngest replay tests for the plan (`coding-task-start`) and execute
- * (`coding-task-execute`) orchestrators.
+ * Inngest replay tests for the execute orchestrator (`coding-task-execute`).
  *
  * Driven through `@inngest/test`, whose engine re-invokes the whole function
  * body once per step boundary with earlier steps served from cache — what
@@ -8,7 +7,7 @@
  * in the bare body therefore runs N+1 times for N steps.
  *
  * Pinned here: the billable CLI session runs once per task and emits its
- * progress once; neither orchestrator short-circuits on a status its own
+ * progress once; the orchestrator doesn't short-circuit on a status its own
  * step wrote; a genuinely duplicate event still skips.
  *
  * See .agents/rules/inngest.md and design/crash-recovery.md.
@@ -24,7 +23,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { inngest } from "../../inngest/client.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import {
   codingAuthSecrets,
@@ -34,14 +32,10 @@ import {
   fakeCodingSandbox,
   statefulCodingStore,
 } from "../../test/coding-fixtures.js";
-import { emittedEventNames, fakeRunInTx, spyOnInngestSend } from "../../test/factories.js";
+import { fakeRunInTx, spyOnInngestSend } from "../../test/factories.js";
 import type { CodingBackend, CodingEvent, FixContext } from "./backend.js";
-import {
-  type CodingOrchestratorDeps,
-  createCodingExecuteOrchestrator,
-  createCodingOrchestrator,
-} from "./orchestrator.js";
-import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
+import { type CodingOrchestratorDeps, createCodingExecuteOrchestrator } from "./orchestrator.js";
+import type { ExecuteStreamHandle } from "./progress-stream.js";
 import type { CodingTaskRow } from "./store/index.js";
 
 const execFileP = promisify(execFile);
@@ -79,13 +73,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-const PLAN_EVENTS: CodingEvent[] = [
-  { kind: "session_started", sessionId: "sess-AAA" },
-  { kind: "text_delta", text: "## Plan\n" },
-  { kind: "plan_ready", plan: "## Plan\n1. Do X\n" },
-  { kind: "complete", exitCode: 0, isError: false },
-];
 
 const EXECUTE_EVENTS: CodingEvent[] = [
   { kind: "session_started", sessionId: "sess-AAA" },
@@ -134,33 +121,6 @@ function countingBackend(events: {
   };
 }
 
-function recordingPlanStream(): {
-  handle: PlanStreamHandle;
-  text: string[];
-  finalized: string[];
-  failed: string[];
-} {
-  const text: string[] = [];
-  const finalized: string[] = [];
-  const failed: string[] = [];
-  return {
-    text,
-    finalized,
-    failed,
-    handle: {
-      appendText: async (delta) => {
-        text.push(delta);
-      },
-      finalize: async (plan) => {
-        finalized.push(plan);
-      },
-      fail: async (message) => {
-        failed.push(message);
-      },
-    },
-  };
-}
-
 function recordingExecuteStream(): {
   handle: ExecuteStreamHandle;
   started: () => number;
@@ -202,318 +162,7 @@ function makeDeps(overrides: Partial<CodingOrchestratorDeps>): CodingOrchestrato
   };
 }
 
-/** The plan orchestrator clones `repo.localPath`, so point it at the fixture. */
 const localRepo = () => codingRepoRow({ localPath: repoPath, remoteUrl: "git@github.com:u/c.git" });
-
-describe("coding-task-start — Inngest replay", () => {
-  it("runs the billable plan session once across the run's step boundaries", async () => {
-    const { store, current } = statefulCodingStore(codingTaskRow(), localRepo());
-    const backend = countingBackend({ plan: PLAN_EVENTS });
-    const planStream = recordingPlanStream();
-    const fn = createCodingOrchestrator(
-      makeDeps({
-        store,
-        backend: backend.backend,
-        openPlanStream: async () => planStream.handle,
-      }),
-      inngest,
-      inngest,
-    );
-
-    const engine = new InngestTestEngine({
-      function: fn,
-      events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-    });
-    const { result, error } = await engine.execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toEqual({ status: "awaiting_approval", plan: "## Plan\n1. Do X\n" });
-    expect(current().status).toBe("awaiting_approval");
-
-    // The load-bearing assertion. `backend.plan` spawns a paid `claude -p`
-    // session with no `--resume`, so a bare-body call would replan from
-    // scratch at each of the ~8 remaining boundaries and re-render the plan
-    // into the user's message every time.
-    expect(backend.planCalls()).toBe(1);
-    expect(planStream.text).toEqual(["## Plan\n"]);
-    expect(planStream.finalized).toEqual(["## Plan\n1. Do X\n"]);
-  });
-
-  it("a run in flight across the deploy that replaced `set-status-failed` still announces the failure", async () => {
-    // The superseded step wrote `failed` and memoized `void`; the claim and
-    // the failed plan session are in state. `transition-failed` executes
-    // once, finds the row `already_terminal` at `failed`, and the failure
-    // flow — the event, the teardown — carries on as recorded.
-    const { store, current } = statefulCodingStore(
-      codingTaskRow({
-        status: "failed",
-        failureReason: "cli_exit_error",
-        failureDetail: "plan exited with code 2",
-      }),
-      localRepo(),
-    );
-    const backend = countingBackend({ plan: PLAN_EVENTS });
-    const sandbox = fakeCodingSandbox();
-    const fn = createCodingOrchestrator(
-      makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox }),
-      inngest,
-      inngest,
-    );
-
-    const engine = new InngestTestEngine({
-      function: fn,
-      events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-      steps: [
-        { id: "claim-task-planning", handler: () => ({ kind: "transitioned" }) },
-        {
-          id: "plan-cli",
-          handler: () => ({ isError: true, failureReason: "plan exited with code 2" }),
-        },
-      ],
-    });
-    const { result, error } = await engine.execute();
-
-    expect(error).toBeUndefined();
-    // The memoized `plan-cli` result predates `failure`: its `failureReason`
-    // text reads as the `cli_exit_error` detail.
-    expect(result).toEqual({
-      status: "failed",
-      failure: { reason: "cli_exit_error", detail: "plan exited with code 2" },
-    });
-    expect(current().status).toBe("failed");
-    expect(backend.planCalls()).toBe(0);
-    expect(emittedEventNames(sendSpy)).toContain("coding/task/failed");
-    // Once each, despite the replays: `teardown-worktree` reaps the task's
-    // containers and then its salvage container, and `teardown` sweeps.
-    expect(sandbox.teardownCalls()).toBe(3);
-  });
-
-  it("a run in flight that allocated before `check-credentials` existed tears down on a missing token", async () => {
-    // Allocation and the container are memoized from before the deploy; the
-    // new step runs for the first time and finds the token gone. The failure
-    // exit must reap the worktree and sandbox those steps left.
-    const worktreePath = join(baseDir, "worktrees", "cogmo", "in-flight");
-    const { store, current } = statefulCodingStore(
-      codingTaskRow({
-        status: "planning",
-        worktreeAssignment: { type: "host-path", branch: "cogmo/abc", worktreePath },
-      }),
-      localRepo(),
-    );
-    const backend = countingBackend({ plan: PLAN_EVENTS });
-    const sandbox = fakeCodingSandbox();
-    const secretsStore = mock<SecretsStore>();
-    secretsStore.getSecret.mockResolvedValue(undefined);
-    const fn = createCodingOrchestrator(
-      makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox, secretsStore }),
-      inngest,
-      inngest,
-    );
-
-    const engine = new InngestTestEngine({
-      function: fn,
-      events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-      steps: [
-        { id: "claim-task-planning", handler: () => ({ kind: "transitioned" }) },
-        { id: "allocate-worktree", handler: () => null },
-        { id: "ensure-image-present", handler: () => null },
-        {
-          id: "create-container",
-          handler: () => ({
-            type: "local-docker",
-            taskId: FIXTURE_TASK_ID,
-            containerRowId: "row-1",
-            dockerId: "docker-1",
-          }),
-        },
-      ],
-    });
-    const { result, error } = await engine.execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toMatchObject({
-      status: "failed",
-      failure: { reason: "credentials_unavailable" },
-    });
-    expect(current().status).toBe("failed");
-    expect(sandbox.teardownCalls()).toBe(1);
-    expect(backend.planCalls()).toBe(0);
-  });
-
-  it("a memoized `allocate-worktree` proceeds as allocated", async () => {
-    // The step returns nothing, which replays as `null`: the worktree is
-    // allocated, as the row's assignment says.
-    const worktreePath = join(baseDir, "worktrees", "cogmo", "void-allocated");
-    const { store, current } = statefulCodingStore(
-      codingTaskRow({
-        status: "planning",
-        worktreeAssignment: { type: "host-path", branch: "cogmo/abc", worktreePath },
-      }),
-      localRepo(),
-    );
-    const backend = countingBackend({ plan: PLAN_EVENTS });
-    const fn = createCodingOrchestrator(
-      makeDeps({ store, backend: backend.backend }),
-      inngest,
-      inngest,
-    );
-
-    const engine = new InngestTestEngine({
-      function: fn,
-      events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-      steps: [
-        { id: "claim-task-planning", handler: () => ({ kind: "transitioned" }) },
-        { id: "allocate-worktree", handler: () => null },
-      ],
-    });
-    const { result, error } = await engine.execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toEqual({ status: "awaiting_approval", plan: "## Plan\n1. Do X\n" });
-    expect(current().status).toBe("awaiting_approval");
-    expect(backend.planCalls()).toBe(1);
-  });
-
-  describe("a step that throws reaches the catch", () => {
-    // A `plan-cli` memo no session wrote: the bare body's parse throws on
-    // every invocation, as a replayed `StepError` would, and reaches the catch.
-    const planCliFailed = { id: "plan-cli", handler: () => ({ isError: true }) };
-    const CAUGHT = {
-      reason: "unexpected_error",
-      detail: expect.stringContaining("an errored session memo carries its failure"),
-    };
-
-    it("records the failure once, emits it once, and tells the stream", async () => {
-      const { store, current } = statefulCodingStore(codingTaskRow(), localRepo());
-      const planStream = recordingPlanStream();
-      const fn = createCodingOrchestrator(
-        makeDeps({
-          store,
-          backend: countingBackend({ plan: PLAN_EVENTS }).backend,
-          openPlanStream: async () => planStream.handle,
-        }),
-        inngest,
-        inngest,
-      );
-
-      const engine = new InngestTestEngine({
-        function: fn,
-        events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-        steps: [planCliFailed],
-      });
-      const { result, error } = await engine.execute();
-
-      expect(error).toBeUndefined();
-      expect(result).toEqual({ status: "failed", failure: CAUGHT });
-      expect(current().status).toBe("failed");
-      expect(current().failureReason).toBe("unexpected_error");
-      expect(
-        emittedEventNames(sendSpy).filter((name) => name === "coding/task/failed"),
-      ).toHaveLength(1);
-      expect(planStream.failed).toEqual([
-        expect.stringMatching(/^Unexpected error: .*an errored session memo carries its failure/s),
-      ]);
-    });
-
-    it("emits the failure through the publisher in its step, keyed on the task", async () => {
-      const { store } = statefulCodingStore(codingTaskRow(), localRepo());
-      const publisher = mock<EventPublisher>();
-      publisher.send.mockResolvedValue(undefined);
-      const fn = createCodingOrchestrator(
-        makeDeps({ store, backend: countingBackend({ plan: PLAN_EVENTS }).backend }),
-        inngest,
-        publisher,
-      );
-
-      const { error } = await new InngestTestEngine({
-        function: fn,
-        events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-        steps: [planCliFailed],
-      }).execute();
-
-      expect(error).toBeUndefined();
-      expect(publisher.send).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          name: "coding/task/failed",
-          data: { taskId: FIXTURE_TASK_ID, reason: CAUGHT.reason },
-          id: `task-failed-${FIXTURE_TASK_ID}`,
-        }),
-      );
-      expect(emittedEventNames(sendSpy)).not.toContain("coding/task/failed");
-    });
-
-    it("a later invocation with the write and the emit memoized reports the failure without re-emitting", async () => {
-      const { store } = statefulCodingStore(
-        codingTaskRow({
-          status: "failed",
-          failureReason: "unexpected_error",
-          failureDetail: "backend exploded",
-        }),
-        localRepo(),
-      );
-      const planStream = recordingPlanStream();
-      const fn = createCodingOrchestrator(
-        makeDeps({
-          store,
-          backend: countingBackend({ plan: PLAN_EVENTS }).backend,
-          openPlanStream: async () => planStream.handle,
-        }),
-        inngest,
-        inngest,
-      );
-      const failure = { reason: "unexpected_error", detail: "backend exploded" };
-
-      const engine = new InngestTestEngine({
-        function: fn,
-        events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-        steps: [
-          { id: "claim-task-planning", handler: () => ({ kind: "transitioned" }) },
-          planCliFailed,
-          {
-            id: "record-catch-failure",
-            handler: () => ({ transition: { kind: "failed" }, failure }),
-          },
-          { id: "emit-task-failed", handler: () => ({ ids: [] }) },
-        ],
-      });
-      const { result, error } = await engine.execute();
-
-      expect(error).toBeUndefined();
-      expect(result).toEqual({ status: "failed", failure });
-      expect(emittedEventNames(sendSpy)).not.toContain("coding/task/failed");
-      expect(planStream.failed).toEqual(["Unexpected error: backend exploded"]);
-    });
-  });
-
-  it("skips a duplicate start event instead of re-planning", async () => {
-    // What a re-delivered `coding/task/start` finds once the first run has
-    // moved the row past `queued`. Without the conditional transition this
-    // mints a second container and pays for a second plan session.
-    const { store, current } = statefulCodingStore(
-      codingTaskRow({ status: "awaiting_approval", plan: "## Plan\n1. Do X\n" }),
-      localRepo(),
-    );
-    const backend = countingBackend({ plan: PLAN_EVENTS });
-    const sandbox = fakeCodingSandbox();
-    const fn = createCodingOrchestrator(
-      makeDeps({ store, backend: backend.backend, sandbox: sandbox.sandbox }),
-      inngest,
-      inngest,
-    );
-
-    const engine = new InngestTestEngine({
-      function: fn,
-      events: [{ name: "coding/task/start", data: { taskId: FIXTURE_TASK_ID } }],
-    });
-    const { result, error } = await engine.execute();
-
-    expect(error).toBeUndefined();
-    expect(result).toEqual({ status: "skipped" });
-    expect(backend.planCalls()).toBe(0);
-    expect(sandbox.sandbox.create).not.toHaveBeenCalled();
-    expect(current().status).toBe("awaiting_approval");
-  });
-});
 
 describe("coding-task-execute — Inngest replay", () => {
   const approvedTask = (overrides: Partial<CodingTaskRow> = {}): CodingTaskRow =>

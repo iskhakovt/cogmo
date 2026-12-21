@@ -429,6 +429,15 @@ export const codingTaskStart = eventType("coding/task/start", {
 });
 
 /**
+ * Build a `coding/task/start` event under `task-start-<taskId>`, one per
+ * task: admission owes it with the `queued` row, and the cutover re-arms a
+ * `queued` task onto the same id.
+ */
+export function buildCodingTaskStartEvent(data: { taskId: string }) {
+  return { ...codingTaskStart.create(data), id: `task-start-${data.taskId}` };
+}
+
+/**
  * Coding delegation — the plan gate cleared. Emitted by whichever party
  * clears it: the Telegram Approve tap, or the plan orchestrator itself for
  * a profile with `coding_autoapprove_mode='on'` and for `evolution` /
@@ -442,6 +451,15 @@ export const codingTaskPlanApproved = eventType("coding/task/plan-approved", {
     approvedAt: z.string(), // ISO timestamp
   }),
 });
+
+/**
+ * Build a `coding/task/plan-approved` event under `plan-approved-<taskId>`:
+ * a Revise cancels the task and re-plans under a fresh id, so one id per
+ * task holds across every party that clears the gate.
+ */
+export function buildCodingTaskPlanApprovedEvent(data: { taskId: string; approvedAt: string }) {
+  return { ...codingTaskPlanApproved.create(data), id: `plan-approved-${data.taskId}` };
+}
 
 /**
  * Coding delegation — execute phase reached `pending_verify`. Triggers
@@ -579,6 +597,7 @@ const codingTaskFailureReasons = [
   "pr_open_failed",
   "credentials_unavailable",
   "run_terminated",
+  "cutover_abandoned",
   "start_emit_failed",
   "unexpected_error",
   "user_cancelled",
@@ -600,6 +619,11 @@ export const codingTaskFailed = eventType("coding/task/failed", {
     reason: z.enum(codingTaskFailureReasons),
   }),
 });
+
+/** Build a `coding/task/failed` event under `task-failed-<taskId>`: a task enters `failed` once. */
+export function buildCodingTaskFailedEvent(data: z.infer<typeof codingTaskFailed.schema>) {
+  return { ...codingTaskFailed.create(data), id: `task-failed-${data.taskId}` };
+}
 
 /**
  * Coding delegation — a skills-repo task's failure that no run renders,

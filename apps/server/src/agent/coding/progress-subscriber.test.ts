@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { expectDefined } from "../../test/assertions.js";
+import type { CodingProgressSnapshot } from "./progress-snapshot.js";
 import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
 import { type ProgressBot, startCodingProgressSubscriber } from "./progress-subscriber.js";
 import { CodingStreamingRegistry } from "./streaming-registry.js";
@@ -49,7 +50,15 @@ afterEach(() => {
 });
 
 /** The orchestrators' handles for the subscribed task, and the bot it renders to. */
-function start(args?: { editIntervalMs?: number }): {
+const PLANNING: CodingProgressSnapshot = {
+  goal: "do a thing",
+  status: "planning",
+  plan: null,
+  planApproved: false,
+  failure: null,
+};
+
+function start(args?: { editIntervalMs?: number; snapshot?: CodingProgressSnapshot | null }): {
   plan: PlanStreamHandle;
   execute: ExecuteStreamHandle;
   bot: FakeBotState;
@@ -63,7 +72,7 @@ function start(args?: { editIntervalMs?: number }): {
   startCodingProgressSubscriber({
     taskId: TASK_ID,
     chatId: 42,
-    goal: "do a thing",
+    snapshot: async () => (args?.snapshot === undefined ? PLANNING : args.snapshot),
     bot: bot.bot,
     registry,
     // 0 ms → no throttle, every event triggers an edit. Makes assertions
@@ -136,6 +145,89 @@ describe("startCodingProgressSubscriber", () => {
     const planSent = expectDefined(bot.sent[0], "plan sent");
     expect(planSent.text).toContain("## Plan\nbody");
     expect(planSent.replyMarkup).toBeUndefined();
+  });
+
+  describe("snapshot", () => {
+    it("posts a plan the row already holds, with its keyboard", async () => {
+      // A follower that starts after the plan finalized sees no plan_finalized event.
+      const { bot } = start({
+        snapshot: { ...PLANNING, status: "awaiting_approval", plan: "## Plan\nstored" },
+      });
+      await tick();
+
+      expect(bot.sent).toHaveLength(1);
+      const sent = expectDefined(bot.sent[0], "snapshot send");
+      expect(sent.text).toContain("## Plan\nstored");
+      const markup = InlineKeyboardSchema.parse(sent.replyMarkup);
+      expect(expectDefined(markup.inline_keyboard[0], "row").map((b) => b.callback_data)).toContain(
+        `plan:${TASK_ID}:approve`,
+      );
+    });
+
+    it("omits the keyboard for a plan already approved", async () => {
+      const { bot } = start({
+        snapshot: {
+          ...PLANNING,
+          status: "awaiting_approval",
+          plan: "## Plan\nstored",
+          planApproved: true,
+        },
+      });
+      await tick();
+
+      expect(expectDefined(bot.sent[0], "snapshot send").replyMarkup).toBeUndefined();
+    });
+
+    it("renders a task that already failed", async () => {
+      const { bot } = start({
+        snapshot: { ...PLANNING, status: "failed", failure: "The upgrade abandoned the run" },
+      });
+      await tick();
+
+      expect(expectDefined(bot.sent[0], "snapshot send").text).toContain(
+        "The upgrade abandoned the run",
+      );
+    });
+
+    it("posts nothing for a planning task until its first event, and nothing for a vanished one", async () => {
+      const planning = start();
+      const gone = start({ snapshot: null });
+      await tick();
+
+      expect(planning.bot.sent).toEqual([]);
+      expect(gone.bot.sent).toEqual([]);
+    });
+
+    it("applies events that arrive before the snapshot after it", async () => {
+      const registry = CodingStreamingRegistry.create({
+        endedTasks: async () => new Set(),
+        sweepIntervalMs: 60_000,
+      });
+      registries.push(registry);
+      const bot = fakeBot();
+      let release: (s: CodingProgressSnapshot) => void = () => undefined;
+      startCodingProgressSubscriber({
+        taskId: TASK_ID,
+        chatId: 42,
+        snapshot: () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+        bot: bot.bot,
+        registry,
+        editIntervalMs: 0,
+      });
+      await registry.planStream(TASK_ID).appendText("streamed");
+      await tick();
+      expect(bot.sent).toEqual([]);
+
+      release(PLANNING);
+      await tick();
+
+      const sent = expectDefined(bot.sent[0], "first send");
+      expect(sent.text).toContain("do a thing");
+      expect(sent.text).toContain("streamed");
+    });
   });
 
   it("execute_started flips phase to executing and resets the body", async () => {

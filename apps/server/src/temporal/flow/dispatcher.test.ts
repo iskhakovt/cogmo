@@ -60,6 +60,12 @@ const functions = [
     cancelOn: { event: "conversation/boundary/resolved", key: (data) => data.boundaryId },
   }),
   defineFunction({
+    id: "narrowed",
+    trigger: "coding/task/failed",
+    workflowType: "narrowedWorkflow",
+    where: (data) => data.reason === "run_terminated",
+  }),
+  defineFunction({
     id: "refresh",
     trigger: "model-catalog/refresh.requested",
     workflowType: "refreshWorkflow",
@@ -164,6 +170,21 @@ describe("emit", () => {
       args: [{ name: "coding/task/start", id: "e1", data: { taskId: "t" } }],
       workflowIdReusePolicy: "REJECT_DUPLICATE",
     });
+  });
+
+  it("starts a run only for an event its where accepts, before anything reaches the server", async () => {
+    await dispatcher.emit([
+      { name: "coding/task/failed", id: "f1", data: { taskId: "t", reason: "verify_failed" } },
+    ]);
+    expect(client.start).not.toHaveBeenCalled();
+
+    await dispatcher.emit([
+      { name: "coding/task/failed", id: "f2", data: { taskId: "t", reason: "run_terminated" } },
+    ]);
+    expect(client.start).toHaveBeenCalledWith(
+      "narrowedWorkflow",
+      expect.objectContaining({ workflowId: "narrowed:f2" }),
+    );
   });
 
   it("names an idempotent run by its key, not the event id", async () => {

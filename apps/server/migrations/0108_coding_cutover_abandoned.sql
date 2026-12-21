@@ -1,0 +1,1 @@
+ALTER TYPE "public"."coding_task_failure_reason" ADD VALUE 'cutover_abandoned' BEFORE 'start_emit_failed';

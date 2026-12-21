@@ -14,6 +14,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { Result } from "neverthrow";
+import { match, P } from "ts-pattern";
 import { single } from "../../../db/helpers.js";
 import type { Transaction } from "../../../db/index.js";
 import { inSavepoint, uniqueViolationAs } from "../../store/errors.js";
@@ -65,8 +66,8 @@ export type CodingTaskStatus =
 /**
  * A status a forward transition can write. `failed` and `cancelled` carry a
  * reason (`chk_coding_tasks_reason_with_end`), so only the writers that
- * take one — `failTaskIfNonTerminal`, `cancelTaskIfActive`, `failQueuedTask` —
- * reach them.
+ * take one — `failTaskIfNonTerminal`, `failTaskIfOwned`, `failTaskAtTrigger`,
+ * `cancelTaskIfActive` — reach them.
  */
 export type CodingTaskForwardStatus = Exclude<CodingTaskStatus, "failed" | "cancelled">;
 
@@ -182,7 +183,7 @@ export interface CodingTaskRow {
    * Postgres's NULL-not-equal semantics let null-key rows coexist.
    */
   idempotencyKey: string | null;
-  /** Inngest run that most recently claimed this task via a status transition. */
+  /** The run that most recently claimed this task: a Temporal run's token, or an Inngest run id. */
   claimedByRunId: string | null;
   /** The skills repo's latest pre-submit verdict; null until the first, and on every other repo. */
   presubmitVerdict: PresubmitVerdict | null;
@@ -198,6 +199,74 @@ export interface CodingTaskListing {
   repoName: string;
   goal: string;
   createdAt: Date;
+}
+
+/** What a {@link CodingStore.transitionTaskStatus} call matches and stamps beyond `from`. */
+export interface TransitionOptions {
+  /**
+   * The run making an ownership claim: stamped on success and echoed back on
+   * `stale`, so a caller tells its own claim whose result was lost (owned)
+   * from a duplicate delivery (lost). It also adopts a row already at `to`
+   * with no claimant, which binds a row predating migration 0054 to one run.
+   */
+  claim?: string;
+  /** Also matches `presubmit_fix_passes`: a claim keyed by the trigger's pass. */
+  fixPasses?: number;
+  /** An advance by an owning run: matches only a row its token claimed. */
+  claimant?: string;
+}
+
+/**
+ * The statuses a run owns from its claim to its hand-off: plan `planning`,
+ * execute `executing`, verify `verifying` and `pushed`. A token is stamped by
+ * one run's claim alone, so a token and any of these statuses name that run's
+ * ownership (design/coding-delegation.md → Ownership).
+ */
+const RUN_LIVE_STATUSES: ReadonlyArray<CodingTaskStatus> = [
+  "planning",
+  "executing",
+  "verifying",
+  "pushed",
+];
+
+/** Where a task stands against a run token, when an owned write matched nothing. */
+export type TaskLeftRow =
+  /** `ended`: terminal under another writer. `moved`: a successor or a parked status holds it. */
+  { kind: "left"; via: "ended" | "moved"; status: CodingTaskStatus } | { kind: "not_found" };
+
+/** Outcome of {@link CodingStore.failTaskIfOwned}. */
+export type FailOwnedResult =
+  | { kind: "failed" }
+  /** The row is `failed` under this token: an earlier attempt's write landed. */
+  | { kind: "ours"; reason: CodingTaskFailureReason }
+  | TaskLeftRow;
+
+/** The fields an owning run writes as it goes, each set only when given. */
+export interface OwnedTaskFields {
+  worktreeAssignment?: HostPathWorktreeAssignment;
+  sessionId?: string;
+  containerId?: string;
+  plan?: string;
+}
+
+function leftRow(status: CodingTaskStatus): TaskLeftRow {
+  return { kind: "left", via: isTerminalCodingTaskStatus(status) ? "ended" : "moved", status };
+}
+
+/** A trigger's exact pending state, which the job it starts never claimed. */
+export type TriggerState =
+  | { status: "queued" }
+  | { status: "awaiting_approval"; approvedAt: Date }
+  | { status: "pending_fix"; fixPass: number }
+  | { status: "pending_verify"; fixPass: number };
+
+/** A task as the cutover's re-arm reads it. */
+export interface CutoverTask {
+  id: string;
+  status: CodingTaskStatus;
+  triggerSource: CodingTriggerSource;
+  planApprovedAt: Date | null;
+  presubmitFixPasses: number;
 }
 
 export interface CodingStore {
@@ -285,17 +354,6 @@ export interface CodingStore {
    * before spending an admission check on it.
    */
   getTaskByIdempotencyKey(tx: Transaction, key: string): Promise<CodingTaskRow | undefined>;
-
-  /**
-   * Fail a task that is still `queued`, reporting whether it fired.
-   *
-   * For the submitter cleaning up after its own `inngest.send` threw. That
-   * throw is ambiguous — the bus may have accepted the event and failed only
-   * on the response — so by the time the cleanup runs an orchestrator may
-   * already have claimed the row and started work. Gating on `queued` means
-   * the cleanup can only ever fail a task nobody owns.
-   */
-  failQueuedTask(tx: Transaction, id: string, failure: TaskFailure): Promise<boolean>;
 
   /** List tasks for a conversation, ordered by createdAt DESC (newest first). */
   listTasksForConversation(
@@ -436,6 +494,49 @@ export interface CodingStore {
     | { kind: "not_found" }
   >;
 
+  /** The task's status and claimant, without its JSONB columns; undefined for no row. */
+  getTaskClaim(
+    tx: Transaction,
+    id: string,
+  ): Promise<{ status: CodingTaskStatus; claimedByRunId: string | null } | undefined>;
+
+  /**
+   * An owning run's write of `fields`, iff the task is at a live status
+   * claimed by `token`. Otherwise it reports where the task went.
+   */
+  setOwnedTaskFields(
+    tx: Transaction,
+    id: string,
+    token: string,
+    fields: OwnedTaskFields,
+  ): Promise<{ kind: "written" } | TaskLeftRow>;
+
+  /**
+   * A run's failure write: `failed` with `failure` iff the task is at a live
+   * status claimed by `token`. Otherwise it reports what the row holds
+   * ({@link FailOwnedResult}).
+   */
+  failTaskIfOwned(
+    tx: Transaction,
+    id: string,
+    token: string,
+    failure: TaskFailure,
+  ): Promise<FailOwnedResult>;
+
+  /**
+   * `failed` with `failure` iff the task sits exactly at `trigger`'s pending
+   * state: its status, and the stamp or the pass the trigger carries.
+   */
+  failTaskAtTrigger(
+    tx: Transaction,
+    id: string,
+    trigger: TriggerState,
+    failure: TaskFailure,
+  ): Promise<{ kind: "failed" } | { kind: "not_at_trigger" }>;
+
+  /** Non-terminal tasks created before `before`, oldest first, for the cutover's re-arm. */
+  listTasksForCutover(tx: Transaction, before: Date): Promise<ReadonlyArray<CutoverTask>>;
+
   /**
    * Atomic conditional status transition: `UPDATE ... SET status=$to
    * WHERE id=$1 AND status=$from RETURNING ...`. Returns the prior
@@ -449,19 +550,7 @@ export interface CodingStore {
     id: string,
     from: CodingTaskStatus,
     to: CodingTaskForwardStatus,
-    /**
-     * Inngest run making the claim. Stamped on success and echoed back on
-     * `stale`, so a caller can tell its own re-executed claim (resume) from a
-     * duplicate delivery (skip) — a distinction `status` alone cannot make.
-     *
-     * Supplying it also widens what counts as claimable: a row already at
-     * `to` with a NULL claimant is adopted, which is how rows predating
-     * migration 0054 get bound to exactly one run instead of being resumed by
-     * every delivery. Omit for transitions that aren't ownership claims.
-     */
-    claimedByRunId?: string,
-    /** Also matches `presubmit_fix_passes`: a claim keyed by the trigger's pass. */
-    fixPasses?: number,
+    opts?: TransitionOptions,
   ): Promise<
     | { kind: "transitioned" }
     | { kind: "stale"; status: CodingTaskStatus; claimedByRunId: string | null }
@@ -522,6 +611,15 @@ export interface CodingStore {
    * stamp `plan_approved_at` in-run once the plan text is persisted.
    */
   getCodingAutoapproveModeForTask(tx: Transaction, taskId: string): Promise<"off" | "on" | null>;
+}
+
+/** The task, at a live status, claimed by `token`. */
+function ownedBy(id: string, token: string) {
+  return and(
+    eq(codingTasks.id, id),
+    inArray(codingTasks.status, [...RUN_LIVE_STATUSES]),
+    eq(codingTasks.claimedByRunId, token),
+  );
 }
 
 /** Column values shared by both repo insert paths. */
@@ -659,15 +757,6 @@ export class DrizzleCodingStore implements CodingStore {
       .returning({ ...getTableColumns(codingTasks), inserted: sql<boolean>`(xmax = 0)` });
     const { inserted, ...row } = single(rows);
     return { kind: inserted ? "new" : "recovered", row };
-  }
-
-  async failQueuedTask(tx: Transaction, id: string, failure: TaskFailure): Promise<boolean> {
-    const updated = await tx
-      .update(codingTasks)
-      .set({ status: "failed", ...failureColumns(failure) })
-      .where(and(eq(codingTasks.id, id), eq(codingTasks.status, "queued")))
-      .returning({ id: codingTasks.id });
-    return updated.length > 0;
   }
 
   async getTaskByIdempotencyKey(tx: Transaction, key: string): Promise<CodingTaskRow | undefined> {
@@ -919,13 +1008,114 @@ export class DrizzleCodingStore implements CodingStore {
     return { kind: "stale" as const, status: row.status, failureReason: row.failureReason };
   }
 
+  async getTaskClaim(
+    tx: Transaction,
+    id: string,
+  ): Promise<{ status: CodingTaskStatus; claimedByRunId: string | null } | undefined> {
+    const rows = await tx
+      .select({ status: codingTasks.status, claimedByRunId: codingTasks.claimedByRunId })
+      .from(codingTasks)
+      .where(eq(codingTasks.id, id))
+      .limit(1);
+    return rows[0];
+  }
+
+  async setOwnedTaskFields(
+    tx: Transaction,
+    id: string,
+    token: string,
+    fields: OwnedTaskFields,
+  ): Promise<{ kind: "written" } | TaskLeftRow> {
+    const updated = await tx
+      .update(codingTasks)
+      .set(fields)
+      .where(ownedBy(id, token))
+      .returning({ id: codingTasks.id });
+    if (updated.length > 0) return { kind: "written" };
+    const row = await this.getTaskClaim(tx, id);
+    return row ? leftRow(row.status) : { kind: "not_found" };
+  }
+
+  async failTaskIfOwned(
+    tx: Transaction,
+    id: string,
+    token: string,
+    failure: TaskFailure,
+  ): Promise<FailOwnedResult> {
+    const updated = await tx
+      .update(codingTasks)
+      .set({ status: "failed", ...failureColumns(failure) })
+      .where(ownedBy(id, token))
+      .returning({ id: codingTasks.id });
+    if (updated.length > 0) return { kind: "failed" };
+    const rows = await tx
+      .select({
+        status: codingTasks.status,
+        claimedByRunId: codingTasks.claimedByRunId,
+        failureReason: codingTasks.failureReason,
+      })
+      .from(codingTasks)
+      .where(eq(codingTasks.id, id))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return { kind: "not_found" };
+    if (row.status === "failed" && row.claimedByRunId === token && row.failureReason !== null) {
+      return { kind: "ours", reason: row.failureReason };
+    }
+    return leftRow(row.status);
+  }
+
+  async failTaskAtTrigger(
+    tx: Transaction,
+    id: string,
+    trigger: TriggerState,
+    failure: TaskFailure,
+  ): Promise<{ kind: "failed" } | { kind: "not_at_trigger" }> {
+    const at = match(trigger)
+      .with({ status: "queued" }, () => eq(codingTasks.status, "queued"))
+      .with({ status: "awaiting_approval" }, ({ approvedAt }) =>
+        and(
+          eq(codingTasks.status, "awaiting_approval"),
+          eq(codingTasks.planApprovedAt, approvedAt),
+        ),
+      )
+      .with({ status: P.union("pending_fix", "pending_verify") }, ({ status, fixPass }) =>
+        and(eq(codingTasks.status, status), eq(codingTasks.presubmitFixPasses, fixPass)),
+      )
+      .exhaustive();
+    const updated = await tx
+      .update(codingTasks)
+      .set({ status: "failed", ...failureColumns(failure) })
+      .where(and(eq(codingTasks.id, id), at))
+      .returning({ id: codingTasks.id });
+    return updated.length > 0 ? { kind: "failed" } : { kind: "not_at_trigger" };
+  }
+
+  async listTasksForCutover(tx: Transaction, before: Date): Promise<ReadonlyArray<CutoverTask>> {
+    return tx
+      .select({
+        id: codingTasks.id,
+        status: codingTasks.status,
+        triggerSource: codingTasks.triggerSource,
+        planApprovedAt: codingTasks.planApprovedAt,
+        presubmitFixPasses: codingTasks.presubmitFixPasses,
+      })
+      .from(codingTasks)
+      .where(
+        and(
+          lt(codingTasks.createdAt, before),
+          notInArray(codingTasks.status, [...TERMINAL_STATUSES]),
+        ),
+      )
+      .orderBy(asc(codingTasks.createdAt), asc(codingTasks.id));
+  }
+
   async transitionTaskStatus(
     tx: Transaction,
     id: string,
     from: CodingTaskStatus,
     to: CodingTaskForwardStatus,
-    claimedByRunId?: string,
-    fixPasses?: number,
+    opts: TransitionOptions = {},
   ): Promise<
     | { kind: "transitioned" }
     | { kind: "stale"; status: CodingTaskStatus; claimedByRunId: string | null }
@@ -935,15 +1125,16 @@ export class DrizzleCodingStore implements CodingStore {
     // comes back empty, either the row doesn't exist or status didn't
     // match `from`; do a follow-up SELECT to disambiguate.
     //
-    // A claim (one that supplies `claimedByRunId`) also matches a row already
+    // A claim (one that supplies `claim`) also matches a row already
     // sitting at `to` with no claimant — the shape every row had before
     // migration 0054 added the column. Adopting it here rather than waving it
     // through at the caller is what makes the legacy path one-shot: the
     // adoption stamps this run, so the next duplicate delivery finds a
     // claimant that isn't its own and stands down. Without it, NULL never
     // clears and every delivery resumes the task afresh.
+    const { claim, fixPasses, claimant } = opts;
     const claimable =
-      claimedByRunId === undefined
+      claim === undefined
         ? eq(codingTasks.status, from)
         : or(
             eq(codingTasks.status, from),
@@ -951,12 +1142,13 @@ export class DrizzleCodingStore implements CodingStore {
           );
     const updated = await tx
       .update(codingTasks)
-      .set({ status: to, ...(claimedByRunId !== undefined && { claimedByRunId }) })
+      .set({ status: to, ...(claim !== undefined && { claimedByRunId: claim }) })
       .where(
         and(
           eq(codingTasks.id, id),
           claimable,
           fixPasses === undefined ? undefined : eq(codingTasks.presubmitFixPasses, fixPasses),
+          claimant === undefined ? undefined : eq(codingTasks.claimedByRunId, claimant),
         ),
       )
       .returning({ id: codingTasks.id });

@@ -27,6 +27,7 @@ import type {
   StreamOpts,
 } from "../../types.js";
 import { editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
+import type { CodingProgressFollower } from "./coding-progress-follower.js";
 import { postPipelineGateKeyboard } from "./pipeline-gate-poster.js";
 import {
   classifyRejection,
@@ -70,6 +71,8 @@ const ACK_REFUSAL = {
 export class TelegramAdapter implements Adapter, StreamingAdapter {
   #bot: Bot;
   #attachments: AttachmentStore;
+  /** Null when coding isn't wired: `follow_coding_task` is then unsupported. */
+  #codingProgress: CodingProgressFollower | null;
   #activeStreams = new Map<string, SettlingStreamHandle>();
   /** Each run's delivered media paths, kept past a failed handle for the one replacing it. */
   #sentMedia = new Map<string, Set<string>>();
@@ -88,9 +91,14 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
    */
   #admitting = true;
 
-  constructor(bot: Bot, attachments: AttachmentStore) {
+  constructor(
+    bot: Bot,
+    attachments: AttachmentStore,
+    codingProgress: CodingProgressFollower | null,
+  ) {
     this.#bot = bot;
     this.#attachments = attachments;
+    this.#codingProgress = codingProgress;
     // Registered before `setup` adds any handler, so it wraps them all. A
     // handler that throws still counts: grammY treats its update as done.
     bot.use(async (ctx, next) => {
@@ -370,6 +378,15 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
           sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
         }),
       }))
+      .with({ kind: "follow_coding_task" }, async (follow) =>
+        this.#codingProgress === null
+          ? { kind: "unsupported" as const }
+          : {
+              kind: "performed" as const,
+              action: follow.kind,
+              outcome: this.#codingProgress.follow(follow),
+            },
+      )
       .exhaustive();
   }
 

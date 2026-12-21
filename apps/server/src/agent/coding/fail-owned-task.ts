@@ -1,0 +1,77 @@
+/**
+ * A Temporal run's failure write (design/coding-delegation.md → Ownership):
+ * `failed` with the masked failure iff the run's token still owns the task,
+ * and `coding/task/failed` owed in the same transaction. The relay is woken
+ * after the commit.
+ */
+
+import { match } from "ts-pattern";
+import type { Transactor } from "../../db/index.js";
+import { buildCodingTaskFailedEvent } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import type { RunExit } from "./run-exit.js";
+import type { CodingStore, FailOwnedResult, TaskLeftRow } from "./store/index.js";
+import { maskTaskFailure } from "./task-failure.js";
+import type { TaskFailure } from "./types.js";
+
+const log = logger.child({ component: "coding.fail-owned-task" });
+
+/** The handles every owned write of a Temporal run takes. */
+export interface OwnedWriteDeps {
+  runInTx: Transactor;
+  store: CodingStore;
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
+}
+
+/** The run, as every owned write names it. */
+export interface RunOwner {
+  taskId: string;
+  /** `<workflowId>@<runId>`, stamped by the run's claim. */
+  token: string;
+}
+
+export async function failOwnedTask(
+  deps: OwnedWriteDeps,
+  owner: RunOwner,
+  failure: TaskFailure,
+): Promise<FailOwnedResult> {
+  const masked = maskTaskFailure(failure);
+  const { result, refused } = await deps.runInTx(async (tx) => {
+    const result = await deps.store.failTaskIfOwned(tx, owner.taskId, owner.token, masked);
+    if (result.kind !== "failed") return { result, refused: [] };
+    const recorded = await deps.owedEvents.record(tx, [
+      buildCodingTaskFailedEvent({ taskId: owner.taskId, reason: masked.reason }),
+    ]);
+    return { result, refused: refusedOf(recorded) };
+  });
+  if (refused.length > 0) log.error({ taskId: owner.taskId, refused }, "task-failed refused");
+  if (result.kind === "failed") void deps.relay.wake();
+  return result;
+}
+
+/** A failure write's result as the run's exit. */
+export function exitOfFailure(result: FailOwnedResult, failure: TaskFailure): RunExit {
+  return match(result)
+    .returnType<RunExit>()
+    .with({ kind: "failed" }, () => ({ kind: "recorded", reason: failure.reason }))
+    .with({ kind: "ours" }, ({ reason }) => ({ kind: "recorded", reason }))
+    .with({ kind: "left" }, { kind: "not_found" }, (row) => exitOfLeft(row))
+    .exhaustive();
+}
+
+/**
+ * Where a task went when an owned write matched nothing. A missing row is
+ * an invariant violation: the run's claim read it.
+ */
+export function exitOfLeft(row: TaskLeftRow): RunExit {
+  return match(row)
+    .returnType<RunExit>()
+    .with({ kind: "left" }, ({ via, status }) => ({ kind: "left", via, status }))
+    .with({ kind: "not_found" }, () => {
+      throw new Error("a claimed coding task vanished");
+    })
+    .exhaustive();
+}
