@@ -103,7 +103,7 @@ async function admit(inboundIds: ReadonlyArray<string>) {
   );
 }
 
-async function fail(executionKey: string, failureKind: "internal" | "abandoned") {
+async function fail(executionKey: string, failureKind: "internal" | "abandoned" | "operator") {
   await tx(async (trx) => agentStore.failTurn(trx, await lock(trx), executionKey, failureKind));
 }
 
@@ -186,6 +186,14 @@ describe("readDirectStatus", () => {
     await fail(turn.executionKey, "internal");
 
     expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "failed", failureKind: "internal" }));
+  });
+
+  it("reads a row its abandoned turn released as failed, with the operator kind", async () => {
+    const id = await clientInbound();
+    const turn = await admit([id]);
+    await fail(turn.executionKey, "operator");
+
+    expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "failed", failureKind: "operator" }));
   });
 
   it("reads the newest turn that held the row", async () => {

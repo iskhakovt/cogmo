@@ -1,9 +1,14 @@
 import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { type MockProxy, mock } from "vitest-mock-extended";
 import type { CompactConversationResult } from "../../agent/conversation/compact-conversation.js";
+import type { Turn } from "../../agent/store/turns.js";
 import type { Transactor } from "../../db/index.js";
 import { AllProvidersFailedError } from "../../llm/fallback.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
+import { OwedEventSchema } from "../../temporal/owed/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { createConversations } from "./conversations.js";
 
@@ -24,25 +29,47 @@ function inngestSendCallsForEvent(calls: unknown[][], eventName: string): unknow
   });
 }
 
+/** An owed-event store that records every event as `owed`. */
+function owedEventsRecording() {
+  const owedEvents = mock<Pick<OwedEventStore, "record">>();
+  owedEvents.record.mockImplementation(async (_tx, events) =>
+    events.map((event) => ({
+      kind: "owed" as const,
+      row: {
+        id: "row-1",
+        eventId: event.id,
+        event: OwedEventSchema.parse({ name: event.name, data: event.data }),
+      },
+    })),
+  );
+  return owedEvents;
+}
+
 function setup(overrides?: {
   transportStore?: ReturnType<typeof mockTransportStore>;
   agentStore?: ReturnType<typeof mockAgentStore>;
+  owedEvents?: MockProxy<Pick<OwedEventStore, "record">>;
 }) {
   const transportStore = overrides?.transportStore ?? mockTransportStore();
   const agentStore = overrides?.agentStore ?? mockAgentStore();
   const inngestSend = vi.fn().mockResolvedValue(undefined);
   const inngest = { send: inngestSend } as any;
+  const owedEvents = overrides?.owedEvents ?? owedEventsRecording();
+  const relay = mock<Pick<OwedEventRelay, "wake">>();
+  relay.wake.mockResolvedValue(undefined);
   const conversations = createConversations({
     channelId: "ch-1",
     runInTx: fakeRunInTx,
     transportStore,
     agentStore,
     inngest,
+    owedEvents,
+    relay,
     defaultProfileId: "profile-1",
     mcpRegistry: undefined,
     compactConversation: undefined,
   });
-  return { conversations, transportStore, agentStore, inngestSend };
+  return { conversations, transportStore, agentStore, inngestSend, owedEvents, relay };
 }
 
 describe("conversations.setAlias", () => {
@@ -317,6 +344,32 @@ describe("conversations.setProfile", () => {
 });
 
 describe("conversations.repair", () => {
+  const OWNED_CONVERSATION = {
+    id: "c1",
+    userId: "user-1",
+    profileId: "p1",
+    isPrivate: true,
+    cooldownState: null,
+  };
+
+  function heldTurn(status: "open" | "paused"): Turn {
+    const fields = {
+      id: "turn-1",
+      executionKey: "temporal:turn-1",
+      conversationId: "c1",
+      batchSource: "user" as const,
+      inboundIds: ["in-1"],
+      deferredIds: [],
+      settlementWake: "none" as const,
+      probedCooldownEpoch: null,
+      userMessageId: null,
+      createdAt: new Date("2026-12-21T10:00:00.000Z"),
+    };
+    return status === "paused"
+      ? { ...fields, status, pauseReason: "provider_unavailable", pauses: 2 }
+      : { ...fields, status, pauses: 0 };
+  }
+
   it("returns identity_rejected when handle does not resolve", async () => {
     const transportStore = mockTransportStore({
       resolveUser: vi.fn().mockResolvedValue(null),
@@ -375,7 +428,7 @@ describe("conversations.repair", () => {
     });
     const { conversations } = setup({ agentStore });
     const res = await conversations.repair("handle", "c1");
-    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: true });
+    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: true, resumeRequested: false });
     expect(clearCooldown).toHaveBeenCalledWith(expect.anything(), "c1");
   });
 
@@ -393,7 +446,7 @@ describe("conversations.repair", () => {
     });
     const { conversations } = setup({ agentStore });
     const res = await conversations.repair("handle", "c1");
-    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: false });
+    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: false, resumeRequested: false });
     expect(clearCooldown).not.toHaveBeenCalled();
   });
 
@@ -430,6 +483,63 @@ describe("conversations.repair", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("records turn/resume.requested for the paused turn's generation in the repair's transaction", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi.fn().mockResolvedValue(OWNED_CONVERSATION),
+      findHeldTurn: vi.fn().mockResolvedValue(heldTurn("paused")),
+    });
+    const { conversations, owedEvents, relay } = setup({ agentStore });
+
+    const res = await conversations.repair("handle", "c1");
+
+    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: false, resumeRequested: true });
+    expect(agentStore.findHeldTurn).toHaveBeenCalledWith(FAKE_TX, "c1");
+    expect(owedEvents.record).toHaveBeenCalledTimes(1);
+    expect(owedEvents.record).toHaveBeenCalledWith(FAKE_TX, [
+      expect.objectContaining({
+        name: "turn/resume.requested",
+        id: "turn-resume-turn-1-2",
+        data: { conversationId: "c1", turnId: "turn-1", generation: 2 },
+      }),
+    ]);
+    expect(relay.wake).toHaveBeenCalledTimes(1);
+  });
+
+  it("records no resume when the held turn is open", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi.fn().mockResolvedValue(OWNED_CONVERSATION),
+      findHeldTurn: vi.fn().mockResolvedValue(heldTurn("open")),
+    });
+    const { conversations, owedEvents, relay } = setup({ agentStore });
+
+    const res = await conversations.repair("handle", "c1");
+
+    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: false, resumeRequested: false });
+    expect(owedEvents.record).not.toHaveBeenCalled();
+    expect(relay.wake).not.toHaveBeenCalled();
+  });
+
+  it("reports no resume when the generation's owed row is refused", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi.fn().mockResolvedValue(OWNED_CONVERSATION),
+      findHeldTurn: vi.fn().mockResolvedValue(heldTurn("paused")),
+    });
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockImplementation(async (_tx, events) =>
+      events.map((event) => ({
+        kind: "refused" as const,
+        eventId: event.id,
+        reason: "invalid_event" as const,
+      })),
+    );
+    const { conversations, relay } = setup({ agentStore, owedEvents });
+
+    const res = await conversations.repair("handle", "c1");
+
+    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: false, resumeRequested: false });
+    expect(relay.wake).not.toHaveBeenCalled();
   });
 
   it("does NOT emit cleared when /repair was a no-op", async () => {
@@ -743,6 +853,8 @@ describe("conversations.compact", () => {
       transportStore,
       agentStore,
       inngest: { send: vi.fn().mockResolvedValue(undefined) } as never,
+      owedEvents: owedEventsRecording(),
+      relay: { wake: vi.fn().mockResolvedValue(undefined) },
       defaultProfileId: "profile-1",
       mcpRegistry: undefined,
       compactConversation: opts.compactConversation,

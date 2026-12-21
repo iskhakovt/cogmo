@@ -694,6 +694,7 @@ describe("DrizzleTurnStore", () => {
       "timed_out",
       "cancelled",
       "terminated",
+      "operator",
     ] as const)("%s: releases the rows and owes no wake", async (failureKind) => {
       const conv = await seedConversation(tx);
       const a = await inbound(conv);
@@ -994,6 +995,28 @@ describe("DrizzleTurnStore", () => {
           failure_kind: "'abandoned'",
         }),
       ).toBeNull();
+    });
+
+    it("hold an operator's turn to the wake its deferred rows owe, none for its own rows, and its kind to failed", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const b = await inbound(conv);
+      const operator = { status: "'failed'", failure_kind: "'operator'" };
+      const wake = { code: "23514", constraint: "chk_turns_settlement_wake" };
+
+      expect(await turnRow(conv, a, operator)).toBeNull();
+      expect(await turnRow(conv, a, { ...operator, settlement_wake: "'owed'" })).toEqual(wake);
+      expect(
+        await turnRow(conv, a, {
+          ...operator,
+          deferred_ids: `ARRAY['${b}']::uuid[]`,
+          settlement_wake: "'owed'",
+        }),
+      ).toBeNull();
+      expect(await turnRow(conv, a, { failure_kind: "'operator'" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_failure_kind",
+      });
     });
 
     it("hold every exit to the wake its deferred rows owe, and a turn with none to none", async () => {

@@ -12,7 +12,12 @@ import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { reconcileSchedules } from "../temporal/flow/schedules.js";
 import { createTemporalWorker, type TemporalWorker } from "../temporal/worker.js";
 import { BootCheckError, independentProbeContext } from "./checks.js";
-import { connectOrchestration, startTemporalWorker, withPublisher } from "./temporal.js";
+import {
+  connectOrchestration,
+  startTemporalWorker,
+  withPublisher,
+  withTemporalClient,
+} from "./temporal.js";
 
 vi.mock("../temporal/client.js", () => ({ connectTemporal: vi.fn() }));
 vi.mock("../inngest/index.js", () => ({ inngest: { send: vi.fn() } }));
@@ -91,6 +96,33 @@ describe("withPublisher", () => {
     await expect(
       withPublisher(functions, (publisher) => publisher.send(REFRESH).then(() => undefined)),
     ).rejects.toThrow("inngest down");
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("withTemporalClient", () => {
+  it("hands the connection to its callback and closes it after the callback's result", async () => {
+    const temporal = temporalConnection();
+    vi.mocked(connectTemporal).mockResolvedValue(temporal);
+
+    const result = await withTemporalClient(async (connection) => {
+      expect(connection).toBe(temporal);
+      expect(temporal.close).not.toHaveBeenCalled();
+      return "answered";
+    });
+
+    expect(result).toBe("answered");
+    expect(connectTemporal).toHaveBeenCalledTimes(1);
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the connection when the callback rejects", async () => {
+    const temporal = temporalConnection();
+    vi.mocked(connectTemporal).mockResolvedValue(temporal);
+
+    await expect(
+      withTemporalClient(() => Promise.reject(new Error("update failed"))),
+    ).rejects.toThrow("update failed");
     expect(temporal.close).toHaveBeenCalledTimes(1);
   });
 });

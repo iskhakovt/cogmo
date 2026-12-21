@@ -9,6 +9,7 @@ import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js
 import {
   boundaryResolvedEvent,
   buildConversationCooldownClearedEvent,
+  buildTurnResumeRequestedEvent,
   buildTurnWakeEvent,
   codingTaskFailed,
   conversationDegraded,
@@ -18,6 +19,7 @@ import {
   pipelineStageDue,
   responseReady,
   skillsDeployOutcome,
+  turnResumeRequested,
   turnWake,
 } from "./events.js";
 
@@ -105,6 +107,34 @@ describe("turn/wake", () => {
       { ...wake, wakeEventId: "", origin: "window", triggerInboundId: null },
     ]) {
       expect(turnWake.schema.safeParse(data).success).toBe(false);
+    }
+  });
+});
+
+describe("turn/resume.requested", () => {
+  const data = { conversationId: "conv-1", turnId: "turn-1", generation: 2 };
+
+  it("is keyed on the turn and the generation, one id per pause", () => {
+    const { name, id, data: built } = buildTurnResumeRequestedEvent(data);
+
+    expect({ name, id, data: built }).toEqual({
+      name: "turn/resume.requested",
+      id: "turn-resume-turn-1-2",
+      data,
+    });
+    expect(buildTurnResumeRequestedEvent({ ...data, generation: 3 }).id).toBe(
+      "turn-resume-turn-1-3",
+    );
+  });
+
+  it("refuses a generation before the first pause, a fractional one, and any other field", () => {
+    for (const bad of [
+      { ...data, generation: 0 },
+      { ...data, generation: 1.5 },
+      { conversationId: "conv-1", turnId: "turn-1" },
+      { ...data, executionKey: "handle-message:k" },
+    ]) {
+      expect(turnResumeRequested.schema.safeParse(bad).success).toBe(false);
     }
   });
 });

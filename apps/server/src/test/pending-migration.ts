@@ -30,19 +30,33 @@ const CountRowsSchema = executeRowsSchema(z.object({ applied: z.coerce.number() 
 
 /** A fresh PGlite with every committed migration but the last applied; the caller closes it. */
 export async function migrateAllButLast(): Promise<PGlite> {
+  const client = new PGlite();
+  await applyFirstMigrations(client, ALL_MIGRATIONS - 1);
+  return client;
+}
+
+/** Applies the journal's first `count` migrations to `client`, as `migratePerFile` does. */
+export async function applyFirstMigrations(client: PGlite, count: number): Promise<void> {
   const folder = mkdtempSync(join(tmpdir(), "cogmo-migrations-"));
   try {
     cpSync(MIGRATIONS_FOLDER, folder, { recursive: true });
     writeFileSync(
       join(folder, "meta/_journal.json"),
-      JSON.stringify({ ...journal, entries: journal.entries.slice(0, -1) }),
+      JSON.stringify({ ...journal, entries: journal.entries.slice(0, count) }),
     );
-    const client = new PGlite();
     await migratePerFile(drizzle({ client, schema }), { migrationsFolder: folder });
-    return client;
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+}
+
+const TaggedEntrySchema = z.object({ tag: z.string() }).loose();
+
+/** The journal position of the migration tagged `tag`: how many migrations precede it. */
+export function migrationIndex(tag: string): number {
+  const index = journal.entries.findIndex((entry) => TaggedEntrySchema.parse(entry).tag === tag);
+  if (index === -1) throw new Error(`no migration tagged ${tag}`);
+  return index;
 }
 
 /** How many migrations `database` has applied. */

@@ -7,6 +7,7 @@
 
 import { match } from "ts-pattern";
 import type { TurnStatusValue } from "../store/schema.js";
+import type { TurnControlState } from "./turn-control.js";
 
 /** The pause timer: `initialMs` for the first pause, doubling per generation to `maxMs`. */
 export interface PauseTimer {
@@ -55,27 +56,35 @@ export function pauseEntry(at: {
 
 /** What a paused turn does at a wake, by `decidePaused`'s precedence. */
 export type PausedDecision =
-  { kind: "terminal" } | { kind: "deadline" } | { kind: "resume" } | { kind: "sleep"; ms: number };
+  | { kind: "terminal" }
+  | { kind: "deadline" }
+  | { kind: "abandon" }
+  | { kind: "resume"; by: "operator" | "timer" }
+  | { kind: "sleep"; ms: number };
 
 /**
  * A paused turn's decision at a wake (design/turn-workflow.md → Decide), the
  * first that holds: the turn is terminal, ending the run with no write; the
- * deadline is reached, failing it with the pause reason; the timer is due,
- * resuming it; otherwise sleep until the timer or the deadline, whichever is
- * first.
+ * deadline is reached, failing it with the pause reason; an abandon is
+ * pending, failing it `operator`; a `resume_now` for this generation is
+ * pending, or the timer is due, resuming it; otherwise sleep until the timer
+ * or the deadline, whichever is first, or until a control arrives.
  */
 export function decidePaused(at: {
   status: TurnStatusValue;
   now: number;
   resumeAt: number;
   deadline: number;
+  pending: TurnControlState["pending"];
 }): PausedDecision {
   return match(at.status)
     .returnType<PausedDecision>()
     .with("completed", "failed", () => ({ kind: "terminal" }))
     .with("open", "paused", () => {
       if (at.now >= at.deadline) return { kind: "deadline" };
-      if (at.now >= at.resumeAt) return { kind: "resume" };
+      if (at.pending.abandon) return { kind: "abandon" };
+      if (at.pending.resumeNow) return { kind: "resume", by: "operator" };
+      if (at.now >= at.resumeAt) return { kind: "resume", by: "timer" };
       return { kind: "sleep", ms: Math.min(at.resumeAt, at.deadline) - at.now };
     })
     .exhaustive();

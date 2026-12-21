@@ -114,6 +114,7 @@ describe("isPausing", () => {
       "bad_request",
       "cancelled",
       "terminated",
+      "operator",
     ] as const) {
       expect(isPausing(kind)).toBe(false);
     }

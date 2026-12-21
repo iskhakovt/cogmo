@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import type { CompactConversationResult } from "../../agent/conversation/compact-conversation.js";
 import { toChatHistory } from "../../agent/conversation/to-chat-history.js";
 import { admitsFirstParty } from "../../agent/core-memory/scope.js";
@@ -9,12 +10,15 @@ import type {
   VoiceMode,
 } from "../../agent/store/index.js";
 import type { CooldownState, ProfileMemoryScope } from "../../agent/store/schema.js";
+import { recordTurnResume } from "../../agent/turn/record-turn-resume.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import { AllProvidersFailedError, extractStatus } from "../../llm/fallback.js";
 import { computeBudget, resolveLimits } from "../../llm/models.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
 import type { McpRegistry } from "../../mcp/registry.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { openConversation } from "../sessions/open-conversation.js";
 import type { TransportError } from "../transport-error.js";
 import { resolveOwnedConversation, type TransportContext } from "./context.js";
@@ -94,6 +98,12 @@ export type CompactConversationOutcome =
   | { status: "skipped"; reason: "too_short" | "nothing_new" | "empty_summary" | "truncated" }
   | { status: "compacted"; messagesSummarized: number; messagesKept: number; model: string };
 
+/** What `/repair` did: cleared a cooldown, asked a paused turn to resume, both or neither. */
+export interface RepairOutcome {
+  wasCoolingDown: boolean;
+  resumeRequested: boolean;
+}
+
 /** Conversation admin. `platformUserHandle` is resolved to a userId for ACL. */
 export interface ConversationsNamespace {
   list(
@@ -148,11 +158,14 @@ export interface ConversationsNamespace {
   ): Promise<Result<void, TransportError>>;
   /**
    * Clear the auto-repair `cooldown_state` blob, ending any active
-   * cooldown so the next inbound runs a turn normally. Used by the
-   * `/repair` control command — the user-facing escape hatch over the
-   * cooldown a failed turn arms. Idempotent: a
-   * `/repair` on an already-clear conversation returns
-   * `wasCoolingDown: false` and succeeds without writing.
+   * cooldown so the next inbound runs a turn normally, and, when the
+   * conversation's held turn is `paused`, record in the same transaction an
+   * owed `turn/resume.requested` for its generation (design/turn-workflow.md
+   * → Pauses). Used by the `/repair` control command — the user-facing
+   * escape hatch over the cooldown a failed turn arms and the user's
+   * retry-now for a paused turn. Idempotent: a `/repair` on a conversation
+   * neither cooling down nor paused returns both flags false and writes
+   * nothing; a repeated one within a pause records the same event id.
    *
    * Identity + ownership checked like `setAlias` / `setProfile` —
    * `identity_rejected` for non-resolved handles, `conversation_not_found`
@@ -162,7 +175,7 @@ export interface ConversationsNamespace {
   repair(
     platformUserHandle: string,
     conversationId: string,
-  ): Promise<Result<{ wasCoolingDown: boolean }, TransportError>>;
+  ): Promise<Result<RepairOutcome, TransportError>>;
   /**
    * Summarize the current session's conversation now and store the result,
    * so the next turn replays the summary instead of paying for it under
@@ -194,6 +207,9 @@ export function createConversations(
   deps: TransportContext & {
     defaultProfileId: string;
     inngest: EventPublisher;
+    /** Where `repair` records a paused turn's resume, and the relay it wakes after the commit. */
+    owedEvents: Pick<OwedEventStore, "record">;
+    relay: Pick<OwedEventRelay, "wake">;
     mcpRegistry: McpRegistry | undefined;
     compactConversation:
       | ((conversationId: string) => Promise<CompactConversationResult>)
@@ -207,6 +223,8 @@ export function createConversations(
     agentStore,
     defaultProfileId,
     inngest,
+    owedEvents,
+    relay,
     mcpRegistry,
     compactConversation,
   } = deps;
@@ -450,16 +468,30 @@ export function createConversations(
         if (wasCoolingDown) {
           await agentStore.clearCooldown(tx, conversationId);
         }
-        return ok({ wasCoolingDown, priorCooldownState: conv.cooldownState });
+        const resume = await recordTurnResume({ turnStore: agentStore, owedEvents }, tx, {
+          conversationId,
+        });
+        return ok({ wasCoolingDown, priorCooldownState: conv.cooldownState, resume });
       });
       if (txResult.isErr()) return err(txResult.error);
-      await emitCooldownClearedIfAny(
-        inngest,
-        txResult.value.priorCooldownState,
-        conversationId,
-        "user_repair",
-      );
-      return ok({ wasCoolingDown: txResult.value.wasCoolingDown });
+      const { wasCoolingDown, priorCooldownState, resume } = txResult.value;
+      const resumeRequested = match(resume)
+        .with({ kind: "requested" }, () => {
+          // After the commit; the relay's own period covers a lost wake.
+          void relay.wake();
+          return true;
+        })
+        .with({ kind: "refused" }, ({ turnId, generation, eventId, reason }) => {
+          logger.error(
+            { conversationId, turnId, generation, eventId, reason },
+            "repair: the turn's resume request is refused",
+          );
+          return false;
+        })
+        .with({ kind: "not_paused" }, () => false)
+        .exhaustive();
+      await emitCooldownClearedIfAny(inngest, priorCooldownState, conversationId, "user_repair");
+      return ok({ wasCoolingDown, resumeRequested });
     },
 
     async compact(platformUserHandle, platformAddress) {

@@ -44,6 +44,7 @@ export function owesFailureNotice(kind: TurnFailureKindValue): boolean {
       "timed_out",
       "cancelled",
       "terminated",
+      "operator",
       () => true,
     )
     .with("abandoned", "rows_deleted", () => false)

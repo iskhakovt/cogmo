@@ -44,8 +44,9 @@ export type TurnPauseReasonValue = (typeof turnPauseReason.enumValues)[number];
  * report (`abandoned`), an admission replay that found every inbound row
  * deleted with its channel (`rows_deleted`), a request the provider
  * refused (`bad_request`, terminal), a provider failure at the pause ceiling
- * (`auth`, `billing`, `provider_unavailable`, `timed_out`), or a native
- * cancel or termination (`cancelled`, `terminated`). See design/turn-workflow.md → `turns`.
+ * (`auth`, `billing`, `provider_unavailable`, `timed_out`), a native
+ * cancel or termination (`cancelled`, `terminated`), or an operator's abandon
+ * (`operator`). See design/turn-workflow.md → `turns`.
  */
 export const turnFailureKind = pgEnum("turn_failure_kind", [
   "internal",
@@ -58,6 +59,7 @@ export const turnFailureKind = pgEnum("turn_failure_kind", [
   "timed_out",
   "cancelled",
   "terminated",
+  "operator",
 ]);
 export type TurnFailureKindValue = (typeof turnFailureKind.enumValues)[number];
 

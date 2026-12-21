@@ -168,6 +168,21 @@ export async function withPublisher(
   }
 }
 
+/**
+ * A one-shot command's Temporal connection: opened behind the boot check,
+ * handed to `use`, and closed once `use` settles.
+ */
+export async function withTemporalClient<T>(
+  use: (temporal: TemporalConnection) => Promise<T>,
+): Promise<T> {
+  const temporal = await connectOrchestration(temporalTarget(), independentProbeContext());
+  try {
+    return await use(temporal);
+  } finally {
+    await temporal.close();
+  }
+}
+
 /** The in-process worker, running. */
 export interface RunningWorker {
   /** Settles once the worker has stopped; rejects when it fails. */

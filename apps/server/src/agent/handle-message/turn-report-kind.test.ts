@@ -60,6 +60,7 @@ describe("owesFailureNotice", () => {
         "timed_out",
         "cancelled",
         "terminated",
+        "operator",
       ].sort(),
     );
     expect(owesFailureNotice("abandoned")).toBe(false);

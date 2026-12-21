@@ -23,6 +23,7 @@ import {
   inboundReady,
   scheduledTaskFire,
   skillCronFire,
+  turnResumeRequested,
   turnWake,
 } from "../../inngest/events.js";
 
@@ -42,6 +43,7 @@ export const OWED_EVENT_TYPES = [
   codingTaskFailed,
   turnWake,
   conversationCooldownLapseArmed,
+  turnResumeRequested,
 ] as const;
 
 type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
@@ -75,6 +77,7 @@ export const OwedEventSchema = z.discriminatedUnion("name", [
     name: z.literal(conversationCooldownLapseArmed.name),
     data: conversationCooldownLapseArmed.schema,
   }),
+  z.object({ name: z.literal(turnResumeRequested.name), data: turnResumeRequested.schema }),
 ]);
 
 export type OwedEventBody = z.infer<typeof OwedEventSchema>;

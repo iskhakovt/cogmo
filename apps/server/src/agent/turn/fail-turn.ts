@@ -86,7 +86,9 @@ function kindCooldown(kind: TurnFailureKindValue): KindCooldown {
     .with("internal", () => ({ arms: true, causeClass: "bug" }))
     .with("bad_request", "auth", "billing", () => ({ arms: true, causeClass: "B" }))
     .with("provider_unavailable", "timed_out", () => ({ arms: true, causeClass: "A" }))
-    .with("abandoned", "cancelled", "terminated", "rows_deleted", () => ({ arms: false }))
+    .with("abandoned", "cancelled", "terminated", "operator", "rows_deleted", () => ({
+      arms: false,
+    }))
     .exhaustive();
 }
 

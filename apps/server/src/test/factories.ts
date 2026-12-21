@@ -19,6 +19,7 @@ import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
 import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
+import { type DeadlineTimer, deadlineTimer } from "../agent/turn/send-turn-control.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -65,6 +66,33 @@ export const FAKE_TX = { __mockTx: true } as never;
  * mock-based test imports the same sentinel.
  */
 export const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
+
+/**
+ * `deadlineTimer` on a clock the test moves: `advance(ms)` moves it, and
+ * `expire()` fires every deadline started so far without moving it, as a
+ * timer does. `start` records each deadline's length.
+ */
+export function manualTimer() {
+  let at = 0;
+  const fires: Array<() => void> = [];
+  const timer = deadlineTimer({
+    now: () => at,
+    schedule: (fire) => {
+      fires.push(fire);
+    },
+  });
+  const start = vi.fn((ms: number) => timer.start(ms));
+  return {
+    timer: { start } satisfies DeadlineTimer,
+    start,
+    advance: (ms: number) => {
+      at += ms;
+    },
+    expire: () => {
+      for (const fire of fires.splice(0)) fire();
+    },
+  };
+}
 
 /** `created_at` of the turn row `mockAgentStore` finds: 08:14 UTC on a Friday. */
 export const MOCK_MESSAGE_CREATED_AT = new Date("2026-09-25T08:14:00.000Z");
@@ -797,7 +825,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       summary: vi.fn().mockResolvedValue(ok(null)),
       setAlias: vi.fn().mockResolvedValue(ok(undefined)),
       setProfile: vi.fn().mockResolvedValue(ok(undefined)),
-      repair: vi.fn().mockResolvedValue(ok({ wasCoolingDown: false })),
+      repair: vi.fn().mockResolvedValue(ok({ wasCoolingDown: false, resumeRequested: false })),
       compact: vi.fn().mockResolvedValue(
         ok({
           status: "compacted",
