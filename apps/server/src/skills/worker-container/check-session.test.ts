@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { SandboxCapabilities } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import {
   type ExecScript,
@@ -26,10 +25,6 @@ const FINDINGS_REPLY = `${JSON.stringify({
 const CHECK_RUNNER = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.check"];
 /** The populate script's command: `sh -c <script> populate <hash> <worker id>`. */
 const POPULATE = ["sh", "-c"];
-const DAYTONA: Partial<SandboxCapabilities> = {
-  noNetworkSessions: false,
-  depsCacheSharing: "per-sandbox",
-};
 
 function checks(h: SessionHarness, depsCacheVolumeName: string | undefined) {
   return makeSandboxCpythonChecks({
@@ -149,8 +144,8 @@ describe("makeSandboxCpythonChecks", () => {
     });
   });
 
-  it("checks with the backend's network where it creates no session without one", async () => {
-    const h = sessionHarness(DAYTONA, { stdout: FINDINGS_REPLY, exitCode: 0 });
+  it("checks a skill with no dependencies with no network where no volume is shared", async () => {
+    const h = sessionHarness({}, { stdout: FINDINGS_REPLY, exitCode: 0 });
 
     const checked = await checks(h, undefined).check({
       body: BODY,
@@ -161,7 +156,7 @@ describe("makeSandboxCpythonChecks", () => {
     });
 
     expect(checked.isOk()).toBe(true);
-    expect(h.specs.map((s) => s.network)).toEqual(["bridge"]);
+    expect(h.specs.map((s) => s.network)).toEqual(["none"]);
   });
 
   it("installs the dependencies on the shared volume with network, then checks with that volume and none", async () => {
@@ -201,7 +196,7 @@ describe("makeSandboxCpythonChecks", () => {
   });
 
   it("populates the venv in the check session itself, with network, where no volume is shared", async () => {
-    const h = sessionHarness(DAYTONA, { exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
+    const h = sessionHarness({}, { exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
     const before = Date.now();
 
     const checked = await checks(h, undefined).check({
@@ -279,7 +274,7 @@ describe("makeSandboxCpythonChecks", () => {
   it("splits a check session's own populate the same way, running no tool after it", async () => {
     const stderr =
       "error: Failed to download `idna==3.10`\n  cause: Hash mismatch for `idna==3.10`";
-    const h = sessionHarness(DAYTONA, { stderr, exitCode: 1 });
+    const h = sessionHarness({}, { stderr, exitCode: 1 });
 
     const checked = await checks(h, undefined).check({
       body: BODY,

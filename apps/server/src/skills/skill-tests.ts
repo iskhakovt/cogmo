@@ -15,15 +15,13 @@ export type SkillTestsError =
  * the skills image with no network interface.
  */
 export interface SkillTests {
-  /** Whether the backend creates a session with no network (`noNetworkSessions`). */
-  offline: boolean;
   /** Whether the shared venv volume carries the install session's venv to the test session. */
   sharedVenv: boolean;
   /**
    * Run the suite over the skill's files. With a lockfile, the session mounts
    * the shared venv volume, which register's install session populated; a
-   * lockfile without it, or a backend that is not `offline`, is a caller bug.
-   * Resolves to the count of tests the run held.
+   * lockfile without it is a caller bug. Resolves to the count of tests the
+   * run held.
    */
   run(params: {
     files: SkillTestsRequest["files"];
