@@ -12,7 +12,7 @@ export interface ResolveReplyTargetsDeps {
   deliveryRouter: Pick<DeliveryRouter, "resolveReplyTargets">;
 }
 
-/** The sessions the turn's reply goes to, each with the parts it is owed. */
+/** The sessions the turn's reply goes to, each with the parts it is owed and its batch capability. */
 export interface ReplyTargets {
   targets: ReadonlyArray<ReplyTargetParts>;
 }
@@ -40,9 +40,10 @@ export async function resolveReplyTargets(
   const { routing, inputs } = await loadEndingTurn(deps, args.turnId);
   const targets = await deps.deliveryRouter.resolveReplyTargets(routing);
   return {
-    targets: targets.map(({ sessionId, voice }) => ({
+    targets: targets.map(({ sessionId, voice, batch }) => ({
       sessionId,
       parts: replyParts(inputs.voiceMode, voice),
+      batch,
     })),
   };
 }

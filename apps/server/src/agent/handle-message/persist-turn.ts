@@ -18,7 +18,7 @@ import type { AgentLoopResult } from "../loop.js";
 import { toStoredMessage } from "../stored-content.js";
 import { type HeadView, rowHeads } from "../transcript-head.js";
 import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
-import { planReplyDeliveries, replyParts } from "./reply-deliveries.js";
+import { planReplyDeliveries, replyParts, sentPositions } from "./reply-deliveries.js";
 import { mediaSentTo, type StreamOutcome } from "./run-turn-loop.js";
 
 export interface PersistTurnDeps {
@@ -172,10 +172,9 @@ export async function persistTurn(
 }
 
 /**
- * The reply's rows ({@link planReplyDeliveries}). A session is owed a
- * generated medium its stream handle didn't report sent, which a covered
- * session is owed only when its adapter has a batch `deliver`; `voice` goes to
- * a voice-capable target when the turn is in voice mode.
+ * The reply's rows ({@link planReplyDeliveries}), from what `close-stream`
+ * recorded: a session's text is covered when the stream covered it, and its
+ * sent media are the generated media its handle reported sent.
  */
 function turnReplyDeliveries(
   targets: ReadonlyArray<ReplyTarget>,
@@ -185,18 +184,18 @@ function turnReplyDeliveries(
     ...extractGeneratedImages(result.newMessages),
     ...extractGeneratedDocuments(result.newMessages),
   ].map(({ path }) => path);
-  const batchOf = new Map(targets.map(({ sessionId, batch }) => [sessionId, batch]));
   return planReplyDeliveries(
-    targets.map(({ sessionId, voice }) => ({ sessionId, parts: replyParts(voiceMode, voice) })),
-    result.text.length > 0,
-    (sessionId) => {
-      const sent = mediaSentTo(stream.mediaSent, sessionId);
-      const covered = stream.coveredSessionIds.includes(sessionId);
-      // After a covered stream, media reach the session only through a batch `deliver`.
-      const owesMedia =
-        (batchOf.get(sessionId) === true || !covered) && media.some((path) => !sent.includes(path));
-      return { covered, owesMedia };
-    },
+    targets.map(({ sessionId, voice, batch }) => ({
+      sessionId,
+      parts: replyParts(voiceMode, voice),
+      batch,
+    })),
+    { hasText: result.text.length > 0, mediaCount: media.length },
+    targets.map(({ sessionId }) => ({
+      sessionId,
+      textCovered: stream.coveredSessionIds.includes(sessionId),
+      mediaSent: sentPositions(media, mediaSentTo(stream.mediaSent, sessionId)),
+    })),
   );
 }
 

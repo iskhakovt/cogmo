@@ -12,7 +12,11 @@ import { type LoopRequests, rowHeads } from "../transcript-head.js";
 import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
 import { type RebuildTurnViewDeps, rebuildTurnViewAt } from "./rebuild-turn-view.js";
 import { frozenTools, replayTurnEnding, replyMediaPaths, replyText } from "./replay-turn-ending.js";
-import { planReplyDeliveries, type ReplyTargetParts } from "./reply-deliveries.js";
+import {
+  planReplyDeliveries,
+  type ReplyTargetParts,
+  type SessionStream,
+} from "./reply-deliveries.js";
 
 export interface PersistTurnRowsDeps
   extends Omit<RebuildTurnViewDeps, "agentStore" | "transportStore"> {
@@ -29,8 +33,8 @@ export interface PersistTurnRowsArgs {
   turnId: string;
   /** `resolveReplyTargets`'s result. */
   targets: ReadonlyArray<ReplyTargetParts>;
-  /** `finishStream(complete)`'s result: the sessions whose stream carried the reply. */
-  streamedSessionIds: ReadonlyArray<string>;
+  /** `finishStream(complete)`'s sessions: each one's text coverage and sent media. */
+  streamed: ReadonlyArray<SessionStream>;
 }
 
 /**
@@ -44,23 +48,11 @@ export type PersistedTurn =
   | { kind: "turn_failed" };
 
 /**
- * The turn's Complete (design/turn-workflow.md → Activities, → States; design/
- * turn-batching.md → States): the messages its loop kept, rebuilt from its
- * iterations and tool results under its frozen inputs, a degraded ending's
- * apology after them, each assistant row with its transcript head; the turn
- * `completed` with its inbounds `answered`; a `reply_deliveries` row per
- * target and part; the probed cooldown cleared where it is still the epoch
- * the turn probed; and the settlement wake owed, in one transaction behind
- * the conversation write ({@link completeTurn}).
- *
- * The guard is the turn's status under the conversation lock, which a
- * failure takes too: an `open` turn completes, a `completed` one returns its
- * reply and writes nothing, a `failed` one returns `turn_failed` and writes
- * nothing. A stale attempt after a failure therefore writes no reply.
- *
- * A `text` row is `streamed` for a session in `streamedSessionIds`, `owed`
- * when the session is not and the reply has text or media, and `skipped`
- * (`no_text`) otherwise; a `voice` row is `owed` when the reply has text.
+ * The turn's Complete ({@link completeTurn}): the kept messages and a degraded
+ * ending's apology, each assistant row with its head, the turn `completed`,
+ * the delivery rows ({@link planReplyDeliveries}), the cooldown clear and the
+ * settlement wake, in one transaction under Complete's guard
+ * (design/turn-workflow.md → The ending).
  *
  * @public `turnWorkflow`'s `persistTurn` activity, build step 5.
  */
@@ -139,7 +131,6 @@ async function completeOpenTurn(
   };
   const text = replyText(replayed, apology);
   const media = replyMediaPaths({ kept: messages });
-  const streamed = new Set(args.streamedSessionIds);
 
   const completed = await completeTurn(
     {
@@ -155,10 +146,11 @@ async function completeOpenTurn(
       turnId: args.turnId,
       deliveries: {
         ownerWorkflowId: open.executionKey,
-        rows: planReplyDeliveries(args.targets, text.length > 0, (sessionId) => {
-          const covered = streamed.has(sessionId);
-          return { covered, owesMedia: !covered && media.length > 0 };
-        }),
+        rows: planReplyDeliveries(
+          args.targets,
+          { hasText: text.length > 0, mediaCount: media.length },
+          args.streamed,
+        ),
       },
       reply: () => {
         const heads = rowHeads(requests, messages, {

@@ -1,4 +1,5 @@
 import { err, ok } from "neverthrow";
+import pino from "pino";
 import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
@@ -27,6 +28,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await truncateAll(db);
 });
 
@@ -77,6 +79,14 @@ async function setup(script: ReadonlyArray<ScriptStep>, opts: { tools?: ToolRegi
     resolveProvider: ended.prep.deps.resolveProvider,
   };
   return { ...ended, deps, deliveryRouter, pushed };
+}
+
+/** The lines the use case's turn logger writes. */
+function captureTurnLog(): string[] {
+  const lines: string[] = [];
+  const captured = pino<string>({ level: "trace" }, { write: (line: string) => lines.push(line) });
+  vi.spyOn(logger, "child").mockReturnValueOnce(captured);
+  return lines;
 }
 
 async function iteration(turnId: string, n: number) {
@@ -218,6 +228,52 @@ describe("degradedReply", () => {
     await degradedReply(deps, { turnId, reason: "refusal", lease: 1 });
 
     expect(await apologyOf(turnId, 1)).toBe(APOLOGY);
+  });
+
+  it("logs a failed synthesis call as its kind and status, nothing the provider said, and falls back", async () => {
+    const { deps, prep, turnId } = await setup([TOOL_ROUND, REFUSAL]);
+    const said = "upstream echoed the conversation: question 2";
+    prep.chat.mockReset();
+    prep.chat.mockRejectedValue(Object.assign(new Error(said), { status: 400 }));
+    const lines = captureTurnLog();
+
+    await degradedReply(deps, { turnId, reason: "refusal", lease: 1 });
+
+    const failed = expectDefined(
+      lines.find((line) => line.includes("degraded synthesis failed")),
+      "the synthesis failure line",
+    );
+    expect(failed).toContain("provider call failed: bad_request (HTTP 400)");
+    expect(lines.join("")).not.toContain(said);
+    expect(await apologyOf(turnId, 2)).not.toBeNull();
+  });
+
+  it("warns with the session ids of a push that missed, and still appends the apology", async () => {
+    const { deps, turnId, deliveryRouter } = await setup([TOOL_ROUND, REFUSAL]);
+    const pushed: StreamEvent[] = [];
+    vi.mocked(deliveryRouter.prepareAppend).mockResolvedValue(
+      ok({
+        push: vi.fn(async (event: StreamEvent) => {
+          pushed.push(event);
+          return event.type === "retract"
+            ? err({ failures: [{ sessionId: "s1", reason: "edit refused" }] })
+            : ok(undefined);
+        }),
+      }),
+    );
+    const lines = captureTurnLog();
+
+    await degradedReply(deps, { turnId, reason: "refusal", lease: 1 });
+
+    expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        level: 40,
+        event: "retract",
+        failedSessionIds: ["s1"],
+        msg: "the degraded reply's append missed a session; final delivery reaches it",
+      }),
+    );
+    expect(pushed.map(({ type }) => type)).toEqual(["retract", "text_delta"]);
   });
 
   it("refuses a reason the turn's last iteration doesn't hold", async () => {

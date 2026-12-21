@@ -1,10 +1,7 @@
 /**
  * How a turn's loop ended, read from its stored iterations and tool results
- * (design/turn-workflow.md → Activities): what the loop appended after the
- * view, what the turn persists, and the control state at the end, the head
- * chain and the streamed ledger included. `degradedReply`, `finishStream` and `persistTurn` read
- * the turn's end through it, so each sees the reply the in-memory loop's
- * result holds.
+ * (design/turn-workflow.md → The ending): the messages the loop appended and
+ * kept, and its control state, the head chain and streamed ledger included.
  */
 
 import { isMatching, match, P } from "ts-pattern";
@@ -143,7 +140,29 @@ export function replyMediaPaths(replayed: Pick<ReplayedTurn, "kept">): ReadonlyA
   ].map(({ path }) => path);
 }
 
-/** The reply text the turn persists:the apology on a degraded ending, else the last assistant message's text. */
+/**
+ * Whether the turn's stream showed exactly the text and tool calls the turn
+ * keeps: the streamed ledger's text equals the kept assistant text, and no
+ * streamed call is dropped. Else the stream showed text the reply doesn't hold
+ * (a stream replay's suppressed deltas, a degraded iteration's output, which
+ * `degradedReply` takes back), and no session's stream covers the reply's text
+ * (design/turn-workflow.md → Streaming and delivery).
+ */
+export function streamShowsKept(replayed: Pick<ReplayedTurn, "control" | "kept">): boolean {
+  const assistant = replayed.kept.filter((m) => m.role === "assistant");
+  const keptText = assistant.map((m) => extractText(m.content)).join("");
+  const keptCalls = new Set(
+    assistant.flatMap((m) =>
+      typeof m.content === "string"
+        ? []
+        : m.content.filter((b) => b.type === "tool_use").map((b) => b.id),
+    ),
+  );
+  const { streamed } = replayed.control;
+  return streamed.text === keptText && streamed.toolUseIds.every((id) => keptCalls.has(id));
+}
+
+/** The reply text the turn persists: the apology on a degraded ending, else the last assistant message's text. */
 export function replyText(
   replayed: Pick<ReplayedTurn, "ending" | "kept">,
   apology: string | null,

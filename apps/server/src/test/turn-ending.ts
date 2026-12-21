@@ -6,7 +6,7 @@
  */
 
 import { eq } from "drizzle-orm";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { mock } from "vitest-mock-extended";
 import { prepareTurn } from "../agent/handle-message/prepare-turn.js";
 import { rebuildTurnViewAt } from "../agent/handle-message/rebuild-turn-view.js";
@@ -14,13 +14,22 @@ import type { AgentLoopResult } from "../agent/loop.js";
 import { runStreamingAgentLoop } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
-import type { TurnDegradeReasonValue, TurnIterationOutcomeValue } from "../agent/store/schema.js";
+import type {
+  MessageRole,
+  TurnDegradeReasonValue,
+  TurnIterationOutcomeValue,
+} from "../agent/store/schema.js";
 import { conversations, profiles, turns } from "../agent/store/schema.js";
 import type {
+  ClaimIterationOutcome,
+  IterationClose,
+  IterationTransition,
+  ToolCallTransition,
   TurnIteration,
   TurnIterationWithResults,
   TurnToolResult,
 } from "../agent/store/turn-iterations.js";
+import type { StoredContent } from "../agent/stored-content.js";
 import type { ToolRegistry } from "../agent/tools.js";
 import type { Transcript } from "../agent/transcript.js";
 import { bindFrozenTools } from "../agent/turn-tools.js";
@@ -31,7 +40,13 @@ import type { ChatStreamFrame, ContentBlock, ContentFrame, StopReason } from "..
 import { logger } from "../logger.js";
 import { expectDefined, expectFinished, expectOk } from "./assertions.js";
 import { doneFrame, scriptedStream, TEST_PREFIX_VIOLATION } from "./factories.js";
-import { admitScheduledTurn, readOpenTurn, seedRows, turnPreparation } from "./turn-preparation.js";
+import {
+  admitScheduledTurn,
+  readOpenTurn,
+  seedRows,
+  type TurnPreparation,
+  turnPreparation,
+} from "./turn-preparation.js";
 
 type DrainedOutcome = Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
 type Verdict = DrainedOutcome["verdict"];
@@ -54,6 +69,8 @@ export interface ScriptStep {
     TurnDegradeReasonValue,
     "stuck_loop" | "stuck_loop_cumulative" | "iteration_cap"
   >;
+  /** What the row records as streamed, when the stream showed other than its content: a stream replay. */
+  emitted?: { text: string; toolUseIds: ReadonlyArray<string> };
 }
 
 /** A provider streaming the script, one step per call. */
@@ -144,7 +161,8 @@ function specs(script: ReadonlyArray<ScriptStep>, result: AgentLoopResult): Iter
   return script.map((step, i): IterationSpec => {
     const sent = expectDefined(result.requests.sent[i], `request ${i + 1}`);
     const head = { length: sent.length, digest: expectDefined(sent.digest, "digest") };
-    const emitted = emittedOf(step.frames);
+    const shown = step.emitted ?? emittedOf(step.frames);
+    const emitted = { text: shown.text, toolUseIds: [...shown.toolUseIds] };
     if (step.partial !== undefined) {
       return {
         kind: "partial",
@@ -164,7 +182,7 @@ function specs(script: ReadonlyArray<ScriptStep>, result: AgentLoopResult): Iter
         stopReason: step.stopReason,
         model: "mock-model",
         usage: ENDING_USAGE,
-        repaired: null,
+        repaired: step.emitted === undefined ? null : "stream_truncation",
         emitted,
         head,
         verdict: step.verdict ?? { kind: "ok" },
@@ -197,10 +215,17 @@ export function scriptRows(
         toolResults: [],
       }))
       .with({ kind: "drained" }, ({ outcome, results, close }) => {
-        const iteration: TurnIteration =
-          close === "completed"
-            ? { ...base, status: "completed", outcome }
-            : { ...base, status: "degraded", degradeReason: close, outcome, apology: null };
+        const iteration = match(close)
+          .returnType<TurnIteration>()
+          .with("completed", () => ({ ...base, status: "completed", outcome }))
+          .with("stuck_loop", "stuck_loop_cumulative", (reason) => ({
+            ...base,
+            status: "degraded",
+            degradeReason: reason,
+            outcome,
+            apology: null,
+          }))
+          .exhaustive();
         return {
           iteration,
           toolResults: results.map(
@@ -273,10 +298,14 @@ export async function writeScriptRows(
           expectTransitioned(
             await store.completeIteration(trx, {
               ...at,
-              close:
-                close === "completed"
-                  ? { status: "completed" }
-                  : { status: "degraded", reason: close },
+              close: match(close)
+                .returnType<IterationClose>()
+                .with("completed", () => ({ status: "completed" }))
+                .with("stuck_loop", "stuck_loop_cumulative", (reason) => ({
+                  status: "degraded",
+                  reason,
+                }))
+                .exhaustive(),
               notStartedContent: "not started",
             }),
             "close",
@@ -287,30 +316,49 @@ export async function writeScriptRows(
   }
 }
 
-function expectTransitioned(outcome: { kind: string }, what: string): void {
-  if (!["claimed", "transitioned"].includes(outcome.kind)) {
-    throw new Error(`${what} read ${outcome.kind}`);
-  }
+function expectTransitioned(
+  outcome: ClaimIterationOutcome | IterationTransition | ToolCallTransition,
+  what: string,
+): void {
+  match(outcome)
+    .with({ kind: P.union("claimed", "transitioned") }, () => undefined)
+    .with(
+      { kind: P.union("stale", "out_of_order", "iteration_stale", "turn_stale", "not_found") },
+      ({ kind }) => {
+        throw new Error(`${what} read ${kind}`);
+      },
+    )
+    .exhaustive();
 }
 
+/** One exchange: the history `endedTurn` seeds unless told otherwise. */
+const ONE_EXCHANGE: ReadonlyArray<{ role: MessageRole; content: StoredContent }> = [
+  { role: "user", content: "question 1" },
+  { role: "assistant", content: [{ type: "text", text: "answer 1" }] },
+];
+
 /**
- * A prepared turn over one scheduled inbound, after one exchange of history,
- * whose loop ran live over `script` on the view its rows rebuild, with the
- * rows its activities would store. `probedEpoch` sets a cooldown the turn
- * probed.
+ * A prepared turn over one scheduled inbound, after `history` (one exchange
+ * by default), whose loop ran live over `script` on the view its rows
+ * rebuild, with the rows its activities would store. `probedEpoch` sets a
+ * cooldown the turn probed; `beforePrepare` scripts the preparation's
+ * provider (a count over budget, a summary).
  */
 export async function endedTurn(
   db: Database,
   tx: Transactor,
   script: ReadonlyArray<ScriptStep>,
-  opts: { probedEpoch?: string; maxIterations?: number; tools?: ToolRegistry } = {},
+  opts: {
+    probedEpoch?: string;
+    maxIterations?: number;
+    tools?: ToolRegistry;
+    history?: ReadonlyArray<{ role: MessageRole; content: StoredContent }>;
+    beforePrepare?: (prep: TurnPreparation) => void;
+  } = {},
 ) {
   const store = new DrizzleAgentStore();
   const prep = await turnPreparation(tx, opts.tools === undefined ? {} : { tools: opts.tools });
-  await seedRows(tx, prep, [
-    { role: "user", content: "question 1" },
-    { role: "assistant", content: [{ type: "text", text: "answer 1" }] },
-  ]);
+  const historyIds = await seedRows(tx, prep, opts.history ?? ONE_EXCHANGE);
   if (opts.tools !== undefined) {
     // The profile offers every tool the test registers.
     await db
@@ -335,6 +383,7 @@ export async function endedTurn(
       .set({ probedCooldownEpoch: opts.probedEpoch })
       .where(eq(turns.id, turnId));
   }
+  opts.beforePrepare?.(prep);
   expectOk(await prepareTurn(prep.deps, { turnId }));
   const turn = await readOpenTurn(tx, turnId);
   const userMessageId = expectDefined(turn.userMessageId, "user row");
@@ -352,5 +401,5 @@ export async function endedTurn(
     ...(opts.maxIterations !== undefined && { maxIterations: opts.maxIterations }),
   });
   await writeScriptRows(tx, store, turnId, script, result);
-  return { prep, turnId, turn, userMessageId, inputs, view, result };
+  return { prep, turnId, turn, userMessageId, inputs, view, result, historyIds };
 }

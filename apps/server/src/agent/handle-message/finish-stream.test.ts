@@ -2,20 +2,15 @@ import { ok } from "neverthrow";
 import * as R from "remeda";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
+import type { ContentFrame } from "../../llm/types.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockDeliveryRouter } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { endedTurn, type ScriptStep } from "../../test/turn-ending.js";
-import type { ReplyTarget } from "../../transport/delivery-router.js";
 import type { ClosedSessionStream, ClosedStream } from "../../transport/fenced-streams.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { ToolRegistry } from "../tools.js";
-import {
-  type FinishStreamDeps,
-  finishStream,
-  STREAM_FAILED_COPY,
-  STREAM_STOPPED_COPY,
-} from "./finish-stream.js";
+import { type FinishStreamDeps, finishStream } from "./finish-stream.js";
 
 let db: Database;
 let tx: Transactor;
@@ -34,7 +29,8 @@ afterAll(async () => {
   await close();
 });
 
-const IMAGE_PATH = "generated/turn-image.png";
+const IMAGES = ["generated/first.png", "generated/second.png"];
+const imagePayload = (path: string) => JSON.stringify({ path, mediaType: "image/png" });
 
 function imageTools(): ToolRegistry {
   const tools = new ToolRegistry();
@@ -42,26 +38,34 @@ function imageTools(): ToolRegistry {
     name: "generate_image",
     description: "Generates an image.",
     inputSchema: { type: "object", properties: { prompt: { type: "string" } } },
-    handler: async () => ok(JSON.stringify({ path: IMAGE_PATH, mediaType: "image/png" })),
+    handler: async ({ prompt }) =>
+      ok(imagePayload(prompt === "first" ? "generated/first.png" : "generated/second.png")),
   });
   return tools;
 }
 
+const say = (text: string): ContentFrame => ({ type: "text_delta", text });
 const IMAGE_ROUND: ScriptStep = {
-  frames: [{ type: "tool_start", id: "img1", name: "generate_image", input: { prompt: "a cat" } }],
+  frames: [
+    { type: "tool_start", id: "img1", name: "generate_image", input: { prompt: "first" } },
+    { type: "tool_start", id: "img2", name: "generate_image", input: { prompt: "second" } },
+  ],
   stopReason: "tool_use",
-  results: [JSON.stringify({ path: IMAGE_PATH, mediaType: "image/png" })],
+  results: IMAGES.map(imagePayload),
 };
-const REPLY: ScriptStep = {
-  frames: [{ type: "text_delta", text: "Here it is." }],
-  stopReason: "end_turn",
+const REPLY: ScriptStep = { frames: [say("Here it is.")], stopReason: "end_turn" };
+const TOOL_ROUND: ScriptStep = {
+  frames: [say("Looking."), { type: "tool_start", id: "t1", name: "tool_a", input: { q: "x" } }],
+  stopReason: "tool_use",
+  results: ["ok"],
 };
 
-/** A session whose stream covered the reply: linked at iteration 1, every push taken, closed cleanly. */
+/** A session whose handle covered the stream: linked at iteration 1, every push and append taken, closed cleanly. */
 function covered(
   sessionId: string,
   mediaSent: ReadonlyArray<string>,
   iterations: number,
+  appends: number,
 ): ClosedSessionStream {
   return {
     sessionId,
@@ -71,7 +75,7 @@ function covered(
     carried: true,
     closedCleanly: true,
     mediaSent,
-    appendsTaken: 0,
+    appendsTaken: appends,
     iterations: R.range(1, iterations + 1).map((iteration) => ({
       iteration,
       lease: 1,
@@ -82,11 +86,15 @@ function covered(
   };
 }
 
-function closed(sessions: ReadonlyArray<ClosedSessionStream>, iterations: number): ClosedStream {
+function closed(
+  sessions: ReadonlyArray<ClosedSessionStream>,
+  iterations: number,
+  appends: number,
+): ClosedStream {
   return {
     sessions,
     sealed: R.range(1, iterations + 1).map((iteration) => ({ iteration, lease: 1 })),
-    appends: 0,
+    appends,
   };
 }
 
@@ -98,63 +106,125 @@ async function setup(script: ReadonlyArray<ScriptStep>, opts: { tools?: ToolRegi
 }
 
 describe("finishStream", () => {
-  it("streams a covered session unless its handle left a medium unsent and its adapter can still deliver it", async () => {
+  it("reports each session's text coverage and the positions of the media its handle sent", async () => {
     const { deps, deliveryRouter, turnId, turn } = await setup([IMAGE_ROUND, REPLY], {
       tools: imageTools(),
     });
     vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
       closed(
         [
-          covered("sent-all", [IMAGE_PATH], 2),
-          covered("batch-owed", [], 2),
-          covered("stream-only", [], 2),
-          { ...covered("cut-short", [IMAGE_PATH], 2), closedCleanly: false },
+          covered("both-sent", IMAGES, 2, 0),
+          covered("second-sent", ["generated/second.png"], 2, 0),
+          { ...covered("cut-short", ["generated/first.png"], 2, 0), closedCleanly: false },
         ],
         2,
+        0,
       ),
     );
-    const targets: ReplyTarget[] = [
-      { sessionId: "sent-all", voice: false, batch: true },
-      { sessionId: "batch-owed", voice: false, batch: true },
-      { sessionId: "stream-only", voice: false, batch: false },
-      { sessionId: "cut-short", voice: false, batch: true },
-    ];
-    vi.mocked(deliveryRouter.resolveReplyTargets).mockResolvedValue(targets);
 
     const finished = await finishStream(deps, { turnId, ending: "complete" });
 
-    expect(finished).toEqual({ streamedSessionIds: ["sent-all", "stream-only"] });
+    expect(finished).toEqual({
+      sessions: [
+        { sessionId: "both-sent", textCovered: true, mediaSent: [0, 1] },
+        { sessionId: "second-sent", textCovered: true, mediaSent: [1] },
+        { sessionId: "cut-short", textCovered: false, mediaSent: [0] },
+      ],
+    });
     expect(deliveryRouter.closeStream).toHaveBeenCalledWith(turn.executionKey, { kind: "finish" });
-    expect(JSON.stringify(finished)).not.toContain(IMAGE_PATH);
+    expect(JSON.stringify(finished)).not.toContain("generated/");
   });
 
-  it("reads no targets when the reply holds no medium a covered handle left unsent", async () => {
-    const { deps, deliveryRouter, turnId } = await setup([REPLY]);
-    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(closed([covered("s1", [], 1)], 1));
+  it("leaves text uncovered when the stored reply came from a stream replay the stream never showed", async () => {
+    const { deps, deliveryRouter, turnId } = await setup([
+      {
+        frames: [say("The recovered answer.")],
+        stopReason: "end_turn",
+        emitted: { text: "The partial", toolUseIds: [] },
+      },
+    ]);
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+      closed([covered("s1", [], 1, 0)], 1, 0),
+    );
 
-    const finished = await finishStream(deps, { turnId, ending: "complete" });
+    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
+      sessions: [{ sessionId: "s1", textCovered: false, mediaSent: [] }],
+    });
+  });
 
-    expect(finished).toEqual({ streamedSessionIds: ["s1"] });
-    expect(deliveryRouter.resolveReplyTargets).not.toHaveBeenCalled();
+  it("leaves text uncovered when the degraded reply took the degraded iteration's output back", async () => {
+    const { deps, deliveryRouter, turnId } = await setup([
+      TOOL_ROUND,
+      { frames: [say("I won't")], stopReason: "refusal", partial: "refusal" },
+    ]);
+    await tx((trx) => store.setIterationApology(trx, { turnId, iteration: 2, apology: "Sorry." }));
+    // The retraction and the apology, both taken.
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+      closed([covered("s1", [], 2, 2)], 2, 2),
+    );
+
+    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
+      sessions: [{ sessionId: "s1", textCovered: false, mediaSent: [] }],
+    });
   });
 
   it.each([
-    ["stopped", STREAM_STOPPED_COPY],
-    ["failed", STREAM_FAILED_COPY],
-  ] as const)("aborts the handles on %s with fixed copy and streams none", async (ending, copy) => {
+    {
+      name: "a degraded reply with nothing to take back",
+      script: [TOOL_ROUND, { frames: [], stopReason: "refusal", partial: "refusal" }],
+      iterations: 2,
+      // The apology alone.
+      appends: 1,
+      degradedAt: 2,
+    },
+    {
+      name: "a reply cut at the output cap, with its notice",
+      script: [
+        { frames: [say("A long answ")], stopReason: "max_tokens", verdict: { kind: "truncated" } },
+      ],
+      iterations: 1,
+      appends: 0,
+      degradedAt: null,
+    },
+  ] satisfies ReadonlyArray<{
+    name: string;
+    script: ReadonlyArray<ScriptStep>;
+    iterations: number;
+    appends: number;
+    degradedAt: number | null;
+  }>)("covers the text of $name", async ({ script, iterations, appends, degradedAt }) => {
+    const { deps, deliveryRouter, turnId } = await setup(script);
+    if (degradedAt !== null) {
+      await tx((trx) =>
+        store.setIterationApology(trx, { turnId, iteration: degradedAt, apology: "Sorry." }),
+      );
+    }
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+      closed([covered("s1", [], iterations, appends)], iterations, appends),
+    );
+
+    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
+      sessions: [{ sessionId: "s1", textCovered: true, mediaSent: [] }],
+    });
+  });
+
+  it.each([
+    ["stopped", "Stopped to read your new message."],
+    ["failed", "This reply stopped before it finished."],
+  ] as const)("aborts the handles on %s with fixed copy and reports none", async (ending, copy) => {
     const { deps, deliveryRouter, turnId, turn } = await setup([REPLY]);
-    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(closed([covered("s1", [], 1)], 1));
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+      closed([covered("s1", [], 1, 0)], 1, 0),
+    );
 
-    const finished = await finishStream(deps, { turnId, ending });
-
-    expect(finished).toEqual({ streamedSessionIds: [] });
+    expect(await finishStream(deps, { turnId, ending })).toEqual({ sessions: [] });
     expect(deliveryRouter.closeStream).toHaveBeenCalledWith(turn.executionKey, {
       kind: "abort",
       error: copy,
     });
   });
 
-  it("streams none for a turn that failed before its stream closed", async () => {
+  it("reports none for a turn that failed before its stream closed", async () => {
     const { deps, deliveryRouter, turnId, turn, prep } = await setup([REPLY]);
     await tx(async (trx) =>
       store.failTurn(
@@ -164,11 +234,11 @@ describe("finishStream", () => {
         "internal",
       ),
     );
-    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(closed([covered("s1", [], 1)], 1));
+    vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
+      closed([covered("s1", [], 1, 0)], 1, 0),
+    );
 
-    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({
-      streamedSessionIds: [],
-    });
+    expect(await finishStream(deps, { turnId, ending: "complete" })).toEqual({ sessions: [] });
     expect(deliveryRouter.closeStream).toHaveBeenCalledOnce();
   });
 });

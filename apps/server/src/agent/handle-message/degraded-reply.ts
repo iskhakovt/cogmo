@@ -10,6 +10,7 @@ import type { AgentStore } from "../store/index.js";
 import type { TurnDegradeReasonValue } from "../store/schema.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
+import { recordProviderFailures } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import {
   frozenTools,
@@ -47,21 +48,10 @@ export interface DegradedReplyArgs {
 }
 
 /**
- * The degraded off-ramp's reply (design/turn-workflow.md → Activities,
- * design/agent-resilience.md → Degraded reply): at the cap, the cap's
- * `degraded` row, keyed on `(turn_id, cap + 1)`; then the apology, written
- * once (`WHERE apology IS NULL`) on the turn's degraded iteration; then a
- * take-back of the degraded iteration's streamed output and the apology,
- * appended to the turn's stream.
- *
- * The apology's synthesis is one tools-free provider call over the turn's
- * view and the messages its loop appended, run only while the row holds no
- * apology and the turn is `open`, read just before the call. A retry finds
- * the apology an earlier attempt wrote and calls nothing; two attempts past
- * the read both bill the call, and the first write's text stands. The
- * appends carry no lease, so a retry may append them twice
- * (design/turn-workflow.md → Streaming and delivery). A turn no longer
- * `open` gets nothing.
+ * The degraded off-ramp's reply (design/turn-workflow.md → The ending): the
+ * cap's row at the cap, the apology written once, then the take-back and the
+ * apology appended to the turn's stream. The synthesis's provider failures
+ * reach its log as their kind and status only.
  *
  * @public `turnWorkflow`'s `degradedReply` activity, build step 5.
  */
@@ -105,34 +95,35 @@ async function degradedRows(
       `degradedReply: iteration ${last.iteration} of turn ${args.turnId} is ${last.status}, not degraded for ${args.reason}`,
     );
   };
-  const atCap = isMatching("iteration_cap", args.reason);
-  return match(last)
+  return match([last, args.reason] as const)
     .returnType<Promise<ReadonlyArray<TurnIterationWithResults> | null>>()
-    .with({ status: "degraded" }, async ({ degradeReason }) =>
-      isMatching(args.reason, degradeReason) ? rows : mismatch(),
+    .with([{ status: "degraded" }, P._], async ([{ degradeReason }, reason]) =>
+      isMatching(reason, degradeReason) ? rows : mismatch(),
     )
-    .with({ status: "completed", iteration: DEFAULT_MAX_ITERATIONS }, async () => {
-      if (!atCap) return mismatch();
-      const inserted = await deps.runInTx((tx) =>
-        deps.agentStore.insertCapIteration(tx, {
-          turnId: args.turnId,
-          iteration: DEFAULT_MAX_ITERATIONS + 1,
-          lease: args.lease,
-        }),
-      );
-      return match(inserted)
-        .returnType<ReadonlyArray<TurnIterationWithResults> | null>()
-        .with({ kind: "transitioned" }, ({ iteration }) => [
-          ...rows,
-          { iteration, toolResults: [] },
-        ])
-        .with({ kind: "turn_stale" }, () => null)
-        .with({ kind: P.union("stale", "not_found") }, ({ kind }) => {
-          throw new Error(`degradedReply: the cap's row of turn ${args.turnId} read ${kind}`);
-        })
-        .exhaustive();
-    })
-    .with({ status: P.union("open", "awaiting_tools", "completed", "failed") }, async () =>
+    .with(
+      [{ status: "completed", iteration: DEFAULT_MAX_ITERATIONS }, "iteration_cap"],
+      async () => {
+        const inserted = await deps.runInTx((tx) =>
+          deps.agentStore.insertCapIteration(tx, {
+            turnId: args.turnId,
+            iteration: DEFAULT_MAX_ITERATIONS + 1,
+            lease: args.lease,
+          }),
+        );
+        return match(inserted)
+          .returnType<ReadonlyArray<TurnIterationWithResults> | null>()
+          .with({ kind: "transitioned" }, ({ iteration }) => [
+            ...rows,
+            { iteration, toolResults: [] },
+          ])
+          .with({ kind: "turn_stale" }, () => null)
+          .with({ kind: P.union("stale", "not_found") }, ({ kind }) => {
+            throw new Error(`degradedReply: the cap's row of turn ${args.turnId} read ${kind}`);
+          })
+          .exhaustive();
+      },
+    )
+    .with([{ status: P.union("open", "awaiting_tools", "completed", "failed") }, P._], async () =>
       mismatch(),
     )
     .exhaustive();
@@ -189,7 +180,9 @@ async function writeApology(
     .exhaustive();
   if (settled !== null) return settled.apology;
 
-  const { provider } = await deps.resolveProvider(inputs.snapshot.model);
+  // A failed call rethrows as its kind and status, which is all the synthesis logs of it.
+  const resolve = recordProviderFailures(() => null).resolver(deps.resolveProvider);
+  const { provider } = await resolve(inputs.snapshot.model);
   const { reason, subtype } = synthesisReason(args.degraded.reason);
   const { text } = await synthesizeDegradedReply({
     provider,

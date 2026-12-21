@@ -51,7 +51,7 @@ export async function rebuildTurnView(
  * `historyStart` the turn's row heads record (design/prompt-caching.md → Head
  * check).
  *
- * @public `turnWorkflow`'s `degradedReply` and `persistTurn` activities, build step 5.
+ * @public `persistTurnRows`, the `persistTurn` activity's use case, build step 5.
  */
 export async function rebuildTurnViewAt(
   deps: RebuildTurnViewDeps,
