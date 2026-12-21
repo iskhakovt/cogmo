@@ -38,9 +38,7 @@ export interface HubSession extends ConnectorSession {
 }
 
 type SessionState =
-  | { status: "open" }
-  | { status: "ended"; reason: SessionEnd }
-  | { status: "closed" };
+  { status: "open" } | { status: "ended"; reason: SessionEnd } | { status: "closed" };
 
 export class Session implements HubSession {
   readonly connector: ActiveConnector;

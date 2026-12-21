@@ -210,6 +210,7 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 | `DEBOUNCE_RESUME_POLICY` | — | Refused at boot when set: `debounce` and `flush` need nothing (unset it), `await_input` is not supported. `TURN_BUSY_POLICY` replaces it. |
 | `BOUNDARY_PROMPT_TIMEOUT_SECONDS` | `30` | How long the "Resume previous / Start fresh" prompt waits for an answer after a session goes idle before starting fresh. |
 | `BOUNDARY_PROMPT_MIN_USER_TURNS` | `3` | User turns the previous conversation needs before that prompt is shown at all. |
+| `DIRECT_REPLY_RETENTION_DAYS` | `7` | How long a Direct client's reply feed keeps an entry, and a voice reply its clip in object storage, before the daily `direct-reply-sweep` deletes them. A client that reads less often loses the bytes of what it missed. |
 
 #### Web UI server
 
@@ -489,6 +490,7 @@ The image entrypoint dispatches based on the first arg:
 | `direct-client` | Add a Direct client and print its token once, rotate or revoke its token, and list clients. See [Direct clients](#direct-clients). |
 | `coding cancel <task-id>` | Cancel a coding task that has not ended, freeing its repo's admission slot. A run working on it stops at its next status change, and a PR it was already opening can still open: close that by hand. A task stopped at `awaiting_approval`, `pending_verify` or `pending_fix` keeps its worktree. `coding list` shows each task's full id. |
 | `coding list` | List coding tasks, newest first: full id, status, repo, created time and the start of the goal, tab-separated. |
+| `turn wake <conversation-id>` | Record a wake for a conversation whose pending messages nothing answers; the running `serve` publishes it. With no pending message it records nothing and says so; an unknown conversation exits 1. |
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
 
@@ -502,7 +504,7 @@ The app's auth is defense in depth, not the boundary. Keep the port off the open
 
 ## Direct clients
 
-A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key.
+A Direct client is a program that sends turns over HTTP, such as a terminal console or an automation ([`design/transport/direct-ingress.md`](design/transport/direct-ingress.md)). Register each with `cogmo direct-client add <name>`, which prints its bearer token once; `rotate` replaces the token and `revoke` retires the client, and either stops the old token at once. The client posts to `POST /api/direct/messages` with `Authorization: Bearer <token>` and an `Idempotency-Key` header, and retries with the same key. With the same token it reads a message's status at `GET /api/direct/messages/{inboundMessageId}`, reads replies at `GET /api/direct/replies?after=<position>&wait=<seconds>`, a long poll of up to 25 seconds that answers the entries after `position` and the position to read on from, and starts a new conversation at an address with `DELETE /api/direct/sessions/{address}`. Feed entries are kept `DIRECT_REPLY_RETENTION_DAYS`.
 
 The routes answer wherever the web port does, so the same rule holds: keep the port off the open network, and reach it over loopback, a tailnet or a TLS-terminating proxy, since the token crosses in the request.
 

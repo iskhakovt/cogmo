@@ -6,9 +6,10 @@ import { logger } from "../logger.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import { heartbeating } from "../temporal/heartbeat.js";
 import type { DockerFacade, ListedNetwork, ListedVolume } from "./docker-facade.js";
+import type { ContainerRemoval } from "./kill-and-remove-container.js";
 import { LABEL_INSTANCE, MANAGED_FILTER } from "./labels.js";
 import { markContainerExited } from "./mark-container-exited.js";
-import { reapContainer, reapDiscoveredContainer } from "./reap-container.js";
+import { type ContainerReap, reapContainer, reapDiscoveredContainer } from "./reap-container.js";
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import {
   boundedDaemonCall,
@@ -24,12 +25,7 @@ import {
   reapListedVolume,
   reapVolume,
 } from "./reap-volume.js";
-import {
-  type ContainerTransitionResult,
-  isCreatedObject,
-  isLiveContainer,
-  type SandboxStore,
-} from "./store/index.js";
+import { isCreatedObject, isLiveContainer, type SandboxStore } from "./store/index.js";
 import type { NameLockTimedOut, VolumeNameLock } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox.reaper" });
@@ -183,16 +179,13 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
       reason: "dead_instance",
       at: now,
     });
-    result.orphansReaped += outcome.match(
-      () => 1,
-      (e) => {
-        log.warn(
-          { err: e.error, op: e.op, dockerId: c.Id },
-          "reaper orphan pass: kill+remove failed",
-        );
-        return 0;
-      },
-    );
+    result.orphansReaped += outcome.match(removedCount, (e) => {
+      log.warn(
+        { err: e.error, op: e.op, dockerId: c.Id },
+        "reaper orphan pass: kill+remove failed",
+      );
+      return 0;
+    });
   }
 
   // 3. Stale DB pass — rows we think are live but Docker doesn't know about.
@@ -472,11 +465,23 @@ function logBusy(failure: NameLockTimedOut, pass: string): 0 {
   return 0;
 }
 
-/** A DB-driven pass counts the rows it finished; a row another path finished is its count. */
-function counted(outcome: ContainerTransitionResult): 0 | 1 {
+/**
+ * A DB-driven pass counts the rows it finished; a row another path finished
+ * is its count, and a row whose removal is still in progress is the next
+ * tick's.
+ */
+function counted(outcome: ContainerReap): 0 | 1 {
   return match(outcome)
     .with({ kind: "transitioned" }, () => 1 as const)
-    .with({ kind: "stale" }, () => 0 as const)
+    .with({ kind: "stale" }, { kind: "removal_in_progress" }, () => 0 as const)
+    .exhaustive();
+}
+
+/** An orphan the daemon confirmed gone counts; one still being removed is the next tick's. */
+function removedCount(removal: ContainerRemoval["kind"]): 0 | 1 {
+  return match(removal)
+    .with("gone", () => 1 as const)
+    .with("removal_in_progress", () => 0 as const)
     .exhaustive();
 }
 

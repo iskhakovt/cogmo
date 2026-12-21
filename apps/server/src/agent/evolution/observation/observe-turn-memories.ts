@@ -71,8 +71,7 @@ type Loaded =
 
 /** A failure that isn't the turn's: the row stays as it is. */
 type Unavailable =
-  | Extract<ObserverStepError, { kind: "extraction_unavailable" }>
-  | RetainUnavailable;
+  Extract<ObserverStepError, { kind: "extraction_unavailable" }> | RetainUnavailable;
 
 export async function observeTurnMemories(
   deps: ObserveTurnMemoriesDeps,

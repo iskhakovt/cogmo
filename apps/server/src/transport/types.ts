@@ -78,6 +78,12 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     prompt: z.string(),
     timeoutMs: z.number().int().positive(),
   }),
+  /** Follow a coding task's progress in a session: one renderer per task and chat. */
+  z.object({
+    kind: z.literal("follow_coding_task"),
+    platformAddress: z.string(),
+    taskId: z.string(),
+  }),
 ]);
 
 export type ChannelAction = z.infer<typeof ChannelActionSchema>;
@@ -88,6 +94,7 @@ export type ChannelActionKind = ChannelAction["kind"];
 export interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
   post_pipeline_gate: "posted" | "post_failed";
+  follow_coding_task: "following" | "follow_failed";
 }
 
 type Performed = {
@@ -96,8 +103,17 @@ type Performed = {
 
 /** What an adapter answers to an action of kind `K`: performed, with that kind's outcome, or `unsupported`. */
 export type ChannelActionVerdict<K extends ChannelActionKind> =
-  | Performed[K]
-  | { kind: "unsupported" };
+  Performed[K] | { kind: "unsupported" };
+
+/**
+ * What a delivery is part of: the persisted reply message it carries. A
+ * delivery with none is a notice, such as a failure notice, with no message
+ * behind it. An adapter may ignore it; the Direct adapter keys its feed
+ * entries by it (design/transport/direct-ingress.md → Replies).
+ */
+export interface DeliveryContext {
+  messageId: string;
+}
 
 /**
  * Running adapter instance — handles platform-specific delivery.
@@ -107,14 +123,22 @@ export interface Adapter {
   stop(): Promise<void>;
   /** The receive loop's projection; `null` for an adapter with no loop of its own. */
   liveness(): ChannelLiveness | null;
-  deliver(platformAddress: string, content: RenderedMessage | JsonValue): Promise<void>;
+  deliver(
+    platformAddress: string,
+    content: RenderedMessage | JsonValue,
+    context?: DeliveryContext,
+  ): Promise<void>;
   /**
    * Optional voice delivery — adapters that support voice messages
    * implement this; others omit it and the delivery router skips them
    * for voice fan-out. Called once per active session per turn after
    * the orchestrator has TTS'd the assistant text.
    */
-  sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  sendVoice?(
+    platformAddress: string,
+    audio: OutboundVoice,
+    context?: DeliveryContext,
+  ): Promise<void>;
   /** Optional: perform an outbound action on this channel. An adapter without it supports none. */
   act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
@@ -127,9 +151,13 @@ export interface StreamingAdapter {
   stop(): Promise<void>;
   /** Same contract as `Adapter.liveness`. */
   liveness(): ChannelLiveness | null;
-  openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle>;
+  openStream(platformAddress: string, streamKey: string, opts?: StreamOpts): Promise<StreamHandle>;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
-  sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  sendVoice?(
+    platformAddress: string,
+    audio: OutboundVoice,
+    context?: DeliveryContext,
+  ): Promise<void>;
   /** Same contract as `Adapter.act`. */
   act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
@@ -158,7 +186,7 @@ export interface StreamOpts {
  *
  * Delivery failures come back as values, never as rejections. A handle that
  * fails stops writing: every later call errs with the same reason, and the
- * adapter's next `openStream` for the run returns a fresh handle.
+ * adapter's next `openStream` for the stream key returns a fresh handle.
  */
 export interface StreamHandle {
   push(event: StreamEvent): Promise<Result<void, string>>;
@@ -166,6 +194,12 @@ export interface StreamHandle {
   finish(): Promise<Result<void, string>>;
   /** Close the stream showing `error`; resolves once the stream has settled. */
   abort(error: string): Promise<Result<void, string>>;
+  /**
+   * The object paths of the generated media the stream key delivered to the
+   * chat, across the handles opened for it there, read after `finish`. Empty
+   * for a stream that shows no media.
+   */
+  sentMedia(): ReadonlyArray<string>;
 }
 
 export function isStreamingAdapter(

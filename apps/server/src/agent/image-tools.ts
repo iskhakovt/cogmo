@@ -249,6 +249,7 @@ async function generateViaAiSdk(args: {
   aspectRatio?: string;
   seed?: number;
   negativePrompt?: string;
+  signal?: AbortSignal;
 }): Promise<Result<ImageGenerationResult, ImageFailure>> {
   // Returns both the bytes and providerMetadata so the moderation hook
   // upstream can read fal's per-image NSFW signal without re-routing
@@ -291,6 +292,7 @@ async function generateViaAiSdk(args: {
       }),
       ...(args.seed !== undefined && { seed: args.seed }),
       ...(providerOptions !== undefined && { providerOptions }),
+      ...(args.signal !== undefined && { abortSignal: args.signal }),
     });
     return ok({ image, providerMetadata });
   } catch (e) {
@@ -438,6 +440,8 @@ export function createImageTools(deps: {
       // On Inngest retry the cached JSON result (path + mediaType) replays,
       // so we neither re-bill the provider nor produce duplicate uploads.
       durable: true,
+      // Retry safe: a second generation re-bills and leaves a stray object, never a second effect the model sees.
+      retry: "safe",
       parallelSafe: true,
       // Each call is paid and multi-second; legitimate multi-attempt is rare.
       invocationBudget: 2,
@@ -467,7 +471,8 @@ export function createImageTools(deps: {
               "for models that don't accept one.",
           ),
       }),
-      handler: async (input) => {
+      handler: async (input, _service, ctx) => {
+        const signal = ctx?.signal;
         const row = modelBySlug.get(input.model);
         if (!row) return reject(`unknown model ${input.model}`);
         const provider = deps.providers.get(row.providerId);
@@ -526,8 +531,12 @@ export function createImageTools(deps: {
         let referenceImageBytes: Buffer | undefined;
         if (input.referenceImage) {
           try {
-            referenceImageBytes = await deps.attachments.download(input.referenceImage);
+            referenceImageBytes = await deps.attachments.download(
+              input.referenceImage,
+              signal !== undefined ? { signal } : {},
+            );
           } catch (e) {
+            if (signal?.aborted === true) throw e;
             const reason = e instanceof Error ? e.message : String(e);
             return reject(`couldn't load referenceImage "${input.referenceImage}": ${reason}`);
           }
@@ -569,6 +578,7 @@ export function createImageTools(deps: {
                       input.negativePrompt !== undefined && {
                         negativePrompt: input.negativePrompt,
                       }),
+                    ...(signal !== undefined && { signal }),
                   }),
                 )
                 .with({ kind: "venice" }, async (veniceProvider) => {
@@ -582,6 +592,7 @@ export function createImageTools(deps: {
                       input.negativePrompt !== undefined && {
                         negativePrompt: input.negativePrompt,
                       }),
+                    ...(signal !== undefined && { signal }),
                   });
                   // Venice doesn't expose a providerMetadata surface — its
                   // content-policy signals are response headers handled inside
@@ -611,6 +622,7 @@ export function createImageTools(deps: {
           {
             retries: 2,
             context: `image.generate.${row.name}`,
+            ...(signal !== undefined && { signal }),
           },
         );
 
@@ -629,7 +641,12 @@ export function createImageTools(deps: {
         }
 
         const buffer = Buffer.from(image.uint8Array);
-        const path = await deps.attachments.upload(buffer, image.mediaType, "generated");
+        const path = await deps.attachments.upload(
+          buffer,
+          image.mediaType,
+          "generated",
+          signal !== undefined ? { signal } : {},
+        );
         return ok(JSON.stringify({ path, mediaType: image.mediaType, model: row.name }));
       },
     }),

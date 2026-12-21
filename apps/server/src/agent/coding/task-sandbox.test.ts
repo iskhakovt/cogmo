@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { buildWorktreeSpec, taskSessionSpec } from "./task-sandbox.js";
+import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import { fakeRunInTx } from "../../test/factories.js";
+import type { CodingStore } from "./store/index.js";
+import { buildWorktreeSpec, releaseTaskSandbox, taskSessionSpec } from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
 
 const TASK_ID = "019d0000-0000-7000-8000-000000000abc";
@@ -82,5 +85,34 @@ describe("taskSessionSpec", () => {
     });
 
     expect(spec.dockerSocket).toBe(true);
+  });
+});
+
+describe("releaseTaskSandbox", () => {
+  function deps(deleteByTaskId: (taskId: string) => Promise<void>) {
+    const store = mock<CodingStore>();
+    return { runInTx: fakeRunInTx, store, sandbox: { deleteByTaskId: vi.fn(deleteByTaskId) } };
+  }
+
+  it("removes the task's containers and stamps the removal", async () => {
+    const d = deps(async () => {});
+
+    expect(await releaseTaskSandbox(d, { taskId: "t", token: "run-1" })).toBe("removed");
+    expect(d.sandbox.deleteByTaskId).toHaveBeenCalledWith("t");
+    expect(d.store.setTaskSandboxDeletedAt).toHaveBeenCalledWith(
+      expect.anything(),
+      "t",
+      "run-1",
+      expect.any(String),
+    );
+  });
+
+  it("reports a refused removal as unconfirmed, stamping nothing", async () => {
+    const d = deps(async () => {
+      throw new Error("daemon refused");
+    });
+
+    expect(await releaseTaskSandbox(d, { taskId: "t", token: "run-1" })).toBe("unconfirmed");
+    expect(d.store.setTaskSandboxDeletedAt).not.toHaveBeenCalled();
   });
 });

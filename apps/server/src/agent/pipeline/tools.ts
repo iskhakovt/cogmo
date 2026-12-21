@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 /**
  * Agent tools for user-defined pipelines. Dumb adapters over
  * `service.pipelines` — compile/cap/ownership logic lives in the service,
@@ -58,10 +57,16 @@ export const definePipelineTool: ToolSpec = defineTool({
   // The compile is a billable multi-call LLM interaction — cache it across
   // Inngest retries so a crashed turn doesn't re-bill.
   durable: true,
-  handler: async ({ description }, service) => {
+  // Retry safe, though not without a trace: a second compile re-bills and
+  // leaves a stray inert version, which no key dedups.
+  retry: "safe",
+  handler: async ({ description }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
-    const result = await pipelines.value.define({ sourceText: description });
+    const result = await pipelines.value.define({
+      sourceText: description,
+      ...(ctx !== undefined && { signal: ctx.signal }),
+    });
     return result
       .map(({ name, version, preview }) =>
         JSON.stringify({
@@ -86,6 +91,8 @@ export const activatePipelineTool: ToolSpec = defineTool({
   // Durable: flips pipeline activation state. Exactly-once per turn, not
   // once per step boundary after the call.
   durable: true,
+  // Retry safe: activating the same version converges.
+  retry: "safe",
   schema: activateSchema,
   handler: async (input, service) => {
     const pipelines = requirePipelines(service);
@@ -118,6 +125,8 @@ export const listPipelinesTool: ToolSpec = defineTool({
   // `define_pipeline` or `activate_pipeline`, a non-durable handler would
   // record versions the model never saw.
   durable: true,
+  // Retry safe: a read.
+  retry: "safe",
   parallelSafe: true,
   sideEffectful: false,
   handler: async (_input, service) => {
@@ -143,14 +152,16 @@ export const startPipelineTool: ToolSpec = defineTool({
   // Durable: opens a run, a conversation, and moves the user's sessions onto
   // it. The call's idempotency key makes a retry recover that run.
   durable: true,
+  // Retry safe: a retry dedups on `pipeline_runs.idempotency_key`.
+  retry: "safe",
   handler: async ({ name }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
-    // Outside a retrying context nothing re-executes this call, so a fresh
-    // key carries no dedup obligation.
-    const idempotencyKey =
-      ctx !== undefined ? `start_pipeline:${ctx.idempotencyKey}` : randomUUID();
-    const result = await pipelines.value.start({ name, idempotencyKey });
+    ctx?.signal.throwIfAborted();
+    const result = await pipelines.value.start({
+      name,
+      ...(ctx !== undefined && { idempotencyKey: `start_pipeline:${ctx.idempotencyKey}` }),
+    });
     return result
       .map((run) =>
         JSON.stringify({

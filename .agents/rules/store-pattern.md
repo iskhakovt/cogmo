@@ -8,11 +8,11 @@ Each domain module owns its DB access in a `store/` subdirectory:
 
 | Store | Tables |
 |-|-|
-| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, turns, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, turn_observations, pending_memories, scheduled_tasks, scheduled_task_fires, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models, orchestration_cutovers |
+| `agent/store/` | users, profiles, profile_classes, custom_compartments, conversations, aliases, messages, turns, turn_inputs, turn_iterations, turn_tool_results, conversation_summaries, turn_contexts, system_prompt_snapshots, steering_rules, core_memory_blocks, evolution_events, turn_observations, pending_memories, scheduled_tasks, scheduled_task_fires, sub_agents, voice_config, llm_providers, model_providers, image_providers, image_models, orchestration_cutovers |
 | `agent/coding/store/` | coding_repos, coding_tasks |
 | `agent/model-catalog/store/` | model_catalogs |
 | `agent/pipeline/store/` | pipeline_definitions, pipeline_runs |
-| `transport/store/` | channels, channel_sessions, inbound_messages, chat_default_profiles, boundary_pending, user_identities, attachment_originals, direct_clients, direct_reply_cursors |
+| `transport/store/` | channels, channel_sessions, inbound_messages, chat_default_profiles, boundary_pending, user_identities, attachment_originals, direct_clients, direct_reply_cursors, reply_deliveries |
 | `mcp/store/` | mcp_servers, mcp_server_tools |
 | `sandbox/store/` | cogmo_instances, containers, networks, volumes |
 | `secrets/store/` | secrets |

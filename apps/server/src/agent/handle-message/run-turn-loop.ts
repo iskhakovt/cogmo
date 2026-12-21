@@ -1,9 +1,14 @@
 import type { Logger } from "pino";
+import * as R from "remeda";
 import { match } from "ts-pattern";
 import type { Durable } from "../../inngest/durable.js";
 import { isRetriableProviderError } from "../../llm/fallback.js";
 import type { StreamEvent } from "../../llm/types.js";
-import { type DeliveryHandle, pushOrThrow } from "../../transport/delivery-router.js";
+import {
+  type DeliveryHandle,
+  pushOrThrow,
+  type StreamCoverage,
+} from "../../transport/delivery-router.js";
 import type {
   AgentLoopResult,
   StepRunner,
@@ -18,6 +23,7 @@ import type { Transcript } from "../transcript.js";
 import type { PrefixViolationPolicy } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { asNonRetriable } from "../turn-step-runner.js";
+import { type SessionStream, sentPositions } from "./reply-deliveries.js";
 import type { TurnModel } from "./resolve-turn-model.js";
 
 export interface RunTurnLoopArgs {
@@ -31,6 +37,8 @@ export interface RunTurnLoopArgs {
   delivery: DeliveryHandle;
   /** The batch's least inbound (`batchCursors`); empty only for an empty batch. */
   firstInboundId: string;
+  /** The turn's `turns` row, which each tool call's context names. */
+  turnId: string;
   /**
    * Whether the turn has failed while its run lived (its `turns` status),
    * asked inside each `llm-iter<N>` step before it streams.
@@ -39,6 +47,48 @@ export interface RunTurnLoopArgs {
   /** What the in-turn head check does when a rebuilt request differs from its memo. */
   prefixViolation: PrefixViolationPolicy;
   turnLogger: Logger;
+}
+
+/** The sessions the turn streamed to, as `close-stream` recorded them. */
+export interface StreamOutcome {
+  /**
+   * For each session the stream reached, the paths of the generated media its
+   * handle reports it delivered mid-stream.
+   */
+  mediaSent: ReadonlyArray<{ sessionId: string; paths: ReadonlyArray<string> }>;
+  /**
+   * The sessions the stream covered: their handle carried the reply
+   * ({@link StreamCoverage}) and closed cleanly. Final delivery reaches the rest.
+   */
+  coveredSessionIds: ReadonlyArray<string>;
+}
+
+/** The generated media a session's stream already sent. */
+export function mediaSentTo(
+  mediaSent: StreamOutcome["mediaSent"],
+  sessionId: string,
+): ReadonlyArray<string> {
+  return mediaSent.find((sent) => sent.sessionId === sessionId)?.paths ?? [];
+}
+
+/**
+ * Each session `close-stream` recorded, as final delivery reads it: its text
+ * covered when the stream covered it, and its sent media as positions in
+ * `media`, the reply's generated media paths in `replyMediaPaths`'s order.
+ */
+export function sessionStreams(
+  stream: StreamOutcome,
+  media: ReadonlyArray<string>,
+): ReadonlyArray<SessionStream> {
+  const sessionIds = R.unique([
+    ...stream.mediaSent.map(({ sessionId }) => sessionId),
+    ...stream.coveredSessionIds,
+  ]);
+  return sessionIds.map((sessionId) => ({
+    sessionId,
+    textCovered: stream.coveredSessionIds.includes(sessionId),
+    mediaSent: sentPositions(media, mediaSentTo(stream.mediaSent, sessionId)),
+  }));
 }
 
 /**
@@ -51,8 +101,7 @@ export type TurnLoopOutcome =
       kind: "replied";
       /** The loop's result, a degraded turn's apology appended. */
       result: AgentLoopResult;
-      /** Sessions whose stream failed at finish; the reply goes to them again once persisted. */
-      unstreamed: ReadonlyArray<string>;
+      stream: StreamOutcome;
     }
   | { kind: "turn_failed" };
 
@@ -63,7 +112,7 @@ export type TurnLoopOutcome =
  * finished, with whatever it holds.
  *
  * Steps, in order: the loop's `llm-iter<N>` / `tool-iter<N>-<P>` / … steps,
- * `degraded-reply` (when the loop degraded), `finish-stream`.
+ * `degraded-reply` (when the loop degraded), `close-stream`.
  */
 export async function runTurnLoop(
   step: Durable,
@@ -102,6 +151,7 @@ export async function runTurnLoop(
       // effect: nothing dedups across batches. Empty only for a turn with
       // no inbound rows, which has nothing for a tool to duplicate.
       ...(firstInboundId !== "" && { turnKey: firstInboundId }),
+      turnId: args.turnId,
       cache: turnCacheIntent(args.conversationId, "chat"),
       clearToolResults: turnModel.compaction.clearToolResults,
       turnFailed: args.turnFailed,
@@ -120,8 +170,8 @@ export async function runTurnLoop(
         const result = finished.degraded
           ? await withDegradedReply(step, finished, finished.degraded, args)
           : finished;
-        const unstreamed = await finishStream(step, delivery, turnLogger);
-        return { kind: "replied", result, unstreamed };
+        const stream = await finishStream(step, delivery, turnLogger);
+        return { kind: "replied", result, stream };
       })
       .exhaustive();
   } catch (err) {
@@ -150,26 +200,39 @@ export async function runTurnLoop(
 }
 
 /**
- * Close the stream; returns the sessions whose stream failed.
+ * Close the stream and record what it covered.
  *
- * A step, so the sessions whose stream failed are known on every later
- * invocation. Such a stream may have shown the user nothing: append-only mode
- * writes only at chunk boundaries and at finish. A retry of the turn wouldn't
- * help, since replayed iterations re-emit nothing, so the reply reaches those
- * sessions through batch delivery once it is persisted.
+ * A step, so the coverage is known on every later invocation. A session is
+ * covered only on positive evidence: its handle carried the reply and closed
+ * cleanly. A stream that failed at finish may have shown the user nothing
+ * (append-only mode writes only at chunk boundaries and at finish), and a
+ * handle opened after the iterations streamed elsewhere received nothing,
+ * since replayed iterations re-emit nothing; the persisted reply owes those
+ * sessions a final delivery.
  *
- * Step: `finish-stream`.
+ * Step: `close-stream`.
  */
 function finishStream(
   step: Durable,
   delivery: DeliveryHandle,
   turnLogger: Logger,
-): Promise<ReadonlyArray<string>> {
-  return step.run("finish-stream", async () => {
+): Promise<StreamOutcome> {
+  return step.run("close-stream", async () => {
     const finished = await delivery.finish();
-    if (finished.isOk()) return [];
-    turnLogger.warn({ failures: finished.error.failures }, "stream delivery failed at finish");
-    return finished.error.failures.map((failure) => failure.sessionId);
+    const failed = finished.match(
+      (): ReadonlyArray<string> => [],
+      ({ failures }) => {
+        turnLogger.warn({ failures }, "stream delivery failed at finish");
+        return failures.map((failure) => failure.sessionId);
+      },
+    );
+    const coverage: ReadonlyArray<StreamCoverage> = delivery.streamCoverage();
+    return {
+      mediaSent: coverage.map(({ sessionId, mediaSent }) => ({ sessionId, paths: [...mediaSent] })),
+      coveredSessionIds: coverage
+        .filter(({ sessionId, carried }) => carried && !failed.includes(sessionId))
+        .map(({ sessionId }) => sessionId),
+    };
   });
 }
 

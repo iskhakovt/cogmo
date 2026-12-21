@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import * as R from "remeda";
 import { match } from "ts-pattern";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import type { Durable } from "../../inngest/durable.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AttachmentRejection } from "../../transport/store/schema.js";
@@ -34,13 +34,44 @@ function isFirstRequest(step: string): boolean {
  * can't read. Null when it marks nothing: another status, a request after
  * one the provider accepted, or no refusal from a chat turn's step.
  */
-function rejectionOf(refusal: ProviderRefusal | null): AttachmentRejection | null {
+export function rejectionOf(
+  refusal: Pick<ProviderRefusal, "status" | "step"> | null,
+): AttachmentRejection | null {
   if (refusal === null || !isFirstRequest(refusal.step)) return null;
   return match(refusal.status)
     .returnType<AttachmentRejection | null>()
     .with(400, () => "bad_request")
     .with(413, () => "too_large")
     .otherwise(() => null);
+}
+
+/**
+ * Mark `rejection` on the originals the turn's rows carried, in `tx`: the
+ * user rows after the conversation's last reply up to the turn's own, less
+ * those a later row re-sent. Returns how many it marked; none for a turn with
+ * no user row.
+ */
+export async function markTurnOriginals(
+  tx: Transaction,
+  deps: Pick<MarkRejectedAttachmentsDeps, "agentStore" | "transportStore">,
+  args: { conversationId: string; executionKey: string; rejection: AttachmentRejection },
+): Promise<number> {
+  const { conversationId } = args;
+  const turn = await deps.agentStore.findTurnByExecutionKey(tx, args.executionKey);
+  const userRow = turn?.userMessageId ?? null;
+  if (userRow === null) return 0;
+  const lastReply = await deps.agentStore.getLastAssistantMessage(tx, conversationId);
+  const rows = await deps.agentStore.listUserRowsAfter(tx, {
+    conversationId,
+    afterMessageId: lastReply?.id ?? null,
+  });
+  // UUIDv7 text compares in the order the rows were written.
+  const [sent, later] = R.partition(rows, (row) => row.id <= userRow);
+  const resent = new Set(later.flatMap(({ content }) => refOriginals(content)));
+  const originals = sent
+    .flatMap(({ content }) => refOriginals(content))
+    .filter((path) => !resent.has(path));
+  return deps.transportStore.rejectAttachmentOriginals(tx, originals, args.rejection);
 }
 
 /**
@@ -62,13 +93,13 @@ function rejectionOf(refusal: ProviderRefusal | null): AttachmentRejection | nul
  * the failure event fixes.
  */
 export async function markRejectedAttachments(
-  step: Durable,
+  step: Pick<Durable, "run">,
   deps: MarkRejectedAttachmentsDeps,
   args: {
     conversationId: string;
     /** The failed run's turn key. */
     executionKey: string;
-    refusal: ProviderRefusal | null;
+    refusal: Pick<ProviderRefusal, "status" | "step"> | null;
     turnLogger: Logger;
   },
 ): Promise<void> {
@@ -77,23 +108,13 @@ export async function markRejectedAttachments(
   if (rejection === null) return;
   try {
     await step.run("mark-rejected-attachments", async () => {
-      const marked = await deps.runInTx(async (tx) => {
-        const turn = await deps.agentStore.findTurnByExecutionKey(tx, args.executionKey);
-        const userRow = turn?.userMessageId ?? null;
-        if (userRow === null) return 0;
-        const lastReply = await deps.agentStore.getLastAssistantMessage(tx, conversationId);
-        const rows = await deps.agentStore.listUserRowsAfter(tx, {
+      const marked = await deps.runInTx((tx) =>
+        markTurnOriginals(tx, deps, {
           conversationId,
-          afterMessageId: lastReply?.id ?? null,
-        });
-        // UUIDv7 text compares in the order the rows were written.
-        const [sent, later] = R.partition(rows, (row) => row.id <= userRow);
-        const resent = new Set(later.flatMap(({ content }) => refOriginals(content)));
-        const originals = sent
-          .flatMap(({ content }) => refOriginals(content))
-          .filter((path) => !resent.has(path));
-        return deps.transportStore.rejectAttachmentOriginals(tx, originals, rejection);
-      });
+          executionKey: args.executionKey,
+          rejection,
+        }),
+      );
       if (marked > 0) {
         turnLogger.info({ rejection, marked }, "the provider refused the turn's attachments");
       }

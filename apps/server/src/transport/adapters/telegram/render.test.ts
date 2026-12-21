@@ -7,6 +7,10 @@ describe("renderTelegramHtml", () => {
     expect(renderTelegramHtml("   ")).toEqual({ text: "" });
   });
 
+  it("renders an inline image alone to empty text", () => {
+    expect(renderTelegramHtml("![alt](https://img.png)").text).toBe("");
+  });
+
   it("passes through plain text with HTML escaping", () => {
     const result = renderTelegramHtml("Hello & goodbye");
     expect(result.parseMode).toBe("HTML");

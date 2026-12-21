@@ -108,6 +108,7 @@ function drawTool(result: string): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register(
     defineTool({
+      retry: "safe",
       name: "draw",
       description: "Generate an image from a text prompt.",
       schema: z.object({
@@ -236,6 +237,7 @@ async function converse(params: {
       site: "iteration",
       prefixViolation: TEST_PREFIX_VIOLATION,
       ...(params.clearToolResults && { clearToolResults: params.clearToolResults }),
+      turnId: null,
       turnLogger: logger,
     }).then(expectFinished);
     expect(result.degraded, `turn ${i + 1} degraded`).toBeUndefined();

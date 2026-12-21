@@ -429,6 +429,15 @@ export const codingTaskStart = eventType("coding/task/start", {
 });
 
 /**
+ * Build a `coding/task/start` event under `task-start-<taskId>`, one per
+ * task: admission owes it with the `queued` row, and the cutover re-arms a
+ * `queued` task onto the same id.
+ */
+export function buildCodingTaskStartEvent(data: { taskId: string }) {
+  return { ...codingTaskStart.create(data), id: `task-start-${data.taskId}` };
+}
+
+/**
  * Coding delegation — the plan gate cleared. Emitted by whichever party
  * clears it: the Telegram Approve tap, or the plan orchestrator itself for
  * a profile with `coding_autoapprove_mode='on'` and for `evolution` /
@@ -442,6 +451,15 @@ export const codingTaskPlanApproved = eventType("coding/task/plan-approved", {
     approvedAt: z.string(), // ISO timestamp
   }),
 });
+
+/**
+ * Build a `coding/task/plan-approved` event under `plan-approved-<taskId>`:
+ * a Revise cancels the task and re-plans under a fresh id, so one id per
+ * task holds across every party that clears the gate.
+ */
+export function buildCodingTaskPlanApprovedEvent(data: { taskId: string; approvedAt: string }) {
+  return { ...codingTaskPlanApproved.create(data), id: `plan-approved-${data.taskId}` };
+}
 
 /**
  * Coding delegation — execute phase reached `pending_verify`. Triggers
@@ -490,10 +508,17 @@ export const codingTaskPresubmitRefused = eventType("coding/task/presubmit-refus
   }),
 });
 
+/** Build a `coding/task/presubmit-refused` event under `presubmit-refused-<taskId>-f<n>` for the pass it grants. */
+export function buildCodingTaskPresubmitRefusedEvent(data: { taskId: string; fixPass: number }) {
+  return {
+    ...codingTaskPresubmitRefused.create(data),
+    id: `presubmit-refused-${data.taskId}-f${data.fixPass}`,
+  };
+}
+
 /**
- * Coding delegation — verify step finished. Observability only; the
- * `coding-task-verify` function continues with push + PR (or marks the
- * task failed) inline. Consumed by metrics + future replay tooling.
+ * Coding delegation — the verify suite's verdict, owed with `runVerify`'s
+ * write on either verdict. Observability only.
  */
 export const codingTaskVerifyComplete = eventType("coding/task/verify-complete", {
   schema: z.object({
@@ -506,11 +531,7 @@ export const codingTaskVerifyComplete = eventType("coding/task/verify-complete",
 
 export type CodingTaskVerifyCompleteData = z.infer<typeof codingTaskVerifyComplete.schema>;
 
-/**
- * Build a `coding/task/verify-complete` event. `send` validates the payload
- * against the schema. The bus-dedup `id` covers the crash window between the
- * send and the step recording it: one verify verdict per task and pass.
- */
+/** Build a `coding/task/verify-complete` event under `verify-complete-<taskId>`, suffixed per pass: one verdict per task and pass. */
 export function buildCodingTaskVerifyCompleteEvent(
   data: CodingTaskVerifyCompleteData,
   fixPass: number,
@@ -522,10 +543,9 @@ export function buildCodingTaskVerifyCompleteEvent(
 }
 
 /**
- * Coding delegation — `git push` succeeded. Observability + Telegram
- * delivery hook (slice 4.0c progress message can show "branch pushed"
- * before the PR opens, useful when octokit is slow). `branchSha` is the
- * head sha of the just-pushed branch.
+ * Coding delegation — the verified branch is pushed and the task reads
+ * `pushed`, owed with that transition. `branchSha` is the pushed tip.
+ * Observability only.
  */
 export const codingTaskPushed = eventType("coding/task/pushed", {
   schema: z.object({
@@ -536,27 +556,29 @@ export const codingTaskPushed = eventType("coding/task/pushed", {
 
 export type CodingTaskPushedData = z.infer<typeof codingTaskPushed.schema>;
 
-/**
- * Build a `coding/task/pushed` event. `send` validates the payload against
- * the schema. The bus-dedup `id` covers the crash window between the send
- * and the step recording it: one push per task.
- */
+/** Build a `coding/task/pushed` event under `pushed-<taskId>`: one push per task. */
 export function buildCodingTaskPushedEvent(data: CodingTaskPushedData) {
   return { ...codingTaskPushed.create(data), id: `pushed-${data.taskId}` };
 }
 
 /**
- * Coding delegation — PR opened on GitHub. Consumed by the
- * Telegram adapter to post the final progress edit (`✅ PR opened: <url>`)
- * and by metrics / observer extraction.
+ * Coding delegation — the task's PR is open and the task reads `pr_open`,
+ * owed with that transition. `coding-auto-register-skill` consumes it. A
+ * consumer reads the PR's URL from `pr_metadata` by task id; `prUrl` is not
+ * sent.
  */
 export const codingTaskPrOpened = eventType("coding/task/pr-opened", {
   schema: z.object({
     taskId: z.string(),
-    prUrl: z.string().url(),
+    prUrl: z.string().url().optional(),
     prNumber: z.number().int().positive(),
   }),
 });
+
+/** Build a `coding/task/pr-opened` event under `pr-opened-<taskId>`: one PR per task. */
+export function buildCodingTaskPrOpenedEvent(data: { taskId: string; prNumber: number }) {
+  return { ...codingTaskPrOpened.create(data), id: `pr-opened-${data.taskId}` };
+}
 
 /**
  * `coding_tasks.failure_reason`'s labels (`CODING_TASK_FAILURE_REASONS` in
@@ -579,6 +601,8 @@ const codingTaskFailureReasons = [
   "pr_open_failed",
   "credentials_unavailable",
   "run_terminated",
+  "cutover_abandoned",
+  "sandbox_not_released",
   "start_emit_failed",
   "unexpected_error",
   "user_cancelled",
@@ -600,6 +624,11 @@ export const codingTaskFailed = eventType("coding/task/failed", {
     reason: z.enum(codingTaskFailureReasons),
   }),
 });
+
+/** Build a `coding/task/failed` event under `task-failed-<taskId>`: a task enters `failed` once. */
+export function buildCodingTaskFailedEvent(data: z.infer<typeof codingTaskFailed.schema>) {
+  return { ...codingTaskFailed.create(data), id: `task-failed-${data.taskId}` };
+}
 
 /**
  * Coding delegation — a skills-repo task's failure that no run renders,
@@ -637,8 +666,8 @@ export function buildCodingTaskFailureNoticeEvent(data: CodingTaskFailureNoticeD
  * without depending on the SDK's `internalEvents` constants at the
  * trigger callsite).
  *
- * Cogmo subscribes to this in the `coding-task-reconcile` function — see
- * design/coding-delegation.md → Worker-death reconciliation. `onFailure`
+ * Cogmo subscribes to this in `handle-message-reconcile` — see
+ * design/agent-resilience.md → Triggers. `onFailure`
  * is not a reliable substitute on Inngest connect-mode worker death
  * ([inngest/inngest#3549](https://github.com/inngest/inngest/issues/3549));
  * this system event fires regardless of how the worker exited.
@@ -1061,13 +1090,13 @@ export const directOutbound = eventType("adapter/direct/outbound", {
       .optional(),
     /**
      * Voice payload — present when the orchestrator has TTS'd the reply
-     * and routed it via `DeliveryHandle.deliverVoice`.
+     * and sent it through the session's `sendVoice`.
      *
      * Voice rides on a *separate* `directOutbound` event with `content: ""`
      * (correlated to the just-delivered text by `platformAddress`). The
      * asymmetry vs. images — which ride on the same event as the rendered
-     * text — is intentional: the orchestrator emits voice via a separate
-     * `deliverVoice` call after the text has already streamed/finished,
+     * text — is intentional: the voice clip is its own delivery row
+     * (`reply_deliveries.part = 'voice'`), sent apart from the text,
      * so there is no single-emit point where both can be packed together.
      * Console clients should treat a content-empty + voice-present event
      * as "play the audio, don't render an empty bubble."

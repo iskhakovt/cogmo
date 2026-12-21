@@ -454,7 +454,7 @@ function lazySessionSandbox(build: () => Promise<SandboxClient>): {
     }
   };
   const sandbox: SessionSandbox = {
-    ensureImagePresent: async (image) => (await built()).ensureImagePresent(image),
+    ensureImagePresent: async (image, signal) => (await built()).ensureImagePresent(image, signal),
     create: async (spec) => {
       let settle: () => void = () => {};
       const done = new Promise<void>((resolve) => {

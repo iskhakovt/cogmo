@@ -20,6 +20,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
+import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
@@ -132,6 +133,7 @@ function complete(runInTx: Transactor, conv: Seeded, turnId: string, cursor: str
       runInTx,
       turnStore: agentStore,
       transcriptStore: agentStore,
+      deliveryStore: new DrizzleTransportStore(),
       owedEvents: new DrizzleOwedEventStore(),
       relay: { wake: async () => undefined },
     },
@@ -145,6 +147,7 @@ function complete(runInTx: Transactor, conv: Seeded, turnId: string, cursor: str
         lastMessageOutputTokens: 1,
         messages: [{ role: "assistant" as const, content: "reply" }],
       }),
+      deliveries: { ownerWorkflowId: "run-1", rows: [] },
     },
   ).then(expectOk);
 }

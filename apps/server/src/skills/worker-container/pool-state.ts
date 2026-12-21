@@ -118,9 +118,7 @@ export type PoolEvent<W extends WorkerRef, Q> =
 
 /** Why a waiter gets no worker. */
 export type Rejection =
-  | { kind: "disposed" }
-  | { kind: "crash_loop" }
-  | { kind: "spawn_failed"; error: unknown };
+  { kind: "disposed" } | { kind: "crash_loop" } | { kind: "spawn_failed"; error: unknown };
 
 export type PoolEffect<W extends WorkerRef, Q> =
   | { type: "spawn" }

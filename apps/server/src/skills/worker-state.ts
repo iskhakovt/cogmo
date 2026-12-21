@@ -114,9 +114,7 @@ export type StartFailure =
 
 /** What the host asks of a worker. A state that does not allow one refuses it. */
 export type Command<T extends TaskRef> =
-  | { type: "acquire" }
-  | { type: "release" }
-  | { type: "invoke"; task: T; message: TaskInvoke };
+  { type: "acquire" } | { type: "release" } | { type: "invoke"; task: T; message: TaskInvoke };
 
 /**
  * What happens to a worker: its frames as they arrive, a ctx reply ready to

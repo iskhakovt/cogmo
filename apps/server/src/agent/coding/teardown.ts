@@ -36,8 +36,9 @@ import {
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { loadTaskAndRepo } from "./coding-run.js";
 import { runWipCommit, runWipPush, type WipCommitResult } from "./commit-push.js";
-import type { CodingRepoRow } from "./store/index.js";
+import type { CodingRepoRow, CodingStore } from "./store/index.js";
 import { taskImage, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
 import { removeWorktree } from "./worktree.js";
@@ -291,9 +292,7 @@ export interface TeardownDeps {
  * for a git-remote assignment, or `errored` when loading the identity threw.
  */
 export type SafeTeardownResult =
-  | TeardownResult
-  | { kind: "no_host_worktree" }
-  | { kind: "errored"; reason: string };
+  TeardownResult | { kind: "no_host_worktree" } | { kind: "errored"; reason: string };
 
 /**
  * Best-effort wrapper around {@link teardownWorktree} for failure / cancel
@@ -345,4 +344,25 @@ export async function safeTeardownWorktree(
     log.warn({ err, taskId }, "teardown-worktree threw — ignoring");
     return { kind: "errored", reason: describeError(err) };
   }
+}
+
+/**
+ * The `teardownTaskWorktree` activity: {@link safeTeardownWorktree} over the
+ * row's repo and assignment. Resolves to the outcome's kind alone, since a
+ * kept tree's `reason` is error text. A task with no assignment has nothing
+ * to tear down.
+ */
+export async function teardownTaskWorktree(
+  deps: TeardownDeps & { store: CodingStore },
+  args: { taskId: string },
+): Promise<SafeTeardownResult["kind"]> {
+  const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  if (task.worktreeAssignment === null) return "no_worktree";
+  const result = await safeTeardownWorktree(deps, {
+    repo,
+    taskId: args.taskId,
+    worktreeAssignment: task.worktreeAssignment,
+  });
+  log.info({ taskId: args.taskId, teardown: result }, "task worktree teardown");
+  return result.kind;
 }

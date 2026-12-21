@@ -1,4 +1,5 @@
 import { type Err, err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { type ZodType, z } from "zod";
 import { toObjectJsonSchema } from "../llm/json-schema.js";
 import type { JsonSchema, ToolDefinition } from "../llm/types.js";
@@ -28,6 +29,13 @@ export interface ToolCallContext {
    * `skill_runs.idempotency_key`). Absent outside a retrying context.
    */
   idempotencyKey: string;
+  /**
+   * Cancels the call. A handler checks it before its effect or passes it to
+   * the I/O it waits on; an aborted call's outcome is never recorded.
+   */
+  signal: AbortSignal;
+  /** The chat turn making the call; null for a pipeline stage's turn. */
+  turnId: string | null;
 }
 
 /**
@@ -92,6 +100,16 @@ export interface ToolSpec {
    */
   durable?: boolean;
   /**
+   * How often a turn on Temporal may run this handler for one call
+   * (design/turn-workflow.md → Tools under activities): `safe` where a second
+   * run returns or converges on the first's effect (a downstream key, an
+   * idempotent write, a read), `in_settle` where the handler's only effect is
+   * rows `toolCall` writes in the call's settle transaction, `once` where
+   * neither holds. The Inngest loop reads `durable` and ignores this. Part of
+   * the frozen tool table; a table frozen without it reads as `once`.
+   */
+  retry: ToolRetry;
+  /**
    * Canonicalize raw provider arguments into the value the handler will
    * actually receive. The loop digests THIS into the call's idempotency
    * key, so a re-delivery that phrases the same request differently — a
@@ -155,6 +173,26 @@ export interface ToolSpec {
   invocationBudget?: number;
 }
 
+/** The retry classes of {@link ToolSpec.retry}. */
+export const TOOL_RETRY_CLASSES = ["safe", "in_settle", "once"] as const;
+
+export type ToolRetry = (typeof TOOL_RETRY_CLASSES)[number];
+
+/**
+ * The tools whose handler calls only `Service` methods `toolCall` can scope
+ * to the settle transaction: `memory.stageRetain`. Only these may declare
+ * `retry: "in_settle"`.
+ */
+const IN_SETTLE_TOOLS: ReadonlySet<string> = new Set(["memory_retain"]);
+
+/** Whether a call of this class writes its rows in the settle transaction. */
+export function runsInSettle(retry: ToolRetry): boolean {
+  return match(retry)
+    .with("in_settle", () => true)
+    .with("safe", "once", () => false)
+    .exhaustive();
+}
+
 /**
  * Default per-tool invocation budget when `ToolSpec.invocationBudget` is
  * unset. Conservative fail-safe — see the section in
@@ -177,6 +215,8 @@ export function defineTool<T>(opts: {
   handler: (input: T, service: Service, ctx?: ToolCallContext) => Promise<ToolOutcome>;
   /** See `ToolSpec.durable`. */
   durable?: boolean;
+  /** See `ToolSpec.retry`. */
+  retry: ToolRetry;
   /** See `ToolSpec.parallelSafe`. */
   parallelSafe?: boolean;
   /** See `ToolSpec.sideEffectful`. */
@@ -239,6 +279,7 @@ export function defineTool<T>(opts: {
     // The value the handler will receive, exposed so the loop keys a call on
     // its normalized arguments rather than the raw payload.
     normalizeInput: parseOnce,
+    retry: opts.retry,
     ...(opts.durable !== undefined && { durable: opts.durable }),
     ...(opts.parallelSafe !== undefined && { parallelSafe: opts.parallelSafe }),
     ...(opts.sideEffectful !== undefined && { sideEffectful: opts.sideEffectful }),
@@ -253,7 +294,13 @@ export function defineTool<T>(opts: {
 export class ToolRegistry {
   #tools = new Map<string, ToolSpec>();
 
+  /** Throws for an `in_settle` spec outside the tools whose `Service` calls the settle can scope. */
   register(spec: ToolSpec): void {
+    if (runsInSettle(spec.retry) && !IN_SETTLE_TOOLS.has(spec.name)) {
+      throw new Error(
+        `tool ${spec.name} declares retry "in_settle", but its Service calls can't be scoped to the settle transaction`,
+      );
+    }
     this.#tools.set(spec.name, spec);
   }
 
@@ -298,6 +345,8 @@ export function createDefaultTools(extraTools: ToolSpec[], defaultTimezone: stri
       // Durable: a non-durable handler would return a new timestamp on every
       // later step boundary, which the model never saw.
       durable: true,
+      // Retry safe: a read.
+      retry: "safe",
       parallelSafe: true,
       sideEffectful: false,
       schema: z.object({

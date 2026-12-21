@@ -216,6 +216,7 @@ function makeTask(taskId: string): CodingTaskRow {
     claimedByRunId: null,
     presubmitVerdict: null,
     presubmitFixPasses: 0,
+    verifyOutput: null,
     createdAt: new Date(),
   };
 }

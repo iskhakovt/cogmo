@@ -467,6 +467,24 @@ describe("allocateWorktree", () => {
     ).rejects.toThrow(/not a git working tree/);
   });
 
+  it("stops on an aborted signal, materializing nothing", async () => {
+    const worktreePath = uniqueWorktreePath();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      allocateWorktree({
+        repoPath,
+        branch: uniqueBranch(),
+        worktreePath,
+        remoteUrl: REMOTE_URL,
+        baseSha: null,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/abort/i);
+    expect(existsSync(worktreePath)).toBe(false);
+  });
+
   it("creates the parent directory if it does not exist", async () => {
     const branch = uniqueBranch();
     const worktreePath = join(baseDir, "deep", "nested", "wt", branch.replace(/\//g, "-"));

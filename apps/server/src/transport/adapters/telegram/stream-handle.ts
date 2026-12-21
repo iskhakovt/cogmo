@@ -1,6 +1,6 @@
 import { type Bot, InputFile } from "grammy";
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { parseGeneratedDocumentPayload } from "../../../agent/document-tools.js";
 import { parseGeneratedImagePayload } from "../../../agent/image-tools.js";
 import type { StreamEvent } from "../../../llm/types.js";
@@ -14,6 +14,7 @@ import {
   type Effect,
   type StreamInput,
   type StreamState,
+  type TextWrite,
   type Transition,
   transition,
   type Write,
@@ -69,6 +70,7 @@ function mediaOf(event: MediaResult): Media | null {
 interface SentMedia {
   has(path: string): boolean;
   add(path: string): void;
+  values(): Iterable<string>;
 }
 
 /** A stream handle that tells when it has settled. */
@@ -106,6 +108,8 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
   /** The write Telegram is carrying; settles once its result is back in the machine. */
   #inFlight: Promise<void> | null = null;
   readonly #sentMedia: SentMedia;
+  /** The run's sent media when this handle settled; the adapter drops the run's set on a clean finish. */
+  #sentAtSettle: ReadonlyArray<string> | null = null;
 
   constructor(
     bot: Bot,
@@ -146,6 +150,10 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
     return this.done;
   }
 
+  sentMedia(): ReadonlyArray<string> {
+    return [...(this.#sentAtSettle ?? this.#sentMedia.values())];
+  }
+
   #outcome(): Result<void, string> {
     return this.#state.kind === "failed" ? err(this.#state.reason) : ok(undefined);
   }
@@ -169,7 +177,10 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
       })
       .with({ type: "start_typing" }, () => this.#startTyping())
       .with({ type: "stopped" }, () => this.#live.abort())
-      .with({ type: "settled" }, ({ outcome }) => this.#settled.resolve(outcome))
+      .with({ type: "settled" }, ({ outcome }) => {
+        this.#sentAtSettle = [...this.#sentMedia.values()];
+        this.#settled.resolve(outcome);
+      })
       .with({ type: "log" }, ({ level, message, fields }) => this.#log[level](fields, message))
       .exhaustive();
   }
@@ -192,8 +203,20 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
     this.#inFlight = flight;
   }
 
-  /** Send or edit; resolves with the id of a message it sent. */
+  /** Send, edit or delete; resolves with the id of a message it sent. */
   async #call(write: Write): Promise<number | undefined> {
+    return match(write)
+      .returnType<Promise<number | undefined>>()
+      .with({ role: "delete" }, async ({ messageId }) => {
+        await this.#bot.api.deleteMessage(this.#chatId, messageId);
+        return undefined;
+      })
+      .with({ role: P.union("preview", "chunk", "tail") }, (text) => this.#sendOrEdit(text))
+      .exhaustive();
+  }
+
+  /** Send or edit; resolves with the id of a message it sent. */
+  async #sendOrEdit(write: TextWrite): Promise<number | undefined> {
     const api = this.#bot.api;
     const html = { parse_mode: "HTML" } as const;
     if (write.messageId === undefined) {

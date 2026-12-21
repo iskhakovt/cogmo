@@ -70,8 +70,7 @@ export type VolumeDisposal = { kind: "keep" } | { kind: "discard" };
 
 /** How a volume request ended once its checks passed: sent, or answered with the inspect it checked. */
 export type VolumePlanned =
-  | { kind: "sent" }
-  | { kind: "inspected"; inspect: Readonly<Record<string, unknown>> };
+  { kind: "sent" } | { kind: "inspected"; inspect: Readonly<Record<string, unknown>> };
 
 export interface VolumeContext extends OwnershipLookups, VolumeOwnershipLookups {
   scope: TaskScope;

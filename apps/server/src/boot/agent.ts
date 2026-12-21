@@ -153,7 +153,7 @@ export function createAgentFunctions(
     imageToolsLoader,
     memory: core.memory,
     promptSource,
-    fileService: core.fileService,
+    fileWorkspace: core.fileWorkspace,
     attachmentReader: agentTools.attachmentReader,
     deliveryRouter,
     runStreamingAgentLoop,

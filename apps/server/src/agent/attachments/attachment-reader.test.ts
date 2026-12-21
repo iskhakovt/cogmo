@@ -43,10 +43,13 @@ describe("createAttachmentReader", () => {
 
   it("returns why an object can never be read", async () => {
     const reader = createAttachmentReader(
-      { read: vi.fn().mockResolvedValue(err({ kind: "undecryptable" })) },
+      { read: vi.fn().mockResolvedValue(err({ kind: "undecryptable", bytes: 3 })) },
       16,
     );
-    expect((await reader.readBase64("x"))._unsafeUnwrapErr()).toEqual({ kind: "undecryptable" });
+    expect((await reader.readBase64("x"))._unsafeUnwrapErr()).toEqual({
+      kind: "undecryptable",
+      bytes: 3,
+    });
   });
 
   it("propagates a transient failure and keeps nothing", async () => {

@@ -3,6 +3,7 @@ import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { users } from "../agent/store/schema.js";
+import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { Database, Transaction, Transactor } from "./transactor.js";
@@ -102,6 +103,27 @@ describe("transactor", () => {
     expect(calls).toHaveLength(2);
     // Every attempt re-asserts the isolation level.
     expect(calls.every((c) => c.isolationLevel === "repeatable read")).toBe(true);
+  });
+
+  it("logs a retried 40001 by its SQLSTATE, without the statement's parameters", async () => {
+    vi.stubEnv("RETRY_DISABLED", "false");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const failure = serializationFailure();
+    failure.message = "Failed query: update sessions set closed_at = $1\nparams: private-address";
+    const { db } = mockDb([
+      async () => {
+        throw failure;
+      },
+      async () => "ok",
+    ]);
+    try {
+      await transactor(db)(async () => "unused");
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain("40001");
+      expect(logged).not.toContain("private-address");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("still retries a 40001 when RETRY_DISABLED is set", async () => {

@@ -1,0 +1,1 @@
+The hand-pinned dependencies move to pnpm 12.26.0; Claude Code 2.1.332 in the devbase image; CI's commitlint 21.3.0; and the test images RustFS 1.0.7 and Hindsight 1.3.1, with the Hindsight client at 1.3.1. The bundled model snapshot is refreshed to 4831 entries.

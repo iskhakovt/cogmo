@@ -1274,6 +1274,36 @@ describe("conversation summaries", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("reads the summary through a given cutoff, older ones included", async () => {
+    const { conversationId, stamp } = await seedConversation(tx);
+    const ids = await seedMessages(conversationId, stamp, 4);
+    for (const [cutoff, text] of [
+      [ids[0], "first pass"],
+      [ids[2], "second pass"],
+    ] as const) {
+      await tx((trx) =>
+        store.insertOrRecoverSummary(trx, {
+          conversationId,
+          summary: text,
+          throughMessageId: expectDefined(cutoff),
+          messagesSummarized: 1,
+          model: "claude-haiku-4-5",
+          source: "turn",
+        }),
+      );
+    }
+
+    const older = await tx((trx) =>
+      store.getSummaryThrough(trx, conversationId, expectDefined(ids[0])),
+    );
+    const none = await tx((trx) =>
+      store.getSummaryThrough(trx, conversationId, expectDefined(ids[1])),
+    );
+
+    expect(older?.summary).toBe("first pass");
+    expect(none).toBeUndefined();
+  });
+
   it("lets the same cutoff be reused across different conversations", async () => {
     const { userId, profileId, conversationId, stamp } = await seedConversation(tx);
     const other = (
@@ -1432,6 +1462,21 @@ describe("turn contexts", () => {
     expect(retry).toEqual(first);
     const rows = await tx((trx) => store.listTurnContexts(trx, conversationId, null));
     expect(rows).toHaveLength(1);
+  });
+
+  it("reads a message's stored turn context, and none for a message without one", async () => {
+    const { conversationId, stamp, row } = await seedUserRow();
+    const bare = await insertUserRow(conversationId, stamp);
+    const stored = await tx((trx) =>
+      store.insertOrRecoverTurnContext(trx, {
+        messageId: row.id,
+        rendered: "<turn_context>first</turn_context>\n\n",
+        context: CONTEXT,
+      }),
+    );
+
+    await expect(tx((trx) => store.getTurnContext(trx, row.id))).resolves.toEqual(stored);
+    await expect(tx((trx) => store.getTurnContext(trx, bare.id))).resolves.toBeUndefined();
   });
 
   it("lists a conversation's turn contexts after the cutoff, and no other conversation's", async () => {
@@ -1734,6 +1779,23 @@ describe("system prompt snapshots", () => {
     await expect(
       tx((trx) => store.getLatestSystemPromptSnapshot(trx, none)),
     ).resolves.toBeUndefined();
+  });
+
+  it("finds a snapshot by the row that opened it, and reads it by id", async () => {
+    const { conversationId, stamp } = await seedConversation(tx);
+    const earlier = await userRow(conversationId, stamp);
+    const opener = await userRow(conversationId, stamp);
+    const { row } = await tx((trx) =>
+      store.insertOrRecoverSystemPromptSnapshot(trx, snapshot(conversationId, opener, "first")),
+    );
+
+    await expect(
+      tx((trx) => store.findSystemPromptSnapshot(trx, conversationId, opener)),
+    ).resolves.toEqual(row);
+    await expect(
+      tx((trx) => store.findSystemPromptSnapshot(trx, conversationId, earlier)),
+    ).resolves.toBeUndefined();
+    await expect(tx((trx) => store.getSystemPromptSnapshot(trx, row.id))).resolves.toEqual(row);
   });
 
   it("keeps the attachment cutoff an epoch opens with", async () => {

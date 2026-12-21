@@ -90,7 +90,7 @@ interface StreamingAdapter {
   stop(): Promise<void>;
   openStream(
     platformAddress: string,
-    runId: string,
+    streamKey: string,
     opts?: StreamOpts,
   ): Promise<StreamHandle>;
 }
@@ -104,6 +104,7 @@ interface StreamHandle {
   push(event: StreamEvent): Promise<Result<void, string>>;
   finish(): Promise<Result<void, string>>;   // resolves once the stream has settled
   abort(error: string): Promise<Result<void, string>>;
+  sentMedia(): ReadonlyArray<string>;  // generated media the run's stream delivered; [] if it shows none
 }
 ```
 
@@ -128,7 +129,7 @@ Each adapter decides how to render `StreamEvent`s. The interface delivers typed 
 - `text_delta` → accumulate text; if `allowEdits` (default), throttled `editMessage` every ~500ms; rotate to a new message once accumulated source exceeds `chunkChars`
 - `tool_start` / `status` → append status text (e.g. "Searching..."). **Append-only mode (`allowEdits=false`) drops these** — the typing heartbeat carries progress instead
 - `tool_result` → skip (LLM will summarize); image/document results deliver out-of-band via `sendPhoto` / `sendDocument`
-- `retract` → cut the named text — and anything the buffer holds after it, i.e. that iteration's own banners — out of the accumulated buffer, keeping the message id so the next text edits the message the fragment was in. Text from earlier iterations stays buffered and visible. Chunks that already overflowed into their own messages can't be edited back, so a retraction reaching into one clears the editable remainder and leaves the chunk
+- `retract` → cut the named text — and anything the buffer holds after it, i.e. that iteration's own banners — out of the accumulated buffer, keeping the message id so the next text edits the message the fragment was in. Text from earlier iterations stays buffered and visible. Chunks that already overflowed into their own messages can't be edited back, so a retraction reaching into one clears the editable remainder and leaves the chunk. When nothing follows a retraction that emptied the buffer, finish deletes the live message; a buffer emptied by a sent photo's or file's banner leaves the message as it is
 - First push in append-only mode also kicks `sendChatAction("typing")` on a 3.5s refresh loop, cleared on `finish` / `abort`
 - `finish()` → emit any remaining buffer with HTML formatting; in edit mode this is the final `editMessage`, in append-only mode it's a fresh `sendMessage`
 - `abort(error)` → append `⚠️ ${error}` and emit (edit in edit mode, fresh send in append-only mode)
@@ -208,9 +209,17 @@ inngest.createFunction({
       provider, model, systemPrompt, history, tools, service,
       onEvent: (event) => pushOrThrow(delivery, event),
     });
-    unstreamed = await step.run("finish-stream", async () => {
+    stream = await step.run("close-stream", async () => {
       const finished = await delivery.finish();
-      return finished.isOk() ? [] : finished.error.failures.map((f) => f.sessionId);
+      const failed = finished.isOk() ? [] : finished.error.failures.map((f) => f.sessionId);
+      const coverage = delivery.streamCoverage(); // a handle carried content, replaced none
+      return {
+        // the generated media each session's handle reports it sent
+        mediaSent: coverage.map((c) => ({ sessionId: c.sessionId, paths: [...c.mediaSent] })),
+        coveredSessionIds: coverage
+          .filter((c) => c.carried && !failed.includes(c.sessionId))
+          .map((c) => c.sessionId),
+      };
     });
   } catch (err) {
     const aborted = await delivery.abort(err instanceof Error ? err.message : "Unknown error");
@@ -224,7 +233,7 @@ A delivery failure is handled by where it happens:
 | Call | On a failed target | Why |
 |-|-|-|
 | `push` | `pushOrThrow` throws, failing the step that pushed | The step's retry re-streams the iteration into a fresh handle. |
-| `finish` | Logged; once persisted, the reply goes to those sessions through their adapter's batch `deliver`, in the `redeliver-unstreamed` step | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. |
+| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` in a `deliver-reply-<i>` step ([crash-recovery.md](../crash-recovery.md)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The step's own retries can outlast a wait the handle gave up on. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name. |
 | `abort` | Logged; the loop's error is rethrown with its classification | A delivery failure must not turn a deterministic 4xx retriable, or the reverse. |
 
 **Crash behavior:** If the process crashes mid-stream, the `llm-iter<N>` step never completed, so the retry re-runs that iteration's body and re-streams it from the top; completed iterations replay from cache without re-emitting. The adapter deduplicates the handle via `runId` — see Retry Deduplication below.
@@ -295,21 +304,22 @@ function createDeliveryRouter(deps: {
 
 Inngest re-invokes the function at every step boundary (and on retries), and `deliveryRouter.prepare()` re-executes each time — calling `openStream()` again. Without dedup, each re-invocation that pushes anything would open a second message.
 
-**Solution:** `openStream()` receives `runId` (Inngest's run ID, stable across all invocations of the same run). Adapters deduplicate in-memory:
+**Solution:** `openStream()` receives the turn's stream key (`RoutingContext.streamKey`): the Inngest turn and a pipeline stage pass their bare run ID, stable across all invocations of the run; the turn workflow passes its `execution_key` ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)). Adapters deduplicate in-memory, keyed on the stream key and the chat, since one turn can reach two chats of one adapter:
 
 ```typescript
 // Inside TelegramAdapter
 #activeStreams = new Map<string, SettlingStreamHandle>();
 
 async openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle> {
-  const existing = this.#activeStreams.get(runId);
+  const key = streamKey(runId, platformAddress); // `${runId}:${platformAddress}`
+  const existing = this.#activeStreams.get(key);
   if (existing) return existing; // re-invocation — keep writing the same message
 
-  const handle = new TelegramStreamHandle(bot, attachments, chatId, runId, opts, sentMediaOf(runId));
-  this.#activeStreams.set(runId, handle);
+  const handle = new TelegramStreamHandle(bot, attachments, chatId, runId, opts, sentMediaOf(key));
+  this.#activeStreams.set(key, handle);
   void handle.done.then((outcome) => {
-    if (this.#activeStreams.get(runId) === handle) this.#activeStreams.delete(runId);
-    if (outcome.isOk()) this.#sentMedia.delete(runId);
+    if (this.#activeStreams.get(key) === handle) this.#activeStreams.delete(key);
+    if (outcome.isOk()) this.#sentMedia.delete(key);
   });
   return handle;
 }
@@ -317,7 +327,7 @@ async openStream(platformAddress: string, runId: string, opts?: StreamOpts): Pro
 
 This works because Inngest connect mode runs in a long-lived process — the in-memory map survives across retries. If the process itself crashes, the map is lost but the old Telegram message is also unreachable (we don't know its ID), so creating a new one is correct.
 
-A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets a retry recover: the retry of the step whose push failed opens a fresh handle and streams into a new message. The media a run has sent is recorded per run, not per handle, so the fresh handle doesn't send a photo again; the record goes once a handle settles ok.
+A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets a retry recover: the retry of the step whose push failed opens a fresh handle and streams into a new message. The media a run has sent to a chat are recorded per run and chat, not per handle, so the fresh handle doesn't send a photo again and reports it among `sentMedia()`; the record goes once a handle settles ok.
 
 ## LLM Provider: `chatStream()`
 
@@ -407,10 +417,10 @@ Rate limits: Telegram allows ~30 messages/sec globally and about one per second 
   └─finish─► done
 ```
 
-- **State.** `streaming` and `finalizing` carry the live message (`messageId?`), the buffer (`segments`), the chunks cut from it at `chunkChars` and not yet written, `lastEditAt`, and the write in flight.
+- **State.** `streaming` and `finalizing` carry the live message (`messageId?`), the buffer (`segments`), the chunks cut from it at `chunkChars` and not yet written, `lastEditAt`, the write in flight, and whether a retraction emptied the buffer (`takenBack`, cleared by anything buffered after it).
 - **Inputs.** `push`, `retract`, `media_sent`, `finish`, `abort`, and each write's result: `api_ok(messageId)` or `api_failed(failure)`, and `throttle_elapsed` once a wait ends.
 - **Effects.** `write`, `wait(ms)`, `start_typing`, `stopped`, `settled(Result)`, `log`.
-- **One write at a time.** The machine starts a write only when none is in flight, and takes its result back as an input before choosing the next: chunks in order, then the abort's error tail, then a preview once 500ms have passed since the last. `push` resolves once no write is in flight, so on the happy path its writes have landed when it returns.
+- **One write at a time.** The machine starts a write only when none is in flight, and takes its result back as an input before choosing the next: chunks in order, then the abort's error tail, or at finish the deletion of a live message a take-back emptied (a failure is logged and the stream finishes), then a preview once 500ms have passed since the last. `push` resolves once no write is in flight, so on the happy path its writes have landed when it returns.
 
 Each failure has one answer:
 
@@ -420,12 +430,12 @@ Each failure has one answer:
 | Rate limit: wait `retry_after` | Wait; the first preview after it carries the latest text | Wait, then write it again |
 | Transient: wait 1s, doubling with each further failure in a row | Wait; the first preview after it carries the latest text | Wait, then write it again |
 | The fifth rate-limited or transient failure in a row, or a wait over 30s | Fail | Fail |
-| A wait that would end more than 60s after `finish` or `abort` | — (previews don't wait on a close) | Fail; the reply goes out again through `redeliver-unstreamed` |
+| A wait that would end more than 60s after `finish` or `abort` | — (previews don't wait on a close) | Fail; the reply goes out again through the session's delivery row |
 | `can't parse entities` | — (previews are plain) | Write the source as plain text; fail if that is rejected too |
 | Edit target gone | The stream carries on in a new message: the next preview is a send | Send it as a new message, so the user never keeps a cut-short reply the turn persists in full |
 | Anything else | Fail | Fail |
 
-A send can't find its edit target gone, so a lost message costs one resend. The 60s close budget is two of the longest waits, or a whole transient backoff with room for the writes; waits while streaming don't count against it, since nothing awaits them. A throw inside `transition` fails the handle rather than leave a write it thinks is in flight, and a chunk whose HTML render throws is written as plain text.
+The delete at finish is one attempt: whatever its failure, it is logged, the message stays and the stream finishes. A send can't find its edit target gone, so a lost message costs one resend. The 60s close budget is two of the longest waits, or a whole transient backoff with room for the writes; waits while streaming don't count against it, since nothing awaits them. A throw inside `transition` fails the handle rather than leave a write it thinks is in flight, and a chunk whose HTML render throws is written as plain text.
 
 A failed handle resolves `done` with `err(reason)`, stops the typing heartbeat, leaves `#activeStreams`, and answers every later call with its failure without writing. The heartbeat is bound to the handle's `AbortSignal`, which aborts once the stream takes no more content, and its interval is unref'd.
 

@@ -147,6 +147,8 @@ export const scheduleTask = defineTool({
   // duplicate task on every step boundary after the call — the user would
   // get N reminders for one request.
   durable: true,
+  // Retry safe: a retry dedups on `scheduled_tasks.idempotency_key`.
+  retry: "safe",
   schema: scheduleTaskSchema,
   handler: async (input, service, ctx) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);
@@ -167,6 +169,7 @@ export const scheduleTask = defineTool({
             ...(input.schedule.lateness !== undefined && { lateness: input.schedule.lateness }),
           } as const);
 
+    ctx?.signal.throwIfAborted();
     // Durability covers replay; the key covers the crash between the row
     // committing and Inngest recording the step result. A duplicate schedule
     // is the worst kind of duplicate side effect — it fires on every tick
@@ -194,6 +197,8 @@ export const listTasks = defineTool({
   // `schedule_task` or `remove_task`, or after a tick advanced a next fire, a
   // non-durable handler would record tasks the model never saw.
   durable: true,
+  // Retry safe: a read.
+  retry: "safe",
   sideEffectful: false,
   schema: listTasksSchema,
   handler: async (_input, service) => {
@@ -225,6 +230,8 @@ export const removeTask = defineTool({
   // tool_result stable ("removed" on the boundary where it ran, instead of
   // "not found" from a later boundary's re-execution).
   durable: true,
+  // Retry safe: removing the same task converges.
+  retry: "safe",
   schema: removeTaskSchema,
   handler: async (input, service) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);

@@ -37,14 +37,17 @@ interface SandboxClient {
    * satisfied. Consumers call this before `create()` so the first
    * task doesn't pay an unbounded pull inside its own latency budget.
    */
-  ensureImagePresent(image: string): Promise<void>;
+  ensureImagePresent(image: string, signal?: AbortSignal): Promise<void>;
 
   create(spec: SessionSpec): Promise<SandboxSession>;
+  /** Throws if the sandbox is gone or another process instance started it. */
   resume(state: SandboxSessionState): Promise<SandboxSession>;
 
   /**
    * Discover the live root session (depth-0 container created by the
-   * orchestrator) for `taskId`, or null when none is currently alive.
+   * orchestrator) for `taskId`, or null when none is currently alive. A
+   * container another process instance started is never returned: it may
+   * still run that instance's execs.
    * Used in the orchestrator's get-or-create path after an idle TTL
    * where a prior session may or may not still exist.
    */
@@ -56,7 +59,8 @@ interface SandboxClient {
   /**
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
-   * handle. Used by failure cascades and the reaper. Idempotent.
+   * handle. Used by failure cascades and the reaper. Idempotent. Resolves
+   * only once no container of the task is left; rejects otherwise.
    */
   deleteByTaskId(taskId: string): Promise<void>;
 
@@ -224,7 +228,7 @@ any live state ─ deadline · dispose · start_failed · stream_failed ─► s
 
 ### Session state
 
-`SandboxSessionState` is `{ taskId, containerRowId, dockerId }`. A session handle can't cross a step or activity boundary, so the step that creates a session returns its state, and each later one re-attaches with `resume(state)`, which checks the container still exists. That is the crash-recovery contract. The state lives in orchestration history; no column stores it.
+`SandboxSessionState` is `{ taskId, containerRowId, dockerId }`. A session handle can't cross an activity boundary, so the activity that creates a coding task's container returns its state and the workflow carries it. Each later activity looks the task's root container up with `tryResumeByTaskId`, which skips one that has stopped or that another process instance started, and runs only if its `dockerId` is the state's. That is the crash-recovery contract. The state lives in workflow history; no column stores it.
 
 Two paths hold no state and work from the task id: execute finds the plan's container with `tryResumeByTaskId`, and every teardown reaps with `deleteByTaskId`.
 
@@ -676,6 +680,7 @@ Task teardown (`deleteByTaskId`):
 
 1. The proxy's `unregisterTask` (Proxy Design → Teardown order), which waits for the admitted creates only, so a child created during teardown has its row before the next step lists the task's rows, and never for a stream (`logs -f`, `/events`, attach, exec), which ends with the socket's connections. A failure here is logged and the cascade runs all the same.
 2. Cascade reap of every row in the task scope that is not `reaped`, depth DESC (`cascade`).
+3. A container whose removal the daemon answered 409 (another path, such as boot's crash reconcile, is removing it) keeps its row and is inspected every 500 ms until a 404 confirms it gone, when its row moves to `reaped`. One 20-second deadline bounds the whole wait, each inspect included. A container not confirmed by then keeps its live row and rejects the delete, after the networks and volumes are reaped, so a later delete or reaper pass finds it again.
 
 `[proposed]` A session with an `egressSocket` gets its socket the same way: listening before step 2 of startup, mounted with a `Mounts` bind that refuses a missing source, and closed and removed after the container at teardown ([skills.md → Session socket](skills.md#session-socket)).
 
@@ -708,11 +713,11 @@ stateDiagram-v2
 |-|-|-|-|-|
 | — | `starting` | `create` | `INSERT`; `docker_id` UNIQUE | row |
 | `starting` | `running` | `create`, after `start` | `WHERE id = $1 AND status = 'starting'` | `started_at` |
-| `starting` | `reaped` | `create` (`start_failed`), after kill + remove | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
-| `starting` | `reaped` | `create` (`cascade`), after kill + remove, when its anchor update finds its registration torn down | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
-| `starting`, `running`; `exited` when the stale pass, a proxy `DELETE` or a cut-off create's late-row write wrote it after the pass read the row | `reaped` | reaper TTL pass (`ttl_expired`) | `status <> 'reaped'` | `exited_at` (`coalesce`), `reaped_reason` |
-| `starting`, `running`, `exited` | `reaped` | `deleteByTaskId` (`cascade`) | `status <> 'reaped'` | `exited_at` (`coalesce`: kept when the row was `exited`), `reaped_reason` |
-| `starting`, `running`, `exited` | `reaped` | reaper orphan pass (`dead_instance`), boot `reconcileCrashedInstances` (`crash_reconcile`), for a listed daemon object with a row | same | same |
+| `starting` | `reaped` | `create` (`start_failed`), after kill + remove; a 409 leaves the row for the reaper's passes | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
+| `starting` | `reaped` | `create` (`cascade`), after kill + remove, when its anchor update finds its registration torn down; a 409 leaves the row for the reaper's passes | `status <> 'reaped'` | `exited_at`, `reaped_reason` |
+| `starting`, `running`; `exited` when the stale pass, a proxy `DELETE` or a cut-off create's late-row write wrote it after the pass read the row | `reaped` | reaper TTL pass (`ttl_expired`), once the daemon confirms the container gone; a 409 (another removal in progress) leaves the row for the next tick | `status <> 'reaped'` | `exited_at` (`coalesce`), `reaped_reason` |
+| `starting`, `running`, `exited` | `reaped` | `deleteByTaskId` (`cascade`), once the daemon confirms the container gone (after a 409, by waiting for a 404) | `status <> 'reaped'` | `exited_at` (`coalesce`: kept when the row was `exited`), `reaped_reason` |
+| `starting`, `running`, `exited` | `reaped` | reaper orphan pass (`dead_instance`), boot `reconcileCrashedInstances` (`crash_reconcile`), for a listed daemon object with a row the daemon confirms gone; a 409 leaves it for the reaper's next tick | same | same |
 | `starting`, `running` | `exited` | reaper stale pass, for a row whose container the daemon's listing lacks | `status = <read status>`; a row a start moved `starting → running` after the read is `stale`, and the next tick's pass writes it from `running` | `exited_at` |
 | `starting`, `running` | `exited` | the reconcile of a create that finds the child count at 16, for a child the daemon answers 404 for | `status = <read status>`, and once more `status = 'running'` when a start moved it there meanwhile | `exited_at` |
 | — | `starting` | proxy create, after the daemon's 201, once the child cap read before the forward passed | `INSERT`; `docker_id` UNIQUE | row: parent = the task's depth-0 row, depth 1, the task's lineage and TTL |
@@ -742,11 +747,11 @@ The transition is `SandboxStore.transitionContainerStatus(tx, { id, at } & Conta
 | A `create` fails after the task was torn down and registered again on a newer socket | the failed create's, as its failure leaves it | as its failure leaves it | The rollback releases the registration by the socket path its own register answered, which no longer serves, so the newer registration keeps serving its own create |
 | The task is torn down and registers again while a slow `create` is between the row insert and its anchor update | the slow create's `reaped`; the newer registration's unanchored until its own create anchors it | the slow create's removed | `anchorTask` names the socket path the slow create registered, which no registration serves any more, so it is `not_serving` and the newer registration keeps its own scope; the slow create reaps its container and throws, as above |
 | `deleteByTaskId` or a TTL pass reads a `starting` row, then `create` commits `starting → running` before the reap's transition | `reaped` | removed by the reap | The reap's guard is `status <> 'reaped'`, so it lands. Residual: `create` has already handed back a session over a removed container; the task's first exec fails with a 404 and the task fails rather than running on a removed container |
-| `deleteByTaskId` and a reaper pass race on one row | `reaped` once | removed once; the second kill/remove sees 304/409/404, which both tolerate | The second transition is `stale`, logged at debug. `exited_at` is the first writer's |
+| `deleteByTaskId` and a reaper pass race on one row | `reaped` once | removed once; the second kill/remove sees 304/409/404, which both tolerate | A 409 leaves the row for whichever path then sees the container gone; the second transition is `stale`, logged at debug. `exited_at` is the first writer's |
 | The daemon refuses a kill or remove (not 304/409/404), or does not answer within 30 seconds | unchanged | container, or removed late | `killAndRemoveContainer` returns `DaemonError`, with no status for a call cut off, and the row keeps its status. The reaper logs it, moves on, and retries next tick; reconcile logs it, moves on, and closes the instance row so the orphan pass retries each tick; `deleteByTaskId` rethrows it at the `SandboxClient` boundary |
 | A reaper tick overlaps the next | as above | as above | Both read the same rows; the loser's transitions are `stale`. The TTL and stale passes count only the transitions they made, so their counts are exact per row; the orphan pass counts each daemon object it removed, a `stale` transition included, so two overlapping ticks can both count one object. The Schedule's `SKIP` overlap keeps one deployment's ticks apart, and overlap is safe by construction where it happens: another instance's orphan pass, or a cascade |
 | Crash between kill + remove and the transition | `starting` / `running` | gone | A step or tick failing: the next tick reaps it in its TTL pass if it has expired (the kill and remove 404s are tolerated), which runs before the stale pass and leaves it out; otherwise the stale pass marks it `exited`. Either way the row over-reports a live container for at most one tick. Residual when the process itself dies: the row belongs to a dead instance, whose rows the TTL and stale passes never read, so it stays live-looking with no container. `tryResumeByTaskId` skips it on the inspect 404; nothing else reads it |
-| Remove returns 409 (daemon removal in progress) | `reaped` | finishing removal | Self-heals as the daemon completes. Until then a `reaped` row with a live instance label is not an orphan and is left alone |
+| Remove returns 409 (daemon removal in progress) | unchanged | finishing removal | The row stays live, so the next pass that removes it sees a 404 and reaps it, and for this instance's rows the stale pass marks it `exited` once the listing lacks it. `deleteByTaskId` waits for the 404 instead and rejects if none comes in time. **Residual:** a previous instance's row, left by the crash reconcile or the orphan pass, has no stale pass; once the daemon finishes the removal it stays live, with no container, until its task's next `deleteByTaskId` reaps it on a 404 |
 | Rows reaped before `reaped_reason` existed | `reaped`, reason `unknown` | gone | One migration, one transaction: the column, a backfill of `unknown` on reaped rows, the `exit_code` drop, then the CHECK, which validates every row. ADD COLUMN's ACCESS EXCLUSIVE lock holds off every other writer until commit, so nothing lands between the backfill and the CHECK; a failure rolls the file back whole |
 | A process on the old build runs after the migration | its rows, unchanged | its containers | Every old-build container read and insert names `exit_code` and fails with `42703`, and a reap that reaches the UPDATE fails the CHECK after the kill + remove: the same live-looking row as "Crash between kill + remove and the transition"; see "A second live process shares the database". Because old-build queries name `exit_code`, a rollback to the previous build is not supported past this migration; observation.md sequences column drops a release later, and at single-user scale the simpler path is accepted |
 | A coding task's teardown step is retried by the new build | `reaped` once | removed once | `deleteByTaskId` re-reads the task's rows and skips those already `reaped`; a row the old build touched is in one of the two states above and is reaped now if still live |
@@ -879,7 +884,7 @@ The TTL pass, the cascade, the orphan pass and reconcile reap networks and volum
 At boot, `reconcileCrashedInstances` runs in the background:
 
 1. Bootstrap inserts this run's `cogmo_instances` row.
-2. It lists the containers labelled `cogmo.managed=true`. Each one labelled with another open instance row in this database is killed and removed, and its row, if it has one, moves to `reaped` (`crash_reconcile`).
+2. It lists the containers labelled `cogmo.managed=true`. Each one labelled with another open instance row in this database is killed and removed, and its row, if it has one, moves to `reaped` (`crash_reconcile`) once the daemon confirms it gone; a removal already in progress (409) leaves the row live for the reaper's passes.
 3. It closes those instance rows, so the orphan pass retries anything reconcile could not kill. A failed listing reaps nothing and leaves them open for the next boot's reconcile. `[proposed]` It removes each closed instance's egress socket directory, `${SANDBOX_PROXY_SOCKET_DIR}/egress/<instanceId>/`, and the orphan pass removes any it finds for a closed instance ([skills.md → Session socket](skills.md#session-socket)). A container from a gracefully stopped instance, whose row is already closed, is left to the orphan pass.
 
 Reconcile also lists `cogmo.managed` networks and volumes, removes each labelled with another open instance, and moves its `created` row, if it has one, to `reaped` (`crash_reconcile`) (Network and volume state machine). The proxy runs in the same process, so a proxy crash is a process crash and this pass covers it. An extracted proxy (Deployment Topology) would have to rebuild its socket map from the live depth-0 rows.
@@ -999,7 +1004,7 @@ Local-Docker is the only sandbox backend: the Daytona backend is removed, and `S
 The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration plan). Its PRs target `next-major`, and the title of the one that removes the backend carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
 
 - **No drain.** Only the finished major is deployed, and it hosts no Inngest function, so no run that began on Daytona resumes on a build without it.
-- **Order.** The removal is on `next-major` ahead of Temporal's slice 5, which ports the coding orchestrators without the `git-remote` transport's steps.
+- **Order.** The `git-remote` transport leaves `next-major` ahead of Temporal's slice 5, which ports the coding orchestrators without its steps.
 
 ### Stored shapes `[confirmed]`
 
@@ -1034,14 +1039,14 @@ A rollback is the cutover's restore, allowed until the cutover is `done`. With t
 
 ### Failure modes `[confirmed]`
 
-The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, transition, failure reason or step ([coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)). What the cutover itself can fail at is in its own table. The re-arm of coding tasks that the rows name ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) is designed, not built: it ships with Temporal's slice 5.
+The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, transition, failure reason or step ([coding-delegation.md → Task lifecycle](coding-delegation.md#task-lifecycle-confirmed)). What the cutover itself can fail at is in its own table, and the re-arm of coding tasks that the rows name is in [coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm).
 
 | Crash point or condition | State it leaves | Why that's safe, or which residual it is |
 |-|-|-|
 | A start with `SANDBOX_BACKEND=daytona`, or with a non-terminal `git-remote` task on a database the major hasn't migrated | The process exits ahead of migrations; the cutover stays `stopped` | The previous release starts on the same data and finishes the work. |
 | A crash after the probe, before or during migrations | The migrations that committed | If none committed, the next start probes again; once the major's first has, it passes at the table check without reading tasks. Either is safe: only the previous release writes a `git-remote` assignment, and it is stopped. |
 | Two starts at once | One waits on the bootstrap lock | Each probes while it holds the lock. |
-| A `queued` task at the stop | `queued` | No run has claimed it, so it has no assignment. The re-arm sends its trigger again, and it runs on a host worktree. **Residual:** with `SANDBOX_RUNTIME` unset nothing runs it, and it stays `queued` until the operator cancels it with `cogmo coding cancel`. |
+| A `queued` task at the stop | `queued` | No run has claimed it, so it has no assignment. The re-arm sends its trigger again, and it runs on a host worktree. With `SANDBOX_RUNTIME` unset no run could take it, so the re-arm fails it with `cutover_abandoned`. |
 | A `planning` task at the stop, ahead of `allocate-worktree`'s write | `failed` (`cutover_abandoned`) | The re-arm fails every task a run held. This one holds nothing of Daytona's, and the user delegates it again. |
 | A run in flight at the stop whose task has ended (`cancelled`, `failed`, `pr_open`) | The terminal row; the run abandoned with Inngest | The re-arm reads only unfinished tasks. **Residual:** a sandbox the run hadn't torn down stays at Daytona until the operator's cleanup. |
 | A skill check, at registration or approval, cut off by the stop | No new row; a deploy being approved stays `pending_approval` | A check writes only once it has passed, and the user registers or approves again. **Residual:** its sandbox stays until the operator's cleanup, or is the organization owner's to delete in a shared one. |

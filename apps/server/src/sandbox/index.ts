@@ -107,8 +107,8 @@ export interface SessionSpec {
 }
 
 /**
- * What re-attaches to a session. JSON-serializable: it crosses step
- * boundaries as a step result, which a handle can't.
+ * Which container a session is. JSON-serializable: a workflow carries it
+ * between activities, which a handle can't cross.
  */
 export interface SandboxSessionState {
   taskId: string;
@@ -145,29 +145,28 @@ export interface SandboxClient {
   /** Boot-time reconciliation: kill any sessions tagged with a different `cogmo.instance`. */
   reconcileCrashedInstances(currentInstanceId: string): Promise<{ orphansReaped: number }>;
 
-  /** Pull `image` if the daemon lacks it. Idempotent. */
-  ensureImagePresent(image: string): Promise<void>;
+  /** Pull `image` if the daemon lacks it. Idempotent. `signal` aborts a pull. */
+  ensureImagePresent(image: string, signal?: AbortSignal): Promise<void>;
 
   /** Mint a new session per `spec`. */
   create(spec: SessionSpec): Promise<SandboxSession>;
 
   /**
    * Re-attach to an existing session from its state. Verifies the
-   * underlying sandbox is still reachable, throws if it's gone. Used by
-   * orchestrators that crossed an Inngest `step.run` boundary (which can
-   * only return JSON-serializable values, not handles).
+   * underlying sandbox is still reachable, throws if it's gone or another
+   * process instance started it.
    */
   resume(state: SandboxSessionState): Promise<SandboxSession>;
 
   /**
    * Discover the live root session (the depth-0 container the
-   * orchestrator originally created) for `taskId`, or null when none
-   * is currently alive. Queries the `containers` table for `depth=0`
-   * and inspects the daemon. Used in the orchestrator's
-   * get-or-create-session path after an idle TTL where a prior session
-   * may or may not still exist. Child containers spawned by the task
-   * (testcontainers etc.) are deliberately ignored — the orchestrator
-   * wants the root, not whatever the task spawned underneath it.
+   * orchestrator originally created) for `taskId`, or null when none is
+   * currently alive. A container another process instance started is never
+   * returned: it may still run that instance's execs. Queries the
+   * `containers` table for `depth=0` and inspects the daemon. Child
+   * containers spawned by the task (testcontainers etc.) are deliberately
+   * ignored — the caller wants the root, not whatever the task spawned
+   * underneath it.
    */
   tryResumeByTaskId(taskId: string): Promise<SandboxSession | null>;
 
@@ -177,7 +176,8 @@ export interface SandboxClient {
   /**
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
-   * handle. Used at task-failure paths and the reaper. Idempotent.
+   * handle. Used at task-failure paths and the reaper. Idempotent. Resolves
+   * only once no container of the task is left; rejects otherwise.
    */
   deleteByTaskId(taskId: string): Promise<void>;
 

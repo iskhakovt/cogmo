@@ -142,6 +142,23 @@ describe("startPipelineRun", () => {
     );
   });
 
+  it("opens an unkeyed run for a call with no key, looking up none", async () => {
+    const { deps, runStore } = makeDeps();
+    runStore.createRun.mockResolvedValue(runRow());
+    const { idempotencyKey: _key, ...unkeyed } = ARGS;
+
+    const result = await startPipelineRun(deps, unkeyed);
+
+    expect(result._unsafeUnwrap()).toMatchObject({ runId: "run-1", recovered: false });
+    expect(runStore.getRunByIdempotencyKey).not.toHaveBeenCalled();
+    expect(runStore.insertOrRecoverRun).not.toHaveBeenCalled();
+    expect(runStore.createRun).toHaveBeenCalledWith(expect.anything(), {
+      definitionId: "def-1",
+      conversationId: "conv-new",
+      currentStage: "gather-context",
+    });
+  });
+
   it("recovers a retried call without creating a second conversation, and re-sends the stage", async () => {
     const { deps, runStore, agentStore, transportStore, send } = makeDeps();
     const existing = runRow({ conversationId: "conv-original", currentStage: "plan-gate" });

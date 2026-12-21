@@ -66,6 +66,16 @@ const CONTRACT_ERRORS = {
   unknown_function: "non_retryable",
 } as const;
 
+/**
+ * A failure report's event id: `failed:<jobId>@<childRunId>`, naming the
+ * execution it reports, or `failed:<jobId>` for a child that never started.
+ */
+function failureReportId(report: FunctionFailedData): string {
+  const execution =
+    report.childRunId === undefined ? report.jobId : `${report.jobId}@${report.childRunId}`;
+  return `failed:${execution}`;
+}
+
 export function createFlowActivities(deps: FlowActivityDeps): FlowActivities {
   const { publisher, dispatcher, logger } = deps;
   return {
@@ -93,7 +103,7 @@ export function createFlowActivities(deps: FlowActivityDeps): FlowActivities {
         forHistory(
           logger,
           await dispatcher.emit([
-            { name: "flow/function.failed", id: `failed:${report.jobId}`, data: report },
+            { name: "flow/function.failed", id: failureReportId(report), data: report },
           ]),
         ),
       CONTRACT_ERRORS,

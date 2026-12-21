@@ -8,13 +8,14 @@ import { createSkillsService } from "../../skills/skills-service.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { CodingService } from "../coding/service.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
+import type { FileWorkspace } from "../files.js";
 import { createPipelinesService } from "../pipeline/pipelines-service.js";
 import type { PipelineRunStore, PipelineStore } from "../pipeline/store/index.js";
 import { PIPELINE_TOOL_NAMES } from "../pipeline/tools.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import type { Service } from "../service.js";
 import type { AgentStore, Profile } from "../store/index.js";
-import { buildTurnService } from "../turn-service.js";
+import { buildTurnService, type RetainWriter } from "../turn-service.js";
 
 export interface ChatTurnServiceDeps {
   runInTx: Transactor;
@@ -23,7 +24,7 @@ export interface ChatTurnServiceDeps {
   agentStore: AgentStore;
   transportStore: TransportStore;
   memory: MemoryProvider;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   resolveProvider: LlmProviderResolver;
   userTimezone: string;
   codingServiceFactory?: (conversationId: string) => CodingService;
@@ -43,6 +44,8 @@ export interface ChatTurnServiceArgs {
   model: string;
   /** The turn's offered tools, which a pipeline stage's tool-globs are validated against. */
   toolDefs: ReadonlyArray<ToolDefinition>;
+  /** Where `memory.stageRetain` writes its row (`RetainWriter`). */
+  retainWriter: RetainWriter;
 }
 
 /**
@@ -119,9 +122,10 @@ export async function buildChatTurnService(
       runInTx: deps.runInTx,
       agentStore: deps.agentStore,
       memory: deps.memory,
-      fileService: deps.fileService,
+      fileWorkspace: deps.fileWorkspace,
     },
     {
+      conversationId,
       userId,
       profile: args.profile,
       coreMemoryScope: args.coreMemoryScope,
@@ -129,6 +133,7 @@ export async function buildChatTurnService(
       skills: skillsService,
       scheduling: schedulingService,
       pipelines: pipelinesService,
+      retainWriter: args.retainWriter,
     },
   );
 }

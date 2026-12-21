@@ -14,7 +14,7 @@
 import * as R from "remeda";
 import { z } from "zod";
 import type { JsonSchema } from "../llm/types.js";
-import { reject, type ToolHandler, ToolRegistry } from "./tools.js";
+import { reject, TOOL_RETRY_CLASSES, type ToolHandler, ToolRegistry } from "./tools.js";
 
 function isObjectJsonSchema(value: unknown): value is JsonSchema {
   return R.isPlainObject(value) && value.type === "object";
@@ -22,7 +22,8 @@ function isObjectJsonSchema(value: unknown): value is JsonSchema {
 
 /**
  * The data half of a `ToolSpec`: the definition sent to the provider and
- * the policy the loop dispatches on (durability, grouping, the Class D flags).
+ * the policy the loop dispatches on (durability, the retry class, grouping,
+ * the Class D flags).
  */
 const FrozenToolSpecSchema = z.object({
   name: z.string(),
@@ -33,6 +34,8 @@ const FrozenToolSpecSchema = z.object({
   parallelSafe: z.boolean().exactOptional(),
   sideEffectful: z.boolean().exactOptional(),
   invocationBudget: z.number().int().positive().exactOptional(),
+  // Absent in a table frozen before the class existed, which reads as `once`.
+  retry: z.enum(TOOL_RETRY_CLASSES).exactOptional(),
 });
 
 const FROZEN_KEYS = FrozenToolSpecSchema.keyof().options;
@@ -53,6 +56,9 @@ export function freezeToolTable(registry: ToolRegistry): string {
  * its handler from `live`. Every invocation, the one that ran the step
  * included, parses the same `table`, so each builds identical definitions.
  *
+ * A spec frozen without a retry class binds as `once`, the class that never
+ * runs a handler twice.
+ *
  * A frozen tool missing from `live` keeps its definition and policy and gets a
  * handler that rejects every call, so the model reads an `is_error` result. A
  * durable one whose step already ran replays that result and never reaches the
@@ -64,6 +70,7 @@ export function bindFrozenTools(table: string, live: ToolRegistry): ToolRegistry
     const liveSpec = live.get(spec.name);
     registry.register({
       ...spec,
+      retry: spec.retry ?? "once",
       handler: liveSpec?.handler ?? unavailable(spec.name),
       ...(liveSpec?.normalizeInput !== undefined && { normalizeInput: liveSpec.normalizeInput }),
     });

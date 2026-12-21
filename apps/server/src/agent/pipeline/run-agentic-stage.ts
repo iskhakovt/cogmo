@@ -63,6 +63,7 @@ import {
 import { storeTurnContext } from "../conversation/store-turn-context.js";
 import { loadCoreMemoryScope } from "../core-memory/load-core-memory-scope.js";
 import { offeredBuiltIns } from "../core-memory-tools.js";
+import type { FileWorkspace } from "../files.js";
 import { freezeLimits, limitsPolicy } from "../handle-message/resolve-turn-model.js";
 import type { ImageToolsLoader } from "../image-tools-loader.js";
 import { reportInTurnViolation } from "../in-turn-violation.js";
@@ -76,7 +77,6 @@ import type { PromptSource } from "../prompt.js";
 import { computeRetraction } from "../retraction.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import { countServerMismatches } from "../server-mismatches.js";
-import type { Service } from "../service.js";
 import type { AgentStore } from "../store/index.js";
 import { toStoredMessage } from "../stored-content.js";
 import { buildSubAgentTools } from "../subagent/sub-agent-tool-builder.js";
@@ -113,7 +113,7 @@ export interface AgenticStageDeps {
   imageToolsLoader?: ImageToolsLoader;
   memory: MemoryProvider;
   promptSource: PromptSource;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   /** Renders stored attachment refs, through the process's memo. */
   attachmentReader: AttachmentReader;
   deliveryRouter: DeliveryRouter;
@@ -314,9 +314,10 @@ export async function runAgenticStage(
       runInTx: deps.runInTx,
       agentStore: deps.agentStore,
       memory: deps.memory,
-      fileService: deps.fileService,
+      fileWorkspace: deps.fileWorkspace,
     },
     {
+      conversationId,
       userId: ctx.userId,
       profile,
       coreMemoryScope,
@@ -338,6 +339,7 @@ export async function runAgenticStage(
       }),
       // No pipelines namespace: a stage cannot define, activate or start runs.
       pipelines: undefined,
+      retainWriter: deps.runInTx,
     },
   );
 
@@ -537,7 +539,7 @@ export async function runAgenticStage(
   // so it goes to every session on the run's (private) conversation.
   const delivery = await deps.deliveryRouter.prepare({
     conversationId,
-    runId: args.inngestRunId,
+    streamKey: args.inngestRunId,
     isPrivate: ctx.isPrivate,
     routing: { kind: "broadcast" },
     ...(profile && {
@@ -559,6 +561,7 @@ export async function runAgenticStage(
       onEvent: (event) => pushOrThrow(delivery, event),
       stepRun: steps.stepRun,
       turnKey: inboundId,
+      turnId: null,
       cache: turnCacheIntent(conversationId, "stage"),
       site: "stage",
       prefixViolation: deps.prefixViolation,
@@ -607,7 +610,7 @@ export async function runAgenticStage(
     throw err;
   }
 
-  await steps.run("persist-new-messages", async () => {
+  const stageMessage = await steps.run("persist-new-messages", async () => {
     const persisted = await persistStageMessages(deps, {
       conversationId,
       inboundId,
@@ -625,7 +628,10 @@ export async function runAgenticStage(
   // The target check sits inside the step so the step exists on every replay.
   await steps.run("batch-delivery", async () => {
     // A degraded turn has no reply text to deliver; its failure notice follows.
-    if (!result.degraded && delivery.hasBatchTargets()) await delivery.deliverBatch(result.text);
+    if (!result.degraded && delivery.hasBatchTargets()) {
+      const context = stageMessage.id === null ? null : { messageId: stageMessage.id };
+      await delivery.deliverBatch(result.text, context);
+    }
     return null;
   });
 

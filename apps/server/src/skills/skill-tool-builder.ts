@@ -133,6 +133,8 @@ export function buildSkillToolSpec(
     // the tool-call context supplies a key, the runner executes the skill
     // body at most once per key; without one, each call is a fresh run.
     durable: true,
+    // Retry safe: a retry resumes from the `skill_runs` recovery point under the same key.
+    retry: "safe",
     // `SkillInputs` is structurally `JsonSchema` — both pin `type: "object"`
     // (literal) + optional `properties`/`required` + a permissive index
     // signature. SkillManifestSchema enforces this at register time, so the
@@ -150,7 +152,10 @@ export function buildSkillToolSpec(
         // skill's side effects committing and Inngest recording the step
         // result. `runner.invoke` routes it to the `recovery_point` state
         // machine, which replays or finalizes instead of re-executing.
-        ...(ctx !== undefined && { idempotencyKey: `skill-tool:${ctx.idempotencyKey}` }),
+        ...(ctx !== undefined && {
+          idempotencyKey: `skill-tool:${ctx.idempotencyKey}`,
+          signal: ctx.signal,
+        }),
       });
       return invoked
         .mapErr((rejection) => toolRejection(def.name, rejection))

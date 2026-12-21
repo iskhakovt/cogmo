@@ -34,15 +34,21 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
     // `ToolCallContext` this handler could forward is available if one ever
     // does. See .agents/rules/inngest.md.
     durable: true,
-    handler: async (input) => {
+    // Retry once: the server's effect is unknown and the contract has no key slot.
+    retry: "once",
+    handler: async (input, _service, ctx) => {
       const conn = await opts.pool.getConnection(opts.server.id);
       if (conn.isErr()) return reject(describeMcpPoolError(conn.error));
       let result: unknown;
       try {
         result = await conn.value.callTool(opts.descriptor.name, input, {
           timeoutMs: opts.timeoutMs,
+          ...(ctx !== undefined && { signal: ctx.signal }),
         });
       } catch (e) {
+        // The SDK rejects an aborted call with the timeout's code, so a
+        // cancelled call is told apart by its signal and throws its abort.
+        ctx?.signal.throwIfAborted();
         if (isRefusedCall(e)) return reject(e.message);
         throw e;
       }

@@ -1,15 +1,26 @@
 /**
  * Admission for a `delegate_coding` submission: recover the task a retry
  * already inserted, or admit a new one against the repo's concurrency cap.
+ * A task left `queued` owes its `coding/task/start`, recorded in the
+ * admission's transaction (design/owed-events.md → Rollout).
  */
 
 import type { Transaction } from "../../db/index.js";
+import { buildCodingTaskStartEvent } from "../../inngest/events.js";
+import {
+  type OwedEventRefusal,
+  type OwedEventStore,
+  refusedOf,
+} from "../../temporal/store/index.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
 
+/** What an admission that left a task queued refused to owe; empty when the start is owed. */
+type Refused = ReadonlyArray<{ eventId: string; reason: OwedEventRefusal }>;
+
 type AdmitOutcome =
-  | { kind: "admitted"; task: CodingTaskRow }
+  | { kind: "admitted"; task: CodingTaskRow; refused: Refused }
   /** Same idempotency key as a prior attempt, which already inserted the task. */
-  | { kind: "recovered"; task: CodingTaskRow }
+  | { kind: "recovered"; task: CodingTaskRow; refused: Refused }
   | { kind: "rejected"; active: number };
 
 /**
@@ -27,7 +38,7 @@ type AdmitOutcome =
  */
 export async function admitCodingTask(
   tx: Transaction,
-  store: CodingStore,
+  deps: { store: CodingStore; owedEvents: Pick<OwedEventStore, "record"> },
   args: {
     repo: CodingRepoRow;
     conversationId: string;
@@ -35,7 +46,17 @@ export async function admitCodingTask(
     idempotencyKey: string | undefined;
   },
 ): Promise<AdmitOutcome> {
+  const { store } = deps;
   const { repo, idempotencyKey } = args;
+  // A task still `queued` has no run: a recovered one may be a prior
+  // attempt's whose start never went out, and the owed row's id
+  // `task-start-<taskId>` lands its record once.
+  const owe = async (task: CodingTaskRow): Promise<Refused> =>
+    task.status === "queued"
+      ? refusedOf(
+          await deps.owedEvents.record(tx, [buildCodingTaskStartEvent({ taskId: task.id })]),
+        )
+      : [];
   if (idempotencyKey !== undefined) {
     const prior = await store.getTaskByIdempotencyKey(tx, idempotencyKey);
     if (prior) {
@@ -43,7 +64,7 @@ export async function admitCodingTask(
       // conversation-scoped inbound id, so a cross-repo hit means the key
       // space itself is broken.
       assertSameRepo(prior, repo, idempotencyKey);
-      return { kind: "recovered", task: prior };
+      return { kind: "recovered", task: prior, refused: await owe(prior) };
     }
   }
   const active = await store.countActiveTasksForRepo(tx, repo.id);
@@ -58,7 +79,8 @@ export async function admitCodingTask(
     backend: "claude" as const,
   };
   if (idempotencyKey === undefined) {
-    return { kind: "admitted", task: await store.insertTask(tx, values) };
+    const task = await store.insertTask(tx, values);
+    return { kind: "admitted", task, refused: await owe(task) };
   }
   // The conflict arm closes the window the pre-check leaves open: two
   // concurrent retries can both read no row under snapshot isolation, and
@@ -67,9 +89,10 @@ export async function admitCodingTask(
   // resolves against a row the pre-check's snapshot could not see.
   const insert = await store.insertOrRecoverTask(tx, { ...values, idempotencyKey });
   assertSameRepo(insert.row, repo, idempotencyKey);
+  const refused = await owe(insert.row);
   return insert.kind === "new"
-    ? { kind: "admitted", task: insert.row }
-    : { kind: "recovered", task: insert.row };
+    ? { kind: "admitted", task: insert.row, refused }
+    : { kind: "recovered", task: insert.row, refused };
 }
 
 function assertSameRepo(task: CodingTaskRow, repo: CodingRepoRow, idempotencyKey: string): void {

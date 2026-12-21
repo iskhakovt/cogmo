@@ -1,4 +1,10 @@
-import { GetObjectCommand, NoSuchKey, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  NoSuchKey,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
 import { describe, expect, it, type Mock, vi } from "vitest";
 import { expectDefined } from "../test/assertions.js";
 import { type AttachmentStore, createAttachmentStore, mediaTypeToExt } from "./attachment-store.js";
@@ -54,6 +60,40 @@ describe("createAttachmentStore().read", () => {
   it("throws anything else, so the step retries it", async () => {
     const send = vi.fn().mockRejectedValue(new Error("socket hang up"));
     await expect(store(send).read("inbound/a.jpg")).rejects.toThrow("socket hang up");
+  });
+
+  it("hands the caller's signal to the GET", async () => {
+    const send = vi.fn(async () => ({
+      Body: { transformToByteArray: async () => new Uint8Array([1]) },
+    }));
+    const { signal } = new AbortController();
+
+    await createAttachmentStore({ send } as unknown as S3Client, "bucket").read("inbound/a.jpg", {
+      signal,
+    });
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(GetObjectCommand), {
+      abortSignal: signal,
+    });
+  });
+});
+
+describe("createAttachmentStore().delete", () => {
+  it("deletes the key from the bucket", async () => {
+    const send = vi.fn().mockResolvedValue({});
+    await createAttachmentStore({ send } as unknown as S3Client, "bucket").delete(
+      "direct-voice/m.ogg",
+    );
+    const command = expectDefined(send.mock.calls[0], "the delete")[0];
+    expect(command).toBeInstanceOf(DeleteObjectCommand);
+    expect(command.input).toEqual({ Bucket: "bucket", Key: "direct-voice/m.ogg" });
+  });
+
+  it("throws a transient failure, so the caller retries it", async () => {
+    const send = vi.fn().mockRejectedValue(new Error("socket hang up"));
+    await expect(
+      createAttachmentStore({ send } as unknown as S3Client, "bucket").delete("direct-voice/m.ogg"),
+    ).rejects.toThrow("socket hang up");
   });
 });
 
@@ -164,6 +204,15 @@ describe("createAttachmentStore().upload", () => {
     });
   });
 
+  it("sends the caller's signal with the PUT", async () => {
+    const { store, send } = inMemoryS3();
+    const signal = new AbortController().signal;
+
+    await store.upload(Buffer.from("x"), "image/png", "generated", { signal });
+
+    expect(expectDefined(send.mock.calls[0], "send call")[1]).toEqual({ abortSignal: signal });
+  });
+
   it("honours the caller's prefix", async () => {
     const { store, send } = inMemoryS3();
 
@@ -196,6 +245,16 @@ describe("createAttachmentStore().upload", () => {
 });
 
 describe("createAttachmentStore().download", () => {
+  it("sends the caller's signal with the GET", async () => {
+    const { store, send } = inMemoryS3();
+    const path = await store.upload(Buffer.from("x"), "image/png", "inbound");
+    const signal = new AbortController().signal;
+
+    await store.download(path, { signal });
+
+    expect(expectDefined(send.mock.calls[1], "get call")[1]).toEqual({ abortSignal: signal });
+  });
+
   it("returns what upload wrote to the store's bucket", async () => {
     const { store, objectAt } = inMemoryS3();
     const data = Buffer.from([0xde, 0xad, 0xbe, 0xef]);

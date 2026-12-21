@@ -151,21 +151,24 @@ export const codingTasks = pgTable(
     // NULL-not-equal unique semantics let those coexist. Same shape as
     // `skill_runs.idempotency_key`.
     idempotencyKey: text("idempotency_key"),
-    // Inngest run that most recently claimed this task through a status
-    // transition. A claim step whose result is lost re-runs and reads its own
-    // committed write as `stale` — indistinguishable from a duplicate
-    // delivery by status alone, and the two want opposite handling: resume,
-    // versus don't mint a second sandbox and paid CLI session. Recording the
-    // claimant makes them distinguishable.
+    // The run that most recently claimed this task through a status
+    // transition: a Temporal run's token `<workflowId>@<runId>`, or an
+    // Inngest run id. Every write a Temporal run makes to the row carries it,
+    // so a write from a run that no longer owns the task matches nothing, and
+    // a claim whose result was lost reads its own committed write as owned
+    // (design/coding-delegation.md → Ownership).
     claimedByRunId: text("claimed_by_run_id"),
     // The latest skills-repo pre-submit verdict, keyed by the verify run and
     // fix pass that wrote it; null until the task's first, and on every other
     // repo's task (design/coding-delegation.md → Skills-repo pre-submit).
     presubmitVerdict: jsonbZod("presubmit_verdict", PresubmitVerdictSchema),
     // Fix passes granted after pre-submit refusals, moved only by
-    // `transition-pending-fix`. The default starts every task's count and
+    // `transitionTaskPendingFix`. The default starts every task's count and
     // backfills the rows before it.
     presubmitFixPasses: smallint("presubmit_fix_passes").notNull().default(0),
+    // The suite's masked output, at most 8 KiB, written by `runVerify` under
+    // the run's claim for the PR body; the hand-back to a fix pass clears it.
+    verifyOutput: text("verify_output"),
     createdAt: ts(),
   },
   (t) => [
@@ -196,8 +199,9 @@ export const codingTasks = pgTable(
       "chk_coding_tasks_approval_after_gate",
       sql`(${t.planApprovedAt} IS NULL OR ${t.status} <> 'planning') AND (${t.status} NOT IN ('executing', 'pending_verify', 'verifying', 'pending_fix', 'pushed', 'pr_open') OR ${t.planApprovedAt} IS NOT NULL)`,
     ),
-    // `set-pr-metadata` runs at `pushed`, ahead of `transition-pr-open`; a
-    // Cancel or a failure can land between the two.
+    // `attachTaskPr` writes it at `pushed`, with `pushed → pr_open` in the same
+    // transaction; the exit's `reconcileTaskPr` and the cutover attach it to a
+    // task that ended or stopped at `pushed`.
     check(
       "chk_coding_tasks_pr_metadata_after_push",
       sql`(${t.prMetadata} IS NULL OR ${t.status} IN ('pushed', 'pr_open', 'failed', 'cancelled')) AND (${t.status} <> 'pr_open' OR ${t.prMetadata} IS NOT NULL)`,
@@ -209,6 +213,12 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_fix_owed",
       sql`${t.status} <> 'pending_fix' OR (COALESCE(${t.presubmitVerdict}->>'kind' = 'refused', false) AND ${t.presubmitFixPasses} >= 1)`,
+    ),
+    // `runVerify` writes it at `verifying`; the hand-back to `pending_fix`
+    // clears it, so a fix pass's `executing` holds none.
+    check(
+      "chk_coding_tasks_verify_output_with_verify",
+      sql`${t.verifyOutput} IS NULL OR ${t.status} IN ('verifying', 'pushed', 'pr_open', 'failed', 'cancelled')`,
     ),
   ],
 );

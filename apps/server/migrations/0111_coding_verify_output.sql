@@ -1,0 +1,2 @@
+ALTER TABLE "coding_tasks" ADD COLUMN "verify_output" text;--> statement-breakpoint
+ALTER TABLE "coding_tasks" ADD CONSTRAINT "chk_coding_tasks_verify_output_with_verify" CHECK ("coding_tasks"."verify_output" IS NULL OR "coding_tasks"."status" IN ('verifying', 'pushed', 'pr_open', 'failed', 'cancelled'));

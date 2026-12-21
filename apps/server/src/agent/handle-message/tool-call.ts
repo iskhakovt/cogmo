@@ -1,0 +1,299 @@
+import type { Logger } from "pino";
+import { match, P } from "ts-pattern";
+import type { Transaction } from "../../db/index.js";
+import type { ToolUseBlock } from "../../llm/types.js";
+import { logger } from "../../logger.js";
+import { textWithoutNul } from "../../util/without-nul.js";
+import { toolCallKey } from "../loop.js";
+import type { AgentStore } from "../store/index.js";
+import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
+import { runsInSettle, type ToolOutcome } from "../tools.js";
+import type { RetainWriter } from "../turn-service.js";
+import { bindFrozenTools } from "../turn-tools.js";
+import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
+import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
+import { buildLiveToolCatalog, type LiveToolCatalogDeps } from "./live-tool-catalog.js";
+
+export interface ToolCallDeps extends ChatTurnServiceDeps, LiveToolCatalogDeps {
+  agentStore: AgentStore;
+}
+
+export interface ToolCallArgs {
+  turnId: string;
+  iteration: number;
+  /** The call's index among the iteration's `tool_use` blocks. */
+  position: number;
+  /** `10 × generation + attempt` (design/turn-workflow.md → Units). */
+  lease: number;
+  /**
+   * The activity's cancellation, handed to the handler: the attempt writes
+   * nothing once it has seen it and throws only its reason. One that lands
+   * while the settle commits leaves the call settled.
+   */
+  signal: AbortSignal;
+}
+
+/**
+ * How the call settled: the handler's content (`ok`), its rejection, or its
+ * throw (`error`); `stale` when the turn or the iteration moved on without
+ * this attempt's result, or another attempt holds the call.
+ */
+export type ToolCallVerdict =
+  { kind: "ok" } | { kind: "rejected" } | { kind: "error" } | { kind: "stale" };
+
+/**
+ * One tool call of an `awaiting_tools` iteration from its rows
+ * (design/turn-workflow.md → Tools under activities): a settled call returns
+ * how it settled; otherwise the attempt claims the `started` row under its
+ * lease, binds the live handler to the frozen table, runs it outside any
+ * transaction with the call's idempotency key, and settles the row under the
+ * lease. A `started` row a smaller lease holds runs again with the same key.
+ *
+ * The claim, a fence just before the handler and the settle each read the
+ * turn `open`; a handler past its fence completes, and its settle then reads
+ * `stale` and writes nothing. Anything the attempt throws after its
+ * cancellation is the signal's reason. A NUL in the handler's text is stored
+ * as U+FFFD.
+ *
+ * An `in_settle` tool's `Service` holds its staged retains, and the settle
+ * transaction writes them after its guarded UPDATE when the handler returned
+ * content: they commit with an `ok` result, and a rejected or thrown call, or
+ * a stale or failed settle, writes none.
+ *
+ * @public `turnWorkflow`'s `toolCall` activity, build step 5.
+ */
+export function toolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<ToolCallVerdict> {
+  return cancellable(args.signal, () => runToolCall(deps, args));
+}
+
+async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<ToolCallVerdict> {
+  const { turnId, iteration, position, lease, signal } = args;
+  signal.throwIfAborted();
+  const loaded = await deps.runInTx(async (tx) => {
+    const turn = await deps.agentStore.getTurn(tx, turnId);
+    if (turn === undefined) throw new Error(`toolCall: no turn ${turnId}`);
+    if (!turnRuns(turn.status)) return null;
+    const inputs = await deps.agentStore.getTurnInputs(tx, turnId);
+    if (inputs === undefined) throw new Error(`toolCall: turn ${turnId} is not prepared`);
+    const conversation = await deps.agentStore.getConversation(tx, turn.conversationId);
+    if (conversation === undefined) throw new Error(`no conversation ${turn.conversationId}`);
+    return {
+      turn,
+      inputs,
+      userId: conversation.userId,
+      profile: await deps.agentStore.getProfile(tx, inputs.snapshot.profileId),
+      stored: await deps.agentStore.getTurnIteration(tx, turnId, iteration),
+    };
+  });
+  if (loaded === null) return { kind: "stale" };
+  const block = callOf(loaded.stored, iteration, position);
+  if (block === null) return { kind: "stale" };
+
+  const claim = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
+    deps.agentStore.startToolCall(tx, { turnId, iteration, position, lease }),
+  );
+  const missed = match(claim)
+    .returnType<ToolCallVerdict | null>()
+    .with({ kind: "transitioned" }, () => null)
+    .with({ kind: P.union("stale", "iteration_stale", "turn_stale", "not_found") }, (miss) =>
+      answerOf(miss, args),
+    )
+    .exhaustive();
+  if (missed !== null) return missed;
+
+  const { turn, inputs, profile } = loaded;
+  const { profileId, model } = inputs.snapshot;
+  const live = await buildLiveToolCatalog(deps, {
+    userId: loaded.userId,
+    profileId,
+    coreMemoryScope: inputs.coreMemoryScope,
+    toolSetGlobs: profile?.toolSet ?? [],
+  });
+  const turnTools = bindFrozenTools(inputs.toolTable, live);
+  const spec = turnTools.get(block.name);
+  // `llmIteration` answers a call to a tool the frozen table lacks without running it.
+  if (spec === undefined) throw new Error(`toolCall: position ${position} names no frozen tool`);
+  const held: Array<(tx: Transaction) => Promise<void>> = [];
+  const holdForSettle: RetainWriter = async (write) => {
+    held.push(write);
+  };
+  const service = await buildChatTurnService(deps, {
+    conversationId: turn.conversationId,
+    userId: loaded.userId,
+    profileId,
+    profile,
+    coreMemoryScope: inputs.coreMemoryScope,
+    model,
+    toolDefs: turnTools.definitions(),
+    retainWriter: runsInSettle(spec.retry) ? holdForSettle : deps.runInTx,
+  });
+  const turnKey = turn.inboundIds[0];
+  if (turnKey === undefined) throw new Error(`toolCall: turn ${turnId} admitted no inbound`);
+  const idempotencyKey = toolCallKey(turnKey, { iteration, position }, spec, block);
+
+  // The fence: the turn still open and the call still this lease's, just before the handler.
+  const fenced = await deps.runInTx(async (tx) => {
+    const current = await deps.agentStore.getTurn(tx, turnId);
+    if (current === undefined || !turnRuns(current.status)) return { kind: "stale" } as const;
+    const rows = await deps.agentStore.listTurnIterations(tx, turnId);
+    const held = rows
+      .find((row) => row.iteration.iteration === iteration)
+      ?.toolResults.find((row) => row.position === position);
+    return match(held)
+      .returnType<ToolCallVerdict | null>()
+      .with({ status: "started" }, (started) =>
+        started.lease === lease ? null : settledAs(started),
+      )
+      .with({ status: P.union("settled", "synthetic") }, P.nullish, settledAs)
+      .exhaustive();
+  });
+  if (fenced !== null) return fenced;
+  signal.throwIfAborted();
+
+  const turnLogger = logger.child({
+    turnId,
+    conversationId: turn.conversationId,
+    iteration,
+    position,
+  });
+  const settled = await runHandler(
+    () =>
+      // The provider's `input` is unknown JSON; the tool's own schema validates it, as in the loop.
+      spec.handler(block.input as Record<string, unknown>, service, {
+        idempotencyKey,
+        signal,
+        turnId,
+      }),
+    signal,
+    turnLogger,
+  );
+  // A cancelled call's outcome is never recorded; the retry runs it again with the same key.
+  const written = await writeUnlessCancelled(deps.runInTx, signal, async (tx) => {
+    const transition = await deps.agentStore.settleToolCall(tx, {
+      turnId,
+      iteration,
+      position,
+      lease,
+      outcome: settled,
+    });
+    await match(transition)
+      .with({ kind: "transitioned" }, () => writeHeld(tx, settled, held))
+      .with(
+        { kind: P.union("stale", "iteration_stale", "turn_stale", "not_found") },
+        async () => {},
+      )
+      .exhaustive();
+    return transition;
+  });
+  return match(written)
+    .returnType<ToolCallVerdict>()
+    .with({ kind: "transitioned" }, () => ({ kind: settled.kind }))
+    .with({ kind: P.union("stale", "iteration_stale", "turn_stale", "not_found") }, (miss) =>
+      answerOf(miss, args),
+    )
+    .exhaustive();
+}
+
+/**
+ * An `in_settle` call's held writes, in the order its handler made them, when
+ * the handler returned content; a rejected or thrown call writes none, so the
+ * model's retry of it stages once.
+ */
+async function writeHeld(
+  tx: Transaction,
+  settled: HandlerOutcome,
+  held: ReadonlyArray<(tx: Transaction) => Promise<void>>,
+): Promise<void> {
+  await match(settled)
+    .with({ kind: "ok" }, async () => {
+      for (const write of held) await write(tx);
+    })
+    .with({ kind: P.union("rejected", "error") }, async () => {})
+    .exhaustive();
+}
+
+type HandlerOutcome =
+  { kind: "ok"; content: string } | { kind: "rejected" | "error"; message: string };
+
+/**
+ * The handler's outcome as the row stores it. A throw is a bug in the
+ * handler, which the model reads as an error result, unless the call was
+ * cancelled: a cancelled call throws only the signal's reason, never what
+ * the handler threw.
+ */
+async function runHandler(
+  handler: () => Promise<ToolOutcome>,
+  signal: AbortSignal,
+  turnLogger: Logger,
+): Promise<HandlerOutcome> {
+  try {
+    return (await handler()).match<HandlerOutcome>(
+      (content) => ({ kind: "ok", content: textWithoutNul(content) }),
+      (rejection) => ({ kind: "rejected", message: textWithoutNul(rejection.message) }),
+    );
+  } catch (error) {
+    signal.throwIfAborted();
+    turnLogger.error(
+      { errorClass: error instanceof Error ? error.constructor.name : typeof error },
+      "tool handler threw",
+    );
+    return {
+      kind: "error",
+      message: textWithoutNul(error instanceof Error ? error.message : String(error)),
+    };
+  }
+}
+
+/** The `tool_use` block at `position` of an `awaiting_tools` iteration; null once it is closed. */
+function callOf(
+  stored: Awaited<ReturnType<AgentStore["getTurnIteration"]>>,
+  iteration: number,
+  position: number,
+): ToolUseBlock | null {
+  if (stored === undefined) throw new Error(`toolCall: no iteration ${iteration}`);
+  const outcome = match(stored)
+    .with({ status: "awaiting_tools" }, (awaiting) => awaiting.outcome)
+    .with({ status: P.union("open", "completed", "degraded", "failed") }, () => null)
+    .exhaustive();
+  if (outcome === null) return null;
+  const call = outcome.content.filter((b) => b.type === "tool_use")[position];
+  if (call === undefined)
+    throw new Error(`toolCall: iteration ${iteration} has no call ${position}`);
+  return call;
+}
+
+/** How a row another writer holds settled, as this attempt returns it. */
+function settledAs(row: TurnToolResult | undefined): ToolCallVerdict {
+  return match(row)
+    .returnType<ToolCallVerdict>()
+    .with(
+      { status: "settled", outcome: { kind: P.union("ok", "rejected", "error") } },
+      ({ outcome }) => ({
+        kind: outcome.kind,
+      }),
+    )
+    .with(
+      { status: "settled", outcome: { kind: "unknown" } },
+      { status: P.union("started", "synthetic") },
+      P.nullish,
+      () => ({ kind: "stale" }),
+    )
+    .exhaustive();
+}
+
+/** A claim or settle that missed: what the row holds, else `stale`. */
+function answerOf(
+  transition: Exclude<ToolCallTransition, { kind: "transitioned" }>,
+  args: Pick<ToolCallArgs, "turnId" | "iteration" | "position">,
+): ToolCallVerdict {
+  return match(transition)
+    .returnType<ToolCallVerdict>()
+    .with({ kind: "stale" }, ({ toolResult }) => settledAs(toolResult))
+    .with({ kind: P.union("iteration_stale", "turn_stale") }, () => ({ kind: "stale" }))
+    .with({ kind: "not_found" }, () => {
+      throw new Error(
+        `toolCall: no row for call ${args.position} of iteration ${args.iteration} of turn ${args.turnId}`,
+      );
+    })
+    .exhaustive();
+}

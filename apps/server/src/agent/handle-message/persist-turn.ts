@@ -9,16 +9,23 @@ import {
   conversationDegraded,
 } from "../../inngest/events.js";
 import { agentIterations } from "../../metrics.js";
+import type { DeliveryRouter, ReplyRouting, ReplyTarget } from "../../transport/delivery-router.js";
+import type { NewReplyDelivery } from "../../transport/store/index.js";
 import { calculateElapsedCooldown } from "../cooldown.js";
+import { extractGeneratedDocuments, extractGeneratedImages } from "../extract-images.js";
 import { reportInTurnViolation } from "../in-turn-violation.js";
 import type { AgentLoopResult } from "../loop.js";
 import { toStoredMessage } from "../stored-content.js";
 import { type HeadView, rowHeads } from "../transcript-head.js";
 import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
+import { planReplyDeliveries, replyParts, sentPositions } from "./reply-deliveries.js";
+import { mediaSentTo, type StreamOutcome } from "./run-turn-loop.js";
 
 export interface PersistTurnDeps {
   runInTx: Transactor;
   agentStore: CompleteTurnDeps["turnStore"] & CompleteTurnDeps["transcriptStore"];
+  transportStore: CompleteTurnDeps["deliveryStore"];
+  deliveryRouter: Pick<DeliveryRouter, "resolveReplyTargets">;
   owedEvents: CompleteTurnDeps["owedEvents"];
   relay: CompleteTurnDeps["relay"];
 }
@@ -35,6 +42,12 @@ export interface PersistTurnArgs {
   result: AgentLoopResult;
   /** The view the turn's requests sent, which its assistant rows' transcript heads record. */
   view: HeadView;
+  /** The turn's routing, which resolves the reply's targets. */
+  routing: ReplyRouting;
+  /** What the turn's stream reached and covered (`close-stream`). */
+  stream: StreamOutcome;
+  /** The frozen decision that adds a `voice` row per voice-capable target. */
+  voiceMode: boolean;
   turnLogger: Logger;
 }
 
@@ -59,10 +72,12 @@ const PersistOutcomeSchema = z.discriminatedUnion("kind", [
 /**
  * Persist the turn's new messages — tool turns and the final assistant — by
  * Complete ({@link completeTurn}): the rows, the turn `completed` with its
- * inbounds `answered`, the probed cooldown cleared where it is still the
- * epoch the turn probed, and the settlement wake owed for rows deferred to
- * the turn, in one transaction. A re-run after the commit finds the turn
- * `completed` and returns its reply, writing nothing. Each assistant row
+ * inbounds `answered`, a `reply_deliveries` row per target and part
+ * ({@link planReplyDeliveries}), the probed cooldown cleared where it is still
+ * the epoch the turn probed, and the settlement wake owed for rows deferred
+ * to the turn, in one transaction. The targets are read first, outside it.
+ * A re-run after the commit finds the turn `completed` and returns its
+ * reply, writing nothing. Each assistant row
  * carries its transcript head ({@link rowHeads}). A loop whose in-turn head
  * check failed counts `cogmo.prompt.prefix_violations{site: "iteration"}`
  * once, when it writes.
@@ -85,17 +100,23 @@ export async function persistTurn(
     if (result.newMessages.length === 0) {
       throw new Error("persistTurn: the loop returned no messages");
     }
+    const targets = await deps.deliveryRouter.resolveReplyTargets(args.routing);
     const completed = await completeTurn(
       {
         runInTx: deps.runInTx,
         turnStore: deps.agentStore,
         transcriptStore: deps.agentStore,
+        deliveryStore: deps.transportStore,
         owedEvents: deps.owedEvents,
         relay: deps.relay,
       },
       {
         conversationId,
         turnId: args.turnId,
+        deliveries: {
+          ownerWorkflowId: args.runId,
+          rows: turnReplyDeliveries(targets, args),
+        },
         reply: () => {
           // Hashed inside the write, so a re-run after the commit hashes nothing.
           const heads = rowHeads(result.requests, result.newMessages, args.view);
@@ -148,6 +169,34 @@ export async function persistTurn(
     .exhaustive();
   await emitTurnEvents(step, args, clearedCooldownEpoch);
   return outcome;
+}
+
+/**
+ * The reply's rows ({@link planReplyDeliveries}), from what `close-stream`
+ * recorded: a session's text is covered when the stream covered it, and its
+ * sent media are the generated media its handle reported sent.
+ */
+function turnReplyDeliveries(
+  targets: ReadonlyArray<ReplyTarget>,
+  { result, stream, voiceMode }: PersistTurnArgs,
+): ReadonlyArray<NewReplyDelivery> {
+  const media = [
+    ...extractGeneratedImages(result.newMessages),
+    ...extractGeneratedDocuments(result.newMessages),
+  ].map(({ path }) => path);
+  return planReplyDeliveries(
+    targets.map(({ sessionId, voice, batch }) => ({
+      sessionId,
+      parts: replyParts(voiceMode, voice),
+      batch,
+    })),
+    { hasText: result.text.length > 0, mediaCount: media.length },
+    targets.map(({ sessionId }) => ({
+      sessionId,
+      textCovered: stream.coveredSessionIds.includes(sessionId),
+      mediaSent: sentPositions(media, mediaSentTo(stream.mediaSent, sessionId)),
+    })),
+  );
 }
 
 async function emitTurnEvents(

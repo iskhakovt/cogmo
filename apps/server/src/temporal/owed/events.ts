@@ -10,6 +10,14 @@ import { z } from "zod";
 import type { DefinedEvent } from "../../inngest/durable.js";
 import {
   boundaryResolvedEvent,
+  codingTaskCliDone,
+  codingTaskFailed,
+  codingTaskPlanApproved,
+  codingTaskPresubmitRefused,
+  codingTaskPrOpened,
+  codingTaskPushed,
+  codingTaskStart,
+  codingTaskVerifyComplete,
   inboundArrived,
   inboundReady,
   scheduledTaskFire,
@@ -22,6 +30,14 @@ export const OWED_EVENT_TYPES = [
   scheduledTaskFire,
   skillCronFire,
   inboundReady,
+  codingTaskStart,
+  codingTaskPlanApproved,
+  codingTaskCliDone,
+  codingTaskPresubmitRefused,
+  codingTaskVerifyComplete,
+  codingTaskPushed,
+  codingTaskPrOpened,
+  codingTaskFailed,
 ] as const;
 
 type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
@@ -36,6 +52,20 @@ export const OwedEventSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal(scheduledTaskFire.name), data: scheduledTaskFire.schema }),
   z.object({ name: z.literal(skillCronFire.name), data: skillCronFire.schema }),
   z.object({ name: z.literal(inboundReady.name), data: inboundReady.schema }),
+  z.object({ name: z.literal(codingTaskStart.name), data: codingTaskStart.schema }),
+  z.object({ name: z.literal(codingTaskPlanApproved.name), data: codingTaskPlanApproved.schema }),
+  z.object({ name: z.literal(codingTaskCliDone.name), data: codingTaskCliDone.schema }),
+  z.object({
+    name: z.literal(codingTaskPresubmitRefused.name),
+    data: codingTaskPresubmitRefused.schema,
+  }),
+  z.object({
+    name: z.literal(codingTaskVerifyComplete.name),
+    data: codingTaskVerifyComplete.schema,
+  }),
+  z.object({ name: z.literal(codingTaskPushed.name), data: codingTaskPushed.schema }),
+  z.object({ name: z.literal(codingTaskPrOpened.name), data: codingTaskPrOpened.schema }),
+  z.object({ name: z.literal(codingTaskFailed.name), data: codingTaskFailed.schema }),
 ]);
 
 export type OwedEventBody = z.infer<typeof OwedEventSchema>;

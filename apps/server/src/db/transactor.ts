@@ -46,6 +46,7 @@ export type Transactor = <T>(callback: (tx: Transaction) => Promise<T>) => Promi
  * persistent conflicts surface to Inngest's step-level retry budget. The
  * retry is `essential`: `RETRY_DISABLED` in tests leaves it on, since it is
  * how concurrent writers resolve, not a transient failure being masked.
+ * A retried attempt is logged by its error name and SQLSTATE.
  *
  * Re-execution hazard: the `cb` may run up to 3 times on 40001. DB
  * work is safe — the failed attempt's tx rolls back — but anything
@@ -61,6 +62,8 @@ export function transactor(db: Database): Transactor {
       maxTimeoutMs: 50,
       shouldRetry: isSerializationFailure,
       context: "tx-serialization-retry",
+      // Drizzle's message quotes the statement's bound parameters.
+      describeError: (error) => ({ name: error.name, code: "40001" }),
       essential: true,
     });
 }

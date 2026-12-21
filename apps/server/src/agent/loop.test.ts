@@ -24,6 +24,7 @@ import { expectDefined, expectFinished } from "../test/assertions.js";
 import {
   doneFrame,
   mockFilesService,
+  mockProvider as providerWith,
   scriptedStream,
   TEST_PREFIX_VIOLATION,
   testTranscript,
@@ -35,9 +36,16 @@ import type {
   StreamingAgentLoopParams,
   StreamingLoopOutcome,
 } from "./loop.js";
-import { runAgentLoop, runStreamingAgentLoop } from "./loop.js";
+import { runAgentLoop, runLlmIteration, runStreamingAgentLoop } from "./loop.js";
+import { freshBudgets } from "./repair.js";
 import type { Service } from "./service.js";
-import { defineTool, reject, type ToolOutcome, ToolRegistry } from "./tools.js";
+import {
+  defineTool,
+  reject,
+  type ToolCallContext,
+  type ToolOutcome,
+  ToolRegistry,
+} from "./tools.js";
 import { baseDigest, PrefixViolationError, rowHeads, TranscriptHasher } from "./transcript-head.js";
 
 function stubService(): Service {
@@ -96,7 +104,7 @@ function toolUseResponse(toolName: string, toolId: string, input: unknown): LlmR
 // turnLogger / etc.). Overriding any of them just means setting it in
 // the override object. The history is given as `messages`, which the helpers
 // open a transcript on under the system prompt "sys".
-type LoopDefaultable = "model" | "service" | "turnLogger";
+type LoopDefaultable = "model" | "service" | "turnId" | "turnLogger";
 type LoopOverrides = Omit<AgentLoopParams, LoopDefaultable | "transcript"> &
   Partial<Pick<AgentLoopParams, LoopDefaultable>> & { messages: Message[] };
 type StreamingLoopDefaultable = LoopDefaultable | "site" | "prefixViolation";
@@ -112,6 +120,7 @@ function testRunAgentLoop(overrides: LoopOverrides): Promise<AgentLoopResult> {
   return runAgentLoop({
     model: "test",
     service: stubService(),
+    turnId: null,
     ...params,
     turnLogger,
     transcript: testTranscript({ system: "sys", tools: params.tools, messages, log: turnLogger }),
@@ -128,6 +137,7 @@ function testStreamingLoopOutcome(
     prefixViolation: TEST_PREFIX_VIOLATION,
     model: "test",
     service: stubService(),
+    turnId: null,
     ...params,
     turnLogger,
     transcript: testTranscript({ system: "sys", tools: params.tools, messages, log: turnLogger }),
@@ -187,6 +197,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -246,6 +257,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "fail_tool",
         description: "always fails",
         schema: z.object({}),
@@ -284,6 +296,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "a",
         description: "a",
         schema: z.object({}),
@@ -292,6 +305,7 @@ describe("runAgentLoop", () => {
     );
     tools.register(
       defineTool({
+        retry: "safe",
         name: "b",
         description: "b",
         schema: z.object({}),
@@ -323,6 +337,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -359,6 +374,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -399,6 +415,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -456,6 +473,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "spy",
         description: "captures service",
         schema: z.object({}),
@@ -505,6 +523,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "gen",
         description: "gen",
         schema: z.object({ n: z.number() }),
@@ -572,6 +591,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "safe",
         description: "safe",
         schema: z.object({ n: z.number() }),
@@ -586,6 +606,7 @@ describe("runAgentLoop", () => {
     );
     tools.register(
       defineTool({
+        retry: "safe",
         name: "unsafe",
         description: "unsafe",
         schema: z.object({}),
@@ -635,6 +656,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "step",
         description: "side-effecting step",
         schema: z.object({ tag: z.string() }),
@@ -687,6 +709,7 @@ describe("runAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "safe",
         description: "safe",
         schema: z.object({}),
@@ -798,6 +821,7 @@ describe("runStreamingAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -866,6 +890,7 @@ describe("runStreamingAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "generate_image",
         description: "draws",
         schema: z.object({ prompt: z.string(), aspectRatio: z.enum(["1:1", "16:9"]).optional() }),
@@ -967,6 +992,7 @@ describe("runStreamingAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -1005,6 +1031,7 @@ describe("runStreamingAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -1064,10 +1091,17 @@ describe("runStreamingAgentLoop", () => {
     const write = vi.fn(async () => ok("written"));
     const tools = new ToolRegistry();
     tools.register(
-      defineTool({ name: "look", description: "look", schema: z.object({}), handler: look }),
+      defineTool({
+        retry: "safe",
+        name: "look",
+        description: "look",
+        schema: z.object({}),
+        handler: look,
+      }),
     );
     tools.register(
       defineTool({
+        retry: "safe",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -1101,6 +1135,7 @@ describe("runStreamingAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -1140,7 +1175,13 @@ describe("runStreamingAgentLoop", () => {
     const look = vi.fn(async () => ok("looked"));
     const tools = new ToolRegistry();
     tools.register(
-      defineTool({ name: "look", description: "look", schema: z.object({}), handler: look }),
+      defineTool({
+        retry: "safe",
+        name: "look",
+        description: "look",
+        schema: z.object({}),
+        handler: look,
+      }),
     );
 
     const result = await testRunStreamingAgentLoop({
@@ -1242,6 +1283,7 @@ describe("runStreamingAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -1299,6 +1341,7 @@ describe("runStreamingAgentLoop", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -1481,6 +1524,7 @@ describe("tool durability (stepRun)", () => {
     let handlerCalls = 0;
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1520,6 +1564,7 @@ describe("tool durability (stepRun)", () => {
     const seen: Array<string | undefined> = [];
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1563,6 +1608,7 @@ describe("tool durability (stepRun)", () => {
     const seenKeys: string[] = [];
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1599,6 +1645,7 @@ describe("tool durability (stepRun)", () => {
       let key: string | undefined;
       const tools = new ToolRegistry();
       tools.register({
+        retry: "safe",
         name: "paid",
         description: "expensive",
         inputSchema: { type: "object" },
@@ -1635,6 +1682,7 @@ describe("tool durability (stepRun)", () => {
       const tools = new ToolRegistry();
       tools.register(
         defineTool({
+          retry: "safe",
           name: "paid",
           description: "expensive",
           schema,
@@ -1661,6 +1709,35 @@ describe("tool durability (stepRun)", () => {
     expect(await keyFor({ goal: "ship something else" })).not.toBe(plain);
   });
 
+  it("hands each call the turn's id and a signal nothing aborts", async () => {
+    const seen: Array<ToolCallContext | undefined> = [];
+    const tools = new ToolRegistry();
+    tools.register({
+      retry: "safe",
+      name: "paid",
+      description: "expensive",
+      inputSchema: { type: "object" },
+      durable: true,
+      handler: async (_input, _service, ctx) => {
+        seen.push(ctx);
+        return ok("ok");
+      },
+    });
+
+    await testRunAgentLoop({
+      provider: mockProvider([toolUseResponse("paid", "toolu_X", {}), textResponse("done")]),
+      messages: [{ role: "user", content: "go" }],
+      tools,
+      turnKey: "inbound-42",
+      turnId: "turn-7",
+    });
+
+    const ctx = expectDefined(seen[0], "call context");
+    expect(ctx.turnId).toBe("turn-7");
+    expect(ctx.signal).toBeInstanceOf(AbortSignal);
+    expect(ctx.signal.aborted).toBe(false);
+  });
+
   it("omits the call context when the caller supplies no turn key", async () => {
     // Outside a retrying context there is nothing stable to key on, and a
     // fabricated key would be worse than none: it would look like a
@@ -1673,6 +1750,7 @@ describe("tool durability (stepRun)", () => {
     const seen: Array<unknown> = [];
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1699,6 +1777,7 @@ describe("tool durability (stepRun)", () => {
     let handlerCalls = 0;
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1727,6 +1806,7 @@ describe("tool durability (stepRun)", () => {
 
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "cheap",
       description: "free",
       inputSchema: { type: "object" },
@@ -1768,6 +1848,7 @@ describe("tool durability (stepRun)", () => {
 
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1803,6 +1884,7 @@ describe("tool durability (stepRun)", () => {
 
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1848,6 +1930,7 @@ describe("tool durability (stepRun)", () => {
     function makeTools() {
       const tools = new ToolRegistry();
       tools.register({
+        retry: "safe",
         name: "paid",
         description: "expensive",
         inputSchema: { type: "object" },
@@ -1896,6 +1979,7 @@ describe("tool durability (stepRun)", () => {
     // on retry — fails here. See design/crash-recovery.md.
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "read_a",
       description: "read A",
       inputSchema: { type: "object" },
@@ -1903,6 +1987,7 @@ describe("tool durability (stepRun)", () => {
       handler: async () => ok("contents-of-A"),
     });
     tools.register({
+      retry: "safe",
       name: "read_b",
       description: "read B",
       inputSchema: { type: "object" },
@@ -2099,6 +2184,7 @@ describe("durable LLM iterations (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -2142,6 +2228,7 @@ describe("durable LLM iterations (stepRun)", () => {
     const handler = vi.fn().mockResolvedValue("fresh-tool-output");
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -2209,6 +2296,7 @@ describe("durable LLM iterations (stepRun)", () => {
     const handler = vi.fn().mockResolvedValue("fresh");
     const tools = new ToolRegistry();
     tools.register({
+      retry: "safe",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -2264,6 +2352,7 @@ describe("durable LLM iterations (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -2316,6 +2405,7 @@ describe("durable LLM iterations (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -2350,6 +2440,7 @@ describe("turnFailed check", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2557,6 +2648,7 @@ describe("cache intent", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2641,6 +2733,7 @@ describe("Strategy 1 edit intent", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2714,6 +2807,7 @@ describe("usage totals", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2762,6 +2856,7 @@ describe("usage totals", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2815,6 +2910,7 @@ describe("usage totals", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2901,6 +2997,7 @@ describe("thinking blocks in history", () => {
 describe("the registry the loop dispatches on", () => {
   function echoTool(name: string) {
     return defineTool({
+      retry: "safe",
       name,
       description: "echo",
       schema: z.object({}),
@@ -2939,6 +3036,7 @@ describe("the registry the loop dispatches on", () => {
         tools: registryOf("other", "echo"),
         service: stubService(),
         onEvent: async () => {},
+        turnId: null,
         turnLogger: logger,
       }),
     ).rejects.toThrow("the loop's tool registry doesn't define the tools its transcript sends");
@@ -2955,6 +3053,7 @@ describe("the registry the loop dispatches on", () => {
         transcript: transcriptOffering("echo"),
         tools: registryOf(),
         service: stubService(),
+        turnId: null,
         turnLogger: logger,
       }),
     ).rejects.toThrow("the loop's tool registry doesn't define the tools its transcript sends");
@@ -2975,6 +3074,7 @@ describe("the registry the loop dispatches on", () => {
       tools: registryOf("echo", "other"),
       service: stubService(),
       onEvent: async () => {},
+      turnId: null,
       turnLogger: logger,
     }).then(expectFinished);
 
@@ -2993,6 +3093,7 @@ describe("turnLogger plumbing", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3234,6 +3335,7 @@ describe("in-loop model-misbehavior repair", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -3393,6 +3495,7 @@ describe("in-loop model-misbehavior repair", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -3501,6 +3604,7 @@ describe("in-loop model-misbehavior repair", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3623,6 +3727,7 @@ describe("in-loop model-misbehavior repair", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3693,6 +3798,7 @@ describe("in-loop model-misbehavior repair", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3725,6 +3831,7 @@ describe("in-loop model-misbehavior repair", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -3778,6 +3885,7 @@ describe("in-loop model-misbehavior repair", () => {
 describe("loop-pathology fingerprint", () => {
   function readOnlyTool() {
     return defineTool({
+      retry: "safe",
       name: "read_file",
       description: "read a file",
       schema: z.object({ path: z.string() }),
@@ -3788,6 +3896,7 @@ describe("loop-pathology fingerprint", () => {
 
   function writeTool() {
     return defineTool({
+      retry: "safe",
       name: "write_file",
       description: "write a file",
       schema: z.object({ path: z.string() }),
@@ -4041,6 +4150,7 @@ describe("loop-pathology fingerprint", () => {
     tools.register(readOnlyTool());
     tools.register(
       defineTool({
+        retry: "safe",
         name: "list_files",
         description: "list",
         schema: z.object({ path: z.string() }),
@@ -4066,6 +4176,7 @@ describe("loop-pathology fingerprint", () => {
     // with such a tool must NOT trip the consecutive trigger — that's
     // the fail-safe guarantee third-party tools depend on.
     const unflaggedTool = defineTool({
+      retry: "safe",
       name: "mystery",
       description: "no flag",
       schema: z.object({}),
@@ -4102,6 +4213,7 @@ describe("loop-pathology fingerprint", () => {
     // this also proves the side-effect gate looks at isError, not the
     // spec flag in isolation.
     const erroringTool = defineTool({
+      retry: "safe",
       name: "writer",
       description: "writes",
       schema: z.object({ path: z.string() }),
@@ -4183,6 +4295,7 @@ describe("loop-pathology fingerprint", () => {
 describe("volume-cluster trigger", () => {
   function budgetedTool(name: string, budget: number, sideEffectful = false) {
     return defineTool({
+      retry: "safe",
       name,
       description: `mock ${name}`,
       schema: z.object({ q: z.string() }),
@@ -4682,6 +4795,7 @@ describe("canonical tool inputs", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "generate_image",
         description: "draws",
         schema: z.record(z.string(), z.unknown()),
@@ -4833,6 +4947,7 @@ describe("tool rejections", () => {
 
   function writer(handler: () => Promise<ToolOutcome>) {
     return defineTool({
+      retry: "safe",
       name: "writer",
       description: "writes",
       schema: z.object({ path: z.string() }),
@@ -5043,6 +5158,7 @@ describe("transcript heads", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -5350,6 +5466,7 @@ describe("transcript heads", () => {
       const tools = new ToolRegistry();
       tools.register(
         defineTool({
+          retry: "safe",
           name: "echo",
           description: "echo",
           schema: z.object({ text: z.string() }),
@@ -5472,5 +5589,63 @@ describe("transcript heads", () => {
       expect(result.text).toBe("Hello");
       expect(result.requests.violatedAt).toBeNull();
     });
+  });
+});
+
+describe("runLlmIteration", () => {
+  const params = {
+    model: "m",
+    system: "s",
+    messages: [{ role: "user" as const, content: "hi" }],
+    maxTokens: 64,
+  };
+  const protocolError = () =>
+    new ProviderProtocolError("tool args failed to parse", new SyntaxError("x"));
+
+  it("rethrows a stream's failure once the signal aborted, never classifying it", async () => {
+    const controller = new AbortController();
+    const failure = protocolError();
+    const chat = vi.fn();
+    // biome-ignore lint/correctness/useYield: a stream that fails before its first frame
+    const chatStream = vi.fn(async function* () {
+      controller.abort(new Error("cancelled"));
+      throw failure;
+    });
+
+    await expect(
+      runLlmIteration(
+        providerWith({ chatStream, chat }),
+        params,
+        async () => undefined,
+        freshBudgets(),
+        logger,
+        { signal: controller.signal },
+      ),
+    ).rejects.toBe(failure);
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("rethrows the replay's failure once the signal aborted, never degrading on it", async () => {
+    const controller = new AbortController();
+    const refusal = new RefusalError("refused");
+    // biome-ignore lint/correctness/useYield: a stream that fails before its first frame
+    const chatStream = vi.fn(async function* () {
+      throw protocolError();
+    });
+    const chat = vi.fn(async () => {
+      controller.abort(new Error("cancelled"));
+      throw refusal;
+    });
+
+    await expect(
+      runLlmIteration(
+        providerWith({ chatStream, chat }),
+        params,
+        async () => undefined,
+        freshBudgets(),
+        logger,
+        { signal: controller.signal },
+      ),
+    ).rejects.toBe(refusal);
   });
 });

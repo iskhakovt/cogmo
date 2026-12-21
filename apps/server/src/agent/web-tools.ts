@@ -124,6 +124,8 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
     // step boundary, so a non-durable handler re-bills once per boundary
     // after it — not just on retry.
     durable: true,
+    // Retry safe: a read, billed.
+    retry: "safe",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
@@ -135,8 +137,9 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
         .default(5)
         .describe("Maximum number of results to return"),
     }),
-    handler: async (input) => {
+    handler: async (input, _service, ctx) => {
       if (!apiKey) return reject("web_search is not configured (TAVILY_API_KEY missing).");
+      const signal = ctx?.signal;
 
       const res = await withRetry(
         async () => {
@@ -151,6 +154,7 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
               max_results: input.maxResults,
               include_raw_content: false,
             }),
+            signal: signal ?? null,
           });
           if (r.status >= 500) {
             throw new Error(
@@ -163,10 +167,10 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
           return r;
         },
         // retries: 2 — external rate-limited API, don't hammer.
-        { retries: 2, context: "tavily.search" },
+        { retries: 2, context: "tavily.search", ...(signal !== undefined && { signal }) },
       ).then(
         (r) => ok(r),
-        (e: unknown) => upstreamFailure("web_search", e),
+        (e: unknown) => upstreamFailure("web_search", e, signal),
       );
       if (res.isErr()) return reject(`web_search failed: ${res.error}`);
 
@@ -190,13 +194,16 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
       "current events, or when you need a concise researched answer rather than raw search results.",
     // Durable: Perplexity Sonar via OpenRouter is a billable LLM round-trip.
     durable: true,
+    // Retry safe: a read, billed.
+    retry: "safe",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
       question: z.string().describe("The question to answer"),
     }),
-    handler: async (input) => {
+    handler: async (input, _service, ctx) => {
       if (!apiKey) return reject("web_answer is not configured (OPENROUTER_API_KEY missing).");
+      const signal = ctx?.signal;
 
       const res = await withRetry(
         async () => {
@@ -210,6 +217,7 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
               model: "perplexity/sonar",
               messages: [{ role: "user", content: input.question }],
             }),
+            signal: signal ?? null,
           });
           if (r.status >= 500) {
             throw new Error(
@@ -224,10 +232,10 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
           return r;
         },
         // retries: 2 — external rate-limited API, don't hammer.
-        { retries: 2, context: "openrouter.sonar" },
+        { retries: 2, context: "openrouter.sonar", ...(signal !== undefined && { signal }) },
       ).then(
         (r) => ok(r),
-        (e: unknown) => upstreamFailure("web_answer", e),
+        (e: unknown) => upstreamFailure("web_answer", e, signal),
       );
       if (res.isErr()) return reject(`web_answer failed: ${res.error}`);
 
@@ -257,16 +265,21 @@ function createFetchUrl(tavilyApiKey: string | undefined, resolveHost: ResolveHo
     // step boundary when non-durable. Output is capped at MAX_CONTENT_LENGTH,
     // so the cached value stays within Inngest state limits.
     durable: true,
+    // Retry safe: a read, billed.
+    retry: "safe",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
       url: z.string().url().describe("The URL to fetch (http or https only)"),
     }),
-    handler: async (input) => {
-      const direct = await directFetch(new URL(input.url), resolveHost);
+    handler: async (input, _service, ctx) => {
+      const signal = ctx?.signal;
+      const direct = await directFetch(new URL(input.url), resolveHost, signal);
+      // A cancelled call throws its abort, and asks Tavily for nothing.
+      signal?.throwIfAborted();
       const fetched: Result<Page, ToolRejection> = direct.isOk()
         ? ok(direct.value)
-        : (await afterDirectFailure(direct.error, input.url, tavilyApiKey)).map(
+        : (await afterDirectFailure(direct.error, input.url, tavilyApiKey, signal)).map(
             (text): Page => ({ text, body: "whole" }),
           );
       return fetched.map(formatPage);
@@ -334,6 +347,7 @@ function afterDirectFailure(
   failure: DirectFetchFailure,
   url: string,
   tavilyApiKey: string | undefined,
+  signal: AbortSignal | undefined,
 ): Promise<Result<string, ToolRejection>> {
   return match(failure)
     .with({ kind: "refused" }, { kind: "permanent" }, async ({ message }) => reject(message))
@@ -344,7 +358,7 @@ function afterDirectFailure(
         { url: new URL(url).hostname, originalError: message },
         "fetch_url falling back to Tavily Extract",
       );
-      return tavilyExtract(url, tavilyApiKey, message);
+      return tavilyExtract(url, tavilyApiKey, message, signal);
     })
     .exhaustive();
 }
@@ -359,6 +373,7 @@ function afterDirectFailure(
 async function directFetch(
   url: URL,
   resolveHost: ResolveHost,
+  signal: AbortSignal | undefined,
 ): Promise<Result<Page, DirectFetchFailure>> {
   let attempt = 0;
   let retrying: RetryableFailure | undefined;
@@ -370,7 +385,7 @@ async function directFetch(
       // attempts add a same-origin Referer + flip Sec-Fetch-Site to
       // cross-site — some bot filters reject only no-referer hits.
       const headers = attempt === 1 ? BROWSER_HEADERS : retryHeaders(url.href);
-      const hops = await fetchCheckingEachHop(url, headers, resolveHost);
+      const hops = await fetchCheckingEachHop(url, headers, resolveHost, signal);
       if (hops.isErr()) {
         return match(hops.error)
           .with({ kind: "lookup_unavailable" }, { kind: "attempt_timed_out" }, (failure) => {
@@ -404,7 +419,12 @@ async function directFetch(
     // wait through three full 15s timeouts. Context uses only the
     // hostname so query-string secrets (api keys, signed URLs) don't
     // end up in the logs.
-    { retries: 2, maxRetryTimeMs: 20_000, context: `fetch_url ${url.hostname}` },
+    {
+      retries: 2,
+      maxRetryTimeMs: 20_000,
+      context: `fetch_url ${url.hostname}`,
+      ...(signal !== undefined && { signal }),
+    },
   ).catch(
     (e: unknown): Result<Reached, DirectFetchFailure> =>
       err(retrying === undefined ? transientFailure(e) : retriesExhausted(retrying)),
@@ -422,6 +442,12 @@ async function directFetch(
     ? Result.fromThrowable(extractArticle, transientFailure)(body.value.text, finalUrl.href)
     : ok(body.value.text);
   return text.map((t): Page => ({ text: t, body: body.value.kind }));
+}
+
+/** A deadline `ms` from now, aborted earlier by the call's signal. */
+function within(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const deadline = AbortSignal.timeout(ms);
+  return signal !== undefined ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
 function retriesExhausted(failure: RetryableFailure): DirectFetchFailure {
@@ -453,8 +479,9 @@ async function fetchCheckingEachHop(
   url: URL,
   headers: Record<string, string>,
   resolveHost: ResolveHost,
+  callSignal: AbortSignal | undefined,
 ): Promise<Result<Reached, AttemptFailure>> {
-  const signal = AbortSignal.timeout(ATTEMPT_BUDGET_MS);
+  const signal = within(callSignal, ATTEMPT_BUDGET_MS);
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const allowed = await checkDestination(current, resolveHost, signal);
@@ -563,6 +590,7 @@ async function tavilyExtract(
   url: string,
   apiKey: string,
   directError: string,
+  signal: AbortSignal | undefined,
 ): Promise<Result<string, ToolRejection>> {
   const res = await withRetry(
     async () => {
@@ -577,7 +605,7 @@ async function tavilyExtract(
           extract_depth: "basic",
           format: "markdown",
         }),
-        signal: AbortSignal.timeout(30_000),
+        signal: within(signal, 30_000),
       });
       if (r.status >= 500) {
         throw new Error(
@@ -589,10 +617,14 @@ async function tavilyExtract(
       }
       return r;
     },
-    { retries: 2, context: `tavily.extract ${new URL(url).hostname}` },
+    {
+      retries: 2,
+      context: `tavily.extract ${new URL(url).hostname}`,
+      ...(signal !== undefined && { signal }),
+    },
   ).then(
     (r) => ok(r),
-    (e: unknown) => upstreamFailure("fetch_url", e),
+    (e: unknown) => upstreamFailure("fetch_url", e, signal),
   );
   if (res.isErr()) {
     return reject(
@@ -618,9 +650,15 @@ async function tavilyExtract(
  * The error a `withRetry`-wrapped upstream request ended on — a status it gave
  * up on or aborted at, a network failure — as its message. An upstream outage
  * or refusal is an expected external failure the model can relay, so it logs
- * at warn rather than surfacing as a bug.
+ * at warn rather than surfacing as a bug. A cancelled call throws its abort
+ * instead: its outcome is never recorded.
  */
-function upstreamFailure(tool: string, e: unknown): Err<never, string> {
+function upstreamFailure(
+  tool: string,
+  e: unknown,
+  signal: AbortSignal | undefined,
+): Err<never, string> {
+  signal?.throwIfAborted();
   logger.warn({ err: e, tool }, "web tool upstream request failed");
   return err(e instanceof Error ? e.message : String(e));
 }

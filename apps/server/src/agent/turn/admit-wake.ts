@@ -25,8 +25,7 @@ import type {
  * turn.
  */
 export type Wake =
-  | { origin: "window"; triggerInboundId: string | null }
-  | { origin: "settlement"; turnId: string };
+  { origin: "window"; triggerInboundId: string | null } | { origin: "settlement"; turnId: string };
 
 export interface AdmitWakeDeps {
   runInTx: Transactor;

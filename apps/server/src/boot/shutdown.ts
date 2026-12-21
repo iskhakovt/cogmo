@@ -48,7 +48,7 @@ export interface ShutdownBounds {
    * After a shutdown request `serve` has already drained them with no bound
    * (`runServe`); otherwise the worker ended, and they can't be trusted to
    * finish without it. A run cut short dies as in a worker death: it fails,
-   * and the worker-death reconcilers record it.
+   * and `handle-message`'s worker-death reconcile records it.
    */
   inngestDrainMs: number;
   /**

@@ -2,6 +2,10 @@
 
 export { announceTaskFailureWorkflow } from "../agent/coding/announce-task-failure.workflow.js";
 export { autoRegisterSkillWorkflow } from "../agent/coding/auto-register-skill.workflow.js";
+export { codingExecuteWorkflow } from "../agent/coding/execute.workflow.js";
+export { codingPlanWorkflow } from "../agent/coding/plan.workflow.js";
+export { codingRunFailedWorkflow } from "../agent/coding/run-failed.workflow.js";
+export { codingVerifyWorkflow } from "../agent/coding/verify.workflow.js";
 export { cooldownLapseWakeWorkflow } from "../agent/cooldown-lapse-wake.workflow.js";
 export { debounceRouterWorkflow } from "../agent/debounce.workflow.js";
 export { observerWorkflow } from "../agent/evolution/observer.workflow.js";
@@ -21,6 +25,8 @@ export { skillRunsSweeperWorkflow } from "../skills/runs-sweeper.workflow.js";
 export { boundaryJanitorWorkflow } from "../transport/boundary/janitor.workflow.js";
 export { boundaryPromptEditWorkflow } from "../transport/boundary/prompt.workflow.js";
 export { boundaryWaiterWorkflow } from "../transport/boundary/waiter.workflow.js";
+export { codingProgressWorkflow } from "../transport/coding-progress.workflow.js";
+export { directReplySweepWorkflow } from "../transport/direct/reply-sweep.workflow.js";
 export { pipelineGatePromptWorkflow } from "../transport/pipeline-gate-prompt.workflow.js";
 export { cronTickWorkflow } from "./flow/cron.workflow.js";
 export { laneWorkflow } from "./flow/lane.workflow.js";

@@ -15,6 +15,9 @@ import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
 import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
+import { type DirectReplyStore, DrizzleDirectReplyStore } from "./direct-replies.js";
+import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
+import { DrizzleReplyDeliveryStore, type ReplyDeliveryStore } from "./reply-deliveries.js";
 import {
   ACTIVE_SESSION,
   type AttachmentOriginalState,
@@ -34,6 +37,9 @@ import {
 } from "./schema.js";
 
 export * from "./direct-clients.js";
+export * from "./direct-replies.js";
+export * from "./direct-status.js";
+export * from "./reply-deliveries.js";
 
 export interface Session {
   id: string;
@@ -45,9 +51,7 @@ export interface Session {
 }
 
 export type CloseSessionOutcome =
-  | { kind: "closed" }
-  | { kind: "stale"; status: ChannelSessionStatus }
-  | { kind: "not_found" };
+  { kind: "closed" } | { kind: "stale"; status: ChannelSessionStatus } | { kind: "not_found" };
 
 export interface SwapSessionOutcome {
   /** The new active session, as inserted. */
@@ -155,7 +159,11 @@ export interface KeyedInbound {
   platformAddress: string;
 }
 
-export interface TransportStore extends DirectClientStore {
+export interface TransportStore
+  extends DirectClientStore,
+    DirectReplyStore,
+    DirectStatusStore,
+    ReplyDeliveryStore {
   /** List all channels. */
   getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>>;
 
@@ -592,6 +600,40 @@ export class DrizzleTransportStore implements TransportStore {
   readonly listDirectClients = this.#directClients.listDirectClients.bind(this.#directClients);
   readonly lockActiveDirectClient = this.#directClients.lockActiveDirectClient.bind(
     this.#directClients,
+  );
+  readonly findActiveDirectClient = this.#directClients.findActiveDirectClient.bind(
+    this.#directClients,
+  );
+
+  readonly #directReplies = new DrizzleDirectReplyStore();
+
+  readonly appendDirectReply = this.#directReplies.appendDirectReply.bind(this.#directReplies);
+  readonly probeDirectReply = this.#directReplies.probeDirectReply.bind(this.#directReplies);
+  readonly listDirectReplies = this.#directReplies.listDirectReplies.bind(this.#directReplies);
+  readonly listExpiredDirectReplies = this.#directReplies.listExpiredDirectReplies.bind(
+    this.#directReplies,
+  );
+  readonly deleteDirectReply = this.#directReplies.deleteDirectReply.bind(this.#directReplies);
+
+  readonly #directStatus = new DrizzleDirectStatusStore();
+
+  readonly findClientInbound = this.#directStatus.findClientInbound.bind(this.#directStatus);
+  readonly findNewestTurnHolding = this.#directStatus.findNewestTurnHolding.bind(
+    this.#directStatus,
+  );
+  readonly findTurnReply = this.#directStatus.findTurnReply.bind(this.#directStatus);
+
+  readonly #replyDeliveries = new DrizzleReplyDeliveryStore();
+
+  readonly insertReplyDeliveries = this.#replyDeliveries.insertReplyDeliveries.bind(
+    this.#replyDeliveries,
+  );
+  readonly listOwedReplyDeliveries = this.#replyDeliveries.listOwedReplyDeliveries.bind(
+    this.#replyDeliveries,
+  );
+  readonly getReplyDelivery = this.#replyDeliveries.getReplyDelivery.bind(this.#replyDeliveries);
+  readonly settleReplyDelivery = this.#replyDeliveries.settleReplyDelivery.bind(
+    this.#replyDeliveries,
   );
 
   async getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>> {

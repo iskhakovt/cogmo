@@ -27,13 +27,22 @@ import {
 import { codingTasks } from "../agent/coding/store/schema.js";
 import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/coding/types.js";
 import type { Transactor } from "../db/index.js";
+import { type ExecBackend, runExec } from "../sandbox/exec-run.js";
 import {
+  type ExecFailure,
+  type ExecOptions,
   type ExecStreamingHandle,
   type SandboxClient,
   type SandboxSession,
   type SandboxSessionState,
   unwrapExit,
 } from "../sandbox/index.js";
+import {
+  DEFAULT_GITHUB_IDENTITY_NAME,
+  type GitHubIdentity,
+  gitHubIdentitySecretName,
+  serializeGitHubIdentity,
+} from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { expectOk } from "./assertions.js";
 
@@ -85,15 +94,10 @@ export function codingTaskRow(overrides: Partial<CodingTaskRow> = {}): CodingTas
     claimedByRunId: null,
     presubmitVerdict: null,
     presubmitFixPasses: 0,
+    verifyOutput: null,
     createdAt: FIXTURE_EPOCH,
     ...overrides,
   };
-}
-
-export interface StatefulCodingStore {
-  store: CodingStore;
-  /** The task row as the fake's own writes have left it. */
-  current: () => CodingTaskRow;
 }
 
 export const FIXTURE_OAUTH_TOKEN = "sk-test-oauth";
@@ -110,148 +114,28 @@ export function codingAuthSecrets(): MockProxy<SecretsStore> {
   return secrets;
 }
 
-/**
- * `CodingStore` whose task-row reads reflect its own writes — every lifecycle
- * method the three orchestrators call, not just the ones a current assertion
- * reads. A silently dropped write leaves `current()` reporting a stale null,
- * so a later test asserting on that field would pass against an orchestrator
- * that never wrote it. Everything else stays the `mock<CodingStore>()`
- * auto-mock.
- */
-export function statefulCodingStore(
-  initialTask: CodingTaskRow,
-  repo: CodingRepoRow = codingRepoRow(),
-): StatefulCodingStore {
-  let task = initialTask;
-  const store = mock<CodingStore>();
-  store.getTask.mockImplementation(async () => task);
-  store.getRepoById.mockImplementation(async () => repo);
-  store.transitionTaskStatus.mockImplementation(
-    async (_tx, _id, from, to, claimedByRunId, fixPasses) => {
-      // Mirrors the real store, including the claim's adoption arm: a row
-      // already at the target with no claimant is bound to this run. Without
-      // that here, a replay test would see the caller's tolerance path rather
-      // than the transition's, which is where production resolves it.
-      const adoptable =
-        claimedByRunId !== undefined && task.status === to && task.claimedByRunId === null;
-      const atPass = fixPasses === undefined || task.presubmitFixPasses === fixPasses;
-      if ((task.status !== from && !adoptable) || !atPass) {
-        return { kind: "stale", status: task.status, claimedByRunId: task.claimedByRunId };
-      }
-      task = { ...task, status: to, ...(claimedByRunId !== undefined && { claimedByRunId }) };
-      return { kind: "transitioned" };
-    },
-  );
-  store.transitionTaskPendingFix.mockImplementation(async (_tx, _id, { runId, fixPass }) => {
-    const verdict = task.presubmitVerdict;
-    const owed =
-      task.status === "verifying" &&
-      task.presubmitFixPasses === fixPass &&
-      verdict?.kind === "refused" &&
-      verdict.runId === runId &&
-      verdict.fixPass === fixPass;
-    if (!owed) {
-      return {
-        kind: "stale",
-        status: task.status,
-        fixPasses: task.presubmitFixPasses,
-        failureReason: task.failureReason,
-      };
+/** The GitHub identity {@link identitySecrets} holds. */
+export const FIXTURE_IDENTITY: GitHubIdentity = {
+  pat: "ghp_test",
+  sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----",
+  sshPublicKey: "ssh-ed25519 AAAA",
+  login: "cogmo-bot",
+  id: "12345",
+};
+
+/** Secrets store holding the Claude Code token and the default GitHub identity. */
+export function identitySecrets(
+  identity: GitHubIdentity = FIXTURE_IDENTITY,
+): MockProxy<SecretsStore> {
+  const secrets = mock<SecretsStore>();
+  secrets.getSecret.mockImplementation(async (_tx, name) => {
+    if (name === CLAUDE_CODE_OAUTH_TOKEN_SECRET) return FIXTURE_OAUTH_TOKEN;
+    if (name === gitHubIdentitySecretName(DEFAULT_GITHUB_IDENTITY_NAME)) {
+      return serializeGitHubIdentity(identity);
     }
-    task = { ...task, status: "pending_fix", presubmitFixPasses: fixPass + 1 };
-    return { kind: "transitioned" };
+    return undefined;
   });
-  store.failTaskIfNonTerminal.mockImplementation(async (_tx, _id, failure) => {
-    if (isTerminalCodingTaskStatus(task.status)) {
-      return { kind: "already_terminal", status: task.status };
-    }
-    task = {
-      ...task,
-      status: "failed",
-      failureReason: failure.reason,
-      // The real store writes an empty detail as null (`failureColumns`).
-      failureDetail: failure.detail === "" ? null : failure.detail,
-    };
-    return { kind: "failed" };
-  });
-  store.failTaskFromStatus.mockImplementation(async (_tx, _id, from, failure) => {
-    if (task.status !== from) {
-      return { kind: "stale", status: task.status, failureReason: task.failureReason };
-    }
-    task = {
-      ...task,
-      status: "failed",
-      failureReason: failure.reason,
-      failureDetail: failure.detail === "" ? null : failure.detail,
-    };
-    return { kind: "failed" };
-  });
-  store.setTaskWorktreeAssignment.mockImplementation(async (_tx, _id, assignment) => {
-    task = { ...task, worktreeAssignment: assignment };
-  });
-  store.setTaskSessionId.mockImplementation(async (_tx, _id, sessionId) => {
-    task = { ...task, sessionId };
-  });
-  store.setTaskPlan.mockImplementation(async (_tx, _id, plan) => {
-    task = { ...task, plan };
-  });
-  store.setTaskPrMetadata.mockImplementation(async (_tx, _id, metadata) => {
-    task = { ...task, prMetadata: metadata };
-  });
-  store.setTaskPresubmitVerdict.mockImplementation(async (_tx, _id, verdict) => {
-    if (task.status !== "verifying") return { kind: "left", status: task.status };
-    task = { ...task, presubmitVerdict: verdict };
-    return { kind: "recorded" };
-  });
-  store.setTaskContainerId.mockImplementation(async (_tx, _id, containerId) => {
-    task = { ...task, containerId };
-  });
-  store.setTaskResourceUsage.mockImplementation(async (_tx, _id, usage) => {
-    // The real store merges into the existing blob rather than replacing it.
-    task = { ...task, resourceUsage: { ...(task.resourceUsage ?? {}), ...usage } };
-  });
-  store.addTaskResourceUsage.mockImplementation(async (_tx, _id, usage, fixPass) => {
-    const prior = task.resourceUsage ?? {};
-    if ((prior.counted_fix_pass ?? 0) >= fixPass) return { kind: "already_counted" };
-    const sum = (key: keyof typeof usage) => {
-      const added = usage[key];
-      return added === undefined ? {} : { [key]: (prior[key] ?? 0) + added };
-    };
-    task = {
-      ...task,
-      resourceUsage: {
-        ...prior,
-        ...sum("tokens_input"),
-        ...sum("tokens_output"),
-        ...sum("cost_usd"),
-        counted_fix_pass: fixPass,
-      },
-    };
-    return { kind: "added" };
-  });
-  store.setTaskSandboxDeletedAt.mockImplementation(async (_tx, _id, deletedAt) => {
-    // Real store gates on a sandbox block existing AND `deleted_at` being
-    // unset, which makes the stamp idempotent under replay. Mirroring both
-    // keeps "deleted_at without created_at" unrepresentable and stops a
-    // double stamp passing here that the real store would ignore.
-    const sandbox = task.resourceUsage?.sandbox;
-    if (!sandbox || sandbox.deleted_at) return;
-    task = {
-      ...task,
-      resourceUsage: { ...task.resourceUsage, sandbox: { ...sandbox, deleted_at: deletedAt } },
-    };
-  });
-  store.getCodingAutoapproveModeForTask.mockResolvedValue("off");
-  store.approvePlanIfPending.mockImplementation(async (_tx, _id, approvedAt) => {
-    // Left as an auto-mock this returns undefined, and the orchestrator's
-    // `approveResult.kind` read then falls silently into its skipped branch —
-    // an auto-approve test would assert nothing.
-    if (task.status !== "awaiting_approval") return { kind: "not_pending", status: task.status };
-    if (task.planApprovedAt) return { kind: "already_approved", approvedAt: task.planApprovedAt };
-    task = { ...task, planApprovedAt: approvedAt };
-    return { kind: "approved", conversationId: task.conversationId };
-  });
-  return { store, current: () => task };
+  return secrets;
 }
 
 export interface FakeExecScript {
@@ -285,6 +169,41 @@ export function fakeExecHandle(script: FakeExecScript): ExecStreamingHandle {
     wait: () => exited.then(unwrapExit),
     dispose: script.dispose ?? (async () => {}),
   };
+}
+
+/**
+ * Every way an exec settles without an exit code other than a disposal, as
+ * the handle's `exited` carries it once both output streams have ended.
+ */
+export const SETTLED_EXEC_FAILURES: ReadonlyArray<Exclude<ExecFailure, { kind: "disposed" }>> = [
+  { kind: "timed_out", deadline: "total", timeoutMs: 60_000 },
+  { kind: "transport_failed", error: new Error("exit code fetch failed") },
+  { kind: "no_exit_code", reason: "the backend reported no exit code" },
+];
+
+/**
+ * A command on the real exec lifecycle (`runExec`) that writes `stdout`, then
+ * exits with `exit`, or with `"never"` runs until its exec settles: an aborted
+ * `opts.signal`, `dispose()` or `opts.timeoutMs` settles it as a backend's
+ * would, and an already-aborted signal rejects the start. `stdin`, when
+ * attached, is a sink.
+ */
+export function lifecycleExec(
+  opts: ExecOptions,
+  script: { stdout: string; exit: number | "never" },
+): Promise<ExecStreamingHandle> {
+  const { stdout, exit } = script;
+  const backend: ExecBackend = {
+    logFields: { fake: "lifecycle" },
+    start: async (sink) => {
+      if (stdout) sink.output("stdout", Buffer.from(stdout));
+      if (exit !== "never") setImmediate(() => sink.ended());
+      return opts.attachStdin === true ? { stdin: new PassThrough() } : {};
+    },
+    fetchExit: async () => (exit === "never" ? err("the command never exits") : ok(exit)),
+    teardown: async () => {},
+  };
+  return runExec(backend, opts);
 }
 
 function scriptedStream(content: string | Readable | undefined, failure?: Error): Readable {
@@ -423,7 +342,8 @@ export const REFUSED_PRESUBMIT_VERDICT = {
  * metadata at `pr_open`, and at `pending_fix` the first pass granted on
  * {@link REFUSED_PRESUBMIT_VERDICT}. A `failed` row records
  * `unexpected_error`; a `cancelled` row `user_cancelled`. The claim writers
- * are called without a run id, so `claimed_by_run_id` stays null.
+ * are called without a run id, so `claimed_by_run_id` stays null, bar a
+ * `pending_fix` row, whose `verifying` claim is the refusing run's.
  */
 export async function parkCodingTaskAt(
   runInTx: Transactor,
@@ -453,9 +373,15 @@ export async function parkCodingTaskAt(
       await runInTx((tx) => store.setTaskPlan(tx, taskId, "1. step\n2. step"));
     }
     if (to === "pr_open") {
-      await runInTx((tx) => store.setTaskPrMetadata(tx, taskId, PARKED_PR_METADATA));
+      await runInTx((tx) => store.attachTaskPr(tx, taskId, PARKED_PR_METADATA));
     }
-    const transition = await runInTx((tx) => store.transitionTaskStatus(tx, taskId, from, to));
+    const claim =
+      to === "verifying" && status === "pending_fix"
+        ? { claim: REFUSED_PRESUBMIT_VERDICT.runId }
+        : {};
+    const transition = await runInTx((tx) =>
+      store.transitionTaskStatus(tx, taskId, from, to, claim),
+    );
     if (transition.kind !== "transitioned") {
       throw new Error(`parkCodingTaskAt: ${from} → ${to} read ${transition.kind}`);
     }

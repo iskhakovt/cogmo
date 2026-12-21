@@ -57,14 +57,28 @@ slice that moves it.
   is rebuilt from that history, and a query hands what its handler returns
   to any client of the namespace, so neither holds any.
 - **Every `proxyActivities` sets `startToCloseTimeout` and
-  `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`
-  and `startRun` keep: they depend on nothing but the Temporal server. A
-  function ported from Inngest keeps its budget, `retries: n` as
+  `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`,
+  `startRun`, `failTurnAndArm` and `interruptTurn` keep. `emit` and
+  `startRun` depend on nothing but the Temporal server. The turn's two exit
+  writes depend on nothing but Postgres, and each runs in
+  `CancellationScope.nonCancellable`, is one transaction whose every
+  outcome, a turn already terminal included, is a value, and opens with `SET
+  LOCAL lock_timeout` and `statement_timeout` as per-statement safeguards
+  (design/turn-workflow.md → Activities). A function ported from Inngest keeps its budget, `retries: n` as
   `maximumAttempts: n + 1` and none declared as 5.
 - **Long work heartbeats.** An activity that streams or runs for minutes sets
   `heartbeatTimeout`, calls `heartbeat()` (`@temporalio/activity`) on a timer
-  and aborts on `cancellationSignal()`. Without heartbeats a dead worker shows
-  only at `startToCloseTimeout`, and a cancel never reaches the activity.
+  and aborts on `cancellationSignal()`, except teardown work run only inside
+  a non-cancellable exit scope, which takes no cancellation
+  ([coding-delegation.md](../../design/coding-delegation.md) →
+  `teardownTaskWorktree`). Without heartbeats a dead worker shows only at
+  `startToCloseTimeout`, and a cancel never reaches the activity.
+- **A tool call's attempts follow its `ToolSpec.retry`:** 3 for `safe`, where
+  a second run returns or converges on the first's effect (a downstream key,
+  an idempotent write, a read); 3 for `in_settle`, where the handler's only
+  effect is rows written in the call's settle transaction; 1 for `once`. A
+  tool is `in_settle` only when every `Service` method its handler calls is
+  scoped to that transaction (`ToolRegistry.register` refuses the rest).
 - **A local activity only for a call that takes seconds.** It can't
   heartbeat, holds the workflow's signals until it ends, and re-runs if the
   workflow task fails before its marker is recorded, even at one attempt.

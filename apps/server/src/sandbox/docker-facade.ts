@@ -130,7 +130,7 @@ export interface DockerFacade {
   info(): Promise<DockerInfo>;
   getContainer(id: string): DockerContainer;
   getImage(image: string): DockerImage;
-  pull(image: string): Promise<NodeJS.ReadableStream>;
+  pull(image: string, opts: { abortSignal?: AbortSignal }): Promise<NodeJS.ReadableStream>;
   listContainers(opts?: Docker.ContainerListOptions): Promise<Docker.ContainerInfo[]>;
   createContainer(opts: Docker.ContainerCreateOptions): Promise<DockerContainer>;
   getNetwork(id: string): DockerNetwork;

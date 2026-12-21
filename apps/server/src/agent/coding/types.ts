@@ -259,6 +259,8 @@ export const CODING_TASK_FAILURE_REASONS = [
   "pr_open_failed",
   "credentials_unavailable",
   "run_terminated",
+  "cutover_abandoned",
+  "sandbox_not_released",
   "start_emit_failed",
   "unexpected_error",
   "user_cancelled",

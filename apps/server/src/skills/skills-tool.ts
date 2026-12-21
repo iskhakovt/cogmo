@@ -35,14 +35,19 @@ export const registerSkillTool: ToolSpec = defineTool({
   // git state). Exactly-once per turn, not once per step boundary after
   // the call.
   durable: true,
+  // Retry safe: registering an unchanged tip is a `no_op`.
+  retry: "safe",
   schema: RegisterSkillInput,
-  handler: async ({ branch }, service) => {
+  handler: async ({ branch }, service, ctx) => {
     if (!service.skills) {
       return reject(
         "Skills runtime is unavailable in this build — bootstrap missing skillRunner wiring.",
       );
     }
-    const result = await service.skills.register({ branch });
+    const result = await service.skills.register({
+      branch,
+      ...(ctx !== undefined && { signal: ctx.signal }),
+    });
     if (result.status === "rejected") {
       return reject(
         `Register rejected: ${result.errors.join("; ") || "no reason given"}. ` +

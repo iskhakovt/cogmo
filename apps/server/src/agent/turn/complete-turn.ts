@@ -1,9 +1,9 @@
 /**
  * Complete (design/turn-batching.md → States): the turn's reply rows, the
- * turn `completed` with its rows `answered`, the probed cooldown cleared
- * where it is still the epoch the turn probed, and the settlement wake owed
- * when rows were deferred to the turn, in one transaction behind the
- * conversation write.
+ * turn `completed` with its rows `answered`, the reply's `reply_deliveries`
+ * rows, the probed cooldown cleared where it is still the epoch the turn
+ * probed, and the settlement wake owed when rows were deferred to the turn,
+ * in one transaction behind the conversation write.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -12,6 +12,7 @@ import type { Transactor } from "../../db/index.js";
 import { buildTurnSettledEvent } from "../../inngest/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import type { NewReplyDelivery, ReplyDeliveryStore } from "../../transport/store/index.js";
 import type { TranscriptStore } from "../store/index.js";
 import type { TurnStore } from "../store/turns.js";
 
@@ -22,6 +23,7 @@ export interface CompleteTurnDeps {
     "lockConversationForTurn" | "getTurn" | "completeTurn" | "clearCooldownEpoch"
   >;
   transcriptStore: Pick<TranscriptStore, "insertMessages">;
+  deliveryStore: Pick<ReplyDeliveryStore, "insertReplyDeliveries">;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
 }
@@ -34,6 +36,8 @@ export interface CompleteTurnArgs {
   turnId: string;
   /** Built lazily: a re-run after the commit writes nothing. */
   reply: () => TurnReply;
+  /** The reply's delivery rows, and the workflow that owes them. */
+  deliveries: { ownerWorkflowId: string; rows: ReadonlyArray<NewReplyDelivery> };
 }
 
 /**
@@ -81,6 +85,11 @@ export async function completeTurn(
         if (completed.kind !== "transitioned") {
           throw new Error(`complete: turn ${open.id} read ${completed.kind} under its lock`);
         }
+        await deps.deliveryStore.insertReplyDeliveries(tx, {
+          replyMessageId: reply.id,
+          ownerWorkflowId: args.deliveries.ownerWorkflowId,
+          deliveries: args.deliveries.rows,
+        });
         const epoch = open.probedCooldownEpoch;
         const cleared = epoch !== null && (await turnStore.clearCooldownEpoch(tx, locked, epoch));
         const owesWake = completed.turn.settlementWake === "owed";

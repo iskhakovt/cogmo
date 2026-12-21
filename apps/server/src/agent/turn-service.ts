@@ -6,12 +6,13 @@
  * (coding, skills, scheduling, pipelines) its turn exposes.
  */
 
-import type { Transactor } from "../db/index.js";
+import type { Transaction, Transactor } from "../db/index.js";
 import type { MemoryProvider } from "../memory/provider.js";
 import type { SkillsService } from "../skills/skills-service.js";
 import type { CodingService } from "./coding/service.js";
 import { createCoreMemoryNamespace } from "./core-memory/core-memory-namespace.js";
 import type { CoreMemoryScope } from "./core-memory/scope.js";
+import type { FileWorkspace } from "./files.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import { createService, type Service, type StageRetainOptions } from "./service.js";
@@ -28,10 +29,22 @@ export interface TurnServiceDeps {
     | "stagePendingMemory"
   >;
   memory: MemoryProvider;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
 }
 
+/**
+ * Runs the write of one staged retain: `runInTx` gives each its own
+ * transaction; `toolCall` holds an `in_settle` call's writes for its settle
+ * transaction.
+ */
+export type RetainWriter = (write: (tx: Transaction) => Promise<void>) => Promise<void>;
+
 export interface TurnServiceArgs {
+  /**
+   * The conversation whose turns share the files namespace's read state; null
+   * for a skill run outside one, whose reads gate only its own writes.
+   */
+  conversationId: string | null;
   /** The conversation's user — the memory bank owner. */
   userId: string;
   profile: Profile | undefined;
@@ -41,6 +54,8 @@ export interface TurnServiceArgs {
   skills: SkillsService | undefined;
   scheduling: SchedulingService | undefined;
   pipelines: PipelinesService | undefined;
+  /** Where `memory.stageRetain` writes its row. */
+  retainWriter: RetainWriter;
 }
 
 export async function buildTurnService(
@@ -72,11 +87,13 @@ export async function buildTurnService(
     profile?.memoryScope ?? null,
     profile?.profileClass ?? null,
     restrictedClassNames,
-    deps.fileService,
+    args.conversationId !== null
+      ? deps.fileWorkspace.forConversation(args.conversationId)
+      : deps.fileWorkspace.forRun(),
     createCoreMemoryNamespace(deps, { userId, scope: args.coreMemoryScope }),
     async (content, opts) => {
-      await deps.runInTx((tx) =>
-        deps.agentStore.stagePendingMemory(tx, {
+      await args.retainWriter(async (tx) => {
+        await deps.agentStore.stagePendingMemory(tx, {
           userId,
           // Snapshot the staging profile so the Observer drain stamps the
           // right `profile_class:<class>` tag at retain time — without this, a
@@ -87,8 +104,8 @@ export async function buildTurnService(
           content,
           ...(opts?.context !== undefined && { context: opts.context }),
           ...stagingOrigin(opts),
-        }),
-      );
+        });
+      });
     },
     args.coding,
     args.skills,

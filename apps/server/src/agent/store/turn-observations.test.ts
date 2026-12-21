@@ -374,6 +374,7 @@ describe("DrizzleTurnObservationStore", () => {
           settlementWake: "none",
           probedCooldownEpoch: null,
           userMessageId,
+          pauses: 0,
           ...(failed
             ? { status: "failed" as const, failureKind: "internal" as const }
             : { status: "open" as const }),

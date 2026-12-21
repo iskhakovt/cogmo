@@ -11,6 +11,7 @@ const flowSchemas: Record<string, StandardSchemaV1> = {
   "flow/function.failed": z.object({
     functionId: z.string(),
     jobId: z.string(),
+    childRunId: z.string().optional(),
     event: FlowEventEnvelopeSchema,
     reason: z.enum(FAILURE_REASONS),
     failure: z.object({ type: z.string(), details: z.array(z.unknown()) }).nullable(),

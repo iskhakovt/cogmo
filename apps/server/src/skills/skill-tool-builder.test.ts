@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Service } from "../agent/service.js";
 import type { ToolSpec } from "../agent/tools.js";
+import { toolCallContext } from "../test/factories.js";
 import type { SkillRunner, SkillToolDef } from "./runner.js";
 import {
   buildSkillToolSpec,
@@ -52,6 +53,8 @@ describe("buildSkillToolSpec", () => {
     // Skill runs are side-effectful — the loop must give them a durable
     // boundary so Inngest replays don't re-invoke them per step boundary.
     expect(spec.durable).toBe(true);
+    // A retry resumes from the `skill_runs` recovery point under the same key.
+    expect(spec.retry).toBe("safe");
   });
 
   it("handler runs the skill as the turn's user, through the turn's scoped service", async () => {
@@ -77,6 +80,21 @@ describe("buildSkillToolSpec", () => {
       runId: "run-1",
       output: { echo: 8 },
     });
+  });
+
+  it("handler keys the run on the call and passes it the call's signal", async () => {
+    const invoke = vi.fn().mockResolvedValue(ok({ runId: "run-1", status: "success" }));
+    const spec = buildSkillToolSpec(ECHO_DEF, makeRunner({ invoke }), TURN);
+    const ctx = toolCallContext("inbound-1:i1:p0:abc");
+
+    await spec.handler({ x: 7 }, TURN_SERVICE, ctx);
+
+    expect(invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idempotencyKey: "skill-tool:inbound-1:i1:p0:abc",
+        signal: ctx.signal,
+      }),
+    );
   });
 
   it("handler rejects with the run's error on a runner error result (not a throw)", async () => {
@@ -224,6 +242,7 @@ describe("mergeBuiltInsAndSkillTools", () => {
       name,
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
+      retry: "safe",
       handler: async () => ok(`handled ${name}`),
     };
   }
@@ -284,6 +303,7 @@ describe("composeTurnTools", () => {
       name,
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
+      retry: "safe",
       handler: async () => ok(`handled ${name}`),
     };
   }

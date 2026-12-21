@@ -1,12 +1,10 @@
 /**
- * Task-container wiring shared by the plan, execute and verify
- * orchestrators: the spec a task sandbox is created from, re-attaching to
- * it across step boundaries, and reaping it.
+ * Task-container wiring shared by the coding runs: the spec a task sandbox
+ * is created from, re-attaching to it, and releasing it.
  */
 
-import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import type {
   AskpassSpec,
   SandboxClient,
@@ -18,9 +16,10 @@ import type {
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
-import type { CodingRun } from "./coding-run.js";
-import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
-import type { TaskFailure, WorktreeAssignment } from "./types.js";
+import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
+import type { WorktreeAssignment } from "./types.js";
+
+const log = logger.child({ component: "coding.task-sandbox" });
 
 const HOME_VOLUME_PREFIX = "cogmo-task-home";
 export const WORKTREE_DIR_IN_CONTAINER = "/workspace";
@@ -62,41 +61,6 @@ export interface SandboxAuthDeps {
 export function loadSandboxEnv(deps: SandboxAuthDeps): ReturnType<typeof loadCodingSandboxEnv> {
   const load = deps.loadCodingSandboxEnv ?? loadCodingSandboxEnv;
   return deps.runInTx((tx) => load(tx, deps.secretsStore));
-}
-
-/** The env, inside the `create-container` body; a token gone since `check-credentials` is a step error. */
-export async function loadSandboxEnvOrThrow(
-  deps: SandboxAuthDeps,
-): Promise<Readonly<Record<string, string>>> {
-  const auth = await loadSandboxEnv(deps);
-  if (auth.isErr()) throw new Error(auth.error.message);
-  return auth.value;
-}
-
-/** What `check-credentials` memoizes: the verdict, never a secret. */
-type CredentialsVerdict = { kind: "present" } | { kind: "missing"; message: string };
-
-/**
- * The run's credentials gate, ahead of the container it creates: the Claude
- * OAuth token. A miss is the task's `credentials_unavailable` failure.
- * Memoized, so a secret changed later in the run does not change which
- * steps it plans.
- */
-export async function checkTaskCredentials(
-  run: CodingRun,
-  deps: SandboxAuthDeps,
-): Promise<Result<void, TaskFailure>> {
-  const verdict = await run.stepRun("check-credentials", async (): Promise<CredentialsVerdict> => {
-    const auth = await loadSandboxEnv(deps);
-    if (auth.isErr()) return { kind: "missing", message: auth.error.message };
-    return { kind: "present" };
-  });
-  return match(verdict)
-    .with({ kind: "present" }, () => ok<void, TaskFailure>(undefined))
-    .with({ kind: "missing" }, ({ message }) =>
-      err<void, TaskFailure>({ reason: "credentials_unavailable", detail: message }),
-    )
-    .exhaustive();
 }
 
 /** The repo's devcontainer image, else the default base image. */
@@ -146,32 +110,59 @@ export function taskSessionSpec(args: {
 }
 
 /**
- * Re-attaches to the task sandbox lazily, at most once per invocation:
- * handles can't cross a step boundary, and `sandbox.resume` is a live
- * provider call, so the round-trips scale with container work rather than
- * with replay count. Memoizes the promise, not the resolved handle — two
- * concurrent callers would otherwise both see null and both resume.
+ * The `tryResumeTaskSandbox` activity: the task's live root container, if
+ * this process started it. Another instance's is never attached to; the
+ * create path removes it.
  */
-export function lazySession(
-  sandbox: Pick<SandboxClient, "resume">,
-  state: SandboxSessionState,
-): () => Promise<SandboxSession> {
-  let resumed: Promise<SandboxSession> | null = null;
-  return () => {
-    resumed ??= sandbox.resume(state);
-    return resumed;
-  };
+export async function tryResumeTaskSandbox(
+  deps: { sandbox: Pick<SandboxClient, "tryResumeByTaskId"> },
+  args: { taskId: string },
+): Promise<SandboxSessionState | null> {
+  return (await deps.sandbox.tryResumeByTaskId(args.taskId))?.state ?? null;
 }
 
 /**
- * Reaps every sandbox labelled with the task, as a step. Idempotent at the
- * label-index layer, and it sweeps whatever a thrown create left labelled.
- * Errors are swallowed: the sandbox reaper is the backstop.
+ * The run's container, iff it is the task's live root container and this
+ * process started it (`tryResumeByTaskId` skips another instance's): a
+ * container another instance started may still run that instance's execs.
  */
-export async function reapTaskSandbox(
-  run: CodingRun,
-  sandbox: Pick<SandboxClient, "deleteByTaskId">,
-  stepId: string,
-): Promise<void> {
-  await run.stepRun(stepId, () => sandbox.deleteByTaskId(run.taskId).catch(() => {}));
+export async function liveRunContainer(
+  sandbox: Pick<SandboxClient, "tryResumeByTaskId">,
+  taskId: string,
+  state: SandboxSessionState,
+): Promise<SandboxSession | null> {
+  const live = await sandbox.tryResumeByTaskId(taskId);
+  if (live === null) return null;
+  return live.state.dockerId === state.dockerId ? live : null;
+}
+
+/** A run's container that is gone, or that another process instance started. */
+export const CONTAINER_NOT_LIVE = {
+  reason: "sandbox_not_released",
+  detail: "the run's container is gone, or another process instance started it",
+} as const;
+
+/**
+ * The `releaseTaskSandbox` activity: remove every container labelled with the
+ * task, and report whether none is left. Once removal is confirmed it writes
+ * `resource_usage.sandbox.deleted_at` while `token` is the row's claimant (a
+ * no-op when the task has no sandbox block). A daemon that refuses is logged
+ * and leaves the containers to the reaper's passes.
+ */
+export async function releaseTaskSandbox(
+  deps: { runInTx: Transactor; store: CodingStore; sandbox: Pick<SandboxClient, "deleteByTaskId"> },
+  args: { taskId: string; token: string },
+): Promise<"removed" | "unconfirmed"> {
+  const removed = await deps.sandbox.deleteByTaskId(args.taskId).then(
+    () => true,
+    (deleteErr: unknown) => {
+      log.warn({ err: deleteErr, taskId: args.taskId }, "task sandbox removal unconfirmed");
+      return false;
+    },
+  );
+  if (!removed) return "unconfirmed";
+  await deps.runInTx((tx) =>
+    deps.store.setTaskSandboxDeletedAt(tx, args.taskId, args.token, new Date().toISOString()),
+  );
+  return "removed";
 }

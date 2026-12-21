@@ -6,22 +6,23 @@
 import { type Inngest, StepError } from "inngest";
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
-import { match } from "ts-pattern";
+import * as R from "remeda";
+import { match, P } from "ts-pattern";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { z } from "zod";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
+import type { FileWorkspace } from "../agent/files.js";
 import type { HandleMessageDeps } from "../agent/handle-message.js";
 import type { AgentLoopResult, StreamingLoopOutcome } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
-import type { ToolRegistry } from "../agent/tools.js";
+import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
 import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
-import type { Durable, EventPublisher } from "../inngest/durable.js";
+import type { Durable } from "../inngest/durable.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { constantResolver, type LlmProviderResolver } from "../llm/resolver.js";
 import type {
@@ -37,7 +38,11 @@ import type { SecretsStore } from "../secrets/store/index.js";
 import type { DispatchGate } from "../skills/protocol.js";
 import { type AttachmentStore, mediaTypeToExt } from "../transport/attachment-store.js";
 import type { DeliveryHandle, DeliveryRouter } from "../transport/delivery-router.js";
-import type { TransportStore } from "../transport/store/index.js";
+import type {
+  ReplyDeliveryRow,
+  ReplyDeliveryStore,
+  TransportStore,
+} from "../transport/store/index.js";
 import type { ChannelSessionReceive } from "../transport/store/schema.js";
 import type { Transport } from "../transport/transport.js";
 import type { Adapter, StreamHandle, StreamingAdapter } from "../transport/types.js";
@@ -87,6 +92,7 @@ export function turnFixture(
     settlementWake: "none" as const,
     probedCooldownEpoch: null,
     userMessageId: over.userMessageId === undefined ? "msg-user-1" : over.userMessageId,
+    pauses: 0,
     createdAt: new Date("2026-06-01T09:00:00.000Z"),
   };
   return match(status)
@@ -152,6 +158,7 @@ export function pendingInbound(
     inboundIds: [...fields.inboundIds],
     deferredIds: [...fields.deferredIds],
     settlementWake: "none",
+    pauses: 0,
     createdAt: MOCK_MESSAGE_CREATED_AT,
     status: "open",
   });
@@ -255,10 +262,14 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .fn()
       .mockResolvedValue([{ id: "msg-1", role: "user", content: "hello", transcriptHead: null }]),
     getLatestSummary: vi.fn().mockResolvedValue(undefined),
+    getSummaryThrough: vi.fn().mockResolvedValue(undefined),
+    getTurnContext: vi.fn().mockResolvedValue(undefined),
     // Echoes the insert, as a first attempt does.
     insertOrRecoverTurnContext: vi.fn().mockImplementation(async (_tx, params) => params),
     listTurnContexts: vi.fn().mockResolvedValue([]),
     getLatestSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
+    findSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
+    getSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
     // Echoes the insert as a first attempt stores it.
     insertOrRecoverSystemPromptSnapshot: vi.fn().mockImplementation(async (_tx, params) => ({
       kind: "new",
@@ -488,6 +499,18 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
     readTurnLiveness: vi.fn().mockResolvedValue({ openTurn: null, waiting: null }),
+    insertOrRecoverTurnInputs: vi.fn(async (_tx, _turnId, inputs) => inputs),
+    getTurnInputs: vi.fn().mockResolvedValue(undefined),
+    getTurnIteration: vi.fn().mockResolvedValue(undefined),
+    listTurnIterations: vi.fn().mockResolvedValue([]),
+    claimIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    recordIterationOutcome: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    completeIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    insertCapIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    setIterationApology: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    startToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    settleToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    closeFailedTurnRows: vi.fn().mockResolvedValue({ kind: "not_found" }),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
@@ -529,8 +552,66 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
   };
 }
 
+/**
+ * An in-memory `reply_deliveries` table behind the store's methods: inserts
+ * number their rows `delivery-<n>`, owed rows list `text` first, and settles
+ * honour `WHERE status = 'owed'`.
+ */
+export function fakeReplyDeliveries(): {
+  store: ReplyDeliveryStore;
+  rows: ReplyDeliveryRow[];
+} {
+  const rows: ReplyDeliveryRow[] = [];
+  const store: ReplyDeliveryStore = {
+    insertReplyDeliveries: vi.fn(async (_tx, { replyMessageId, ownerWorkflowId, deliveries }) => {
+      for (const delivery of deliveries) {
+        rows.push({
+          id: `delivery-${rows.length + 1}`,
+          replyMessageId,
+          ownerWorkflowId,
+          sessionId: delivery.sessionId,
+          part: delivery.part,
+          status: delivery.status,
+          reason: "reason" in delivery ? delivery.reason : null,
+        });
+      }
+    }),
+    listOwedReplyDeliveries: vi.fn(async (_tx, replyMessageId) =>
+      R.sortBy(
+        rows.filter((row) => row.replyMessageId === replyMessageId && row.status === "owed"),
+        (row) =>
+          match(row.part)
+            .with("text", () => 0)
+            .with("voice", () => 1)
+            .exhaustive(),
+      ).map((row) => ({ ...row })),
+    ),
+    getReplyDelivery: vi.fn(async (_tx, id) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      return row === undefined ? undefined : { ...row };
+    }),
+    settleReplyDelivery: vi.fn(async (_tx, id, to) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (row === undefined) return { kind: "not_found" as const };
+      return match(row.status)
+        .with("owed", () => {
+          row.status = to.status;
+          row.reason = "reason" in to ? to.reason : null;
+          return { kind: "transitioned" as const };
+        })
+        .with(P.union("streamed", "delivered", "skipped", "failed"), (status) => ({
+          kind: "stale" as const,
+          status,
+        }))
+        .exhaustive();
+    }),
+  };
+  return { store, rows };
+}
+
 export function mockTransportStore(overrides?: Partial<TransportStore>): TransportStore {
   return {
+    ...fakeReplyDeliveries().store,
     getAllChannels: vi.fn().mockResolvedValue([]),
     getChannelByType: vi.fn().mockResolvedValue(null),
     getChannelIdentityMode: vi.fn().mockResolvedValue("fixed"),
@@ -584,6 +665,15 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     revokeDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
     listDirectClients: vi.fn().mockResolvedValue([]),
     lockActiveDirectClient: vi.fn().mockResolvedValue(undefined),
+    findActiveDirectClient: vi.fn().mockResolvedValue(undefined),
+    appendDirectReply: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+    probeDirectReply: vi.fn().mockResolvedValue({ kind: "absent" }),
+    listDirectReplies: vi.fn().mockResolvedValue([]),
+    listExpiredDirectReplies: vi.fn().mockResolvedValue([]),
+    deleteDirectReply: vi.fn().mockResolvedValue(true),
+    findClientInbound: vi.fn().mockResolvedValue(undefined),
+    findNewestTurnHolding: vi.fn().mockResolvedValue(undefined),
+    findTurnReply: vi.fn().mockResolvedValue(undefined),
     peekPriorClosedConversation: vi.fn().mockResolvedValue(undefined),
     createBoundaryPending: vi.fn().mockResolvedValue({ id: "boundary-1" }),
     getBoundaryPendingByAddress: vi.fn().mockResolvedValue(undefined),
@@ -635,6 +725,7 @@ export function mockTransportDeep(overrides: DeepPartial<Transport> = {}): Trans
     scheduling: { ...base.scheduling, ...(overrides.scheduling ?? {}) },
     mcp: { ...base.mcp, ...(overrides.mcp ?? {}) },
     evolution: { ...base.evolution, ...(overrides.evolution ?? {}) },
+    directReplies: { ...base.directReplies, ...(overrides.directReplies ?? {}) },
   };
 }
 
@@ -674,6 +765,8 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       .mockResolvedValue(
         ok({ inboundMessageId: "inbound-1", conversationId: "conv-1", replayed: false }),
       ),
+    directStatus: vi.fn().mockResolvedValue(ok({ state: "pending" })),
+    closeDirectSession: vi.fn().mockResolvedValue(ok({ closedSessionId: "session-1" })),
     resumeConversation: vi.fn().mockResolvedValue(
       ok({
         id: "session-resumed",
@@ -862,6 +955,11 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       getEvent: vi.fn().mockResolvedValue(ok(null)),
       triggerReflection: vi.fn().mockResolvedValue(ok({ status: "no_session" })),
     },
+    directReplies: {
+      write: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+      writeVoice: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+      poll: vi.fn().mockResolvedValue(ok({ position: 0, replies: [] })),
+    },
     ...overrides,
   };
 }
@@ -897,6 +995,20 @@ export function mockFilesService(overrides?: Partial<Service["files"]>): Service
   files.list.mockResolvedValue([]);
   if (overrides) Object.assign(files, overrides);
   return files;
+}
+
+/** A workspace whose every namespace, per conversation or per run, is one mock files service. */
+export function mockFileWorkspace(): FileWorkspace {
+  const files = mockFilesService();
+  return { forConversation: () => files, forRun: () => files };
+}
+
+/** A tool call's context: `idempotencyKey`, a signal nothing aborts, no turn. */
+export function toolCallContext(
+  idempotencyKey: string,
+  overrides?: Partial<ToolCallContext>,
+): ToolCallContext {
+  return { idempotencyKey, signal: new AbortController().signal, turnId: null, ...overrides };
 }
 
 export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryProvider {
@@ -943,31 +1055,6 @@ export function mockStep(): MockStep {
 /** Passthrough `Durable.run`: invokes the body inline and returns its result. */
 export function makeStepRun(): Durable["run"] {
   return (_id, fn) => fn();
-}
-
-/** `makeStepRun`, recording each step id it runs, so a test can assert which steps a path took. */
-export function recordingStepRun(): { ids: string[]; stepRun: Durable["run"] } {
-  const ids: string[] = [];
-  const stepRun: Durable["run"] = (id, fn) => {
-    ids.push(id);
-    return fn();
-  };
-  return { ids, stepRun };
-}
-
-/**
- * `Durable.sendEvent` that forwards each emission to `inngest.send` on the
- * supplied publisher, so an orchestrator test asserts on `send` calls.
- */
-export function makeStepSendEvent(inngest: EventPublisher): Durable["sendEvent"] {
-  return async (_id, events) => {
-    await inngest.send(events);
-  };
-}
-
-/** Discard-only `Durable.sendEvent`, for a test that doesn't assert on emits. */
-export function nullStepSendEvent(): Durable["sendEvent"] {
-  return async () => {};
 }
 
 /**
@@ -1167,6 +1254,7 @@ export function mockStreamHandle(overrides?: Partial<StreamHandle>): StreamHandl
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
+    sentMedia: vi.fn().mockReturnValue([]),
     ...overrides,
   };
 }
@@ -1185,11 +1273,11 @@ export function mockDeliveryHandle(overrides?: Partial<DeliveryHandle>): Deliver
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
+    streamCoverage: vi.fn().mockReturnValue([]),
     hasBatchTargets: vi.fn().mockReturnValue(true),
     deliverBatch: vi.fn().mockResolvedValue(undefined),
     deliverUnstreamed: vi.fn().mockResolvedValue(undefined),
     canDeliverVoice: vi.fn().mockReturnValue(false),
-    deliverVoice: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -1197,7 +1285,19 @@ export function mockDeliveryHandle(overrides?: Partial<DeliveryHandle>): Deliver
 export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): DeliveryRouter {
   return {
     prepare: vi.fn().mockResolvedValue(mockDeliveryHandle()),
+    prepareIteration: vi.fn().mockResolvedValue(
+      ok({
+        push: vi.fn().mockResolvedValue(ok(undefined)),
+        seal: vi.fn().mockResolvedValue({ kind: "sealed" }),
+      }),
+    ),
+    prepareAppend: vi
+      .fn()
+      .mockResolvedValue(ok({ push: vi.fn().mockResolvedValue(ok(undefined)) })),
+    closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
+    resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
+    sendToSession: vi.fn().mockResolvedValue(ok(undefined)),
     ...overrides,
   };
 }
@@ -1211,6 +1311,7 @@ export function mockAttachmentStore(overrides?: Partial<AttachmentStore>): Attac
     ),
     download: vi.fn().mockResolvedValue(Buffer.from([1, 2, 3])),
     read: vi.fn().mockResolvedValue(ok(Buffer.from([1, 2, 3]))),
+    delete: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -1303,19 +1404,6 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
 export function spyOnInngestSend(client: Inngest) {
   type InngestSendShape = { _send(args: unknown): Promise<{ ids: string[] }> };
   return vi.spyOn(client as unknown as InngestSendShape, "_send");
-}
-
-/** `_send` takes `{ payload, fn, … }`; `fn` carries the client, so only the payload is read. */
-const InngestSendArgsSchema = z.object({
-  payload: z.union([z.array(z.object({ name: z.string() })), z.object({ name: z.string() })]),
-});
-
-/** The names of every event a `spyOnInngestSend` spy saw, in order. */
-export function emittedEventNames(spy: ReturnType<typeof spyOnInngestSend>): string[] {
-  return spy.mock.calls.flatMap(([arg]) => {
-    const { payload } = InngestSendArgsSchema.parse(arg);
-    return (Array.isArray(payload) ? payload : [payload]).map((event) => event.name);
-  });
 }
 
 /**

@@ -10,16 +10,14 @@ import type { Transport } from "./transport.js";
 import type { Adapter, StreamingAdapter } from "./types.js";
 
 /**
- * Coding-progress wiring — optional adapter dependency. Adapters that
- * surface coding tasks to the user (today: Telegram) use this to
- * register an Inngest function that subscribes to the streaming
- * registry and edits a per-task progress message in place. Adapters
- * that don't show coding output (Direct CLI) ignore the field.
+ * Coding-progress wiring — optional adapter dependency. An adapter that
+ * follows coding tasks (today: Telegram's `follow_coding_task`) subscribes
+ * to the streaming registry and renders the task's row, which it loads
+ * through these. Adapters that don't show coding output ignore the field.
  */
 export interface CodingProgressDeps {
   runInTx: Transactor;
   codingStore: CodingStore;
-  transportStore: TransportStore;
   streamingRegistry: Pick<CodingStreamingRegistry, "subscribe">;
 }
 
@@ -58,7 +56,7 @@ export interface AdapterDeps {
   transport: Transport;
   /**
    * Inngest client — adapters register event-driven listeners with it (e.g.
-   * Telegram's coding-progress, skill deploy outcomes).
+   * Telegram's skill deploy outcomes).
    * Returned in `AdapterSetupResult.functions` for the runtime to serve.
    */
   inngest: Inngest;
@@ -101,6 +99,8 @@ export interface AdapterSetupResult {
 export interface OutboundImage {
   data: Buffer;
   mediaType: string;
+  /** The object the bytes were read from, which the Direct feed names instead of copying them. */
+  path: string;
 }
 
 /**

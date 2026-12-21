@@ -19,6 +19,9 @@ const activeSession = {
   receive: "routed",
 };
 
+/** A registered client's session address: `<clientId>/<address>`. */
+const CLIENT_SESSION = "0193e3c4-1d2a-7b3c-8d4e-5f6a7b8c9d0e/main";
+
 const baseEvent = {
   data: {
     platformAddress: "console-0",
@@ -206,9 +209,68 @@ describe("direct adapter", () => {
   });
 
   describe("deliver", () => {
-    it("is a function", async () => {
-      const { adapter } = await setupAdapter();
-      expect(adapter.deliver).toBeTypeOf("function");
+    it("emits directOutbound for an unprefixed session and writes no feed entry", async () => {
+      const { adapter, inngest, transport } = await setupAdapter();
+
+      await adapter.deliver("console-0", "hi", { messageId: "m-1" });
+
+      expect(inngest.send).toHaveBeenCalledOnce();
+      expect(transport.directReplies.write).not.toHaveBeenCalled();
+    });
+
+    it("writes a client's reply to its feed under the message, naming its images by key", async () => {
+      const { adapter, inngest, transport } = await setupAdapter();
+
+      await adapter.deliver(
+        CLIENT_SESSION,
+        {
+          text: "here",
+          images: [{ data: Buffer.from("png"), mediaType: "image/png", path: "generated/a.png" }],
+          documents: [{ data: Buffer.from("md"), mediaType: "text/markdown", name: "a.md" }],
+        },
+        { messageId: "m-1" },
+      );
+
+      expect(transport.directReplies.write).toHaveBeenCalledExactlyOnceWith(CLIENT_SESSION, {
+        kind: "reply",
+        messageId: "m-1",
+        text: "here",
+        images: [{ key: "generated/a.png", mediaType: "image/png" }],
+      });
+      expect(inngest.send).not.toHaveBeenCalled();
+    });
+
+    it("writes a delivery with no context to a client's feed as a notice", async () => {
+      const { adapter, transport } = await setupAdapter();
+
+      await adapter.deliver(CLIENT_SESSION, "Something went wrong.");
+
+      expect(transport.directReplies.write).toHaveBeenCalledExactlyOnceWith(CLIENT_SESSION, {
+        kind: "notice",
+        text: "Something went wrong.",
+      });
+    });
+
+    it.each([
+      { kind: "exists" as const },
+      { kind: "revoked" as const },
+      { kind: "no_client" as const },
+    ])("returns normally when the feed answers $kind", async (written) => {
+      const { adapter, transport } = await setupAdapter();
+      vi.mocked(transport.directReplies.write).mockResolvedValue(written);
+
+      await expect(adapter.deliver(CLIENT_SESSION, "hi", { messageId: "m-1" })).resolves.toBe(
+        undefined,
+      );
+    });
+
+    it("rejects when the feed write fails, so the delivery's step retries", async () => {
+      const { adapter, transport } = await setupAdapter();
+      vi.mocked(transport.directReplies.write).mockRejectedValue(new Error("40001"));
+
+      await expect(adapter.deliver(CLIENT_SESSION, "hi", { messageId: "m-1" })).rejects.toThrow(
+        "40001",
+      );
     });
   });
 
@@ -239,6 +301,33 @@ describe("direct adapter", () => {
       // against accidentally serializing the Buffer object itself.
       const data = (event.data.voice as { data: string }).data;
       expect(Buffer.from(data, "base64").toString("hex")).toBe("4f6767530102");
+    });
+
+    it("writes a client's clip to its feed under the message, emitting nothing", async () => {
+      const { adapter, inngest, transport } = await setupAdapter();
+      const audio = Buffer.from("ogg");
+
+      await adapter.sendVoice!(
+        CLIENT_SESSION,
+        { audio, mediaType: "audio/ogg" },
+        { messageId: "m-1" },
+      );
+
+      expect(transport.directReplies.writeVoice).toHaveBeenCalledExactlyOnceWith(CLIENT_SESSION, {
+        messageId: "m-1",
+        audio,
+        mediaType: "audio/ogg",
+      });
+      expect(inngest.send).not.toHaveBeenCalled();
+    });
+
+    it("refuses a client's clip with no message, which only a bug sends", async () => {
+      const { adapter, transport } = await setupAdapter();
+
+      await expect(
+        adapter.sendVoice!(CLIENT_SESSION, { audio: Buffer.from("x"), mediaType: "audio/ogg" }),
+      ).rejects.toThrow("a voice delivery with no message");
+      expect(transport.directReplies.writeVoice).not.toHaveBeenCalled();
     });
 
     it("does not include images or other fields on the voice event", async () => {

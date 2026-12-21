@@ -1,25 +1,26 @@
 /**
  * Coding delegation: the progress streams, the per-conversation coding
- * service, the leaf functions' Temporal activities, and the orchestrator
- * functions registered when a coding-capable sandbox is configured.
+ * service, and the Temporal activities of the leaf functions and the coding
+ * runs, the runs' sandbox activities registered when a coding-capable
+ * sandbox is configured.
  */
 
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
 import { createCodingLeafActivities } from "../agent/coding/leaf-activities.js";
-import {
-  createCodingExecuteOrchestrator,
-  createCodingOrchestrator,
-} from "../agent/coding/orchestrator.js";
-import { createCodingTaskReconcile } from "../agent/coding/reconcile-on-failure.js";
 import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
-import { createCodingVerifyOrchestrator } from "../agent/coding/verify-orchestrator.js";
+import {
+  type CodingTaskStoreActivities,
+  createCodingTaskActivities,
+  createCodingTaskStoreActivities,
+} from "../agent/coding/task-activities.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import { inngest } from "../inngest/index.js";
 import { createSandboxReaperActivities } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
 import type { BootstrapOptions, CoreDeps, SandboxDeps } from "./stages.js";
 
@@ -28,6 +29,7 @@ export function createCodingRuntime(
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
   publisher: EventPublisher,
+  owedRelay: Pick<OwedEventRelay, "wake">,
   opts: BootstrapOptions,
 ) {
   const codingBackend = new ClaudeCodeBackend();
@@ -41,7 +43,8 @@ export function createCodingRuntime(
       {
         runInTx: core.runInTx,
         codingStore: core.codingStore,
-        inngest: publisher,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
         sandboxAvailable: sandbox.codingSandbox !== null,
       },
       conversationId,
@@ -63,72 +66,50 @@ export function createCodingRuntime(
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
 
-  // Register the durable orchestrators only when a sandbox is configured.
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  const codingFunctions: any[] = [];
+  // Register the coding runs' sandbox activities only when a sandbox is
+  // configured. The database-only activities, and a sandbox release with
+  // nothing to remove, are registered either way.
+  const storeActivityDeps = {
+    runInTx: core.runInTx,
+    store: core.codingStore,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
+    planStream: (taskId: string) => codingStreamingRegistry.planStream(taskId),
+    executeStream: (taskId: string) => codingStreamingRegistry.executeStream(taskId),
+  };
+  let taskActivities: CodingTaskStoreActivities =
+    createCodingTaskStoreActivities(storeActivityDeps);
   if (sandbox.codingSandbox) {
-    // Every coding function reads tasks and repos, and authenticates to
-    // GitHub through the stored identity: the plan/execute orchestrators use
-    // it to push dirty/unpushed worktrees to `refs/cogmo-wip/<taskId>` on
-    // failure (`safeTeardownWorktree`); verify uses it to sign and push.
-    const repoDeps = {
-      runInTx: core.runInTx,
-      store: core.codingStore,
+    // Each run loads what it needs by task id. The stored GitHub identity
+    // signs and pushes verify's commit, opens its PR, and pushes a failed
+    // run's dirty or unpushed worktree to `refs/cogmo-wip/<taskId>`
+    // (`safeTeardownWorktree`).
+    taskActivities = createCodingTaskActivities({
+      ...storeActivityDeps,
       secretsStore: core.secretsStore,
-    };
-    const octokit = opts.octokitFactory && { octokitFactory: opts.octokitFactory };
-    // What every orchestrator that runs a task in a sandbox shares.
-    const sandboxTaskDeps = {
-      ...repoDeps,
       sandbox: sandbox.codingSandbox,
+      backend: codingBackend,
       devbaseImage: env.COGMO_DEVBASE_IMAGE,
       defaultResourceLimits: DEFAULT_CODING_RESOURCE_LIMITS,
       taskTtlMs: env.CODING_TASK_IDLE_TTL_MINUTES * 60 * 1000,
-      askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
-      ...(opts.codingAuthOverride && { loadCodingSandboxEnv: opts.codingAuthOverride }),
-    };
-    const orchestratorDeps = {
-      ...sandboxTaskDeps,
-      backend: codingBackend,
       worktreesDir: env.COGMO_WORKTREES_DIR,
-      openPlanStream: async (taskId: string) => codingStreamingRegistry.planStream(taskId),
-      openExecuteStream: async (taskId: string) => codingStreamingRegistry.executeStream(taskId),
-    };
-    codingFunctions.push(createCodingOrchestrator(orchestratorDeps, inngest, publisher));
-    codingFunctions.push(createCodingExecuteOrchestrator(orchestratorDeps, inngest, publisher));
-    codingFunctions.push(
-      createCodingVerifyOrchestrator(
-        {
-          ...sandboxTaskDeps,
-          ...octokit,
-          presubmit: {
-            skillRunner,
-            skillsRepoPath: env.COGMO_SKILLS_PATH,
-            releaseVersion: env.VERSION,
-          },
-        },
-        inngest,
-        publisher,
-      ),
-    );
-
-    // Subscribes to `inngest/function.failed` and flips any non-terminal
-    // `coding_tasks` row whose function id matches a coding orchestrator
-    // to `failed`. Covers the worker-disconnect class that the in-worker
-    // `try/catch` and per-function `onFailure` both miss — see
-    // design/coding-delegation.md → Worker-death reconciliation.
-    codingFunctions.push(
-      createCodingTaskReconcile(
-        { runInTx: core.runInTx, store: core.codingStore, publisher },
-        inngest,
-      ),
-    );
+      askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
+      presubmit: {
+        skillRunner,
+        skillsRepoPath: env.COGMO_SKILLS_PATH,
+        releaseVersion: env.VERSION,
+      },
+      githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+      ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
+      ...(opts.codingAuthOverride && { loadCodingSandboxEnv: opts.codingAuthOverride }),
+    });
   }
 
   const coding = sandbox.codingSandbox !== null;
   const { sandboxDocker, sandboxInstanceId, sandboxVolumeNameLock } = sandbox;
   const codingActivities = {
     ...leafActivities,
+    ...taskActivities,
     // Sandbox reaper — runs every minute, kills TTL-expired containers,
     // discovers orphans tagged with dead instance ids, marks stale DB rows
     // exited. See `src/sandbox/reaper.ts`.
@@ -145,5 +126,5 @@ export function createCodingRuntime(
     ),
   };
 
-  return { codingStreamingRegistry, codingServiceFactory, codingFunctions, codingActivities };
+  return { codingStreamingRegistry, codingServiceFactory, codingActivities };
 }

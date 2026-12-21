@@ -137,7 +137,8 @@ the rule (`file` + a short exact quote).
   not only its slot.
 - 4d No bare-body gate on state the run's own steps mutate.
 - 4e Nothing after a parallel step group assumes a body ran in this invocation.
-- 4f `ToolSpec.durable` set and justified on both sides.
+- 4f `ToolSpec.durable` set and justified on both sides, and beside it
+  `ToolSpec.retry` set and justified by temporal.md → Activities.
 - 4g No broad catch around `step.run` outside the rule's carve-outs; StepError
   rethrown unwrapped.
 
@@ -152,7 +153,10 @@ the rule (`file` + a short exact quote).
   events a Temporal function receives or emits, failure messages) or in
   workflow state and query results.
 - 5c Every `proxyActivities` sets `startToCloseTimeout` and
-  `retry.maximumAttempts` (unlimited only for `emit` and `startRun`); long
+  `retry.maximumAttempts` (unlimited only for `emit`, `startRun`,
+  `failTurnAndArm` and `interruptTurn`, the last two non-cancellable, one
+  transaction each with value outcomes and per-statement `lock_timeout` and
+  `statement_timeout`); long
   work heartbeats and aborts on cancellation; a local activity only for a
   seconds-long call.
 - 5d A use case's `Result` converts once, through `resultActivity` with a

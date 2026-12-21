@@ -26,7 +26,7 @@ import {
   mockAttachmentStore,
   mockDeliveryHandle,
   mockDeliveryRouter,
-  mockFilesService,
+  mockFileWorkspace,
   mockMemoryProvider,
   mockTransportStore,
   TEST_PREFIX_VIOLATION,
@@ -102,6 +102,7 @@ function unheaded(rows: ReadonlyArray<StoredMessage & { id: string }>): Transcri
 
 function toolNamed(name: string) {
   return defineTool({
+    retry: "safe",
     name,
     description: name,
     schema: z.object({}),
@@ -192,7 +193,7 @@ async function harness(opts: { existingInbound?: { id: string; conversationId: s
       assemble: vi.fn().mockResolvedValue("SYSTEM PROMPT"),
       configuration: vi.fn().mockResolvedValue("CONFIGURATION"),
     },
-    fileService: mockFilesService(),
+    fileWorkspace: mockFileWorkspace(),
     deliveryRouter,
     runStreamingAgentLoop,
     userTimezone: "UTC",
@@ -250,7 +251,7 @@ describe("runAgenticStage", () => {
     expect(h.deliveryRouter.prepare).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationId: "conv-1",
-        runId: "inngest-run-1",
+        streamKey: "inngest-run-1",
         routing: { kind: "broadcast" },
       }),
     );
@@ -597,12 +598,14 @@ describe("runAgenticStage", () => {
     );
   });
 
-  it("delivers the stage's reply to batch targets", async () => {
+  it("delivers the stage's reply to batch targets, as its persisted message", async () => {
     const h = await harness();
 
     await runAgenticStage(h.deps, stageArgs(), recordingSteps().steps, log);
 
-    expect(h.delivery.deliverBatch).toHaveBeenCalledWith("Here is the plan.");
+    expect(h.delivery.deliverBatch).toHaveBeenCalledWith("Here is the plan.", {
+      messageId: "msg-1",
+    });
   });
 
   it("recovers an already-persisted stage prompt instead of writing it again", async () => {
@@ -1054,7 +1057,7 @@ describe("runAgenticStage", () => {
       failure: { reason: "turn_truncated", detail: null },
     });
     expect(h.agentStore.insertMessages).toHaveBeenCalled();
-    expect(h.delivery.deliverBatch).toHaveBeenCalledWith(partial);
+    expect(h.delivery.deliverBatch).toHaveBeenCalledWith(partial, { messageId: "msg-1" });
     expect(steps.ids).not.toContain("extract-artifact");
   });
 

@@ -175,6 +175,25 @@ describe("VeniceImageProvider.generate", () => {
     });
   });
 
+  it("sends the caller's signal with the request", async () => {
+    let capturedInit: RequestInit | undefined;
+    const fetchFn = mockFetch((_url, init) => {
+      capturedInit = init;
+      return jsonResponse({ images: [ONE_PX_PNG_BASE64] });
+    });
+    const provider = new VeniceImageProvider({
+      apiKey: "sk",
+      baseUrl: BASE_URL,
+      defaults: {},
+      fetch: fetchFn,
+    });
+    const signal = new AbortController().signal;
+
+    await provider.generate({ model: "m", prompt: "p", signal });
+
+    expect(capturedInit?.signal).toBe(signal);
+  });
+
   it("forwards per-call negativePrompt, aspectRatio, seed when supplied", async () => {
     let capturedBody: Record<string, unknown> = {};
     const fetchFn = mockFetch((url, init) => {

@@ -53,7 +53,7 @@ export interface CompileResultOk {
  */
 export async function compilePipeline(
   deps: CompileDeps,
-  args: { sourceText: string },
+  args: { sourceText: string; signal?: AbortSignal },
 ): Promise<Result<CompileResultOk, CompileError>> {
   const system = buildCompilerSystemPrompt(deps.validation);
   const messages: Message[] = [{ role: "user", content: args.sourceText }];
@@ -68,6 +68,7 @@ export async function compilePipeline(
       schema: PipelineDefinitionSchema,
       name: "pipeline_definition",
       repair: {},
+      ...(args.signal !== undefined && { signal: args.signal }),
     });
 
     issues = validateDefinition(data, deps.validation);

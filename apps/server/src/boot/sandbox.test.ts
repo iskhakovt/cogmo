@@ -56,12 +56,7 @@ function overrideEnv(values: Partial<typeof env>): void {
  * 200 carrying `body` as it is.
  */
 type DaemonMode =
-  | "rootless"
-  | "rootful"
-  | "unreadable"
-  | "silent"
-  | { malformed: unknown }
-  | { body: string };
+  "rootless" | "rootful" | "unreadable" | "silent" | { malformed: unknown } | { body: string };
 /** The daemon task containers run on, which `DOCKER_HOST` names. */
 let taskDaemonMode: DaemonMode = "rootless";
 let taskDaemon: FakeDockerDaemon;

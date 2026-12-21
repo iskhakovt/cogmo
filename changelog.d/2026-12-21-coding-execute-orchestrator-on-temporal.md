@@ -1,0 +1,3 @@
+The coding execute run, for approved plans and pre-submit fix passes alike, runs on Temporal. The Approve tap, the execute hand-off to verify, and verify's hand-back to a fix pass each record their trigger in the same transaction as the state change, so a committed approval or hand-off always starts its successor.
+
+Before creating a container, execute removes the task's existing ones. It runs its session only in a container it created or resumed in this process, and otherwise fails the task with `sandbox_not_released`. Token usage is written only by the run that owns the task. At the upgrade, approved and fix-pass tasks are re-armed and mid-execute tasks are abandoned.

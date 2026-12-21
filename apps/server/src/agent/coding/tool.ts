@@ -36,6 +36,8 @@ export const delegateCodingTool: ToolSpec = defineTool({
   // durable it would spawn a duplicate coding task on every step boundary
   // after the call.
   durable: true,
+  // Retry safe: a retry dedups on `coding_tasks.idempotency_key`.
+  retry: "safe",
   schema: DelegateCodingInput,
   handler: async ({ goal, repo }, service, ctx) => {
     if (!service.coding) {
@@ -44,6 +46,7 @@ export const delegateCodingTool: ToolSpec = defineTool({
           "Set SANDBOX_RUNTIME=runc and restart Cogmo.",
       );
     }
+    ctx?.signal.throwIfAborted();
     // `durable: true` already covers replays; the key closes the narrower
     // window where the row commits and the process dies before Inngest
     // records the step result.

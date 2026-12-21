@@ -79,6 +79,21 @@ describe("createFlowActivities", () => {
     ]);
   });
 
+  it("keys a started child's failure by its execution, so a later execution reports under its own id", async () => {
+    const report = {
+      functionId: "turn",
+      jobId: "turn:ready:1",
+      childRunId: "run-a",
+      event: ready,
+      reason: "terminated" as const,
+      failure: null,
+    };
+    await activities.reportFailure(report);
+    expect(dispatcher.emit).toHaveBeenCalledWith([
+      { name: "flow/function.failed", id: "failed:turn:ready:1@run-a", data: report },
+    ]);
+  });
+
   it.each(["emit", "startRun", "reportFailure"] as const)(
     "fails %s's invalid event with its kind and name, the schema's issues left to the worker's log",
     async (activity) => {

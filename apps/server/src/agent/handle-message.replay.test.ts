@@ -22,7 +22,7 @@
  */
 
 import { InngestTestEngine } from "@inngest/test";
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import * as R from "remeda";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -45,18 +45,22 @@ import type { SkillRunner } from "../skills/runner.js";
 import { expectDefined } from "../test/assertions.js";
 import {
   doneFrame,
+  fakeReplyDeliveries,
   fakeRunInTx,
   finishedLoop,
   MOCK_MESSAGE_CREATED_AT,
+  mockAdapter,
   mockAgentStore,
   mockAttachmentStore,
   mockDeliveryHandle,
   mockDeliveryRouter,
-  mockFilesService,
+  mockFileWorkspace,
   mockImages,
   mockMemoryProvider,
   mockProvider,
   mockResolver,
+  mockStreamHandle,
+  mockStreamingAdapter,
   mockToolRegistry,
   mockTransportStore,
   mockVoiceBundle,
@@ -69,6 +73,7 @@ import {
 } from "../test/factories.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { createWireRecorder } from "../test/wire-recorder.js";
+import { type AdapterEntry, createDeliveryRouter } from "../transport/delivery-router.js";
 import { canonicalKeyOrder } from "../util/canonical-key-order.js";
 import { createAttachmentReader } from "./attachments/attachment-reader.js";
 import type { CompactionPolicy } from "./context.js";
@@ -123,7 +128,7 @@ function mockDeps(overrides?: Partial<HandleMessageDeps>): HandleMessageDeps {
       assemble: vi.fn().mockResolvedValue("system prompt"),
       configuration: vi.fn().mockResolvedValue("configuration"),
     },
-    fileService: mockFilesService(),
+    fileWorkspace: mockFileWorkspace(),
     attachments: mockAttachmentStore({
       upload: vi.fn().mockResolvedValue("inbound/test.jpg"),
       download: vi.fn().mockResolvedValue(Buffer.from("fake-image")),
@@ -732,6 +737,250 @@ describe("handle-message — crash recovery / step replay", () => {
     expect(insertArgs?.messages[0]?.content).toEqual([{ type: "text", text: "cached reply" }]);
   });
 
+  describe("a stream that carried nothing", () => {
+    const CACHED_ITERATION = {
+      id: "llm-iter1",
+      handler: () => ({
+        kind: "drained",
+        content: [{ type: "text", text: "cached reply" }],
+        stopReason: "end_turn",
+        model: "mock-model",
+        usage: { inputTokens: 10, outputTokens: 5 },
+        repaired: null,
+        emitted: { text: "cached reply", toolUseIds: [] },
+      }),
+    };
+
+    /** The engine mints a run id per invocation; a run keeps one, which the router keys on. */
+    const pinRunId: NonNullable<InngestTestEngine.Options["transformCtx"]> = (ctx) => ({
+      ...ctx,
+      runId: "run-1",
+    });
+
+    /** A real router over one Telegram-like session: it streams and has a batch `deliver`. */
+    function realRouterDeps() {
+      const session = {
+        id: "session-1",
+        channelId: "ch-1",
+        platformAddress: "chat-1",
+        conversationId: "conv-1",
+        status: "active" as const,
+        receive: "routed" as const,
+      };
+      const streamHandle = mockStreamHandle();
+      const adapter = {
+        ...mockStreamingAdapter({ openStream: vi.fn().mockResolvedValue(streamHandle) }),
+        deliver: vi.fn().mockResolvedValue(undefined),
+      };
+      const deliveries = fakeReplyDeliveries();
+      const transportStore = mockTransportStore({
+        ...deliveries.store,
+        getSourceSessions: vi.fn().mockResolvedValue([session]),
+        getReceiveAllSessions: vi.fn().mockResolvedValue([]),
+        getSession: vi.fn().mockResolvedValue(session),
+      });
+      const deliveryRouter = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-1", { adapter }]]),
+        transportStore,
+      });
+      return { adapter, deliveries, streamHandle, transportStore, deliveryRouter };
+    }
+
+    it("owes the reply to a session whose fresh stream received nothing, and sends it", async () => {
+      // The iteration streamed in an earlier process; this one's handle is new.
+      const { adapter, deliveries, streamHandle, transportStore, deliveryRouter } =
+        realRouterDeps();
+      const deps = mockDeps({
+        resolveProvider: mockResolver(mockProvider({ chatStream: vi.fn() })),
+        transportStore,
+        deliveryRouter,
+        runStreamingAgentLoop,
+      });
+
+      await new InngestTestEngine({
+        function: createHandleMessage(deps),
+        events: [event],
+        steps: [CACHED_ITERATION],
+        transformCtx: pinRunId,
+      }).execute();
+
+      expect(streamHandle.push).not.toHaveBeenCalled();
+      expect(deliveries.rows.map(({ part, status }) => [part, status])).toEqual([
+        ["text", "delivered"],
+      ]);
+      expect(adapter.deliver).toHaveBeenCalledExactlyOnceWith("chat-1", "cached reply", {
+        messageId: "msg-1",
+      });
+    });
+
+    const BOTH = ["generated/a.png", "generated/b.png"];
+    it.each([
+      {
+        finished: false,
+        handleSent: ["generated/a.png"],
+        resent: ["generated/b.png"],
+        text: "pictures",
+      },
+      // The handle took `a.png`'s result but its send failed (Telegram logs and carries on).
+      { finished: false, handleSent: [], resent: BOTH, text: "pictures" },
+      // A clean finish covers the text, not the photo whose send failed.
+      { finished: true, handleSent: [], resent: BOTH, text: "pictures" },
+      // Append-only, where the final iteration has no text.
+      { finished: true, handleSent: [], resent: BOTH, text: "" },
+    ])(
+      "resends a stream session the media its handle didn't report sent: finished $finished, sent $handleSent, text $text",
+      async ({ finished, handleSent, resent, text }) => {
+        // A stream session owes the media its handle didn't send mid-stream, and
+        // the text unless a clean finish covered it; a batch session owes the text
+        // and every image.
+        const streamSession = {
+          id: "session-tg",
+          channelId: "ch-tg",
+          platformAddress: "chat-tg",
+          conversationId: "conv-1",
+          status: "active" as const,
+          receive: "routed" as const,
+        };
+        const batchSession = {
+          ...streamSession,
+          id: "session-cli",
+          channelId: "ch-cli",
+          platformAddress: "chat-cli",
+        };
+        const streaming = {
+          ...mockStreamingAdapter({
+            openStream: vi.fn().mockResolvedValue(
+              mockStreamHandle({
+                finish: vi.fn().mockResolvedValue(finished ? ok(undefined) : err("chat not found")),
+                sentMedia: vi.fn().mockReturnValue(handleSent),
+              }),
+            ),
+          }),
+          deliver: vi.fn().mockResolvedValue(undefined),
+        };
+        const batch = mockAdapter();
+        const deliveries = fakeReplyDeliveries();
+        const transportStore = mockTransportStore({
+          ...deliveries.store,
+          getSourceSessions: vi.fn().mockResolvedValue([streamSession, batchSession]),
+          getReceiveAllSessions: vi.fn().mockResolvedValue([]),
+          getSession: vi.fn(async (_tx, id: string) =>
+            [streamSession, batchSession].find((candidate) => candidate.id === id),
+          ),
+        });
+        const IMAGE_A = JSON.stringify({ path: "generated/a.png", mediaType: "image/png" });
+        const IMAGE_B = JSON.stringify({ path: "generated/b.png", mediaType: "image/png" });
+        const png = (path: string) => ({ data: Buffer.from(path), mediaType: "image/png", path });
+        const deps = mockDeps({
+          transportStore,
+          deliveryRouter: createDeliveryRouter({
+            runInTx: fakeRunInTx,
+            adapters: new Map<string, AdapterEntry>([
+              ["ch-tg", { adapter: streaming }],
+              ["ch-cli", { adapter: batch }],
+            ]),
+            transportStore,
+          }),
+          attachments: mockAttachmentStore({
+            download: vi.fn(async (path: string) => Buffer.from(path)),
+          }),
+          // The loop streams `a.png`'s result; `b.png`'s never reaches the stream.
+          runStreamingAgentLoop: vi.fn<typeof runStreamingAgentLoop>(async (params) => {
+            await params.onEvent({
+              type: "tool_result",
+              name: "generate_image",
+              output: IMAGE_A,
+            });
+            return finishedLoop({
+              text,
+              newMessages: [
+                {
+                  role: "assistant",
+                  content: [
+                    { type: "tool_use", id: "tu_a", name: "generate_image", input: {} },
+                    { type: "tool_use", id: "tu_b", name: "generate_image", input: {} },
+                  ],
+                },
+                {
+                  role: "user",
+                  content: [
+                    { type: "tool_result", toolUseId: "tu_a", content: IMAGE_A },
+                    { type: "tool_result", toolUseId: "tu_b", content: IMAGE_B },
+                  ],
+                },
+                { role: "assistant", content: [{ type: "text", text }] },
+              ],
+            });
+          }),
+        });
+
+        await new InngestTestEngine({
+          function: createHandleMessage(deps),
+          events: [event],
+          transformCtx: pinRunId,
+        }).execute();
+
+        expect(streaming.deliver).toHaveBeenCalledExactlyOnceWith(
+          "chat-tg",
+          { text: finished ? "" : text, images: resent.map(png) },
+          { messageId: "msg-1" },
+        );
+        expect(batch.deliver).toHaveBeenCalledExactlyOnceWith(
+          "chat-cli",
+          { text, images: BOTH.map(png) },
+          { messageId: "msg-1" },
+        );
+      },
+    );
+
+    it("counts a stream that carried the reply as covered (non-vacuity)", async () => {
+      const { adapter, deliveries, streamHandle, transportStore, deliveryRouter } =
+        realRouterDeps();
+      const chatStream = vi.fn(() =>
+        scriptedStream(
+          [{ type: "text_delta", text: "live reply" }],
+          doneFrame("end_turn", { inputTokens: 10, outputTokens: 5 }),
+        ),
+      );
+      const deps = mockDeps({
+        resolveProvider: mockResolver(mockProvider({ chatStream })),
+        transportStore,
+        deliveryRouter,
+        runStreamingAgentLoop,
+      });
+
+      await new InngestTestEngine({
+        function: createHandleMessage(deps),
+        events: [event],
+        transformCtx: pinRunId,
+      }).execute();
+
+      expect(streamHandle.push).toHaveBeenCalledWith({ type: "text_delta", text: "live reply" });
+
+      expect(deliveries.rows.map(({ part, status }) => [part, status])).toEqual([
+        ["text", "streamed"],
+      ]);
+      expect(adapter.deliver).not.toHaveBeenCalled();
+    });
+  });
+
+  it("sends nothing when list-owed-deliveries and deliver-reply-0 are cached", async () => {
+    const deps = mockDeps();
+
+    const { result } = await new InngestTestEngine({
+      function: createHandleMessage(deps),
+      events: [event],
+      steps: [
+        { id: "list-owed-deliveries", handler: () => ["delivery-1"] },
+        { id: "deliver-reply-0", handler: () => ({ kind: "delivered" }) },
+      ],
+    }).execute();
+
+    expect(result).toEqual({ status: "processed", conversationId: "conv-1" });
+    expect(deps.deliveryRouter.sendToSession).not.toHaveBeenCalled();
+  });
+
   it("records the turn's iteration count from inside the persist step", async () => {
     const record = vi.spyOn(agentIterations, "record");
     const deps = mockDeps();
@@ -1093,7 +1342,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
   const POST_PERSIST_STEPS = [
     "emit-cooldown-cleared",
     "emit-conversation-degraded",
-    "batch-delivery",
+    "list-owed-deliveries",
     "send-response",
   ];
 
@@ -1163,7 +1412,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
     expect(deps.agentStore.clearCooldownEpoch).not.toHaveBeenCalled();
     expect(R.intersection(plannedSteps(ctx), POST_PERSIST_STEPS)).toEqual([
       "emit-conversation-degraded",
-      "batch-delivery",
+      "list-owed-deliveries",
       "send-response",
     ]);
     expect(announced()).toMatchObject({
@@ -1206,7 +1455,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
       expect(handle.abort).not.toHaveBeenCalled();
       const planned = plannedSteps(ctx);
       expect(planned).toContain("llm-iter1");
-      expect(planned).toContain("finish-stream");
+      expect(planned).toContain("close-stream");
       expect(planned).not.toContain("degraded-reply");
       expect(planned).not.toContain("persist-new-messages");
       expect(R.intersection(planned, POST_PERSIST_STEPS)).toEqual([]);
@@ -1247,7 +1496,7 @@ describe("handle-message — a turn that fails while its run lives", () => {
       expect(textPushes).toEqual([]);
       const planned = plannedSteps(ctx);
       expect(planned).toContain("llm-iter2");
-      expect(planned).toContain("finish-stream");
+      expect(planned).toContain("close-stream");
       expect(planned).not.toContain("persist-new-messages");
       expect(deps.agentStore.insertMessages).not.toHaveBeenCalled();
     });
@@ -1371,6 +1620,7 @@ describe("handle-message — replay equality", () => {
     const tools = new ToolRegistry();
     tools.register(
       defineTool({
+        retry: "safe",
         name: "echo",
         description: "Echo the input",
         schema: z.object({ zeta: z.number(), alpha: z.string() }),
@@ -1753,6 +2003,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     const builtIns = new ToolRegistry();
     builtIns.register(
       defineTool({
+        retry: "safe",
         name: "draw",
         description: "Draw a picture",
         schema: z.object({
@@ -1890,7 +2141,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
         steps: [
           {
             id: "freeze-turn-inputs",
-            handler: () => ({ voiceMode: false, batchDelivery: false, tools: frozenNonDurable }),
+            handler: () => ({ voiceMode: false, tools: frozenNonDurable }),
           },
           // Never consulted: a non-durable call plans no step.
           { id: "tool-iter1-0", handler: () => CACHED_TIME },
@@ -1910,9 +2161,13 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       name: "openai",
       tts: vi.fn().mockResolvedValue({ audio: Buffer.from([1]), mediaType: "audio/ogg" }),
     };
-    const handle = mockDeliveryHandle({
-      canDeliverVoice: vi.fn().mockReturnValue(true),
-      hasBatchTargets: vi.fn().mockReturnValue(false),
+    const router = mockDeliveryRouter({
+      prepare: vi
+        .fn()
+        .mockResolvedValue(mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) })),
+      resolveReplyTargets: vi
+        .fn()
+        .mockResolvedValue([{ sessionId: "session-1", voice: true, batch: true }]),
     });
     const echo = {
       name: "echo",
@@ -1925,7 +2180,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
         getProfile: vi.fn().mockResolvedValue(profile({ voiceMode: "never" })),
       }),
       voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts })),
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+      deliveryRouter: router,
     });
 
     await new InngestTestEngine({
@@ -1934,7 +2189,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       steps: [
         {
           id: "freeze-turn-inputs",
-          handler: () => ({ voiceMode: true, batchDelivery: false, tools: JSON.stringify([echo]) }),
+          handler: () => ({ voiceMode: true, tools: JSON.stringify([echo]) }),
         },
       ],
     }).execute();
@@ -1952,7 +2207,11 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     );
     expect(loopParams.tools.definitions()).toEqual(definitions);
     expect(tts.tts).toHaveBeenCalledTimes(1);
-    expect(handle.deliverVoice).toHaveBeenCalledTimes(1);
+    expect(router.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      { kind: "voice", audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" } },
+      { messageId: "msg-1" },
+    );
   });
 
   it("delivers the voice reply its turn context announced when the profile changes mid-turn", async () => {
@@ -1963,9 +2222,13 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
       name: "openai",
       tts: vi.fn().mockResolvedValue({ audio: Buffer.from([1]), mediaType: "audio/ogg" }),
     };
-    const handle = mockDeliveryHandle({
-      canDeliverVoice: vi.fn().mockReturnValue(true),
-      hasBatchTargets: vi.fn().mockReturnValue(false),
+    const router = mockDeliveryRouter({
+      prepare: vi
+        .fn()
+        .mockResolvedValue(mockDeliveryHandle({ canDeliverVoice: vi.fn().mockReturnValue(true) })),
+      resolveReplyTargets: vi
+        .fn()
+        .mockResolvedValue([{ sessionId: "session-1", voice: true, batch: true }]),
     });
     const deps = mockDeps({
       agentStore: mockAgentStore({
@@ -1979,7 +2242,7 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
         configuration: vi.fn().mockResolvedValue("configuration"),
       },
       voiceResolver: mockVoiceResolver(mockVoiceBundle({ tts })),
-      deliveryRouter: mockDeliveryRouter({ prepare: vi.fn().mockResolvedValue(handle) }),
+      deliveryRouter: router,
       transportStore: mockTransportStore({
         getVoiceMaxReplyChars: vi.fn().mockResolvedValue(700),
       }),
@@ -1990,7 +2253,11 @@ describe("handle-message — turn inputs frozen across re-invocations", () => {
     expect(deps.promptSource.assemble).toHaveBeenCalled();
     expect(turnContextSent(deps)).toContain("Reply modality: voice");
     expect(tts.tts).toHaveBeenCalledTimes(1);
-    expect(handle.deliverVoice).toHaveBeenCalledTimes(1);
+    expect(router.sendToSession).toHaveBeenCalledWith(
+      "session-1",
+      { kind: "voice", audio: { audio: Buffer.from([1]), mediaType: "audio/ogg" } },
+      { messageId: "msg-1" },
+    );
   });
 });
 

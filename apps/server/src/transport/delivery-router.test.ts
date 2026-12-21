@@ -1,6 +1,8 @@
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../llm/types.js";
+import { logger } from "../logger.js";
+import { expectOk } from "../test/assertions.js";
 import {
   fakeRunInTx,
   mockAdapter,
@@ -8,6 +10,7 @@ import {
   mockStreamingAdapter,
   mockTransportStore,
 } from "../test/factories.js";
+import { renderTelegramHtml } from "./adapters/telegram/render.js";
 import {
   type AdapterEntry,
   createDeliveryRouter,
@@ -38,7 +41,7 @@ function session(
 function ctx(overrides?: Partial<RoutingContext>): RoutingContext {
   return {
     conversationId: "conv-1",
-    runId: "run-1",
+    streamKey: "run-1",
     isPrivate: true,
     routing: { kind: "reply", inboundIds: ["inb-1"] },
     ...overrides,
@@ -82,9 +85,25 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("full response");
+    await delivery.deliverBatch("full response", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "full response");
+  });
+
+  it("passes deliverBatch's context to each batch adapter", async () => {
+    const batch = mockAdapter();
+    const router = createDeliveryRouter({
+      runInTx: fakeRunInTx,
+      adapters: new Map([["ch-1", { adapter: batch }]]),
+      transportStore: mockTransportStore({
+        getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-1")]),
+      }),
+    });
+    const delivery = await router.prepare(ctx());
+
+    await delivery.deliverBatch("full response", { messageId: "m-1" });
+
+    expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "full response", { messageId: "m-1" });
   });
 
   it("partitions mixed adapters correctly", async () => {
@@ -109,7 +128,7 @@ describe("createDeliveryRouter", () => {
     const delivery = await router.prepare(ctx());
 
     await delivery.push(textDelta);
-    await delivery.deliverBatch("full response");
+    await delivery.deliverBatch("full response", null);
 
     // Streaming adapter got push, not deliver
     expect(handle.push).toHaveBeenCalledWith(textDelta);
@@ -134,7 +153,7 @@ describe("createDeliveryRouter", () => {
     await delivery.push(textDelta);
     await delivery.finish();
     await delivery.abort("error");
-    await delivery.deliverBatch("content");
+    await delivery.deliverBatch("content", null);
   });
 
   it("calls abort on all stream handles on error", async () => {
@@ -163,7 +182,7 @@ describe("createDeliveryRouter", () => {
     expect(handle2.abort).toHaveBeenCalledWith("LLM failed");
   });
 
-  it("passes runId to openStream for retry dedup", async () => {
+  it("passes the stream key to openStream for retry dedup", async () => {
     const streaming = mockStreamingAdapter();
     const adapters = new Map([["ch-1", { adapter: streaming }]]);
     const transportStore = mockTransportStore({
@@ -175,7 +194,7 @@ describe("createDeliveryRouter", () => {
       adapters,
       transportStore,
     });
-    await router.prepare(ctx({ runId: "run-abc" }));
+    await router.prepare(ctx({ streamKey: "run-abc" }));
 
     expect(streaming.openStream).toHaveBeenCalledWith("addr-s1", "run-abc", undefined);
   });
@@ -196,7 +215,7 @@ describe("createDeliveryRouter", () => {
     // No errors, just no-ops
     await delivery.push(textDelta);
     await delivery.finish();
-    await delivery.deliverBatch("content");
+    await delivery.deliverBatch("content", null);
   });
 
   it("asks getSourceSessions for the sessions of the turn's inbounds", async () => {
@@ -236,7 +255,7 @@ describe("createDeliveryRouter", () => {
     const delivery = await router.prepare(ctx({ isPrivate: true }));
 
     await delivery.push(textDelta);
-    await delivery.deliverBatch("response");
+    await delivery.deliverBatch("response", null);
 
     expect(handle.push).toHaveBeenCalledWith(textDelta);
     expect(batch.deliver).toHaveBeenCalledWith("addr-s2", "response");
@@ -260,7 +279,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx({ isPrivate: false }));
 
-    await delivery.deliverBatch("response");
+    await delivery.deliverBatch("response", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "response");
     // getReceiveAllSessions should not even be called
@@ -284,7 +303,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx({ isPrivate: true }));
 
-    await delivery.deliverBatch("response");
+    await delivery.deliverBatch("response", null);
 
     // Should deliver once, not twice
     expect(batch.deliver).toHaveBeenCalledTimes(1);
@@ -305,7 +324,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("**rendered**");
+    await delivery.deliverBatch("**rendered**", null);
 
     expect(renderOutput).toHaveBeenCalledWith("**rendered**");
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
@@ -328,7 +347,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("plain markdown");
+    await delivery.deliverBatch("plain markdown", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "plain markdown");
   });
@@ -398,8 +417,8 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png" }];
-    await delivery.deliverBatch("text", images);
+    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png", path: "generated/a.png" }];
+    await delivery.deliverBatch("text", null, images);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "<b>text</b>",
@@ -422,8 +441,8 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png" }];
-    await delivery.deliverBatch("plain text", images);
+    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png", path: "generated/a.png" }];
+    await delivery.deliverBatch("plain text", null, images);
 
     // No renderOutput → normally raw string, but images require a RenderedMessage wrapper
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
@@ -446,7 +465,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("plain text");
+    await delivery.deliverBatch("plain text", null);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", "plain text");
   });
@@ -469,7 +488,7 @@ describe("createDeliveryRouter", () => {
     const documents = [
       { data: Buffer.from("body"), mediaType: "text/markdown", name: "report.md" },
     ];
-    await delivery.deliverBatch("text", undefined, documents);
+    await delivery.deliverBatch("text", null, undefined, documents);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "<b>text</b>",
@@ -495,7 +514,7 @@ describe("createDeliveryRouter", () => {
     const documents = [
       { data: Buffer.from("body"), mediaType: "text/markdown", name: "report.md" },
     ];
-    await delivery.deliverBatch("plain text", undefined, documents);
+    await delivery.deliverBatch("plain text", null, undefined, documents);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "plain text",
@@ -517,11 +536,11 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png" }];
+    const images = [{ data: Buffer.from([1, 2]), mediaType: "image/png", path: "generated/a.png" }];
     const documents = [
       { data: Buffer.from("body"), mediaType: "text/markdown", name: "report.md" },
     ];
-    await delivery.deliverBatch("plain text", images, documents);
+    await delivery.deliverBatch("plain text", null, images, documents);
 
     expect(batch.deliver).toHaveBeenCalledWith("addr-s1", {
       text: "plain text",
@@ -565,98 +584,384 @@ describe("createDeliveryRouter", () => {
       expect(delivery.canDeliverVoice()).toBe(true);
     });
 
-    it("deliverVoice() fans out to every voice-capable session", async () => {
-      const a = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
-      const b = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
-      const c = mockAdapter(); // no sendVoice — must be skipped
-      const adapters = new Map<string, any>([
-        ["ch-a", { adapter: a }],
-        ["ch-b", { adapter: b }],
-        ["ch-c", { adapter: c }],
-      ]);
-      const transportStore = mockTransportStore({
-        getSourceSessions: vi
-          .fn()
-          .mockResolvedValue([session("s1", "ch-a"), session("s2", "ch-b"), session("s3", "ch-c")]),
-      });
-
-      const router = createDeliveryRouter({
-        runInTx: fakeRunInTx,
-        adapters,
-        transportStore,
-      });
-      const delivery = await router.prepare(ctx());
-
-      const audio = { audio: Buffer.from([1, 2, 3]), mediaType: "audio/ogg" };
-      await delivery.deliverVoice(audio);
-
-      expect(a.sendVoice).toHaveBeenCalledWith("addr-s1", audio);
-      expect(b.sendVoice).toHaveBeenCalledWith("addr-s2", audio);
-      // c has no sendVoice — nothing called for it
-    });
-
-    it("StreamingAdapter that also implements sendVoice gets BOTH stream and voice fan-out", async () => {
-      // Production-shaped: Telegram is a StreamingAdapter that also
-      // implements sendVoice. The router's partition loop must put it in
-      // streamHandles (for text edits) AND voiceTargets (for TTS clips)
-      // — this is the realistic single-channel voice flow.
+    it("StreamingAdapter that also implements sendVoice streams and counts as voice-capable", async () => {
       const handle = mockStreamHandle();
-      const sendVoice = vi.fn().mockResolvedValue(undefined);
       const streamingWithVoice = mockStreamingAdapter({
         openStream: vi.fn().mockResolvedValue(handle),
-        sendVoice,
+        sendVoice: vi.fn().mockResolvedValue(undefined),
       });
       const adapters = new Map([["ch-tg", { adapter: streamingWithVoice }]]);
       const transportStore = mockTransportStore({
         getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-tg")]),
       });
 
-      const router = createDeliveryRouter({
-        runInTx: fakeRunInTx,
-        adapters,
-        transportStore,
-      });
+      const router = createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
       const delivery = await router.prepare(ctx());
 
-      // Streaming side gets text events.
       await delivery.push(textDelta);
-      await delivery.finish();
       expect(handle.push).toHaveBeenCalledWith(textDelta);
-      expect(handle.finish).toHaveBeenCalled();
-
-      // Voice side picks up the same session.
+      expect(delivery.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: true, mediaSent: [] },
+      ]);
       expect(delivery.canDeliverVoice()).toBe(true);
-      const audio = { audio: Buffer.from([1, 2, 3]), mediaType: "audio/ogg" };
-      await delivery.deliverVoice(audio);
-      expect(sendVoice).toHaveBeenCalledWith("addr-s1", audio);
     });
+  });
 
-    it("deliverVoice() swallows per-session errors so one failure doesn't block others", async () => {
-      const failing = mockAdapter({
-        sendVoice: vi.fn().mockRejectedValue(new Error("rate-limited")),
-      });
-      const ok = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
-      const adapters = new Map<string, any>([
-        ["ch-fail", { adapter: failing }],
-        ["ch-ok", { adapter: ok }],
+  describe("streamCoverage", () => {
+    /** A router over one stream session `s1`, whose adapter hands out `handles` in turn. */
+    function streamRouter(...handles: StreamHandle[]) {
+      const openStream = vi.fn();
+      for (const handle of handles) openStream.mockResolvedValueOnce(handle);
+      const adapters = new Map<string, AdapterEntry>([
+        ["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }],
+        ["ch-batch", { adapter: mockAdapter() }],
       ]);
       const transportStore = mockTransportStore({
         getSourceSessions: vi
           .fn()
-          .mockResolvedValue([session("s1", "ch-fail"), session("s2", "ch-ok")]),
+          .mockResolvedValue([session("s1", "ch-stream"), session("s2", "ch-batch")]),
       });
+      return createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+    }
 
-      const router = createDeliveryRouter({
-        runInTx: fakeRunInTx,
-        adapters,
-        transportStore,
-      });
+    it("names the stream sessions, not the batch targets, carrying nothing before content", async () => {
+      const router = streamRouter(mockStreamHandle());
       const delivery = await router.prepare(ctx());
 
-      const audio = { audio: Buffer.from([]), mediaType: "audio/ogg" };
-      await delivery.deliverVoice(audio);
+      await delivery.push({ type: "status", message: "thinking" });
+      await delivery.push({ type: "text_delta", text: "" });
 
-      expect(ok.sendVoice).toHaveBeenCalledWith("addr-s2", audio);
+      expect(delivery.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, mediaSent: [] },
+      ]);
+    });
+
+    it("carries a session whose handle received content, across the key's prepares", async () => {
+      const handle = mockStreamHandle();
+      const router = streamRouter(handle, handle);
+
+      await (await router.prepare(ctx())).push(textDelta);
+      const later = await router.prepare(ctx());
+
+      expect(later.streamCoverage()).toEqual([{ sessionId: "s1", carried: true, mediaSent: [] }]);
+    });
+
+    it("carries nothing on a handle that replaced an earlier one, or whose push failed", async () => {
+      const router = streamRouter(
+        mockStreamHandle(),
+        mockStreamHandle({ push: vi.fn().mockResolvedValue(err("chat not found")) }),
+        mockStreamHandle(),
+      );
+      await (await router.prepare(ctx())).push(textDelta);
+
+      const failing = await router.prepare(ctx());
+      await failing.push(textDelta);
+      expect(failing.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, mediaSent: [] },
+      ]);
+
+      const fresh = await router.prepare(ctx());
+      await fresh.push(textDelta);
+      expect(fresh.streamCoverage()).toEqual([{ sessionId: "s1", carried: false, mediaSent: [] }]);
+    });
+
+    it("reports the media the session's handle says it sent", async () => {
+      const router = streamRouter(
+        mockStreamHandle({ sentMedia: vi.fn().mockReturnValue(["generated/a.png"]) }),
+      );
+      const delivery = await router.prepare(ctx());
+      await delivery.push({ type: "tool_result", name: "generate_image", output: "{}" });
+
+      expect(delivery.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: true, mediaSent: ["generated/a.png"] },
+      ]);
+    });
+
+    it("counts a replacing handle as carrying nothing even when it streamed the whole reply", async () => {
+      // An iteration retried after a failed push streams the full reply again on
+      // the new handle; the router can't tell that from a tail, so it is owed.
+      const router = streamRouter(
+        mockStreamHandle({ push: vi.fn().mockResolvedValue(err("chat not found")) }),
+        mockStreamHandle(),
+      );
+      await (await router.prepare(ctx())).push(textDelta);
+
+      const retried = await router.prepare(ctx());
+      await retried.push(textDelta);
+
+      expect(retried.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, mediaSent: [] },
+      ]);
+    });
+
+    it("keeps each stream key's coverage apart", async () => {
+      const router = streamRouter(mockStreamHandle(), mockStreamHandle());
+      await (await router.prepare(ctx({ streamKey: "run-a" }))).push(textDelta);
+
+      const other = await router.prepare(ctx({ streamKey: "run-b" }));
+
+      expect(other.streamCoverage()).toEqual([{ sessionId: "s1", carried: false, mediaSent: [] }]);
+    });
+
+    it("rebuilds an evicted stream key as uncovered, its handle still reporting its media", async () => {
+      const handles = new Map<string, StreamHandle>();
+      const openStream = vi.fn(async (_address: string, streamKey: string) => {
+        const handle =
+          handles.get(streamKey) ??
+          mockStreamHandle({ sentMedia: vi.fn().mockReturnValue([`generated/${streamKey}.png`]) });
+        handles.set(streamKey, handle);
+        return handle;
+      });
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }]]),
+        transportStore: mockTransportStore({
+          getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-stream")]),
+        }),
+      });
+      // 257 keys, one past the cap of 256: the first is evicted.
+      for (let run = 0; run <= 256; run++) {
+        await (await router.prepare(ctx({ streamKey: `run-${run}` }))).push(textDelta);
+      }
+
+      const last = await router.prepare(ctx({ streamKey: "run-256" }));
+      const first = await router.prepare(ctx({ streamKey: "run-0" }));
+
+      expect(last.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: true, mediaSent: ["generated/run-256.png"] },
+      ]);
+      expect(first.streamCoverage()).toEqual([
+        { sessionId: "s1", carried: false, mediaSent: ["generated/run-0.png"] },
+      ]);
+    });
+  });
+
+  describe("fenced streams", () => {
+    function fencedRouter() {
+      const handle = mockStreamHandle();
+      const openStream = vi.fn().mockResolvedValue(handle);
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-stream", { adapter: mockStreamingAdapter({ openStream }) }]]),
+        transportStore: mockTransportStore({
+          getSourceSessions: vi.fn().mockResolvedValue([session("s1", "ch-stream")]),
+        }),
+      });
+      return { router, handle, openStream };
+    }
+
+    it("prepareIteration opens the routing's handles under the stream key and pushes through them", async () => {
+      const { router, handle, openStream } = fencedRouter();
+
+      const iteration = expectOk(await router.prepareIteration(ctx(), { iteration: 1, lease: 11 }));
+      await iteration.push(textDelta);
+
+      expect(openStream).toHaveBeenCalledWith("addr-s1", "run-1", undefined);
+      expect(handle.push).toHaveBeenCalledWith(textDelta);
+    });
+
+    it("prepareAppend pushes through the routing's handles", async () => {
+      const { router, handle } = fencedRouter();
+
+      const append = expectOk(await router.prepareAppend(ctx()));
+      await append.push(textDelta);
+
+      expect(handle.push).toHaveBeenCalledWith(textDelta);
+    });
+
+    it("closeStream ends the key's handles and reports them", async () => {
+      const { router, handle } = fencedRouter();
+      expectOk(await router.prepareAppend(ctx()));
+
+      const closed = await router.closeStream("run-1", { kind: "finish" });
+
+      expect(handle.finish).toHaveBeenCalledTimes(1);
+      expect(closed.sessions.map(({ sessionId }) => sessionId)).toEqual(["s1"]);
+    });
+  });
+
+  describe("resolveReplyTargets", () => {
+    it("names the routing's sessions with their voice and batch capability, skipping unknown adapters", async () => {
+      const adapters = new Map<string, AdapterEntry>([
+        ["ch-voice", { adapter: mockStreamingAdapter({ sendVoice: vi.fn() }) }],
+        ["ch-text", { adapter: mockAdapter() }],
+      ]);
+      const transportStore = mockTransportStore({
+        getSourceSessions: vi
+          .fn()
+          .mockResolvedValue([
+            session("s1", "ch-voice"),
+            session("s2", "ch-text"),
+            session("s3", "ch-gone"),
+          ]),
+        getReceiveAllSessions: vi.fn().mockResolvedValue([session("s2", "ch-text", "all")]),
+      });
+
+      const router = createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+      const targets = await router.resolveReplyTargets(ctx());
+
+      expect(targets).toEqual([
+        { sessionId: "s1", voice: true, batch: false },
+        { sessionId: "s2", voice: false, batch: true },
+      ]);
+    });
+
+    it("rejects broadcast routing on a non-private conversation", async () => {
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map(),
+        transportStore: mockTransportStore(),
+      });
+
+      await expect(
+        router.resolveReplyTargets(ctx({ isPrivate: false, routing: { kind: "broadcast" } })),
+      ).rejects.toThrow("broadcast routing is not allowed");
+    });
+  });
+
+  describe("sendToSession", () => {
+    const audio = { audio: Buffer.from([1, 2, 3]), mediaType: "audio/ogg" };
+    const image = { data: Buffer.from([9]), mediaType: "image/png", path: "generated/a.png" };
+
+    function routerFor(entry: AdapterEntry | undefined, found: Session | null) {
+      const adapters = new Map<string, AdapterEntry>(entry === undefined ? [] : [["ch-1", entry]]);
+      const transportStore = mockTransportStore({
+        getSession: vi.fn().mockResolvedValue(found ?? undefined),
+      });
+      return createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
+    }
+
+    it("sends the text and its media, rendered, through the session's batch deliver", async () => {
+      const adapter = mockAdapter();
+      const router = routerFor(
+        { adapter, renderOutput: (markdown) => ({ text: `<${markdown}>` }) },
+        session("s1", "ch-1"),
+      );
+
+      const sent = await router.sendToSession(
+        "s1",
+        { kind: "text", content: "hi", images: [image] },
+        null,
+      );
+
+      expect(sent.isOk()).toBe(true);
+      expect(adapter.deliver).toHaveBeenCalledWith("addr-s1", { text: "<hi>", images: [image] });
+    });
+
+    it("passes the delivery context to deliver and sendVoice, and none for a notice", async () => {
+      const deliver = vi.fn().mockResolvedValue(undefined);
+      const sendVoice = vi.fn().mockResolvedValue(undefined);
+      const router = routerFor(
+        { adapter: mockAdapter({ deliver, sendVoice }) },
+        session("s1", "ch-1"),
+      );
+      const context = { messageId: "m-1" };
+
+      await router.sendToSession("s1", { kind: "text", content: "hi" }, context);
+      await router.sendToSession("s1", { kind: "voice", audio }, context);
+      await router.sendToSession("s1", { kind: "text", content: "note" }, null);
+
+      expect(deliver.mock.calls).toEqual([
+        ["addr-s1", "hi", context],
+        ["addr-s1", "note"],
+      ]);
+      expect(sendVoice.mock.calls).toEqual([["addr-s1", audio, context]]);
+    });
+
+    it("sends the voice clip through the session's sendVoice", async () => {
+      const sendVoice = vi.fn().mockResolvedValue(undefined);
+      const router = routerFor(
+        { adapter: mockStreamingAdapter({ sendVoice }) },
+        session("s1", "ch-1"),
+      );
+
+      expect((await router.sendToSession("s1", { kind: "voice", audio }, null)).isOk()).toBe(true);
+      expect(sendVoice).toHaveBeenCalledWith("addr-s1", audio);
+    });
+
+    it.each([
+      ["no session", undefined, null, { kind: "text", content: "hi" }],
+      ["no adapter", undefined, session("s1", "ch-1"), { kind: "text", content: "hi" }],
+      [
+        "an adapter without batch deliver",
+        { adapter: mockStreamingAdapter() },
+        session("s1", "ch-1"),
+        { kind: "text", content: "hi" },
+      ],
+      [
+        "an adapter without sendVoice",
+        { adapter: mockAdapter() },
+        session("s1", "ch-1"),
+        { kind: "voice", audio },
+      ],
+    ] as const)("refuses for %s", async (_label, entry, found, outbound) => {
+      const router = routerFor(entry, found);
+
+      expect(await router.sendToSession("s1", outbound, null)).toEqual(err({ kind: "refused" }));
+    });
+
+    it("refuses a session closed since the reply was planned, calling no adapter", async () => {
+      const adapter = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
+      const router = routerFor({ adapter }, { ...session("s1", "ch-1"), status: "closed" });
+
+      expect(await router.sendToSession("s1", { kind: "text", content: "hi" }, null)).toEqual(
+        err({ kind: "refused" }),
+      );
+      expect(await router.sendToSession("s1", { kind: "voice", audio }, null)).toEqual(
+        err({ kind: "refused" }),
+      );
+      expect(adapter.deliver).not.toHaveBeenCalled();
+      expect(adapter.sendVoice).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "an inline image alone, under Telegram's renderer",
+        renderTelegramHtml,
+        "![alt](https://img.png)",
+      ],
+      ["whitespace, under Telegram's renderer", renderTelegramHtml, "  \n\t "],
+      ["no text, unrendered", undefined, ""],
+    ] as const)(
+      "sends nothing for a text part that renders to nothing: %s",
+      async (_label, renderOutput, content) => {
+        const adapter = mockAdapter();
+        const router = routerFor(
+          { adapter, ...(renderOutput !== undefined && { renderOutput }) },
+          session("s1", "ch-1"),
+        );
+
+        expect(await router.sendToSession("s1", { kind: "text", content }, null)).toEqual(
+          err({ kind: "nothing_to_send" }),
+        );
+        expect(adapter.deliver).not.toHaveBeenCalled();
+      },
+    );
+
+    it("sends a part with no text but an attachment", async () => {
+      const adapter = mockAdapter();
+      const router = routerFor(
+        { adapter, renderOutput: renderTelegramHtml },
+        session("s1", "ch-1"),
+      );
+
+      const sent = await router.sendToSession(
+        "s1",
+        { kind: "text", content: "", images: [image] },
+        null,
+      );
+
+      expect(sent.isOk()).toBe(true);
+      expect(adapter.deliver).toHaveBeenCalledOnce();
+    });
+
+    it("rejects when the adapter fails, for the caller's retry", async () => {
+      const adapter = mockAdapter({ deliver: vi.fn().mockRejectedValue(new Error("down")) });
+      const router = routerFor({ adapter }, session("s1", "ch-1"));
+
+      await expect(
+        router.sendToSession("s1", { kind: "text", content: "hi" }, null),
+      ).rejects.toThrow("down");
     });
   });
 
@@ -893,7 +1198,7 @@ describe("createDeliveryRouter", () => {
         transportStore,
       });
       const delivery = await router.prepare(ctx({ routing: { kind: "broadcast" } }));
-      await delivery.deliverBatch("morning briefing");
+      await delivery.deliverBatch("morning briefing", null);
 
       expect(transportStore.getActiveSessionsForConversation).toHaveBeenCalledWith(
         expect.anything(),
@@ -924,7 +1229,7 @@ describe("createDeliveryRouter", () => {
       const delivery = await router.prepare(
         ctx({ routing: { kind: "broadcast" }, isPrivate: true }),
       );
-      await delivery.deliverBatch("hello");
+      await delivery.deliverBatch("hello", null);
 
       expect(batch1.deliver).toHaveBeenCalledWith("addr-s1", "hello");
       expect(batch2.deliver).toHaveBeenCalledWith("addr-s-web", "hello");
@@ -1020,6 +1325,35 @@ describe("createDeliveryRouter", () => {
       expect(ok.deliver).toHaveBeenCalledWith("addr-s2", "we hit an error");
     });
 
+    it("logs a failed deliver's statement error as its SQLSTATE, not the parameters it quotes", async () => {
+      const error = vi.spyOn(logger, "error").mockImplementation(() => logger);
+      const failing = mockAdapter({
+        deliver: vi.fn().mockRejectedValue(
+          Object.assign(new Error("Failed query: insert\nparams: secret notice text,client/main"), {
+            query: "insert",
+            params: ["secret notice text", "client/main"],
+            cause: Object.assign(new Error("deadlock"), { code: "40P01" }),
+          }),
+        ),
+      });
+      const transportStore = mockTransportStore({
+        getActiveSessionsForConversation: vi.fn().mockResolvedValue([session("s1", "ch-1")]),
+      });
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-1", { adapter: failing }]]),
+        transportStore,
+      });
+
+      await router.notifyConversation("conv-1", "secret notice text");
+
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        { err: { name: "Error", code: "40P01" }, conversationId: "conv-1", channelId: "ch-1" },
+        "notifyConversation: deliver failed",
+      );
+      error.mockRestore();
+    });
+
     it("is a no-op when there are no active sessions", async () => {
       const transportStore = mockTransportStore({
         getActiveSessionsForConversation: vi.fn().mockResolvedValue([]),
@@ -1054,7 +1388,7 @@ describe("createDeliveryRouter", () => {
     });
     const delivery = await router.prepare(ctx());
 
-    await delivery.deliverBatch("**hi**");
+    await delivery.deliverBatch("**hi**", null);
 
     // Telegram gets rendered HTML
     expect(telegramAdapter.deliver).toHaveBeenCalledWith("addr-s1", {

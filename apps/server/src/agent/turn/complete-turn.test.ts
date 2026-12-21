@@ -3,10 +3,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
-import { seedConversation } from "../../test/agent-store-fixtures.js";
+import { seedConversation, seedSession } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { inboundMessages } from "../../transport/store/schema.js";
+import { DrizzleTransportStore } from "../../transport/store/index.js";
+import { inboundMessages, replyDeliveries } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, messages, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
@@ -90,13 +91,19 @@ function deps() {
       runInTx: tx,
       turnStore: agentStore,
       transcriptStore: agentStore,
-      owedEvents: new DrizzleOwedEventStore(),
+      deliveryStore: new DrizzleTransportStore(),
       relay,
+      owedEvents: new DrizzleOwedEventStore(),
     },
   };
 }
 
-function args(conv: Seeded, turnId: string, cursor: string) {
+function args(
+  conv: Seeded,
+  turnId: string,
+  cursor: string,
+  rows: Parameters<typeof completeTurn>[1]["deliveries"]["rows"],
+) {
   return {
     conversationId: conv.conversationId,
     turnId,
@@ -106,6 +113,7 @@ function args(conv: Seeded, turnId: string, cursor: string) {
       lastMessageOutputTokens: 1,
       messages: [{ role: "assistant" as const, content: "reply" }],
     }),
+    deliveries: { ownerWorkflowId: "run-1", rows },
   };
 }
 
@@ -118,7 +126,7 @@ describe("completeTurn", () => {
     const turnId = await admit(conv, "run-1");
     const { deps: d, relay } = deps();
 
-    const outcome = (await completeTurn(d, args(conv, turnId, row)))._unsafeUnwrap();
+    const outcome = (await completeTurn(d, args(conv, turnId, row, [])))._unsafeUnwrap();
 
     assertKind(outcome, "completed");
     expect(outcome.clearedCooldownEpoch).toBe(epoch);
@@ -145,7 +153,7 @@ describe("completeTurn", () => {
     await coolDown(conv, newer);
     const { deps: d } = deps();
 
-    const outcome = (await completeTurn(d, args(conv, turnId, row)))._unsafeUnwrap();
+    const outcome = (await completeTurn(d, args(conv, turnId, row, [])))._unsafeUnwrap();
 
     assertKind(outcome, "completed");
     expect(outcome.clearedCooldownEpoch).toBeNull();
@@ -169,7 +177,7 @@ describe("completeTurn", () => {
     );
     const { deps: d, relay } = deps();
 
-    await completeTurn(d, args(conv, turnId, row));
+    await completeTurn(d, args(conv, turnId, row, []));
 
     const [owed] = await db.select().from(owedEvents);
     expect(owed).toMatchObject({
@@ -189,25 +197,71 @@ describe("completeTurn", () => {
     expect(relay.wake).toHaveBeenCalledOnce();
   });
 
+  it("records the reply's delivery rows on the reply, with their owner", async () => {
+    const conv = await seedConversation(tx);
+    const row = await scheduledInbound(conv);
+    const turnId = await admit(conv, "run-1");
+    const session = await seedSession(tx, conv.conversationId);
+    const { deps: d } = deps();
+
+    const outcome = (
+      await completeTurn(
+        d,
+        args(conv, turnId, row, [
+          { sessionId: session, part: "text", status: "streamed" },
+          { sessionId: session, part: "voice", status: "owed" },
+        ]),
+      )
+    )._unsafeUnwrap();
+
+    assertKind(outcome, "completed");
+    const recorded = await db
+      .select({
+        replyMessageId: replyDeliveries.replyMessageId,
+        ownerWorkflowId: replyDeliveries.ownerWorkflowId,
+        part: replyDeliveries.part,
+        status: replyDeliveries.status,
+      })
+      .from(replyDeliveries);
+    expect(recorded).toEqual([
+      {
+        replyMessageId: outcome.replyMessageId,
+        ownerWorkflowId: "run-1",
+        part: "text",
+        status: "streamed",
+      },
+      {
+        replyMessageId: outcome.replyMessageId,
+        ownerWorkflowId: "run-1",
+        part: "voice",
+        status: "owed",
+      },
+    ]);
+  });
+
   it("returns the stored reply on a re-run after the commit, writing nothing", async () => {
     const conv = await seedConversation(tx);
     const row = await scheduledInbound(conv);
     const turnId = await admit(conv, "run-1");
+    const session = await seedSession(tx, conv.conversationId);
+    const rows = [{ sessionId: session, part: "text", status: "owed" }] as const;
     const { deps: d } = deps();
-    const first = (await completeTurn(d, args(conv, turnId, row)))._unsafeUnwrap();
+    const first = (await completeTurn(d, args(conv, turnId, row, rows)))._unsafeUnwrap();
     assertKind(first, "completed");
 
-    const rerun = (await completeTurn(d, args(conv, turnId, row)))._unsafeUnwrap();
+    const rerun = (await completeTurn(d, args(conv, turnId, row, rows)))._unsafeUnwrap();
 
     expect(rerun).toEqual({ kind: "already_completed", replyMessageId: first.replyMessageId });
-    // The user row and one reply.
+    // The user row and one reply, and one delivery row.
     expect(await db.select().from(messages)).toHaveLength(2);
+    expect(await db.select().from(replyDeliveries)).toHaveLength(1);
   });
 
   it("writes nothing for a turn that failed, and says so", async () => {
     const conv = await seedConversation(tx);
     const row = await scheduledInbound(conv);
     const turnId = await admit(conv, "run-1");
+    const session = await seedSession(tx, conv.conversationId);
     await tx(async (trx) => {
       const locked = expectDefined(
         await agentStore.lockConversationForTurn(trx, conv.conversationId),
@@ -217,9 +271,13 @@ describe("completeTurn", () => {
     });
     const { deps: d } = deps();
 
-    const outcome = await completeTurn(d, args(conv, turnId, row));
+    const outcome = await completeTurn(
+      d,
+      args(conv, turnId, row, [{ sessionId: session, part: "text", status: "owed" }]),
+    );
 
     expect(outcome._unsafeUnwrapErr()).toEqual({ kind: "turn_failed" });
+    expect(await db.select().from(replyDeliveries)).toEqual([]);
     const rows = await db.select().from(messages);
     expect(rows.map((row) => row.role)).toEqual(["user"]);
     const [inbound] = await db.select().from(inboundMessages);

@@ -1,47 +1,44 @@
 /**
- * Integration test for `runCodingVerify` (slice 4.0h orchestrator).
+ * `coding-task-verify` with its real activities on the dev server, against
+ * the file's database:
+ * - **Real `git push`** to a Gitea container: the askpass helper hands the
+ *   PAT to git over HTTPS, and the commit is signed with a real key.
+ * - **A scoped octokit fake** for the PR calls (`pulls.list`, `create`,
+ *   `get`): Gitea's API is not GitHub's. A created PR's head is the branch's
+ *   tip on Gitea.
+ * - **A host-exec sandbox**: the "container" runs `git` and `bash` on the
+ *   host, `/workspace` mapped to the test's worktree and the askpass dir's
+ *   container path to its host path.
  *
- * Layered approach (chosen over real-GitHub-account testing — see
- * slice4-plan.md decision in 4.0i):
- * - **Real `git push`** against a Gitea container started via testcontainers.
- *   Exercises the full git-over-HTTPS auth path: askpass helper → PAT →
- *   Gitea accepting the new branch.
- * - **Scoped fetch interceptor** for octokit (mirroring `src/test/fal-mock.ts`
- *   — no global `globalThis.fetch` patching, so other SDKs stay untouched).
- *   Captures the `pulls.create` payload, returns a canned response, returns
- *   503 for any unexpected URL.
- * - **PGlite** for the coding store — keeps the test self-contained without
- *   the integration tier's full Postgres boot.
- * - **Fake sandbox** that spawns real `git` / `bash` on the host with the
- *   askpass dir provisioned at the same path inside and outside the
- *   "container" (no path translation needed).
- *
- * Asserts:
- *   (a) Happy path — verify passes → branch pushed to Gitea → PR opened →
- *       status reaches `pr_open`, `pr_metadata` populated.
- *   (c) Cleanup — branch is deleted from Gitea after the assert (kept the
- *       fixture repo idempotent across re-runs).
- *   (d) Failure path — failing verify command surfaces `status=failed`,
- *       no branch is pushed.
+ * Pins: a passing suite pushes, opens the PR and parks at `pr_open` with its
+ * events owed; a failing one fails the task, pushes nothing and salvages the
+ * tree; a Cancel during the suite stops it within the watch's poll.
  */
 
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { Octokit } from "@octokit/rest";
-import { ok } from "neverthrow";
+import { sql as dsql, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { err, ok } from "neverthrow";
+import postgres from "postgres";
 import type { StartedTestContainer } from "testcontainers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { z } from "zod";
-import type { Database, Transactor } from "../../db/index.js";
+import * as schema from "../../db/schemas.js";
+import { type Transactor, transactor } from "../../db/transactor.js";
+import { buildCodingTaskCliDoneEvent } from "../../inngest/events.js";
+import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type {
   ExecStreamingHandle,
   SandboxClient,
   SandboxSession,
+  SandboxSessionState,
   SessionSpec,
 } from "../../sandbox/index.js";
 import {
@@ -51,9 +48,12 @@ import {
 } from "../../secrets/github.js";
 import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { owedEvents } from "../../temporal/store/schema.js";
+import { type FlowHarness, startFlowHarness, until } from "../../temporal/test/harness.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { idlePresubmitDeps, parkCodingTaskAt } from "../../test/coding-fixtures.js";
-import { makeStepRun, makeStepSendEvent } from "../../test/factories.js";
 import {
   createGiteaRepo,
   deleteGiteaBranch,
@@ -63,134 +63,108 @@ import {
   type StartedGitea,
   startGiteaContainer,
 } from "../../test/gitea.js";
-import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { type CodingBackend, DrizzleCodingStore } from "./store/index.js";
-import { runCodingVerify, type VerifyOrchestratorDeps } from "./verify-orchestrator.js";
+import { fileDatabaseUrl } from "../../test/integration-file.js";
+import type { CodingBackend } from "./backend.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
+import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
+import { DrizzleCodingStore } from "./store/index.js";
+import { type CodingTaskActivityDeps, createCodingTaskActivities } from "./task-activities.js";
+import { codingTaskFunctions } from "./task-functions.js";
+import { TASK_WATCH_INTERVAL_MS } from "./task-watch.js";
+import type { TeardownDeps } from "./teardown.js";
 
 const execFileP = promisify(execFile);
-
-const stepRun = makeStepRun();
-
-// --- Gitea bootstrap ─────────────────────────────────────────────────
 
 const GITEA_REPO = "fixture";
 const GITEA_DEFAULT_BRANCH = "main";
 
 let giteaContainer: StartedTestContainer | undefined;
-let gitea: StartedGitea | undefined;
-let giteaUrl: string;
+let gitea: StartedGitea;
 let giteaPat: string;
-
-async function setUpGitea(): Promise<{ url: string; pat: string }> {
-  giteaContainer = await startGiteaContainer();
-  const started = await initGitea(giteaContainer);
-  gitea = started;
-  await createGiteaRepo(started, {
-    name: GITEA_REPO,
-    autoInit: true,
-    defaultBranch: GITEA_DEFAULT_BRANCH,
-  });
-  return { url: started.url, pat: started.token };
-}
-
-// --- Octokit scoped fetch ────────────────────────────────────────────
-
-interface CapturedPullsCreate {
-  body: Record<string, unknown>;
-  headers: Headers;
-}
-
-function makeOctokitFactory(opts: {
-  capture: CapturedPullsCreate[];
-  /** When set, the mock returns this status + JSON instead of a 201 success. */
-  fail?: { status: number; message: string };
-}): (pat: string) => Octokit {
-  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (!url.includes("/repos/") || !url.endsWith("/pulls")) {
-      // Strict — anything we didn't anticipate must be a misconfiguration.
-      return new Response(`scoped octokit fetch: unexpected url ${url}`, { status: 503 });
-    }
-
-    const headers = new Headers(init?.headers);
-    const bodyText = typeof init?.body === "string" ? init.body : "";
-    const body = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
-    opts.capture.push({ body, headers });
-
-    if (opts.fail) {
-      return new Response(JSON.stringify({ message: opts.fail.message }), {
-        status: opts.fail.status,
-        headers: { "content-type": "application/json" },
-      });
-    }
-
-    return new Response(
-      JSON.stringify({
-        html_url: `https://github.example/owner/repo/pull/1`,
-        number: 1,
-      }),
-      { status: 201, headers: { "content-type": "application/json" } },
-    );
-  };
-
-  return (pat: string) =>
-    ({
-      pulls: {
-        create: async (params: Record<string, unknown>) => {
-          const url = `https://api.github.com/repos/${params.owner}/${params.repo}/pulls`;
-          const resp = await fetchImpl(url, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${pat}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(params),
-          });
-          if (resp.status >= 400) {
-            const body = await resp.json();
-            throw Object.assign(new Error((body as { message: string }).message), {
-              status: resp.status,
-              // Mark as RequestError-shaped so `error instanceof RequestError`
-              // checks in `runOpenPr` recognise it; we don't actually
-              // import the constructor here to keep this fixture loose.
-              name: "HttpError",
-            });
-          }
-          return { data: await resp.json() };
-        },
-      },
-    }) as unknown as Octokit;
-}
-
-// --- Fake sandbox that spawns on host ────────────────────────────────
-
+let flow: FlowHarness;
+let pg: ReturnType<typeof postgres>;
+let runInTx: Transactor;
+const store = new DrizzleCodingStore();
 const HOST_ASKPASS_BASE = mkdtempSync(join(tmpdir(), "cogmo-int-askpass-"));
+const SCRATCH_ROOT = mkdtempSync(join(tmpdir(), "cogmo-int-scratch-"));
 
-/**
- * Fake `Sandbox` whose `exec` runs commands on the host. The askpass mount
- * is reflected as-is — we set `containerDir = hostDir` in `provisionAskpass`'s
- * input so the orchestrator's env-thread code (`GIT_ASKPASS=<containerDir>/helper`)
- * resolves to a real host path that `git` can execute. Same trick keeps the
- * signing-key path valid.
- */
-function fakeSandbox(opts: { worktreePath: string }): {
-  sandbox: SandboxClient;
-  createCalls: SessionSpec[];
-  stopCalls: string[];
-} {
-  const createCalls: SessionSpec[] = [];
-  const stopCalls: string[] = [];
-  let lastSpec: SessionSpec | null = null;
+/** The test's worktree and scratch root; the sandbox and the deps read them per call. */
+let worktreePath: string;
+let workspaceRoot: string;
 
-  function rewrite(s: string, hostDir: string, containerDir: string): string {
-    return s.split(containerDir).join(hostDir);
-  }
+// --- Octokit scoped fake ─────────────────────────────────────────────
 
+interface FakePr {
+  number: number;
+  head: string;
+  sha: string;
+  base: string;
+}
+
+/** PR bodies `pulls.create` received, for the test to read. */
+const createdBodies: Array<Record<string, unknown>> = [];
+let prs: FakePr[] = [];
+
+function fakeOctokit(): Octokit {
+  const view = (pr: FakePr) => ({
+    number: pr.number,
+    html_url: `https://github.example/${GITEA_USER}/${GITEA_REPO}/pull/${pr.number}`,
+    created_at: "2026-12-21T10:00:00Z",
+    head: { ref: pr.head, sha: pr.sha, repo: { full_name: `${GITEA_USER}/${GITEA_REPO}` } },
+    base: { ref: pr.base },
+  });
+  const octokit = {
+    pulls: {
+      list: async (params: { head: string; base: string }) => ({
+        data: prs
+          .filter((pr) => `${GITEA_USER}:${pr.head}` === params.head && pr.base === params.base)
+          .map(view),
+      }),
+      create: async (params: Record<string, unknown> & { head: string; base: string }) => {
+        createdBodies.push(params);
+        const sha = expectDefined(
+          await giteaBranchSha(gitea, GITEA_REPO, params.head),
+          "the pushed branch",
+        );
+        const pr = { number: prs.length + 1, head: params.head, sha, base: params.base };
+        prs = [...prs, pr];
+        return { data: view(pr) };
+      },
+      get: async (params: { pull_number: number }) => ({
+        data: view(
+          expectDefined(
+            prs.find((pr) => pr.number === params.pull_number),
+            "the PR",
+          ),
+        ),
+      }),
+    },
+  };
+  // A partial client: only the three calls the verify run makes.
+  return octokit as unknown as Octokit;
+}
+
+// --- Host-exec sandbox ───────────────────────────────────────────────
+
+/** Each task's abort times, as the sandbox's execs saw their signal. */
+const aborts = new Map<string, number>();
+/** The tasks whose suite command an exec has started. */
+const suites = new Set<string>();
+
+function hostSandbox(): SandboxClient {
+  const live = new Map<string, SessionSpec>();
+  const rewrite = (s: string, spec: SessionSpec) => {
+    const mapped =
+      spec.askpass === undefined
+        ? s
+        : s.split(spec.askpass.containerDir).join(spec.askpass.hostDir);
+    return mapped === "/workspace" ? worktreePath : mapped;
+  };
   const handle = (spec: SessionSpec): SandboxSession => ({
     state: {
       taskId: spec.taskId,
-      containerRowId: "fake-row",
-      dockerId: `fake-docker-${spec.taskId}`,
+      containerRowId: `row-${spec.taskId}`,
+      dockerId: `docker-${spec.taskId}`,
     },
     exec: async () => ({
       stdout: "",
@@ -200,154 +174,99 @@ function fakeSandbox(opts: { worktreePath: string }): {
       truncated: false,
     }),
     execStreaming: async (cmd, execOpts) => {
-      const hostDir = spec.askpass?.hostDir;
-      const containerDir = spec.askpass?.containerDir;
-      const cwd =
-        execOpts?.workingDir === "/workspace"
-          ? opts.worktreePath
-          : (execOpts?.workingDir ?? opts.worktreePath);
-
-      const env: Record<string, string> = Object.fromEntries(
-        Object.entries(process.env).filter(
-          (entry): entry is [string, string] => entry[1] !== undefined,
+      const env: Record<string, string> = {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined,
+          ),
         ),
-      );
-      if (execOpts?.env) {
-        for (const [k, v] of Object.entries(execOpts.env)) {
-          env[k] = hostDir && containerDir ? rewrite(v, hostDir, containerDir) : v;
-        }
-      }
-      // `/workspace` as an argument too, not only as the working directory:
-      // the teardown salvage fetches from the tree by that path.
-      const args = cmd
-        .map((a) => (hostDir && containerDir ? rewrite(a, hostDir, containerDir) : a))
-        .map((a) => (a === "/workspace" ? opts.worktreePath : a));
-
-      const { stdout, stderr, exitCode } = await execFileP(args[0] ?? "", args.slice(1), {
+        ...Object.fromEntries(
+          Object.entries(execOpts?.env ?? {}).map(([k, v]) => [k, rewrite(v, spec)]),
+        ),
+      };
+      const args = cmd.map((a) => rewrite(a, spec));
+      const cwd = rewrite(execOpts?.workingDir ?? "/workspace", spec);
+      const signal = execOpts?.signal;
+      if (cmd[0] === "bash") suites.add(spec.taskId);
+      signal?.addEventListener("abort", () => aborts.set(spec.taskId, Date.now()), { once: true });
+      const exited = execFileP(args[0] ?? "", args.slice(1), {
         cwd,
         env,
+        ...(signal !== undefined && { signal }),
       }).then(
-        (r) => ({ stdout: r.stdout, stderr: r.stderr, exitCode: 0 }),
-        (err: NodeJS.ErrnoException & { code?: number; stdout?: string; stderr?: string }) => ({
-          stdout: err.stdout ?? "",
-          stderr: err.stderr ?? String(err),
-          exitCode: typeof err.code === "number" ? err.code : 1,
+        (r) => ({ stdout: r.stdout, stderr: r.stderr, exitCode: 0 as number | null }),
+        (
+          e: NodeJS.ErrnoException & { code?: number | string; stdout?: string; stderr?: string },
+        ) => ({
+          stdout: e.stdout ?? "",
+          stderr: e.stderr ?? String(e),
+          exitCode: signal?.aborted ? null : typeof e.code === "number" ? e.code : 1,
         }),
       );
-
-      const stdoutStream = streamFromBuffer(Buffer.from(stdout));
-      const stderrStream = streamFromBuffer(Buffer.from(stderr));
+      const settled = await exited;
       const result: ExecStreamingHandle = {
-        stdout: stdoutStream,
-        stderr: stderrStream,
-        exited: Promise.resolve(ok({ exitCode })),
-        wait: async () => ({ exitCode }),
+        stdout: Readable.from([Buffer.from(settled.stdout)]),
+        stderr: Readable.from([Buffer.from(settled.stderr)]),
+        exited: Promise.resolve(
+          settled.exitCode === null
+            ? err({ kind: "disposed" } as const)
+            : ok({ exitCode: settled.exitCode }),
+        ),
+        wait: async () => ({ exitCode: settled.exitCode ?? 1 }),
         dispose: async () => {},
       };
       return result;
     },
   });
-
   return {
-    sandbox: {
-      healthCheck: async () => ({ ok: true, runtime: "runc" }),
-      reconcileCrashedInstances: async () => ({ orphansReaped: 0 }),
-      ensureImagePresent: vi.fn(async () => {}),
-      create: vi.fn(async (spec) => {
-        createCalls.push(spec);
-        lastSpec = spec;
-        // The askpass helper script's body embeds the *container* path
-        // (`/tmp/cogmo-askpass/pat`). Host execution needs that to resolve to
-        // the host path. Rewrite the helper file on disk so `cat` reads
-        // the actual file. Same-shell-quoting kept by the rewrite — the
-        // helper just contains the literal path under single quotes.
-        if (spec.askpass) {
-          const helperPath = `${spec.askpass.hostDir}/helper`;
-          const original = readFileSync(helperPath, "utf8");
-          const rewritten = original.split(spec.askpass.containerDir).join(spec.askpass.hostDir);
-          writeFileSync(helperPath, rewritten, { mode: 0o700 });
-        }
-        return handle(spec);
-      }),
-      resume: vi.fn(async () => {
-        if (!lastSpec) throw new Error("resume called before create");
-        return handle(lastSpec);
-      }),
-      tryResumeByTaskId: vi.fn(async () => null),
-      delete: vi.fn(async () => {}),
-      deleteByTaskId: vi.fn(async (taskId) => {
-        stopCalls.push(taskId);
-      }),
-      shutdown: async () => {},
-    },
-    createCalls,
-    stopCalls,
+    healthCheck: async () => ({ ok: true, runtime: "runc" }),
+    reconcileCrashedInstances: async () => ({ orphansReaped: 0 }),
+    ensureImagePresent: vi.fn(async () => {}),
+    create: vi.fn(async (spec: SessionSpec) => {
+      // The helper names the askpass dir by its container path; on the host
+      // it must read the host's.
+      if (spec.askpass) {
+        const helperPath = `${spec.askpass.hostDir}/helper`;
+        const original = readFileSync(helperPath, "utf8");
+        writeFileSync(
+          helperPath,
+          original.split(spec.askpass.containerDir).join(spec.askpass.hostDir),
+          {
+            mode: 0o700,
+          },
+        );
+      }
+      live.set(spec.taskId, spec);
+      return handle(spec);
+    }),
+    resume: vi.fn(async (state: SandboxSessionState) =>
+      handle(expectDefined(live.get(state.taskId), "the live container")),
+    ),
+    tryResumeByTaskId: vi.fn(async (taskId: string) => {
+      const spec = live.get(taskId);
+      return spec === undefined ? null : handle(spec);
+    }),
+    delete: vi.fn(async () => {}),
+    // As the supervisor's: the task's askpass dir goes with its containers.
+    deleteByTaskId: vi.fn(async (taskId: string) => {
+      live.delete(taskId);
+      cleanupAskpass({ baseDir: HOST_ASKPASS_BASE, rootTaskId: taskId });
+    }),
+    shutdown: async () => {},
   };
 }
 
-function streamFromBuffer(buf: Buffer): Readable {
-  return new Readable({
-    read() {
-      this.push(buf);
-      this.push(null);
-    },
-  });
-}
+// --- Setup ───────────────────────────────────────────────────────────
 
-// --- Secrets store stub ──────────────────────────────────────────────
-
-function makeFakeSecretsStore(): {
-  secrets: SecretsStore;
-  set: (name: string, value: string) => void;
-} {
-  const values = new Map<string, string>();
-  const secrets = mock<SecretsStore>();
-  secrets.getSecret.mockImplementation(async (_tx, name: string) => values.get(name));
-  return {
-    secrets,
-    set: (name, value) => values.set(name, value),
-  };
-}
-
-// --- Test setup ──────────────────────────────────────────────────────
-
-let db: Database;
-let tx: Transactor;
-let close: () => Promise<void>;
-let store: DrizzleCodingStore;
+const secrets = new Map<string, string>();
+const secretsStore = mock<SecretsStore>();
+secretsStore.getSecret.mockImplementation(async (_tx, name: string) => secrets.get(name));
 
 beforeAll(async () => {
-  ({ db, tx, close } = await createTestDatabase());
-  store = new DrizzleCodingStore();
-  ({ url: giteaUrl, pat: giteaPat } = await setUpGitea());
-}, 120_000);
-
-afterAll(async () => {
-  await close();
-  if (giteaContainer) await giteaContainer.stop();
-  rmSync(HOST_ASKPASS_BASE, { recursive: true, force: true });
-});
-
-afterEach(async () => {
-  await truncateAll(db);
-});
-
-// --- Helpers ─────────────────────────────────────────────────────────
-
-let secretsStore: SecretsStore;
-let setSecret: (name: string, value: string) => void;
-let worktreePath: string;
-let workspaceRoot: string;
-
-beforeEach(async () => {
-  ({ secrets: secretsStore, set: setSecret } = makeFakeSecretsStore());
-  // Real Ed25519 keypair so `git commit -S` actually signs (the verify
-  // orchestrator hard-codes `-c gpg.format=ssh -c user.signingkey=...`
-  // and a placeholder string makes ssh-keygen fail with `couldn't load
-  // signing key`). Identity bundle is otherwise a stub — the SSH side of
-  // GitHub auth isn't exercised here (git push uses HTTPS + PAT via
-  // askpass; signing is a separate ssh-keygen invocation that just needs
-  // a real keyfile to read).
+  giteaContainer = await startGiteaContainer();
+  gitea = await initGitea(giteaContainer);
+  giteaPat = gitea.token;
+  await createGiteaRepo(gitea, { name: GITEA_REPO, autoInit: true, defaultBranch: "main" });
   const keys = generateSshKeyPair("cogmo-test@integration");
   const identity: GitHubIdentity = {
     pat: giteaPat,
@@ -356,218 +275,180 @@ beforeEach(async () => {
     login: GITEA_USER,
     id: "1",
   };
-  setSecret(gitHubIdentitySecretName("default"), serializeGitHubIdentity(identity));
-  // Subscription auth: orchestrator demands the OAuth token before
-  // creating the container (see auth.ts → loadCodingSandboxEnv). Test
-  // value is opaque to the verify path — the orchestrator only forwards
-  // it as `CLAUDE_CODE_OAUTH_TOKEN` env, and verify never invokes
-  // `claude -p` (it runs the repo's verify_command + git, not the CLI).
-  setSecret("claude_code_oauth_token", "sk-test-claude-code-oauth-token");
+  secrets.set(gitHubIdentitySecretName("default"), serializeGitHubIdentity(identity));
+  secrets.set("claude_code_oauth_token", "sk-test-claude-code-oauth-token");
 
-  // Fresh worktree per test — clone the fixture repo from Gitea via the
-  // configured PAT so origin is set correctly and HEAD points at the
-  // initial commit.
-  workspaceRoot = mkdtempSync(join(tmpdir(), "cogmo-int-wt-"));
-  worktreePath = join(workspaceRoot, "fixture");
-
-  // PAT-in-URL is fine for local clone setup — the orchestrator's actual
-  // push goes through askpass with a clean URL.
-  const cloneUrl = `${giteaUrl}/${GITEA_USER}/${GITEA_REPO}.git`.replace(
-    "://",
-    `://${GITEA_USER}:${giteaPat}@`,
-  );
-  await execFileP("git", ["clone", "--quiet", cloneUrl, worktreePath]);
-  await execFileP("git", ["-C", worktreePath, "config", "user.email", "test@example.com"]);
-  await execFileP("git", ["-C", worktreePath, "config", "user.name", "test"]);
-  // Disable signing in the local repo's hooks; the orchestrator passes
-  // `-c user.signingkey=...` per-invocation, which `git -c gpg.format=ssh`
-  // tries to use. ssh-keygen may or may not be available; tolerate either.
-  // (Tests below override the orchestrator's signing path via opts when needed.)
-
-  // Set the remote URL Cogmo will see — bare, no creds. Askpass provides them.
-  await execFileP("git", [
-    "-C",
-    worktreePath,
-    "remote",
-    "set-url",
-    "origin",
-    `${giteaUrl}/${GITEA_USER}/${GITEA_REPO}.git`,
-  ]);
-});
-
-afterEach(() => {
-  if (workspaceRoot) rmSync(workspaceRoot, { recursive: true, force: true });
-});
-
-async function seedTask(opts?: {
-  remoteUrl?: string;
-  verifyCommand?: string;
-}): Promise<{ taskId: string; branch: string }> {
-  const repoRow = await tx((trx) =>
-    store
-      .insertRepo(trx, {
-        name: "fixture",
-        localPath: worktreePath,
-        defaultBranch: GITEA_DEFAULT_BRANCH,
-        remoteUrl: opts?.remoteUrl ?? `${giteaUrl}/${GITEA_USER}/${GITEA_REPO}.git`,
-        devcontainer: null,
-        allowedBackends: ["claude"] as ReadonlyArray<CodingBackend>,
-        verifyCommand: opts?.verifyCommand ?? "true",
-        taskTokenBudget: 200_000,
-        taskWallTimeSeconds: 1800,
-        maxConcurrentTasks: 1,
-        verifyTimeoutSeconds: 30,
-      })
-      .then(expectOk),
-  );
-
-  const task = await tx((trx) =>
-    store.insertTask(trx, {
-      repoId: repoRow.id,
-      goal: "integration test fixture goal",
-      triggerSource: "user",
-      backend: "claude",
-    }),
-  );
-
-  // Branch derived from the first 8 chars of the task UUID — orchestrator
-  // doesn't read this, just uses worktreeAssignment.branch directly.
-  const branch = `cogmo/${task.id.slice(0, 8)}`;
-  await execFileP("git", ["-C", worktreePath, "checkout", "-b", branch]);
-
-  await parkCodingTaskAt(tx, store, task.id, "planning");
-  await tx((trx) =>
-    store.setTaskWorktreeAssignment(trx, task.id, {
-      type: "host-path",
-      branch,
-      worktreePath,
-    }),
-  );
-  await tx((trx) => store.setTaskPlan(trx, task.id, "1. add a file\n2. verify"));
-  await parkCodingTaskAt(tx, store, task.id, "pending_verify");
-
-  return { taskId: task.id, branch };
-}
-
-function makeDeps(opts: {
-  capture: CapturedPullsCreate[];
-  failPr?: { status: number; message: string };
-}): VerifyOrchestratorDeps {
-  const { sandbox } = fakeSandbox({ worktreePath });
-  return {
-    runInTx: tx,
+  pg = postgres(fileDatabaseUrl(), { max: 4 });
+  runInTx = transactor(drizzle(pg, { schema }));
+  const deps: CodingTaskActivityDeps & Pick<TeardownDeps, "salvageScratchGitDir"> = {
+    runInTx,
     store,
-    sandbox,
+    owedEvents: new DrizzleOwedEventStore(),
+    relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
+    planStream: () => NULL_PLAN_STREAM,
+    executeStream: () => NULL_EXECUTE_STREAM,
+    sandbox: hostSandbox(),
+    // The verify run starts no session.
+    backend: mock<CodingBackend>(),
     secretsStore,
-    askpassBaseDir: HOST_ASKPASS_BASE,
     devbaseImage: "ignored",
     defaultResourceLimits: { cpus: 1, memory_bytes: 1 << 30, pids: 64 },
     taskTtlMs: 60_000,
+    worktreesDir: tmpdir(),
+    askpassBaseDir: HOST_ASKPASS_BASE,
     presubmit: idlePresubmitDeps(),
-    // The fake's "container" is the host, so the push stage's scratch repo
-    // goes in the test's own directory rather than the host's `/tmp`.
-    salvageScratchGitDir: join(workspaceRoot, "scratch.git"),
-    octokitFactory: makeOctokitFactory({
-      capture: opts.capture,
-      ...(opts.failPr && { fail: opts.failPr }),
-    }),
+    octokitFactory: fakeOctokit,
+    githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+    // The "container" is the host: the salvage's scratch repo goes in the
+    // test's own directory.
+    salvageScratchGitDir: join(SCRATCH_ROOT, "scratch.git"),
   };
+  flow = await startFlowHarness(codingTaskFunctions(), FLOW_CAPS, {
+    activities: { ...createCodingTaskActivities(deps) },
+  });
+}, 180_000);
+
+afterAll(async () => {
+  await flow?.close();
+  await pg?.end();
+  if (giteaContainer) await giteaContainer.stop();
+  rmSync(HOST_ASKPASS_BASE, { recursive: true, force: true });
+  rmSync(SCRATCH_ROOT, { recursive: true, force: true });
+});
+
+const remoteUrl = () => `${gitea.url}/${GITEA_USER}/${GITEA_REPO}.git`;
+const authedUrl = () => remoteUrl().replace("://", `://${GITEA_USER}:${giteaPat}@`);
+
+beforeEach(async () => {
+  workspaceRoot = mkdtempSync(join(tmpdir(), "cogmo-int-wt-"));
+  worktreePath = join(workspaceRoot, "fixture");
+  await execFileP("git", ["clone", "--quiet", authedUrl(), worktreePath]);
+  await execFileP("git", ["-C", worktreePath, "config", "user.email", "test@example.com"]);
+  await execFileP("git", ["-C", worktreePath, "config", "user.name", "test"]);
+  // The remote Cogmo sees carries no credentials: askpass provides them.
+  await execFileP("git", ["-C", worktreePath, "remote", "set-url", "origin", remoteUrl()]);
+});
+
+afterEach(() => {
+  rmSync(workspaceRoot, { recursive: true, force: true });
+});
+
+/** A task parked at `pending_verify` on a fresh branch of the worktree. */
+async function seedTask(verifyCommand: string): Promise<{ taskId: string; branch: string }> {
+  const task = await runInTx(async (tx) => {
+    const repo = await store
+      .insertRepo(tx, {
+        name: `fixture-${randomBytes(4).toString("hex")}`,
+        localPath: worktreePath,
+        defaultBranch: GITEA_DEFAULT_BRANCH,
+        remoteUrl: remoteUrl(),
+        devcontainer: null,
+        allowedBackends: ["claude"],
+        verifyCommand,
+        taskTokenBudget: 200_000,
+        taskWallTimeSeconds: 1800,
+        maxConcurrentTasks: 1,
+        verifyTimeoutSeconds: 120,
+      })
+      .then(expectOk);
+    return store.insertTask(tx, {
+      repoId: repo.id,
+      goal: "integration test fixture goal",
+      triggerSource: "user",
+      backend: "claude",
+    });
+  });
+  const branch = `cogmo/${task.id.slice(0, 8)}`;
+  await execFileP("git", ["-C", worktreePath, "checkout", "-q", "-b", branch]);
+  await parkCodingTaskAt(runInTx, store, task.id, "planning");
+  await runInTx((tx) =>
+    store.setTaskWorktreeAssignment(tx, task.id, { type: "host-path", branch, worktreePath }),
+  );
+  await runInTx((tx) => store.setTaskPlan(tx, task.id, "1. add a file\n2. verify"));
+  await parkCodingTaskAt(runInTx, store, task.id, "pending_verify");
+  return { taskId: task.id, branch };
 }
 
-// --- Tests ───────────────────────────────────────────────────────────
+/** Emit the task's `cli-done`, and the verify run's workflow id. */
+async function startVerify(taskId: string): Promise<string> {
+  const event = buildCodingTaskCliDoneEvent({ taskId, fixPass: 0 });
+  (await flow.dispatcher.emit([event]))._unsafeUnwrap();
+  const workflowId = `coding-task-verify:${event.id}`;
+  await until(async () => {
+    try {
+      await flow.temporal.client.workflow.getHandle(workflowId).describe();
+      return true;
+    } catch {
+      return false;
+    }
+  }, 15_000);
+  return workflowId;
+}
 
-describe("verify orchestrator integration — gitea + scoped octokit", () => {
-  it("happy path: verify passes → branch pushed to gitea → PR opened, status pr_open", async () => {
-    // Make a tracked change so the commit step has something to record.
+/** The names of the events the task's transactions owe, in order. */
+async function owedNames(taskId: string): Promise<string[]> {
+  const rows = await runInTx((tx) =>
+    tx
+      .select({ name: dsql<string>`${owedEvents.event}->>'name'` })
+      .from(owedEvents)
+      .where(eq(dsql`${owedEvents.event}->'data'->>'taskId'`, taskId))
+      .orderBy(owedEvents.id),
+  );
+  return rows.map((r) => r.name);
+}
+
+describe("the verify run's real activities: gitea and a scoped octokit", () => {
+  it("a passing suite pushes the branch, opens the PR and parks at pr_open", async () => {
     writeFileSync(join(worktreePath, "TASK.md"), "fixture change\n");
+    const { taskId, branch } = await seedTask("true");
     await execFileP("git", ["-C", worktreePath, "add", "."]);
 
-    const { taskId, branch } = await seedTask();
-    const capture: CapturedPullsCreate[] = [];
-    const deps = makeDeps({ capture });
-    const inngestSend = vi.fn().mockResolvedValue(undefined);
+    const workflowId = await startVerify(taskId);
+    expect(await flow.temporal.client.workflow.getHandle(workflowId).result()).toBe("pr_open");
 
-    const result = await runCodingVerify({
-      fixPass: 0,
-      taskId,
-      runId: "run-test",
-      deps,
-      stepRun,
-      stepSendEvent: makeStepSendEvent({ send: inngestSend }),
-      inngest: { send: inngestSend },
-    });
-
-    expect(result.status).toBe("pr_open");
-
-    // Branch lives on Gitea — query via the API.
-    expect(await giteaBranchSha(expectDefined(gitea), GITEA_REPO, branch)).not.toBeNull();
-
-    // Octokit POST happened with the right payload shape — ready for
-    // review, no draft flag.
-    expect(capture).toHaveLength(1);
-    expect(capture[0]?.body).toMatchObject({
+    const pushedSha = await giteaBranchSha(gitea, GITEA_REPO, branch);
+    expect(pushedSha).not.toBeNull();
+    expect(createdBodies.at(-1)).toMatchObject({
       owner: GITEA_USER,
       repo: GITEA_REPO,
       head: branch,
       base: GITEA_DEFAULT_BRANCH,
+      title: expect.stringMatching(/integration test fixture goal/),
     });
-    expect(capture[0]?.body).not.toHaveProperty("draft");
-    expect(capture[0]?.body.title).toMatch(/integration test fixture goal/);
-
-    // pr_metadata persisted with the canned mock URL + number.
-    const reloaded = await tx((trx) => store.getTask(trx, taskId));
-    expect(reloaded?.status).toBe("pr_open");
-    expect(reloaded?.prMetadata).toMatchObject({
-      url: "https://github.example/owner/repo/pull/1",
-      number: 1,
-    });
-
-    // Cleanup — delete the branch upstream so re-runs don't pile up.
-    await deleteGiteaBranch(expectDefined(gitea), GITEA_REPO, branch);
-
-    expect(inngestSend.mock.calls.map((c) => c[0].name)).toEqual([
+    expect(createdBodies.at(-1)).not.toHaveProperty("draft");
+    const row = await runInTx((tx) => store.getTask(tx, taskId));
+    expect(row?.status).toBe("pr_open");
+    expect(row?.prMetadata).toMatchObject({ number: prs.length, branchSha: pushedSha });
+    expect(row?.verifyOutput).not.toBeNull();
+    expect(await owedNames(taskId)).toEqual([
       "coding/task/verify-complete",
       "coding/task/pushed",
       "coding/task/pr-opened",
     ]);
+
+    await deleteGiteaBranch(gitea, GITEA_REPO, branch);
   }, 120_000);
 
-  it("failure path: verify exit≠0 → status=failed, no branch pushed, WIP salvaged", async () => {
-    const { taskId, branch } = await seedTask({ verifyCommand: "exit 7" });
-    // Uncommitted work the failure teardown has to salvage.
+  it("a failing suite fails the task, pushes nothing and salvages the tree", async () => {
+    const { taskId, branch } = await seedTask("exit 7");
     writeFileSync(join(worktreePath, "IN-PROGRESS.md"), "unfinished\n");
-    const capture: CapturedPullsCreate[] = [];
-    const deps = makeDeps({ capture });
-    const inngestSend = vi.fn().mockResolvedValue(undefined);
-    const stepResults = new Map<string, unknown>();
-    const recordingStepRun: typeof stepRun = async (id, fn) => {
-      const value = await stepRun(id, fn);
-      stepResults.set(id, value);
-      return value;
-    };
+    const created = createdBodies.length;
 
-    const result = await runCodingVerify({
-      fixPass: 0,
-      taskId,
-      runId: "run-test",
-      deps,
-      stepRun: recordingStepRun,
-      stepSendEvent: makeStepSendEvent({ send: inngestSend }),
-      inngest: { send: inngestSend },
-    });
+    const workflowId = await startVerify(taskId);
+    expect(await flow.temporal.client.workflow.getHandle(workflowId).result()).toBe("failed");
 
-    // The salvage ran end to end on real git: committed in the tree, fetched
-    // into the scratch repo, pushed to Gitea, and the tree removed.
+    const row = expectDefined(await runInTx((tx) => store.getTask(tx, taskId)), "the task");
+    expect(row.status).toBe("failed");
+    expect(row.failureReason).toBe("verify_failed");
+    expect(row.failureDetail).toMatch(/^exit 7\n/);
+    expect(await giteaBranchSha(gitea, GITEA_REPO, branch)).toBeNull();
+    expect(createdBodies).toHaveLength(created);
+    expect(await owedNames(taskId)).toEqual(["coding/task/verify-complete", "coding/task/failed"]);
+
+    // The salvage committed the tree, pushed it under the WIP ref and removed it.
     const wipRef = `refs/cogmo-wip/${taskId}`;
-    const teardown = stepResults.get("teardown-worktree");
-    expect(teardown).toEqual({ kind: "wip_pushed_and_removed", wipRef, sha: expect.any(String) });
-    const { sha } = z.object({ sha: z.string() }).parse(teardown);
-    const authedUrl = `${giteaUrl}/${GITEA_USER}/${GITEA_REPO}.git`.replace(
-      "://",
-      `://${GITEA_USER}:${giteaPat}@`,
-    );
-    const { stdout: remote } = await execFileP("git", ["ls-remote", authedUrl, wipRef]);
-    expect(remote.trim()).toBe(`${sha}\t${wipRef}`);
+    const { stdout: remote } = await execFileP("git", ["ls-remote", authedUrl(), wipRef]);
+    expect(remote.trim()).toMatch(new RegExp(`^[0-9a-f]{40}\\t${wipRef}$`));
     const check = join(workspaceRoot, "check.git");
     await execFileP("git", ["init", "--bare", "--quiet", check]);
     await execFileP("git", [
@@ -575,7 +456,7 @@ describe("verify orchestrator integration — gitea + scoped octokit", () => {
       check,
       "fetch",
       "--quiet",
-      authedUrl,
+      authedUrl(),
       `${wipRef}:${wipRef}`,
     ]);
     const { stdout: subject } = await execFileP("git", [
@@ -597,23 +478,22 @@ describe("verify orchestrator integration — gitea + scoped octokit", () => {
     ]);
     expect(files).toContain("IN-PROGRESS.md");
     expect(existsSync(worktreePath)).toBe(false);
+  }, 120_000);
 
-    expect(result.status).toBe("failed");
-    if (result.status === "failed") {
-      expect(result.failure?.reason).toBe("verify_failed");
-      expect(result.failure?.detail).toMatch(/^exit 7\n/);
-    }
+  it("a Cancel during the suite stops it within the watch's poll", async () => {
+    const { taskId } = await seedTask("sleep 120");
+    const workflowId = await startVerify(taskId);
+    const handle = flow.temporal.client.workflow.getHandle(workflowId);
+    await until(() => suites.has(taskId), 30_000);
 
-    // Branch must NOT exist on Gitea.
-    expect(await giteaBranchSha(expectDefined(gitea), GITEA_REPO, branch)).toBeNull();
+    const cancelledAt = Date.now();
+    await runInTx((tx) => store.cancelTaskIfActive(tx, taskId, "user_cancelled"));
 
-    // Octokit not called.
-    expect(capture).toHaveLength(0);
-
-    // verify-complete fired (with ok=false), pushed/pr-opened did not.
-    const eventNames = inngestSend.mock.calls.map((c) => c[0].name);
-    expect(eventNames).toContain("coding/task/verify-complete");
-    expect(eventNames).not.toContain("coding/task/pushed");
-    expect(eventNames).not.toContain("coding/task/pr-opened");
+    expect(await handle.result()).toBe("ended");
+    const abortedAt = expectDefined(aborts.get(taskId), "the suite's abort");
+    expect(abortedAt - cancelledAt).toBeLessThan(TASK_WATCH_INTERVAL_MS + 2_000);
+    const row = await runInTx((tx) => store.getTask(tx, taskId));
+    expect(row?.status).toBe("cancelled");
+    expect(row?.verifyOutput).toBeNull();
   }, 120_000);
 });

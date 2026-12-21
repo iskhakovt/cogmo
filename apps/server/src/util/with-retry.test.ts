@@ -40,6 +40,19 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(3);
   });
 
+  it("stops at the signal's abort and rejects with its reason", async () => {
+    const controller = new AbortController();
+    const fn = vi.fn().mockImplementation(async () => {
+      controller.abort(new Error("cancelled"));
+      throw new Error("transient");
+    });
+
+    await expect(
+      withRetry(fn, { retries: 3, minTimeoutMs: 1, maxTimeoutMs: 5, signal: controller.signal }),
+    ).rejects.toThrow("cancelled");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry AbortError", async () => {
     const fn = vi.fn().mockRejectedValue(new AbortError("client error"));
     await expect(withRetry(fn, { minTimeoutMs: 1, maxTimeoutMs: 5 })).rejects.toThrow(
@@ -99,6 +112,18 @@ describe("withRetry", () => {
     const fn = vi.fn().mockRejectedValueOnce(new Error("blip")).mockResolvedValue("ok");
     await withRetry(fn, { minTimeoutMs: 1, maxTimeoutMs: 5 });
     expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it("logs describeError's fields in place of the error's name and message", async () => {
+    const fn = vi.fn().mockRejectedValueOnce(new Error("secret detail")).mockResolvedValue("ok");
+    await withRetry(fn, {
+      minTimeoutMs: 1,
+      maxTimeoutMs: 5,
+      describeError: () => ({ code: "E1" }),
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[0]).toMatchObject({ err: { code: "E1" } });
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("secret detail");
   });
 
   it("passes maxRetryTimeMs through to the underlying retry library", async () => {
@@ -228,6 +253,19 @@ describe("withRetry", () => {
       );
       // Called once, not retried — without RETRY_DISABLED this would be 6 calls.
       expect(fn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("starts no attempt after the signal's abort when RETRY_DISABLED is set", async () => {
+    vi.stubEnv("RETRY_DISABLED", "true");
+    try {
+      const fn = vi.fn().mockResolvedValue("ok");
+      const controller = new AbortController();
+      controller.abort(new Error("cancelled"));
+      await expect(withRetry(fn, { signal: controller.signal })).rejects.toThrow("cancelled");
+      expect(fn).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }

@@ -17,6 +17,8 @@ export const memoryRecall = defineTool({
   // and re-bills — once per boundary after it; caching also pins the
   // persisted tool_result to the exact text the model saw.
   durable: true,
+  // Retry safe: a read, billed.
+  retry: "safe",
   parallelSafe: true,
   sideEffectful: false,
   // Repeated recall on one turn usually means the model isn't finding what it
@@ -25,8 +27,11 @@ export const memoryRecall = defineTool({
   schema: z.object({
     query: z.string().describe("Semantic search query — describe what you're looking for"),
   }),
-  handler: async (input, service) => {
-    const result = await service.memory.recall(input.query);
+  handler: async (input, service, ctx) => {
+    const result = await service.memory.recall(
+      input.query,
+      ctx !== undefined ? { signal: ctx.signal } : {},
+    );
     if (result.memories.length === 0) {
       return ok("No relevant memories found.");
     }
@@ -48,6 +53,8 @@ export const memoryRetain = defineTool({
   // downstream dedup absorbs the duplicates, but each one costs an LLM
   // classification pass in the drain.
   durable: true,
+  // Retry in_settle: its only effect is the `pending_memories` row, written in the settle transaction.
+  retry: "in_settle",
   schema: z.object({
     content: z.string().describe("The fact or information to remember"),
     context: z.string().optional().describe("Optional context about when/why this was learned"),
@@ -68,6 +75,8 @@ export const memoryReflect = defineTool({
   // billable LLM round-trips per call. On Inngest retry the cached synthesized
   // answer replays, avoiding re-running the whole loop.
   durable: true,
+  // Retry safe: a read, billed.
+  retry: "safe",
   parallelSafe: true,
   // Read-only synthesis: no writes to memory or anywhere else. Marked false
   // so Class D's progress gate (identical fingerprint + sideEffectful: false)
@@ -102,9 +111,10 @@ export const memoryReflect = defineTool({
           "'any_strict' (OR, excludes untagged), 'all_strict' (AND, excludes untagged).",
       ),
   }),
-  handler: async (input, service) => {
+  handler: async (input, service, ctx) => {
     const result = await service.memory.reflect(input.query, {
       budget: input.budget,
+      ...(ctx !== undefined && { signal: ctx.signal }),
       ...(input.tags !== undefined && { tags: input.tags }),
       ...(input.tagsMatch !== undefined && { tagsMatch: input.tagsMatch }),
     });

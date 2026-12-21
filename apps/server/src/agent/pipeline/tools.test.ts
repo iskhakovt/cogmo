@@ -1,6 +1,7 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { toolCallContext } from "../../test/factories.js";
 import type { Service } from "../service.js";
 import type { PipelinesService } from "./pipelines-service.js";
 import {
@@ -43,6 +44,18 @@ describe("define_pipeline", () => {
       nextStep: expect.stringContaining("explicitly confirm"),
     });
     expect(pipelines.define).toHaveBeenCalledWith({ sourceText: DESCRIPTION });
+  });
+
+  it("passes the call's signal to the compile", async () => {
+    const pipelines = mock<PipelinesService>();
+    pipelines.define.mockResolvedValue(
+      ok({ id: "d1", name: "issue-to-pr", version: 1, preview: "preview" }),
+    );
+    const ctx = toolCallContext("k");
+
+    await definePipelineTool.handler({ description: DESCRIPTION }, serviceWith(pipelines), ctx);
+
+    expect(pipelines.define).toHaveBeenCalledWith({ sourceText: DESCRIPTION, signal: ctx.signal });
   });
 
   it("rejects compile issues as a clarification ask", async () => {
@@ -162,9 +175,7 @@ describe("start_pipeline", () => {
     const result = await startPipelineTool.handler(
       { name: "issue-to-pr" },
       serviceWith(pipelines),
-      {
-        idempotencyKey: "turn-7:iter-1:0",
-      },
+      toolCallContext("turn-7:iter-1:0"),
     );
 
     expect(pipelines.start).toHaveBeenCalledWith({
@@ -184,15 +195,29 @@ describe("start_pipeline", () => {
     expect(startPipelineTool.durable).toBe(true);
   });
 
-  it("uses a fresh key outside a retrying context", async () => {
+  it("starts an unkeyed run outside a retrying context", async () => {
     const pipelines = mock<PipelinesService>();
     pipelines.start.mockResolvedValue(ok(started));
 
     await startPipelineTool.handler({ name: "issue-to-pr" }, serviceWith(pipelines));
-    await startPipelineTool.handler({ name: "issue-to-pr" }, serviceWith(pipelines));
 
-    const keys = pipelines.start.mock.calls.map((call) => call[0].idempotencyKey);
-    expect(keys[0]).not.toBe(keys[1]);
+    expect(pipelines.start).toHaveBeenCalledWith({ name: "issue-to-pr" });
+  });
+
+  it("starts nothing once the call's signal has aborted", async () => {
+    const pipelines = mock<PipelinesService>();
+    pipelines.start.mockResolvedValue(ok(started));
+    const controller = new AbortController();
+    controller.abort(new Error("cancelled"));
+
+    await expect(
+      startPipelineTool.handler(
+        { name: "issue-to-pr" },
+        serviceWith(pipelines),
+        toolCallContext("k", { signal: controller.signal }),
+      ),
+    ).rejects.toThrow("cancelled");
+    expect(pipelines.start).not.toHaveBeenCalled();
   });
 
   it.each([
