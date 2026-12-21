@@ -147,8 +147,7 @@ export interface InsertTaskParams {
  * a retry of the same submission.
  */
 export type InsertTaskResult =
-  | { kind: "new"; row: CodingTaskRow }
-  | { kind: "recovered"; row: CodingTaskRow };
+  { kind: "new"; row: CodingTaskRow } | { kind: "recovered"; row: CodingTaskRow };
 
 export interface CodingTaskRow {
   id: string;

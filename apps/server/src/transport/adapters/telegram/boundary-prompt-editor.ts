@@ -36,8 +36,7 @@ export type EditBoundaryPromptMessage = (
 ) => Promise<unknown>;
 
 export type EditResolvedBoundaryPromptResult =
-  | { edited: true }
-  | { edited: false; reason: "other_channel" | "edit_failed" };
+  { edited: true } | { edited: false; reason: "other_channel" | "edit_failed" };
 
 /**
  * Per-channel handler for `conversation/boundary/resolved`. Rewrites the

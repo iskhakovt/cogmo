@@ -98,8 +98,7 @@ export type RequestRoute =
     };
 
 export type StreamRoute =
-  | { kind: "container"; target: ContainerTarget }
-  | { kind: "exec"; target: ExecTarget };
+  { kind: "container"; target: ContainerTarget } | { kind: "exec"; target: ExecTarget };
 
 /**
  * The `Upgrade` protocol a stream route's upgrade must name: Docker's raw

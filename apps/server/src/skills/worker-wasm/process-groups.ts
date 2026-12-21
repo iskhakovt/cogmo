@@ -44,9 +44,7 @@ export type StaleReason = "other_boot" | "leader_gone" | "pid_reused" | "unreada
  * live owner's record to it, or delete a record that names no live group.
  */
 export type RecordVerdict =
-  | { kind: "orphaned" }
-  | { kind: "owned" }
-  | { kind: "stale"; reason: StaleReason };
+  { kind: "orphaned" } | { kind: "owned" } | { kind: "stale"; reason: StaleReason };
 
 /** A group `SIGKILL`ed, or one already gone (`ESRCH`). */
 export type KillOutcome = { kind: "killed" } | { kind: "gone" };

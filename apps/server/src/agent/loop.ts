@@ -820,8 +820,7 @@ export interface StreamingAgentLoopParams extends AgentLoopParams {
  * this way.
  */
 export type StreamingLoopOutcome =
-  | { kind: "finished"; result: AgentLoopResult }
-  | { kind: "superseded" };
+  { kind: "finished"; result: AgentLoopResult } | { kind: "superseded" };
 
 function finished(result: AgentLoopResult): StreamingLoopOutcome {
   return { kind: "finished", result };

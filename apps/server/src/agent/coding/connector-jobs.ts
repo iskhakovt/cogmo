@@ -71,8 +71,7 @@ export type JobCompletion =
   | { readonly phase: "release"; readonly outcome: ReleaseOutcome };
 
 export type VerifyOutcome =
-  | { readonly kind: "exited"; readonly exitCode: number }
-  | { readonly kind: "timed_out" };
+  { readonly kind: "exited"; readonly exitCode: number } | { readonly kind: "timed_out" };
 
 export type ReleaseOutcome =
   | { readonly kind: "removed_clean" }

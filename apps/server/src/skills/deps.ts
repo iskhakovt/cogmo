@@ -29,8 +29,7 @@ export interface LockfileSnapshot {
 }
 
 export type LockfileReadError =
-  | { kind: "missing"; message: string }
-  | { kind: "empty"; message: string };
+  { kind: "missing"; message: string } | { kind: "empty"; message: string };
 
 /**
  * Read `requirements.lock` at the given commit and snapshot it. Caller
@@ -115,8 +114,7 @@ export function parseLockfilePackageSpecs(contents: string): readonly string[] {
 
 /** `resolver_failed` → uv stderr (yanked / missing / typo). `transport_failed` → everything else. */
 export type LockfileCompileError =
-  | { kind: "resolver_failed"; message: string }
-  | { kind: "transport_failed"; message: string };
+  { kind: "resolver_failed"; message: string } | { kind: "transport_failed"; message: string };
 
 export interface LockfileCompiler {
   /**
@@ -447,8 +445,7 @@ fi
  * everything else: exec couldn't launch, timed out, etc.
  */
 export type VenvPopulateError =
-  | { kind: "populate_failed"; message: string }
-  | { kind: "transport_failed"; message: string };
+  { kind: "populate_failed"; message: string } | { kind: "transport_failed"; message: string };
 
 export interface EnsureVenvPopulatedOptions {
   session: SandboxSession;
