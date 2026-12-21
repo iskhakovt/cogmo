@@ -339,6 +339,7 @@ export async function runAgenticStage(
       }),
       // No pipelines namespace: a stage cannot define, activate or start runs.
       pipelines: undefined,
+      retainWriter: deps.runInTx,
     },
   );
 

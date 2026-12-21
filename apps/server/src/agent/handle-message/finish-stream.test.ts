@@ -37,6 +37,7 @@ const imagePayload = (path: string) => JSON.stringify({ path, mediaType: "image/
 function imageTools(): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register({
+    retry: "safe",
     name: "generate_image",
     description: "Generates an image.",
     inputSchema: { type: "object", properties: { prompt: { type: "string" } } },
@@ -176,6 +177,7 @@ describe("finishStream", () => {
       const tools = new ToolRegistry();
       tools.register(
         defineTool({
+          retry: "safe",
           name: "search",
           description: "a read-only search",
           schema: z.object({ q: z.string() }),

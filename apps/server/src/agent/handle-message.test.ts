@@ -2127,12 +2127,14 @@ describe("createHandleMessage", () => {
       description: "Open a PR",
       inputSchema: { type: "object" as const, properties: {} },
       durable: true,
+      retry: "once" as const,
       handler: vi.fn().mockResolvedValue(ok("ok")),
     };
     // Real ToolRegistry — mockToolRegistry doesn't populate snapshot()
     // because register/snapshot are vi.fn stubs.
     const builtIns = new ToolRegistry();
     builtIns.register({
+      retry: "safe",
       name: "memory_recall",
       description: "recall",
       inputSchema: { type: "object", properties: {} },
@@ -2186,6 +2188,7 @@ describe("createHandleMessage", () => {
   it("returns no tools for an empty profile.toolSet (chat-only profile)", async () => {
     const builtIns = new ToolRegistry();
     builtIns.register({
+      retry: "safe",
       name: "memory_recall",
       description: "recall",
       inputSchema: { type: "object", properties: {} },
@@ -2263,6 +2266,7 @@ describe("createHandleMessage", () => {
       const imageToolsLoader = mock<ImageToolsLoader>();
       imageToolsLoader.getTools.mockResolvedValue([
         {
+          retry: "safe",
           name: "generate_image",
           description: "generate",
           inputSchema: { type: "object", properties: {} },
@@ -2399,6 +2403,7 @@ describe("createHandleMessage", () => {
       const mcpRegistry = mock<McpRegistry>();
       mcpRegistry.resolveTools.mockResolvedValue([
         {
+          retry: "safe",
           name: "mcp__github__create_pr",
           description: "open a PR",
           inputSchema: { type: "object", properties: {} },
@@ -2427,6 +2432,7 @@ describe("createHandleMessage", () => {
     it("passes an empty toolDefinitions array when profile.toolSet is empty", async () => {
       const builtIns = new ToolRegistry();
       builtIns.register({
+        retry: "safe",
         name: "memory_recall",
         description: "recall",
         inputSchema: { type: "object", properties: {} },
@@ -2454,6 +2460,7 @@ describe("createHandleMessage", () => {
       // refactor that splits these two call sites should fail here.
       const builtIns = new ToolRegistry();
       builtIns.register({
+        retry: "safe",
         name: "memory_recall",
         description: "recall",
         inputSchema: { type: "object", properties: {} },
@@ -2462,6 +2469,7 @@ describe("createHandleMessage", () => {
       const mcpRegistry = mock<McpRegistry>();
       mcpRegistry.resolveTools.mockResolvedValue([
         {
+          retry: "safe",
           name: "mcp__github__create_pr",
           description: "open a PR",
           inputSchema: { type: "object", properties: {} },

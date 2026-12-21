@@ -189,6 +189,7 @@ function searchTools(): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register(
     defineTool({
+      retry: "safe",
       name: "search",
       description: "a read-only search",
       schema: z.object({ q: z.string() }),
@@ -205,6 +206,7 @@ function capTools(): ToolRegistry {
   const tools = new ToolRegistry();
   for (let n = 1; n <= DEFAULT_MAX_ITERATIONS; n++) {
     tools.register({
+      retry: "safe",
       name: `tool_${n}`,
       description: `Tool ${n}.`,
       inputSchema: { type: "object", properties: { q: { type: "string" } } },

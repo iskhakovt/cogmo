@@ -270,11 +270,46 @@ describe("the call's signal", () => {
     controller.abort(new Error("call cancelled"));
 
     await vi.waitFor(() => expect(direct.aborted).toBe(true));
-    const outcome = await call;
-    expect(outcome._unsafeUnwrapErr().message).toBe(
-      "Failed to fetch URL. Direct fetch: call cancelled. Tavily fallback: call cancelled",
-    );
+    await expect(call).rejects.toThrow("call cancelled");
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(["https://example.com/article"]);
+  });
+
+  it("throws web_search's and web_answer's abort instead of rejecting the call", async () => {
+    const [search, answer] = createWebTools("tavily-key", "openrouter-key", publicHost);
+    const reason = new Error("call cancelled");
+    const controller = new AbortController();
+    mockFetch.mockImplementation(async () => {
+      controller.abort(reason);
+      throw reason;
+    });
+    const ctx = toolCallContext("k", { signal: controller.signal });
+
+    await expect(
+      expectDefined(search, "web_search").handler({ query: "q" }, stubService(), ctx),
+    ).rejects.toBe(reason);
+    await expect(
+      expectDefined(answer, "web_answer").handler({ question: "q?" }, stubService(), ctx),
+    ).rejects.toBe(reason);
+  });
+
+  it("throws the abort of fetch_url's Tavily fallback instead of rejecting the call", async () => {
+    const reason = new Error("call cancelled");
+    const controller = new AbortController();
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === TAVILY_EXTRACT) {
+        controller.abort(reason);
+        throw reason;
+      }
+      return { ok: false, status: 503, statusText: "Service Unavailable", headers: new Headers() };
+    });
+
+    await expect(
+      fetchUrlTool("tavily-key", publicHost).handler(
+        { url: "https://example.com/article" },
+        stubService(),
+        toolCallContext("k", { signal: controller.signal }),
+      ),
+    ).rejects.toBe(reason);
   });
 });
 

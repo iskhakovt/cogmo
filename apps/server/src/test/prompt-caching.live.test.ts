@@ -108,6 +108,7 @@ function drawTool(result: string): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register(
     defineTool({
+      retry: "safe",
       name: "draw",
       description: "Generate an image from a text prompt.",
       schema: z.object({

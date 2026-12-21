@@ -38,6 +38,7 @@ function registry(): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register(
     defineTool({
+      retry: "safe",
       name: "read",
       description: "reads",
       schema: z.object({ q: z.string() }),
@@ -48,6 +49,7 @@ function registry(): ToolRegistry {
   );
   tools.register(
     defineTool({
+      retry: "safe",
       name: "write",
       description: "writes",
       schema: z.object({ text: z.string() }),

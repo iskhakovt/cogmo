@@ -53,6 +53,8 @@ describe("buildSkillToolSpec", () => {
     // Skill runs are side-effectful — the loop must give them a durable
     // boundary so Inngest replays don't re-invoke them per step boundary.
     expect(spec.durable).toBe(true);
+    // A retry resumes from the `skill_runs` recovery point under the same key.
+    expect(spec.retry).toBe("safe");
   });
 
   it("handler runs the skill as the turn's user, through the turn's scoped service", async () => {
@@ -240,6 +242,7 @@ describe("mergeBuiltInsAndSkillTools", () => {
       name,
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
+      retry: "safe",
       handler: async () => ok(`handled ${name}`),
     };
   }
@@ -300,6 +303,7 @@ describe("composeTurnTools", () => {
       name,
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
+      retry: "safe",
       handler: async () => ok(`handled ${name}`),
     };
   }

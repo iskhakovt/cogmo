@@ -16,6 +16,7 @@ function registryOf(...specs: ToolSpec[]): ToolRegistry {
 }
 
 const generateImage = defineTool({
+  retry: "safe",
   name: "generate_image",
   description: "Generate an image",
   schema: z.object({ prompt: z.string(), model: z.string().optional() }),
@@ -28,6 +29,7 @@ const generateImage = defineTool({
 
 const echo: ToolSpec = {
   name: "echo",
+  retry: "once",
   description: "echo a number",
   inputSchema: { type: "object", properties: { n: { type: "number" } } },
   durable: true,
@@ -47,12 +49,14 @@ describe("freezeToolTable", () => {
         parallelSafe: true,
         sideEffectful: true,
         invocationBudget: 2,
+        retry: "safe",
       },
       {
         name: "echo",
         description: "echo a number",
         inputSchema: echo.inputSchema,
         durable: true,
+        retry: "once",
       },
     ]);
   });
@@ -65,6 +69,23 @@ describe("bindFrozenTools", () => {
     const bound = bindFrozenTools(freezeToolTable(live), live);
 
     expect(JSON.stringify(bound.definitions())).toBe(JSON.stringify(live.definitions()));
+  });
+
+  it("binds each frozen retry class, and a spec frozen without one as once", () => {
+    const frozen = freezeToolTable(registryOf(generateImage));
+    // A table frozen before the class existed.
+    const withoutRetry = frozen.replace(',"retry":"safe"', "");
+    expect(withoutRetry).not.toContain("retry");
+
+    const bound = bindFrozenTools(withoutRetry, registryOf(generateImage));
+
+    expect(bound.get("generate_image")?.retry).toBe("once");
+    expect(bindFrozenTools(frozen, registryOf(generateImage)).get("generate_image")?.retry).toBe(
+      "safe",
+    );
+    expect(JSON.stringify(bound.definitions())).toBe(
+      JSON.stringify(registryOf(generateImage).definitions()),
+    );
   });
 
   it("rejects a table that isn't a list of frozen specs", () => {

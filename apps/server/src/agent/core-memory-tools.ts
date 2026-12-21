@@ -33,6 +33,8 @@ export const coreMemoryUpdate = defineTool({
   // The overwrite is idempotent, but exactly-once keeps replays from racing a
   // concurrent same-key update from another turn with stale content.
   durable: true,
+  // Retry safe: rewriting a block with the same content converges.
+  retry: "safe",
   schema: z.object({
     key: z
       .string()
@@ -92,6 +94,8 @@ export const coreMemoryRead = defineTool({
   // `core_memory_update`, a non-durable handler would record blocks the model
   // never saw.
   durable: true,
+  // Retry safe: a read.
+  retry: "safe",
   parallelSafe: true,
   // Reads agent-owned state (blocks written via `core_memory_update`), not
   // external state — but a stuck loop calling this with identical args makes

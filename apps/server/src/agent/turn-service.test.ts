@@ -38,6 +38,7 @@ const noNamespaces: Omit<TurnServiceArgs, "userId" | "profile"> = {
   skills: undefined,
   scheduling: undefined,
   pipelines: undefined,
+  retainWriter: fakeRunInTx,
 };
 
 describe("buildTurnService", () => {

@@ -440,6 +440,8 @@ export function createImageTools(deps: {
       // On Inngest retry the cached JSON result (path + mediaType) replays,
       // so we neither re-bill the provider nor produce duplicate uploads.
       durable: true,
+      // Retry safe: a second generation re-bills and leaves a stray object, never a second effect the model sees.
+      retry: "safe",
       parallelSafe: true,
       // Each call is paid and multi-second; legitimate multi-attempt is rare.
       invocationBudget: 2,

@@ -102,6 +102,7 @@ function unheaded(rows: ReadonlyArray<StoredMessage & { id: string }>): Transcri
 
 function toolNamed(name: string) {
   return defineTool({
+    retry: "safe",
     name,
     description: name,
     schema: z.object({}),
