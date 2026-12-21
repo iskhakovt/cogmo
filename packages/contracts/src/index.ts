@@ -1,3 +1,4 @@
+export { type DirectStatus, DirectStatusSchema } from "./direct.js";
 export type * from "./domain.js";
 export type * from "./enums.js";
 // Runtime: the oRPC contract the server implements + the client derives from,

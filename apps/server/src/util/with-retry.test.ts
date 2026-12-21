@@ -101,6 +101,18 @@ describe("withRetry", () => {
     expect(warnSpy).toHaveBeenCalledOnce();
   });
 
+  it("logs describeError's fields in place of the error's name and message", async () => {
+    const fn = vi.fn().mockRejectedValueOnce(new Error("secret detail")).mockResolvedValue("ok");
+    await withRetry(fn, {
+      minTimeoutMs: 1,
+      maxTimeoutMs: 5,
+      describeError: () => ({ code: "E1" }),
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[0]).toMatchObject({ err: { code: "E1" } });
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("secret detail");
+  });
+
   it("passes maxRetryTimeMs through to the underlying retry library", async () => {
     // Smoke test for the conditional spread of maxRetryTimeMs. Tests the
     // wiring, not pRetry's cap behaviour itself (that's pRetry's job).

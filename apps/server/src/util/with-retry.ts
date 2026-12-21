@@ -42,6 +42,12 @@ export interface RetryOptions {
   /** Label included in retry log lines for observability. */
   context?: string;
   /**
+   * What a failed attempt's log line records as `err`, in place of the
+   * error's name and message. For an error whose message can carry content
+   * that must stay out of logs, such as a statement's bound parameters.
+   */
+  describeError?: (error: Error) => Record<string, unknown>;
+  /**
    * Predicate run on every caught error. Return `false` to skip
    * remaining attempts and re-throw the error unchanged — preserving the
    * caller's error type. `AbortError` does not: p-retry rethrows its
@@ -106,7 +112,7 @@ export function withRetry<T>(fn: () => Promise<T>, opts?: RetryOptions): Promise
       if (userShouldRetry !== undefined && !userShouldRetry(error)) return;
       logger.warn(
         {
-          err: { name: error.name, message: error.message },
+          err: opts?.describeError?.(error) ?? { name: error.name, message: error.message },
           attempt: attemptNumber,
           retriesLeft,
           context: opts?.context,
