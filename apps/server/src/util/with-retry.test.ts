@@ -40,6 +40,19 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(3);
   });
 
+  it("stops at the signal's abort and rejects with its reason", async () => {
+    const controller = new AbortController();
+    const fn = vi.fn().mockImplementation(async () => {
+      controller.abort(new Error("cancelled"));
+      throw new Error("transient");
+    });
+
+    await expect(
+      withRetry(fn, { retries: 3, minTimeoutMs: 1, maxTimeoutMs: 5, signal: controller.signal }),
+    ).rejects.toThrow("cancelled");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry AbortError", async () => {
     const fn = vi.fn().mockRejectedValue(new AbortError("client error"));
     await expect(withRetry(fn, { minTimeoutMs: 1, maxTimeoutMs: 5 })).rejects.toThrow(
@@ -240,6 +253,19 @@ describe("withRetry", () => {
       );
       // Called once, not retried — without RETRY_DISABLED this would be 6 calls.
       expect(fn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("starts no attempt after the signal's abort when RETRY_DISABLED is set", async () => {
+    vi.stubEnv("RETRY_DISABLED", "true");
+    try {
+      const fn = vi.fn().mockResolvedValue("ok");
+      const controller = new AbortController();
+      controller.abort(new Error("cancelled"));
+      await expect(withRetry(fn, { signal: controller.signal })).rejects.toThrow("cancelled");
+      expect(fn).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }

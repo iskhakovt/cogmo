@@ -31,6 +31,8 @@ export interface RunTurnLoopArgs {
   delivery: DeliveryHandle;
   /** The batch's least inbound (`batchCursors`); empty only for an empty batch. */
   firstInboundId: string;
+  /** The turn's `turns` row, which each tool call's context names. */
+  turnId: string;
   /**
    * Whether the turn has failed while its run lived (its `turns` status),
    * asked inside each `llm-iter<N>` step before it streams.
@@ -102,6 +104,7 @@ export async function runTurnLoop(
       // effect: nothing dedups across batches. Empty only for a turn with
       // no inbound rows, which has nothing for a tool to duplicate.
       ...(firstInboundId !== "" && { turnKey: firstInboundId }),
+      turnId: args.turnId,
       cache: turnCacheIntent(args.conversationId, "chat"),
       clearToolResults: turnModel.compaction.clearToolResults,
       turnFailed: args.turnFailed,

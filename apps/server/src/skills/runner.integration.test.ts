@@ -27,7 +27,7 @@ import { HindsightMemoryProvider } from "../memory/hindsight.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectOk } from "../test/assertions.js";
-import { mockFilesService } from "../test/factories.js";
+import { mockFileWorkspace } from "../test/factories.js";
 import { fileDatabaseUrl } from "../test/integration-file.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { resolveSkillRunAs, type SkillRunAs } from "./run-as.js";
@@ -77,7 +77,7 @@ beforeAll(async () => {
       memory: new HindsightMemoryProvider(inject("hindsightUrl"), {
         apiKey: inject("hindsightApiKey"),
       }),
-      fileService: mockFilesService(),
+      fileWorkspace: mockFileWorkspace(),
     },
     identity,
   );

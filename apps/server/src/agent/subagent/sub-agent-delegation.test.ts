@@ -115,6 +115,7 @@ describe("sub-agent delegation (two models)", () => {
       tools: registry,
       service: stubService(),
       stepRun,
+      turnId: null,
       turnLogger: logger,
     });
 

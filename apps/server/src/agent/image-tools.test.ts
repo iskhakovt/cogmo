@@ -7,6 +7,7 @@ import type { ImageProvider } from "../llm/image-providers.js";
 import type { VeniceImageProvider } from "../llm/venice.js";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
+import { toolCallContext } from "../test/factories.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { RetryOptions } from "../util/with-retry.js";
 import { loadSharp } from "./attachments/image-runtime.js";
@@ -679,7 +680,7 @@ describe("createImageTools", () => {
       },
       FAKE_SERVICE,
     );
-    expect(attachments.download).toHaveBeenCalledWith("inbound/cat.png");
+    expect(attachments.download).toHaveBeenCalledWith("inbound/cat.png", {});
     const callArg = mockGenerateImage.mock.calls[0]?.[0];
     expect(callArg).toMatchObject({
       prompt: {
@@ -714,6 +715,48 @@ describe("createImageTools", () => {
     expect(outcome._unsafeUnwrapErr().message).toMatch(
       /referenceImage "normalized\/notes\.bin" isn't a JPEG, PNG, WebP or GIF image/,
     );
+    expect(mockGenerateImage).not.toHaveBeenCalled();
+  });
+
+  it("stops at an abort while the reference image downloads, generating nothing", async () => {
+    const sharp = await loadSharp();
+    const refBytes = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    })
+      .jpeg()
+      .toBuffer();
+    mockGenerateImage.mockResolvedValue({ image: healthyImage() });
+    const stored = Promise.withResolvers<Buffer>();
+    const attachments = fakeAttachments();
+    attachments.download = vi.fn((_path: string, opts?: { signal?: AbortSignal }) => {
+      const signal = opts?.signal;
+      signal?.addEventListener("abort", () => stored.reject(signal.reason), { once: true });
+      return stored.promise;
+    });
+    const [tool] = createImageTools({
+      models: [
+        falModel({
+          name: "fal/flux-kontext",
+          modelString: "fal-ai/flux-pro/kontext",
+          capabilities: { aspectRatios: ["1:1"], imageInput: "required" },
+        }),
+      ],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments,
+    });
+    const caller = new AbortController();
+    const reason = new Error("call cancelled");
+
+    const call = expectDefined(tool, "generate_image").handler(
+      { prompt: "x", model: "flux-kontext", referenceImage: "inbound/cat.png" },
+      FAKE_SERVICE,
+      toolCallContext("k", { signal: caller.signal }),
+    );
+    await vi.waitFor(() => expect(attachments.download).toHaveBeenCalled());
+    caller.abort(reason);
+    stored.resolve(refBytes);
+
+    await expect(call).rejects.toBe(reason);
     expect(mockGenerateImage).not.toHaveBeenCalled();
   });
 
@@ -803,6 +846,53 @@ describe("createImageTools", () => {
       mediaType: "image/png",
       model: "venice/flux-dev",
     });
+  });
+
+  it("passes the call's signal to the provider and the upload", async () => {
+    const ctx = toolCallContext("k");
+    mockGenerateImage.mockResolvedValueOnce({ image: healthyImage() });
+    const fal = fakeFalProvider();
+    const falAttachments = fakeAttachments();
+    const [falTool] = createImageTools({
+      models: [falModel()],
+      providers: new Map([["provider-1", fal.provider]]),
+      attachments: falAttachments,
+    });
+    await expectDefined(falTool, "fal tool").handler(
+      { prompt: "hello", model: "flux-dev" },
+      FAKE_SERVICE,
+      ctx,
+    );
+
+    const venice = fakeVeniceProvider();
+    const [veniceTool] = createImageTools({
+      models: [
+        falModel({
+          providerId: "provider-3",
+          name: "venice/flux-dev",
+          modelString: "flux-dev",
+          provider: venice.provider.row,
+        }),
+      ],
+      providers: new Map([["provider-3", venice.provider]]),
+      attachments: fakeAttachments(),
+    });
+    await expectDefined(veniceTool, "venice tool").handler(
+      { prompt: "hello", model: "flux-dev" },
+      FAKE_SERVICE,
+      ctx,
+    );
+
+    expect(mockGenerateImage).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: ctx.signal }),
+    );
+    expect(falAttachments.upload).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      "image/png",
+      "generated",
+      { signal: ctx.signal },
+    );
+    expect(venice.generateFn).toHaveBeenCalledWith(expect.objectContaining({ signal: ctx.signal }));
   });
 
   it("rejects referenceImage for venice (non-fal) providers", async () => {

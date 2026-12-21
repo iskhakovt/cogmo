@@ -5,9 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { LlmProvider } from "../llm/provider.js";
 import type { LlmResponse } from "../llm/types.js";
-import { mockFilesService, testTranscript } from "../test/factories.js";
+import { mockFilesService, testTranscript, toolCallContext } from "../test/factories.js";
 import { editFile, listFiles, readFile, writeFile } from "./file-tools.js";
-import { createFileService } from "./files.js";
+import { createFileWorkspace } from "./files.js";
 import { runAgentLoop } from "./loop.js";
 import type { Service } from "./service.js";
 import { ToolRegistry } from "./tools.js";
@@ -38,7 +38,7 @@ describe("read_file", () => {
     const result = (await readFile.handler({ path: "notes/test.md" }, svc))._unsafeUnwrap();
 
     expect(result).toBe("hello world");
-    expect(svc.files.read).toHaveBeenCalledWith("notes/test.md");
+    expect(svc.files.read).toHaveBeenCalledWith("notes/test.md", {});
   });
 
   it("passes through truncation marker from service", async () => {
@@ -68,7 +68,7 @@ describe("write_file", () => {
       await writeFile.handler({ path: "notes/new.md", content: "hello" }, svc)
     )._unsafeUnwrap();
 
-    expect(svc.files.write).toHaveBeenCalledWith("notes/new.md", "hello");
+    expect(svc.files.write).toHaveBeenCalledWith("notes/new.md", "hello", {});
     expect(result).toContain("5 bytes");
     expect(result).toContain("notes/new.md");
   });
@@ -122,6 +122,24 @@ describe("edit_file", () => {
   });
 });
 
+describe("the call's signal", () => {
+  it("reaches the file service from every file tool", async () => {
+    const svc = mockService();
+    const ctx = toolCallContext("k");
+    const signal = ctx.signal;
+
+    await readFile.handler({ path: "a.md" }, svc, ctx);
+    await writeFile.handler({ path: "a.md", content: "x" }, svc, ctx);
+    await editFile.handler({ path: "a.md", old_string: "x", new_string: "y" }, svc, ctx);
+    await listFiles.handler({ prefix: "a" }, svc, ctx);
+
+    expect(svc.files.read).toHaveBeenCalledWith("a.md", { signal });
+    expect(svc.files.write).toHaveBeenCalledWith("a.md", "x", { signal });
+    expect(svc.files.edit).toHaveBeenCalledWith("a.md", "x", "y", { replaceAll: false, signal });
+    expect(svc.files.list).toHaveBeenCalledWith("a", { signal });
+  });
+});
+
 describe("list_files", () => {
   it("returns formatted file listing", async () => {
     const svc = mockService({
@@ -137,7 +155,7 @@ describe("list_files", () => {
     expect(result).toContain("512B");
     expect(result).toContain("notes/b.md");
     expect(result).toContain("2.0KB");
-    expect(svc.files.list).toHaveBeenCalledWith("notes/");
+    expect(svc.files.list).toHaveBeenCalledWith("notes/", {});
   });
 
   it("handles empty workspace", async () => {
@@ -163,7 +181,10 @@ describe("file tools in the loop", () => {
     const send = vi.fn(async (cmd: unknown) => {
       if (cmd instanceof HeadObjectCommand) return { LastModified: MODIFIED };
       if (cmd instanceof GetObjectCommand) {
-        return { Body: { transformToString: async () => "hello world" }, LastModified: MODIFIED };
+        return {
+          Body: { transformToByteArray: async () => Buffer.from("hello world", "utf-8") },
+          LastModified: MODIFIED,
+        };
       }
       throw new Error("unexpected S3 command");
     });
@@ -198,13 +219,14 @@ describe("file tools in the loop", () => {
     tools.register(readFile);
     tools.register(editFile);
     const service = mockService();
-    service.files = createFileService(oneObjectClient(), "bucket");
+    service.files = createFileWorkspace(oneObjectClient(), "bucket").forConversation("conv-1");
     const turnLogger = mock<Logger>();
 
     const result = await runAgentLoop({
       provider,
       model: "test",
       service,
+      turnId: null,
       turnLogger,
       tools,
       transcript: testTranscript({

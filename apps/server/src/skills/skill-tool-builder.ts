@@ -150,7 +150,10 @@ export function buildSkillToolSpec(
         // skill's side effects committing and Inngest recording the step
         // result. `runner.invoke` routes it to the `recovery_point` state
         // machine, which replays or finalizes instead of re-executing.
-        ...(ctx !== undefined && { idempotencyKey: `skill-tool:${ctx.idempotencyKey}` }),
+        ...(ctx !== undefined && {
+          idempotencyKey: `skill-tool:${ctx.idempotencyKey}`,
+          signal: ctx.signal,
+        }),
       });
       return invoked
         .mapErr((rejection) => toolRejection(def.name, rejection))

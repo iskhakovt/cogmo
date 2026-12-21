@@ -21,11 +21,18 @@ async function harness() {
   });
   const profile = expectDefined(await agentStore.getProfile(FAKE_TX, "profile-1"), "profile");
   const memory = mockMemoryProvider();
-  const deps = { runInTx: fakeRunInTx, agentStore, memory, fileService: mockFilesService() };
-  return { deps, agentStore, memory, profile };
+  const fileWorkspace = {
+    forConversation: vi.fn(() => conversationFiles),
+    forRun: vi.fn(() => mockFilesService()),
+  };
+  const deps = { runInTx: fakeRunInTx, agentStore, memory, fileWorkspace };
+  return { deps, agentStore, memory, profile, fileWorkspace };
 }
 
+const conversationFiles = mockFilesService();
+
 const noNamespaces: Omit<TurnServiceArgs, "userId" | "profile"> = {
+  conversationId: "conv-1",
   coreMemoryScope: { kind: "unclassed" },
   coding: undefined,
   skills: undefined,
@@ -42,6 +49,23 @@ describe("buildTurnService", () => {
 
     expect(agentStore.listProfileClasses).toHaveBeenCalledWith(expect.anything(), "user-7");
     expect(memory.retain).toHaveBeenCalledWith("user-7", "fact", undefined);
+  });
+
+  it("gives a conversation's turn that conversation's files, and a run outside one its own", async () => {
+    const { deps, profile, fileWorkspace } = await harness();
+
+    const turn = await buildTurnService(deps, { userId: "user-7", profile, ...noNamespaces });
+    const run = await buildTurnService(deps, {
+      userId: "user-7",
+      profile,
+      ...noNamespaces,
+      conversationId: null,
+    });
+
+    expect(turn.files).toBe(conversationFiles);
+    expect(fileWorkspace.forConversation).toHaveBeenCalledExactlyOnceWith("conv-1");
+    expect(run.files).not.toBe(conversationFiles);
+    expect(fileWorkspace.forRun).toHaveBeenCalledOnce();
   });
 
   it("routes core memory reads and writes to the user's unclassed scope", async () => {

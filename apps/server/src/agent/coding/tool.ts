@@ -44,6 +44,7 @@ export const delegateCodingTool: ToolSpec = defineTool({
           "Set SANDBOX_RUNTIME=runc and restart Cogmo.",
       );
     }
+    ctx?.signal.throwIfAborted();
     // `durable: true` already covers replays; the key closes the narrower
     // window where the row commits and the process dies before Inngest
     // records the step result.

@@ -6,7 +6,7 @@
  * database, as in a turn. Only Hindsight and the file store are mocked.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import { type ProfileMemoryScope, pendingMemories } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
@@ -64,24 +64,30 @@ async function seedIdentity(
   });
 }
 
+const runFiles = mockFilesService();
+
 function deps() {
   return {
     runInTx: tx,
     agentStore,
     memory: mockMemoryProvider(),
-    fileService: mockFilesService(),
+    fileWorkspace: {
+      forConversation: vi.fn(() => mockFilesService()),
+      forRun: vi.fn(() => runFiles),
+    },
   };
 }
 
 describe("resolveSkillRunAs", () => {
-  it("runs as the stored user, on the shared file workspace", async () => {
+  it("runs as the stored user, on files whose reads gate only its own writes", async () => {
     const identity = await seedIdentity();
     const d = deps();
 
     const runAs = await resolveSkillRunAs(d, identity);
 
     expect(runAs.userId).toBe(identity.userId);
-    expect(runAs.service.files).toBe(d.fileService);
+    expect(runAs.service.files).toBe(runFiles);
+    expect(d.fileWorkspace.forConversation).not.toHaveBeenCalled();
   });
 
   it("recalls from the user's bank under the profile's memoryScope", async () => {

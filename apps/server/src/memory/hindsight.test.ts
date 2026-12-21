@@ -256,6 +256,23 @@ describe("HindsightMemoryProvider", () => {
     });
   });
 
+  it("recall and reflect send the caller's signal with the request, not in its body", async () => {
+    const provider = createProvider();
+    mockRecallMemories.mockResolvedValueOnce(okRecall([]));
+    mockReflect.mockResolvedValueOnce(okReflect("answer"));
+    const signal = new AbortController().signal;
+
+    await provider.recall("bank-1", "query", { signal });
+    await provider.reflect("bank-1", "query", { signal });
+
+    expect(mockRecallMemories).toHaveBeenCalledWith(
+      expect.objectContaining({ signal, body: expect.not.objectContaining({ signal }) }),
+    );
+    expect(mockReflect).toHaveBeenCalledWith(
+      expect.objectContaining({ signal, body: { query: "query" } }),
+    );
+  });
+
   it("recall passes tagGroups through unchanged", async () => {
     const provider = createProvider();
     mockRecallMemories.mockResolvedValueOnce(okRecall([]));

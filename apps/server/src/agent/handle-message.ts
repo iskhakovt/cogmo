@@ -20,6 +20,7 @@ import type { VoiceProviderResolver } from "../voice/resolver.js";
 import type { AttachmentReader } from "./attachments/attachment-reader.js";
 import type { NormalizeArrivalDeps } from "./attachments/normalize-arrival.js";
 import type { CodingService } from "./coding/service.js";
+import type { FileWorkspace } from "./files.js";
 import { admitTurn } from "./handle-message/admit-turn.js";
 import { announceReply } from "./handle-message/announce-reply.js";
 import { assembleTurnContext } from "./handle-message/assemble-turn-context.js";
@@ -41,7 +42,6 @@ import type { ImageToolsLoader } from "./image-tools-loader.js";
 import type { StreamingAgentLoopParams, StreamingLoopOutcome } from "./loop.js";
 import type { PipelineRunStore, PipelineStore } from "./pipeline/store/index.js";
 import type { PromptSource } from "./prompt.js";
-import type { Service } from "./service.js";
 import type { AgentStore } from "./store/index.js";
 import type { StoredContent } from "./stored-content.js";
 import { historyStart } from "./system-prompt-snapshot.js";
@@ -78,7 +78,7 @@ export interface HandleMessageDeps {
   imageToolsLoader?: ImageToolsLoader;
   memory: MemoryProvider;
   promptSource: PromptSource;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   attachments: AttachmentStore;
   /** Renders stored attachment refs, through the process's memo. */
   attachmentReader: AttachmentReader;
@@ -348,6 +348,7 @@ export function createHandleMessage(deps: HandleMessageDeps) {
         service,
         delivery,
         firstInboundId,
+        turnId: turn.id,
         turnFailed: async () => {
           const found = await deps.runInTx((tx) => deps.agentStore.getTurn(tx, turn.id));
           return found?.status === "failed";

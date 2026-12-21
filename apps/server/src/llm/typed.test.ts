@@ -114,6 +114,23 @@ describe("chatTyped", () => {
     );
   });
 
+  it("passes the signal to the provider request", async () => {
+    const provider = mockProvider([{ text: '{"name":"Bob","age":25}' }]);
+    const signal = new AbortController().signal;
+
+    await chatTyped({
+      provider,
+      model: "test-model",
+      system: "sys",
+      messages: [{ role: "user", content: "Bob is 25" }],
+      schema: PersonSchema,
+      name: "extract_person",
+      signal,
+    });
+
+    expect(provider.chat).toHaveBeenCalledWith(expect.anything(), { signal });
+  });
+
   it("recovers from a trailing-comma response via jsonrepair (no retry consumed)", async () => {
     // Trailing comma is a canonical jsonrepair target: bare JSON.parse rejects
     // it, jsonrepair fixes it deterministically without consuming a retry.

@@ -63,6 +63,7 @@ import {
 import { storeTurnContext } from "../conversation/store-turn-context.js";
 import { loadCoreMemoryScope } from "../core-memory/load-core-memory-scope.js";
 import { offeredBuiltIns } from "../core-memory-tools.js";
+import type { FileWorkspace } from "../files.js";
 import { freezeLimits, limitsPolicy } from "../handle-message/resolve-turn-model.js";
 import type { ImageToolsLoader } from "../image-tools-loader.js";
 import { reportInTurnViolation } from "../in-turn-violation.js";
@@ -76,7 +77,6 @@ import type { PromptSource } from "../prompt.js";
 import { computeRetraction } from "../retraction.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import { countServerMismatches } from "../server-mismatches.js";
-import type { Service } from "../service.js";
 import type { AgentStore } from "../store/index.js";
 import { toStoredMessage } from "../stored-content.js";
 import { buildSubAgentTools } from "../subagent/sub-agent-tool-builder.js";
@@ -113,7 +113,7 @@ export interface AgenticStageDeps {
   imageToolsLoader?: ImageToolsLoader;
   memory: MemoryProvider;
   promptSource: PromptSource;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   /** Renders stored attachment refs, through the process's memo. */
   attachmentReader: AttachmentReader;
   deliveryRouter: DeliveryRouter;
@@ -314,9 +314,10 @@ export async function runAgenticStage(
       runInTx: deps.runInTx,
       agentStore: deps.agentStore,
       memory: deps.memory,
-      fileService: deps.fileService,
+      fileWorkspace: deps.fileWorkspace,
     },
     {
+      conversationId,
       userId: ctx.userId,
       profile,
       coreMemoryScope,
@@ -559,6 +560,7 @@ export async function runAgenticStage(
       onEvent: (event) => pushOrThrow(delivery, event),
       stepRun: steps.stepRun,
       turnKey: inboundId,
+      turnId: null,
       cache: turnCacheIntent(conversationId, "stage"),
       site: "stage",
       prefixViolation: deps.prefixViolation,

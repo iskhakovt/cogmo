@@ -1,6 +1,7 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { toolCallContext } from "../test/factories.js";
 import { mcpDescriptorToToolSpec } from "./adapter.js";
 import type { McpConnectionPool } from "./client/pool.js";
 import type { McpServer, McpToolDescriptor } from "./config.js";
@@ -119,6 +120,25 @@ describe("mcpDescriptorToToolSpec", () => {
       "create_pr",
       { repo: "iskhakovt/cogmo" },
       { timeoutMs: 12_345 },
+    );
+  });
+
+  it("passes the call's signal to the request beside the timeout", async () => {
+    const callTool = vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] }));
+    const spec = mcpDescriptorToToolSpec({
+      server: makeServer(),
+      descriptor: makeDescriptor(),
+      pool: makePool(callTool),
+      timeoutMs: 12_345,
+    });
+    const ctx = toolCallContext("k");
+
+    await spec.handler({ repo: "iskhakovt/cogmo" }, {} as never, ctx);
+
+    expect(callTool).toHaveBeenCalledWith(
+      "create_pr",
+      { repo: "iskhakovt/cogmo" },
+      { timeoutMs: 12_345, signal: ctx.signal },
     );
   });
 

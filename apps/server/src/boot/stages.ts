@@ -9,12 +9,12 @@ import type Docker from "dockerode";
 import type { CodingOrchestratorDeps } from "../agent/coding/orchestrator.js";
 import type { DrizzleCodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
+import type { FileWorkspace } from "../agent/files.js";
 import type { DrizzleModelCatalogStore } from "../agent/model-catalog/store/index.js";
 import type {
   DrizzlePipelineRunStore,
   DrizzlePipelineStore,
 } from "../agent/pipeline/store/index.js";
-import type { Service } from "../agent/service.js";
 import type { DrizzleAgentStore } from "../agent/store/index.js";
 import type { DrizzleConnectorStore } from "../connector/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
@@ -173,7 +173,7 @@ export interface CoreDeps {
   webLoginToken: string;
   s3Client: S3Client;
   attachmentStore: AttachmentStore;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   /** Non-null when `S3_CLIENT_ENCRYPT=true`. Same key feeds files + attachments. */
   attachmentEncryptionKey: Uint8Array | null;
   /**

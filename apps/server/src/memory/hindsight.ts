@@ -242,6 +242,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
                 client: this.#sdkClient,
                 path: { bank_id: bankId },
                 body: buildRecallBody(bounded, options),
+                ...(options?.signal !== undefined && { signal: options.signal }),
               });
               if (res.error !== undefined) {
                 const status = res.response?.status;
@@ -266,6 +267,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
               retries: 2,
               maxRetryTimeMs: 5000,
               context: `hindsight.recall[${bankId}]`,
+              ...(options?.signal !== undefined && { signal: options.signal }),
             },
           );
 
@@ -299,6 +301,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
           client: this.#sdkClient,
           path: { bank_id: bankId },
           body: buildReflectBody(query, options),
+          ...(options?.signal !== undefined && { signal: options.signal }),
         });
         if (res.error !== undefined) {
           const status = res.response?.status;
@@ -314,6 +317,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
         retries: 2,
         maxRetryTimeMs: 5000,
         context: `hindsight.reflect[${bankId}]`,
+        ...(options?.signal !== undefined && { signal: options.signal }),
       },
     );
     return { answer: response?.text ?? "" };
