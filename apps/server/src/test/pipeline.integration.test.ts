@@ -266,6 +266,25 @@ async function collectMetricsWhen(otel: OtelHarness, requiredNames: ReadonlyArra
   );
 }
 
+/** The finished spans, once one named `name` is among them. A span is exported when it ends. */
+async function collectSpansWhen(otel: OtelHarness, name: string) {
+  return vi.waitFor(
+    () => {
+      const spans = otel.getSpans();
+      if (!spans.some((s) => s.name === name)) {
+        const found = [...new Set(spans.map((s) => s.name))].sort();
+        throw new Error(
+          `span not yet finished: ${name} — seen so far: ${
+            found.length > 0 ? found.join(", ") : "(nothing)"
+          }`,
+        );
+      }
+      return spans;
+    },
+    { timeout: 5_000, interval: 100 },
+  );
+}
+
 async function waitForAssistantMessage(conversationId: string) {
   return vi.waitFor(
     async () => {
@@ -570,11 +589,11 @@ describe("message pipeline", () => {
       "cogmo.llm.tokens",
     ]);
 
-    const spans = otel.getSpans();
     // `inngest.execution` is opened by Inngest's engine unconditionally via
     // the global tracer; it's the per-function-run span our domain spans
     // parent under. Verifying it appears confirms the engine integration.
-    expect(spans.some((s) => s.name === "inngest.execution")).toBe(true);
+    // It ends with the whole invocation, after the turn's metrics are recorded.
+    const spans = await collectSpansWhen(otel, "inngest.execution");
     const chatSpans = spans.filter((s) => s.name === "chat");
     expect(chatSpans.length).toBeGreaterThanOrEqual(1);
     const first = chatSpans[0]!;
