@@ -25,6 +25,13 @@ const log = logger.child({ component: "agent.turn-retention" });
  */
 const TURN_RETENTION_BUDGET_MS = 3 * 60_000;
 
+/**
+ * The longest one owner read may take before it is cancelled and its row left
+ * unresolved: the budget, one read and the delete stay inside the 5 min
+ * start-to-close.
+ */
+const TURN_RETENTION_OWNER_READ_MS = 60_000;
+
 export interface TurnRetentionDeps {
   runInTx: Transactor;
   turnRetentionStore: Pick<
@@ -41,7 +48,13 @@ export function createTurnRetentionActivities(deps: TurnRetentionDeps): TurnRete
       const sweep = await heartbeating(async (signal) => {
         const deadline = new Date(deps.now().getTime() + TURN_RETENTION_BUDGET_MS);
         const createdBefore = new Date(deps.now().getTime() - (await deps.owners.retentionMs()));
-        const bounds = { createdBefore, ...args, signal, deadline };
+        const bounds = {
+          createdBefore,
+          ...args,
+          signal,
+          deadline,
+          ownerReadMs: TURN_RETENTION_OWNER_READ_MS,
+        };
         const terminal = await sweepTerminalTurns(deps, bounds);
         const aged = await sweepAgedDeliveries(deps, bounds);
         return {

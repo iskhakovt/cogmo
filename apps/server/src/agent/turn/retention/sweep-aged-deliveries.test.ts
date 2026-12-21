@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import type { Transactor } from "../../../db/index.js";
 import { FAKE_TX, fakeRunInTx } from "../../../test/factories.js";
 import type { AgedDeliveryRow, TurnRetentionStore } from "../../store/index.js";
 import type { OwnerStatus, OwnerWorkflows } from "../reconcile/owner-workflows.js";
@@ -14,6 +15,8 @@ const LIVE = new AbortController().signal;
 const clock = { now: CUTOFF };
 /** A deadline no test reaches unless it moves the clock. */
 const FAR = new Date(CUTOFF.getTime() + 60 * 60_000);
+/** One owner read's bound: short, so a read that never settles ends the test quickly. */
+const READ_MS = 50;
 
 function row(n: number, owner: string): AgedDeliveryRow {
   return { deliveryId: `delivery-${n}`, ownerWorkflowId: owner };
@@ -63,6 +66,7 @@ describe("sweepAgedDeliveries", () => {
       maxBatches: 10,
       signal: LIVE,
       deadline: FAR,
+      ownerReadMs: READ_MS,
     });
 
     expect(swept).toEqual({ deleted: 2, owed: 1 });
@@ -86,6 +90,7 @@ describe("sweepAgedDeliveries", () => {
       maxBatches: 2,
       signal: LIVE,
       deadline: FAR,
+      ownerReadMs: READ_MS,
     });
 
     expect(store.listAgedDeliveries.mock.calls.map(([, page]) => page.afterId)).toEqual([
@@ -108,6 +113,7 @@ describe("sweepAgedDeliveries", () => {
       maxBatches: 10,
       signal: LIVE,
       deadline: FAR,
+      ownerReadMs: READ_MS,
     });
 
     expect(swept.deleted).toBe(3);
@@ -126,6 +132,7 @@ describe("sweepAgedDeliveries", () => {
         maxBatches: 10,
         signal: LIVE,
         deadline: FAR,
+        ownerReadMs: READ_MS,
       }),
     ).rejects.toThrow("connection lost");
 
@@ -153,6 +160,7 @@ describe("sweepAgedDeliveries", () => {
       maxBatches: 10,
       signal: cancel.signal,
       deadline: FAR,
+      ownerReadMs: READ_MS,
     });
 
     expect(swept).toEqual({ deleted: 0, owed: 0 });
@@ -174,6 +182,7 @@ describe("sweepAgedDeliveries", () => {
       maxBatches: 10,
       signal: cancel.signal,
       deadline: FAR,
+      ownerReadMs: READ_MS,
     });
 
     expect(swept).toEqual({ deleted: 0, owed: 0 });
@@ -200,6 +209,7 @@ describe("sweepAgedDeliveries", () => {
       maxBatches: 10,
       signal: LIVE,
       deadline: new Date(CUTOFF.getTime() + 3 * 60_000),
+      ownerReadMs: READ_MS,
     });
 
     expect(swept.deleted).toBe(2);
@@ -208,5 +218,64 @@ describe("sweepAgedDeliveries", () => {
       ["delivery-1", "delivery-2"],
     ]);
     expect(store.listAgedDeliveries).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the row of an owner read that never settles, deletes what was resolved, and ends the run", {
+    timeout: 2_000,
+  }, async () => {
+    const { deps, store, ownerPort } = setup([row(1, "a"), row(2, "stuck"), row(3, "c")], {
+      a: closed,
+      c: closed,
+    });
+    const reads: AbortSignal[] = [];
+    ownerPort.status.mockImplementation((id, signal) => {
+      if (signal !== undefined) reads.push(signal);
+      return id === "stuck" ? new Promise<never>(() => {}) : Promise.resolve(closed);
+    });
+
+    const swept = await sweepAgedDeliveries(deps, {
+      createdBefore: CUTOFF,
+      batchSize: 3,
+      maxBatches: 10,
+      signal: LIVE,
+      deadline: FAR,
+      ownerReadMs: READ_MS,
+    });
+
+    expect(swept.deleted).toBe(1);
+    expect(store.deleteAgedDeliveries.mock.calls.map(([, args]) => args.deliveryIds)).toEqual([
+      ["delivery-1"],
+    ]);
+    expect(ownerPort.status).toHaveBeenCalledTimes(2);
+    expect(store.listAgedDeliveries).toHaveBeenCalledTimes(1);
+    // The port gets each read's signal; the stuck read's has aborted.
+    expect(reads).toHaveLength(2);
+    expect(reads[1]?.aborted).toBe(true);
+  });
+
+  it("deletes nothing once the signal aborts while the delete's transaction waits", async () => {
+    const { deps, store } = setup([row(1, "a")], { a: closed });
+    const cancel = new AbortController();
+    let transactions = 0;
+    const runInTx: Transactor = (cb) => {
+      transactions += 1;
+      if (transactions === 2) cancel.abort();
+      return cb(FAKE_TX);
+    };
+
+    const swept = await sweepAgedDeliveries(
+      { ...deps, runInTx },
+      {
+        createdBefore: CUTOFF,
+        batchSize: 10,
+        maxBatches: 10,
+        signal: cancel.signal,
+        deadline: FAR,
+        ownerReadMs: READ_MS,
+      },
+    );
+
+    expect(swept).toEqual({ deleted: 0, owed: 0 });
+    expect(store.deleteAgedDeliveries).not.toHaveBeenCalled();
   });
 });

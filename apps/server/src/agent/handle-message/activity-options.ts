@@ -140,8 +140,10 @@ export const TURN_RECONCILE_OPTIONS = {
 
 /**
  * `sweepTurnRows`: at most 20 transactions and 1,000 owner reads. Heartbeats
- * don't extend the start-to-close, so its age path stops reading owners after
- * a 3 min budget and deletes what it resolved. It heartbeats every 10 s
+ * don't extend the start-to-close, and the client's calls carry no deadline of
+ * their own, so its age path stops reading owners after a 3 min budget, cancels
+ * any one read after 1 min, and deletes what it resolved: 3 + 1 min and the
+ * delete stay inside the 5 min. It heartbeats every 10 s
  * (`heartbeating`), so a dead worker shows within a minute, and a cancelled or
  * timed-out attempt stops before its next owner read; a retry resumes from the
  * rows left.

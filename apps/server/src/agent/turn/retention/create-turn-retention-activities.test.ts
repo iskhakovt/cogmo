@@ -4,6 +4,12 @@ import { fakeRunInTx } from "../../../test/factories.js";
 import type { TurnRetentionStore } from "../../store/index.js";
 import type { OwnerWorkflows } from "../reconcile/owner-workflows.js";
 import { createTurnRetentionActivities } from "./create-turn-retention-activities.js";
+import { sweepAgedDeliveries } from "./sweep-aged-deliveries.js";
+
+vi.mock("./sweep-aged-deliveries.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./sweep-aged-deliveries.js")>();
+  return { sweepAgedDeliveries: vi.fn(actual.sweepAgedDeliveries) };
+});
 
 const heartbeats = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../../temporal/heartbeat.js", () => ({
@@ -54,5 +60,8 @@ describe("sweepTurnRows", () => {
     });
     expect(owners.retentionMs).toHaveBeenCalledTimes(1);
     expect(heartbeats.count).toBe(1);
+    expect(vi.mocked(sweepAgedDeliveries).mock.calls[0]?.[1].deadline).toEqual(
+      new Date(NOW.getTime() + 3 * 60_000),
+    );
   });
 });
