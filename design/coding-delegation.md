@@ -679,7 +679,7 @@ So a parked status proves its predecessor's cleanup was attempted, bar the plan'
 | Ids and verdicts | Workflow history: activity arguments and results | `taskId`, the token, `fixPass`, `SandboxSessionState` (container row id, Docker id), `branchSha`, `prNumber`, exit codes, durations, outcome kinds, failure reasons. |
 | Goal, plan, prompts, CLI output, suite output, push output, PR URL, GitHub messages, findings, error text | `coding_tasks` (`goal`, `plan`, `failure_detail`, `presubmit_verdict`, `pr_metadata`, `verify_output`), the CLI's session file on the task's home volume, the worker log | Never an activity argument or result, an event or a failure's type or details. An activity loads what it needs by task id. |
 | Credentials | `secrets`, loaded inside the activity that uses them; the askpass dir on the host, by task id | Never in history. |
-| The sandbox | The task's containers and their `containers` rows | Held across activities by `SandboxSessionState`; each activity finds the container with `sandbox.tryResumeByTaskId`, and execute's and verify's check it against the state's `dockerId`. |
+| The sandbox | The task's containers and their `containers` rows | Held across activities by `SandboxSessionState`; an activity that runs commands in the container finds it with `sandbox.tryResumeByTaskId`, and execute's and verify's check it against the state's `dockerId`. |
 | Progress | `CodingStreamingRegistry`, in process | Each publishing activity takes the task's stateless handle (`planStream(taskId)`, `executeStream(taskId)`). |
 
 ### Activities

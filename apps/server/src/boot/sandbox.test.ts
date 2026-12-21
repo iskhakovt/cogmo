@@ -624,7 +624,9 @@ describe("bootstrapCliSandbox", () => {
       instanceId: expectDefined(row, "instance row").id,
       volumeNameLock: expect.any(InMemoryVolumeNameLock),
     });
-    expect(client.ensureImagePresent).toHaveBeenCalledWith("cogmo-skills:test", signal);
+    const [image, passedSignal] = expectDefined(client.ensureImagePresent.mock.calls[0], "pull");
+    expect(image).toBe("cogmo-skills:test");
+    expect(passedSignal).toBe(signal);
     expect(client.create).toHaveBeenCalledWith(SPEC);
     expect(client.delete).toHaveBeenCalledWith(session);
     expect(client.reconcileCrashedInstances).not.toHaveBeenCalled();
