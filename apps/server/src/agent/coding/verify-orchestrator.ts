@@ -392,7 +392,6 @@ async function createVerifySandbox(
   const state = await run.stepRun("create-container", async () => {
     const session = await sandbox.create(
       taskSessionSpec({
-        sandbox,
         task: args.task,
         assignment: args.assignment,
         askpass: args.askpass,

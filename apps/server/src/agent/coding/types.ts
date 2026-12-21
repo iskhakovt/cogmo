@@ -25,17 +25,17 @@ const BaseShaSchema = z
   .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, "expected 40- or 64-char lowercase hex SHA");
 
 /**
- * Branch + transport-specific worktree material derived from the task id
+ * Branch + worktree material derived from the task id
  * by the orchestrator's `allocate-worktree` step. Stored as one JSONB blob
  * (rather than separate columns) so the variant is atomic by construction:
  * either the worktree is allocated (validated by Zod on read and write) or
  * it isn't (column is null). No "half-allocated" intermediate state is
  * representable.
  *
- * Discriminated by transport — `host-path` carries a host filesystem path
- * the local-Docker backend bind-mounts at `/workspace`. `git-remote` is
- * never written; it stays so a terminal row an earlier release wrote still
- * parses, and every reader that needs the host tree refuses it or skips it.
+ * Discriminated by `type` — `host-path` carries a host filesystem path
+ * the sandbox bind-mounts at `/workspace`. `git-remote` is never written; it
+ * stays so a terminal row an earlier release wrote still parses, and every
+ * reader that needs the host tree refuses it or skips it.
  *
  * `baseSha` is the commit the branch was cut from: the parent repo's HEAD.
  * It is saved with the assignment before the branch is cut, so a retry cuts
@@ -200,12 +200,9 @@ export const ResourceUsageSchema = z
      */
     counted_fix_pass: z.number().int().positive().optional(),
     /**
-     * Execute-phase sandbox lifecycle. Captured Cogmo-side, so it works
-     * uniformly across backends without depending on per-sandbox usage
-     * APIs we don't have. `backend` mirrors `SandboxClient.backendId`
-     * (free-form string — `local-docker`, or `daytona` on rows a
-     * removed backend wrote; test fakes pick whatever identifier their
-     * fixture uses).
+     * Execute-phase sandbox lifecycle, stamped by Cogmo. `backend` is
+     * `local-docker`; it is a free-form string so rows that name the
+     * removed `daytona` backend still parse.
      */
     sandbox: z
       .object({

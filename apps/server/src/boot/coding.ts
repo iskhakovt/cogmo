@@ -63,10 +63,7 @@ export function createCodingRuntime(
     announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
   });
 
-  // Register the durable orchestrators only when a coding-capable sandbox
-  // is configured. The orchestrators branch on
-  // `capabilities.workingTreeTransport`, never on which sandbox provider is
-  // behind it.
+  // Register the durable orchestrators only when a sandbox is configured.
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const codingFunctions: any[] = [];
   if (sandbox.codingSandbox) {

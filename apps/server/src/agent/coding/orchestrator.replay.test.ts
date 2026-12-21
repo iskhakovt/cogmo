@@ -320,7 +320,6 @@ describe("coding-task-start — Inngest replay", () => {
         {
           id: "create-container",
           handler: () => ({
-            type: "local-docker",
             taskId: FIXTURE_TASK_ID,
             containerRowId: "row-1",
             dockerId: "docker-1",
@@ -622,7 +621,6 @@ describe("coding-task-execute — Inngest replay", () => {
         {
           id: "create-container",
           handler: () => ({
-            type: "local-docker",
             taskId: FIXTURE_TASK_ID,
             containerRowId: "row-1",
             dockerId: "docker-1",

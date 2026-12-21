@@ -195,7 +195,7 @@ function makeFakeExec(): FakeExec {
 interface CompilerHarness {
   sandbox: MockProxy<SandboxClient>;
   session: MockProxy<SandboxSession>;
-  ensureCalls: Array<[string, unknown]>;
+  ensureCalls: string[];
   createCalls: Array<unknown>;
   deleteCalls: number;
 }
@@ -206,11 +206,11 @@ function buildCompilerHarness(execFactory: () => FakeExec): CompilerHarness & { 
   session.execStreaming.mockResolvedValue(exec.handle);
 
   const sandbox = mock<SandboxClient>();
-  const ensureCalls: Array<[string, unknown]> = [];
+  const ensureCalls: string[] = [];
   const createCalls: Array<unknown> = [];
   let deleteCalls = 0;
-  sandbox.ensureImagePresent.mockImplementation(async (image, limits) => {
-    ensureCalls.push([image, limits]);
+  sandbox.ensureImagePresent.mockImplementation(async (image) => {
+    ensureCalls.push(image);
   });
   sandbox.create.mockImplementation(async (spec) => {
     createCalls.push(spec);
@@ -266,7 +266,7 @@ describe("makeSandboxLockfileCompiler", () => {
     expect(h.exec.stdinSink.read()?.toString("utf-8")).toBe("httpx==0.27.0\npydantic==2.5.3\n");
 
     // Session lifecycle — created with the requested image, deleted in finally.
-    expect(h.ensureCalls[0]?.[0]).toBe("cogmo-skills:test");
+    expect(h.ensureCalls).toEqual(["cogmo-skills:test"]);
     expect(h.createCalls[0]).toMatchObject({
       image: "cogmo-skills:test",
       network: "bridge",

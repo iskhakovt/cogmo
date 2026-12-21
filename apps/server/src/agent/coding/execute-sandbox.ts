@@ -6,11 +6,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import {
-  isLocalDockerSessionState,
-  type SandboxClient,
-  type SandboxSessionState,
-} from "../../sandbox/index.js";
+import type { SandboxClient, SandboxSessionState } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import type { ExecuteSession } from "./execute-session.js";
@@ -70,12 +66,9 @@ export async function acquireExecuteSandbox(
   const state = await createExecuteSandbox(run, deps, args);
   // A resume hit skips this: a prior attempt already ran it. Idempotent on
   // its own (an UPDATE).
-  if (isLocalDockerSessionState(state)) {
-    const containerRowId = state.containerRowId;
-    await run.stepRun("persist-container-id", () =>
-      deps.runInTx((tx) => deps.store.setTaskContainerId(tx, run.taskId, containerRowId)),
-    );
-  }
+  await run.stepRun("persist-container-id", () =>
+    deps.runInTx((tx) => deps.store.setTaskContainerId(tx, run.taskId, state.containerRowId)),
+  );
   return ok(state);
 }
 
@@ -92,12 +85,11 @@ async function createExecuteSandbox(
   const image = taskImage(args.repo, deps.devbaseImage);
   // The delegate-gate: the image pull check, before paying the create cost.
   await run.stepRun("ensure-image-present", async () => {
-    await sandbox.ensureImagePresent(image, defaultResourceLimits);
+    await sandbox.ensureImagePresent(image);
   });
   const state = await run.stepRun("create-container", async () => {
     const session = await sandbox.create(
       taskSessionSpec({
-        sandbox,
         task: args.task,
         assignment: args.assignment,
         askpass: undefined,
@@ -116,7 +108,7 @@ async function createExecuteSandbox(
     deps.runInTx((tx) =>
       deps.store.setTaskResourceUsage(tx, run.taskId, {
         sandbox: {
-          backend: sandbox.backendId,
+          backend: "local-docker",
           created_at: new Date().toISOString(),
           provisioned: {
             cpu: defaultResourceLimits.cpus,

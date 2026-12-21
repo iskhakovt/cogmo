@@ -10,7 +10,7 @@ import { makeSandboxSchemaImporter } from "./schema-import.js";
 
 /** A Local-Docker sandbox whose sessions answer each exec with the next script. */
 function harness(...scripts: ExecScript[]): SessionHarness {
-  return sessionHarness({}, ...scripts);
+  return sessionHarness(...scripts);
 }
 
 const VOLUME = "cogmo-skills-venvs";

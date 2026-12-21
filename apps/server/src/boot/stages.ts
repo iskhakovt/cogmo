@@ -103,10 +103,9 @@ export interface BootstrapOptions {
    * Inject a fully-constructed sandbox client — skips backend selection
    * entirely (no env read, no Docker handle). The skill-authoring suite
    * wires a `LocalDockerSandboxClient` it created against its own instance
-   * row through it. The override is treated as a coding-capable backend: `sandbox` AND `codingSandbox` both
-   * resolve to it (the orchestrator branches on `capabilities`, not
-   * backend identity). `instanceId` is the one the client was created
-   * with, which its crash reconcile checks.
+   * row through it. `sandbox` and `codingSandbox` both resolve to it.
+   * `instanceId` is the one the client was created with, which its crash
+   * reconcile checks.
    */
   sandboxClientOverride?: { client: SandboxClient; instanceId: string };
   /**
@@ -206,13 +205,8 @@ export interface CoreDeps {
 export interface SandboxDeps {
   sandbox: SandboxClient | null;
   /**
-   * Same handle as `sandbox` whenever a sandbox is configured. Coding
-   * orchestrators take the wide `SandboxClient` type and branch on
-   * `capabilities.workingTreeTransport` rather than backend identity. The split
-   * exists because the registration gate is `codingSandbox !== null` —
-   * keeping it as a separate field leaves room for a future backend
-   * that's sandbox-capable but not coding-capable without widening the
-   * `SandboxClient` interface.
+   * The client coding tasks run on: the same handle as `sandbox`. Null, no
+   * coding orchestrator is registered.
    */
   codingSandbox: SandboxClient | null;
   sandboxInstanceId: string | null;

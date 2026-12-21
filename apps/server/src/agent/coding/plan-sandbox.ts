@@ -3,11 +3,7 @@
  * session runs in.
  */
 
-import {
-  isLocalDockerSessionState,
-  type SandboxClient,
-  type SandboxSessionState,
-} from "../../sandbox/index.js";
+import type { SandboxClient, SandboxSessionState } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
@@ -52,12 +48,11 @@ export async function preparePlanSandbox(
   // The delegate-gate: the cheap image pull check, before paying the create
   // cost.
   await run.stepRun("ensure-image-present", async () => {
-    await sandbox.ensureImagePresent(image, deps.defaultResourceLimits);
+    await sandbox.ensureImagePresent(image);
   });
   const state = await run.stepRun("create-container", async () => {
     const session = await sandbox.create(
       taskSessionSpec({
-        sandbox,
         task,
         assignment,
         askpass: undefined,
@@ -72,11 +67,8 @@ export async function preparePlanSandbox(
 
   // Its own step, so a failed DB write doesn't lose the container.
   // `containers` is its FK target.
-  if (isLocalDockerSessionState(state)) {
-    const containerRowId = state.containerRowId;
-    await run.stepRun("persist-container-id", () =>
-      deps.runInTx((tx) => deps.store.setTaskContainerId(tx, run.taskId, containerRowId)),
-    );
-  }
+  await run.stepRun("persist-container-id", () =>
+    deps.runInTx((tx) => deps.store.setTaskContainerId(tx, run.taskId, state.containerRowId)),
+  );
   return state;
 }

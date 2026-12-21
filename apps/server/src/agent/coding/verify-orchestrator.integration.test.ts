@@ -38,13 +38,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
-import {
-  type ExecStreamingHandle,
-  type LocalDockerSessionState,
-  LocalDockerSessionStateSchema,
-  type SandboxClient,
-  type SandboxSession,
-  type SessionSpec,
+import type {
+  ExecStreamingHandle,
+  SandboxClient,
+  SandboxSession,
+  SessionSpec,
 } from "../../sandbox/index.js";
 import {
   type GitHubIdentity,
@@ -176,7 +174,7 @@ const HOST_ASKPASS_BASE = mkdtempSync(join(tmpdir(), "cogmo-int-askpass-"));
  * signing-key path valid.
  */
 function fakeSandbox(opts: { worktreePath: string }): {
-  sandbox: SandboxClient<LocalDockerSessionState>;
+  sandbox: SandboxClient;
   createCalls: SessionSpec[];
   stopCalls: string[];
 } {
@@ -188,9 +186,8 @@ function fakeSandbox(opts: { worktreePath: string }): {
     return s.split(containerDir).join(hostDir);
   }
 
-  const handle = (spec: SessionSpec): SandboxSession<LocalDockerSessionState> => ({
+  const handle = (spec: SessionSpec): SandboxSession => ({
     state: {
-      type: "local-docker",
       taskId: spec.taskId,
       containerRowId: "fake-row",
       dockerId: `fake-docker-${spec.taskId}`,
@@ -253,16 +250,6 @@ function fakeSandbox(opts: { worktreePath: string }): {
 
   return {
     sandbox: {
-      backendId: "fake",
-      capabilities: {
-        siblingContainers: "host-proxy",
-        hostBindMount: true,
-        customImage: true,
-        volumes: "docker",
-        workingTreeTransport: "bind-mount",
-        depsCacheSharing: "shared-volume",
-        noNetworkSessions: true,
-      },
       healthCheck: async () => ({ ok: true, runtime: "runc" }),
       reconcileCrashedInstances: async () => ({ orphansReaped: 0 }),
       ensureImagePresent: vi.fn(async () => {}),
@@ -291,8 +278,6 @@ function fakeSandbox(opts: { worktreePath: string }): {
       deleteByTaskId: vi.fn(async (taskId) => {
         stopCalls.push(taskId);
       }),
-      serializeState: (state) => LocalDockerSessionStateSchema.parse(state),
-      deserializeState: (payload) => LocalDockerSessionStateSchema.parse(payload),
       shutdown: async () => {},
     },
     createCalls,

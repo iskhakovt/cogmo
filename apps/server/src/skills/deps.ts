@@ -151,13 +151,12 @@ export const DEFAULT_DEPENDENCY_SESSION_LIMITS = {
   cpus: 1,
   memory_bytes: 512 * 1024 * 1024,
   pids: 256,
-  disk_bytes: 512 * 1024 * 1024,
-} as const satisfies Required<ResourceLimits>;
+} as const satisfies ResourceLimits;
 
 // Covers the cold-cache path (sandbox boot + PyPI metadata + hash downloads).
 const DEFAULT_COMPILE_TIMEOUT_MS = 180_000;
 
-/** stdout cap from `SANDBOX_EXEC_BUFFER_LIMIT`. Lockfiles fit comfortably. */
+/** The sandbox's cap on buffered stdout. Lockfiles fit comfortably. */
 const MAX_LOCKFILE_BYTES = 1024 * 1024;
 
 export interface SandboxLockfileCompilerOptions {
@@ -183,7 +182,6 @@ export function makeSandboxLockfileCompiler(
     memory_bytes:
       opts.resourceLimits?.memory_bytes ?? DEFAULT_DEPENDENCY_SESSION_LIMITS.memory_bytes,
     pids: opts.resourceLimits?.pids ?? DEFAULT_DEPENDENCY_SESSION_LIMITS.pids,
-    disk_bytes: opts.resourceLimits?.disk_bytes ?? DEFAULT_DEPENDENCY_SESSION_LIMITS.disk_bytes,
   };
   const timeoutMs = opts.timeoutMs ?? DEFAULT_COMPILE_TIMEOUT_MS;
 
@@ -206,7 +204,7 @@ export function makeSandboxLockfileCompiler(
         signal?.throwIfAborted();
         // An image pull can run long and takes no signal. It holds
         // nothing for this call, so an abort only stops the wait.
-        const image = opts.sandbox.ensureImagePresent(opts.image, limits);
+        const image = opts.sandbox.ensureImagePresent(opts.image);
         await (signal ? abortable(image, signal) : image);
         session = await opts.sandbox.create({
           taskId,

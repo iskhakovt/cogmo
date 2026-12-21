@@ -219,6 +219,18 @@ describe("DrizzleSandboxStore", () => {
       await expect(tx((trx) => store.getContainer(trx, id))).rejects.toThrow();
     });
 
+    it("reads a stored disk_bytes, dropping it", async () => {
+      const instanceId = await seedInstance();
+      const id = await insertTaskContainer({ instanceId });
+      await db.execute(
+        sql`UPDATE containers SET resource_limits = '{"cpus":1,"memory_bytes":1,"pids":1,"disk_bytes":1073741824}'::jsonb WHERE id = ${id}`,
+      );
+
+      const row = await tx((trx) => store.getContainer(trx, id));
+
+      expect(row?.resourceLimits).toEqual({ cpus: 1, memory_bytes: 1, pids: 1 });
+    });
+
     it("reads a stored CPU limit below one nano-CPU", async () => {
       const instanceId = await seedInstance();
       const id = await insertTaskContainer({ instanceId });

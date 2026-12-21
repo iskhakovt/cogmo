@@ -240,7 +240,7 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
 
       const session = await sandbox.create({
         taskId,
-        worktree: { type: "host-path", hostPath: workspaceTmp },
+        worktree: { hostPath: workspaceTmp },
         homeVolume: { volumeName: homeVolume },
         image: DEVBASE_IMAGE,
         resourceLimits: RESOURCE_LIMITS,
@@ -338,7 +338,7 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
 
       const session = await sandbox.create({
         taskId,
-        worktree: { type: "host-path", hostPath: workspaceTmp },
+        worktree: { hostPath: workspaceTmp },
         homeVolume: { volumeName: homeVolume },
         image: DEVBASE_IMAGE,
         resourceLimits: RESOURCE_LIMITS,

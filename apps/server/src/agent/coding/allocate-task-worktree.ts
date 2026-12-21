@@ -4,14 +4,12 @@
  */
 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { SandboxClient } from "../../sandbox/index.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import type { CodingRepoRow } from "./store/index.js";
 import type { HostPathWorktreeAssignment, WorktreeAssignment } from "./types.js";
 import { allocateWorktree, readHeadSha } from "./worktree.js";
 
 interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
-  sandbox: Pick<SandboxClient, "capabilities">;
   /** Host root for per-task git worktrees — `${worktreesDir}/<repo>/<id-short>`. */
   worktreesDir: string;
 }
@@ -50,10 +48,6 @@ export async function allocateTaskWorktree(
   };
 
   await run.stepRun("allocate-worktree", async () => {
-    const transport = deps.sandbox.capabilities.workingTreeTransport;
-    if (transport !== "bind-mount") {
-      throw new Error(`coding needs a bind-mount backend, got ${transport}`);
-    }
     const hostPath =
       assignment ??
       (await assign(

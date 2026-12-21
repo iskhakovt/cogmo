@@ -13,7 +13,7 @@ import type { SandboxBackendOptions } from "../sandbox/factory.js";
 import type { SandboxClient, SandboxSession, SessionSpec } from "../sandbox/index.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { cogmoInstances } from "../sandbox/store/schema.js";
-import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
+import { LocalDockerSandboxClient } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { expectDefined } from "../test/assertions.js";
 import {
@@ -168,10 +168,10 @@ async function instances() {
 }
 
 describe("scheduleReconcileCrashedInstances", () => {
-  it("logs a warn with backendLabel + orphansReaped when reconcile returns a non-zero count", async () => {
+  it("logs a warn with orphansReaped when reconcile returns a non-zero count", async () => {
     const warnSpy = vi.spyOn(logger, "warn");
     try {
-      const client = mock<SandboxClient>({ backendId: "test-backend" });
+      const client = mock<SandboxClient>();
       const reconcileResult = Promise.resolve({ orphansReaped: 3 });
       client.reconcileCrashedInstances.mockReturnValue(reconcileResult);
 
@@ -185,7 +185,7 @@ describe("scheduleReconcileCrashedInstances", () => {
 
       expect(client.reconcileCrashedInstances).toHaveBeenCalledWith("inst-1");
       expect(warnSpy).toHaveBeenCalledWith(
-        { orphansReaped: 3, backendLabel: "test-backend" },
+        { orphansReaped: 3 },
         "reaped orphan sandboxes from prior instance(s)",
       );
     } finally {
@@ -196,7 +196,7 @@ describe("scheduleReconcileCrashedInstances", () => {
   it("stays silent when reconcile reports zero orphans", async () => {
     const warnSpy = vi.spyOn(logger, "warn");
     try {
-      const client = mock<SandboxClient>({ backendId: "test-backend" });
+      const client = mock<SandboxClient>();
       const reconcileResult = Promise.resolve({ orphansReaped: 0 });
       client.reconcileCrashedInstances.mockReturnValue(reconcileResult);
 
@@ -214,7 +214,7 @@ describe("scheduleReconcileCrashedInstances", () => {
   it("logs an error and does not throw when reconcile rejects", async () => {
     const errorSpy = vi.spyOn(logger, "error");
     try {
-      const client = mock<SandboxClient>({ backendId: "test-backend" });
+      const client = mock<SandboxClient>();
       const reconcileErr = new Error("daemon unreachable");
       // Pre-handle the rejection inline so the bare-promise rejection
       // doesn't get logged by vitest's `unhandledRejection` listener — the
@@ -231,7 +231,7 @@ describe("scheduleReconcileCrashedInstances", () => {
       await Promise.resolve();
 
       expect(errorSpy).toHaveBeenCalledWith(
-        { err: reconcileErr, instanceId: "inst-3", backendLabel: "test-backend" },
+        { err: reconcileErr, instanceId: "inst-3" },
         "background reconcileCrashedInstances failed",
       );
     } finally {
@@ -457,7 +457,7 @@ describe("bootstrapSandbox", () => {
     try {
       const deps = await bootstrapSandbox(serveCore());
 
-      expect(deps.sandbox?.backendId).toBe("local-docker");
+      expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
       expect(deps.sandboxInstanceId).toBe(expectDefined((await instances())[0], "instance row").id);
       expect(warn.mock.calls.flat()).not.toContainEqual(
         expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
@@ -493,7 +493,7 @@ describe("bootstrapSandbox", () => {
       try {
         const deps = await bootstrapSandbox(serveCore());
 
-        expect(deps.sandbox?.backendId).toBe("local-docker");
+        expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
         const warnings = warn.mock.calls.filter((call) =>
           call.some(
             (arg) => typeof arg === "string" && arg.includes("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
@@ -522,7 +522,7 @@ describe("bootstrapSandbox", () => {
   });
 
   it("reconciles an override client against the instance id it was created with", async () => {
-    const client = mock<SandboxClient>({ backendId: "local-docker" });
+    const client = mock<SandboxClient>();
     client.reconcileCrashedInstances.mockResolvedValue({ orphansReaped: 0 });
     const seen = requestCounts();
 
@@ -595,10 +595,7 @@ describe("bootstrapCliSandbox", () => {
     const cli = await bootstrapCliSandbox(core, { config: LOCAL_DOCKER, createBackend, signals });
     await cli.close();
 
-    expect(cli.sandbox?.capabilities).toEqual(LOCAL_DOCKER_CAPABILITIES);
-    // Shared with every Local-Docker client, so nothing a caller does to it reaches the others.
-    expect(Object.isFrozen(cli.sandbox?.capabilities)).toBe(true);
-    expect(cli.sandbox?.backendId).toBe("local-docker");
+    expect(cli.sandbox).not.toBeNull();
     expect(createBackend).not.toHaveBeenCalled();
     expect(await instances()).toEqual([]);
     expect(listeners.size).toBe(0);

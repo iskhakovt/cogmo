@@ -19,15 +19,10 @@ const log = logger.child({ component: "skills.worker.container" });
  * is the per-task systemd slice; this is a per-container fence to catch
  * fork bombs, not a budget.
  */
-// `Required<ResourceLimits>` — disk_bytes is optional on the schema but the
-// skills default always sets it, so consumers can read it without a narrowing
-// branch.
-export const DEFAULT_RESOURCE_LIMITS: Required<ResourceLimits> = {
+export const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
   cpus: 1,
   memory_bytes: 512 * 1024 * 1024,
   pids: 1024,
-  // Ignored: Local-Docker sets no disk quota.
-  disk_bytes: 1024 * 1024 * 1024,
 };
 
 /**

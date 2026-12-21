@@ -48,7 +48,7 @@ function run(
 
 describe("makeSandboxSkillTests", () => {
   it("runs the suite in one session with no network, under the defaults, and counts what passed", async () => {
-    const h = sessionHarness({}, PASSED);
+    const h = sessionHarness(PASSED);
     const before = Date.now();
 
     const ran = await run(h);
@@ -88,7 +88,7 @@ describe("makeSandboxSkillTests", () => {
       limits: { ...DEFAULT_DEPENDENCY_SESSION_LIMITS, memory_bytes: 768 * MIB },
     },
   ])("takes the larger of the defaults and a skill asking $name", async ({ skill, limits }) => {
-    const h = sessionHarness({}, PASSED);
+    const h = sessionHarness(PASSED);
 
     await run(h, { resourceLimits: skill });
 
@@ -96,7 +96,7 @@ describe("makeSandboxSkillTests", () => {
   });
 
   it("mounts the shared venv volume for a skill with dependencies, naming the lockfile's hash", async () => {
-    const h = sessionHarness({}, PASSED);
+    const h = sessionHarness(PASSED);
     const files = { ...FILES, "requirements.lock": LOCKFILE.contents };
 
     const ran = await run(h, { files, lockfile: LOCKFILE });
@@ -115,13 +115,13 @@ describe("makeSandboxSkillTests", () => {
       { line: 4, message: "test_a: AssertionError: assert 1 == 2" },
       { line: null, message: "and 3 more tests findings" },
     ];
-    const h = sessionHarness({}, reply({ type: "test_findings", findings, count: 104 }));
+    const h = sessionHarness(reply({ type: "test_findings", findings, count: 104 }));
 
     expect((await run(h))._unsafeUnwrapErr()).toEqual({ kind: "failed", findings });
   });
 
   it("refuses a pass that counts no test, which only code under test writes", async () => {
-    const h = sessionHarness({}, reply({ type: "test_findings", findings: [], count: 0 }));
+    const h = sessionHarness(reply({ type: "test_findings", findings: [], count: 0 }));
 
     expect((await run(h))._unsafeUnwrapErr()).toEqual({
       kind: "failed",
@@ -130,7 +130,7 @@ describe("makeSandboxSkillTests", () => {
   });
 
   it("refuses a reply past the host's read, which only code under test writes", async () => {
-    const h = sessionHarness({}, { stdout: "x".repeat(MIB + 1), exitCode: 0 });
+    const h = sessionHarness({ stdout: "x".repeat(MIB + 1), exitCode: 0 });
 
     expect((await run(h))._unsafeUnwrapErr()).toEqual({
       kind: "failed",
@@ -163,7 +163,7 @@ describe("makeSandboxSkillTests", () => {
   ] satisfies { name: string; script: ExecScript; detail: string }[])(
     "reads $name as a suite that could not run",
     async ({ script, detail }) => {
-      const h = sessionHarness({}, script);
+      const h = sessionHarness(script);
 
       expect((await run(h))._unsafeUnwrapErr()).toEqual({ kind: "unavailable", detail });
       expect(h.deleted).toBe(1);
@@ -172,7 +172,6 @@ describe("makeSandboxSkillTests", () => {
 
   it("masks a secret the fatal reply quotes from pytest's output", async () => {
     const h = sessionHarness(
-      {},
       reply({
         type: "fatal",
         error: "pytest refused its command line: fetching https://owner:hunter2@example.com/plugin",
@@ -187,7 +186,7 @@ describe("makeSandboxSkillTests", () => {
   });
 
   it("reads a session that does not start as a suite that could not run", async () => {
-    const h = sessionHarness({});
+    const h = sessionHarness();
     vi.mocked(h.sandbox.create).mockRejectedValueOnce(new Error("daemon unreachable"));
 
     expect((await run(h))._unsafeUnwrapErr()).toEqual({
@@ -197,7 +196,7 @@ describe("makeSandboxSkillTests", () => {
   });
 
   it("stops the suite the register's signal aborts, and deletes the session", async () => {
-    const h = sessionHarness({}, { hang: true });
+    const h = sessionHarness({ hang: true });
     const controller = new AbortController();
 
     const pending = run(h, { signal: controller.signal });
@@ -212,13 +211,13 @@ describe("makeSandboxSkillTests", () => {
   });
 
   it("tells register whether it shares a venv volume", () => {
-    expect(tests(sessionHarness({}), VOLUME).sharedVenv).toBe(true);
-    expect(tests(sessionHarness({}), undefined).sharedVenv).toBe(false);
+    expect(tests(sessionHarness(), VOLUME).sharedVenv).toBe(true);
+    expect(tests(sessionHarness(), undefined).sharedVenv).toBe(false);
   });
 
   it("throws on a lockfile without the shared venv volume, a caller bug", async () => {
     await expect(
-      tests(sessionHarness({}), undefined).run({
+      tests(sessionHarness(), undefined).run({
         files: FILES,
         lockfile: LOCKFILE,
         resourceLimits: {},

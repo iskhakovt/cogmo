@@ -1,12 +1,7 @@
 import { PassThrough, type Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import type {
-  ExecOptions,
-  ExecStreamingHandle,
-  LocalDockerSessionState,
-  SandboxSession,
-} from "../../sandbox/index.js";
+import type { ExecOptions, ExecStreamingHandle, SandboxSession } from "../../sandbox/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { fakeExecHandle } from "../../test/coding-fixtures.js";
 import type { CodingEvent } from "./backend.js";
@@ -33,7 +28,7 @@ function fakeContainer(
   fixture: string,
   exitCode = 0,
 ): {
-  container: SandboxSession<LocalDockerSessionState>;
+  container: SandboxSession;
   execStreaming: ExecStreamingMock;
   stdinChunks: string[];
 } {
@@ -57,7 +52,6 @@ function fakeContainer(
   return {
     container: {
       state: {
-        type: "local-docker",
         taskId: "t",
         containerRowId: "c",
         dockerId: "d",

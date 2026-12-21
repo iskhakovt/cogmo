@@ -12,7 +12,6 @@ import { logger } from "../logger.js";
 import { createSandboxBackend, type SandboxBackendOptions } from "../sandbox/factory.js";
 import {
   CogmoSocketProxy,
-  type SandboxCapabilities,
   type SandboxClient,
   type SandboxSession,
   type SessionSandbox,
@@ -23,7 +22,6 @@ import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
 import { storeTaskNetworks } from "../sandbox/store-task-networks.js";
 import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
-import { LOCAL_DOCKER_CAPABILITIES } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { abortable } from "../util/abortable.js";
 import { describeError } from "../util/describe-error.js";
@@ -152,21 +150,14 @@ async function checkRootlessDaemons(
  * daemon happens to be carrying.
  */
 export function scheduleReconcileCrashedInstances(client: SandboxClient, instanceId: string): void {
-  const backendLabel = client.backendId;
   void client.reconcileCrashedInstances(instanceId).then(
     ({ orphansReaped }) => {
       if (orphansReaped > 0) {
-        logger.warn(
-          { orphansReaped, backendLabel },
-          "reaped orphan sandboxes from prior instance(s)",
-        );
+        logger.warn({ orphansReaped }, "reaped orphan sandboxes from prior instance(s)");
       }
     },
     (err: unknown) => {
-      logger.error(
-        { err, instanceId, backendLabel },
-        "background reconcileCrashedInstances failed",
-      );
+      logger.error({ err, instanceId }, "background reconcileCrashedInstances failed");
     },
   );
 }
@@ -192,16 +183,12 @@ export async function bootstrapSandbox(
 ): Promise<SandboxDeps> {
   // Test-only injection — see `BootstrapOptions.sandboxClientOverride`
   // for shape + intent. `sandboxDocker` stays null because the override
-  // may not be a Docker-based backend; the reaper Inngest function is
-  // local-docker-specific (queries the daemon via dockerode) and skips
-  // registration when `sandboxDocker === null`.
+  // brings no Docker handle, and the reaper, which queries the daemon
+  // through one, isn't registered without it.
   if (opts.sandboxClientOverride) {
     const { client: sandbox, instanceId: sandboxInstanceId } = opts.sandboxClientOverride;
     scheduleReconcileCrashedInstances(sandbox, sandboxInstanceId);
-    logger.info(
-      { backendId: sandbox.backendId, instanceId: sandboxInstanceId },
-      "sandbox client override active (test-only)",
-    );
+    logger.info({ instanceId: sandboxInstanceId }, "sandbox client override active (test-only)");
     return {
       sandbox,
       codingSandbox: sandbox,
@@ -395,35 +382,31 @@ function localDockerCliSandbox(
       });
     }
   };
-  const { sandbox, awaitOpenSessions } = lazySessionSandbox(
-    "local-docker",
-    LOCAL_DOCKER_CAPABILITIES,
-    async () => {
-      const docker = new Docker();
-      // No proxy: the CLI's sessions mount no Docker socket.
-      await checkRootlessDaemons([taskDaemon(docker)], allowRootfulDaemon, systemBootClock);
-      const instance = await core.runInTx((tx) =>
-        core.sandboxStore.insertInstance(tx, { host: hostname(), pid: process.pid }),
-      );
-      row = { id: instance.id, closing: null };
-      closeOnSignals();
-      try {
-        return await opts.createBackend({
-          docker,
-          store: core.sandboxStore,
-          runInTx: core.runInTx,
-          instanceId: instance.id,
-          // The CLI runs no proxy and no reaper, so its sessions' cascades are the lock's only holders.
-          volumeNameLock: new InMemoryVolumeNameLock(),
-        });
-      } catch (e) {
-        // No container carries the row's id yet; the next attempt inserts its own.
-        await close();
-        row = null;
-        throw e;
-      }
-    },
-  );
+  const { sandbox, awaitOpenSessions } = lazySessionSandbox(async () => {
+    const docker = new Docker();
+    // No proxy: the CLI's sessions mount no Docker socket.
+    await checkRootlessDaemons([taskDaemon(docker)], allowRootfulDaemon, systemBootClock);
+    const instance = await core.runInTx((tx) =>
+      core.sandboxStore.insertInstance(tx, { host: hostname(), pid: process.pid }),
+    );
+    row = { id: instance.id, closing: null };
+    closeOnSignals();
+    try {
+      return await opts.createBackend({
+        docker,
+        store: core.sandboxStore,
+        runInTx: core.runInTx,
+        instanceId: instance.id,
+        // The CLI runs no proxy and no reaper, so its sessions' cascades are the lock's only holders.
+        volumeNameLock: new InMemoryVolumeNameLock(),
+      });
+    } catch (e) {
+      // No container carries the row's id yet; the next attempt inserts its own.
+      await close();
+      row = null;
+      throw e;
+    }
+  });
   return {
     sandbox,
     close: async () => {
@@ -439,11 +422,10 @@ function localDockerCliSandbox(
  * {@link OPEN_SESSIONS_GRACE_MS}, until every session started before it
  * is called has been deleted or failed to start.
  */
-function lazySessionSandbox(
-  backendId: string,
-  capabilities: Readonly<SandboxCapabilities>,
-  build: () => Promise<SandboxClient>,
-): { sandbox: SessionSandbox; awaitOpenSessions: () => Promise<void> } {
+function lazySessionSandbox(build: () => Promise<SandboxClient>): {
+  sandbox: SessionSandbox;
+  awaitOpenSessions: () => Promise<void>;
+} {
   let client: Promise<SandboxClient> | undefined;
   const built = (): Promise<SandboxClient> => {
     client ??= build().catch((e: unknown) => {
@@ -466,15 +448,13 @@ function lazySessionSandbox(
     clearTimeout(timer);
     if (outcome === "grace_over") {
       logger.warn(
-        { backendId, sessions: starting.size },
+        { sessions: starting.size },
         "cli sandbox: a session not deleted at exit may outlive the command",
       );
     }
   };
   const sandbox: SessionSandbox = {
-    backendId,
-    capabilities,
-    ensureImagePresent: async (image, limits) => (await built()).ensureImagePresent(image, limits),
+    ensureImagePresent: async (image) => (await built()).ensureImagePresent(image),
     create: async (spec) => {
       let settle: () => void = () => {};
       const done = new Promise<void>((resolve) => {

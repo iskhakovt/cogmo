@@ -145,7 +145,7 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
 
     const session = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: worktreePath },
+      worktree: { hostPath: worktreePath },
       image: GIT_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
       expiresAt: new Date(Date.now() + 120_000),

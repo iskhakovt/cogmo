@@ -7,12 +7,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type { Durable } from "../../inngest/durable.js";
-import {
-  type ExecStreamingHandle,
-  type LocalDockerSessionState,
-  LocalDockerSessionStateSchema,
-  type SandboxClient,
-  type SandboxSession,
+import type {
+  ExecStreamingHandle,
+  SandboxClient,
+  SandboxSession,
+  SandboxSessionState,
 } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
@@ -114,7 +113,7 @@ interface FakeContainerOpts {
 }
 
 interface FakeSandboxResult {
-  sandbox: SandboxClient<LocalDockerSessionState>;
+  sandbox: SandboxClient;
   createCalls: {
     taskId: string;
     image: string;
@@ -123,17 +122,17 @@ interface FakeSandboxResult {
   }[];
   stopCalls: string[];
   /** When non-null, `tryResumeByTaskId` returns a session derived from this state. */
-  setExistingSession: (state: LocalDockerSessionState | null) => void;
+  setExistingSession: (state: SandboxSessionState | null) => void;
 }
 
 function fakeSandbox(opts: FakeContainerOpts = {}): FakeSandboxResult {
   const createCalls: FakeSandboxResult["createCalls"] = [];
   const stopCalls: string[] = [];
 
-  let lastSessionState: LocalDockerSessionState | null = null;
-  let existingSessionState: LocalDockerSessionState | null = null;
+  let lastSessionState: SandboxSessionState | null = null;
+  let existingSessionState: SandboxSessionState | null = null;
 
-  function makeSession(state: LocalDockerSessionState): SandboxSession<LocalDockerSessionState> {
+  function makeSession(state: SandboxSessionState): SandboxSession {
     return {
       state,
       execStreaming: vi.fn(async () => opts.exec ?? noopExec()),
@@ -147,17 +146,7 @@ function fakeSandbox(opts: FakeContainerOpts = {}): FakeSandboxResult {
     };
   }
 
-  const sandbox: SandboxClient<LocalDockerSessionState> = {
-    backendId: "fake",
-    capabilities: {
-      siblingContainers: "host-proxy",
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-    },
+  const sandbox: SandboxClient = {
     healthCheck: async () => ({ ok: true, runtime: "runc" }),
     reconcileCrashedInstances: async () => ({ orphansReaped: 0 }),
     ensureImagePresent: vi.fn(async () => {}),
@@ -191,7 +180,6 @@ function fakeSandbox(opts: FakeContainerOpts = {}): FakeSandboxResult {
         }),
       );
       lastSessionState = {
-        type: "local-docker",
         taskId: spec.taskId,
         containerRowId: row.id,
         dockerId: row.dockerId,
@@ -207,8 +195,6 @@ function fakeSandbox(opts: FakeContainerOpts = {}): FakeSandboxResult {
     deleteByTaskId: vi.fn(async (taskId) => {
       stopCalls.push(taskId);
     }),
-    serializeState: (state) => LocalDockerSessionStateSchema.parse(state),
-    deserializeState: (payload) => LocalDockerSessionStateSchema.parse(payload),
     shutdown: async () => {},
   };
 
@@ -339,7 +325,7 @@ function recordingPlanStream(): RecordingPlanStream {
 
 function makeDeps(
   overrides: Partial<CodingOrchestratorDeps> & {
-    sandbox: SandboxClient<LocalDockerSessionState>;
+    sandbox: SandboxClient;
     backend: CodingBackend;
   },
 ): CodingOrchestratorDeps {
@@ -1593,7 +1579,6 @@ describe("runCodingExecute", () => {
     // Make `tryResumeByTaskId` return a session — production reuses it
     // instead of creating a new container.
     setExistingSession({
-      type: "local-docker",
       taskId: task.id,
       containerRowId: "row-x",
       dockerId,
@@ -1872,7 +1857,7 @@ describe("runCodingExecute", () => {
     // cpu_seconds, since the block records what was provisioned.
     const reloaded = await tx((trx) => store.getTask(trx, task.id));
     const sb = expectDefined(reloaded?.resourceUsage?.sandbox, "resource_usage.sandbox");
-    expect(sb.backend).toBe("fake");
+    expect(sb.backend).toBe("local-docker");
     expect(sb.provisioned).toEqual({
       cpu: RESOURCE_LIMITS.cpus,
       memory_bytes: RESOURCE_LIMITS.memory_bytes,
@@ -2256,7 +2241,6 @@ describe("runCodingExecute", () => {
     const { task, dockerId } = await seedExecutableTask(repo);
     const { sandbox, createCalls, stopCalls, setExistingSession } = fakeSandbox();
     setExistingSession({
-      type: "local-docker",
       taskId: task.id,
       containerRowId: "row-resume",
       dockerId,

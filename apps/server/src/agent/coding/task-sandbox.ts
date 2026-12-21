@@ -5,16 +5,15 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type {
   AskpassSpec,
-  HostPathWorktreeSpec,
-  SandboxCapabilities,
   SandboxClient,
   SandboxSession,
   SandboxSessionState,
   SessionSpec,
+  WorktreeSpec,
 } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
@@ -31,22 +30,21 @@ const VERIFY_BASE_ENV = "COGMO_VERIFY_BASE";
 
 /**
  * testcontainers' Ryuk reaper needs a host-path bind of the Docker socket,
- * which the Docker API proxy denies, so a backend whose sibling containers go
- * through it (`siblingContainers: "host-proxy"`) turns Ryuk off. The sandbox
- * reaper removes the containers the task starts in its place.
+ * which the Docker API proxy denies, so every coding session turns Ryuk off.
+ * The sandbox reaper removes the containers the task starts in its place.
  */
 const RYUK_DISABLED_ENV = { TESTCONTAINERS_RYUK_DISABLED: "true" } as const;
 
 /**
- * The `host-path` spec for the task's host worktree, which the backend
- * bind-mounts at `/workspace`. A `git-remote` assignment is an invariant
- * violation: only a terminal row from an earlier release holds one.
+ * The task's host worktree, which the sandbox bind-mounts at `/workspace`. A
+ * `git-remote` assignment is an invariant violation: only a terminal row from
+ * an earlier release holds one.
  */
-export function buildWorktreeSpec(assignment: WorktreeAssignment): HostPathWorktreeSpec {
+export function buildWorktreeSpec(assignment: WorktreeAssignment): WorktreeSpec {
   if (assignment.type !== "host-path") {
     throw new Error(`a task sandbox needs a host-path assignment, got ${assignment.type}`);
   }
-  return { type: "host-path", hostPath: assignment.worktreePath };
+  return { hostPath: assignment.worktreePath };
 }
 
 export interface SandboxAuthDeps {
@@ -110,12 +108,11 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
  * The `sandbox.create` spec for a task container. Call it inside the
  * `create-container` step body: `expiresAt` is stamped from the clock, and
  * the Claude token in `env` must never reach a step's return value. Its env
- * adds `COGMO_VERIFY_BASE` when the assignment has a base, and disables
- * testcontainers' Ryuk on a `host-proxy` backend; every exec in the session
- * inherits both, as it does the Claude token.
+ * disables testcontainers' Ryuk and adds `COGMO_VERIFY_BASE` when the
+ * assignment has a base; every exec in the session inherits both, as it does
+ * the Claude token.
  */
 export function taskSessionSpec(args: {
-  sandbox: Pick<SandboxClient, "capabilities">;
   task: Pick<CodingTaskRow, "id">;
   assignment: WorktreeAssignment;
   askpass: AskpassSpec | undefined;
@@ -124,14 +121,10 @@ export function taskSessionSpec(args: {
   taskTtlMs: number;
   env: Readonly<Record<string, string>>;
 }): SessionSpec {
-  const transport = args.sandbox.capabilities.workingTreeTransport;
   return {
     taskId: args.task.id,
     worktree: buildWorktreeSpec(args.assignment),
-    // A bind-mount session keeps the task's home on a named volume.
-    ...(transport === "bind-mount" && {
-      homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
-    }),
+    homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
     ...(args.askpass && {
       askpass: { hostDir: args.askpass.hostDir, containerDir: args.askpass.containerDir },
     }),
@@ -143,7 +136,7 @@ export function taskSessionSpec(args: {
       ...(args.assignment.baseSha !== undefined && {
         [VERIFY_BASE_ENV]: args.assignment.baseSha,
       }),
-      ...ryukEnv(args.sandbox.capabilities.siblingContainers),
+      ...RYUK_DISABLED_ENV,
     },
     // The coding CLI reaches its provider, the git remote and package indexes.
     network: "bridge",
@@ -181,11 +174,4 @@ export async function reapTaskSandbox(
   stepId: string,
 ): Promise<void> {
   await run.stepRun(stepId, () => sandbox.deleteByTaskId(run.taskId).catch(() => {}));
-}
-
-function ryukEnv(siblings: SandboxCapabilities["siblingContainers"]): Record<string, string> {
-  return match(siblings)
-    .with("host-proxy", () => ({ ...RYUK_DISABLED_ENV }))
-    .with(P.union("sandbox-internal", "unsupported"), () => ({}))
-    .exhaustive();
 }

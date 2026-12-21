@@ -13,13 +13,11 @@ import { err } from "neverthrow";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
-import {
-  type ExecOptions,
-  type ExecStreamingHandle,
-  type LocalDockerSessionState,
-  LocalDockerSessionStateSchema,
-  type SandboxClient,
-  type SandboxSession,
+import type {
+  ExecOptions,
+  ExecStreamingHandle,
+  SandboxClient,
+  SandboxSession,
 } from "../../sandbox/index.js";
 import {
   type GitHubIdentity,
@@ -75,7 +73,7 @@ interface FakeContainerScript {
   git: Record<string, FakeExecResult>;
 }
 
-function fakeContainerHandle(script: FakeContainerScript): SandboxSession<LocalDockerSessionState> {
+function fakeContainerHandle(script: FakeContainerScript): SandboxSession {
   const execStreaming = vi.fn(async (cmd: ReadonlyArray<string>, _opts?: ExecOptions) => {
     if (cmd[0] === "bash") return fakeExec(script.verify);
     if (cmd[0] === "git") {
@@ -89,7 +87,6 @@ function fakeContainerHandle(script: FakeContainerScript): SandboxSession<LocalD
   });
   return {
     state: {
-      type: "local-docker",
       taskId: "t",
       containerRowId: "row-1",
       dockerId: "docker-1",
@@ -105,20 +102,8 @@ function fakeContainerHandle(script: FakeContainerScript): SandboxSession<LocalD
   };
 }
 
-function fakeSandbox(
-  handle: SandboxSession<LocalDockerSessionState>,
-): SandboxClient<LocalDockerSessionState> {
+function fakeSandbox(handle: SandboxSession): SandboxClient {
   return {
-    backendId: "fake",
-    capabilities: {
-      siblingContainers: "host-proxy",
-      hostBindMount: true,
-      customImage: true,
-      volumes: "docker",
-      workingTreeTransport: "bind-mount",
-      depsCacheSharing: "shared-volume",
-      noNetworkSessions: true,
-    },
     healthCheck: vi.fn(),
     reconcileCrashedInstances: vi.fn(),
     ensureImagePresent: vi.fn(async () => {}),
@@ -127,8 +112,6 @@ function fakeSandbox(
     tryResumeByTaskId: vi.fn(async () => null),
     delete: vi.fn(async () => {}),
     deleteByTaskId: vi.fn(async () => {}),
-    serializeState: (state) => LocalDockerSessionStateSchema.parse(state),
-    deserializeState: (payload) => LocalDockerSessionStateSchema.parse(payload),
     shutdown: vi.fn(),
   };
 }
@@ -205,7 +188,7 @@ async function seedTask(opts?: {
   return { taskId: task.id, repoId: repo.id };
 }
 
-function makeDeps(handle: SandboxSession<LocalDockerSessionState>): VerifyOrchestratorDeps {
+function makeDeps(handle: SandboxSession): VerifyOrchestratorDeps {
   return {
     runInTx: tx,
     store,
@@ -718,16 +701,14 @@ describe("runCodingVerify", () => {
       "a failure the run observes",
       async () =>
         (await seedTask({ remoteUrl: "https://x-access-token:SECRET@github.com" })).taskId,
-      (handle: SandboxSession<LocalDockerSessionState>) => handle,
+      (handle: SandboxSession) => handle,
       "credentials_unavailable",
       "cannot parse owner/repo from remote URL: https://REDACTED@github.com",
     ],
     [
       "a failure that reaches the catch",
       async () => (await seedTask()).taskId,
-      (
-        handle: SandboxSession<LocalDockerSessionState>,
-      ): SandboxSession<LocalDockerSessionState> => ({
+      (handle: SandboxSession): SandboxSession => ({
         ...handle,
         execStreaming: vi.fn(async () => {
           throw new Error("exec via ssh://git:SECRET@sandbox.internal/x failed");
@@ -770,7 +751,7 @@ describe("runCodingVerify", () => {
     const { taskId } = await seedTask();
     const scripted = fakeContainerHandle(successScript);
     // The Cancel lands while `run-verify` is still executing the suite.
-    const handle: SandboxSession<LocalDockerSessionState> = {
+    const handle: SandboxSession = {
       ...scripted,
       execStreaming: async (cmd, opts) => {
         if (cmd[0] === "bash") {
@@ -818,7 +799,7 @@ describe("runCodingVerify", () => {
       verify: { stdout: "FAIL\n", exitCode: 1 },
       git: {},
     });
-    const handle: SandboxSession<LocalDockerSessionState> = {
+    const handle: SandboxSession = {
       ...scripted,
       execStreaming: async (cmd, opts) => {
         if (cmd[0] === "bash") {
@@ -959,7 +940,7 @@ describe("runCodingVerify", () => {
     const failingExec = vi.fn(async () => {
       throw new Error("verify exploded");
     });
-    const failingHandle: SandboxSession<LocalDockerSessionState> = {
+    const failingHandle: SandboxSession = {
       ...handle,
       execStreaming: failingExec,
     };
