@@ -82,7 +82,13 @@ export async function routeWake(
     match(verdict)
       // After the commit; the relay's own period covers a lost wake.
       .with({ kind: "forwarded" }, () => void deps.relay.wake())
-      .with({ kind: "none" }, { kind: "deferred" }, { kind: "notify_paused" }, () => undefined)
+      .with(
+        { kind: "none" },
+        { kind: "deferred" },
+        { kind: "notify_paused" },
+        { kind: "interrupt" },
+        () => undefined,
+      )
       .exhaustive();
     return verdict;
   });
@@ -138,9 +144,14 @@ async function deferredVerdict(
         : deferred,
     )
     .with({ status: "open" }, async () => deferred)
-    .with({ status: "completed" }, { status: "failed" }, ({ status }) => {
-      throw new Error(`route-wake: Defer to turn ${turn.id} returned it ${status}`);
-    })
+    .with(
+      { status: "completed" },
+      { status: "interrupted" },
+      { status: "failed" },
+      ({ status }) => {
+        throw new Error(`route-wake: Defer to turn ${turn.id} returned it ${status}`);
+      },
+    )
     .exhaustive();
 }
 

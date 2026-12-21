@@ -18,6 +18,7 @@ export type HeldTurnStatus =
   | { status: "open" }
   | { status: "paused" }
   | { status: "completed" }
+  | { status: "interrupted" }
   | { status: "failed"; failureKind: TurnFailureKindValue };
 
 /**
@@ -94,6 +95,7 @@ export class DrizzleDirectStatusStore implements DirectStatusStore {
       .with("open", (): HeldTurnStatus => ({ status: "open" }))
       .with("paused", (): HeldTurnStatus => ({ status: "paused" }))
       .with("completed", (): HeldTurnStatus => ({ status: "completed" }))
+      .with("interrupted", (): HeldTurnStatus => ({ status: "interrupted" }))
       .with("failed", (): HeldTurnStatus => {
         // chk_turns_failure_kind sets it on a failed turn.
         if (row.failureKind === null) throw new Error(`turn ${row.id}: failed with no kind`);

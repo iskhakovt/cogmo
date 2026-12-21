@@ -27,14 +27,27 @@ afterAll(async () => {
 });
 
 describe("loadTurnFlags", () => {
-  it("reads the turn's status and its pause generation", async () => {
+  it("reads the turn's status, its pause generation and whether it holds a request", async () => {
     const { conversationId } = await seedConversation(tx);
     const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
     const deps = { runInTx: tx, agentStore: store };
 
-    expect(await loadTurnFlags(deps, { turnId })).toEqual({ status: "open", generation: 0 });
+    expect(await loadTurnFlags(deps, { turnId })).toEqual({
+      status: "open",
+      generation: 0,
+      interruptRequested: false,
+    });
 
-    await db.update(turns).set({ pauses: 3 }).where(eq(turns.id, turnId));
+    // Past the store: a request on a `user` turn, as routing writes it.
+    await db
+      .update(turns)
+      .set({ pauses: 3, batchSource: "user", interruptWakeId: "inbound-ready-1" })
+      .where(eq(turns.id, turnId));
+    expect(await loadTurnFlags(deps, { turnId })).toEqual({
+      status: "open",
+      generation: 3,
+      interruptRequested: true,
+    });
     await tx(async (trx) => {
       const turn = expectDefined(await store.getTurn(trx, turnId), "turn");
       const locked = expectDefined(
@@ -43,7 +56,11 @@ describe("loadTurnFlags", () => {
       );
       await store.failTurn(trx, locked, turn.executionKey, "internal");
     });
-    expect(await loadTurnFlags(deps, { turnId })).toEqual({ status: "failed", generation: 3 });
+    expect(await loadTurnFlags(deps, { turnId })).toEqual({
+      status: "failed",
+      generation: 3,
+      interruptRequested: true,
+    });
   });
 
   it("throws for a turn that doesn't exist", async () => {

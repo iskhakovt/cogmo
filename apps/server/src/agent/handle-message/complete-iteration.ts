@@ -218,7 +218,7 @@ function closedVerdict(iteration: TurnIteration): CompleteIterationVerdict | nul
       ({ degradeReason }) => ({ kind: "degrade", reason: degradeReason }),
     )
     .with({ status: "failed" }, () => ({ kind: "turn_failed" }))
-    .with({ status: P.union("open", "degraded") }, ({ status }) => {
+    .with({ status: P.union("open", "degraded", "interrupted") }, ({ status }) => {
       throw new Error(`completeIteration: iteration ${iteration.iteration} is ${status}`);
     })
     .exhaustive();
@@ -230,7 +230,7 @@ function callsOf(row: TurnIterationWithResults) {
     .with({ status: P.union("awaiting_tools", "completed") }, ({ outcome }) => outcome)
     .with({ status: "degraded", outcome: { kind: "drained" } }, ({ outcome }) => outcome)
     .with(
-      { status: P.union("open", "failed") },
+      { status: P.union("open", "interrupted", "failed") },
       { status: "degraded", outcome: { kind: "partial" } },
       ({ status }) => {
         throw new Error(`completeIteration: iteration ${row.iteration.iteration} is ${status}`);

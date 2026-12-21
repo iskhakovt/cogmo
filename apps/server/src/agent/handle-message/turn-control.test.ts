@@ -10,7 +10,7 @@ import {
 } from "./turn-control.js";
 
 const RUNNING_PHASES = ["preparing", "model", "tools", "closing"] as const;
-const CLOSED_PHASES = ["admitting", "finishing", "failing", "done"] as const;
+const CLOSED_PHASES = ["admitting", "interrupting", "finishing", "failing", "done"] as const;
 
 function state(
   phase: TurnControlPhase,

@@ -1,6 +1,6 @@
 import type { DirectStatus } from "@cogmo/contracts";
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { StoredContent } from "../../agent/stored-content.js";
 import type { Transaction } from "../../db/index.js";
 import { isUuid } from "../../util/uuid.js";
@@ -74,10 +74,16 @@ export async function readDirectStatus(
       if (!turn) return { state: "pending" };
       return match(turn)
         .returnType<DirectStatus>()
-        .with({ status: "failed" }, ({ failureKind }) => ({ state: "failed", failureKind }))
+        .with({ status: "failed", failureKind: P.not("released") }, ({ failureKind }) => ({
+          state: "failed",
+          failureKind,
+        }))
         .with({ status: "open" }, { status: "paused" }, { status: "completed" }, () => ({
           state: "pending",
         }))
+        .with({ status: "interrupted" }, { status: "failed", failureKind: "released" }, () => {
+          throw new Error(`inbound ${args.inboundMessageId}: pending, its turn stopped`);
+        })
         .exhaustive();
     })
     .with("legacy", "exempt", (held) => {

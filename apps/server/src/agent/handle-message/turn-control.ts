@@ -51,7 +51,13 @@ export function isTurnControlUpdateId(id: string): boolean {
 export const TURN_CONTROL_INVALID = "invalid_request";
 
 /** What took an accepted request's place: `decide`'s other exit, or the turn's end. */
-export const TURN_CONTROL_SUPERSEDED_BY = ["deadline", "abandon", "completed", "failed"] as const;
+export const TURN_CONTROL_SUPERSEDED_BY = [
+  "deadline",
+  "interrupt",
+  "abandon",
+  "completed",
+  "failed",
+] as const;
 export type TurnControlSupersededBy = (typeof TURN_CONTROL_SUPERSEDED_BY)[number];
 
 /** How `decide` answers an accepted request. */
@@ -92,6 +98,7 @@ export type TurnControlPhase =
         | "model"
         | "tools"
         | "closing"
+        | "interrupting"
         | "finishing"
         | "failing"
         | "done";
@@ -134,7 +141,7 @@ export function rejectTurnControl(
     .with({ action: "abandon" }, () =>
       match(state.phase.kind)
         .returnType<TurnControlRejection | null>()
-        .with("admitting", "finishing", "failing", "done", () => "phase")
+        .with("admitting", "interrupting", "finishing", "failing", "done", () => "phase")
         .with("preparing", "model", "tools", "closing", "paused", () =>
           state.pending.abandon ? "pending" : null,
         )

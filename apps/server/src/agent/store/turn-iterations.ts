@@ -16,7 +16,11 @@ import {
 } from "./schema.js";
 
 type DrainedOutcome = Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
-type PartialOutcome = Extract<TurnIterationOutcomeValue, { kind: "partial" }>;
+/**
+ * What an attempt streamed before no response drained: its ledger, and its
+ * head once a request was sent.
+ */
+export type PartialOutcome = Extract<TurnIterationOutcomeValue, { kind: "partial" }>;
 
 interface IterationFields {
   turnId: string;
@@ -39,6 +43,7 @@ export type TurnIteration =
       outcome: DrainedOutcome | PartialOutcome;
       apology: string | null;
     })
+  | (IterationFields & { status: "interrupted"; outcome: PartialOutcome })
   | (IterationFields & { status: "failed"; outcome: TurnIterationOutcomeValue | null });
 
 interface ToolResultFields {
@@ -75,8 +80,9 @@ export interface TurnIterationWithResults {
 
 /**
  * The turn's guard missed: the turn is not `open`, or is `open` at a
- * generation past the lease's (`turn_stale`, with the status found), or no
- * turn or row has the key (`not_found`).
+ * generation past the lease's, or, for a write the interrupt makes, carries no
+ * request (`turn_stale`, with the status found), or no turn or row has the key
+ * (`not_found`).
  */
 type GuardMiss = { kind: "turn_stale"; status: TurnStatusValue } | { kind: "not_found" };
 
@@ -111,6 +117,13 @@ export type ToolCallTransition =
 
 /** Fail's closing of the turn's rows; `turn_stale` when the turn is not `failed`. */
 export type CloseFailedTurnRowsOutcome =
+  { kind: "closed"; iterations: number; toolCalls: number } | GuardMiss;
+
+/**
+ * The interrupt's closing of the turn's rows: the iterations and tool rows it
+ * wrote; `turn_stale` when the turn is not held with a request.
+ */
+export type CloseInterruptedTurnRowsOutcome =
   { kind: "closed"; iterations: number; toolCalls: number } | GuardMiss;
 
 /** A position the response intercepted: answered without running its handler. */
@@ -262,9 +275,35 @@ export interface TurnIterationStore {
   ): Promise<ToolCallTransition>;
 
   /**
-   * Fail's writes on a `failed` turn's rows, in Fail's transaction: `open` and
-   * `awaiting_tools` iterations to `failed`, `started` tool calls to `settled`
-   * `unknown`.
+   * An interrupted attempt's fragment: `open` → `interrupted` with what it
+   * streamed, `WHERE status = 'open' AND lease = lease`, on a turn read
+   * `FOR SHARE` as `open` with a request and at the lease's generation or an
+   * earlier one. A turn with no request reads `turn_stale`, so a cancel that
+   * is no interrupt writes nothing.
+   */
+  recordInterruptedFragment(
+    tx: Transaction,
+    args: { turnId: string; iteration: number; lease: number; fragment: PartialOutcome },
+  ): Promise<IterationTransition>;
+
+  /**
+   * The interrupt's writes on a held turn's rows, in its transaction, which
+   * holds the turn `FOR UPDATE` with a request: the last iteration `open` →
+   * `interrupted` with an empty fragment, or `awaiting_tools` → `completed`,
+   * each `started` position `settled` `unknown` and each position with no row
+   * `synthetic` `not_started` under `lease` with `notStartedContent`. A stored
+   * fragment and a `completed` iteration are left as they are; a `degraded`
+   * or `failed` one, or an earlier iteration not `completed`, is a bug.
+   */
+  closeInterruptedTurnRows(
+    tx: Transaction,
+    args: { turnId: string; lease: number; notStartedContent: string },
+  ): Promise<CloseInterruptedTurnRowsOutcome>;
+
+  /**
+   * Fail's writes on a `failed` turn's rows, in Fail's transaction: `open`,
+   * `awaiting_tools` and `interrupted` iterations to `failed`, `started` tool
+   * calls to `settled` `unknown`.
    */
   closeFailedTurnRows(tx: Transaction, turnId: string): Promise<CloseFailedTurnRowsOutcome>;
 }
@@ -303,6 +342,11 @@ function rowToIteration(row: IterationRow): TurnIteration {
         apology: row.apology,
       };
     })
+    .with("interrupted", () => ({
+      ...fields,
+      status: "interrupted",
+      outcome: partialOf(row.outcome, at),
+    }))
     .with("failed", () => ({ ...fields, status: "failed", outcome: row.outcome }))
     .exhaustive();
 }
@@ -357,6 +401,15 @@ function drainedOf(outcome: TurnIterationOutcomeValue | null, at: string): Drain
     .exhaustive();
 }
 
+/** A stored outcome its status requires to be `partial`. */
+function partialOf(outcome: TurnIterationOutcomeValue | null, at: string): PartialOutcome {
+  return match(outcome)
+    .returnType<PartialOutcome>()
+    .with({ kind: "partial" }, (partial) => partial)
+    .with({ kind: "drained" }, null, () => invariant(at))
+    .exhaustive();
+}
+
 /** The response's tool calls, by position. */
 function toolCalls(outcome: DrainedOutcome): ReadonlyArray<ToolUseBlock> {
   return outcome.content.filter((block) => block.type === "tool_use");
@@ -386,6 +439,66 @@ function toolResultKey(turnId: string, iteration: number, position: number) {
     eq(turnToolResults.iteration, iteration),
     eq(turnToolResults.position, position),
   );
+}
+
+/**
+ * An `awaiting_tools` iteration's close, in the transaction that moves it
+ * past `awaiting_tools`: each `started` position `settled` `unknown`, and each
+ * position with no row `synthetic` `not_started` under `lease`. Returns how
+ * many tool rows it wrote.
+ */
+async function closeToolRows(
+  tx: Transaction,
+  args: {
+    turnId: string;
+    iteration: number;
+    lease: number;
+    response: DrainedOutcome;
+    notStartedContent: string;
+  },
+): Promise<number> {
+  const { turnId, iteration, lease, response } = args;
+  const settled = await tx
+    .update(turnToolResults)
+    .set({ status: "settled", outcome: { kind: "unknown" } })
+    .where(
+      and(
+        eq(turnToolResults.turnId, turnId),
+        eq(turnToolResults.iteration, iteration),
+        eq(turnToolResults.status, "started"),
+      ),
+    )
+    .returning({ position: turnToolResults.position });
+  const held = await tx
+    .select({ position: turnToolResults.position })
+    .from(turnToolResults)
+    .where(and(eq(turnToolResults.turnId, turnId), eq(turnToolResults.iteration, iteration)));
+  const heldPositions = new Set(held.map((row) => row.position));
+  const missing = toolCalls(response).flatMap((block, position) =>
+    heldPositions.has(position) ? [] : [{ block, position }],
+  );
+  if (missing.length > 0) {
+    await tx
+      .insert(turnToolResults)
+      .values(
+        missing.map(({ block, position }) => ({
+          turnId,
+          iteration,
+          position,
+          lease,
+          toolUseId: block.id,
+          toolName: block.name,
+          status: "synthetic" as const,
+          outcome: { kind: "synthetic" as const, content: args.notStartedContent },
+          syntheticReason: "not_started" as const,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [turnToolResults.turnId, turnToolResults.iteration, turnToolResults.position],
+        set: { turnId },
+      });
+  }
+  return settled.length + missing.length;
 }
 
 export class DrizzleTurnIterationStore implements TurnIterationStore {
@@ -431,7 +544,7 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
       const outOfOrder = match(previous?.status ?? null)
         .returnType<ClaimIterationOutcome | null>()
         .with("completed", () => null)
-        .with(null, "open", "awaiting_tools", "degraded", "failed", (status) => ({
+        .with(null, "open", "awaiting_tools", "degraded", "interrupted", "failed", (status) => ({
           kind: "out_of_order",
           previous: status,
         }))
@@ -556,45 +669,13 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     if (written === undefined) return this.#staleIteration(tx, turnId, iteration);
     // An `awaiting_tools` row holds a drained response, which the close keeps.
     const response = drainedOf(written.outcome, `iteration ${iteration} of turn ${turnId}`);
-    await tx
-      .update(turnToolResults)
-      .set({ status: "settled", outcome: { kind: "unknown" } })
-      .where(
-        and(
-          eq(turnToolResults.turnId, turnId),
-          eq(turnToolResults.iteration, iteration),
-          eq(turnToolResults.status, "started"),
-        ),
-      );
-    const held = await tx
-      .select({ position: turnToolResults.position })
-      .from(turnToolResults)
-      .where(and(eq(turnToolResults.turnId, turnId), eq(turnToolResults.iteration, iteration)));
-    const heldPositions = new Set(held.map((row) => row.position));
-    const missing = toolCalls(response).flatMap((block, position) =>
-      heldPositions.has(position) ? [] : [{ block, position }],
-    );
-    if (missing.length > 0) {
-      await tx
-        .insert(turnToolResults)
-        .values(
-          missing.map(({ block, position }) => ({
-            turnId,
-            iteration,
-            position,
-            lease,
-            toolUseId: block.id,
-            toolName: block.name,
-            status: "synthetic" as const,
-            outcome: { kind: "synthetic" as const, content: args.notStartedContent },
-            syntheticReason: "not_started" as const,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: [turnToolResults.turnId, turnToolResults.iteration, turnToolResults.position],
-          set: { turnId },
-        });
-    }
+    await closeToolRows(tx, {
+      turnId,
+      iteration,
+      lease,
+      response,
+      notStartedContent: args.notStartedContent,
+    });
     return { kind: "transitioned", iteration: rowToIteration(written) };
   }
 
@@ -630,7 +711,16 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
         iteration: stored,
       }))
       .with(
-        { status: P.union("open", "awaiting_tools", "completed", "degraded", "failed") },
+        {
+          status: P.union(
+            "open",
+            "awaiting_tools",
+            "completed",
+            "degraded",
+            "interrupted",
+            "failed",
+          ),
+        },
         () => {
           throw new Error(`iteration ${iteration} of turn ${turnId}: not the cap's row`);
         },
@@ -676,7 +766,10 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     const held = rowToIteration(iterationRow);
     const response = match(held)
       .with({ status: "awaiting_tools" }, (awaiting) => awaiting.outcome)
-      .with({ status: P.union("open", "completed", "degraded", "failed") }, () => null)
+      .with(
+        { status: P.union("open", "completed", "degraded", "interrupted", "failed") },
+        () => null,
+      )
       .exhaustive();
     if (response === null) return { kind: "iteration_stale", iteration: held };
     const call = callAt(toolCalls(response), position, `iteration ${iteration} of turn ${turnId}`);
@@ -737,6 +830,129 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
       : { kind: "stale", toolResult: rowToToolResult(found) };
   }
 
+  async recordInterruptedFragment(
+    tx: Transaction,
+    args: { turnId: string; iteration: number; lease: number; fragment: PartialOutcome },
+  ): Promise<IterationTransition> {
+    const { turnId, iteration, lease, fragment } = args;
+    const [turn] = await tx
+      .select({
+        status: turns.status,
+        pauses: turns.pauses,
+        interruptWakeId: turns.interruptWakeId,
+      })
+      .from(turns)
+      .where(eq(turns.id, turnId))
+      .for("share");
+    if (turn === undefined) return { kind: "not_found" };
+    const miss = match(turn.status)
+      .returnType<GuardMiss | null>()
+      .with("open", (status) =>
+        turn.interruptWakeId === null || leaseGeneration(lease) < turn.pauses
+          ? { kind: "turn_stale", status }
+          : null,
+      )
+      .with("paused", "completed", "interrupted", "failed", (status) => ({
+        kind: "turn_stale",
+        status,
+      }))
+      .exhaustive();
+    if (miss !== null) return miss;
+    const [written] = await tx
+      .update(turnIterations)
+      .set({ status: "interrupted", outcome: fragment })
+      .where(
+        and(
+          iterationKey(turnId, iteration),
+          eq(turnIterations.status, "open"),
+          eq(turnIterations.lease, lease),
+        ),
+      )
+      .returning();
+    if (written === undefined) return this.#staleIteration(tx, turnId, iteration);
+    return { kind: "transitioned", iteration: rowToIteration(written) };
+  }
+
+  async closeInterruptedTurnRows(
+    tx: Transaction,
+    args: { turnId: string; lease: number; notStartedContent: string },
+  ): Promise<CloseInterruptedTurnRowsOutcome> {
+    const { turnId, lease } = args;
+    const [turn] = await tx
+      .select({ status: turns.status, interruptWakeId: turns.interruptWakeId })
+      .from(turns)
+      .where(eq(turns.id, turnId));
+    if (turn === undefined) return { kind: "not_found" };
+    const miss = match(turn.status)
+      .returnType<GuardMiss | null>()
+      .with("open", "paused", (status) =>
+        turn.interruptWakeId === null ? { kind: "turn_stale", status } : null,
+      )
+      .with("completed", "interrupted", "failed", (status) => ({ kind: "turn_stale", status }))
+      .exhaustive();
+    if (miss !== null) return miss;
+    const rows = await tx
+      .select()
+      .from(turnIterations)
+      .where(eq(turnIterations.turnId, turnId))
+      .orderBy(asc(turnIterations.iteration))
+      .for("update");
+    const iterations = rows.map(rowToIteration);
+    const last = iterations.at(-1);
+    if (last === undefined) return { kind: "closed", iterations: 0, toolCalls: 0 };
+    // A claim needs the iteration before it `completed`, so only the last can be anything else.
+    const earlier = iterations.slice(0, -1).find((row) => row.status !== "completed");
+    if (earlier !== undefined) {
+      throw new Error(
+        `iteration ${earlier.iteration} of turn ${turnId}: ${earlier.status}, not last`,
+      );
+    }
+    const at = `iteration ${last.iteration} of turn ${turnId}`;
+    return (
+      match(last)
+        .returnType<Promise<CloseInterruptedTurnRowsOutcome>>()
+        .with({ status: "open" }, async () => {
+          await tx
+            .update(turnIterations)
+            .set({
+              status: "interrupted",
+              outcome: { kind: "partial", emitted: { text: "", toolUseIds: [] } },
+            })
+            .where(and(iterationKey(turnId, last.iteration), eq(turnIterations.status, "open")));
+          return { kind: "closed", iterations: 1, toolCalls: 0 };
+        })
+        .with({ status: "awaiting_tools" }, async ({ outcome }) => {
+          await tx
+            .update(turnIterations)
+            .set({ status: "completed" })
+            .where(
+              and(
+                iterationKey(turnId, last.iteration),
+                eq(turnIterations.status, "awaiting_tools"),
+              ),
+            );
+          const toolRows = await closeToolRows(tx, {
+            turnId,
+            iteration: last.iteration,
+            lease,
+            response: outcome,
+            notStartedContent: args.notStartedContent,
+          });
+          return { kind: "closed", iterations: 1, toolCalls: toolRows };
+        })
+        .with({ status: "completed" }, { status: "interrupted" }, async () => ({
+          kind: "closed",
+          iterations: 0,
+          toolCalls: 0,
+        }))
+        // No safe point follows a degrade, and Fail's close leaves the turn terminal.
+        .with({ status: "degraded" }, { status: "failed" }, ({ status }) => {
+          throw new Error(`${at}: ${status} on a held turn`);
+        })
+        .exhaustive()
+    );
+  }
+
   async closeFailedTurnRows(tx: Transaction, turnId: string): Promise<CloseFailedTurnRowsOutcome> {
     const [turn] = await tx
       .select({ status: turns.status })
@@ -746,7 +962,10 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     const miss = match(turn.status)
       .returnType<GuardMiss | null>()
       .with("failed", () => null)
-      .with("open", "paused", "completed", (status) => ({ kind: "turn_stale", status }))
+      .with("open", "paused", "completed", "interrupted", (status) => ({
+        kind: "turn_stale",
+        status,
+      }))
       .exhaustive();
     if (miss !== null) return miss;
     const iterations = await tx
@@ -755,7 +974,7 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
       .where(
         and(
           eq(turnIterations.turnId, turnId),
-          inArray(turnIterations.status, ["open", "awaiting_tools"]),
+          inArray(turnIterations.status, ["open", "awaiting_tools", "interrupted"]),
         ),
       )
       .returning({ iteration: turnIterations.iteration });
@@ -796,7 +1015,10 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
           ? { kind: "turn_stale", status }
           : null,
       )
-      .with("paused", "completed", "failed", (status) => ({ kind: "turn_stale", status }))
+      .with("paused", "completed", "interrupted", "failed", (status) => ({
+        kind: "turn_stale",
+        status,
+      }))
       .exhaustive();
   }
 

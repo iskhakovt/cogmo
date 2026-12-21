@@ -105,6 +105,7 @@ export type LlmIterationVerdict =
   | { kind: "final" }
   | { kind: "truncated" }
   | { kind: "degrade"; reason: TurnDegradeReasonValue }
+  | { kind: "interrupted" }
   | { kind: "turn_failed" };
 
 /**
@@ -455,8 +456,9 @@ async function ownership(
       .with({ status: "open" }, ({ lease }) =>
         lease === args.lease ? { kind: "held" } : settledAs(err({ kind: "stale" })),
       )
-      .with({ status: P.union("awaiting_tools", "completed", "degraded", "failed") }, () =>
-        settledAs(ok(verdictOf(row, tools))),
+      .with(
+        { status: P.union("awaiting_tools", "completed", "degraded", "interrupted", "failed") },
+        () => settledAs(ok(verdictOf(row, tools))),
       )
       .exhaustive();
   });
@@ -543,7 +545,7 @@ function checkStoredHeads(
       .with({ status: P.union("completed", "awaiting_tools") }, ({ outcome }) => outcome.head)
       .with({ status: "degraded", outcome: { kind: "drained" } }, ({ outcome }) => outcome.head)
       .with(
-        { status: P.union("open", "failed") },
+        { status: P.union("open", "interrupted", "failed") },
         { status: "degraded", outcome: { kind: "partial" } },
         ({ iteration: n }) => {
           throw new Error(`llmIteration: stored iteration ${n} has no drained outcome`);
@@ -755,8 +757,9 @@ function storedVerdict(
   return match(row.iteration)
     .returnType<LlmIterationVerdict | null>()
     .with({ status: "open" }, () => null)
-    .with({ status: P.union("awaiting_tools", "completed", "degraded", "failed") }, () =>
-      verdictOf(row, tools),
+    .with(
+      { status: P.union("awaiting_tools", "completed", "degraded", "interrupted", "failed") },
+      () => verdictOf(row, tools),
     )
     .exhaustive();
 }
@@ -810,6 +813,7 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
       kind: "degrade",
       reason: degradeReason,
     }))
+    .with({ status: "interrupted" }, () => ({ kind: "interrupted" }))
     .with({ status: "failed" }, () => ({ kind: "turn_failed" }))
     .with({ status: "open" }, () => {
       throw new Error(`iteration ${row.iteration.iteration} has no stored outcome`);

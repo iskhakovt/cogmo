@@ -47,7 +47,7 @@ export function owesFailureNotice(kind: TurnFailureKindValue): boolean {
       "operator",
       () => true,
     )
-    .with("abandoned", "rows_deleted", () => false)
+    .with("abandoned", "rows_deleted", "released", () => false)
     .exhaustive();
 }
 

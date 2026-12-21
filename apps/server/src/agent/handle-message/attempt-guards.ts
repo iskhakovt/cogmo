@@ -10,7 +10,7 @@ import type { TurnStatusValue } from "../store/schema.js";
 export function turnRuns(status: TurnStatusValue): boolean {
   return match(status)
     .with("open", () => true)
-    .with("paused", "completed", "failed", () => false)
+    .with("paused", "completed", "interrupted", "failed", () => false)
     .exhaustive();
 }
 

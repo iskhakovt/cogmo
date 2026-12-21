@@ -133,8 +133,9 @@ async function degradedRows(
           .exhaustive();
       },
     )
-    .with([{ status: P.union("open", "awaiting_tools", "completed", "failed") }, P._], async () =>
-      mismatch(),
+    .with(
+      [{ status: P.union("open", "awaiting_tools", "completed", "interrupted", "failed") }, P._],
+      async () => mismatch(),
     )
     .exhaustive();
 }
@@ -177,9 +178,15 @@ async function writeApology(
         apology,
       }))
       .with({ status: "degraded" }, () => ({ kind: "unwritten" }))
-      .with({ status: P.union("open", "awaiting_tools", "completed", "failed") }, undefined, () => {
-        throw new Error(`degradedReply: iteration ${iteration} of turn ${turn.id} is not degraded`);
-      })
+      .with(
+        { status: P.union("open", "awaiting_tools", "completed", "interrupted", "failed") },
+        undefined,
+        () => {
+          throw new Error(
+            `degradedReply: iteration ${iteration} of turn ${turn.id} is not degraded`,
+          );
+        },
+      )
       .exhaustive();
   });
   const settled = match(fenced)
@@ -221,7 +228,9 @@ async function writeApology(
     .with(
       {
         kind: "stale",
-        iteration: { status: P.union("open", "awaiting_tools", "completed", "failed") },
+        iteration: {
+          status: P.union("open", "awaiting_tools", "completed", "interrupted", "failed"),
+        },
       },
       { kind: "not_found" },
       () => {
@@ -310,6 +319,6 @@ type StreamAction = { kind: "apology" } | { kind: "take_back"; iteration: number
 function isOpen(turn: Turn): boolean {
   return match(turn)
     .with({ status: "open" }, () => true)
-    .with({ status: P.union("paused", "completed", "failed") }, () => false)
+    .with({ status: P.union("paused", "completed", "interrupted", "failed") }, () => false)
     .exhaustive();
 }

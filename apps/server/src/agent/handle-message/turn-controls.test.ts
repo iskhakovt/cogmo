@@ -4,7 +4,7 @@ import { abandonAnswer, decideAtSafePoint, supersededByEnd } from "./turn-contro
 
 describe("decideAtSafePoint", () => {
   it("ends a terminal turn before a pending abandon", () => {
-    for (const status of ["completed", "failed"] as const) {
+    for (const status of ["completed", "interrupted", "failed"] as const) {
       for (const abandonPending of [false, true]) {
         expect(decideAtSafePoint({ status, abandonPending })).toEqual({ kind: "terminal" });
       }
@@ -48,6 +48,13 @@ describe("abandonAnswer", () => {
       });
     },
   );
+
+  it("answers a turn the interrupt settled superseded by the interrupt", () => {
+    expect(abandonAnswer({ kind: "settled", turnId: "t", status: "interrupted" })).toEqual({
+      kind: "superseded",
+      by: "interrupt",
+    });
+  });
 });
 
 describe("supersededByEnd", () => {

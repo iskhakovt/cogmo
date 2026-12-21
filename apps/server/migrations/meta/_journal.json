@@ -820,6 +820,20 @@
       "when": 1797885068598,
       "tag": "0116_turn_operator_kind",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1797893250357,
+      "tag": "0117_turn_interrupt_values",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1797893280278,
+      "tag": "0118_turn_interrupt_constraints",
+      "breakpoints": true
     }
   ]
 }

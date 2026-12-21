@@ -42,7 +42,10 @@ describe("turnAttemptKeys", () => {
     ["pauseTurn", { turnId: TURN_ID, generation: 2 }],
     ["resumeTurn", { turnId: TURN_ID, generation: 2 }],
     ["failTurnAndArm", { conversationId: CONVERSATION_ID }],
-    ["interruptTurn", { turnId: TURN_ID, generation: 2 }],
+    [
+      "interruptTurn",
+      { conversationId: CONVERSATION_ID, turnId: TURN_ID, generation: 2, lease: 29 },
+    ],
     ["reportTurnFailure", { conversationId: CONVERSATION_ID }],
     ["abandonTurn", { conversationId: CONVERSATION_ID, turnId: TURN_ID }],
     ["rewakeSettlement", { conversationId: CONVERSATION_ID, turnId: TURN_ID }],
@@ -61,6 +64,15 @@ describe("turnAttemptKeys", () => {
     expect(keys("degradedReply", [{ turnId: TURN_ID, lease: 12 }], 2)).toStrictEqual({
       turnId: TURN_ID,
     });
+  });
+
+  it("gives interruptTurn the lease 10 × generation + 9, whatever its attempt", () => {
+    for (const attempt of [1, 4, 12]) {
+      expect(keys("interruptTurn", [{ ...FULL, generation: 3 }], attempt)).toMatchObject({
+        lease: 39,
+      });
+    }
+    expect(keys("interruptTurn", [{ turnId: TURN_ID }], 1)).toStrictEqual({ turnId: TURN_ID });
   });
 
   it("carries a key only where the argument holds it", () => {

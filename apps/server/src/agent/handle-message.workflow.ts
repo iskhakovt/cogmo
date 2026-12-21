@@ -178,6 +178,7 @@ export type TurnPhase =
   | { kind: "model"; turnId: string; iteration: number }
   | { kind: "tools"; turnId: string; iteration: number; running: number; settled: number }
   | { kind: "closing"; turnId: string; iteration: number; step: "complete" | "degrade" }
+  | { kind: "interrupting"; turnId: string }
   | {
       kind: "paused";
       turnId: string;
@@ -866,7 +867,7 @@ function staleTransition(
   const { status, generation } = stale;
   return match(status)
     .returnType<Ended>()
-    .with("completed", "failed", () => {
+    .with("completed", "interrupted", "failed", () => {
       log.info("turn: settled by another writer", {
         conversationId: run.conversationId,
         turnId,
@@ -992,25 +993,14 @@ async function iterationStep(
   iterated: Awaited<ReturnType<TurnActivities["llmIteration"]>>,
 ): Promise<Step> {
   const { turnId, generation, iteration } = at;
-  if (!iterated.ok) {
-    // `stale`: a larger lease, or a closing stream key, holds the iteration.
-    // Neither an iteration nor a provider failure: `decide` reads the turn.
-    const decided = await decide(run, turnId);
-    return match(decided)
-      .returnType<Step>()
-      .with({ kind: "ended" }, ({ ended }) => ({ kind: "ended", ended }))
-      .with({ kind: "go_on" }, () => {
-        log.error("turn: iteration stale on an open turn", {
-          conversationId: run.conversationId,
-          turnId,
-          iteration,
-        });
-        return { kind: "ended", ended: { kind: "fail", failKind: "internal" } };
-      })
-      .exhaustive();
-  }
+  // `stale`: a larger lease, or a closing stream key, holds the iteration.
+  // Neither an iteration nor a provider failure: `decide` reads the turn.
+  if (!iterated.ok) return decideAfterIteration(run, { turnId, iteration }, "stale");
   return match(iterated.value)
     .returnType<Promise<Step>>()
+    .with({ kind: "interrupted" }, () =>
+      decideAfterIteration(run, { turnId, iteration }, "interrupted"),
+    )
     .with({ kind: "continue" }, async () => ({ kind: "next" }))
     .with({ kind: "final" }, { kind: "truncated" }, async () => ({ kind: "end" }))
     .with({ kind: "degrade" }, async ({ reason }) => ({ kind: "degrade", reason, generation }))
@@ -1022,6 +1012,31 @@ async function iterationStep(
         .with({ kind: "abandoned" }, async () => ({ kind: "ended", ended: ABANDONED }))
         .with({ kind: "ran" }, () => closeIteration(run, { turnId, iteration }))
         .exhaustive();
+    })
+    .exhaustive();
+}
+
+/**
+ * `decide` after an iteration that ran no step of the loop: a terminal turn
+ * or a pending abandon ends the run, and an open turn with neither is a bug,
+ * which fails it `internal`.
+ */
+async function decideAfterIteration(
+  run: Run,
+  at: { turnId: string; iteration: number },
+  verdict: "stale" | "interrupted",
+): Promise<Step> {
+  const decided = await decide(run, at.turnId);
+  return match(decided)
+    .returnType<Step>()
+    .with({ kind: "ended" }, ({ ended }) => ({ kind: "ended", ended }))
+    .with({ kind: "go_on" }, () => {
+      log.error(`turn: iteration ${verdict} on an open turn`, {
+        conversationId: run.conversationId,
+        turnId: at.turnId,
+        iteration: at.iteration,
+      });
+      return { kind: "ended", ended: { kind: "fail", failKind: "internal" } };
     })
     .exhaustive();
 }

@@ -117,7 +117,9 @@ export async function prepareTurn(
     const outcome = await match(turn)
       .returnType<Promise<Result<PreparedTurn, PrepareTurnError> | null>>()
       // A paused turn is not runnable: a late attempt of the generation before the pause stops.
-      .with({ status: P.union("failed", "paused") }, async () => ok({ kind: "turn_failed" }))
+      .with({ status: P.union("failed", "paused", "interrupted") }, async () =>
+        ok({ kind: "turn_failed" }),
+      )
       .with({ status: "completed" }, async () => ok(storedDecision(turn.id, inputs)))
       .with({ status: "open", pauses: P.when((pauses) => pauses > args.generation) }, async () =>
         ok({ kind: "turn_failed" }),
@@ -191,7 +193,9 @@ async function freezeInputs(
     const frozen = await deps.agentStore.getTurnInputs(tx, turn.id);
     return match(current)
       .returnType<Promise<PreparedTurn | null>>()
-      .with({ status: P.union("failed", "paused") }, async () => ({ kind: "turn_failed" }))
+      .with({ status: P.union("failed", "paused", "interrupted") }, async () => ({
+        kind: "turn_failed",
+      }))
       .with({ status: "completed" }, async () => storedDecision(turn.id, frozen))
       .with({ status: "open", pauses: P.when((pauses) => pauses !== turn.pauses) }, async () => ({
         kind: "turn_failed",

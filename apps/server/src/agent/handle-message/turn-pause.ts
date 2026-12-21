@@ -79,7 +79,7 @@ export function decidePaused(at: {
 }): PausedDecision {
   return match(at.status)
     .returnType<PausedDecision>()
-    .with("completed", "failed", () => ({ kind: "terminal" }))
+    .with("completed", "interrupted", "failed", () => ({ kind: "terminal" }))
     .with("open", "paused", () => {
       if (at.now >= at.deadline) return { kind: "deadline" };
       if (at.pending.abandon) return { kind: "abandon" };

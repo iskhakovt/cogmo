@@ -20,7 +20,7 @@ export function decideAtSafePoint(at: {
 }): SafePointDecision {
   return match(at.status)
     .returnType<SafePointDecision>()
-    .with("completed", "failed", () => ({ kind: "terminal" }))
+    .with("completed", "interrupted", "failed", () => ({ kind: "terminal" }))
     .with("open", "paused", () => (at.abandonPending ? { kind: "abandon" } : { kind: "go_on" }))
     .exhaustive();
 }
@@ -29,7 +29,7 @@ export function decideAtSafePoint(at: {
  * An abandon's answer from its Fail: `abandoned` when this write failed the
  * turn, found it failed by an earlier attempt (`superseded`), found no turn
  * under the key, or found the conversation gone; `superseded` by the status
- * of a turn another writer settled first.
+ * of a turn another writer settled first, `interrupt` for an interrupted one.
  */
 export function abandonAnswer(
   verdict: FailTurnVerdict | { kind: "conversation_not_found" },
@@ -44,7 +44,14 @@ export function abandonAnswer(
       { kind: "conversation_not_found" },
       () => ({ kind: "abandoned" }),
     )
-    .with({ kind: "settled" }, ({ status }) => ({ kind: "superseded", by: status }))
+    .with({ kind: "settled" }, ({ status }) => ({
+      kind: "superseded",
+      by: match(status)
+        .returnType<TurnControlSupersededBy>()
+        .with("completed", "failed", (settled) => settled)
+        .with("interrupted", () => "interrupt")
+        .exhaustive(),
+    }))
     .exhaustive();
 }
 

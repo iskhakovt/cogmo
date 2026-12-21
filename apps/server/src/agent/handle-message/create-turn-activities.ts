@@ -22,6 +22,7 @@ import { type DegradedReplyDeps, degradedReply } from "./degraded-reply.js";
 import { type DeliverOwedReplyDeps, deliverOwedReply } from "./deliver-owed-reply.js";
 import { type FailDeliveryDeps, failDelivery } from "./fail-delivery.js";
 import { type FinishStreamDeps, finishStream } from "./finish-stream.js";
+import { interruptTurn } from "./interrupt-turn.js";
 import { type LlmIterationDeps, llmIteration } from "./llm-iteration.js";
 import { type LoadTurnFlagsDeps, loadTurnFlags } from "./load-turn-flags.js";
 import { type NotifyTurnDeps, notifyInCooldown, notifyTurnFailure } from "./notify-turn.js";
@@ -109,6 +110,7 @@ export function createTurnActivities(deps: TurnActivityDeps): TurnActivities {
     { nothing_to_send: "retryable" },
   );
   const failAndArm = resultActivity(deps.failTurn, { conversation_not_found: "outcome" });
+  const interrupt = resultActivity(interruptTurn, { conversation_not_found: "outcome" });
 
   return {
     admitTurn,
@@ -157,6 +159,7 @@ export function createTurnActivities(deps: TurnActivityDeps): TurnActivities {
     pauseTurn: (args) => pauseTurn(deps, args),
     resumeTurn: (args) => resumeTurn(deps, args),
     failTurnAndArm: failAndArm,
+    interruptTurn: interrupt,
   };
 }
 

@@ -24,6 +24,7 @@ import type {
   TurnPauseReasonValue,
   TurnStatusValue,
 } from "../store/schema.js";
+import type { TurnTerminalStatus } from "../store/turns.js";
 import type { AnnounceOutcome } from "./announce-reply.js";
 import type { CompleteIterationVerdict } from "./complete-iteration.js";
 import type { DeliverToSessionOutcome } from "./deliver-to-session.js";
@@ -56,7 +57,9 @@ export const TurnProviderFailureSchema = z.object({ kind: z.enum(PROVIDER_FAILUR
 
 /**
  * The kinds Fail writes (the `turns` kind table): every `turn_failure_kind`
- * but `rows_deleted`, which only admission's replay writes.
+ * but `rows_deleted`, which only admission's replay writes, and `released`,
+ * which only `interruptTurn` writes, so a failure typed `released` reads as
+ * `internal` in the lane report and never meets `chk_turns_released`.
  */
 const TURN_FAIL_KINDS = [
   "internal",
@@ -143,7 +146,7 @@ export type FailTurnVerdict =
     }
   | { kind: "failed"; turnId: string }
   | { kind: "no_turn" }
-  | { kind: "settled"; turnId: string; status: "completed" | "failed" }
+  | { kind: "settled"; turnId: string; status: TurnTerminalStatus }
   | { kind: "superseded" };
 
 // --- route-wake ---
@@ -161,12 +164,15 @@ export interface RouteWakeArgs {
  * `none`: a window wake authorising no pending row. `deferred`: a held turn
  * took its rows. `notify_paused`: a paused turn took the rows of a wake
  * triggered by a `user` row, which owes the pause notice for the turn at the
- * generation routing read. `forwarded`: the `turn/wake` is owed.
+ * generation routing read. `interrupt`: the wake asked the held turn to stop,
+ * now or on an earlier attempt, which owes the `turnInterrupt` signal to the
+ * turn's workflow. `forwarded`: the `turn/wake` is owed.
  */
 export type RouteWakeVerdict =
   | { kind: "none" }
   | { kind: "deferred"; turnId: string }
   | { kind: "notify_paused"; turnId: string; generation: number }
+  | { kind: "interrupt"; turnId: string /** The turn's workflow id. */; executionKey: string }
   | { kind: "forwarded" };
 
 /**
@@ -329,10 +335,15 @@ export interface LoadTurnFlagsArgs {
   turnId: string;
 }
 
-/** What `decide` reads: the turn's status and its pause generation. */
+/**
+ * What `decide` reads: the turn's status, its pause generation and whether it
+ * was asked to stop.
+ */
 export interface TurnFlags {
   status: TurnStatusValue;
   generation: number;
+  /** `interrupt_wake_id` is set. */
+  interruptRequested: boolean;
 }
 
 export interface PauseTurnArgs {
@@ -376,6 +387,26 @@ export interface FailTurnAndArmArgs {
   writeKey: string;
 }
 
+export interface InterruptTurnArgs {
+  conversationId: string;
+  turnId: string;
+  /** The run's generation; the lease uses `turns.pauses` read under the lock. */
+  generation: number;
+}
+
+/**
+ * The interrupt's outcome (design/turn-workflow.md → Busy policy and
+ * interrupt). `interrupted`: the turn kept its transcript. `released`: it
+ * had no user row and failed `released`. Either by this call or, on a
+ * replay, from the committed row. `terminal`: another writer settled the
+ * turn first, and nothing was written; a failed `released` turn replays
+ * `released`.
+ */
+export type InterruptTurnVerdict =
+  | { kind: "interrupted" }
+  | { kind: "released" }
+  | { kind: "terminal"; status: "completed" | "failed" };
+
 /**
  * `turnWorkflow`'s activities (design/turn-workflow.md → Activities).
  * A provider failure kind out of attempts reaches the workflow as a failure
@@ -410,6 +441,9 @@ export interface TurnActivities {
   failTurnAndArm(
     args: FailTurnAndArmArgs,
   ): Promise<ActivityOutcome<FailTurnVerdict, ConversationNotFound>>;
+  interruptTurn(
+    args: InterruptTurnArgs,
+  ): Promise<ActivityOutcome<InterruptTurnVerdict, ConversationNotFound>>;
 }
 
 // --- report-turn-failure ---

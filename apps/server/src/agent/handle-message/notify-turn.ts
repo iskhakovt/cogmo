@@ -76,7 +76,14 @@ export async function notifyPaused(deps: NotifyTurnDeps, args: NotifyPausedArgs)
   const turn = await deps.runInTx((tx) => deps.agentStore.getTurn(tx, turnId));
   const stillPaused = match(turn)
     .with({ status: "paused" }, ({ pauses }) => pauses === generation)
-    .with(undefined, { status: "open" }, { status: "completed" }, { status: "failed" }, () => false)
+    .with(
+      undefined,
+      { status: "open" },
+      { status: "completed" },
+      { status: "interrupted" },
+      { status: "failed" },
+      () => false,
+    )
     .exhaustive();
   if (!stillPaused) {
     logger.info(
@@ -116,6 +123,12 @@ function turnOwesFailureNotice(turn: Turn | null): boolean {
   return match(turn)
     .with(null, () => true)
     .with({ status: "failed" }, ({ failureKind }) => owesFailureNotice(failureKind))
-    .with({ status: "completed" }, { status: "open" }, { status: "paused" }, () => false)
+    .with(
+      { status: "completed" },
+      { status: "interrupted" },
+      { status: "open" },
+      { status: "paused" },
+      () => false,
+    )
     .exhaustive();
 }

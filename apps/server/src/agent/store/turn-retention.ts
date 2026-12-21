@@ -1,14 +1,8 @@
 import { and, asc, eq, exists, gt, inArray, lt, ne, notExists, or } from "drizzle-orm";
 import type { Transaction } from "../../db/index.js";
 import { replyDeliveries } from "../../transport/store/schema.js";
-import {
-  type TurnStatusValue,
-  turnInputs,
-  turnIterations,
-  turnStatus,
-  turns,
-  turnToolResults,
-} from "./schema.js";
+import { turnInputs, turnIterations, turnStatus, turns, turnToolResults } from "./schema.js";
+import { TERMINAL } from "./turns.js";
 
 /** What one sweep of terminal turns deleted: the turns it swept and their delivery rows. */
 export interface TerminalTurnSweep {
@@ -60,15 +54,7 @@ export interface TurnRetentionStore {
   ): Promise<{ deleted: number; owed: number }>;
 }
 
-/** Which statuses the sweep reads as terminal; a new status takes a side here. */
-const SWEPT: { readonly [S in TurnStatusValue]: boolean } = {
-  open: false,
-  paused: false,
-  completed: true,
-  failed: true,
-};
-
-const TERMINAL_STATUSES = turnStatus.enumValues.filter((status) => SWEPT[status]);
+const TERMINAL_STATUSES = turnStatus.enumValues.filter((status) => TERMINAL[status]);
 
 export class DrizzleTurnRetentionStore implements TurnRetentionStore {
   async sweepTerminalTurns(

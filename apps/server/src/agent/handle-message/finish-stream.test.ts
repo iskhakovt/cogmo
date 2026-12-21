@@ -264,7 +264,10 @@ describe("finishStream", () => {
       .with({ status: "degraded" }, ({ iteration }) =>
         tx((trx) => store.setIterationApology(trx, { turnId, iteration, apology: "Sorry." })),
       )
-      .with({ status: P.union("open", "awaiting_tools", "completed", "failed") }, async () => {})
+      .with(
+        { status: P.union("open", "awaiting_tools", "completed", "interrupted", "failed") },
+        async () => {},
+      )
       .exhaustive();
     vi.mocked(deliveryRouter.closeStream).mockResolvedValue(
       closed([covered("s1", [], iterations, appends)], iterations, appends),

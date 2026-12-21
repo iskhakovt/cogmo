@@ -82,7 +82,13 @@ async function reachedSessions(
 ): Promise<FinishedStream> {
   const open = match(turn)
     .with({ status: "open" }, () => true)
-    .with({ status: "paused" }, { status: "completed" }, { status: "failed" }, () => false)
+    .with(
+      { status: "paused" },
+      { status: "completed" },
+      { status: "interrupted" },
+      { status: "failed" },
+      () => false,
+    )
     .exhaustive();
   if (!open || closed.sessions.length === 0) return { sessions: [] };
 

@@ -86,7 +86,7 @@ function kindCooldown(kind: TurnFailureKindValue): KindCooldown {
     .with("internal", () => ({ arms: true, causeClass: "bug" }))
     .with("bad_request", "auth", "billing", () => ({ arms: true, causeClass: "B" }))
     .with("provider_unavailable", "timed_out", () => ({ arms: true, causeClass: "A" }))
-    .with("abandoned", "cancelled", "terminated", "operator", "rows_deleted", () => ({
+    .with("abandoned", "cancelled", "terminated", "operator", "rows_deleted", "released", () => ({
       arms: false,
     }))
     .exhaustive();
@@ -129,7 +129,7 @@ export async function failTurn(
             .with({ arms: false }, () => noArmingFail(args.writeKey))
             .exhaustive(),
         )
-        .with(undefined, { status: P.union("open", "paused", "completed") }, () =>
+        .with(undefined, { status: P.union("open", "paused", "completed", "interrupted") }, () =>
           noArmingFail(args.writeKey),
         )
         .exhaustive();
@@ -140,8 +140,8 @@ export async function failTurn(
 
     return match(turn)
       .returnType<Promise<Result<Written, ConversationNotFound>>>()
-      .with({ status: "completed" }, async ({ id }) =>
-        nothing({ kind: "settled", turnId: id, status: "completed" }),
+      .with({ status: P.union("completed", "interrupted") }, async ({ id, status }) =>
+        nothing({ kind: "settled", turnId: id, status }),
       )
       .with({ status: "failed" }, async ({ id, failureKind }) =>
         nothing(

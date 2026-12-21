@@ -19,14 +19,20 @@ import { canonicalKeyOrder } from "../util/canonical-key-order.js";
  * `continuation` is the empty-reply continuation prompt (a user text block),
  * `volume_nudge` the volume-cluster nudge (a `tool_result`), and
  * `truncation_notice` the notice on a reply cut off at the output cap (an
- * assistant text block). Adapters map blocks field by field, so the tag never
+ * assistant text block), and `interrupt_notice` an interrupted turn's closing
+ * copy (an assistant text block). Adapters map blocks field by field, so the tag never
  * reaches the wire. See design/prompt-caching.md → Stored shapes.
  *
  * Each of these marks its row as the loop's, so the row is never the turn's
  * own (`isTurnRowContent`). A tag that rides on the turn's own row joins the
  * schema's values and not this list.
  */
-export const HARNESS_ROW_TAGS = ["continuation", "volume_nudge", "truncation_notice"] as const;
+export const HARNESS_ROW_TAGS = [
+  "continuation",
+  "volume_nudge",
+  "truncation_notice",
+  "interrupt_notice",
+] as const;
 
 /**
  * Tags arrival writes on the turn's own row (design/transport/attachments.md):

@@ -43,6 +43,13 @@ export async function routeWakeWorkflow(
     .with({ kind: "notify_paused" }, ({ turnId, generation }) =>
       notifyPausedBestEffort({ conversationId, turnId, generation }, event.id),
     )
+    .with({ kind: "interrupt" }, async ({ turnId }) => {
+      log.warn("route-wake: interrupt recorded; no signal sent", {
+        conversationId,
+        wakeEventId: event.id,
+        turnId,
+      });
+    })
     .with(
       { kind: "none" },
       { kind: "deferred" },

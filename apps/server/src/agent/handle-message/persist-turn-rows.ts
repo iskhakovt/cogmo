@@ -75,7 +75,9 @@ export async function persistTurnRows(
       replyMessageId,
       clearedCooldownEpoch: null,
     }))
-    .with({ status: P.union("failed", "paused") }, async () => ({ kind: "turn_failed" }))
+    .with({ status: P.union("failed", "paused", "interrupted") }, async () => ({
+      kind: "turn_failed",
+    }))
     .with({ status: "open" }, (open) => completeOpenTurn(deps, args, { ...read, turn: open }))
     .exhaustive();
 }

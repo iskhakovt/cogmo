@@ -215,7 +215,13 @@ function requestFor(action: "resume" | "abandon", turn: Turn): TurnControlReques
       match(turn)
         .returnType<TurnControlRequest | null>()
         .with({ status: "paused" }, ({ pauses }) => ({ action: "resume_now", generation: pauses }))
-        .with({ status: "open" }, { status: "completed" }, { status: "failed" }, () => null)
+        .with(
+          { status: "open" },
+          { status: "completed" },
+          { status: "interrupted" },
+          { status: "failed" },
+          () => null,
+        )
         .exhaustive(),
     )
     .exhaustive();

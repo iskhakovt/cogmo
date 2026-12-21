@@ -438,7 +438,7 @@ const activities: TurnActivities = {
     const state = turnState(conversationId);
     const status = s.flags[seen - 1] ?? state.status;
     if (s.failWhilePaused && state.status === "paused") state.status = "failed";
-    return { status, generation: state.generation };
+    return { status, generation: state.generation, interruptRequested: false };
   },
   pauseTurn: async (args) => {
     const s = record("pauseTurn", args);
@@ -476,6 +476,10 @@ const activities: TurnActivities = {
     return verdict === "conversation_not_found"
       ? { ok: false, error: { kind: "conversation_not_found" } }
       : { ok: true, value: verdict };
+  },
+  // No scripted turn records a request to stop it.
+  interruptTurn: async () => {
+    throw new Error("interruptTurn: not scripted");
   },
 };
 

@@ -241,6 +241,7 @@ describe("createTurnActivities", () => {
     expect(record(await a.loadTurnFlags({ turnId }))).toEqual({
       status: "completed",
       generation: 0,
+      interruptRequested: false,
     });
 
     expect(JSON.stringify(results)).not.toContain(MARKER);
@@ -253,7 +254,11 @@ describe("createTurnActivities", () => {
       await a.pauseTurn({ conversationId, turnId, reason: "provider_unavailable", generation: 1 }),
     ).toEqual({ kind: "paused", generation: 1 });
     expect(deps.deliveryRouter.notifyConversation).not.toHaveBeenCalled();
-    expect(await a.loadTurnFlags({ turnId })).toEqual({ status: "paused", generation: 1 });
+    expect(await a.loadTurnFlags({ turnId })).toEqual({
+      status: "paused",
+      generation: 1,
+      interruptRequested: false,
+    });
     expect(await a.resumeTurn({ conversationId, turnId, generation: 1 })).toEqual({
       kind: "resumed",
     });
@@ -262,7 +267,11 @@ describe("createTurnActivities", () => {
       status: "open",
       generation: 1,
     });
-    expect(await a.loadTurnFlags({ turnId })).toEqual({ status: "open", generation: 1 });
+    expect(await a.loadTurnFlags({ turnId })).toEqual({
+      status: "open",
+      generation: 1,
+      interruptRequested: false,
+    });
   });
 
   it("heartbeats every 5 s through a long attempt", async () => {
