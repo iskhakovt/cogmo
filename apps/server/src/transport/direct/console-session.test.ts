@@ -64,8 +64,10 @@ function harness() {
     now: () => clock,
     newKey: () => `key-${++keys}`,
     timeout: (ms) => {
-      // As `AbortSignal.timeout` does.
-      if (!Number.isFinite(ms) || ms < 0) throw new RangeError(`timeout of ${ms} ms`);
+      // What `AbortSignal.timeout` throws on, or mishandles above 2^31 - 1 ms.
+      if (!Number.isFinite(ms) || ms < 0 || ms > 2 ** 31 - 1) {
+        throw new RangeError(`timeout of ${ms} ms`);
+      }
       const controller = new AbortController();
       timeouts.push({ ms, controller });
       return controller.signal;
@@ -330,8 +332,9 @@ describe("DirectConsole", () => {
       api.replies.mockImplementation((_after, _wait, signal) => stall(signal, UNAVAILABLE));
 
       expect((await directConsole.catchUp(now() + 30_000))._unsafeUnwrap()).toEqual({
+        kind: "incomplete",
         skipped: 0,
-        complete: false,
+        reason: "unreachable",
       });
     });
 
@@ -344,8 +347,9 @@ describe("DirectConsole", () => {
         .mockImplementation((_after, _wait, signal) => stall(signal, UNAVAILABLE));
 
       expect((await directConsole.catchUp(now() + 30_000))._unsafeUnwrap()).toEqual({
+        kind: "incomplete",
         skipped: 2,
-        complete: false,
+        reason: "unreachable",
       });
     });
 
@@ -358,6 +362,7 @@ describe("DirectConsole", () => {
       });
 
       expect(await directConsole.send("hello")).toEqual({ kind: "timed_out" });
+      expect(api.status).not.toHaveBeenCalled();
     });
 
     it("answers from the status text when a feed read ends past the deadline after it said answered", async () => {
@@ -376,6 +381,22 @@ describe("DirectConsole", () => {
         "the answer",
         "(read from the message's status: its feed entry has not arrived)",
       ]);
+      // Read once, after the first poll; never after the read that ended past the deadline.
+      expect(api.status).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["an infinite deadline", Number.POSITIVE_INFINITY],
+      ["a deadline past the timer's range", 2 ** 40],
+    ])("caps a request's budget for %s at the timer's range", async (_label, ahead) => {
+      const { api, directConsole, timeouts, now } = harness();
+      api.replies.mockResolvedValueOnce(page(0, []));
+
+      expect((await directConsole.catchUp(now() + ahead))._unsafeUnwrap()).toEqual({
+        kind: "complete",
+        skipped: 0,
+      });
+      expect(timeouts.map(({ ms }) => ms)).toEqual([2 ** 31 - 1]);
     });
 
     it("stops catching up at its deadline on a feed that keeps growing", {
@@ -389,8 +410,9 @@ describe("DirectConsole", () => {
       });
 
       expect((await directConsole.catchUp(now() + 5_000))._unsafeUnwrap()).toEqual({
+        kind: "incomplete",
         skipped: 5,
-        complete: false,
+        reason: "deadline",
       });
     });
 
@@ -434,15 +456,15 @@ describe("DirectConsole", () => {
 
   describe("catchUp", () => {
     it("reads the feed to its end without printing it", async () => {
-      const { api, directConsole, printed } = harness();
+      const { api, directConsole, printed, now } = harness();
       api.replies
         .mockResolvedValueOnce(page(2, [reply(1), reply(2)]))
         .mockResolvedValueOnce(page(3, [reply(3)]))
         .mockResolvedValueOnce(page(3, []));
 
-      expect((await directConsole.catchUp(Number.MAX_SAFE_INTEGER))._unsafeUnwrap()).toEqual({
+      expect((await directConsole.catchUp(now() + 60_000))._unsafeUnwrap()).toEqual({
+        kind: "complete",
         skipped: 3,
-        complete: true,
       });
       expect(printed).toEqual([]);
       expect(api.replies.mock.calls.map(([after, wait]) => [after, wait])).toEqual([
@@ -453,9 +475,9 @@ describe("DirectConsole", () => {
     });
 
     it("reads on from where it caught up", async () => {
-      const { api, directConsole } = harness();
+      const { api, directConsole, now } = harness();
       api.replies.mockResolvedValueOnce(page(7, [reply(7)])).mockResolvedValueOnce(page(7, []));
-      await directConsole.catchUp(Number.MAX_SAFE_INTEGER);
+      await directConsole.catchUp(now() + 60_000);
       api.accept.mockResolvedValue(ACCEPTED);
       api.replies.mockResolvedValueOnce(page(8, [reply(8)]));
       api.status.mockResolvedValue(ANSWERED);

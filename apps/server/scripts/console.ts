@@ -63,10 +63,20 @@ async function main() {
     console.error(describe(caughtUp.error) ?? "(could not read the reply feed)");
     process.exit(1);
   }
-  const { skipped, complete } = caughtUp.value;
-  if (skipped > 0) console.log(`(skipped ${skipped} earlier feed entries)`);
-  if (!complete)
-    console.log("(the feed kept growing: entries after those print with your next line)");
+  if (caughtUp.value.skipped > 0) {
+    console.log(`(skipped ${caughtUp.value.skipped} earlier feed entries)`);
+  }
+  match(caughtUp.value)
+    .with({ kind: "complete" }, () => {})
+    .with({ kind: "incomplete", reason: "deadline" }, () =>
+      console.log("(the feed kept growing: entries after those print with your next line)"),
+    )
+    .with({ kind: "incomplete", reason: "unreachable" }, () =>
+      console.log(
+        "(the server stopped answering the catch-up read: entries after those print with your next line)",
+      ),
+    )
+    .exhaustive();
 
   /** Resolves whether the line was answered; `/new` is answered once the session is closed. */
   async function send(text: string): Promise<boolean> {

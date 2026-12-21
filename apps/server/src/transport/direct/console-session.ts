@@ -25,6 +25,9 @@ const OPEN_LINE_WAIT_SECONDS = 2;
 const RETRY_BASE_MS = 500;
 const RETRY_CAP_MS = 5_000;
 
+/** The longest delay `AbortSignal.timeout` honours: 2^31 - 1 ms, about 24.8 days. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 export interface DirectConsoleDeps {
   api: DirectApi;
   /** The console's own address: every line goes there. */
@@ -38,11 +41,13 @@ export interface DirectConsoleDeps {
   timeout(ms: number): AbortSignal;
 }
 
-/** How far a start-up catch-up read: `complete` once it reached the feed's end. */
-export interface CatchUp {
-  skipped: number;
-  complete: boolean;
-}
+/**
+ * How far a start-up catch-up read: `complete` once it reached the feed's end,
+ * `incomplete` when the deadline came first or the server stopped answering.
+ */
+export type CatchUp =
+  | { kind: "complete"; skipped: number }
+  | { kind: "incomplete"; skipped: number; reason: "deadline" | "unreachable" };
 
 /** The console's conversation with cogmo, one line at a time. */
 export interface ConsoleSession {
@@ -109,11 +114,12 @@ export class DirectConsole implements ConsoleSession {
         deadlineMs,
       );
       if (page.isErr()) {
-        // The deadline ending a read leaves catch-up incomplete, not failed.
+        // A server that stays unreachable or busy leaves catch-up incomplete, not failed.
         return match(failure(page.error))
           .with(
             { kind: "timed_out" },
-            (): Result<CatchUp, LineOutcome> => ok({ skipped, complete: false }),
+            (): Result<CatchUp, LineOutcome> =>
+              ok({ kind: "incomplete", skipped, reason: "unreachable" }),
           )
           .with(
             { kind: "answered" },
@@ -124,11 +130,11 @@ export class DirectConsole implements ConsoleSession {
           )
           .exhaustive();
       }
-      if (page.value.replies.length === 0) return ok({ skipped, complete: true });
+      if (page.value.replies.length === 0) return ok({ kind: "complete", skipped });
       skipped += page.value.replies.length;
       this.#position = page.value.position;
     }
-    return ok({ skipped, complete: false });
+    return ok({ kind: "incomplete", skipped, reason: "deadline" });
   }
 
   async newConversation(): Promise<Result<void, LineOutcome>> {
@@ -241,11 +247,13 @@ export class DirectConsole implements ConsoleSession {
 
   /**
    * A request's signal, aborting at `deadline`: the one place a duration
-   * reaches `timeout`, never negative or non-finite.
+   * reaches `timeout`, held within [0, MAX_TIMEOUT_MS]. A deadline that far
+   * off, or infinite, gets the cap.
    */
   #signalBy(deadline: number): AbortSignal {
     const left = deadline - this.#deps.now();
-    return this.#deps.timeout(Number.isFinite(left) ? Math.max(0, left) : 0);
+    const ms = Number.isFinite(left) ? Math.min(Math.max(0, left), MAX_TIMEOUT_MS) : MAX_TIMEOUT_MS;
+    return this.#deps.timeout(ms);
   }
 
   /** The long poll's wait, in seconds, ending at least a second before the deadline. */
