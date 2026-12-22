@@ -11,6 +11,7 @@ import { bootstrapCore } from "./boot/core.js";
 import { verifyHindsight } from "./boot/memory.js";
 import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
+import { SERVE_SHUTDOWN_BOUNDS, stopEgressListener } from "./boot/shutdown.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps } from "./boot/stages.js";
 import {
@@ -83,13 +84,24 @@ async function bootstrapStages(core: CoreDeps, temporal: CheckedTemporal, opts: 
   await refuseOtherNamespace({ runInTx: core.runInTx, store: core.agentStore }, temporal);
   const orchestration = createOrchestration(temporal, temporalFunctions());
   const sandbox = await bootstrapSandbox(core, opts);
-  const { skillRunner } = await bootstrapSkillRunner(
+  const { skillRunner, egress } = await bootstrapSkillRunner(
     core,
     { invoke: sandbox.sandbox, register: sandbox.sandbox },
     { reapWasmChildren: true },
     opts,
   );
-  const runtime = await bootstrapRuntime(core, sandbox, skillRunner, orchestration, opts);
+  // Before the runtime, whose liveness registry reads the listener's state.
+  const egressListener = egress?.listen() ?? null;
+  const runtime = await bootstrapRuntime(
+    core,
+    sandbox,
+    { skillRunner, egressListener },
+    orchestration,
+    opts,
+  ).catch(async (err: unknown) => {
+    if (egressListener) await stopEgressListener(egressListener, SERVE_SHUTDOWN_BOUNDS.stepMs);
+    throw err;
+  });
 
   // Spread every stage so any field added to a stage interface flows
   // through to callers without touching the aggregate. `skillRunner` and
@@ -100,6 +112,7 @@ async function bootstrapStages(core: CoreDeps, temporal: CheckedTemporal, opts: 
     ...sandbox,
     ...runtime,
     skillRunner,
+    egressListener,
     orchestration,
   };
 }

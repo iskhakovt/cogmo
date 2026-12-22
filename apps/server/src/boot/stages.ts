@@ -30,7 +30,9 @@ import type { SandboxClient, SessionSandbox } from "../sandbox/index.js";
 import type { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import type { VolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { DrizzleSecretsStore } from "../secrets/store/index.js";
+import type { DrizzleServeStore } from "../serve/store/index.js";
 import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
+import type { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { DrizzleOwedEventStore } from "../temporal/store/index.js";
@@ -42,6 +44,7 @@ import type { DrizzleTransportStore } from "../transport/store/index.js";
 import type { Transport } from "../transport/transport.js";
 import type { DrizzleWebSessionStore } from "../web/store/index.js";
 import type { BootClock, HindsightCompat } from "./checks.js";
+import type { SkillEgress } from "./egress.js";
 
 /** What the wasm child reap reads about the host it runs on. */
 export interface WasmReapHost {
@@ -166,10 +169,14 @@ export interface CoreDeps {
   stageRunStore: DrizzleStageRunStore;
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
+  skillEgressStore: DrizzleSkillEgressStore;
+  serveStore: DrizzleServeStore;
   secretsStore: DrizzleSecretsStore;
   webSessionStore: DrizzleWebSessionStore;
   connectorStore: DrizzleConnectorStore;
   owedEventStore: DrizzleOwedEventStore;
+  /** Authenticates a run to the skills egress proxy; derived from the master key. */
+  skillEgressKey: Uint8Array;
   /** Bootstrap login token, derived from the master key. Stored nowhere. */
   webLoginToken: string;
   s3Client: S3Client;
@@ -253,6 +260,8 @@ export interface SkillRunnerSandboxes {
  */
 export interface SkillRunnerHandle {
   skillRunner: SkillRunnerImpl;
+  /** The egress proxy this deployment turned on, which only `cogmo serve` listens with; null while off. */
+  egress: SkillEgress | null;
 }
 
 /**

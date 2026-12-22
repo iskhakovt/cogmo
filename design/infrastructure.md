@@ -75,7 +75,7 @@ AES-256-GCM via `@noble/ciphers`, HKDF-SHA256 key derivation via `@noble/hashes`
 
 ```
 secretsKey = hkdf(sha256, masterKey, fixedSalt, "cogmo/secrets-at-rest/v1", 32)
-egressKey  = hkdf(sha256, masterKey, fixedSalt, "cogmo/skill-egress/v1", 32)   // [proposed] skill egress credentials (skills.md → Egress proxy)
+egressKey  = hkdf(sha256, masterKey, fixedSalt, "cogmo/skill-egress/v1", 32)   // skill egress credentials (skills.md → Egress proxy)
 ```
 
 The `v1` tag enables future re-derivation without rotating the master key. If a derived key is compromised, others are unaffected.
@@ -143,6 +143,7 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 
 **Fire-and-forget at boot**:
 - `reconcileCrashedInstances` — wrapped by `scheduleReconcileCrashedInstances` in `src/boot/sandbox.ts`. Reaping orphans from prior instances is recovery work; the per-minute reaper (`src/sandbox/reaper.ts`) and per-task TTL deletes cover ongoing orphans, so the boot pass only catches what the periodic reaper would catch on its next tick.
+- The skills egress proxy, when it is on. It waits for a lock another `serve` may hold, and a skill's request fails until it listens ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)).
 
 **Already lazy** (verified during the audit):
 - `mcpRegistry.start()` — declared as a no-op; MCP connections happen on first tool call via the connection pool.
@@ -167,12 +168,13 @@ The teardown runs in this order (`src/boot/shutdown.ts`), each step finishing be
 7. **MCP** connection pool.
 8. **Skills pool.** Disposes the container-tier warm pool, tearing its containers down ([skills.md → Sizing](skills.md#sizing-confirmed)).
 9. **Sandbox.** On local-Docker this closes the socket proxy, which ends every connection a task opened through it, hijacked streams included.
-10. **Instance row.** Sets `cogmo_instances.stopped_at` ([sandbox.md → Data Model](sandbox.md#data-model-confirmed)). Skipped when the skills pool or sandbox step didn't finish: the next boot reaps the containers of instances never marked stopped, so it reaps what they left.
-11. **Temporal connection**, which the worker and the publisher share. Last, since every step before it may publish. Skipped when the worker didn't stop, which still uses it.
+10. **Skills egress proxy**, when it is on. Stops listening, cuts its connections and gives its lock up ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)). After the skills pool and the sandbox, whose skills send through it.
+11. **Instance row.** Sets `cogmo_instances.stopped_at` ([sandbox.md → Data Model](sandbox.md#data-model-confirmed)). Skipped when the skills pool or sandbox step didn't finish: the next boot reaps the containers of instances never marked stopped, so it reaps what they left.
+12. **Temporal connection**, which the worker and the publisher share. Last, since every step before it may publish. Skipped when the worker didn't stop, which still uses it.
 
 A step that overruns or throws doesn't stop the next, and `serve` logs each step's outcome and exits 0 regardless: the process did stop, and the log says what didn't. The exception is a Temporal worker failure, which `serve` rethrows after the teardown, so the process exits non-zero.
 
-**Time budget.** At most 48 s: 3 s for the relay; 10 s for the web server (3 s drain plus 5 s) and the worker (5 s grace plus 5 s) together; and 5 s each for the connector server, the adapters, MCP, the skills pool, the sandbox, the instance row and the Temporal connection. The liveness and coding-stream steps are synchronous. Docker's default stop grace is 10 s, after which it sends `SIGKILL`, so cogmo's container sets a longer one: `--stop-timeout 60` (`stop_grace_period: 60s` in compose). A teardown cut by `SIGKILL` leaves what the next boot cleans up ([deploy.md → Stopping](../deploy.md#stopping)).
+**Time budget.** At most 48 s: 3 s for the relay; 10 s for the web server (3 s drain plus 5 s) and the worker (5 s grace plus 5 s) together; and 5 s each for the connector server, the adapters, MCP, the skills pool, the sandbox, the instance row and the Temporal connection. With the skills egress proxy on, its step adds 5 s, so 53 s. The liveness and coding-stream steps are synchronous. Docker's default stop grace is 10 s, after which it sends `SIGKILL`, so cogmo's container sets a longer one: `--stop-timeout 60` (`stop_grace_period: 60s` in compose). A teardown cut by `SIGKILL` leaves what the next boot cleans up ([deploy.md → Stopping](../deploy.md#stopping)).
 
 **Accepted residual.** A one-shot command's publisher (`withPublisher`) closes its Temporal connection when the command's callback settles, so a callback that rejects while a sibling send is still in flight closes the connection under that send.
 

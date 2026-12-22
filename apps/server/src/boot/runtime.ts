@@ -31,6 +31,10 @@ import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
 import { CRON_CHECK_BOUNDS, cronChecks } from "../liveness/cron-check.js";
+import {
+  EGRESS_LISTENER_CHECK_BOUNDS,
+  egressListenerCheck,
+} from "../liveness/egress-listener-check.js";
 import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
 import { OPEN_TURN_CHECK_BOUNDS, openTurnCheck } from "../liveness/open-turn-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
@@ -44,6 +48,7 @@ import { sandboxReaperFunction } from "../sandbox/reaper.js";
 import { skillCronFireFunction } from "../skills/cron-fire.js";
 import { skillCronTickerFunction } from "../skills/cron-ticker.js";
 import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
+import type { EgressListener } from "../skills/egress/listener.js";
 import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
@@ -172,10 +177,17 @@ async function cutoverAtBoot(
   warnLeftoverInngestSettings(process.env);
 }
 
+/** What the runtime reads of the skills stage. */
+interface SkillsAtRuntime {
+  skillRunner: SkillRunnerImpl;
+  /** Null where the deployment runs no egress proxy. */
+  egressListener: Pick<EgressListener, "state"> | null;
+}
+
 export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
-  skillRunner: SkillRunnerImpl,
+  { skillRunner, egressListener }: SkillsAtRuntime,
   orchestration: Pick<Orchestration, "publisher" | "dispatcher" | "temporal" | "registry">,
   opts: BootstrapOptions = {},
 ): Promise<RuntimeDeps> {
@@ -301,6 +313,9 @@ export async function bootstrapRuntime(
       openTurns,
       stalledWorkflows,
       ...cronHeartbeats,
+      ...(egressListener === null
+        ? []
+        : [egressListenerCheck(() => egressListener.state(), EGRESS_LISTENER_CHECK_BOUNDS)]),
     ],
     { meter, clock: SYSTEM_CLOCK },
   );

@@ -568,6 +568,7 @@ async def run(inputs, ctx):
       wasmHardened: false,
       reviewPanel: false,
       wasmMemoryBounded: false,
+      egressListener: false,
     });
     expect(log.risk_tier).toBe("notify");
     expect(log.reasons).toEqual(["wasm_unhardened", "no_review_panel"]);
@@ -575,6 +576,7 @@ async def run(inputs, ctx):
       wasmHardened: false,
       reviewPanel: false,
       wasmMemoryBounded: false,
+      egressListener: false,
     });
   });
 
@@ -583,6 +585,7 @@ async def run(inputs, ctx):
       wasmHardened: false,
       reviewPanel: true,
       wasmMemoryBounded: false,
+      egressListener: false,
     });
     expect(log.risk_tier).toBe("notify");
     expect(log.reasons).toEqual(["wasm_unhardened"]);
@@ -593,6 +596,7 @@ async def run(inputs, ctx):
       wasmHardened: true,
       reviewPanel: false,
       wasmMemoryBounded: false,
+      egressListener: false,
     });
     expect(log.risk_tier).toBe("notify");
     expect(log.reasons).toEqual(["no_review_panel"]);
@@ -603,6 +607,7 @@ async def run(inputs, ctx):
       wasmHardened: true,
       reviewPanel: true,
       wasmMemoryBounded: false,
+      egressListener: false,
     });
     expect(log.risk_tier).toBe("auto");
     expect(log.reasons).toEqual([]);
@@ -610,6 +615,7 @@ async def run(inputs, ctx):
       wasmHardened: true,
       reviewPanel: true,
       wasmMemoryBounded: false,
+      egressListener: false,
     });
   });
 
