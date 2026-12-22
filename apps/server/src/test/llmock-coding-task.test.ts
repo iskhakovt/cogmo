@@ -70,6 +70,11 @@ describe("normalizeCodingTask", () => {
     );
   });
 
+  it("leaves an id or an address outside a Python repr alone", () => {
+    const text = "the row where id='123', mapped at 0x7f61";
+    expect(normalizeCodingTask(text)).toBe(text);
+  });
+
   it("covers a commit list that ends the text", () => {
     expect(normalizeCodingTask("Recent commits:\n72bfa7a first")).toBe(
       "Recent commits:\n[SHA] first",

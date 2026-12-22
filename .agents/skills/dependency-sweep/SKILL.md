@@ -82,14 +82,12 @@ guards on its own upstream key, so only adapters with keys in `.env` re-record.
 Re-record when prompt structure, tool sets, models, or an SDK's wire format
 changed. Then **verify each cassette in replay mode**, the mode CI runs.
 
-`skill-authoring.integration.test.ts` replays only the model, so a toolchain
-change (uv, `TOOL_PINS` in `src/skills/toolchain-codegen.ts`, pydantic, the
-skills image's Python) replays as is: the CLI repeats the recorded edits and
-the pre-submit judges them on the new tree. It needs a re-record (its header
-has the steps) when what the CLI reads into its prompt changes: the skills
-repo's `CLAUDE.md` (`images/skills/toolchain/`), the managed policy, the
-task-runner `CLAUDE.md`, the subjects of the boot's commits on the skills
-repo's `main`, or a `CLAUDE_CODE_VERSION` bump. A record run calls
+`skill-authoring.integration.test.ts` replays only the model: the CLI repeats
+the recorded edits and the pre-submit judges them on the new tree. It needs a
+re-record (its header has the steps) on a `CLAUDE_CODE_VERSION` bump, and, when
+the recording took a fix pass, on a toolchain change (uv, `TOOL_PINS` in
+`src/skills/toolchain-codegen.ts`, pydantic, the skills image's Python) that
+alters the suite output the fix prompt quotes. Try the replay first. A record run calls
 Anthropic only (design/testing.md → Skill-Authoring Integration → Fixtures).
 
 Two traps:

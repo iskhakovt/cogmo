@@ -125,7 +125,7 @@ def format_code(skill: Path) -> None:
 
 
 def fetch(skill: Path) -> None:
-    """Fetch the locked wheels into uv's cache. No Python starts with them on its path, where a `.pth` file would run."""
+    """Fetch the locked wheels into uv's cache. No Python starts with them installed, as a `.pth` file would run."""
     with tempfile.TemporaryDirectory() as target:
         command = ["uv", "pip", "install", "--quiet", "--python", sys.executable, "--require-hashes"]
         command += ["--only-binary", ":all:", "--target", target, "-r", str(skill / LOCKFILE)]

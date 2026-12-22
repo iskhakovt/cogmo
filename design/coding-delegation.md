@@ -1314,7 +1314,7 @@ The author learns a test's result from a fix pass. It has no way to delete a fil
 3. formats `skill.py` and `test_skill.py`, since the suite and register refuse other layouts and the author has no formatter;
 4. fetches the toolchain, its Python and the skill's locked dependencies into the cache.
 
-The install and verify commands both set `UV_CACHE_DIR=$COGMO_VERIFY_CACHE/uv`, `UV_PYTHON_INSTALL_DIR=$COGMO_VERIFY_CACHE/python` and `UV_PYTHON_PREFERENCE=only-managed`, and the verify command `UV_OFFLINE=1`; `.cogmo/verify`'s own `uv run` calls inherit them. The cache is at the same path in both sessions, as a managed Python needs.
+The install and verify commands both set `UV_CACHE_DIR=$COGMO_VERIFY_CACHE/uv`, `UV_PYTHON_INSTALL_DIR=$COGMO_VERIFY_CACHE/python`, `UV_PYTHON_PREFERENCE=only-managed` and `UV_LINK_MODE=copy`, since the cache and the tree are separate mounts, and the verify command `UV_OFFLINE=1`; `.cogmo/verify`'s own `uv run` calls inherit them. The cache is at the same path in both sessions, as a managed Python needs.
 
 An install command that exits 78 (`EX_CONFIG`) says no change to the branch can make it pass, and the task fails `install_failed` with no fix pass. The skills repo's exits so when the base commit has no `.cogmo/prepare`, a task cut before the release that added it.
 
