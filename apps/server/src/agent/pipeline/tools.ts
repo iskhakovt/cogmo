@@ -57,7 +57,7 @@ export const definePipelineTool: ToolSpec = defineTool({
   // Retry safe, though not without a trace: a second compile re-bills and
   // leaves a stray inert version, which no key dedups.
   retry: "safe",
-  requires: "any_turn",
+  requires: "user_turn",
   handler: async ({ description }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
@@ -88,7 +88,7 @@ export const activatePipelineTool: ToolSpec = defineTool({
     "Activating a new version deactivates the previous one.",
   // Retry safe: activating the same version converges.
   retry: "safe",
-  requires: "any_turn",
+  requires: "user_turn",
   schema: activateSchema,
   handler: async (input, service) => {
     const pipelines = requirePipelines(service);
@@ -144,7 +144,7 @@ export const startPipelineTool: ToolSpec = defineTool({
   schema: startSchema,
   // Retry safe: a retry dedups on `pipeline_runs.idempotency_key`.
   retry: "safe",
-  requires: "any_turn",
+  requires: "user_turn",
   handler: async ({ name }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
@@ -182,9 +182,8 @@ export const pipelineTools: ReadonlyArray<ToolSpec> = [
  * Excluded from stage tool-allowlist resolution: a pipeline run must not
  * be able to define or activate pipelines mid-run — that is a
  * self-modification surface the preview/confirm gate exists to prevent.
- * The exclusion is enforced where `availableTools` is assembled
- * (handle-message), so a compiled allowlist naming these fails the
- * deterministic validation pass.
+ * `stageToolNames` applies the exclusion to what a definition may name and
+ * `restrictToStage` to what a stage is offered.
  */
 export const PIPELINE_TOOL_NAMES: ReadonlyArray<string> = pipelineTools.map((t) => t.name);
 

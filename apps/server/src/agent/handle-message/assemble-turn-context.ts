@@ -14,7 +14,7 @@ import {
   stripThinkingBefore,
 } from "../system-prompt-snapshot.js";
 import type { HeadVerdict } from "../transcript-head.js";
-import { renderTurnContext, withTurnContext } from "../turn-context.js";
+import { renderTurnContext, type TurnContextAuthority, withTurnContext } from "../turn-context.js";
 import type { SubstitutedInbound } from "./inbound-batch.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
 import type { TurnView } from "./render-turn-view.js";
@@ -31,6 +31,7 @@ export interface AssembleTurnContextArgs {
   /** The across-turn head check's verdict on the loaded history. */
   head: HeadVerdict;
   voiceMode: boolean;
+  authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
   timezone: string;
   turnLogger: Logger;
@@ -86,6 +87,7 @@ export async function assembleTurnContext(
       recalledMemories: [...recalledMemories],
       voiceMode: args.voiceMode,
       channelTypes,
+      authority: args.authority,
       announcedCoreMemoryBlocks: coreMemoryChanges.map(({ profileClass, key, updatedAt }) => ({
         profileClass,
         key,
