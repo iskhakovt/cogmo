@@ -288,6 +288,22 @@ describe("close", () => {
   });
 });
 
+describe("closeAll", () => {
+  it("closes every socket and removes the directory when one file cannot be removed", async () => {
+    const stuck = await openSocket();
+    const other = (
+      await sockets.open("019d0000-0000-7000-8000-0000000000b9", targetPath)
+    )._unsafeUnwrap();
+    await rm(stuck.path);
+    await mkdir(stuck.path);
+
+    await sockets.closeAll();
+
+    expect([stuck.isListening(), other.isListening()]).toEqual([false, false]);
+    expect(await readdir(join(socketDir, "egress"))).toEqual([]);
+  });
+});
+
 describe("an acceptor that ends by itself", () => {
   it.each([
     { how: "closes", end: (server: net.Server) => server.close() },
