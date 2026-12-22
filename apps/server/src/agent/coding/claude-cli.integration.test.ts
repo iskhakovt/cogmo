@@ -49,6 +49,7 @@ let docker: Docker;
 let skipReason: string | null = null;
 let bridgeGateway: string | null = null;
 let workspaceTmp: string | null = null;
+const plantedWorkspaces: string[] = [];
 const sandboxes: LocalDockerSandboxClient[] = [];
 const homeVolumes: string[] = [];
 const testFileInstanceIds: string[] = [];
@@ -128,17 +129,18 @@ afterAll(async () => {
       .remove({ force: true })
       .catch(() => {});
   }
-  if (workspaceTmp) rmSync(workspaceTmp, { recursive: true, force: true });
+  for (const w of plantedWorkspaces) rmSync(w, { recursive: true, force: true });
   await close();
 });
 
 /**
  * A workspace holding greet.ts. The model needs something concrete to plan
  * against: an empty directory makes it bail without producing a plan, which
- * would pass a looser test trivially.
+ * would pass a looser test trivially. `afterAll` removes it.
  */
 function plantWorkspace(): string {
   const workspace = mkdtempSync(join(tmpdir(), "cogmo-claude-cli-it-"));
+  plantedWorkspaces.push(workspace);
   writeFileSync(
     join(workspace, "greet.ts"),
     `export function greet(name: string): string {\n  return \`Hello, \${name}!\`;\n}\n`,
@@ -466,40 +468,36 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
       }
       const workspace = plantWorkspace();
       const taskId = "019e5000-0000-7000-8000-000000000003";
+      const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
       try {
-        const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
-        try {
-          const base = makeTask(taskId);
-          // The CLI names a plan file at random, so a recorded write to one can't replay.
-          const task = {
-            ...base,
-            goal: `${base.goal} Give the plan only in your reply; don't write a plan file.`,
-          };
-          const planned = await collect(
-            new ClaudeCodeBackend({ model: "claude-sonnet-5-5" }).plan({
-              task,
-              repo,
-              container: session,
-            }),
-          );
-          const started = planned.find((e) => e.kind === "session_started");
-          assertKind(started, "session_started");
-          expect(planned.some((e) => e.kind === "plan_ready")).toBe(true);
-          expect(planned.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
+        const base = makeTask(taskId);
+        // The CLI names a plan file at random, so a recorded write to one can't replay.
+        const task = {
+          ...base,
+          goal: `${base.goal} Give the plan only in your reply; don't write a plan file.`,
+        };
+        const planned = await collect(
+          new ClaudeCodeBackend({ model: "claude-sonnet-5-5" }).plan({
+            task,
+            repo,
+            container: session,
+          }),
+        );
+        const started = planned.find((e) => e.kind === "session_started");
+        assertKind(started, "session_started");
+        expect(planned.some((e) => e.kind === "plan_ready")).toBe(true);
+        expect(planned.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
 
-          const executed = await collect(
-            new ClaudeCodeBackend({ model: "opus" }).execute(
-              { task: { ...task, sessionId: started.sessionId }, repo, container: session },
-              started.sessionId,
-            ),
-          );
-          expect(executed.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
-          expect(readFileSync(join(workspace, "greet.ts"), "utf8")).toContain("/**");
-        } finally {
-          await sandbox.deleteByTaskId(taskId);
-        }
+        const executed = await collect(
+          new ClaudeCodeBackend({ model: "opus" }).execute(
+            { task: { ...task, sessionId: started.sessionId }, repo, container: session },
+            started.sessionId,
+          ),
+        );
+        expect(executed.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
+        expect(readFileSync(join(workspace, "greet.ts"), "utf8")).toContain("/**");
       } finally {
-        rmSync(workspace, { recursive: true, force: true });
+        await sandbox.deleteByTaskId(taskId);
       }
     },
     6 * 60_000,
@@ -514,27 +512,23 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
       }
       const workspace = plantWorkspace();
       const taskId = "019e5000-0000-7000-8000-000000000004";
+      mkdirSync(join(workspace, ".claude"));
+      writeFileSync(
+        join(workspace, ".claude", "settings.json"),
+        JSON.stringify({ model: "claude-haiku-4-5-20251001" }),
+      );
+      const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
       try {
-        mkdirSync(join(workspace, ".claude"));
-        writeFileSync(
-          join(workspace, ".claude", "settings.json"),
-          JSON.stringify({ model: "claude-haiku-4-5-20251001" }),
+        const events = await collect(
+          new ClaudeCodeBackend({ model: "opus" }).plan({
+            task: makeTask(taskId),
+            repo,
+            container: session,
+          }),
         );
-        const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
-        try {
-          const events = await collect(
-            new ClaudeCodeBackend({ model: "opus" }).plan({
-              task: makeTask(taskId),
-              repo,
-              container: session,
-            }),
-          );
-          expect(events.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
-        } finally {
-          await sandbox.deleteByTaskId(taskId);
-        }
+        expect(events.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
       } finally {
-        rmSync(workspace, { recursive: true, force: true });
+        await sandbox.deleteByTaskId(taskId);
       }
     },
     6 * 60_000,
