@@ -83,7 +83,7 @@ export function describeEgressFinding(finding: EgressFinding): string {
     .with(
       { kind: "host_not_listable" },
       ({ line, host }) =>
-        `skill.py:${line}: '${host}' is refused, and network.allow can hold no entry for it`,
+        `skill.py:${line}: '${host}' is refused, and network.allow cannot name it`,
     )
     .with({ kind: "client" }, ({ line, target, problem, reason }) => {
       const what = match(problem)

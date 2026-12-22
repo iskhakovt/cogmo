@@ -102,9 +102,10 @@ async def run(inputs, ctx):
   it.each([
     ["an IPv6 address", "https://[2606:4700::1111]/x", "2606:4700::1111"],
     ["a single label", "http://printer/x", "printer"],
-  ])("says no entry can admit %s", async (_what, url, host) => {
+    ["a name with an underscore", "https://my_api.example.com/x", "my_api.example.com"],
+  ])("says network.allow cannot name %s", async (_what, url, host) => {
     expect(await findings(`u = "${url}"\n`)).toEqual([
-      `skill.py:1: '${host}' is refused, and network.allow can hold no entry for it`,
+      `skill.py:1: '${host}' is refused, and network.allow cannot name it`,
     ]);
   });
 
