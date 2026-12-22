@@ -396,6 +396,20 @@ describe("ContainerSkillWorker", () => {
       }
     });
 
+    it("gives up a supervisor whose launch never settles, and removes its session", async () => {
+      vi.useFakeTimers();
+      try {
+        const bundle = buildFakeSandbox();
+        vi.mocked(bundle.session.execStreaming).mockReturnValue(new Promise(() => {}));
+        const outcome = expect(create(bundle)).rejects.toThrow("timed out after 30000ms");
+        await vi.advanceTimersByTimeAsync(30_000);
+        await outcome;
+        expect(bundle.sandbox.delete).toHaveBeenCalledWith(bundle.session);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("refuses a supervisor that sends a task frame before announcing", async () => {
       const bundle = buildFakeSandbox();
       silentSupervisor(bundle);

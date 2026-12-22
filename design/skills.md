@@ -151,7 +151,7 @@ The worker needs an exec whose stdin and stdout stream both ways while it runs, 
 
 Bidirectional JSON-RPC over stdin/stdout, one JSON object per line:
 
-- `supervisor_ready` (worker → host, container tier) — sent once at startup with `protocolVersion`. The host refuses any version other than `SUPERVISOR_PROTOCOL_VERSION` (`src/skills/protocol.ts`), or none within 30 s.
+- `supervisor_ready` (worker → host, container tier) — sent once at startup with `protocolVersion`. The host refuses any version other than `SUPERVISOR_PROTOCOL_VERSION` (`src/skills/protocol.ts`), or none within 30 s of its launch.
 - `task_invoke` (host → worker) — starts a task. Its `run` names the run and the invocation's logical key, which `ctx.run()` returns ([Contracts](#contracts-proposed)).
 - `ctx_call` (worker → host) — `ctx.*` RPCs issued mid-task (e.g. `ctx.secrets.get()`).
 - `ctx_result` (host → worker) — response to a `ctx_call`.

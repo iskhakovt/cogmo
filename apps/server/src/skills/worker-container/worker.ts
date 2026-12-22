@@ -9,6 +9,7 @@ import type {
   SandboxSession,
   SessionSandbox,
 } from "../../sandbox/index.js";
+import { abortable } from "../../util/abortable.js";
 import { loggableError } from "../../util/loggable-error.js";
 import { isVenvReady, type VenvPopulateError } from "../deps.js";
 import {
@@ -391,12 +392,15 @@ export class ContainerSkillWorker {
       }),
     });
 
+    const readyDeadline = timeoutSignal(SUPERVISOR_READY_TIMEOUT_MS);
     let exec: ExecStreamingHandle;
     try {
       opts.signal?.throwIfAborted();
-      exec = await session.execStreaming([...SUPERVISOR_CMD], {
-        attachStdin: true,
-      });
+      const launch = session.execStreaming([...SUPERVISOR_CMD], { attachStdin: true });
+      exec = await abortable(
+        launch,
+        opts.signal ? AbortSignal.any([opts.signal, readyDeadline]) : readyDeadline,
+      );
     } catch (e) {
       // The container exists but its supervisor never started — tear the
       // session down so the container doesn't leak.
@@ -419,7 +423,7 @@ export class ContainerSkillWorker {
     const opened = await Dispatcher.open({
       transport: createNdjsonTransport(exec.stdin, exec.stdout),
       handshake: acceptSupervisorReady,
-      handshakeDeadline: timeoutSignal(SUPERVISOR_READY_TIMEOUT_MS),
+      handshakeDeadline: readyDeadline,
       // From here the signal closes the channel, during the handshake too.
       ...(opts.signal !== undefined && { signal: opts.signal }),
       logContext: { workerId: opts.workerId },
