@@ -226,11 +226,13 @@ describe("egressMask, on text", () => {
           );
           const form = encode(plain);
           const width = form.length / plain.length;
-          for (let at = 1; at < form.length; at += 1) {
+          // The widest encoding is 19 characters for each of the form's, so
+          // steps of 5 still cut at every offset into one.
+          for (let at = 1; at < form.length; at += width > 5 ? 5 : 1) {
             const start = form.slice(0, at);
             for (const mark of ["", "…"]) {
               const kept = hidden.text(`saw ${start}${mark}`);
-              // From the first hex digit that depends on the MAC.
+              // From the first hex digit of the first character that depends on the MAC.
               if (at >= open * width + Math.max(1, width - 1))
                 expect(kept).toMatch(/^saw \[egress credential\]/);
               // What comes before the MAC is no secret, and other text can end in it.

@@ -207,6 +207,7 @@ describe("DrizzleTransportStore", () => {
         conversationId,
         status: "active",
         receive: "routed",
+        openedAt: expect.any(Date),
       });
     });
 
