@@ -163,7 +163,7 @@ Handlers never read the source, and `ToolCallContext` doesn't carry it. The one 
 
 A refused tool stays in the turn's tool table, so chat and fire turns share one cached prefix ([prompt-caching.md](prompt-caching.md#one-prefix-per-conversation-proposed)); the turn context names the refused tools.
 
-**New pipelines can't name a refused tool.** `define_pipeline` validates stage allowlists against the tools `authorize` allows a `pipeline` turn, not only against the pipeline tools' exclusion, so a definition naming `schedule_task` fails while the user is there to change it. A glob passes if it matches any allowed tool, so `*` stays valid and a refused tool it also matches meets the refusal. Saved definitions are not re-validated: their stages meet the refusal.
+**New pipelines can't name a refused tool.** `define_pipeline` validates stage allowlists against the turn's tools that have a live spec and that `authorize` allows a `pipeline` turn, not only against the pipeline tools' exclusion, so a definition naming `schedule_task` fails while the user is there to change it. A glob passes if it matches any allowed tool, so `*` stays valid and a refused tool it also matches meets the refusal. Saved definitions are not re-validated: their stages meet the refusal.
 
 **What the model is told.**
 
@@ -192,7 +192,7 @@ A pipeline stage behaves the same, and the run goes on to the next stage. A stag
 
 | Case | What happens | Why it is safe, or the residual |
 |-|-|-|
-| Crash before the refusal settles | The `started` row runs again under the next lease and gets the same verdict, unless a deploy changed the declaration in between | No handler ran |
+| Crash before the refusal settles | The `started` row runs again under the next lease and gets the same verdict, unless a deploy changed the declaration or the tool left the live catalog in between | No handler ran |
 | The attempts run out before the refusal settles | `completeIteration` settles the call `unknown`, as any call | Residual: the model reads that the call may have taken effect, though no handler ran. The turn context still names the tool as refused |
 | Crash after the refusal settles, before Temporal records the activity | The retry finds the settled row and returns its verdict. The log line may be missing | The row holds the reason. As for any call ([turn-workflow.md → Tool call](turn-workflow.md#tool-call)) |
 | A deploy changes a declaration while a turn is open or paused | Later calls and retries meet the new declaration, whether it restricts the tool or frees it | The running build's policy is the one that applies. Residual: a call whose handler ran before a crash, retried after a deploy that restricts its tool, settles as refused and tells the model it did not run, though its effect may have happened |
