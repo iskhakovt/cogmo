@@ -196,6 +196,7 @@ describe("skill-cron-fire", () => {
         message: "wasm packages unavailable: prefetch_failed",
       }),
     );
+    await recordHistory(flow, "skill-cron-fire-skipped", runId, null);
   });
 
   it("keeps the skip when the closing fence fails its attempts", { timeout: 30_000 }, async () => {

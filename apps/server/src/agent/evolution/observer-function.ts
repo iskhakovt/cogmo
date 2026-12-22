@@ -86,8 +86,8 @@ async function providerFor(
 }
 
 /**
- * What a turn's step loads before the turn: the provider, and the
- * compartments. A failure here isn't the turn's, so it is returned as
+ * What a turn's step loads before the turn: the provider and, for its
+ * memories, the compartments and the profile's class. A failure here isn't the turn's, so it is returned as
  * `extraction_unavailable`, which leaves the turn uncounted.
  */
 async function loadForTurn<T>(

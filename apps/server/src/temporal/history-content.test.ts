@@ -3,7 +3,8 @@
  * (.agents/rules/temporal.md → Activities). The recordings are the workflows'
  * real payloads, so a label that starts riding in an argument, a signal or a
  * result shows here once its history is re-recorded. It goes by the field's
- * name: text under a name not listed passes.
+ * name: text under a name not listed passes. A failure's message, which a
+ * history holds outside its payloads, must be the failure's type or a fixed text.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -52,6 +53,31 @@ function contentFields(value: unknown): string[] {
   ]);
 }
 
+/** Messages a thrown failure may carry besides its type: the scrub's own, and a test handler's. */
+const FIXED_MESSAGES: ReadonlySet<string> = new Set([
+  "activity failed; the worker logged its error",
+  "planned failure",
+]);
+
+const ThrownFailure = z.object({
+  message: z.string(),
+  applicationFailureInfo: z.object({ type: z.string().nullish() }),
+});
+
+/** The messages of a history's thrown failures that are neither their type nor a fixed text. */
+function writtenMessages(node: unknown): string[] {
+  if (typeof node !== "object" || node === null) return [];
+  const failure = ThrownFailure.safeParse(node);
+  const written =
+    failure.success &&
+    failure.data.message !== failure.data.applicationFailureInfo.type &&
+    !FIXED_MESSAGES.has(failure.data.message);
+  return [
+    ...(written ? [failure.data.message] : []),
+    ...Object.values(node).flatMap(writtenMessages),
+  ];
+}
+
 function holdsText(value: unknown): boolean {
   return Array.isArray(value) ? value.some(holdsText) : typeof value === "string";
 }
@@ -60,9 +86,18 @@ describe("recorded histories", () => {
   const files = readdirSync(DIR).filter((file) => file.endsWith(".history.json"));
 
   it.each(files)("%s holds no user-written field", (file) => {
-    const payloads = payloadsOf(JSON.parse(readFileSync(new URL(file, DIR), "utf8")));
+    const history: unknown = JSON.parse(readFileSync(new URL(file, DIR), "utf8"));
 
-    expect(payloads.flatMap(contentFields)).toEqual([]);
+    expect(payloadsOf(history).flatMap(contentFields)).toEqual([]);
+    expect(writtenMessages(history)).toEqual([]);
+  });
+
+  it("reads a failure's message at any depth", () => {
+    const cause = { message: "no skill brief", applicationFailureInfo: { type: "Error" } };
+
+    expect(
+      writtenMessages({ events: [{ failure: { message: "Activity task failed", cause } }] }),
+    ).toEqual(["no skill brief"]);
   });
 
   it("decodes the payloads it checks", () => {

@@ -130,7 +130,7 @@ export interface ObserverCalls {
     model: string;
     ids: ReadonlyArray<string>;
   }): Promise<Converted<PendingClassification>>;
-  /** The ids retained: a row another fire's drain deleted since is not. */
+  /** The ids retained: neither a row deleted since, nor one whose custom compartment was. */
   retainPendingMemoryBatch(args: {
     userId: string;
     rows: ReadonlyArray<ClassifiedPending>;
