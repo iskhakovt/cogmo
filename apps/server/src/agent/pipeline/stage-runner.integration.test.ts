@@ -1232,8 +1232,8 @@ describe("a stage whose reply fails its run", { timeout: 60_000 }, () => {
 
 describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
   /** A job lost with its turn open, and its stage restarted; the job's id, and the event the restart owes. */
-  async function restarted() {
-    const run = await seedRun(TWO_STAGES);
+  async function restarted(stages = TWO_STAGES) {
+    const run = await seedRun(stages);
     const preparation = held();
     faults.set("prepareStageTurn", preparation.fault);
     // Outside the lane, so no report follows its termination.
@@ -1258,6 +1258,7 @@ describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
         },
         // Held back from the relay, so the test says when the new job runs.
         owedEvents: {
+          findRecorded: async () => new Map(),
           record: async (_tx, events) => {
             owed.push(...events);
             return [];
@@ -1311,6 +1312,39 @@ describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
     await until(async () => (await sentTo(run)).includes(COMPLETED_NOTICE), 30_000);
     expect(await sentTo(run)).toEqual([REPLY, REPLY, COMPLETED_NOTICE]);
     expect(model.calls.stream).toBe(2);
+  });
+
+  it("completes the run once when both jobs convert the last stage's reply, each sending the notice", async () => {
+    const { run, due } = await restarted([agentic(FIRST, JSON_OK)]);
+    const delivery = held();
+    faults.set("deliverToSession", delivery.fault);
+    // Each conversion waits for its turn to answer, the lost job's with `true`.
+    const answers: Array<() => void> = [];
+    model.convert = () => {
+      const ok = answers.length === 0;
+      return new Promise((resolve) => answers.push(() => resolve(JSON.stringify({ ok }))));
+    };
+    await app.orchestration.publisher.send(due);
+    await until(delivery.reached, 20_000);
+    const lost = await runAlone(run, "pipelineStageWorkflow");
+    await until(() => answers.length === 1, 20_000);
+    faults.clear();
+    delivery.release();
+    await until(() => answers.length === 2, 20_000);
+    const [first, second] = answers;
+
+    expectDefined(first, "the lost job's conversion")();
+    expect(await resultOf(lost)).toBe("completed");
+    const completed = await readRun(run);
+    expect(completed).toMatchObject({
+      status: "completed",
+      stageOutputs: { [FIRST]: { kind: "json", value: { ok: true } } },
+    });
+    expectDefined(second, "the new job's conversion")();
+
+    expect(await resultOf(jobId(due.id))).toBe("completed");
+    expect(await readRun(run)).toEqual(completed);
+    expect(await sentTo(run)).toEqual([REPLY, COMPLETED_NOTICE, COMPLETED_NOTICE]);
   });
 });
 

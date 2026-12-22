@@ -78,8 +78,11 @@ export interface OwedEventStore {
    * id already recorded with another payload: both are bugs in the emitter.
    */
   record(tx: Transaction, events: ReadonlyArray<OwedEvent>): Promise<ReadonlyArray<RecordOutcome>>;
-  /** How the event `eventId` is recorded, pending or refused; undefined when no row holds the id. */
-  findRecorded(tx: Transaction, eventId: string): Promise<RecordedEvent | undefined>;
+  /** How each of `eventIds` is recorded, pending or refused, by its id; an id no row holds is absent. */
+  findRecorded(
+    tx: Transaction,
+    eventIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, RecordedEvent>>;
   /** Up to `limit` pending rows with an id past `afterId`, oldest id first. */
   listDue(
     tx: Transaction,
@@ -164,16 +167,22 @@ export class DrizzleOwedEventStore implements OwedEventStore {
     });
   }
 
-  async findRecorded(tx: Transaction, eventId: string): Promise<RecordedEvent | undefined> {
-    const [row] = await tx
-      .select({ reason: owedEvents.refusalReason })
+  async findRecorded(
+    tx: Transaction,
+    eventIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, RecordedEvent>> {
+    if (eventIds.length === 0) return new Map();
+    const rows = await tx
+      .select({ eventId: owedEvents.eventId, reason: owedEvents.refusalReason })
       .from(owedEvents)
-      .where(eq(owedEvents.eventId, eventId));
-    if (row === undefined) return undefined;
-    // chk_owed_events_refusal sets the reason on the refused rows and no other.
-    return row.reason === null
-      ? { kind: "owed" }
-      : { kind: "refused", eventId, reason: row.reason };
+      .where(inArray(owedEvents.eventId, [...eventIds]));
+    return new Map(
+      // chk_owed_events_refusal sets the reason on the refused rows and no other.
+      rows.map(({ eventId, reason }): [string, RecordedEvent] => [
+        eventId,
+        reason === null ? { kind: "owed" } : { kind: "refused", eventId, reason },
+      ]),
+    );
   }
 
   async listDue(

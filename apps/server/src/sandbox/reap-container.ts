@@ -2,7 +2,6 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import type { DockerFacade } from "./docker-facade.js";
 import {
   type ContainerRemoval,
   type DaemonError,
@@ -14,11 +13,12 @@ import type {
   ContainerTransitionResult,
   SandboxStore,
 } from "./store/index.js";
+import type { ReapDocker } from "./teardown-fence.js";
 
 const log = logger.child({ component: "sandbox" });
 
 export interface ReapContainerDeps {
-  docker: DockerFacade;
+  docker: ReapDocker;
   store: SandboxStore;
   runInTx: Transactor;
 }

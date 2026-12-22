@@ -60,8 +60,8 @@ const log = logger.child({ component: "cutover.coding" });
 /** `secretsStore` holds the GitHub identity a `pushed` task's PR lookup runs under. */
 export interface RearmCodingTasksDeps extends RepoIdentityDeps, GitHubDeps {
   owedEvents: Pick<OwedEventStore, "record">;
-  /** Read before each removal and askpass release: by then they may be a live run's. */
-  fence: Pick<HandoverFence, "check">;
+  /** Each effect of a teardown runs behind it: the task may be a live run's by then. */
+  fence: HandoverFence;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit" | "startRun">;
   /** The coding sandbox a plan or execute run would take a task into, with the askpass root a verify run used. */
@@ -220,10 +220,11 @@ async function releaseSandbox(
   configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
   taskId: string,
 ): Promise<boolean> {
-  await deps.fence.check();
-  const removed = await configured.sandbox.deleteByTaskId(taskId).then(
+  const removed = await configured.sandbox.deleteByTaskId(taskId, deps.fence).then(
     () => true,
-    (deleteErr: unknown) => {
+    async (deleteErr: unknown) => {
+      // A teardown the fence stopped isn't a removal that failed.
+      await deps.fence.check();
       log.warn({ err: deleteErr, taskId }, "cutover: task container removal unconfirmed");
       return false;
     },

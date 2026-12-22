@@ -4,9 +4,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
-import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
+import { handoverWork } from "../../test/handover-work.js";
 import { HANDOVER_ID, handoverAfter, rebuildAt } from "../../test/handovers.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { J, O, type SeededRun, stageRunHarness } from "../../test/stage-runs.js";
@@ -215,6 +215,7 @@ describe("rearmStages", () => {
       await deferredTo("open");
       const before = await h.rows();
       const owedEventStore = mock<OwedEventStore>();
+      owedEventStore.findRecorded.mockResolvedValue(new Map());
       owedEventStore.record.mockRejectedValue(new Error("connection terminated"));
 
       await expect(rearmStages({ ...h.deps, owedEvents: owedEventStore }, AFTER)).rejects.toThrow(
@@ -242,10 +243,7 @@ describe("rearmStages", () => {
 
   it("reports a refused event by its run's ids and counts it out", async () => {
     const run = await h.seedRun();
-    await rearmStages(h.deps, AFTER);
-    await db
-      .update(owedEvents)
-      .set({ status: "refused", refusalReason: "invalid_event", refusalIssues: "i" });
+    await handoverWork(db, tx).unparseableRefusal(dueId(run, HANDOVER_ID));
     const lines = captureLogLines();
 
     expect(await rearmStages(h.deps, AFTER)).toEqual(ok(0));

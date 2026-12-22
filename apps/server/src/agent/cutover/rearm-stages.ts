@@ -5,19 +5,20 @@ import { buildPipelineStageHandoverEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
-import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import { refusedOf } from "../../temporal/store/index.js";
 import { type RestartStageDeps, restartStage } from "../pipeline/restart-stage.js";
 import { stageStandingOf } from "../pipeline/stage-standing.js";
 import type { PipelineRunStore } from "../pipeline/store/index.js";
 import type { StageRunState, StageRunStore } from "../pipeline/store/stage-runs.js";
 import type { Handover } from "./handover.js";
+import { type OweAgainStore, oweAgain } from "./owe-again.js";
 import { reportRefused } from "./report-refused.js";
 
 export interface RearmStagesDeps extends RestartStageDeps {
   runInTx: Transactor;
   runStore: Pick<PipelineRunStore, "listRunningRuns">;
   stageRuns: RestartStageDeps["stageRuns"] & Pick<StageRunStore, "readStageRun">;
-  owedEvents: Pick<OwedEventStore, "record">;
+  owedEvents: OweAgainStore;
 }
 
 /**
@@ -49,7 +50,7 @@ export async function rearmStages(
 interface OwedStage {
   /** The stage's event; null for a run that is owed none. */
   stageDueId: string | null;
-  outcomes: Awaited<ReturnType<OwedEventStore["record"]>>;
+  outcomes: Awaited<ReturnType<typeof oweAgain>>;
 }
 
 async function rearmStage(
@@ -69,7 +70,7 @@ async function rearmStage(
     const due = buildPipelineStageHandoverEvent({ ...cursor, handoverId });
     return {
       stageDueId: due.id,
-      outcomes: await deps.owedEvents.record(tx, [...settlement, due]),
+      outcomes: await oweAgain(tx, deps.owedEvents, [...settlement, due]),
     };
   };
   return (

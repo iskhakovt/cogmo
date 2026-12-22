@@ -4,8 +4,9 @@ import type { AgentStore } from "../store/index.js";
 import { type FailTurnDeps, failTurn } from "../turn/fail-turn.js";
 import { abandonHeldTurns } from "./abandon-held-turns.js";
 import { fencedDispatcher, type HandoverFence } from "./handover-fence.js";
+import type { OweAgainStore } from "./owe-again.js";
 import { type RearmCodingTasksDeps, rearmCodingTasks } from "./rearm-coding-tasks.js";
-import { type RearmCooldownLapsesDeps, rearmCooldownLapses } from "./rearm-cooldown-lapses.js";
+import { rearmCooldownLapses } from "./rearm-cooldown-lapses.js";
 import { type RearmGateWaitersDeps, rearmGateWaiters } from "./rearm-gate-waiters.js";
 import { rearmIdleTimers } from "./rearm-idle-timers.js";
 import { rearmInbound } from "./rearm-inbound.js";
@@ -18,12 +19,15 @@ export interface HandoverStepsDeps {
   agentStore: AgentStore;
   runStore: RearmGateWaitersDeps["runStore"] & RearmStagesDeps["runStore"];
   stageRuns: StageRunStore;
-  owedEvents: RearmCooldownLapsesDeps["owedEvents"];
+  owedEvents: OweAgainStore;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit" | "startRun">;
   idleTimeoutMs: number;
   coding: Omit<RearmCodingTasksDeps, "runInTx" | "fence" | "dispatcher" | "owedEvents">;
 }
+
+/** Events per transaction: at three parameters each, far below the 65,535 a statement takes. */
+const OWED_BATCH = 1_000;
 
 /**
  * Every step of a handover, in the order they run (design/temporal-rebuild.md
@@ -41,6 +45,7 @@ export function handoverSteps(
     runInTx,
     agentStore,
     turnStore: agentStore,
+    owedBatch: OWED_BATCH,
     dispatcher: fencedDispatcher(fence, dispatcher),
   };
   const failDeps: FailTurnDeps = {

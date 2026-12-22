@@ -52,7 +52,9 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
   });
   const order: string[] = [];
   const sandbox = mock<Pick<SandboxClient, "deleteByTaskId">>();
-  sandbox.deleteByTaskId.mockImplementation(async (taskId) => {
+  // Behind the fence, as the client runs every effect of a teardown.
+  sandbox.deleteByTaskId.mockImplementation(async (taskId, fence) => {
+    await fence?.check();
     order.push(`delete:${taskId}`);
   });
   const codingSandbox =
@@ -96,7 +98,7 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
           runInTx: fakeRunInTx,
           store,
           owedEvents,
-          fence: { check },
+          fence: { check, runInTx: fakeRunInTx },
           secretsStore: identitySecrets(),
           octokitFactory: () => octokit,
           githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
@@ -471,7 +473,7 @@ describe("rearmCodingTasks", () => {
 
       await expect(h.run()).rejects.toBe(moved);
 
-      expect(h.sandbox.deleteByTaskId).not.toHaveBeenCalled();
+      expect(h.order).not.toContain(`delete:t-${status}`);
       expect(existsSync(dir)).toBe(true);
       expect(h.store.failTaskIfNonTerminal).not.toHaveBeenCalled();
     },

@@ -6,6 +6,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import type { Dispatcher } from "../../temporal/flow/dispatcher.js";
 import type { CutoverStore } from "../store/index.js";
@@ -44,10 +45,13 @@ export async function behindHandoverFence<T>(
   // Thrown through a transaction to roll it back; caught below alone.
   const stop = new Error("the handover left rearming");
   const hold = async (tx: Transaction): Promise<void> => {
-    const status = await deps.store.shareCutoverStatus(tx, handoverId);
-    if (status === "rearming") return;
-    moved = status;
-    throw stop;
+    match(await deps.store.shareCutoverStatus(tx, handoverId))
+      .with("rearming", () => undefined)
+      .with("done", (status) => {
+        moved = status;
+        throw stop;
+      })
+      .exhaustive();
   };
   const fence: HandoverFence = {
     runInTx: (cb) =>

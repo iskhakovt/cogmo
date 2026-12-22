@@ -1,7 +1,6 @@
 import { ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
-import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
 import { handoverWork } from "../../test/handover-work.js";
@@ -25,6 +24,7 @@ const deps = () => ({
   runInTx: tx,
   agentStore: work.agentStore,
   owedEvents: work.h.deps.owedEvents,
+  owedBatch: 100,
 });
 const AFTER = handoverAfter(HANDOVER_ID);
 const SLOT = new Date("2026-12-08T09:00:00Z");
@@ -57,11 +57,8 @@ describe("rearmScheduledFires", () => {
   });
 
   it("counts out a refused fire", async () => {
-    await work.owedFire(await seedConversation(tx), SLOT);
-    await rearmScheduledFires(deps(), AFTER);
-    await db
-      .update(owedEvents)
-      .set({ status: "refused", refusalReason: "invalid_event", refusalIssues: "i" });
+    const taskId = await work.owedFire(await seedConversation(tx), SLOT);
+    await work.unparseableRefusal(`${taskId}:${SLOT.toISOString()}`);
     expect(await rearmScheduledFires(deps(), AFTER)).toEqual(ok(0));
   });
 });

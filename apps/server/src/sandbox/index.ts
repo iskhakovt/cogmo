@@ -1,4 +1,5 @@
 import type { ExecOptions, ExecResult, ExecStreamingHandle } from "./exec.js";
+import type { TeardownFence } from "./teardown-fence.js";
 import type { ResourceLimits } from "./types.js";
 
 export type {
@@ -177,9 +178,11 @@ export interface SandboxClient {
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
    * handle. Used at task-failure paths and the reaper. Idempotent. Resolves
-   * only once no container of the task is left; rejects otherwise.
+   * only once no container of the task is left; rejects otherwise. With a
+   * `fence`, every effect, the askpass release included, runs behind it, and
+   * a caller that lost the task gets the fence's rejection.
    */
-  deleteByTaskId(taskId: string): Promise<void>;
+  deleteByTaskId(taskId: string, fence?: TeardownFence): Promise<void>;
 
   /** Release backend-level resources (close docker connections, listeners). */
   shutdown(): Promise<void>;
@@ -193,3 +196,4 @@ export type SessionSandbox = Pick<SandboxClient, "ensureImagePresent" | "create"
 
 export { CogmoSocketProxy } from "./proxy/index.js";
 export { LocalDockerSandboxClient } from "./supervisor.js";
+export type { TeardownFence } from "./teardown-fence.js";

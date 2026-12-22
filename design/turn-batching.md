@@ -273,7 +273,7 @@ The wake knows its epoch by the write that armed it, not by `lastErroredAt`, whi
 | Failure notice (`report-turn-failure`) | No "try again" for a turn already `completed` |
 | Idle check, cutover re-arm | Waiting rows |
 | `newestTrigger` (`src/agent/debounce/newest-trigger.ts`) | Unchanged. Its id is the wake's trigger, which the cooldown notice reads. |
-| Observer | Completed turns, and from slice 6 interrupted ones, whose reply is the closing row. A failed chat turn's row is no unit: its words are observed in the completed turn that later holds its rows. A failed `pipeline` turn's row starts a turn, since nothing re-answers a stage's prompt. The range-based Covered test applies only to rows that predate `turns`. |
+| Observer | Completed turns, and from slice 6 interrupted ones, whose reply is the closing row. A failed chat turn's row is no unit: its words are observed in the completed turn that later holds its rows. A failed `pipeline` turn's row starts a turn, since no later chat turn answers a stage's prompt. A stage a handover restarted does answer it again: its turns' rows share the prompt's cursor and form one unit. The range-based Covered test applies only to rows that predate `turns`. |
 
 Nothing writes or reads `messages.first_inbound_message_id` for a turn with a `turns` row.
 

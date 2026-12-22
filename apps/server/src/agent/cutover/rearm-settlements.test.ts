@@ -31,6 +31,7 @@ const deps = () => ({
   runInTx: tx,
   agentStore: work.agentStore,
   owedEvents: work.h.deps.owedEvents,
+  owedBatch: 100,
 });
 const AFTER = handoverAfter(HANDOVER_ID);
 
@@ -81,10 +82,7 @@ describe("rearmSettlements", () => {
 
   it("counts out a refused event and logs its id for the operator", async () => {
     const { turnId } = await settled("owed");
-    await rearmSettlements(deps(), AFTER);
-    await db
-      .update(owedEvents)
-      .set({ status: "refused", refusalReason: "invalid_event", refusalIssues: "planted" });
+    await work.unparseableRefusal(`turn-settled-${turnId}`);
     const lines = captureLogLines();
 
     expect(await rearmSettlements(deps(), AFTER)).toEqual(ok(0));

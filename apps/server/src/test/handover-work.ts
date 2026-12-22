@@ -15,6 +15,7 @@ import type { Database, Transactor } from "../db/index.js";
 import type { SandboxClient } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
+import { owedEvents } from "../temporal/store/schema.js";
 import { inboundMessages } from "../transport/store/schema.js";
 import type { seedConversation } from "./agent-store-fixtures.js";
 import { expectDefined } from "./assertions.js";
@@ -128,6 +129,17 @@ export function handoverWork(db: Database, tx: Transactor) {
     return expectDefined(row, "handover row").id;
   }
 
+  /** A refused row under `eventId` whose payload no build parses. */
+  async function unparseableRefusal(eventId: string): Promise<void> {
+    await db.insert(owedEvents).values({
+      eventId,
+      event: { name: "retired/event", data: { retired: true } },
+      status: "refused",
+      refusalReason: "invalid_event",
+      refusalIssues: "planted",
+    });
+  }
+
   const dispatcher = mock<Pick<Dispatcher, "emit" | "startRun">>();
   dispatcher.emit.mockResolvedValue(ok(undefined));
   dispatcher.startRun.mockResolvedValue(ok(undefined));
@@ -166,5 +178,6 @@ export function handoverWork(db: Database, tx: Transactor) {
     readTurn,
     readCooldown,
     handoverRow,
+    unparseableRefusal,
   };
 }

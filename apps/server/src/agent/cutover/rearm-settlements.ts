@@ -1,16 +1,12 @@
 import { ok, type Result } from "neverthrow";
-import type { Transactor } from "../../db/index.js";
 import { buildTurnSettledEvent } from "../../inngest/events.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
-import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import type { Handover } from "./handover.js";
-import { reportRefused } from "./report-refused.js";
+import { type OweInBatchesDeps, oweInBatches } from "./owe-again.js";
 
-export interface RearmSettlementsDeps {
-  runInTx: Transactor;
+export interface RearmSettlementsDeps extends OweInBatchesDeps {
   agentStore: Pick<AgentStore, "listUnconsumedSettlements">;
-  owedEvents: Pick<OwedEventStore, "record">;
 }
 
 /**
@@ -23,13 +19,8 @@ export async function rearmSettlements(
   deps: RearmSettlementsDeps,
   handover: Handover,
 ): Promise<Result<number, DispatchError>> {
-  const { owed, refused } = await deps.runInTx(async (tx) => {
-    const unconsumed = await deps.agentStore.listUnconsumedSettlements(tx, {
-      createdBefore: handover.createdAt,
-    });
-    const outcomes = await deps.owedEvents.record(tx, unconsumed.map(buildTurnSettledEvent));
-    return { owed: unconsumed.length, refused: refusedOf(outcomes) };
-  });
-  reportRefused("turn-settlement", refused);
-  return ok(owed - refused.length);
+  const unconsumed = await deps.runInTx((tx) =>
+    deps.agentStore.listUnconsumedSettlements(tx, { createdBefore: handover.createdAt }),
+  );
+  return ok(await oweInBatches(deps, "turn-settlement", unconsumed.map(buildTurnSettledEvent)));
 }

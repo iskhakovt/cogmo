@@ -1,3 +1,4 @@
+import { err } from "neverthrow";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
@@ -109,8 +110,8 @@ const snapshot = async () => ({
 });
 
 /** Run `name`'s step alone behind the fence of `handoverId`. */
-function runStep(name: string, handoverId: string) {
-  return behindHandoverFence({ runInTx: tx, store: work.agentStore }, handoverId, (fence) =>
+function runStep(name: string, handoverId: string, runInTx = tx) {
+  return behindHandoverFence({ runInTx, store: work.agentStore }, handoverId, (fence) =>
     expectDefined(
       handoverSteps(work.stepsDeps, fence).find((step) => step.name === name),
       name,
@@ -180,6 +181,25 @@ describe("handoverSteps", () => {
       expect.stringMatching(new RegExp(`:handover-${next}$`)),
     ]);
   });
+
+  it.each(["idle-timer", "debounce-router", "coding-task"])(
+    "%s sends nothing when the handover ends between its list and its first send",
+    async (name) => {
+      const handoverId = await work.handoverRow("rearming");
+      let listed = false;
+      const endAfterList: Transactor = async (cb) => {
+        const read = await tx(cb);
+        if (!listed) await db.update(orchestrationCutovers).set({ status: "done" });
+        listed = true;
+        return read;
+      };
+
+      expect(await runStep(name, handoverId, endAfterList)).toEqual(err("done"));
+
+      expect(work.dispatcher.emit).not.toHaveBeenCalled();
+      expect(work.dispatcher.startRun).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(STEPS)("%s writes and sends nothing once the handover is done", async (name) => {
     const handoverId = await work.handoverRow("done");

@@ -16,10 +16,11 @@ export interface RearmIdleTimersDeps {
 /**
  * The idle timer's re-arm: `response/ready` for the newest reply of each
  * conversation answered within the handover's reach, whose window before the
- * stop is the idle timeout, and before the handover, every bound exclusive, as `response-ready-<messageId>`, the id the turn
- * announces it with. An open window drops an arrival no newer than its newest,
- * so a re-arm run twice before the worker starts lands once.
- * Resolves to the number of replies re-armed.
+ * stop is the idle timeout, and before the handover, every bound exclusive, as
+ * `response-ready-<messageId>`, the id the turn announces it with. An open
+ * window drops an arrival no newer than its newest, so a re-arm run twice
+ * before the worker starts lands once. Resolves to the number of replies
+ * re-armed.
  */
 export async function rearmIdleTimers(
   deps: RearmIdleTimersDeps,

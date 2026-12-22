@@ -31,6 +31,7 @@ const deps = () => ({
   runInTx: tx,
   agentStore: work.agentStore,
   owedEvents: work.h.deps.owedEvents,
+  owedBatch: 100,
 });
 const AFTER = handoverAfter(HANDOVER_ID);
 const secondsBefore = (seconds: number) =>
