@@ -10,6 +10,7 @@ import { logger } from "../logger.js";
 import { cleanupAskpass } from "./askpass.js";
 import { taskSliceName } from "./cgroup-parent.js";
 import {
+  type ContainerInspect,
   type DockerContainer,
   type DockerExec,
   type DockerFacade,
@@ -19,8 +20,14 @@ import { type EgressSocket, EgressSockets, removeEgressSocketInstance } from "./
 import type { ExecOptions, ExecResult, ExecStreamingHandle } from "./exec.js";
 import { type ExecBackend, type ExecSink, type ExecStarted, runExec } from "./exec-run.js";
 import type { ExecStreamName } from "./exec-state.js";
-import type { SandboxClient, SandboxSession, SandboxSessionState, SessionSpec } from "./index.js";
-import { DEPS_CACHE_VOLUME_TARGET, EGRESS_CA_BUNDLE_TARGET } from "./index.js";
+import type {
+  SandboxClient,
+  SandboxSession,
+  SandboxSessionState,
+  SessionSpec,
+  TmpfsSpec,
+} from "./index.js";
+import { DEPS_CACHE_VOLUME_TARGET, EGRESS_CA_BUNDLE_TARGET, EXEC_GROUPS_TARGET } from "./index.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK, MANAGED_FILTER } from "./labels.js";
 import { markContainerRunning } from "./mark-container-running.js";
@@ -154,6 +161,37 @@ const HOME_VOLUME_TARGET = "/home/vscode";
 const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 /** Where a session sees its egress socket. */
 const EGRESS_SOCKET_TARGET = "/run/cogmo/egress.sock";
+/** Where exec wrappers record their groups in a session whose root is writable. */
+const DEFAULT_EXEC_GROUPS_DIR = "/tmp";
+
+/** Docker's `HostConfig.Tmpfs` options for one mount. */
+function tmpfsOptions(mount: TmpfsSpec, exec: "exec" | "noexec"): string {
+  return `rw,${exec},nosuid,nodev,size=${mount.sizeBytes},uid=${mount.uid},mode=${mount.mode.toString(8)}`;
+}
+
+/** The `HostConfig` of a session's read-only root. */
+function readOnlyRootConfig({
+  tmpfs,
+  execGroups,
+  shmSizeBytes,
+}: NonNullable<SessionSpec["readOnlyRoot"]>) {
+  return {
+    ReadonlyRootfs: true,
+    Tmpfs: {
+      ...Object.fromEntries(tmpfs.map((mount) => [mount.path, tmpfsOptions(mount, "exec")])),
+      [execGroups.path]: tmpfsOptions(execGroups, "noexec"),
+    },
+    ShmSize: shmSizeBytes,
+    IpcMode: "private",
+  };
+}
+
+/** Where a container found again records its exec groups. */
+function execGroupsDirOf({ HostConfig }: ContainerInspect): string {
+  return HostConfig?.Tmpfs?.[EXEC_GROUPS_TARGET] === undefined
+    ? DEFAULT_EXEC_GROUPS_DIR
+    : EXEC_GROUPS_TARGET;
+}
 
 /**
  * Local-Docker backend. Spawns task containers as siblings on the host
@@ -478,6 +516,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
         // falls back to the image's own default when omitted.
         ...(spec.worktree && { WorkingDir: "/workspace" }),
         ...(envList && { Env: envList }),
+        ...(spec.user && { User: `${spec.user.uid}:${spec.user.gid}` }),
         Labels: labels,
         HostConfig: {
           Runtime: OCI_RUNTIME,
@@ -489,12 +528,14 @@ export class LocalDockerSandboxClient implements SandboxClient {
           PidsLimit: spec.resourceLimits.pids,
           NetworkMode: spec.network,
           AutoRemove: false,
-          // Every session runs as its image's user and needs no capability.
-          // Under no-new-privileges neither sudo nor a setuid binary gains
-          // one, and the proxy refuses an exec into this container that
-          // names a non-empty `User` (design/sandbox.md → Runtime → Hardening).
+          // A session needs no capability but those its spec names. Under
+          // no-new-privileges neither sudo nor a setuid binary gains one, and
+          // the proxy refuses an exec into this container that names a
+          // non-empty `User` (design/sandbox.md → Runtime → Hardening).
           SecurityOpt: ["no-new-privileges"],
           CapDrop: ["ALL"],
+          ...(spec.user && { CapAdd: [...spec.user.capabilities] }),
+          ...(spec.readOnlyRoot && readOnlyRootConfig(spec.readOnlyRoot)),
         },
       });
     } catch (err) {
@@ -631,18 +672,17 @@ export class LocalDockerSandboxClient implements SandboxClient {
       });
     }
 
-    return this.#wrapSession({
-      taskId: spec.taskId,
-      containerRowId: containerRow.id,
-      dockerId: container.id,
-    });
+    return this.#wrapSession(
+      { taskId: spec.taskId, containerRowId: containerRow.id, dockerId: container.id },
+      spec.readOnlyRoot?.execGroups.path ?? DEFAULT_EXEC_GROUPS_DIR,
+    );
   }
 
   async resume(state: SandboxSessionState): Promise<SandboxSession> {
     // Verifies the container is still present on the daemon — bare
     // construction would silently produce a session whose exec calls
     // would 404.
-    await this.#docker.getContainer(state.dockerId).inspect();
+    const inspected = await this.#docker.getContainer(state.dockerId).inspect();
     const row = await this.#runInTx((tx) => this.#store.getContainerByDockerId(tx, state.dockerId));
     if (!row) {
       throw new Error(`resume: no DB row for docker id ${state.dockerId}`);
@@ -652,7 +692,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
     if (row.instanceId !== this.#instanceId) {
       throw new Error(`resume: container ${state.dockerId} belongs to another instance`);
     }
-    return this.#wrapSession(state);
+    return this.#wrapSession(state, execGroupsDirOf(inspected));
   }
 
   async tryResumeByTaskId(taskId: string): Promise<SandboxSession | null> {
@@ -676,11 +716,10 @@ export class LocalDockerSandboxClient implements SandboxClient {
       try {
         const inspected = await this.#docker.getContainer(row.dockerId).inspect();
         if (inspected.State.Status !== "running") continue;
-        return this.#wrapSession({
-          taskId,
-          containerRowId: row.id,
-          dockerId: row.dockerId,
-        });
+        return this.#wrapSession(
+          { taskId, containerRowId: row.id, dockerId: row.dockerId },
+          execGroupsDirOf(inspected),
+        );
       } catch (err) {
         // 404 = container gone (reaper got it); skip to the next
         // candidate or fall through to "no live session".
@@ -994,14 +1033,21 @@ export class LocalDockerSandboxClient implements SandboxClient {
     };
   }
 
-  #wrapSession(state: SandboxSessionState): SandboxSession {
-    const docker = this.#docker;
+  #wrapSession(state: SandboxSessionState, groupsDir: string): SandboxSession {
+    const container = { docker: this.#docker, dockerId: state.dockerId, groupsDir };
     return {
       state,
-      exec: (cmd, opts) => execBuffered(docker, state.dockerId, cmd, opts),
-      execStreaming: (cmd, opts) => execStreaming(docker, state.dockerId, cmd, opts),
+      exec: (cmd, opts) => execBuffered(container, cmd, opts),
+      execStreaming: (cmd, opts) => execStreaming(container, cmd, opts),
     };
   }
+}
+
+/** The container an exec runs in, and where its wrapper records its process group. */
+interface ExecTarget {
+  docker: DockerFacade;
+  dockerId: string;
+  groupsDir: string;
 }
 
 /**
@@ -1010,13 +1056,12 @@ export class LocalDockerSandboxClient implements SandboxClient {
  * `execStreaming` instead.
  */
 async function execBuffered(
-  docker: DockerFacade,
-  dockerId: string,
+  target: ExecTarget,
   cmd: readonly string[],
   opts: ExecOptions = {},
 ): Promise<ExecResult> {
   const start = Date.now();
-  const handle = await execStreaming(docker, dockerId, cmd, opts);
+  const handle = await execStreaming(target, cmd, opts);
   const stdoutBuf = new BoundedBuffer(EXEC_BUFFER_LIMIT_BYTES);
   const stderrBuf = new BoundedBuffer(EXEC_BUFFER_LIMIT_BYTES);
   handle.stdout.on("data", (chunk: Buffer) => stdoutBuf.push(chunk));
@@ -1074,12 +1119,11 @@ class BoundedBuffer {
 }
 
 function execStreaming(
-  docker: DockerFacade,
-  dockerId: string,
+  target: ExecTarget,
   cmd: readonly string[],
   opts: ExecOptions = {},
 ): Promise<ExecStreamingHandle> {
-  return runExec(new DockerExecBackend(docker, dockerId, cmd, opts), opts);
+  return runExec(new DockerExecBackend(target, cmd, opts), opts);
 }
 
 /**
@@ -1121,15 +1165,17 @@ class DockerExecBackend implements ExecBackend {
   #dockerId: string;
   #cmd: readonly string[];
   #opts: ExecOptions;
-  #groupFile = `/tmp/cogmo-exec-${randomUUID()}.pid`;
+  #groupFile: string;
   #exec: DockerExec | undefined;
   #stream: Duplex | undefined;
   /** Whether the daemon has reaped the command, so nothing is left to stop. */
   #reaped = false;
 
-  constructor(docker: DockerFacade, dockerId: string, cmd: readonly string[], opts: ExecOptions) {
+  constructor(target: ExecTarget, cmd: readonly string[], opts: ExecOptions) {
+    const { docker, dockerId, groupsDir } = target;
     this.#docker = docker;
     this.#dockerId = dockerId;
+    this.#groupFile = `${groupsDir}/cogmo-exec-${randomUUID()}.pid`;
     this.#cmd = cmd;
     this.#opts = opts;
     this.logFields = { dockerId, cmd: cmd[0] };
