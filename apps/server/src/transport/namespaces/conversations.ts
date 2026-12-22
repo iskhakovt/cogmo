@@ -11,12 +11,12 @@ import type {
 } from "../../agent/store/index.js";
 import type { CooldownState, ProfileMemoryScope } from "../../agent/store/schema.js";
 import { recordTurnResume } from "../../agent/turn/record-turn-resume.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import { AllProvidersFailedError, extractStatus } from "../../llm/fallback.js";
 import { computeBudget, resolveLimits } from "../../llm/models.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
 import type { McpRegistry } from "../../mcp/registry.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { openConversation } from "../sessions/open-conversation.js";
@@ -206,7 +206,7 @@ export interface ConversationsNamespace {
 export function createConversations(
   deps: TransportContext & {
     defaultProfileId: string;
-    inngest: EventPublisher;
+    publisher: EventPublisher;
     /** Where `repair` records a paused turn's resume, and the relay it wakes after the commit. */
     owedEvents: Pick<OwedEventStore, "record">;
     relay: Pick<OwedEventRelay, "wake">;
@@ -222,7 +222,7 @@ export function createConversations(
     transportStore,
     agentStore,
     defaultProfileId,
-    inngest,
+    publisher,
     owedEvents,
     relay,
     mcpRegistry,
@@ -444,7 +444,7 @@ export function createConversations(
       });
       if (txResult.isErr()) return err(txResult.error);
       await emitCooldownClearedIfAny(
-        inngest,
+        publisher,
         txResult.value.priorCooldownState,
         conversationId,
         "profile_switch",
@@ -490,7 +490,7 @@ export function createConversations(
         })
         .with({ kind: "not_paused" }, () => false)
         .exhaustive();
-      await emitCooldownClearedIfAny(inngest, priorCooldownState, conversationId, "user_repair");
+      await emitCooldownClearedIfAny(publisher, priorCooldownState, conversationId, "user_repair");
       return ok({ wasCoolingDown, resumeRequested });
     },
 

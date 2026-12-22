@@ -7,8 +7,8 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
-import { buildCodingTaskPlanApprovedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { buildCodingTaskPlanApprovedEvent } from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import type { TaskStoreDeps } from "./coding-run.js";
 import { exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";

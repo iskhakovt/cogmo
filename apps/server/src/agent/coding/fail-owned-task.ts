@@ -8,8 +8,8 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import { buildCodingTaskFailedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { buildCodingTaskFailedEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import type { RunExit } from "./run-exit.js";

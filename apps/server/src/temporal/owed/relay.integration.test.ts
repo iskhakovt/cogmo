@@ -12,14 +12,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Database, transactor } from "../../db/index.js";
 import { findPgErrorByCode } from "../../db/pg-errors.js";
 import * as schema from "../../db/schemas.js";
-import type { DefinedEvent } from "../../inngest/durable.js";
-import { type BoundaryResolvedData, buildBoundaryResolvedEvent } from "../../inngest/events.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { BoundaryActivities } from "../../transport/boundary/activities.js";
 import { boundaryFunctions } from "../../transport/boundary/functions.js";
+import type { DefinedEvent, EventPublisher } from "../event-publisher.js";
+import { type BoundaryResolvedData, buildBoundaryResolvedEvent } from "../events.js";
 import { FLOW_CAPS } from "../flow/dispatcher.js";
-import { createDualPublisher } from "../publisher.js";
+import { createPublisher } from "../publisher.js";
 import { DrizzleOwedEventStore } from "../store/index.js";
 import { type FlowHarness, startFlowHarness, until } from "../test/harness.js";
 import { OWED_RELAY_BOUNDS, type OwedEventRelay, startOwedEventRelay } from "./relay.js";
@@ -73,17 +73,15 @@ async function pendingIds(): Promise<string[]> {
 
 describe("the relay", () => {
   it("publishes an event owed while the publisher failed once it recovers, to one consumer run, with two loops waking together", async () => {
-    const inngest = { down: true, sent: [] as DefinedEvent[] };
-    const publisher = createDualPublisher({
-      inngest: {
-        send: async (events) => {
-          if (inngest.down) throw new Error("inngest unreachable (test fault)");
-          inngest.sent.push(...(Array.isArray(events) ? events : [events]));
-          return { ids: [] };
-        },
+    const upstream = { down: true, sent: [] as DefinedEvent[] };
+    const dispatching = createPublisher({ dispatcher: flow.dispatcher });
+    const publisher: EventPublisher = {
+      send: async (events) => {
+        if (upstream.down) throw new Error("publisher unreachable (test fault)");
+        upstream.sent.push(...(Array.isArray(events) ? events : [events]));
+        await dispatching.send(events);
       },
-      dispatcher: flow.dispatcher,
-    });
+    };
     const boundaryId = randomUUID();
     const event = resolved(boundaryId);
     await tx((trx) => store.record(trx, [event]));
@@ -101,7 +99,7 @@ describe("the relay", () => {
     await Promise.all(relays.map((relay) => relay.wake()));
     expect(await pendingIds()).toContain(event.id);
 
-    inngest.down = false;
+    upstream.down = false;
     await Promise.all(relays.map((relay) => relay.wake()));
 
     expect(await pendingIds()).not.toContain(event.id);
@@ -111,7 +109,7 @@ describe("the relay", () => {
     });
     await until(() => edits.some((e) => e.boundaryId === boundaryId), 10_000);
     expect(edits.filter((e) => e.boundaryId === boundaryId)).toHaveLength(1);
-    expect(inngest.sent.some((sent) => sent.id === event.id)).toBe(true);
+    expect(upstream.sent.some((sent) => sent.id === event.id)).toBe(true);
   });
 });
 

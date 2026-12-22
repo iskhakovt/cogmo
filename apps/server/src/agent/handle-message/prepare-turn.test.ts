@@ -12,6 +12,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
   admitScheduledTurn,
   OVER_BUDGET,
+  offerEveryTool,
   preparationRowCounts,
   readOpenTurn,
   seedRows,
@@ -22,7 +23,8 @@ import {
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { profiles, turns } from "../store/schema.js";
+import { profiles, turnContexts, turns } from "../store/schema.js";
+import { ToolRegistry } from "../tools.js";
 import { buildTurnInputs, prepareTurn } from "./prepare-turn.js";
 import { rebuildTurnView } from "./rebuild-turn-view.js";
 
@@ -163,6 +165,38 @@ describe("prepareTurn", () => {
       voiceMode: false,
       pins: { compactionCutoff: null, viewRewrite: null },
     });
+  });
+
+  it.each([
+    { source: "scheduled", refusedTools: ["restricted"] },
+    { source: "user", refusedTools: [] },
+  ] as const)("records a $source turn's source and the tools it is refused", async (turn) => {
+    const tools = new ToolRegistry();
+    for (const [name, requires] of [
+      ["open", "any_turn"],
+      ["restricted", "user_turn"],
+    ] as const) {
+      tools.register({
+        name,
+        requires,
+        retry: "safe",
+        description: "A test tool.",
+        inputSchema: { type: "object", properties: {} },
+        handler: async () => ok("ok"),
+      });
+    }
+    const prep = await turnPreparation(tx, { tools });
+    await offerEveryTool(db, prep);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question");
+    await db.update(turns).set({ batchSource: turn.source }).where(eq(turns.id, turnId));
+
+    expect((await prepareTurn(prep.deps, { turnId, generation: 0 })).isOk()).toBe(true);
+
+    const [stored] = await db.select().from(turnContexts);
+    expect(stored?.context.authority).toEqual(turn);
+    expect(stored?.rendered.includes("Turn source: scheduled task.")).toBe(
+      turn.source === "scheduled",
+    );
   });
 
   it("returns a prepared turn's stored decision with no provider call and no write", async () => {
@@ -565,7 +599,7 @@ describe("prepareTurn's compaction", () => {
     expect(inputs?.pins.viewRewrite).toMatchObject({ summary: null });
   });
 
-  it("logs its own failure line with the kind, status and step only", async () => {
+  it("logs its own failure line with the kind, status and first count only", async () => {
     const warn = vi.spyOn(logger, "warn");
     const error = vi.spyOn(logger, "error");
     const child = logger.child<string>({});
@@ -597,7 +631,7 @@ describe("prepareTurn's compaction", () => {
     expect(logged).toContain("summarization failed");
     expect(logged).not.toContain("echo");
     expect(childWarn).toHaveBeenCalledWith(
-      { kind: "billing", status: 402, step: "count-tokens-2" },
+      { kind: "billing", status: 402, firstCount: false },
       "the turn's preparation failed",
     );
     vi.restoreAllMocks();
@@ -944,7 +978,6 @@ describe("prepareTurn's delivery", () => {
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: true }));
     expect(prep.chat).toHaveBeenCalledTimes(1);
-    expect(prep.deliveryRouter.prepare).not.toHaveBeenCalled();
     expect(prep.deliveryRouter.prepareIteration).not.toHaveBeenCalled();
     expect(prep.deliveryRouter.prepareAppend).not.toHaveBeenCalled();
   });

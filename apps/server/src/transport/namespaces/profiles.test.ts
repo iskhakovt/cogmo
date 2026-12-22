@@ -7,9 +7,9 @@ import { createProfiles } from "./profiles.js";
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
-// Every `inngest.send` call whose payload carries `eventName`. Returning all
+// Every `publisher.send` call whose payload carries `eventName`. Returning all
 // matches lets a test assert the event fired exactly once.
-function inngestSendCallsForEvent(calls: unknown[][], eventName: string): unknown[][] {
+function sendCallsForEvent(calls: unknown[][], eventName: string): unknown[][] {
   return calls.filter((c) => {
     const payload = c[0];
     return (
@@ -27,16 +27,16 @@ function setup(overrides?: {
 }) {
   const transportStore = overrides?.transportStore ?? mockTransportStore();
   const agentStore = overrides?.agentStore ?? mockAgentStore();
-  const inngestSend = vi.fn().mockResolvedValue(undefined);
-  const inngest = { send: inngestSend } as any;
+  const send = vi.fn().mockResolvedValue(undefined);
+  const publisher = { send } as any;
   const profiles = createProfiles({
     channelId: "ch-1",
     runInTx: fakeRunInTx,
     transportStore,
     agentStore,
-    inngest,
+    publisher,
   });
-  return { profiles, transportStore, agentStore, inngestSend };
+  return { profiles, transportStore, agentStore, send };
 }
 
 describe("profiles.update", () => {
@@ -328,17 +328,14 @@ describe("profiles.update", () => {
           },
         }),
       });
-      const { profiles, inngestSend } = setup({ agentStore });
+      const { profiles, send } = setup({ agentStore });
       await profiles.update(
         "handle",
         "p-mine",
         { model: "gpt-4o" },
         { clearCooldownForConversation: "c1" },
       );
-      const clearedCalls = inngestSendCallsForEvent(
-        inngestSend.mock.calls,
-        "conversation/cooldown/cleared",
-      );
+      const clearedCalls = sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared");
       expect(clearedCalls).toHaveLength(1);
       expect(clearedCalls[0]?.[0]).toMatchObject({
         name: "conversation/cooldown/cleared",
@@ -374,7 +371,7 @@ describe("profiles.update", () => {
       }),
       updateProfile,
     });
-    const { profiles, inngestSend } = setup({ agentStore });
+    const { profiles, send } = setup({ agentStore });
     const res = await profiles.update(
       "handle",
       "p-mine",
@@ -382,9 +379,7 @@ describe("profiles.update", () => {
       { clearCooldownForConversation: "c1" },
     );
     expect(res._unsafeUnwrapErr()).toEqual({ code: "profile_name_taken" });
-    expect(
-      inngestSendCallsForEvent(inngestSend.mock.calls, "conversation/cooldown/cleared"),
-    ).toHaveLength(0);
+    expect(sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared")).toHaveLength(0);
   });
 });
 

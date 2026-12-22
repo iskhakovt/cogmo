@@ -15,9 +15,9 @@ import { createConversations } from "./conversations.js";
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
-// Every `inngest.send` call whose payload carries `eventName`. Returning all
+// Every `publisher.send` call whose payload carries `eventName`. Returning all
 // matches lets a test assert the event fired exactly once.
-function inngestSendCallsForEvent(calls: unknown[][], eventName: string): unknown[][] {
+function sendCallsForEvent(calls: unknown[][], eventName: string): unknown[][] {
   return calls.filter((c) => {
     const payload = c[0];
     return (
@@ -52,8 +52,8 @@ function setup(overrides?: {
 }) {
   const transportStore = overrides?.transportStore ?? mockTransportStore();
   const agentStore = overrides?.agentStore ?? mockAgentStore();
-  const inngestSend = vi.fn().mockResolvedValue(undefined);
-  const inngest = { send: inngestSend } as any;
+  const send = vi.fn().mockResolvedValue(undefined);
+  const publisher = { send } as any;
   const owedEvents = overrides?.owedEvents ?? owedEventsRecording();
   const relay = mock<Pick<OwedEventRelay, "wake">>();
   relay.wake.mockResolvedValue(undefined);
@@ -62,14 +62,14 @@ function setup(overrides?: {
     runInTx: fakeRunInTx,
     transportStore,
     agentStore,
-    inngest,
+    publisher,
     owedEvents,
     relay,
     defaultProfileId: "profile-1",
     mcpRegistry: undefined,
     compactConversation: undefined,
   });
-  return { conversations, transportStore, agentStore, inngestSend, owedEvents, relay };
+  return { conversations, transportStore, agentStore, send, owedEvents, relay };
 }
 
 describe("conversations.setAlias", () => {
@@ -302,16 +302,13 @@ describe("conversations.setProfile", () => {
         }),
         getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
       });
-      const { conversations, inngestSend } = setup({ agentStore });
+      const { conversations, send } = setup({ agentStore });
       await conversations.setProfile("handle", "c1", "p-new");
-      const clearedCalls = inngestSendCallsForEvent(
-        inngestSend.mock.calls,
-        "conversation/cooldown/cleared",
-      );
+      const clearedCalls = sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared");
       expect(clearedCalls).toHaveLength(1);
       expect(clearedCalls[0]?.[0]).toMatchObject({
         name: "conversation/cooldown/cleared",
-        // Bus-dedup id keyed on (conversationId, lastErroredAt).
+        // Event id keyed on (conversationId, lastErroredAt).
         id: "cooldown-cleared-c1-2026-05-19T11:00:00.000Z",
         data: {
           conversationId: "c1",
@@ -335,11 +332,9 @@ describe("conversations.setProfile", () => {
       }),
       getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
     });
-    const { conversations, inngestSend } = setup({ agentStore });
+    const { conversations, send } = setup({ agentStore });
     await conversations.setProfile("handle", "c1", "p-new");
-    expect(
-      inngestSendCallsForEvent(inngestSend.mock.calls, "conversation/cooldown/cleared"),
-    ).toHaveLength(0);
+    expect(sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared")).toHaveLength(0);
   });
 });
 
@@ -468,12 +463,9 @@ describe("conversations.repair", () => {
           },
         }),
       });
-      const { conversations, inngestSend } = setup({ agentStore });
+      const { conversations, send } = setup({ agentStore });
       await conversations.repair("handle", "c1");
-      const clearedCalls = inngestSendCallsForEvent(
-        inngestSend.mock.calls,
-        "conversation/cooldown/cleared",
-      );
+      const clearedCalls = sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared");
       expect(clearedCalls).toHaveLength(1);
       expect(clearedCalls[0]?.[0]).toMatchObject({
         name: "conversation/cooldown/cleared",
@@ -500,8 +492,8 @@ describe("conversations.repair", () => {
         },
       }),
     });
-    const { conversations, inngestSend } = setup({ agentStore });
-    inngestSend.mockRejectedValue(new Error("publisher down"));
+    const { conversations, send } = setup({ agentStore });
+    send.mockRejectedValue(new Error("publisher down"));
 
     const res = await conversations.repair("handle", "c1");
 
@@ -575,11 +567,9 @@ describe("conversations.repair", () => {
         cooldownState: null,
       }),
     });
-    const { conversations, inngestSend } = setup({ agentStore });
+    const { conversations, send } = setup({ agentStore });
     await conversations.repair("handle", "c1");
-    expect(
-      inngestSendCallsForEvent(inngestSend.mock.calls, "conversation/cooldown/cleared"),
-    ).toHaveLength(0);
+    expect(sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared")).toHaveLength(0);
   });
 });
 
@@ -875,7 +865,7 @@ describe("conversations.compact", () => {
       runInTx: fakeRunInTx,
       transportStore,
       agentStore,
-      inngest: { send: vi.fn().mockResolvedValue(undefined) } as never,
+      publisher: { send: vi.fn().mockResolvedValue(undefined) } as never,
       owedEvents: owedEventsRecording(),
       relay: { wake: vi.fn().mockResolvedValue(undefined) },
       defaultProfileId: "profile-1",

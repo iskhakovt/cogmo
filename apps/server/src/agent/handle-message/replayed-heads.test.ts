@@ -55,10 +55,4 @@ describe("firstDivergingRequest", () => {
   it("names an iteration whose request is longer than the appended messages reach", () => {
     expect(firstDivergingRequest([head(1), head(3)], appended.slice(0, 1))).toBe(2);
   });
-
-  it("compares no request without a digest", () => {
-    expect(
-      firstDivergingRequest([head(1), { length: 2, digest: null }, head(3)], appended),
-    ).toBeNull();
-  });
 });

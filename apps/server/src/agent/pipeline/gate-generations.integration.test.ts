@@ -10,16 +10,16 @@ import { WorkflowNotFoundError } from "@temporalio/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { type Database, db as fileDb, transactor } from "../../db/index.js";
-import type { DefinedEvent } from "../../inngest/durable.js";
-import { buildPipelineGateTapEvent, pipelineGateKey } from "../../inngest/events.js";
 import { createLogger } from "../../logger.js";
+import type { DefinedEvent } from "../../temporal/event-publisher.js";
+import { buildPipelineGateTapEvent, pipelineGateKey } from "../../temporal/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import {
   OWED_RELAY_BOUNDS,
   type OwedEventRelay,
   startOwedEventRelay,
 } from "../../temporal/owed/relay.js";
-import { createDualPublisher } from "../../temporal/publisher.js";
+import { createPublisher } from "../../temporal/publisher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import {
   type FlowHarness,
@@ -30,6 +30,7 @@ import {
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockTransportStore } from "../../test/factories.js";
+import { HANDOVER_ID, handoverAfter } from "../../test/handovers.js";
 import { captureLogLines } from "../../test/telegram/harness.js";
 import type { ChannelActions } from "../../transport/channel-actions.js";
 import {
@@ -117,18 +118,16 @@ beforeAll(async () => {
     FLOW_CAPS,
     { activities: { ...faulty(gateActivities), ...promptActivities }, logger: workerLogger },
   );
+  const dispatching = createPublisher({ dispatcher: flow.dispatcher });
   relay = startOwedEventRelay({
     runInTx: tx,
     store: owedEvents,
-    publisher: createDualPublisher({
-      inngest: {
-        send: async (events) => {
-          relayed.push(...(Array.isArray(events) ? events : [events]));
-          return { ids: [] };
-        },
+    publisher: {
+      send: async (events) => {
+        relayed.push(...(Array.isArray(events) ? events : [events]));
+        await dispatching.send(events);
       },
-      dispatcher: flow.dispatcher,
-    }),
+    },
     dispatcher: flow.dispatcher,
     bounds: OWED_RELAY_BOUNDS,
   });
@@ -274,6 +273,25 @@ describe("a resumed gate", () => {
     expect(keyboards(gateKey)).toHaveLength(1);
   }, 60_000);
 
+  it("resolves once, on its last waiter, after two passes of a handover's re-arm", async () => {
+    const { runId, gateKey } = await parkedRun(SHORT);
+    await until(async () => (await statusOf(waiterId(gateKey, 0))) === "RUNNING", 10_000);
+    await until(() => keyboards(gateKey).length === 1, 10_000);
+
+    for (let pass = 0; pass < 2; pass++) {
+      await rearmGateWaiters({ runInTx: tx, runStore, owedEvents }, handoverAfter(HANDOVER_ID));
+    }
+    await relay.wake();
+
+    expect(await resultOf(waiterId(gateKey, 0))).toEqual({ kind: "left_gate", gateKey });
+    expect(await resultOf(waiterId(gateKey, 1))).toEqual({ kind: "left_gate", gateKey });
+    expect(await resultOf(timeoutResolverId(gateKey, 2))).toMatchObject({ kind: "advanced" });
+    await until(() => settlements(gateKey).length > 0, 10_000);
+    expect(settlements(gateKey)).toEqual([`pipeline-gate-settled-${gateKey}:w2`]);
+    expect(stagesDue(runId)).toHaveLength(1);
+    expect(keyboards(gateKey)).toHaveLength(1);
+  }, 60_000);
+
   it("is left to its new waiter by the old one's late timeout, and settled by a tap", async () => {
     const { runId, gateKey } = await parkedRun({
       timeout: "1d",
@@ -357,13 +375,7 @@ describe("what a gate leaves behind", () => {
       onTimeout: { kind: "remind", maxReminders: 1, finalAction: "abort" },
     });
     resolveFails.add(runId);
-    // The re-arm's bound is far ahead, so it takes this run; the second logs that it has.
-    for (let i = 0; i < 2; i++) {
-      await rearmGateWaiters(
-        { runInTx: tx, runStore, owedEvents },
-        { stop: null, cutoverAt: new Date("2999-01-01T00:00:00Z") },
-      );
-    }
+    await rearmGateWaiters({ runInTx: tx, runStore, owedEvents }, handoverAfter(HANDOVER_ID));
     await relay.wake();
     const resolver = timeoutResolverId(gateKey, 1);
     expect(await resultOf(resolver)).toEqual({ kind: "failed" });

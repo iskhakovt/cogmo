@@ -9,7 +9,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import { inboundReady } from "../../inngest/events.js";
+import { inboundReady } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { AgentStore } from "../store/index.js";
 

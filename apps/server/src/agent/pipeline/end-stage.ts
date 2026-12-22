@@ -47,8 +47,8 @@ export interface StageJob {
 }
 
 /**
- * How a stage's run stands once its job is over. `left`: another job's turn
- * holds the run, or it is parked. `stale`: it is elsewhere.
+ * How a stage's run stands once its job is over. `left`: another job holds
+ * the run or is owed it, or it is parked. `stale`: it is elsewhere.
  */
 export type StageRunEnd = "failed" | "completed" | "left" | "stale";
 

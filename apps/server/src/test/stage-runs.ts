@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { vi } from "vitest";
+import { rearmStages } from "../agent/cutover/rearm-stages.js";
 import { failStageRun } from "../agent/pipeline/fail-stage-run.js";
 import { finishStage } from "../agent/pipeline/finish-stage.js";
 import { openStageTurn } from "../agent/pipeline/open-stage-turn.js";
@@ -40,6 +41,7 @@ import { DrizzleTransportStore } from "../transport/store/index.js";
 import { seedConversation, TEST_MODEL } from "./agent-store-fixtures.js";
 import { assertKind, expectDefined } from "./assertions.js";
 import { mockProvider } from "./factories.js";
+import { HANDOVER_ID, handoverAfter } from "./handovers.js";
 
 /** The workflow id of a stage job, its turn's `execution_key`. */
 export function stageJob(name: string): string {
@@ -293,6 +295,17 @@ export function stageRunHarness(db: Database, tx: Transactor) {
     return run;
   }
 
+  /** Restart every held stage, as a handover's re-arm does. */
+  const restart = async () => (await rearmStages(deps, handoverAfter(HANDOVER_ID)))._unsafeUnwrap();
+
+  /** A run whose stage was restarted: `job`'s turn abandoned, and nothing opened since. */
+  async function restarted(job: string): Promise<{ run: SeededRun; turnId: string }> {
+    const run = await seedRun();
+    const turnId = await openTurnOf(run, job);
+    await restart();
+    return { run, turnId };
+  }
+
   /** A run in `state`, and the cursor and conversation a stage asks with. */
   function seedState(state: StageState): Promise<SeededRun> {
     return match(state)
@@ -381,6 +394,8 @@ export function stageRunHarness(db: Database, tx: Transactor) {
     end,
     fail,
     ended,
+    restart,
+    restarted,
     finish,
     converts,
     rows,

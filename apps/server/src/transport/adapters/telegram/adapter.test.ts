@@ -1186,11 +1186,9 @@ describe("TelegramAdapter", () => {
     });
 
     it("reuses the open handle when the same runId opens the stream again", async () => {
-      // Inngest re-invokes handle-message at every step boundary, and each
-      // re-invocation calls `deliveryRouter.prepare()` → `openStream()`
-      // again with the same runId. The #activeStreams map must hand back
-      // the SAME handle so replay pushes land in the one live Telegram
-      // message instead of opening a second bubble.
+      // A turn's activities open its stream under one key. The #activeStreams
+      // map must hand back the SAME handle, so their pushes land in the one
+      // live Telegram message instead of opening a second bubble.
       const adapter = await createStreamingAdapter();
       const first = await adapter.openStream("42", "run-1");
       await first.push({ type: "text_delta", text: "Hello" });
@@ -2204,7 +2202,7 @@ describe("TelegramAdapter", () => {
       // First attempt: sendPhoto throws — dedup must not block the retry
       mockBotApi.sendPhoto.mockRejectedValueOnce(new Error("network blip"));
       await handle.push(event);
-      // Second attempt (e.g., Inngest retry): should succeed
+      // Second attempt: should succeed
       await handle.push(event);
 
       expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(2);

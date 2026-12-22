@@ -7,7 +7,7 @@
  */
 
 import { z } from "zod";
-import type { DefinedEvent } from "../../inngest/durable.js";
+import type { DefinedEvent } from "../event-publisher.js";
 import {
   boundaryResolvedEvent,
   codingTaskCliDone,
@@ -28,7 +28,7 @@ import {
   skillCronFire,
   turnResumeRequested,
   turnWake,
-} from "../../inngest/events.js";
+} from "../events.js";
 
 export const OWED_EVENT_TYPES = [
   inboundArrived,
@@ -54,7 +54,7 @@ export const OWED_EVENT_TYPES = [
 
 type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
 
-/** An event that may be owed, as the builders in `inngest/events.ts` return it, with its id. */
+/** An event that may be owed, as the builders in `temporal/events.ts` return it, with its id. */
 export type OwedEvent = Extract<DefinedEvent, { name: OwedEventName }> & { id: string };
 
 /** What a row stores of an owed event: its name and data, the id being the row's key. */

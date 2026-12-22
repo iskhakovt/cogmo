@@ -2,7 +2,7 @@ import { eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { executeRowsSchema } from "../../db/helpers.js";
 import type { Database } from "../../db/index.js";
-import { pipelineGatePending } from "../../inngest/events.js";
+import { pipelineGatePending } from "../../temporal/events.js";
 import { gatePendingEvent } from "./gate-functions.js";
 import { StageCheckpointSchema, StageOutputsSchema } from "./run-types.js";
 import type { PipelineRunRow } from "./store/index.js";

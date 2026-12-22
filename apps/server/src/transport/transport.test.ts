@@ -1,8 +1,8 @@
-import type { Inngest } from "inngest";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { Transactor } from "../db/index.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../test/factories.js";
@@ -25,7 +25,7 @@ function setup(overrides: Partial<TransportDeps> = {}) {
     runInTx: fakeRunInTx,
     transportStore,
     agentStore,
-    inngest: mock<Inngest>({ send: vi.fn().mockResolvedValue({ ids: [] }) }),
+    publisher: mock<EventPublisher>({ send: vi.fn().mockResolvedValue({ ids: [] }) }),
     owedEvents: mock<OwedEventStore>(),
     owedRelay: mock<OwedEventRelay>(),
     attachments: mock<AttachmentStore>(),

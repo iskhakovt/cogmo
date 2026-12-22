@@ -18,8 +18,8 @@ import {
   TemporalFailure,
 } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
-import type { InboundReadyData } from "../inngest/events.js";
 import { rethrowUnlessActivityFailure } from "../temporal/activity-failure.js";
+import type { InboundReadyData } from "../temporal/events.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
 import { NOTIFY_PAUSED_OPTIONS, ROUTE_WAKE_OPTIONS } from "./handle-message/activity-options.js";
 import type {

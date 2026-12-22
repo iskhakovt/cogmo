@@ -60,9 +60,11 @@ interface SandboxClient {
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
    * handle. Used by failure cascades and the reaper. Idempotent. Resolves
-   * only once no container of the task is left; rejects otherwise.
+   * only once no container of the task is left; rejects otherwise. With a
+   * `fence`, every effect, the askpass release included, runs behind it, and
+   * a caller that lost the task gets the fence's rejection.
    */
-  deleteByTaskId(taskId: string): Promise<void>;
+  deleteByTaskId(taskId: string, fence?: TeardownFence): Promise<void>;
 
   /** Release backend-level resources (close docker connections, listeners). */
   shutdown(): Promise<void>;
@@ -681,6 +683,8 @@ Task teardown (`deleteByTaskId`):
 1. The proxy's `unregisterTask` (Proxy Design → Teardown order), which waits for the admitted creates only, so a child created during teardown has its row before the next step lists the task's rows, and never for a stream (`logs -f`, `/events`, attach, exec), which ends with the socket's connections. A failure here is logged and the cascade runs all the same.
 2. Cascade reap of every row in the task scope that is not `reaped`, depth DESC (`cascade`).
 3. A container whose removal the daemon answered 409 (another path, such as boot's crash reconcile, is removing it) keeps its row and is inspected every 500 ms until a 404 confirms it gone, when its row moves to `reaped`. One 20-second deadline bounds the whole wait, each inspect included. A container not confirmed by then keeps its live row and rejects the delete, after the networks and volumes are reaped, so a later delete or reaper pass finds it again.
+
+A caller that can lose the task while the teardown runs passes a fence, which only the [cutover's re-arm](coding-delegation.md#cutover-re-arm) does. The teardown then reads and writes its rows through the fence's transactor, and checks the fence before the proxy step, each kill, each removal and the askpass release (`teardown-fence.ts`).
 
 `[proposed]` A session with an `egressSocket` gets its socket the same way: listening before step 2 of startup, mounted with a `Mounts` bind that refuses a missing source, and closed and removed after the container at teardown ([skills.md → Session socket](skills.md#session-socket)).
 

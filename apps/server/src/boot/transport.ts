@@ -9,9 +9,9 @@ import type { CompactConversationResult } from "../agent/conversation/compact-co
 import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
 import { env } from "../env.js";
-import type { EventPublisher } from "../inngest/durable.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import {
@@ -79,7 +79,7 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
-    inngest: wiring.publisher,
+    publisher: wiring.publisher,
     owedEvents: core.owedEventStore,
     owedRelay: wiring.owedRelay,
     attachments: core.attachmentStore,

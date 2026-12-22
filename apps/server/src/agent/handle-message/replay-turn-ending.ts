@@ -252,7 +252,9 @@ function withPartial(control: LoopControl, partial: PartialOutcome): LoopControl
 }
 
 /** `messages` without a trailing continuation prompt: no kept reply answers it. */
-function withoutTrailingContinuation(messages: ReadonlyArray<Message>): ReadonlyArray<Message> {
+export function withoutTrailingContinuation(
+  messages: ReadonlyArray<Message>,
+): ReadonlyArray<Message> {
   const last = messages.at(-1);
   const continuation =
     last?.role === "user" &&

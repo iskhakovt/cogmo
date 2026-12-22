@@ -8,6 +8,7 @@ import { type ConversationStore, DrizzleConversationStore } from "./conversation
 import { type CoreMemoryStore, DrizzleCoreMemoryStore } from "./core-memory.js";
 import { type CutoverStore, DrizzleCutoverStore } from "./cutovers.js";
 import { DrizzleEvolutionEventStore, type EvolutionEventStore } from "./evolution-events.js";
+import { DrizzleHandoverWorkStore, type HandoverWorkStore } from "./handover-work.js";
 import { DrizzleImageProviderStore, type ImageProviderStore } from "./image-providers.js";
 import { DrizzleLlmProviderStore, type LlmProviderStore } from "./llm-providers.js";
 import { DrizzlePendingMemoryStore, type PendingMemoryStore } from "./pending-memories.js";
@@ -79,6 +80,7 @@ export interface AgentStore
     TurnInputStore,
     TurnIterationStore,
     CutoverStore,
+    HandoverWorkStore,
     TurnLivenessStore,
     TurnReconcileStore,
     TurnRetentionStore {}
@@ -103,6 +105,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #voiceConfig = new DrizzleVoiceConfigStore();
   readonly #turnObservations = new DrizzleTurnObservationStore();
   readonly #cutovers = new DrizzleCutoverStore();
+  readonly #handoverWork = new DrizzleHandoverWorkStore();
   readonly #turns = new DrizzleTurnStore();
   readonly #turnLiveness = new DrizzleTurnLivenessStore();
   readonly #turnInputs = new DrizzleTurnInputStore();
@@ -398,7 +401,15 @@ export class DrizzleAgentStore implements AgentStore {
 
   readonly insertOrReadCutover = this.#cutovers.insertOrReadCutover.bind(this.#cutovers);
   readonly completeCutover = this.#cutovers.completeCutover.bind(this.#cutovers);
+  readonly shareCutoverStatus = this.#cutovers.shareCutoverStatus.bind(this.#cutovers);
   readonly findCutoverStop = this.#cutovers.findCutoverStop.bind(this.#cutovers);
+
+  readonly listHeldChatTurns = this.#handoverWork.listHeldChatTurns.bind(this.#handoverWork);
+  readonly listUnconsumedSettlements = this.#handoverWork.listUnconsumedSettlements.bind(
+    this.#handoverWork,
+  );
+  readonly listWaitingCooldowns = this.#handoverWork.listWaitingCooldowns.bind(this.#handoverWork);
+  readonly listOwedFires = this.#handoverWork.listOwedFires.bind(this.#handoverWork);
 
   readonly lockConversationForTurn = this.#turns.lockConversationForTurn.bind(this.#turns);
   readonly findTurnByExecutionKey = this.#turns.findTurnByExecutionKey.bind(this.#turns);

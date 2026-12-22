@@ -11,9 +11,9 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
-import { buildCodingTaskCliDoneEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { SandboxClient } from "../../sandbox/index.js";
+import { buildCodingTaskCliDoneEvent } from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import type { TaskStoreDeps } from "./coding-run.js";
 import { confirmOwned, exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";

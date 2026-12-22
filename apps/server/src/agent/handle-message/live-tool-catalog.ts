@@ -43,8 +43,8 @@ export interface LiveToolCatalogArgs {
  * name collision with operator-installed extensions, same as memory / web /
  * file tools.
  *
- * Every invocation builds it, for the handlers; which tools the turn offers is
- * frozen by `freeze-turn-inputs`.
+ * Every activity that needs handlers builds it; which tools the turn offers is
+ * frozen in its `turn_inputs`.
  */
 export async function buildLiveToolCatalog(
   deps: LiveToolCatalogDeps,

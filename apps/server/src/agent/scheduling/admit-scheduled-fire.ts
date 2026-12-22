@@ -21,7 +21,7 @@
 
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
-import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../inngest/events.js";
+import { buildInboundArrivedEvent, buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
 import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";

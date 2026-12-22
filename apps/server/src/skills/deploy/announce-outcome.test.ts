@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { createRegistry } from "../../temporal/flow/define.js";
 import {
   createDispatcher,
   FLOW_CAPS,
   type FlowWorkflowClient,
 } from "../../temporal/flow/dispatcher.js";
-import { createDualPublisher } from "../../temporal/publisher.js";
+import { createPublisher } from "../../temporal/publisher.js";
 import {
   FIXTURE_DEPLOY_ID,
   liveRegisterResult,
@@ -50,10 +50,9 @@ describe("announceDeployOutcome", () => {
     expect(publisher.send).not.toHaveBeenCalled();
   });
 
-  it("is accepted by the dual publisher, which starts the function's run", async () => {
+  it("is accepted by the publisher, which starts the function's run", async () => {
     const client = mock<FlowWorkflowClient>();
-    const publisher = createDualPublisher({
-      inngest: { send: async () => ({ ids: [] }) },
+    const publisher = createPublisher({
       dispatcher: createDispatcher({
         client,
         taskQueue: "q",

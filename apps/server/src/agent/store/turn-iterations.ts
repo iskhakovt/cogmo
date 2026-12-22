@@ -185,8 +185,6 @@ export type IterationClose =
  * attempt from before a resume reads the turn past its generation. Each
  * takes the rows in the lock order: the turn, the iteration, its tool rows.
  * A lease is `10 × generation + attempt` (design/turn-workflow.md → Units).
- *
- * @public Consumed by the turn's use cases from build step 4.
  */
 export interface TurnIterationStore {
   getTurnIteration(

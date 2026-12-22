@@ -146,7 +146,7 @@ export interface BootstrapOptions {
 }
 
 /**
- * Pure data layer — no Inngest registration, no long-lived background work.
+ * Pure data layer — no function registration, no long-lived background work.
  *
  * Returned by `bootstrapCore` and consumed by every other bootstrap stage.
  * One-shot CLIs (`cogmo migrate-memories`, `cogmo backfill`) call only

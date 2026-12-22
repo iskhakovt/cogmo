@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { emitCooldownClearedIfAny } from "./cooldown-cleared.js";
 
 const PRIOR = {

@@ -2,7 +2,12 @@ import type { Transactor } from "../../db/index.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
 import type { TranscriptStore } from "../store/index.js";
 import type { CoreMemoryChange } from "../system-prompt-snapshot.js";
-import { renderTurnContext, type TurnContext, type TurnContextInput } from "../turn-context.js";
+import {
+  renderTurnContext,
+  type TurnContext,
+  type TurnContextAuthority,
+  type TurnContextInput,
+} from "../turn-context.js";
 
 export interface StoreTurnContextDeps {
   runInTx: Transactor;
@@ -19,7 +24,7 @@ export async function storeTurnContext(
   args: Omit<TurnContextInput, "context" | "coreMemoryUpdates"> & {
     /** The turn-starting user row the context leads. */
     messageId: string;
-    context: Omit<TurnContext, "announcedCoreMemoryBlocks">;
+    context: Omit<TurnContext, "announcedCoreMemoryBlocks"> & { authority: TurnContextAuthority };
     coreMemoryUpdates: { scope: CoreMemoryScope; blocks: ReadonlyArray<CoreMemoryChange> };
   },
 ): Promise<string> {

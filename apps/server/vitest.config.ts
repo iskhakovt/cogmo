@@ -2,12 +2,10 @@ import { availableParallelism } from "node:os";
 import { defineConfig, defineProject } from "vitest/config";
 
 /** Integration worker count. Set explicitly because `test/integration-setup.ts`
- * starts one Inngest dev server per worker slot, and `globalSetup` runs before
+ * creates one Temporal namespace per worker slot, and `globalSetup` runs before
  * Vitest resolves its own default. That default, one per CPU but one, has no
- * ceiling, so this caps it at 8. Each slot publishes two ports, and at 31
- * slots rootless Docker was observed failing to publish them (`bind: address
- * already in use`); another session shared that daemon, so the cause isn't
- * isolated. Override with `INTEGRATION_MAX_WORKERS=N`. */
+ * ceiling, so this caps it at 8: every file shares one Postgres, Hindsight and
+ * Temporal container. Override with `INTEGRATION_MAX_WORKERS=N`. */
 const INTEGRATION_MAX_WORKERS = (() => {
   const v = Number(process.env.INTEGRATION_MAX_WORKERS);
   return Number.isFinite(v) && v >= 1 ? v : Math.min(Math.max(availableParallelism() - 1, 1), 8);
@@ -63,8 +61,8 @@ const GIT_NO_BACKGROUND_MAINTENANCE = {
  * reaches it lists this. */
 const PGLITE_SETUP = "./src/test/pglite-setup.ts";
 
-/** Shared by both unit projects. `HINDSIGHT_URL`, `HINDSIGHT_API_KEY`,
- * `INNGEST_BASE_URL` and `TEMPORAL_ADDRESS` are required by the runtime schema in `src/env.ts` —
+/** Shared by both unit projects. `HINDSIGHT_URL`, `HINDSIGHT_API_KEY`
+ * and `TEMPORAL_ADDRESS` are required by the runtime schema in `src/env.ts` —
  * any test that touches code importing the full `env` (e.g. `db/index.ts`,
  * `health.ts`) needs them populated. Unit tests mock the actual stores so
  * the URLs are never hit. */
@@ -72,7 +70,6 @@ const UNIT_ENV = {
   NODE_ENV: "test",
   HINDSIGHT_URL: "http://localhost:8080",
   HINDSIGHT_API_KEY: "unit-test-hindsight-key",
-  INNGEST_BASE_URL: "http://localhost:8288",
   TEMPORAL_ADDRESS: "localhost:7233",
   ...GIT_NO_BACKGROUND_MAINTENANCE,
 } as const;

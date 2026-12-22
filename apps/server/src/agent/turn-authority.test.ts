@@ -1,6 +1,8 @@
+import { ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { turnBatchSource } from "./store/schema.js";
-import { authorize, refusalMessage, turnAuthorityOf } from "./turn-authority.js";
+import { ToolRegistry } from "./tools.js";
+import { authorize, refusalMessage, refusalsOf, turnAuthorityOf } from "./turn-authority.js";
 
 describe("authorize", () => {
   it.each(turnBatchSource.enumValues)("lets a %s turn call an any_turn tool", (batchSource) => {
@@ -20,6 +22,35 @@ describe("authorize", () => {
       scheduled: { kind: "refused", reason: "needs_user_turn", source: "scheduled" },
       pipeline: { kind: "refused", reason: "needs_user_turn", source: "pipeline" },
     });
+  });
+});
+
+describe("refusalsOf", () => {
+  it("names the tools a turn is refused, none for a user turn", () => {
+    const tools = new ToolRegistry();
+    for (const [name, requires] of [
+      ["web_search", "any_turn"],
+      ["schedule_task", "user_turn"],
+    ] as const) {
+      tools.register({
+        name,
+        requires,
+        retry: "safe",
+        description: name,
+        inputSchema: { type: "object", properties: {} },
+        handler: async () => ok("ok"),
+      });
+    }
+
+    expect(
+      turnBatchSource.enumValues.map((batchSource) =>
+        refusalsOf(turnAuthorityOf({ batchSource }), tools),
+      ),
+    ).toEqual([
+      { source: "user", refusedTools: [] },
+      { source: "scheduled", refusedTools: ["schedule_task"] },
+      { source: "pipeline", refusedTools: ["schedule_task"] },
+    ]);
   });
 });
 
