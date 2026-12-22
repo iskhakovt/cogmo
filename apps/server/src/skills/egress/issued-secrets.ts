@@ -34,6 +34,12 @@ export class IssuedSecrets {
   }
 }
 
+/**
+ * Of a longer value, this much is looked for, and the path ends where it is
+ * found: matching costs the path's length times the value's.
+ */
+const MATCHED_CHARACTERS = 64;
+
 interface Range {
   from: number;
   to: number;
@@ -52,38 +58,51 @@ function redactValues(path: string, values: ReadonlyArray<string>): string {
 
 /** Every place `wanted` is in `path`, overlapping ones included. */
 function occurrences(path: string, wanted: string): Range[] {
-  const characters = Array.from(wanted, (text) => ({ text, bytes: hexOf(text) }));
+  const all = Array.from(wanted);
+  const characters = all.slice(0, MATCHED_CHARACTERS).map(spellingsOf);
+  const whole = characters.length === all.length;
   const found: Range[] = [];
-  for (let from = 0; from < path.length; from += 1) {
+  for (let from = 0; from < path.length && (whole || found.length === 0); from += 1) {
     let ends = [from];
     for (const character of characters) {
       ends = ends.flatMap((at) => endsOf(path, at, character));
       if (ends.length === 0) break;
     }
-    if (ends.length > 0) found.push({ from, to: ends.reduce((a, b) => Math.max(a, b)) });
+    if (ends.length > 0) {
+      found.push({ from, to: whole ? ends.reduce((a, b) => Math.max(a, b)) : path.length });
+    }
   }
   return found;
 }
 
-interface Character {
+/** A character as one text stands for it: that text, and its UTF-8 bytes as hex digits. */
+interface Spelling {
   text: string;
-  /** Its UTF-8 bytes, each as two hex digits. */
   bytes: ReadonlyArray<string>;
 }
 
+/** `character` itself and, for a space, the `+` a form writes. */
+function spellingsOf(character: string): Spelling[] {
+  return (character === " " ? [" ", "+"] : [character]).map((text) => ({
+    text,
+    bytes: hexOf(text),
+  }));
+}
+
 /**
- * Where `character` can end when it starts at `at`: as itself, percent-encoded
- * however many times over, or a space as a form writes it. Each character is
+ * Where a character can end when it starts at `at`: as itself or
+ * percent-encoded, however many times over. Each character is
  * matched by itself, so a value is found encoded in part, and one that begins
  * or ends like an escape is found whatever stands beside it.
  */
-function endsOf(path: string, at: number, { text, bytes }: Character): number[] {
-  const ends = bytes.reduce<number[]>(
-    (starts, byte) => starts.flatMap((start) => endsOfByte(path, start, byte)),
-    [at],
-  );
-  if (path.startsWith(text, at) || (text === " " && path[at] === "+")) ends.push(at + text.length);
-  return ends;
+function endsOf(path: string, at: number, spellings: ReadonlyArray<Spelling>): number[] {
+  return spellings.flatMap(({ text, bytes }) => [
+    ...bytes.reduce<number[]>(
+      (starts, byte) => starts.flatMap((start) => endsOfByte(path, start, byte)),
+      [at],
+    ),
+    ...(path.startsWith(text, at) ? [at + text.length] : []),
+  ]);
 }
 
 /** Where `%`, any number of `25`, then `byte` can end: more than once for a `%` itself. */
