@@ -1017,7 +1017,7 @@ The removal migrates nothing and writes to no existing row.
 | `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. Execute writes `"local-docker"`. |
 | `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; nothing writes it. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |
 | `disk_bytes` | `containers.resource_limits` | The field is deleted: Local-Docker sets no disk quota. Stored rows still parse, since `ResourceLimitsSchema` drops keys it doesn't name. |
-| `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stores its key under the same name and reads it through its own reference, so the removal deletes nothing by that name (todo.md → Namespace provider secrets). |
+| `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stored its key under the same name, which a skill or MCP server may still read, so the removal deletes nothing by that name. |
 | `cogmo/run/<task-id>` branches | each coding repo's remote | Nothing in the major deletes them. The operator does. |
 
 ### Operator upgrade `[confirmed]`

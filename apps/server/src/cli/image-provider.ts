@@ -22,6 +22,7 @@ import {
 } from "../agent/store/schema.js";
 import type { Transactor } from "../db/index.js";
 import { commitIfOk } from "../db/transactor.js";
+import { imageProviderSecretName } from "../secrets/names.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { choice, identifier, optionalOption } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
@@ -37,12 +38,12 @@ const providerType = choice(imageProviderType.enumValues, "type");
 const providerName = extendType(string, {
   displayName: "name",
   async from(value) {
-    // The name round-trips into `secrets.name` as `<name>_api_key`.
+    // The name round-trips into `secrets.name` (`imageProviderSecretName`).
     if (!CANONICAL_NAME_RE.test(value)) {
       throw new Error(
         `Invalid name "${value}": must start with a lowercase letter and contain only ` +
           "lowercase letters, digits, hyphens, or underscores (≤32 chars). " +
-          "This shape is reused as the secret name (`<name>_api_key`) — looser " +
+          "This shape is reused in the secret's name — looser " +
           "values would let whitespace or shell metacharacters land in `secrets.name`.",
       );
     }
@@ -200,8 +201,7 @@ async function addProviderCmd(
   // `imageGenerationDefaults` is omitted rather than stored as `{}` when no default is set.
   const attrs = hasDefaults ? { imageGenerationDefaults: defaults } : {};
 
-  // One secret per provider, named like the wizard's `fal_api_key` slot, keeps key rotation per provider.
-  const secretName = `${name}_api_key`;
+  const secretName = imageProviderSecretName({ name, type: providerType });
   const deps = await loadDeps();
   // The secret rolls back with a rejected provider.
   const created = await commitIfOk(deps.runInTx, async (tx) => {

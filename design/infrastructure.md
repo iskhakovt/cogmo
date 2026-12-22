@@ -47,7 +47,7 @@ All application-level credentials (LLM provider API keys, channel bot tokens, we
 ```sql
 secrets (
   id            UUID v7 PK,
-  name          TEXT NOT NULL UNIQUE,    -- 'anthropic_api_key', 'tavily_api_key'
+  name          TEXT NOT NULL UNIQUE,    -- 'llm_provider:anthropic', 'tavily_api_key'
   ciphertext    TEXT NOT NULL,           -- base64-encoded (Drizzle has no built-in bytea)
   nonce         TEXT NOT NULL,           -- base64-encoded, 12 bytes random per row
   description   TEXT,
@@ -57,6 +57,16 @@ secrets (
 ```
 
 Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention). Channel credentials use **secret references**: `channels.credentials` stores `{ tokenSecretName: "telegram_bot_token" }`, and the registry resolves the reference to the actual value at adapter startup. Adapters never see secret names — they receive resolved credentials transparently.
+
+**Secret names.** `src/secrets/names.ts` builds every name a provider's key is stored under, so no provider name an operator picks can reach another row:
+
+| Row | Written by | Read |
+|-|-|-|
+| `llm_provider:<name>` | `cogmo provider add`, both setup modes | By `llm_providers.secret_id`; `web_answer` also reads `llm_provider:openrouter` by name |
+| `image_provider:<name>` | `cogmo image-provider add`, the wizard | By `image_providers.secret_id` |
+| `fal_api_key` | Setup, `FAL_API_KEY` at boot, `cogmo image-provider add fal fal` | By name in the fal seed, then by the `fal` provider's `secret_id` |
+| `tavily_api_key` | Setup | By name at boot |
+| `openrouter_api_key`, other `<name>_api_key` | Nothing any more: migration 0121 copied each provider's row to its new name | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
 
 ### Encryption scheme
 
