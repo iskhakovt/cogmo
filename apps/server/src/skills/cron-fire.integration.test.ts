@@ -113,7 +113,6 @@ function failedActivities(error: unknown): string[] {
 async function fire(skillId: string, scheduledFor: string): Promise<string> {
   const event = buildSkillCronFireEvent({
     skillId,
-    skillName: ROW.name,
     gitSha: ROW.gitSha,
     scheduledFor,
   });
@@ -188,17 +187,16 @@ describe("skill-cron-fire", () => {
     expect(await result(runId)).toEqual({
       status: "skipped",
       reason: "wasm_packages_unavailable",
-      detail:
-        "skill 'morning-brief' cannot run: its wasm packages are unavailable (prefetch_failed: cdn down)",
     });
     expect(runner.invoke).toHaveBeenCalledTimes(3);
     expect(store.skipKeyedRun).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
       expect.objectContaining({
         skipReason: "wasm_packages_unavailable",
-        message: expect.stringContaining("prefetch_failed: cdn down"),
+        message: "wasm packages unavailable: prefetch_failed",
       }),
     );
+    await recordHistory(flow, "skill-cron-fire-skipped", runId, null);
   });
 
   it("keeps the skip when the closing fence fails its attempts", { timeout: 30_000 }, async () => {

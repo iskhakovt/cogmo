@@ -19,7 +19,9 @@ slice that moves it.
   `createXActivities(deps)` returns `{ name: (args) => useCase(deps, args) }`,
   and the workflow reaches it through `proxyActivities<XActivities>()` over an
   `import type`. Activity names share one namespace per worker, so name each
-  for its use case; `createTemporalWorker` refuses the flow layer's own.
+  for its use case. Boot hands the worker each module's `activityGroups(...)`,
+  never one object spread from several, and `createTemporalWorker` refuses a
+  name two groups define, the flow layer's own included.
 
 ## Workflow code
 
@@ -55,7 +57,10 @@ slice that moves it.
   results, signal payloads, failure messages and details, and so every event
   that triggers a Temporal function or that a workflow emits. Workflow state
   is rebuilt from that history, and a query hands what its handler returns
-  to any client of the namespace, so neither holds any.
+  to any client of the namespace, so neither holds any. A label the user
+  chose (a skill's name, a compartment, a profile class) passes as its row's
+  id. `src/temporal/history-content.test.ts` fails on a recorded history with
+  a field that names such text.
 - **Every `proxyActivities` sets `startToCloseTimeout` and
   `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`,
   `startRun`, `failTurnAndArm` and `interruptTurn` keep. `emit` and

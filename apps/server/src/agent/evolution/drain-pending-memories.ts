@@ -3,7 +3,7 @@
  * `pending_memories` staging table.
  *
  * The Observer runs the drain as steps that pass ids and the classifier's
- * labels, never a row's content (design/observation.md → Steps):
+ * verdicts, a custom compartment by its row's id, never a row's content (design/observation.md → Steps):
  *
  *   1. `loadPendingBatch` — reads the rows the fire may classify.
  *   2. `classifyPendingIds` — reads those rows again by id and runs the
@@ -22,6 +22,7 @@
  */
 
 import * as R from "remeda";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { chatTyped } from "../../llm/typed.js";
@@ -43,6 +44,8 @@ import {
   buildWithholdingClassifiedMemorySchema,
   type ClassifiedMemory,
   type CompartmentDefinition,
+  type CoreCompartment,
+  isCoreCompartment,
 } from "./memory-extraction-schema.js";
 
 /**
@@ -141,13 +144,22 @@ export interface PendingIdBatch {
   deferredToFirstParty: number;
 }
 
+/** A user's `custom_compartments` row. */
+export interface StoredCompartment extends CompartmentDefinition {
+  id: string;
+}
+
+/** A compartment without a name the user wrote: a core value, or the custom row's id. */
+export type CompartmentRef =
+  { kind: "core"; value: CoreCompartment } | { kind: "custom"; id: string };
+
 /** A row to retain, by id, with the classifier's labels. */
 export interface ClassifiedPending {
   id: string;
-  tags: ClassifiedMemory;
+  tags: Omit<ClassifiedMemory, "compartment"> & { compartment: CompartmentRef };
 }
 
-/** `classifyPendingIds`' verdicts: ids and labels, no content. */
+/** `classifyPendingIds`' verdicts: ids and enums, no content and no name the user wrote. */
 export interface PendingClassification {
   classified: ClassifiedPending[];
   /** Ids of rows a memory rule forbids: deleted without a retain. */
@@ -275,13 +287,34 @@ async function loadMemoryRules(
     p.source === "migration" || p.profileId === null ? [] : memoryRulesFor(rules, p.profileId);
 }
 
+/** The reference to a compartment the classifier's schema allowed, so one of `customs` or core. */
+function compartmentRef(name: string, customs: ReadonlyArray<StoredCompartment>): CompartmentRef {
+  if (isCoreCompartment(name)) return { kind: "core", value: name };
+  const custom = customs.find((c) => c.name === name);
+  if (custom === undefined) throw new Error("classified under a compartment outside the schema");
+  return { kind: "custom", id: custom.id };
+}
+
+/** The compartment's name, or null once its custom row is gone. */
+function compartmentName(
+  ref: CompartmentRef,
+  customs: ReadonlyArray<{ id: string; name: string }>,
+): string | null {
+  return match(ref)
+    .with({ kind: "core" }, ({ value }) => value)
+    .with({ kind: "custom" }, ({ id }) => customs.find((c) => c.id === id)?.name ?? null)
+    .exhaustive();
+}
+
 /**
  * Read the batch's rows again by id and classify them, returning ids and
- * labels only. A row deleted since the batch was read is absent, so not
+ * enums only. A row deleted since the batch was read is absent, so not
  * classified.
  */
 export async function classifyPendingIds(
-  deps: ClassifyDeps,
+  deps: Omit<ClassifyDeps, "customCompartments"> & {
+    customCompartments: ReadonlyArray<StoredCompartment>;
+  },
   args: { ids: ReadonlyArray<string> },
 ): Promise<PendingClassification> {
   const pending = await deps.runInTx((tx) =>
@@ -289,7 +322,10 @@ export async function classifyPendingIds(
   );
   const result = await classifyPendingMemories(pending, deps);
   return {
-    classified: result.successful.map((r) => ({ id: r.id, tags: r.tags })),
+    classified: result.successful.map(({ id, tags }) => ({
+      id,
+      tags: { ...tags, compartment: compartmentRef(tags.compartment, deps.customCompartments) },
+    })),
     withheld: result.withheld,
     deferredToFirstParty: result.deferredToFirstParty,
   };
@@ -298,24 +334,31 @@ export async function classifyPendingIds(
 /**
  * Read the classified rows again by id and retain them with their labels,
  * returning the ids retained. A row deleted since, by another fire's drain,
- * is not retained again or returned. Each row is retained under its id as the
+ * is not retained again or returned, and neither is one whose custom
+ * compartment was deleted since: it stays pending, and the next drain
+ * classifies it under the compartments left. Each row is retained under its id as the
  * document id, so a re-run replaces the documents it wrote.
  */
 export async function retainClassifiedPending(
   deps: {
     runInTx: Transactor;
-    store: Pick<AgentStore, "getPendingMemories">;
+    store: Pick<AgentStore, "getPendingMemories" | "listCustomCompartments">;
     memory: Pick<MemoryProvider, "retainBatch">;
   },
   args: { userId: string; rows: ReadonlyArray<ClassifiedPending> },
 ): Promise<string[]> {
   const tags = new Map(args.rows.map((r) => [r.id, r.tags]));
-  const pending = await deps.runInTx((tx) =>
-    deps.store.getPendingMemories(tx, args.userId, undefined, { ids: [...tags.keys()] }),
-  );
+  const { pending, customs } = await deps.runInTx(async (tx) => ({
+    pending: await deps.store.getPendingMemories(tx, args.userId, undefined, {
+      ids: [...tags.keys()],
+    }),
+    customs: await deps.store.listCustomCompartments(tx, args.userId),
+  }));
   const rows = pending.flatMap((p): ClassifiedRow[] => {
     const labels = tags.get(p.id);
-    return labels === undefined
+    if (labels === undefined) return [];
+    const compartment = compartmentName(labels.compartment, customs);
+    return compartment === null
       ? []
       : [
           {
@@ -325,7 +368,7 @@ export async function retainClassifiedPending(
             source: p.source,
             profileClass: p.profileClass,
             skillName: p.skillName,
-            tags: labels,
+            tags: { ...labels, compartment },
           },
         ];
   });

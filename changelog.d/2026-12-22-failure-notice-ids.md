@@ -1,0 +1,1 @@
+The `coding/task/failure-notice` event carries the task's id and failure reason only. The Telegram notice reads the failure's detail and the branch from the task row when it posts, so neither text can reach Temporal's workflow history once the notice's listener moves there. The message is unchanged.

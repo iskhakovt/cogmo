@@ -3,7 +3,12 @@ import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockProvider } from "../../test/factories.js";
-import type { MemoryRule, PendingMemory, PendingMemoryFilter } from "../store/index.js";
+import type {
+  CustomCompartment,
+  MemoryRule,
+  PendingMemory,
+  PendingMemoryFilter,
+} from "../store/index.js";
 import {
   buildRetainItems,
   type ClassifiedRow,
@@ -664,7 +669,10 @@ describe("classifyPendingIds", () => {
       [memoryRule(HEALTH_RULE)],
     );
 
-    const result = await classifyPendingIds(deps, { ids: ["pm-1", "pm-3"] });
+    const result = await classifyPendingIds(
+      { ...deps, customCompartments: [] },
+      { ids: ["pm-1", "pm-3"] },
+    );
 
     expect(deps.store.getPendingMemories).toHaveBeenCalledWith(
       expect.anything(),
@@ -674,17 +682,51 @@ describe("classifyPendingIds", () => {
     );
     expect(result).toEqual({
       classified: [
-        { id: "pm-1", tags: { network: "bank", compartment: "personal", trust: "first-party" } },
+        {
+          id: "pm-1",
+          tags: {
+            network: "bank",
+            compartment: { kind: "core", value: "personal" },
+            trust: "first-party",
+          },
+        },
       ],
       withheld: ["pm-3"],
       deferredToFirstParty: 0,
     });
   });
 
+  it("returns a custom compartment as its row's id, never its name", async () => {
+    const deps = mockDeps(
+      [pending({ id: "pm-1" })],
+      [{ network: "world", compartment: "dnd", trust: "first-party" }],
+    );
+
+    const result = await classifyPendingIds(
+      { ...deps, customCompartments: [{ id: "cc-1", name: "dnd", description: "campaign" }] },
+      { ids: ["pm-1"] },
+    );
+
+    expect(result.classified).toEqual([
+      {
+        id: "pm-1",
+        tags: {
+          network: "world",
+          compartment: { kind: "custom", id: "cc-1" },
+          trust: "first-party",
+        },
+      },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("dnd");
+  });
+
   it("classifies nothing for a row deleted since the batch was read", async () => {
     const deps = mockDeps([], []);
 
-    const result = await classifyPendingIds(deps, { ids: ["pm-gone"] });
+    const result = await classifyPendingIds(
+      { ...deps, customCompartments: [] },
+      { ids: ["pm-gone"] },
+    );
 
     expect(result).toEqual({
       classified: [],
@@ -696,13 +738,24 @@ describe("classifyPendingIds", () => {
 });
 
 describe("retainClassifiedPending", () => {
-  const TAGS = { network: "bank", compartment: "personal", trust: "first-party" } as const;
+  const TAGS = {
+    network: "bank",
+    compartment: { kind: "core", value: "personal" },
+    trust: "first-party",
+  } as const;
+
+  function retainDeps(rows: PendingMemory[], customs: ReadonlyArray<CustomCompartment> = []) {
+    const deps = mockDeps(rows, []);
+    return {
+      ...deps,
+      store: { ...deps.store, listCustomCompartments: vi.fn().mockResolvedValue(customs) },
+    };
+  }
 
   it("retains each row read by id under its labels and its id as the document id", async () => {
-    const deps = mockDeps(
-      [pending({ id: "pm-1", content: "prefers tea", profileClass: "intimate" })],
-      [],
-    );
+    const deps = retainDeps([
+      pending({ id: "pm-1", content: "prefers tea", profileClass: "intimate" }),
+    ]);
 
     const retained = await retainClassifiedPending(deps, {
       userId: "user-1",
@@ -725,7 +778,7 @@ describe("retainClassifiedPending", () => {
   });
 
   it("retains nothing, and returns no id, for a row another drain deleted since", async () => {
-    const deps = mockDeps([], []);
+    const deps = retainDeps([]);
 
     const retained = await retainClassifiedPending(deps, {
       userId: "user-1",
@@ -734,6 +787,33 @@ describe("retainClassifiedPending", () => {
 
     expect(retained).toEqual([]);
     expect(deps.memory.retainBatch).not.toHaveBeenCalled();
+  });
+
+  it("names a custom compartment from its row, and leaves a row pending once that is gone", async () => {
+    const custom: CustomCompartment = {
+      id: "cc-1",
+      userId: "user-1",
+      name: "dnd",
+      description: "campaign",
+      createdAt: new Date(0),
+    };
+    const deps = retainDeps([pending({ id: "pm-1" }), pending({ id: "pm-2" })], [custom]);
+
+    const retained = await retainClassifiedPending(deps, {
+      userId: "user-1",
+      rows: [
+        { id: "pm-1", tags: { ...TAGS, compartment: { kind: "custom", id: "cc-1" } } },
+        { id: "pm-2", tags: { ...TAGS, compartment: { kind: "custom", id: "cc-deleted" } } },
+      ],
+    });
+
+    expect(retained).toEqual(["pm-1"]);
+    expect(deps.memory.retainBatch).toHaveBeenCalledExactlyOnceWith("user-1", [
+      expect.objectContaining({
+        documentId: "pm-1",
+        tags: ["network:bank", "compartment:dnd", "trust:first-party"],
+      }),
+    ]);
   });
 });
 
