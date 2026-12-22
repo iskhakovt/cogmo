@@ -17,7 +17,7 @@ import {
 import type { CtxHttp } from "./ctx-http.js";
 import type { CtxFailure, CtxHandler } from "./dispatcher.js";
 import { isEgressCaSecret } from "./egress/ca.js";
-import { redactEgressCredentials, redactEgressCredentialsIn } from "./egress/credential.js";
+import type { EgressMask } from "./egress/credential.js";
 import { parseHttpUrl } from "./http-destination.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -60,10 +60,10 @@ export interface DefaultCtxHandlerOptions {
   /** Told each raw value `ctx.secrets.get` is about to give the skill. */
   secretIssued: (value: string) => void;
   /**
-   * Whether the egress proxy is on. A container-tier skill then holds its run's
-   * egress credential, which what it logs and what is audited have masked.
+   * Hides the run's egress credential, which a container-tier skill holds, in
+   * what it logs and what is audited; undefined with the egress proxy off.
    */
-  maskEgressCredentials: boolean;
+  egressMask: EgressMask | undefined;
 }
 
 /**
@@ -144,7 +144,7 @@ export class DefaultCtxHandler implements CtxHandler {
   #now: () => string;
   #http: CtxHttp;
   #secretIssued: DefaultCtxHandlerOptions["secretIssued"];
-  #maskEgressCredentials: boolean;
+  #egressMask: EgressMask | undefined;
   #declaredSecrets: ReadonlySet<string>;
 
   constructor(opts: DefaultCtxHandlerOptions) {
@@ -159,7 +159,7 @@ export class DefaultCtxHandler implements CtxHandler {
     this.#now = opts.now ?? (() => new Date().toISOString());
     this.#http = opts.http;
     this.#secretIssued = opts.secretIssued;
-    this.#maskEgressCredentials = opts.maskEgressCredentials;
+    this.#egressMask = opts.egressMask;
     this.#declaredSecrets = new Set(
       opts.manifest.secrets.map((s) => (typeof s === "string" ? s : s.name)),
     );
@@ -436,7 +436,7 @@ export class DefaultCtxHandler implements CtxHandler {
 
   #logInfo(args: unknown): Outcome {
     const parsed = CTX_CONTRACT["log.info"].args.safeParse(
-      this.#maskEgressCredentials ? redactEgressCredentialsIn(args) : args,
+      this.#egressMask === undefined ? args : this.#egressMask.json(args),
     );
     if (!parsed.success) {
       return refused(
@@ -477,12 +477,9 @@ export class DefaultCtxHandler implements CtxHandler {
     errorKind: string | null,
   ): Promise<void> {
     // The skill's own text: a method the contract has not, a path, a host.
-    const [method, target] = this.#maskEgressCredentials
-      ? [
-          redactEgressCredentials(calledMethod),
-          calledTarget === null ? null : redactEgressCredentials(calledTarget),
-        ]
-      : [calledMethod, calledTarget];
+    const masked = (text: string): string => this.#egressMask?.text(text) ?? text;
+    const method = masked(calledMethod);
+    const target = calledTarget === null ? null : masked(calledTarget);
     try {
       await this.#recordContextCall({
         runId: this.#runId,

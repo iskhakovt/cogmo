@@ -2,11 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   credentialOfAuthorization,
   credentialOfTags,
+  egressMask,
   mintEgressCredential,
   proxyAuthorization,
   proxyUrl,
-  redactEgressCredentials,
-  redactEgressCredentialsIn,
   verifyEgressCredential,
 } from "./credential.js";
 
@@ -94,16 +93,15 @@ describe("proxyUrl", () => {
   });
 });
 
-describe("redactEgressCredentials", () => {
+const mask = egressMask(minted);
+
+describe("egressMask, on text", () => {
   it.each([
     ["the credential", minted],
-    ["an install's", mintEgressCredential(KEY, { class: "populate", runId: RUN })],
     ["a proxy URL's password", new URL(proxyUrl(minted, 3128)).password],
     ["an authorization's payload", proxyAuthorization(minted).slice("Basic ".length)],
   ])("masks %s wherever it is", (_name, form) => {
-    expect(redactEgressCredentials(`a ${form}, "${form}"`)).toBe(
-      'a [egress credential], "[egress credential]"',
-    );
+    expect(mask.text(`a ${form}, "${form}"`)).toBe('a [egress credential], "[egress credential]"');
   });
 
   const forms = [
@@ -123,7 +121,7 @@ describe("redactEgressCredentials", () => {
     ["its first character", (text: string) => escaped(text.charAt(0)) + text.slice(1)],
   ])("masks each form with %s percent-encoded", (_name, encode) => {
     for (const form of forms) {
-      expect(redactEgressCredentials(`/v1/${encode(form)}/x`)).toBe("/v1/[egress credential]/x");
+      expect(mask.text(`/v1/${encode(form)}/x`)).toBe("/v1/[egress credential]/x");
     }
   });
 
@@ -131,14 +129,19 @@ describe("redactEgressCredentials", () => {
     ["base64url JSON", Buffer.from('{"tags":["news","sport"]}').toString("base64url")],
     ["a tag that begins like a class", Buffer.from('{"tags":["runner"]}').toString("base64url")],
     ["a tag that begins as one", Buffer.from('{"tags":["run.report"]}').toString("base64url")],
+    [
+      "a tag as long as one",
+      Buffer.from(`{"tags":["run.report.${"a".repeat(73)}"]}`).toString("base64url"),
+    ],
+    ["another run's", mintEgressCredential(KEY, { class: "run", runId: OTHER })],
     ["a user called metadata", Buffer.from("metadata:a-password").toString("base64")],
-  ])("leaves %s that begins as an encoded credential does", (_name, text) => {
-    expect(redactEgressCredentials(text)).toBe(text);
+  ])("leaves %s, and masks the one behind it", (_name, text) => {
+    expect(mask.text(`${text}-${minted}`)).toBe(`${text}-[egress credential]`);
   });
 
   it("masks two in a row, and leaves what follows one", () => {
     for (const form of forms) {
-      expect(redactEgressCredentials(`${form}-${form}-key.x`)).toBe(
+      expect(mask.text(`${form}-${form}-key.x`)).toBe(
         "[egress credential]-[egress credential]-key.x",
       );
     }
@@ -146,17 +149,15 @@ describe("redactEgressCredentials", () => {
 
   it("leaves other text alone", () => {
     const text = `run.${RUN} metadata: {"tags":["run"]} ${Buffer.from("metal").toString("base64")}`;
-    expect(redactEgressCredentials(text)).toBe(text);
+    expect(mask.text(text)).toBe(text);
   });
 });
 
-describe("redactEgressCredentialsIn", () => {
-  const other = mintEgressCredential(KEY, { class: "run", runId: OTHER });
-
+describe("egressMask, on JSON", () => {
   it("masks every string and key, and keeps the rest as it was", () => {
     const value = { a: [`x ${minted}`, 1, null, true, { [minted]: "b" }], c: "\\r\n\u2028" };
 
-    expect(redactEgressCredentialsIn(value)).toEqual({
+    expect(mask.json(value)).toEqual({
       a: ["x [egress credential]", 1, null, true, { "[egress credential]": "b" }],
       c: "\\r\n\u2028",
     });
@@ -165,31 +166,29 @@ describe("redactEgressCredentialsIn", () => {
   it("keeps a control character whose JSON escape ends as a credential begins", () => {
     const text = `\run.${RUN}.${mac}`;
 
-    expect(redactEgressCredentialsIn({ text })).toEqual({ text });
+    expect(mask.json({ text })).toEqual({ text });
   });
 
   it("masks at any depth, with keys in order and `__proto__` a key", () => {
     const deep = JSON.parse(`${"[".repeat(100_000)}"${minted}"${"]".repeat(100_000)}`);
-    let inner = redactEgressCredentialsIn(deep);
+    let inner = mask.json(deep);
     while (Array.isArray(inner)) inner = inner[0];
     expect(inner).toBe("[egress credential]");
 
     const text = `{"b":1,"__proto__":{"x":"y"},"a":2}`;
-    expect(JSON.stringify(redactEgressCredentialsIn(JSON.parse(text)))).toBe(text);
+    expect(JSON.stringify(mask.json(JSON.parse(text)))).toBe(text);
   });
 
   it("keeps every entry whose key it masks to a name already there", () => {
     const value = {
       "[egress credential]": 0,
       [minted]: 1,
-      [other]: 2,
       "[egress credential] (2)": 3,
     };
 
-    expect(redactEgressCredentialsIn(value)).toEqual({
+    expect(mask.json(value)).toEqual({
       "[egress credential]": 0,
       "[egress credential] (2)": 1,
-      "[egress credential] (3)": 2,
       "[egress credential] (2) (2)": 3,
     });
   });
@@ -198,7 +197,7 @@ describe("redactEgressCredentialsIn", () => {
     const value = [1, { a: [minted, [], {}], b: 2 }, "x", [[minted], 3], minted];
     const masked = "[egress credential]";
 
-    expect(redactEgressCredentialsIn(value)).toEqual([
+    expect(mask.json(value)).toEqual([
       1,
       { a: [masked, [], {}], b: 2 },
       "x",

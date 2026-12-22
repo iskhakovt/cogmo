@@ -69,7 +69,7 @@ describe("createContainerEgress", () => {
     const subject = { class: "populate", runId: RUN } as const;
     const url = proxyUrl(mintEgressCredential(KEY, subject), 3128);
 
-    expect(egress.proxyEnv(subject)).toEqual({
+    expect(egress.grant(subject).proxyEnv).toEqual({
       HTTPS_PROXY: url,
       https_proxy: url,
       HTTP_PROXY: url,

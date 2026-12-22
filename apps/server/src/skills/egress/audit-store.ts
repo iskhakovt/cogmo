@@ -2,7 +2,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { EgressEnd, EgressRequestRow, SkillEgressStore } from "../store/egress.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
-import { type EgressSubject, redactEgressCredentials } from "./credential.js";
+import { type EgressSubject, egressMask, mintEgressCredential } from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
 import type { EgressTarget } from "./policy.js";
 import { shadowReply } from "./reasons.js";
@@ -11,24 +11,32 @@ export interface EgressAuditDeps {
   runInTx: Transactor;
   store: Pick<SkillEgressStore, "beginEgress" | "completeEgress" | "insertEndedEgress">;
   issued: Pick<IssuedSecrets, "redact">;
+  credentialKey: Uint8Array;
 }
 
 /**
- * The audit as `skill_egress` rows. A container-tier skill chooses the method,
- * origin and path of its own requests and holds its run's credential, which
- * the row then has masked.
+ * The audit as `skill_egress` rows. A container-tier skill chooses the path of
+ * its own requests and holds its run's credential, which the row then has
+ * masked: a method is one HTTP names, and a host's case is folded.
  */
-export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): EgressAudit {
+export function createEgressAudit({
+  runInTx,
+  store,
+  issued,
+  credentialKey,
+}: EgressAuditDeps): EgressAudit {
+  const maskOf = (subject: EgressSubject) =>
+    egressMask(mintEgressCredential(credentialKey, subject));
   const rowOf = (
-    { class: credentialClass, runId }: EgressSubject,
+    subject: EgressSubject,
     target: EgressTarget,
     requestBytes: number,
   ): EgressRequestRow => ({
-    runId,
-    credentialClass,
-    method: redactEgressCredentials(target.method),
-    origin: redactEgressCredentials(target.origin),
-    path: issued.redact(runId, redactEgressCredentials(target.path)),
+    runId: subject.runId,
+    credentialClass: subject.class,
+    method: target.method,
+    origin: target.origin,
+    path: issued.redact(subject.runId, maskOf(subject).text(target.path)),
     requestBytes,
   });
   // Each row is built before its transaction, which may start after the run ended.

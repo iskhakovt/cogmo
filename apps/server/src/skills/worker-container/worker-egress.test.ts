@@ -8,7 +8,12 @@ import { fakeExecHandle } from "../../test/coding-fixtures.js";
 import { sendingGate } from "../../test/factories.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
-import { mintEgressCredential, proxyAuthorization, proxyUrl } from "../egress/credential.js";
+import {
+  egressMask,
+  mintEgressCredential,
+  proxyAuthorization,
+  proxyUrl,
+} from "../egress/credential.js";
 import type { TaskResult } from "../protocol.js";
 import { SUPERVISOR_PROTOCOL_VERSION, TaskInvokeSchema } from "../protocol.js";
 import { ContainerSkillWorker, type InvokeParams } from "./worker.js";
@@ -30,11 +35,13 @@ const envOf = (subjectClass: "run" | "populate") => ({
   HTTPS_PROXY: proxyUrl(credentialOf(subjectClass), 3128),
 });
 /** Every way a process can write the credential down. */
-const FORMS = (["run", "populate"] as const).flatMap((subjectClass) => {
-  const url = new URL(proxyUrl(credentialOf(subjectClass), 3128));
-  const basic = proxyAuthorization(credentialOf(subjectClass)).replace("Basic ", "");
-  return [credentialOf(subjectClass), url.password, basic];
-});
+const FORMS = [
+  credentialOf("run"),
+  new URL(proxyUrl(credentialOf("run"), 3128)).password,
+  proxyAuthorization(credentialOf("run")).replace("Basic ", ""),
+];
+
+const INSTALL_PASSWORD = new URL(proxyUrl(credentialOf("populate"), 3128)).password;
 
 let sandbox: ReturnType<typeof mock<SandboxClient>>;
 let session: ReturnType<typeof mock<SandboxSession>>;
@@ -84,7 +91,10 @@ beforeEach(() => {
     ok({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 }),
   );
   egress.healthy.mockResolvedValue(true);
-  egress.proxyEnv.mockImplementation((subject) => envOf(subject.class));
+  egress.grant.mockImplementation((subject) => ({
+    proxyEnv: envOf(subject.class),
+    mask: egressMask(credentialOf(subject.class)),
+  }));
 });
 
 async function leased(
@@ -185,7 +195,7 @@ describe("a task's credentials", () => {
       UV_CONCURRENT_DOWNLOADS: "8",
       ...envOf("populate"),
     });
-    expect(egress.proxyEnv.mock.calls.map(([subject]) => subject)).toEqual([
+    expect(egress.grant.mock.calls.map(([subject]) => subject)).toEqual([
       { class: "populate", runId: RUN },
       { class: "run", runId: RUN },
     ]);
@@ -226,7 +236,8 @@ describe("a task's credentials", () => {
     "are masked in the log of its stderr, cut between two reads (%#)",
     async (form) => {
       const lines = captureLogLines("debug");
-      await leased();
+      const worker = await leased();
+      await worker.invoke(params());
 
       stderr.write(`proxy is ${form.slice(0, 50)}`);
       stderr.write(`${form.slice(50)}, sorry\n`);
@@ -236,8 +247,24 @@ describe("a task's credentials", () => {
     },
   );
 
+  it("are masked in the last lines of the task before", async () => {
+    const lines = captureLogLines("debug");
+    const late = "run.late";
+    egress.grant.mockReturnValueOnce({ proxyEnv: {}, mask: egressMask(late) });
+    const worker = await leased();
+    await worker.invoke(params());
+    await worker.invoke(params());
+
+    stderr.write(`${late} then ${FORMS[0]}\n`);
+    await vi.waitFor(() =>
+      expect(lines().map(({ msg }) => msg)).toContain(
+        "[egress credential] then [egress credential]",
+      ),
+    );
+  });
+
   it("are masked in a failed install's message", async () => {
-    populate = { exitCode: 1, stderr: `error: proxy ${FORMS[4]} refused` };
+    populate = { exitCode: 1, stderr: `error: proxy ${INSTALL_PASSWORD} refused` };
     const worker = await leased();
 
     expect(await worker.invoke(params({ deps: DEPS }))).toMatchObject({
@@ -297,7 +324,7 @@ describe("the worker's stderr behind the proxy", () => {
 describe("an install the proxy dies under", () => {
   it("ends as egress_unavailable, with what the install said", async () => {
     egress.healthy.mockResolvedValueOnce(true).mockResolvedValue(false);
-    populate = { exitCode: 1, stderr: `connection refused by ${FORMS[4]}` };
+    populate = { exitCode: 1, stderr: `connection refused by ${INSTALL_PASSWORD}` };
     const worker = await leased();
     const dispatch = sendingGate();
 

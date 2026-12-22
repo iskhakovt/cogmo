@@ -6,6 +6,7 @@ import { createEgressAudit } from "./audit-store.js";
 import { mintEgressCredential } from "./credential.js";
 import { IssuedSecrets } from "./issued-secrets.js";
 
+const KEY = new Uint8Array(32).fill(1);
 const subject = { class: "run", runId: "r1" } as const;
 const target = { method: "POST", origin: "https://api.test", path: "/key/send" };
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
@@ -16,7 +17,11 @@ function setup(inTx: Transactor = runInTx) {
   const issued = new IssuedSecrets();
   issued.open("r1");
   issued.issue("r1", "key");
-  return { store, issued, audit: createEgressAudit({ runInTx: inTx, store, issued }) };
+  return {
+    store,
+    issued,
+    audit: createEgressAudit({ runInTx: inTx, store, issued, credentialKey: KEY }),
+  };
 }
 
 const row = (requestBytes: number) => ({
@@ -36,30 +41,23 @@ describe("createEgressAudit", () => {
     expect(store.beginEgress).toHaveBeenCalledWith(expect.anything(), row(4));
   });
 
-  it("masks an egress credential the skill put in its request", async () => {
+  it("masks the run's credential in its path, and the secret beside it", async () => {
     const { store, audit } = setup();
-    const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
-      class: "run",
-      runId: "0190a5f0-0000-7000-8000-000000000001",
-    });
+    const credential = mintEgressCredential(KEY, subject);
+    // Begins as an encoded credential does, and is not one.
+    const lookalike = Buffer.from(`{"tags":["run.report.${"a".repeat(70)}"]}`).toString(
+      "base64url",
+    );
 
     await audit.refused({
       subject,
-      target: {
-        method: credential,
-        origin: `https://${credential.toLowerCase()}.test`,
-        path: `/${credential}/${credential.replaceAll(".", "%2E")}-key`,
-      },
+      target: { ...target, path: `/${credential}-key/${lookalike}-key` },
       reason: "host_not_allowed",
     });
 
     expect(store.insertEndedEgress).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({
-        method: "[egress credential]",
-        origin: "https://[egress credential].test",
-        path: "/[egress credential]/[egress credential]-{{raw}}",
-      }),
+      expect.objectContaining({ path: `/[egress credential]-{{raw}}/${lookalike}-{{raw}}` }),
       expect.anything(),
     );
   });

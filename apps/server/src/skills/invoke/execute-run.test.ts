@@ -9,7 +9,7 @@ import type { CtxHttp } from "../ctx-http.js";
 import { frontmatterSchemas } from "../deploy/schemas.js";
 import { hashLockfileContents } from "../deps.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
-import { mintEgressCredential } from "../egress/credential.js";
+import { egressMask, mintEgressCredential } from "../egress/credential.js";
 import type { RunEgress } from "../egress/run-egress.js";
 import { parseManifest } from "../manifest.js";
 import { type TaskOutcome, withheldOutcome } from "../protocol.js";
@@ -83,9 +83,15 @@ function networked(
   return { ...entry, manifest: { ...entry.manifest, ...manifest } };
 }
 
+const CREDENTIAL = mintEgressCredential(new Uint8Array(32).fill(1), {
+  class: "run",
+  runId: "0190a5f0-0000-7000-8000-000000000001",
+});
+
 function egressStub(healthy: boolean) {
   const session = {
     http: { send: vi.fn<CtxHttp["send"]>() },
+    mask: egressMask(CREDENTIAL),
     secretIssued: vi.fn(),
     close: vi.fn(),
   };
@@ -270,10 +276,6 @@ describe("executeRun", () => {
 
   describe("with the egress proxy on", () => {
     const NETWORK = { network: { allow: ["api.test"] } };
-    const CREDENTIAL = mintEgressCredential(new Uint8Array(32).fill(1), {
-      class: "run",
-      runId: "0190a5f0-0000-7000-8000-000000000001",
-    });
     const RAISED: TaskOutcome = { ok: false, errorKind: "skill_raised", error: "boom" };
 
     it("sends the run's requests through it, and closes them when the task ends", async () => {

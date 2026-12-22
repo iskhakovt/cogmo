@@ -11,7 +11,7 @@ import {
 } from "../sandbox/index.js";
 import { abortable } from "../util/abortable.js";
 import { loggableError } from "../util/loggable-error.js";
-import { redactEgressCredentials } from "./egress/credential.js";
+import type { EgressGrant } from "./egress/container-egress.js";
 import { readSkillFile, type SkillsRepo } from "./skill-files.js";
 
 const log = logger.child({ component: "skills.deps" });
@@ -460,11 +460,8 @@ export interface EnsureVenvPopulatedOptions {
   timeoutMs?: number;
   /** Aborting it disposes the populate's exec. */
   signal?: AbortSignal;
-  /**
-   * The install's proxy variables, in the exec's own environment. Without
-   * them, it needs the session's network.
-   */
-  proxyEnv?: Readonly<Record<string, string>>;
+  /** The install's way out, in the exec's own environment. Without it, it needs the session's network. */
+  egress?: EgressGrant;
 }
 
 /**
@@ -523,7 +520,7 @@ export async function ensureVenvPopulated(
         ...DEPENDENCY_EXEC_OPTIONS,
         env: {
           ...DEPENDENCY_EXEC_OPTIONS.env,
-          ...(opts.proxyEnv && { ...PROXIED_UV_ENV, ...opts.proxyEnv }),
+          ...(opts.egress && { ...PROXIED_UV_ENV, ...opts.egress.proxyEnv }),
         },
         attachStdin: true,
         timeoutMs,
@@ -583,9 +580,7 @@ export async function ensureVenvPopulated(
     const stderr = stderrChunks.join("").trim();
     return err({
       kind: "populate_failed",
-      message:
-        (opts.proxyEnv ? redactEgressCredentials(stderr) : stderr) ||
-        `uv pip sync exited ${exitCode}`,
+      message: (opts.egress?.mask.text(stderr) ?? stderr) || `uv pip sync exited ${exitCode}`,
     });
   }
   return ok(undefined);
