@@ -5,6 +5,17 @@
  */
 
 import { readFileSync } from "node:fs";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
+import {
+  type CheckNamespaceDeps,
+  checkNamespace,
+  describeOtherNamespace,
+} from "../agent/cutover/check-namespace.js";
+import type {
+  NamespaceUnreadable,
+  RebuildNamespace,
+  TemporalUnusable,
+} from "../agent/cutover/record-rebuild.js";
 import { turnAttemptKeys } from "../agent/handle-message/attempt-keys.js";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -17,6 +28,7 @@ import {
 } from "../temporal/flow/define.js";
 import { createDispatcher, type Dispatcher, FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import { reconcileSchedules } from "../temporal/flow/schedules.js";
+import { readNamespaceContents } from "../temporal/namespace-contents.js";
 import { createPublisher } from "../temporal/publisher.js";
 import {
   describeTemporalTlsError,
@@ -28,6 +40,7 @@ import {
   productionWorkflowBundle,
   type TemporalWorkerOptions,
 } from "../temporal/worker.js";
+import { describeError } from "../util/describe-error.js";
 import {
   BOOT_PROBE_ATTEMPT_TIMEOUT_MS,
   BootCheckError,
@@ -37,8 +50,13 @@ import {
   type TemporalTarget,
 } from "./checks.js";
 
+/** A connection behind the boot check, and the id of the namespace it reaches. */
+export interface CheckedTemporal extends TemporalConnection {
+  namespaceId: string;
+}
+
 export interface Orchestration {
-  temporal: TemporalConnection;
+  temporal: CheckedTemporal;
   registry: FunctionRegistry;
   dispatcher: Dispatcher;
   /** What every module emits through. */
@@ -57,10 +75,10 @@ export interface OrchestrationTarget extends TemporalTarget {
 export async function connectOrchestration(
   target: OrchestrationTarget,
   context: BootProbeContext,
-): Promise<TemporalConnection> {
+): Promise<CheckedTemporal> {
   const tls = temporalTlsOptions(target.tls, readFileSync);
   if (tls.isErr()) throw new BootCheckError(describeTemporalTlsError(tls.error));
-  return checkTemporal(
+  const { connection: temporal, namespaceId } = await checkTemporal(
     {
       connect: () =>
         connectTemporal({
@@ -70,15 +88,20 @@ export async function connectOrchestration(
           logger,
         }),
       describeNamespace: async ({ connection }, namespace) => {
-        await connection.withDeadline(Date.now() + BOOT_PROBE_ATTEMPT_TIMEOUT_MS, () =>
-          connection.workflowService.describeNamespace({ namespace }),
+        const { namespaceInfo } = await connection.withDeadline(
+          Date.now() + BOOT_PROBE_ATTEMPT_TIMEOUT_MS,
+          () => connection.workflowService.describeNamespace({ namespace }),
         );
+        if (!namespaceInfo?.id) throw new Error("DescribeNamespace returned no namespace id");
+        return namespaceInfo.id;
       },
-      close: (temporal) => temporal.close(),
+      close: (opened) => opened.close(),
     },
     target,
     context,
   );
+  const { connection, client, namespace } = temporal;
+  return { connection, client, namespace, namespaceId, close: () => temporal.close() };
 }
 
 /** Where `cogmo serve` and the one-shot commands reach Temporal. */
@@ -97,7 +120,7 @@ export function temporalTarget(): OrchestrationTarget {
 }
 
 export function createOrchestration(
-  temporal: TemporalConnection,
+  temporal: CheckedTemporal,
   functions: ReadonlyArray<RegisteredFunction>,
 ): Orchestration {
   const registry = createRegistry(functions);
@@ -115,12 +138,21 @@ export function createOrchestration(
   };
 }
 
+/** Throw the boot's refusal when this database's work was handed to another namespace. */
+export async function refuseOtherNamespace(
+  handover: CheckNamespaceDeps,
+  { namespaceId }: Pick<CheckedTemporal, "namespaceId">,
+): Promise<void> {
+  const checked = await checkNamespace(handover, namespaceId);
+  if (checked.isErr()) throw new BootCheckError(describeOtherNamespace(checked.error));
+}
+
 /**
  * A one-shot command's Temporal connection: opened behind the boot check,
  * handed to `use`, and closed once `use` settles.
  */
 export async function withTemporalClient<T>(
-  use: (temporal: TemporalConnection) => Promise<T>,
+  use: (temporal: CheckedTemporal) => Promise<T>,
 ): Promise<T> {
   const temporal = await connectOrchestration(temporalTarget(), independentProbeContext());
   try {
@@ -131,16 +163,58 @@ export async function withTemporalClient<T>(
 }
 
 /**
+ * The namespace `cogmo temporal rebuild` is connected to. A frontend can
+ * describe a namespace seconds before it serves it, so a count can fail there.
+ */
+export function rebuildNamespace(temporal: CheckedTemporal): RebuildNamespace {
+  return {
+    id: temporal.namespaceId,
+    contents: async () =>
+      ResultAsync.fromPromise(
+        readNamespaceContents(temporal, BOOT_PROBE_ATTEMPT_TIMEOUT_MS),
+        (error): NamespaceUnreadable => ({
+          kind: "namespace_unreadable",
+          reason: describeError(error),
+        }),
+      ),
+  };
+}
+
+/** {@link withTemporalClient} for `cogmo temporal rebuild`, the boot check's refusal as a value. */
+export async function withRebuildNamespace<T>(
+  use: (namespace: RebuildNamespace) => Promise<T>,
+): Promise<Result<T, TemporalUnusable>> {
+  const connected = await connectOrchestration(temporalTarget(), independentProbeContext()).then(
+    (temporal) => ok(temporal),
+    (error: unknown) => {
+      if (!(error instanceof BootCheckError)) throw error;
+      return err({ kind: "temporal_unusable" as const, reason: error.message });
+    },
+  );
+  if (connected.isErr()) return err(connected.error);
+  const temporal = connected.value;
+  try {
+    return ok(await use(rebuildNamespace(temporal)));
+  } finally {
+    await temporal.close();
+  }
+}
+
+/**
  * A one-shot command's publisher over `functions`, on a connection that closes
- * once `publish` settles: `publish` must await every send it starts.
+ * once `publish` settles: `publish` must await every send it starts. A namespace
+ * this database's work wasn't handed to is refused ({@link refuseOtherNamespace}),
+ * so nothing starts in one that waits for its rebuild.
  */
 export async function withPublisher(
+  handover: CheckNamespaceDeps,
   functions: ReadonlyArray<RegisteredFunction>,
   publish: (publisher: EventPublisher) => Promise<void>,
 ): Promise<void> {
-  await withTemporalClient((temporal) =>
-    publish(createOrchestration(temporal, functions).publisher),
-  );
+  await withTemporalClient(async (temporal) => {
+    await refuseOtherNamespace(handover, temporal);
+    await publish(createOrchestration(temporal, functions).publisher);
+  });
 }
 
 /** The in-process worker, running. */

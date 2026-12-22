@@ -20,7 +20,7 @@
  * First run pulls images + applies migrations. Subsequent runs reuse existing containers.
  * Ctrl+C stops the backend + web; containers keep running (reuse). Use `docker stop` to kill them.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Network } from "testcontainers";
@@ -59,7 +59,8 @@ async function main() {
   const [pg, rfs, tmp] = await Promise.all([
     startWithProgress("Postgres", () => c.postgres(network).withReuse().start()),
     startWithProgress("RustFS", () => c.rustfs(network).withReuse().start()),
-    // The dev server keeps its state in memory: recreating the container drops it.
+    // The dev server keeps its state in memory: a restart drops it, and the
+    // rebuild below re-arms the work from Postgres.
     startWithProgress("Temporal", () => c.temporal([TEMPORAL_NAMESPACE]).withReuse().start()),
   ]);
 
@@ -167,6 +168,15 @@ async function main() {
     S3_BUCKET: "cogmo-files",
     S3_REGION: "us-east-1",
   };
+
+  // A restarted Temporal container is a new, empty namespace, which `serve`
+  // refuses until a rebuild is recorded. With nothing to replace the command
+  // refuses and writes nothing, so its exit code and stderr are ignored;
+  // `serve` reports whatever is still wrong.
+  spawnSync("tsx", ["src/main.ts", "temporal", "rebuild"], {
+    stdio: ["ignore", "inherit", "ignore"],
+    env: envVars,
+  });
 
   // Write the resolved infra URLs to a sidecar env file so other dev tools
   // (e.g. `pnpm console`, ad-hoc `tsx --env-file=.dev/env scripts/foo.ts`)

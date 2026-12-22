@@ -4,7 +4,6 @@
 
 ### Orchestration (design/orchestration-temporal.md)
 
-- [ ] `p1` Rebuild orchestration from an empty Temporal, before the major ships: [design/temporal-rebuild.md](design/temporal-rebuild.md) → Build order, item 2: the migration, the boot's check, the command, the reconciler's delivery scan and the `cutover_abandoned` text.
 - [ ] `p2` Have `cogmo pipeline resume` post a new gate keyboard, its taps keyed by waiter: a tap whose resolution runs out of attempts has cleared its buttons, and the same decision keeps its event id, so the gate can only wait for its timeout ([design/stage-workflow.md](design/stage-workflow.md) → Failure modes).
 - [ ] `p3` Keep a turn paused through a database outage: `pauseTurn`, `resumeTurn` and the flag read at a pause entry or wake run outside the pausing catch, so one out of attempts fails the turn before its 24-hour ceiling (design/turn-workflow.md → failure modes). Give those calls the Fail write's unlimited retry, or pause on their exhaustion.
 - [ ] `p3` Bound the shared Postgres pool: `apps/server/src/db/index.ts` sets no `queue_timeout` or `query_timeout`, so a stalled acquisition or query never ends by itself. A use case that gives up at a deadline (the turn control senders) leaves that work running, and every activity's read can outlast its attempt. Pick limits above the longest legitimate statement and check what each exit write's own bound expects.

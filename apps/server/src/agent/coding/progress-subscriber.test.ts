@@ -182,12 +182,16 @@ describe("startCodingProgressSubscriber", () => {
 
     it("renders a task that already failed", async () => {
       const { bot } = start({
-        snapshot: { ...PLANNING, status: "failed", failure: "The upgrade abandoned the run" },
+        snapshot: {
+          ...PLANNING,
+          status: "failed",
+          failure: "An upgrade or a recovery abandoned the run",
+        },
       });
       await tick();
 
       expect(expectDefined(bot.sent[0], "snapshot send").text).toContain(
-        "The upgrade abandoned the run",
+        "An upgrade or a recovery abandoned the run",
       );
     });
 

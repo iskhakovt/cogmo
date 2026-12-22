@@ -1,8 +1,9 @@
 /**
  * The fence of a handover's steps (design/temporal-rebuild.md → The steps).
  * The bootstrap lock dies with its connection, and another boot can then
- * finish the handover and serve while this one runs on, so every write reads
- * the handover's row first and stops this boot once it has left `rearming`.
+ * finish the handover and serve, or a rebuild supersede it, while this one runs
+ * on, so every write reads the handover's row first and stops this boot once it
+ * has left `rearming`.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -47,7 +48,7 @@ export async function behindHandoverFence<T>(
   const hold = async (tx: Transaction): Promise<void> => {
     match(await deps.store.shareCutoverStatus(tx, handoverId))
       .with("rearming", () => undefined)
-      .with("done", (status) => {
+      .with("done", "superseded", (status) => {
         moved = status;
         throw stop;
       })
