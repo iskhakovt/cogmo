@@ -121,7 +121,7 @@ interface OperatorFeatures {
 }
 ```
 
-`createOperator(core, features)` reads the bag once. For `coding`, `skills`, `pipelines` and `mcp` an absent feature yields a namespace stub: every `Result`-returning method returns `feature_disabled`; `mcp.toolBudget` becomes `Result`-returning in slice 2, and `summary.mcp` keeps its explicit `null` for "not wired". `evolution` and `compaction` gate one method each (`triggerReflection`, `compact`): the evolution read methods stay available without a reflection trigger, as today, and `compact` lives on a namespace whose other methods need no feature. Core deps (`runInTx`, `agentStore`, `transportStore`, the `EventPublisher`) are required. `Transport` keeps `sessionReceive`, `idleTimeoutMs`, `defaultProfileId`, `attachments` as its own config; nothing optional remains on it.
+`createOperator(core, features)` reads the bag once. For `coding`, `skills`, `pipelines` and `mcp` an absent feature yields a namespace stub: every `Result`-returning method returns `feature_disabled`; `mcp.toolBudget` becomes `Result`-returning in slice 2, and `summary.mcp` keeps its explicit `null` for "not wired". `evolution` and `compaction` gate one method each (`triggerReflection`, `compact`): the evolution read methods stay available without a reflection trigger, as today, and `compact` lives on a namespace whose other methods need no feature. Core deps (`runInTx`, `agentStore`, `transportStore`, the `EventPublisher`, the owed-event store and its relay) are required. `Transport` keeps `sessionReceive`, `idleTimeoutMs`, `defaultProfileId`, `attachments` as its own config; nothing optional remains on it.
 
 ### Namespace rule `[proposed]`
 
@@ -156,7 +156,7 @@ A namespace method validates its id arguments (`invalid_id`), calls one use case
 12. **Test factories.** `mockTransport*` is used directly in 15 files (41 call sites) and by 18 more through `telegram/{harness,command-fixtures}.ts`. The factory gets an `Operator` twin; the churn lands with the signature change (slice 2), not the split.
 13. **Identity resolution is mode-agnostic** (`resolveIdentity` tries the wildcard row first regardless of channel mode; no CHECK ties `is_wildcard` to the mode). `transport.identify` queries only the channel mode's row type, with a red-first test for the stray-wildcard case.
 14. **`transport/command-service.ts`** is a second control-command surface with no production caller. Slice 3 deletes it.
-15. **The event port.** `EventPublisher` (`src/temporal/event-publisher.ts`) is what slice 1's cooldown and coding/pipelines rows emit through.
+15. **The event port.** `EventPublisher` (`src/temporal/event-publisher.ts`) is what slice 1's cooldown and pipelines rows emit through. Coding's plan approval and `conversations.repair`'s resume record an owed event in the transition's transaction instead ([owed-events.md](owed-events.md)).
 
 ## Migration plan
 
@@ -178,8 +178,8 @@ No interface change. Each PR hoists one namespace's methods into `(deps, args)` 
 | `repos` | `agent/coding/{clone-repo,add-repo,remove-repo}.ts` | URL validation and `--` (gap 9, red-first test). `runGit` stays where it is. |
 | `profiles` | `agent/profile/{create,update,delete,set-class}-profile.ts`; `agent/conversation/clear-cooldown.ts` | Gap 7; the clear use case is shared with `conversations`. Needs `EventPublisher`. `delete`'s count-then-delete lives in the store and is a separate fix, not this plan. |
 | `conversations` | `agent/conversation/{summarize-conversation-state,set-alias,set-profile,repair-conversation,set-voice-mode,compact-conversation-for-user}.ts` | Gap 8; `setProfile`/`repair` reuse `clear-cooldown`. `compactionFailureReason` moves as is. |
-| `coding` | `agent/coding/{approve-plan,cancel-task}.ts` | Ownership + conditional transition + emit, through `EventPublisher`. Keeps returning `identity_rejected` until slice 2 swaps it. |
-| `pipelines` | `agent/pipeline/resolve-gate-for-user.ts` | Gate-token check + emit. Same note. |
+| `coding` | `agent/coding/{approve-plan,cancel-task}.ts` | Ownership + conditional transition; the approval's event stays owed in the transition's transaction. Keeps returning `identity_rejected` until slice 2 swaps it. |
+| `pipelines` | `agent/pipeline/resolve-gate-for-user.ts` | Gate-token check + emit through `EventPublisher`. Returns `identity_rejected` until slice 2, as `coding` does. |
 | `scheduling` | `agent/scheduling/{list,remove,…}-scheduled-task.ts` | Ownership and the id guard move; the guard becomes the shared `invalid_id` in slice 2. |
 | `evolution`, `compartments` | `agent/evolution/*`, `agent/core-memory/*` | Store-direct today. |
 | `skills`, `mcp` | `skills/deploy/approve.ts` (`approveDeploy`, `denyDeploy`) and `enableSkill` on the runner already exist; `mcp/parse-server-config.ts` | Only the MCP config parse is logic; the registry already returns `Result`s, so the `mcp` namespace mostly loses its disabled checks. |
@@ -209,5 +209,5 @@ Still one facade. `principal.ts` with the class and `resolvePrincipal` (`ownerPr
 
 - **Scope creep in slice 1.** Each PR hoists one namespace and changes behaviour only where the table says. The store-level fixes the review found (`profiles.delete`, keyed inbound insert) are separate PRs.
 - **Contract break for the SPA and Telegram renderers.** `feature_disabled`, `invalid_id` and the rename change `data.code` values both re-narrow on. Each lands with its consumers in the same PR; the parity assert catches a missed mirror.
-- **Idempotent emits.** The hoisted coding, pipeline and cooldown emits run outside any workflow and must keep their event names and idempotency ids; a unit assertion on the sent event's name and `id` is the gate.
+- **Idempotent emits.** The hoisted pipeline and cooldown emits and the coding approval's owed event are made outside any workflow and must keep their event names and idempotency ids; a unit assertion on the sent event's name and `id` is the gate.
 - **A half-moved tree.** Slice 3 is a large mechanical diff and is one PR, opened and merged the same day.

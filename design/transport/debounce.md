@@ -6,7 +6,7 @@ User sends rapid messages: "hey" / "can you check" / "my calendar". Without debo
 
 ## Design
 
-The debounce router is a debounce window per conversation on the flow layer ([orchestration-temporal.md → Debounce window](../orchestration-temporal.md#debounce-window)), over `inbound/arrived`, with no order: an inbound's UUIDv7 is allocated before its row commits, so an arrival with a lower id than the last fire's can be the only one owed a wake. Every arrival restarts the window, whatever its id. Once the conversation has been quiet for the period, or the ceiling has passed since the window's first arrival, the window starts one `debounceRouterWorkflow` run with its last arrival, and the run emits `inbound/ready` to the orchestrator (`handle-message`). The adapter only says "message arrived"; the window decides when the turn starts.
+The debounce router is a debounce window per conversation on the flow layer ([orchestration-temporal.md → Debounce window](../orchestration-temporal.md#debounce-window)), over `inbound/arrived`, with no order: an inbound's UUIDv7 is allocated before its row commits, so an arrival with a lower id than the last fire's can be the only one owed a wake. Every arrival restarts the window, whatever its id. Once the conversation has been quiet for the period, or the ceiling has passed since the window's first arrival, the window starts one `debounceRouterWorkflow` run with its last arrival, and the run emits `inbound/ready`, from which `route-wake` starts the turn. The adapter only says "message arrived"; the window decides when the turn starts.
 
 ```typescript
 defineFunction({
@@ -27,14 +27,14 @@ defineFunction({
 | A run | `debounce-router:<window's first run id>:<n>`, the window's `n`th fire, started `REJECT_DUPLICATE` |
 | Its wake | `inbound/ready`, `origin: window`, id `<run id>:emit-ready` |
 
-The run reads its trigger in the `newestInboundTrigger` activity ([The window's trigger](#the-windows-trigger)), then emits through the `emit` activity, which publishes to both engines. Its history holds ids only.
+The run reads its trigger in the `newestInboundTrigger` activity ([The window's trigger](#the-windows-trigger)), then emits through the `emit` activity. Its history holds ids only.
 
 ### Events
 
 | Event | Payload | Emitted by | Consumed by |
 |-|-|-|-|
 | `inbound/arrived` | conversationId, inboundMessageId; id `inbound-arrived-<inboundMessageId>` | The inbound edge and a scheduled fire, owed in the committing transaction ([owed-events.md](../owed-events.md)) | The debounce router's window; the idle timer's cancel |
-| `inbound/ready` | conversationId, triggerInboundId (nullable), origin (`window`, `settlement`; absent reads as `window`), turnId (a settlement wake's) | The router's run; a turn's Complete (settlement wake, [turn-batching.md](../turn-batching.md#admission)) | handle-message |
+| `inbound/ready` | conversationId, triggerInboundId (nullable), origin (`window`, `settlement`, `cooldown_lapse`; absent reads as `window`), turnId (a settlement wake's) | The router's run; a turn's settlement ([turn-batching.md](../turn-batching.md#admission)); a cooldown's lapse | `route-wake`, which defers the rows to a held turn or records an owed `turn/wake`, the trigger of `handle-message` ([turn-workflow.md → Routing a wake](../turn-workflow.md#routing-a-wake)) |
 | `response/ready` | conversationId, messageId | orchestrator | the idle timer |
 
 ### Debounce Config
@@ -57,11 +57,11 @@ interface DebounceConfig {
 
 Any period is honoured, sub-second ones included.
 
-What happens to a message that arrives while a turn runs is the busy policy, `TURN_BUSY_POLICY` ([turn-batching.md → Busy policy](../turn-batching.md#busy-policy)): `queue`, the default and the only value before plan slice 6. Boot refuses a set `DEBOUNCE_RESUME_POLICY`, naming each old value's replacement.
+What happens to a message that arrives while a turn runs is the busy policy, `TURN_BUSY_POLICY` ([turn-batching.md → Busy policy](../turn-batching.md#busy-policy)): `queue`, the default, or `interrupt`, which also stops the running turn at its next safe point. Boot refuses a set `DEBOUNCE_RESUME_POLICY`, naming each old value's replacement.
 
 ### handle-message (orchestrator)
 
-This single function runs a turn end to end: admit a batch, run the agent, persist the response, emit delivery events. It runs on the `conversation-turn` lane, one job at a time per conversation in arrival order, shared with `pipeline-stage-runner`: a chat turn or a pipeline stage runs to its end before the next starts (`conversationTurnLane`, `src/agent/turn-functions.ts`).
+This single function runs a turn end to end: admit a batch, run the agent, persist the response, deliver it. It runs on the `conversation-turn` lane, one job at a time per conversation in arrival order, shared with `pipeline-stage-runner`: a chat turn or a pipeline stage runs to its end before the next starts (`conversationTurnLane`, `src/agent/turn-functions.ts`).
 
 Admission decides in one transaction whether the wake opens a turn and which pending rows it claims, with explicit outcomes: `admitted`, `none` (nothing the wake may admit is pending), `deferred` (a turn is open and takes the rows for its settlement wake) and `cooldown`. Membership is explicit: the turn's `turns` row names its rows, so a row is answered once whatever order ids commit in ([turn-batching.md → Admission](../turn-batching.md#admission)). Nothing runs after the reply for messages that arrived during the turn: their own wakes, queued behind the turn or woken by its Complete, admit them.
 
@@ -164,7 +164,7 @@ A turn that fails returns its rows to `pending` and arms the cooldown (the turn'
 
 ## response/ready
 
-The orchestrator emits `response/ready { conversationId, messageId }` after persisting the assistant response. This event is consumed by the respond function. See [response-routing.md](response-routing.md) for delivery routing details.
+The orchestrator emits `response/ready { conversationId, messageId }` after persisting and delivering the assistant response. The idle timer consumes it; it delivers nothing ([response-routing.md](response-routing.md)).
 
 ## What Drives the Two-Table Design
 

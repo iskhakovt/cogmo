@@ -132,7 +132,7 @@ Three tiers of LLM calls:
 
 ### Claude Agent SDK (not raw `claude -p`)
 
-Reference: `claude-code-telegram` (deployed on nucleus as `@nucleus_claude_bot`) uses `claude-agent-sdk` Python SDK, which drives the Claude Code CLI as a subprocess. The SDK provides:
+Reference: `claude-code-telegram` uses `claude-agent-sdk` Python SDK, which drives the Claude Code CLI as a subprocess. The SDK provides:
 - Session resumption (multi-turn via `options.resume = session_id`)
 - Streaming (real-time `AssistantMessage`, `ToolUseBlock`, `ResultMessage`)
 - Tool permission callbacks (`can_use_tool` for security gating)

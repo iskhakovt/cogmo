@@ -25,9 +25,9 @@ Use Vitest (fast, native TS, ESM). Test what's deterministic:
 | Adapter modules | Setup, deliver, inbound handling | Mock Transport, use shared test factories |
 | Prompt assembly | System prompt + rules + memories | Mock AgentStore |
 | Transport | Session resolution, emit, conversation creation | Mock stores |
-| Respond | Message loading, session filtering, delivery | Mock stores + adapter |
+| Delivery | Target resolution, rendering, a send per session | Mock stores + adapter |
 
-Shared test factories in `src/test/factories.ts` — `mockAgentStore()`, `mockTransportStore()`, `mockTransport()`, `mockAdapter()`, `mockStep()`, etc.
+Shared test factories in `src/test/factories.ts` — `mockAgentStore()`, `mockTransportStore()`, `mockTransport()`, `mockAdapter()`, etc.
 
 **Mock lifecycle:** `clearMocks` is on — Vitest 5's default, which `vitest.config.ts` inherits rather than declares. Vitest calls `.mockClear()` on every spy before each test. Call history (`mock.calls`, `mock.results`, `mock.instances`) resets; implementations and queued `*Once` values set outside the test do not. So a `beforeAll` that installs a `mockResolvedValue` keeps working, while an assertion that counts calls accumulated by an earlier test in the same file will not — count within the test that makes the calls. Dropping an implementation still needs an explicit `mockReset()`, and un-installing a `vi.spyOn` needs `mockRestore()` — `restoreMocks` is off.
 

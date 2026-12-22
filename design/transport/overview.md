@@ -96,7 +96,7 @@ See [identity.md](identity.md) — identity modes (`fixed`, `mapped`, `create`),
 **Routing layer:**
 
 - **Reads:** `channel_sessions` (resolve delivery targets), `inbound_messages` (source routing)
-- **Writes:** none — emits `outbound/deliver` events
+- **Writes:** none — calls the adapters
 
 **Agent side (orchestrator):**
 
@@ -104,14 +104,14 @@ See [identity.md](identity.md) — identity modes (`fixed`, `mapped`, `create`),
 - **Reads:** `inbound_messages` (to build turn), `messages` (history)
 - **Never touches:** `channel_sessions`, `channels`, `user_identities`
 
-Sequential handoff — channel side is done writing before orchestrator reads. The event bus is the boundary.
+Sequential handoff — channel side is done writing before orchestrator reads. The `Transport` and `Adapter` interfaces are the boundary.
 
 ## Inbound Flow
 
 1. Channel adapter receives raw platform input (webhook, polling, stdin)
 2. Normalize: strip @mention, resolve platform refs, convert entities to markdown
 3. Resolve or create session via `transport.resolveSession()` / `transport.createConversation()` (identity resolved internally)
-4. Emit via `transport.emit(sessionId, content: InboundContent)` — persists inbound message + emits `inbound/arrived`
+4. Emit via `transport.emit(sessionId, content: InboundContent)` — persists the inbound message and owes `inbound/arrived` in one transaction ([owed-events.md](../owed-events.md))
 
 **Control commands** (`/start`, `/new`, `/sessions`, `/resume`, `/name`, `/end`, `/profile`, `/model`, `/cancel`) intercepted by adapter before step 2. No persist, no event, no LLM call — they call `Transport` admin methods directly (or adapter-local state for interactive dialogs like `/profile new|edit` and its `/cancel`). See [sessions.md](sessions.md), [adapters.md](adapters.md), and [telegram.md](telegram.md) for the canonical command table.
 
@@ -119,7 +119,7 @@ Sequential handoff — channel side is done writing before orchestrator reads. T
 
 Shared core — same for all platforms. The agent never knows which platform the message came from.
 
-1. Receive `inbound/ready` event (from debounce layer)
+1. Receive `turn/wake`, which `route-wake` records for an `inbound/ready` (from the debounce layer) that needs a turn ([turn-workflow.md → Routing a wake](../turn-workflow.md#routing-a-wake))
 2. Admit the conversation's `pending` inbound rows into a `turns` row, or defer them to the open turn, or claim nothing in cooldown — one transaction behind the conversation write ([turn-batching.md → Admission](../turn-batching.md#admission))
 3. Read the conversation's current `profile_id`; resolve `profile.model`. This is the snapshot used for the entire turn.
 4. Batch the turn's rows into one user `messages` row (set `lastInboundMessageId` = max inbound ID; stamp `profile_id` + `model` from the turn snapshot) and record it as the turn's `user_message_id`
@@ -137,12 +137,12 @@ Four boundary events connect adapters to the agent pipeline. The debounce window
 
 | Event | Payload | Emitter | Consumers |
 |-|-|-|-|
-| `inbound/arrived` | conversationId, inboundMessageId | Adapter | Debounce layer |
-| `inbound/ready` | conversationId, triggerInboundId (nullable) | Debounce layer | Orchestrator |
-| `response/ready` | conversationId, messageId | Orchestrator | Router |
-| `outbound/deliver` | messageId, channelSessionId, channelId, platformAddress | Router | Per-channel adapters |
+| `inbound/arrived` | conversationId, inboundMessageId | Adapter | Debounce layer; the idle timer's cancel |
+| `inbound/ready` | conversationId, triggerInboundId (nullable), origin | Debounce layer; a settled turn; a lapsed cooldown | `route-wake` |
+| `turn/wake` | conversationId, wakeEventId, origin, triggerInboundId (nullable) | `route-wake` | Orchestrator |
+| `response/ready` | conversationId, messageId | Orchestrator | Idle timer |
 
-Events carry minimal data — IDs and routing info. Consumers derive what they need from their own tables.
+Events carry IDs only. Consumers derive what they need from their own tables.
 
 `inbound_messages` exists because of debounce. Without debounce, every inbound message IS a conversation turn — one table suffices. With debounce, raw messages need a staging area before batching into turns. See [debounce.md](debounce.md) for the full design.
 
@@ -178,32 +178,9 @@ No join table, no FK from inbound to messages. Both tables stay immutable (inser
 
 **Why ID cursor over timestamp?** Monotonic UUIDv7, no clock skew, no precision edge cases. Same pattern as Kafka offsets and Stripe settlement cursors.
 
-## Response Routing
+## Response Routing and Streaming
 
-`response/ready → {routing logic} → outbound/deliver per session`. A single channel-agnostic router resolves targets and emits delivery events. Per-channel adapters handle their own deliveries. See [response-routing.md](response-routing.md).
-
-## Streaming `[proposed]`
-
-Real-time token delivery for streaming-capable channels (Web UI). Batch channels (Telegram, Slack) receive the complete message via `outbound/deliver` after persist.
-
-Routing targets are computable BEFORE the response exists — conversationId, source sessions, lastInbound session, `receive: "all"` sessions are all known at turn start. This enables pre-evaluated routing: determine WHERE to deliver, then stream content to streaming targets while the LLM generates.
-
-```
-1. Load inbound messages, build user turn (existing)
-2. Pre-evaluate routing targets → partition into streaming vs batch
-3. Start LLM call (stream: true)
-4. For each chunk: push to streaming targets (in-memory EventEmitter → SSE)
-5. On completion:
-   a. Persist assistant message
-   b. Emit response/ready (always — canonical completion signal)
-   c. Respond function → outbound/deliver for ALL targets
-      - Streaming targets: deliver() sends messageId (content already streamed)
-      - Batch targets: deliver() sends full message content
-```
-
-Streaming happens INSIDE the orchestrator. The EventEmitter is in-process — the SSE handler listens and pushes to the browser. Zero additional infrastructure.
-
-For v0 (Telegram only): no streaming needed. Batch delivery only.
+The turn streams to the target sessions while the model answers and, once the reply is persisted, sends each session what its stream didn't cover. One channel-agnostic `DeliveryRouter` resolves the targets and calls the adapters; no event carries a delivery. See [response-routing.md](response-routing.md) and [streaming.md](streaming.md).
 
 ## Channels
 
@@ -275,4 +252,3 @@ Agent returns markdown text. Adapters handle platform-specific rendering. No ric
 | Question | Status |
 |-|-|
 | Inbound message retention | Not designed — when to delete after Observer extraction |
-| Observer trigger mechanism | Not designed |

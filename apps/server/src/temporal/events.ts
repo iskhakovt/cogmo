@@ -4,9 +4,9 @@ import { eventType } from "./event-type.js";
 
 /**
  * Fired when an adapter has persisted an inbound message.
- * The orchestrator (handle-message) listens for this.
+ * It arrives in the debounce router's window and cancels the idle timer.
  * Adapter has already resolved the session and persisted the inbound —
- * the orchestrator receives IDs, not raw content.
+ * the event carries IDs, not raw content.
  */
 export const inboundArrived = eventType("inbound/arrived", {
   schema: z.object({
