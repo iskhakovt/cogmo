@@ -393,10 +393,11 @@ export class ContainerSkillWorker {
     });
 
     const readyDeadline = timeoutSignal(SUPERVISOR_READY_TIMEOUT_MS);
+    let launch: Promise<ExecStreamingHandle> | undefined;
     let exec: ExecStreamingHandle;
     try {
       opts.signal?.throwIfAborted();
-      const launch = session.execStreaming([...SUPERVISOR_CMD], { attachStdin: true });
+      launch = session.execStreaming([...SUPERVISOR_CMD], { attachStdin: true });
       exec = await abortable(
         launch,
         opts.signal ? AbortSignal.any([opts.signal, readyDeadline]) : readyDeadline,
@@ -410,6 +411,8 @@ export class ContainerSkillWorker {
           "session.delete failed while cleaning up after failed exec",
         );
       });
+      // A launch given up may still settle, and a failed delete leaves its supervisor running.
+      void launch?.then((late) => late.dispose()).catch(() => {});
       throw e;
     }
     if (!exec.stdin) {

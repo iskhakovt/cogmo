@@ -1343,16 +1343,18 @@ class Input(BaseModel):
     try {
       const { run, populates, live } = idnaRuns(depsCacheVolumeName, IDNA_HOST_BODY);
 
-      // Two workers miss one lockfile at once: each installs, one publishes.
+      // Two workers miss one lockfile at once: each installs and one publishes,
+      // unless one is done before the other looks.
       const both = await Promise.all([run(), run()]);
       expect(both).toEqual([
         expect.objectContaining({ ok: true, output: expect.objectContaining({ version: "3.10" }) }),
         expect.objectContaining({ ok: true, output: expect.objectContaining({ version: "3.10" }) }),
       ]);
-      expect(populates).toHaveLength(2);
+      const installed = populates.length;
+      expect([1, 2]).toContain(installed);
 
       expect(await run()).toMatchObject({ ok: true, output: { version: "3.10" } });
-      expect(populates).toHaveLength(2);
+      expect(populates).toHaveLength(installed);
 
       // The last hit's: its own worker alone mounts the volume.
       expect(live).toHaveLength(3);

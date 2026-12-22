@@ -609,13 +609,17 @@ export async function ensureVenvPopulated(
     ({ exitCode } = await handle.wait());
   } catch (e) {
     return failed("transport_failed", e instanceof Error ? e.message : String(e));
+  } finally {
+    // A wait given up may leave the script running. Stopped before its caller
+    // deletes the session, it writes nothing more should that delete fail.
+    await handle.dispose().catch(() => {});
   }
   if (streamError) {
     return failed("transport_failed", `stream error: ${streamError.message}`);
   }
   if (exitCode !== 0) {
     const stderr = stderrChunks.join("").trim();
-    return failed("populate_failed", stderr || `uv pip sync exited ${exitCode}`);
+    return failed("populate_failed", stderr || `the populate script exited ${exitCode}`);
   }
   return ok(undefined);
 }

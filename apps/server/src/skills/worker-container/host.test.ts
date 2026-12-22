@@ -201,7 +201,14 @@ describe("runOnContainer", () => {
     expect(taskInvoke?.isolation).toBe("recycle");
   });
 
-  it("computes expiresAt from wallClockS + reaper backstop", async () => {
+  it.each([
+    ["wallClockS + the reaper backstop", undefined, 40_000],
+    [
+      "an install's time too, for a task with dependencies",
+      { lockfileHash: "a".repeat(64), lockfileContents: "idna==3.10\n" },
+      280_000,
+    ],
+  ])("computes expiresAt from %s", async (_name, deps, expectedMs) => {
     const bundle = buildFakeSandbox();
     autoRespond(bundle, { ok: true, output: null });
     const before = Date.now();
@@ -218,6 +225,7 @@ describe("runOnContainer", () => {
       ctxHandler: noopCtx,
       dispatch: sendingGate(),
       wallClockS: 10,
+      ...(deps && { deps }),
     });
 
     expect(bundle.sandbox.create).toHaveBeenCalledWith(
@@ -227,10 +235,9 @@ describe("runOnContainer", () => {
     );
     const expiresAt = (bundle.sandbox.create as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]
       .expiresAt as Date;
-    // wallClockS=10 + REAPER_BACKSTOP_S=30 = 40s from "before".
     const ttlMs = expiresAt.getTime() - before;
-    expect(ttlMs).toBeGreaterThanOrEqual(40_000);
-    expect(ttlMs).toBeLessThan(45_000);
+    expect(ttlMs).toBeGreaterThanOrEqual(expectedMs);
+    expect(ttlMs).toBeLessThan(expectedMs + 5_000);
   });
 
   it("disposes worker even when invoke fails", async () => {
