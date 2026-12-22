@@ -193,8 +193,8 @@ describe("createCodingService", () => {
   });
 
   it("recovers the original task when a keyed submission is retried, owing its start once", async () => {
-    // `delegate` runs inside the tool's durable step, so a death between the
-    // row committing and the step result being recorded re-runs the body.
+    // `delegate` runs inside the tool's activity, so a death between the
+    // row committing and the activity's result being recorded can re-run the body.
     await seedRepo("cogmo", 1);
     const relay = fakeRelay();
     const svc = service(relay);
