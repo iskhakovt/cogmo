@@ -135,7 +135,7 @@ describe("the skills egress proxy in a deployment", () => {
     expect(await egress.run.healthy()).toBe(false);
     expect(await live()).toBeNull();
 
-    listener = egress.listen();
+    listener = egress.listen(await runInTx((tx) => serveStore.insertInstance(tx)));
     await expect.poll(() => listener.state(), { timeout: 20_000 }).toEqual({ kind: "listening" });
     expect(await egress.run.healthy()).toBe(true);
     expect(await live()).not.toBeNull();

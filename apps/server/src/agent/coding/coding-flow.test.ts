@@ -20,6 +20,7 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import { codingAuthSecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import { DirectAppendQueue } from "../../transport/direct/append-queue.js";
 import { DirectReplySignal } from "../../transport/direct/reply-signal.js";
 import { createTransport } from "../../transport/transport.js";
@@ -86,7 +87,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
-  instanceId = (await tx((trx) => sandboxStore.insertInstance(trx, { host: "test", pid: 1 }))).id;
+  instanceId = (await tx((trx) => insertSandboxInstance(trx, { host: "test", pid: 1 }))).id;
 });
 
 /** The one repo every test in this file delegates against. */

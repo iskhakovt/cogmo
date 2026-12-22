@@ -48,7 +48,7 @@ Tables are documented in the design doc that owns their domain:
 | `boundary_pending` | [transport/sessions.md](transport/sessions.md#schema) → Boundary Hold | Open resume / start-fresh prompts; `boundary-janitor` scans `expires_at`. |
 | `coding_repos` | [coding-delegation.md](coding-delegation.md#task-model-confirmed-slice-1--coding_repos--coding_tasks-with-the-slice-1-column-set-conversation_id-added-to-track-triggering-conversation) → Task Model | Repos registered for coding delegation: remote, verify command, budget caps. |
 | `coding_tasks` | [coding-delegation.md](coding-delegation.md#task-model-confirmed-slice-1--coding_repos--coding_tasks-with-the-slice-1-column-set-conversation_id-added-to-track-triggering-conversation) → Task Model, [Task lifecycle](coding-delegation.md#task-lifecycle-confirmed) | One coding task: `status` lifecycle, worktree assignment, CLI session, PR metadata, idempotency key. |
-| `cogmo_instances` | [sandbox.md](sandbox.md#data-model-confirmed) | One row per process running the sandbox; containers' lineage root, closed on shutdown or by the next boot's reconcile. |
+| `cogmo_instances` | [sandbox.md](sandbox.md#data-model-confirmed) | One row per sandbox client a process builds; containers' lineage root, closed on shutdown or by the next boot's reconcile. |
 | `containers` | [sandbox.md](sandbox.md#data-model-confirmed) | Local-Docker task containers and their children: lineage (`parent_id`, `root_task_id`, `depth`), limits, TTL, `status` with a reaped reason. |
 | `networks`, `volumes` | [sandbox.md](sandbox.md#data-model-confirmed) | Docker networks and volumes the proxy creates for a task, with the containers' lineage columns and a `created` / `reaped` status. |
 | `mcp_servers` | [integrations/mcp.md](integrations/mcp.md#mcp_servers-confirmed) | MCP server configs: name, config JSONB (transport inside it), enabled, approval status. |
@@ -61,7 +61,7 @@ Tables are documented in the design doc that owns their domain:
 | `skills_repo_layout` | [skills.md](skills.md#data-model-confirmed), [Per-skill structure](skills.md#per-skill-structure) | Singleton record of the commit that moved skills to `skills/<name>/`. |
 | `skill_egress` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Audit | One row per request through the skills egress proxy: destination without its query, size, status, outcome and why it failed. |
 | `egress_ca_generations` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → CA rotation | The generations of the CA the egress proxy signs with; each key is in a `secrets` row. |
-| `serve_instances`, `serve_heartbeats` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Listener state | A `cogmo serve` process, and the state of its egress listener with a 30 s heartbeat. |
+| `serve_instances`, `serve_heartbeats` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Listener state | A `cogmo serve` process, or a CLI one that builds a sandbox client; and the state of a serve's egress listener with a 30 s heartbeat. |
 | `web_sessions` | [web-ui.md](web-ui.md#auth-and-bind) | Web UI sessions, keyed by the SHA-256 of the opaque cookie token. |
 
 ## New Tables (Setup Infrastructure) `[confirmed]`

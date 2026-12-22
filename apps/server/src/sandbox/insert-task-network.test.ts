@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { Database, Transactor } from "../db/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerFacade, DockerNetwork } from "./docker-facade.js";
 import { insertTaskNetwork } from "./insert-task-network.js";
 import type { NetworkRecord } from "./proxy/index.js";
@@ -52,7 +53,7 @@ function listedIds(filters: unknown): string[] {
 
 /** A record of `dockerId` under a fresh depth-0 row of the task on a fresh instance. */
 async function recordOf(dockerId: string): Promise<NetworkRecord> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const parent = await tx((trx) =>
     store.insertContainer(trx, {
       dockerId: `task-container-${dockerId}`,

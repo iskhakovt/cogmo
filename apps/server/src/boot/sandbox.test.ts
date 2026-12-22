@@ -15,6 +15,8 @@ import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { cogmoInstances } from "../sandbox/store/schema.js";
 import { LocalDockerSandboxClient } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
+import { DrizzleServeStore } from "../serve/store/index.js";
+import { serveInstances } from "../serve/store/schema.js";
 import { expectDefined } from "../test/assertions.js";
 import { failedStatement } from "../test/database-error.js";
 import {
@@ -30,7 +32,7 @@ import {
   bootstrapSandbox,
   scheduleReconcileCrashedInstances,
 } from "./sandbox.js";
-import { type CoreDeps, NO_SANDBOX } from "./stages.js";
+import { NO_SANDBOX, type ServeCoreDeps } from "./stages.js";
 
 /** The `env` keys a test sets; every other key reads the real `env`. */
 const envOverrides = vi.hoisted(() => new Map<string, unknown>());
@@ -138,7 +140,11 @@ beforeAll(async () => {
   taskDaemon = await startDaemon("task.sock", () => taskDaemonMode);
   proxyDaemon = await startDaemon("proxy.sock", () => proxyDaemonMode);
   ({ db, tx, close: closeDb } = await createTestDatabase());
-  core = { runInTx: tx, sandboxStore: new DrizzleSandboxStore() };
+  core = {
+    runInTx: tx,
+    sandboxStore: new DrizzleSandboxStore(),
+    serveStore: new DrizzleServeStore(),
+  };
 });
 
 beforeEach(() => {
@@ -162,6 +168,11 @@ afterAll(async () => {
 
 async function instances() {
   return db.select().from(cogmoInstances);
+}
+
+/** The ids of the processes recorded in `serve_instances`. */
+async function processes(): Promise<string[]> {
+  return (await db.select().from(serveInstances)).map((row) => row.id);
 }
 
 describe("scheduleReconcileCrashedInstances", () => {
@@ -239,8 +250,13 @@ describe("scheduleReconcileCrashedInstances", () => {
 
 describe("bootstrapSandbox", () => {
   /** `cogmo serve`'s core: stage 2 reads only the transactor and these two stores. */
-  function serveCore(): CoreDeps {
-    return Object.assign(mock<CoreDeps>(), core);
+  function serveCore(serveInstanceId: string): ServeCoreDeps {
+    return Object.assign(mock<ServeCoreDeps>(), core, { serveInstanceId });
+  }
+
+  /** The row `cogmo serve`'s core stage inserts. */
+  function serveProcess(): Promise<string> {
+    return tx((trx) => core.serveStore.insertInstance(trx));
   }
 
   function localDockerEnv(): Partial<typeof env> {
@@ -292,7 +308,7 @@ describe("bootstrapSandbox", () => {
       proxyDaemonMode = modes.proxy;
       overrideEnv(localDockerEnv());
 
-      await expect(bootstrapSandbox(serveCore())).rejects.toThrow(error);
+      await expect(bootstrapSandbox(serveCore(await serveProcess()))).rejects.toThrow(error);
       expect(await instances()).toEqual([]);
     },
   );
@@ -328,7 +344,7 @@ describe("bootstrapSandbox", () => {
       else proxyDaemonMode = mode;
       overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: allowRootful });
 
-      await expect(bootstrapSandbox(serveCore())).rejects.toThrow(
+      await expect(bootstrapSandbox(serveCore(await serveProcess()))).rejects.toThrow(
         new RegExp(`Could not read whether a Docker daemon runs rootless: (.*; )?${role}: `),
       );
       expect(await instances()).toEqual([]);
@@ -361,7 +377,7 @@ describe("bootstrapSandbox", () => {
       overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
       const seen = silent().requests().length;
 
-      const boot = bootstrapSandbox(serveCore(), {
+      const boot = bootstrapSandbox(serveCore(await serveProcess()), {
         bootClockOverride: { ...systemBootClock, timeout },
       });
       await vi.waitFor(() =>
@@ -405,7 +421,7 @@ describe("bootstrapSandbox", () => {
         const deadline = new AbortController();
         overrideEnv(localDockerEnv());
 
-        const boot = bootstrapSandbox(serveCore(), {
+        const boot = bootstrapSandbox(serveCore(await serveProcess()), {
           bootClockOverride: { ...systemBootClock, timeout: () => deadline.signal },
         });
         await vi.waitFor(() => expect(info).toHaveBeenCalledTimes(1));
@@ -432,7 +448,7 @@ describe("bootstrapSandbox", () => {
       overrideEnv(localDockerEnv());
       const seen = requestCounts();
 
-      await expect(bootstrapSandbox(serveCore())).rejects.toThrow(
+      await expect(bootstrapSandbox(serveCore(await serveProcess()))).rejects.toThrow(
         /\(SANDBOX_HOST_DOCKER_SOCKET=.*SANDBOX_ALLOW_ROOTFUL_DAEMON=true/s,
       );
       expect(await instances()).toEqual([]);
@@ -452,10 +468,14 @@ describe("bootstrapSandbox", () => {
     overrideEnv(localDockerEnv());
     const warn = vi.spyOn(logger, "warn");
     try {
-      const deps = await bootstrapSandbox(serveCore());
+      const serveInstanceId = await serveProcess();
+      const deps = await bootstrapSandbox(serveCore(serveInstanceId));
 
       expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
-      expect(deps.sandboxInstanceId).toBe(expectDefined((await instances())[0], "instance row").id);
+      const row = expectDefined((await instances())[0], "instance row");
+      expect(deps.sandboxInstanceId).toBe(row.id);
+      expect(row.serveInstanceId).toBe(serveInstanceId);
+      expect(await processes()).toEqual([serveInstanceId]);
       expect(warn.mock.calls.flat()).not.toContainEqual(
         expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
       );
@@ -488,7 +508,7 @@ describe("bootstrapSandbox", () => {
       overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
       const warn = vi.spyOn(logger, "warn");
       try {
-        const deps = await bootstrapSandbox(serveCore());
+        const deps = await bootstrapSandbox(serveCore(await serveProcess()));
 
         expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
         const warnings = warn.mock.calls.filter((call) =>
@@ -514,7 +534,7 @@ describe("bootstrapSandbox", () => {
     overrideEnv({ ...localDockerEnv(), SANDBOX_RUNTIME: undefined });
     const seen = requestCounts();
 
-    expect(await bootstrapSandbox(serveCore())).toEqual(NO_SANDBOX);
+    expect(await bootstrapSandbox(serveCore(await serveProcess()))).toEqual(NO_SANDBOX);
     expect(requestCounts()).toEqual(seen);
   });
 
@@ -523,7 +543,7 @@ describe("bootstrapSandbox", () => {
     client.reconcileCrashedInstances.mockResolvedValue({ orphansReaped: 0 });
     const seen = requestCounts();
 
-    const deps = await bootstrapSandbox(serveCore(), {
+    const deps = await bootstrapSandbox(serveCore(await serveProcess()), {
       sandboxClientOverride: { client, instanceId: "instance-1" },
     });
 
@@ -595,6 +615,7 @@ describe("bootstrapCliSandbox", () => {
     expect(cli.sandbox).not.toBeNull();
     expect(createBackend).not.toHaveBeenCalled();
     expect(await instances()).toEqual([]);
+    expect(await processes()).toEqual([]);
     expect(listeners.size).toBe(0);
   });
 
@@ -616,7 +637,12 @@ describe("bootstrapCliSandbox", () => {
     await sandbox.delete(session);
 
     const [row] = await instances();
-    expect(row).toMatchObject({ pid: process.pid, stoppedAt: null });
+    expect(await processes()).toEqual([expect.any(String)]);
+    expect(row).toMatchObject({
+      pid: process.pid,
+      stoppedAt: null,
+      serveInstanceId: (await processes())[0],
+    });
     expect(createBackend).toHaveBeenCalledTimes(1);
     // No socket proxy or askpass directory: a CLI session mounts no Docker socket.
     expect(createBackend).toHaveBeenCalledWith({
@@ -694,7 +720,7 @@ describe("bootstrapCliSandbox", () => {
     expect(closeInstance).toHaveBeenCalledTimes(1);
   });
 
-  it("closes the row of a client that did not build, and a retry inserts its own", async () => {
+  it("closes the row of a client that did not build, and a retry inserts its own for the same process", async () => {
     const createBackend = vi
       .fn<(opts: SandboxBackendOptions) => Promise<SandboxClient>>()
       .mockRejectedValueOnce(
@@ -715,6 +741,9 @@ describe("bootstrapCliSandbox", () => {
     await sandbox.create(SPEC);
     const open = (await instances()).filter((i) => i.stoppedAt === null);
     expect(open).toHaveLength(1);
+    const ids = await processes();
+    expect(ids).toHaveLength(1);
+    expect((await instances()).map((i) => i.serveInstanceId)).toEqual([ids[0], ids[0]]);
     expect(createBackend).toHaveBeenCalledTimes(2);
   });
 

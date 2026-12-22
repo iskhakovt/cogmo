@@ -27,6 +27,7 @@ import { assertStatus, expectDefined } from "../test/assertions.js";
 import { daemonSocketPath } from "../test/daemon-socket.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { hashLockfileContents } from "./deps.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
@@ -116,7 +117,7 @@ beforeAll(async () => {
   }
 
   const instance = await tx((trx) =>
-    agentStore.insertInstance(trx, { host: hostname(), pid: process.pid }),
+    insertSandboxInstance(trx, { host: hostname(), pid: process.pid }),
   );
   instanceId = instance.id;
   proxy = await CogmoSocketProxy.create({

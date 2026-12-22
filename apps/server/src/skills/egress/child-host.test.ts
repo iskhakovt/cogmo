@@ -197,7 +197,6 @@ function listening(
   const started: ChildProcess[] = [];
   const gone: boolean[] = [];
   const serve = mock<ServeStore>();
-  serve.insertInstance.mockResolvedValue("me");
   serve.listenerListening.mockResolvedValue(true);
   serve.listenerFailed.mockResolvedValue(true);
   serve.heartbeat.mockResolvedValue(true);
@@ -205,6 +204,7 @@ function listening(
     lock,
     runInTx,
     serve,
+    instanceId: "me",
     egress: { failLostEgress: async () => 0 },
     takeUpCa: async () => ca,
     start: async (_ca, signal) => {

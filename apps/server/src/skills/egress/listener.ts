@@ -32,6 +32,8 @@ export interface EgressListenerDeps {
   /** For the one write a process makes of its own row once it gave the lock up. */
   runInTx: Transactor;
   serve: ServeStore;
+  /** The process's `serve_instances` row, which its heartbeat row keys on. */
+  instanceId: string;
   egress: Pick<SkillEgressStore, "failLostEgress">;
   /** The CA to sign with, read once each time the lock is taken, in the holder's transactions. */
   takeUpCa(runInTx: Transactor): Promise<EgressCa>;
@@ -72,11 +74,10 @@ type ListenerEnd =
 const PROBE_MISSES = 2;
 
 export function runEgressListener(deps: EgressListenerDeps): EgressListener {
-  const { serve, timing } = deps;
+  const { serve, timing, instanceId } = deps;
   const stopping = new AbortController();
   const { signal } = stopping;
   let state: EgressListenerState = { kind: "waiting" };
-  let instance: string | null = null;
 
   /** Resolves early once `until` aborts. */
   const pause = (ms: number, until: AbortSignal) =>
@@ -94,7 +95,6 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
   const watch = async (
     held: HeldProxyLock,
     proxy: EgressProxy,
-    id: string,
     answered: () => void,
   ): Promise<ListenerEnd> => {
     let misses = 0;
@@ -115,7 +115,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
       if (misses >= PROBE_MISSES) return { kind: "dead" };
       if (misses === 0) answered();
       const listening = await ResultAsync.fromPromise(
-        held.runInTx((tx) => serve.heartbeat(tx, id)),
+        held.runInTx((tx) => serve.heartbeat(tx, instanceId)),
         loggableError,
       );
       if (listening.isErr()) {
@@ -140,8 +140,6 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
 
   /** Runs the listener for as long as the lock is held and nobody stops it. */
   const holding = async (held: HeldProxyLock) => {
-    const id = instance ?? (await held.runInTx((tx) => serve.insertInstance(tx)));
-    instance = id;
     const lost = await held.runInTx((tx) => deps.egress.failLostEgress(tx));
     if (lost > 0) log.warn({ lost }, "egress requests of an earlier process marked lost");
     let ca: EgressCa | null = null;
@@ -149,7 +147,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
     /** Records the failure and waits; false when the row was no longer this holder's. */
     const failed = async (failure: EgressListenerFailure): Promise<boolean> => {
       state = { kind: "failed", failure };
-      const recorded = await held.runInTx((tx) => serve.listenerFailed(tx, id, failure));
+      const recorded = await held.runInTx((tx) => serve.listenerFailed(tx, instanceId, failure));
       await pause(backoffMs, signal);
       backoffMs = Math.min(backoffMs * 2, timing.maxBackoffMs);
       return recorded;
@@ -167,7 +165,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
     };
     while (!signal.aborted) {
       state = { kind: "starting" };
-      await held.runInTx((tx) => serve.startListener(tx, id));
+      await held.runInTx((tx) => serve.startListener(tx, instanceId));
       const started = await start();
       if (signal.aborted) {
         if (started.isOk()) await started.value.close();
@@ -180,11 +178,11 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
       const proxy = started.value;
       let end: ListenerEnd;
       try {
-        if (!(await held.runInTx((tx) => serve.listenerListening(tx, id)))) return;
+        if (!(await held.runInTx((tx) => serve.listenerListening(tx, instanceId)))) return;
         state = { kind: "listening" };
         log.info({ socketPath: proxy.socketPath }, "skills egress proxy listening");
         // Not on listening: one that ends soon after each start would never wait longer.
-        end = await watch(held, proxy, id, () => {
+        end = await watch(held, proxy, () => {
           backoffMs = timing.minBackoffMs;
         });
       } finally {
@@ -209,10 +207,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
    * After the lock is gone, so that a write held up here keeps nobody else
    * from taking it; waited for, so that it never lands on a later hold's row.
    */
-  const sayStopped = async () => {
-    const id = instance;
-    if (id !== null) await deps.runInTx((tx) => serve.listenerStopped(tx, id));
-  };
+  const sayStopped = () => deps.runInTx((tx) => serve.listenerStopped(tx, instanceId));
 
   const running = (async () => {
     while (!signal.aborted) {

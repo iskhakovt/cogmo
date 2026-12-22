@@ -47,6 +47,7 @@ import {
   idlePresubmitDeps,
 } from "../../test/coding-fixtures.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import type { BackendCallContext, CodingBackend, CodingEvent } from "./backend.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
@@ -159,7 +160,7 @@ const backend: CodingBackend = {
 /** A cogmo process's worker: its own sandbox instance on the shared daemon and database. */
 async function startProcess(): Promise<FlowHarness> {
   const instance = await runInTx((tx) =>
-    sandboxStore.insertInstance(tx, { host: "test", pid: process.pid }),
+    insertSandboxInstance(tx, { host: "test", pid: process.pid }),
   );
   const fail = (taskId: string) => async (reason: string) => {
     notices.set(taskId, [...(notices.get(taskId) ?? []), reason]);

@@ -1283,7 +1283,7 @@ Register's install session, a populate session ([Populate](#populate) → Popula
 
 | | `bootstrapSandbox` (serve) | `bootstrapCliSandbox` |
 |-|-|-|
-| `serve_instances` row `[proposed]` | inserted by the core boot stage | the process's own, inserted when the client is first built ([Data model](#data-model-confirmed)) |
+| `serve_instances` row | inserted by the core boot stage | the process's own, inserted when the client is first built ([Data model](#data-model-confirmed)) |
 | `cogmo_instances` row | serve's, open while it runs | its own, inserted next and closed when the process exits, normally or on `SIGINT` or `SIGTERM`. Open, it keeps serve's orphan pass off the CLI's sessions ([sandbox.md → Data Model](sandbox.md#data-model-confirmed)) |
 | Crash reconcile (`scheduleReconcileCrashedInstances`) | scheduled | skipped: it would close serve's row and reap serve's containers |
 | Sandbox reaper | registered on `sandboxDocker` | none: `sandboxDocker` is null, and the CLI runs no Temporal worker |
@@ -2801,7 +2801,7 @@ skill_approval_classes (
 -- boot stage calls; the egress listener's status is one column of it. Skills and sandbox reference the tables and own neither.
 serve_instances (
   id          UUID v7 PK,                  -- the process instance id: every per-process record keys on it, whatever the sandbox backend;
-                                           -- inserted when a cogmo serve starts its egress listener, and [proposed] for every cogmo serve, and by
+                                           -- inserted by the core boot stage of every cogmo serve, and by
                                            -- bootstrapCliSandbox when a cogmo skills command first builds its client,
                                            -- before that process's cogmo_instances row; never for a CLI command that builds no client
                                            -- (only the proxy holder writes serve_heartbeats). Liveness is
