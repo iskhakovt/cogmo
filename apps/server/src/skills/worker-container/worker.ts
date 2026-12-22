@@ -31,6 +31,7 @@ import {
 import { timeoutSignal } from "../wall-clock.js";
 import type { Death, StartFailure, TaskFailure, WorkerFrame } from "../worker-state.js";
 import { DEFAULT_RESOURCE_LIMITS } from "./host.js";
+import { asTaskUser, taskIsolation } from "./task-isolation.js";
 import { createNdjsonTransport } from "./transport.js";
 
 /**
@@ -40,11 +41,11 @@ import { createNdjsonTransport } from "./transport.js";
  * build time — the source lives in `images/skills/src/cogmo_skills_runtime/`,
  * not in this TS bundle. See `images/skills/Dockerfile`.
  *
- * `-I` keeps the cwd off `sys.path`. The exec runs in `$HOME`, which every
- * task on the worker can write, and every task forks from this process, so
- * with `-m` alone a `csv.py` one task planted there would run inside a later
- * task that imports `csv`. It also ignores `PYTHON*` variables, `-u` standing
- * in for the image's `PYTHONUNBUFFERED`; user site is already off in the venv.
+ * `-I` keeps the cwd off `sys.path`. The exec runs in `$HOME`, which a task
+ * can write, and every task forks from this process, so with `-m` alone a
+ * `csv.py` there would shadow the standard library's. It also ignores
+ * `PYTHON*` variables, `-u` standing in for the image's `PYTHONUNBUFFERED`;
+ * user site is already off in the venv.
  */
 const SUPERVISOR_CMD = ["python3", "-I", "-u", "-m", "cogmo_skills_runtime"] as const;
 
@@ -86,8 +87,8 @@ export interface ContainerSkillWorkerOptions {
    * Named Docker volume mounted at `/skill-venvs`. Threaded to the
    * sandbox `SessionSpec.depsCacheVolume`. The pool passes the same
    * value to every worker so a venv populated by one worker is reused
-   * by every other worker and survives recycle. Omit to run with a
-   * container-local cache (overlay FS, lost on recycle).
+   * by every other worker and survives recycle. Without it the worker can
+   * install nothing: its root is read-only.
    */
   depsCacheVolumeName?: string;
   /**
@@ -103,11 +104,13 @@ export interface ContainerSkillWorkerOptions {
  * Buffer added on top of the per-task `wallClockS` for the host-side
  * deadline. Inside the container the task's relay enforces the wall clock;
  * the supervisor kills an unresponsive relay 2 s later (reaping it takes up
- * to 2 s), spends up to 2 s clearing the task's processes, and gives the
- * egress bridge 2 s to drop the task's connections before `task_exited`.
- * This is the safety net for a supervisor that itself hung or was stopped.
+ * to 2 s), spends up to 2 s clearing the task's processes and 2 s emptying
+ * what the task could write (reaping a stuck wipe takes up to 2 s more), and
+ * gives the egress bridge 2 s to drop the task's connections before
+ * `task_exited`. This is the safety net for a supervisor that itself hung or
+ * was stopped.
  */
-const SUPERVISOR_GRACE_S = 10;
+const SUPERVISOR_GRACE_S = 14;
 
 /**
  * How long a freshly spawned supervisor has to announce `supervisor_ready`.
@@ -370,6 +373,7 @@ export class ContainerSkillWorker {
       image: opts.image,
       resourceLimits,
       expiresAt: opts.expiresAt,
+      ...taskIsolation(resourceLimits.memory_bytes),
       // Behind the egress proxy, loopback and the session's socket are all
       // there is (design/skills.md → Egress proxy → One path). Without the
       // proxy, the populate and the skill's own clients need a network.
@@ -498,9 +502,8 @@ export class ContainerSkillWorker {
     // Ensure the skill's venv is populated before sending the task. The
     // populator is idempotent — second-and-later calls with the same
     // lockfile hash on the same worker no-op via the `.ready` marker.
-    // Failure retires the worker because uv pip sync writes into the
-    // container's overlay FS; a partial populate could leave the venv
-    // in an unreusable state for any future task with the same hash.
+    // Failure retires the worker: what the script left running or half
+    // written in it is unknown.
     // A worker that dies during the populate is the dispatcher's to judge:
     // it admits the task again when it is sent, and fails it as a value.
     let lockfileHash: string | undefined;
@@ -510,6 +513,8 @@ export class ContainerSkillWorker {
         lockfileHash: params.deps.lockfileHash,
         lockfileContents: params.deps.lockfileContents,
         workerId: this.workerId,
+        // The volume and every venv on it belong to the task uid.
+        wrapArgv: asTaskUser,
         ...(this.#egress && {
           egress: this.#egress.grant({ class: "populate", runId: params.run.id }),
         }),
@@ -554,7 +559,11 @@ export class ContainerSkillWorker {
     if (await this.#egress.healthy()) return false;
     if (networked || deps === undefined) return true;
     try {
-      return !(await isVenvReady(this.#session, deps.lockfileHash));
+      return !(await isVenvReady({
+        session: this.#session,
+        lockfileHash: deps.lockfileHash,
+        wrapArgv: asTaskUser,
+      }));
     } catch (e) {
       log.warn({ workerId: this.workerId, err: loggableError(e) }, "venv check failed");
       return true;
