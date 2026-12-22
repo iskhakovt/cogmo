@@ -130,9 +130,18 @@ describe("redactEgressCredentials", () => {
   it.each([
     ["base64url JSON", Buffer.from('{"tags":["news","sport"]}').toString("base64url")],
     ["a tag that begins like a class", Buffer.from('{"tags":["runner"]}').toString("base64url")],
+    ["a tag that begins as one", Buffer.from('{"tags":["run.report"]}').toString("base64url")],
     ["a user called metadata", Buffer.from("metadata:a-password").toString("base64")],
   ])("leaves %s that begins as an encoded credential does", (_name, text) => {
     expect(redactEgressCredentials(text)).toBe(text);
+  });
+
+  it("masks two in a row, and leaves what follows one", () => {
+    for (const form of forms) {
+      expect(redactEgressCredentials(`${form}-${form}-key.x`)).toBe(
+        "[egress credential]-[egress credential]-key.x",
+      );
+    }
   });
 
   it("leaves other text alone", () => {
@@ -183,5 +192,18 @@ describe("redactEgressCredentialsIn", () => {
       "[egress credential] (3)": 2,
       "[egress credential] (2) (2)": 3,
     });
+  });
+
+  it("puts every entry back in its place, containers between them", () => {
+    const value = [1, { a: [minted, [], {}], b: 2 }, "x", [[minted], 3], minted];
+    const masked = "[egress credential]";
+
+    expect(redactEgressCredentialsIn(value)).toEqual([
+      1,
+      { a: [masked, [], {}], b: 2 },
+      "x",
+      [[masked], 3],
+      masked,
+    ]);
   });
 });

@@ -48,7 +48,7 @@ describe("createEgressAudit", () => {
       target: {
         method: credential,
         origin: `https://${credential.toLowerCase()}.test`,
-        path: `/${credential}/${credential.replaceAll(".", "%2E")}`,
+        path: `/${credential}/${credential.replaceAll(".", "%2E")}-key`,
       },
       reason: "host_not_allowed",
     });
@@ -58,7 +58,7 @@ describe("createEgressAudit", () => {
       expect.objectContaining({
         method: "[egress credential]",
         origin: "https://[egress credential].test",
-        path: "/[egress credential]/[egress credential]",
+        path: "/[egress credential]/[egress credential]-{{raw}}",
       }),
       expect.anything(),
     );

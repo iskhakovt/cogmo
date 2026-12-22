@@ -1,6 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
-import * as R from "remeda";
 import { z } from "zod";
 
 /**
@@ -83,27 +82,35 @@ function anySpelling(text: string): string {
   }).join("");
 }
 
+/** An HMAC-SHA256's 32 bytes in base64url. */
+const MAC_LENGTH = 43;
 const WORD_CODES = "3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF]";
 const HEX_DIGIT = `(?:[0-9a-f]|${encoded("3[0-9]|6[1-6]")})`;
-const BASE64URL = `(?:[\\w-]|${encoded(`${WORD_CODES}|2[dD]`)})+`;
-const BASE64 = `(?:[\\w+/]|${encoded(`${WORD_CODES}|2[bBfF]`)})+(?:=|${encoded("3[dD]")})*`;
+const BASE64URL = `(?:[\\w-]|${encoded(`${WORD_CODES}|2[dD]`)})`;
+const BASE64 = `(?:[\\w+/]|${encoded(`${WORD_CODES}|2[bBfF]`)})`;
+const PADDING = `(?:=|${encoded("3[dD]")})`;
 const UUID = [8, 4, 4, 4, 12].map((digits) => `${HEX_DIGIT}{${digits}}`).join(anySpelling("-"));
 
 /**
  * Every form a credential is written in: itself, a proxy URL's password and a
  * `Proxy-Authorization`'s payload, percent-encoded in whole or in part. The
  * last two open with the encoding of a fixed text, cut to the characters that
- * text alone decides.
+ * text alone decides. Each is matched at its exact length, which its class
+ * decides: what follows a credential may be another, or a secret of the run.
  */
 const CREDENTIAL_FORMS = new RegExp(
   EGRESS_CLASSES.flatMap((credentialClass) => {
+    const sample = `${credentialClass}.${"0".repeat(36)}.${"A".repeat(MAC_LENGTH)}`;
     const password = encodedStart(`{"tags":["${credentialClass}.`, "base64url");
     const payload = encodedStart(`${METADATA_USER}:${password}`, "base64");
+    const wholePassword = metadataOf(sample);
+    const wholePayload = Buffer.from(`${METADATA_USER}:${wholePassword}`).toString("base64");
+    const padding = wholePayload.length - wholePayload.replaceAll("=", "").length;
     const dot = anySpelling(".");
     return [
-      `${anySpelling(credentialClass)}${dot}${UUID}${dot}${BASE64URL}`,
-      `${anySpelling(password)}${BASE64URL}`,
-      `${anySpelling(payload)}${BASE64}`,
+      `${anySpelling(credentialClass)}${dot}${UUID}${dot}${BASE64URL}{${MAC_LENGTH}}`,
+      `${anySpelling(password)}${BASE64URL}{${wholePassword.length - password.length}}`,
+      `${anySpelling(payload)}${BASE64}{${wholePayload.length - padding - payload.length}}${PADDING}{0,${padding}}`,
     ];
   }).join("|"),
   "g",
@@ -119,56 +126,63 @@ export function redactEgressCredentials(text: string): string {
   return text.replace(CREDENTIAL_FORMS, "[egress credential]");
 }
 
+/** A container being copied: the entries still to come start at `next`. */
+interface MaskedCopy {
+  entries: ReadonlyArray<unknown>;
+  put(index: number, masked: unknown): void;
+  next: number;
+}
+
 /**
  * A JSON value with every egress credential in its strings and keys masked.
  * A key whose masked name the object has already gets a number after it, as in
- * `[egress credential] (2)`, so every entry stays. It keeps a stack of its own,
- * since a skill decides how deep the value goes.
+ * `[egress credential] (2)`, so every entry stays. A skill decides how deep and
+ * how wide the value goes, so it keeps a stack of its own, with one place per
+ * level.
  */
 export function redactEgressCredentialsIn(value: unknown): unknown {
-  let result: unknown;
-  const pending = [
-    {
-      value,
-      put: (masked: unknown): void => {
-        result = masked;
-      },
-    },
-  ];
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const { value: found, put } = next;
-    if (typeof found === "string") {
-      put(redactEgressCredentials(found));
-    } else if (Array.isArray(found)) {
+  const whole: unknown[] = [];
+  const open: MaskedCopy[] = [copyInto(whole, [value])];
+  for (let level = open.at(-1); level !== undefined; level = open.at(-1)) {
+    const index = level.next;
+    if (index === level.entries.length) {
+      open.pop();
+      continue;
+    }
+    level.next += 1;
+    const entry = level.entries[index];
+    if (typeof entry === "string") {
+      level.put(index, redactEgressCredentials(entry));
+    } else if (Array.isArray(entry)) {
       const masked: unknown[] = [];
-      put(masked);
-      for (const [index, entry] of found.entries()) {
-        masked.push(undefined);
-        pending.push({
-          value: entry,
-          put: (maskedEntry) => {
-            masked[index] = maskedEntry;
-          },
-        });
-      }
-    } else if (typeof found === "object" && found !== null) {
-      const entries = R.zip(maskedNames(Object.keys(found)), Object.values(found));
-      // Every key first, so that they keep their order and `__proto__` is a key like any other.
-      const masked = Object.fromEntries(entries.map(([name]): [string, unknown] => [name, null]));
-      put(masked);
-      for (const [name, entry] of entries) {
-        pending.push({
-          value: entry,
-          put: (maskedEntry) => {
-            masked[name] = maskedEntry;
-          },
-        });
-      }
+      level.put(index, masked);
+      open.push(copyInto(masked, entry));
+    } else if (typeof entry === "object" && entry !== null) {
+      const masked = {};
+      level.put(index, masked);
+      const names = maskedNames(Object.keys(entry));
+      open.push({
+        entries: Object.values(entry),
+        // Defined, not assigned, so that `__proto__` is a key like any other.
+        put: (at, maskedEntry) => {
+          Object.defineProperty(masked, names[at] ?? "", {
+            value: maskedEntry,
+            configurable: true,
+            enumerable: true,
+            writable: true,
+          });
+        },
+        next: 0,
+      });
     } else {
-      put(found);
+      level.put(index, entry);
     }
   }
-  return result;
+  return whole[0];
+}
+
+function copyInto(target: unknown[], entries: ReadonlyArray<unknown>): MaskedCopy {
+  return { entries, put: (_index, masked) => target.push(masked), next: 0 };
 }
 
 /** Each of an object's keys masked, no two the same. */
