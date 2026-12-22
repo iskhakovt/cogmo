@@ -344,6 +344,7 @@ describe("codingPlanWorkflow", () => {
     expect(count(taskId, "parkPlan")).toBe(5);
     expect(names(taskId).slice(-2)).toEqual(["recordRunFailure", "notifyPlanFinalized"]);
     expect(count(taskId, "releaseTaskSandbox")).toBe(0);
+    await recordHistory(flow, "coding-task-start-lost-hand-off", workflowId, null);
   });
 
   it("fails the run once when an exit activity exhausts, without a second exit", async () => {

@@ -969,6 +969,7 @@ describe("turnWorkflow: degraded endings", () => {
         data: expect.objectContaining({ conversationId: ran.conversationId, clearedBy: "success" }),
       }),
     ]);
+    await recordHistory(flow, "turn-cooldown-cleared", ran.workflowId, null);
   });
 });
 

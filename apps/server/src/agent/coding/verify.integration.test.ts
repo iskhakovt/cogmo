@@ -527,6 +527,7 @@ describe("codingVerifyWorkflow", () => {
       cause: { kind: "failed", activity: "createTaskSandbox", type: "Error" },
     });
     expect(names(taskId).slice(-2)).toEqual(EXIT);
+    await recordHistory(flow, "coding-task-verify-unrecorded-failure", workflowId, null);
   });
 
   it("fails the run once when an exit activity exhausts, without a second exit", async () => {
