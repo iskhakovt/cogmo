@@ -83,17 +83,14 @@ export const ResumePolicySchema = z
   });
 
 /**
- * `TURN_BUSY_POLICY`: `queue`; `interrupt` is refused until the turn workflow
- * ships it. It defaults to `queue` because `queue` is the only accepted
- * value: a deployment that sets nothing gets the one behaviour there is.
+ * `TURN_BUSY_POLICY`, what a user message sent during a turn does
+ * (design/turn-batching.md → Busy policy): `queue` waits for the next turn;
+ * `interrupt` also stops the running turn at its next safe point. It defaults
+ * to `queue`, so a deployment that sets nothing never has a turn stopped.
  */
-export const TurnBusyPolicySchema = z
-  .enum(["queue", "interrupt"])
-  .default("queue")
-  .refine((value) => value !== "interrupt", {
-    message:
-      "TURN_BUSY_POLICY=interrupt is reserved and not supported yet; set queue or leave it unset.",
-  });
+export const TurnBusyPolicySchema = z.enum(["queue", "interrupt"]).default("queue");
+
+export type TurnBusyPolicy = z.output<typeof TurnBusyPolicySchema>;
 
 /**
  * A service base URL without `user:password@` — credentials go in the

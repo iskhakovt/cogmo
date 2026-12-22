@@ -11,8 +11,13 @@
  * - an attempt that goes silent mid-stream, as a dead worker's does: the
  *   server times it out, its retry takes the iteration at a larger lease, and
  *   the late attempt ends `timed_out`;
- * - no content in any workflow's history across those turns, a tool's input
- *   and a provider's refusal.
+ * - a second user message mid-stream under the `interrupt` busy policy: the
+ *   stream's attempt is cancelled and keeps its fragment before
+ *   `interruptTurn` stops the turn, and the next turn answers the message;
+ * - a `turnInterrupt` signal with no request, then an abandon, mid-stream:
+ *   the signal cancels nothing, and the abandon's cancel keeps no fragment;
+ * - no content in any workflow's history across those turns, a tool's input,
+ *   a provider's refusal and the interrupt.
  *
  * The model is a stub that answers by the marker in the turn's first user
  * message, so the file has no cassette.
@@ -25,9 +30,13 @@ import { connect } from "inngest/connect";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
 import { z } from "zod";
+import { STREAM_STOPPED_COPY } from "../agent/handle-message/finish-stream.js";
+import { turnControlUpdate } from "../agent/handle-message/turn-control.js";
+import { turnInterruptSignal } from "../agent/handle-message/turn-interrupt.js";
 import { turnIterations, turns, turnToolResults } from "../agent/store/schema/turns.js";
 import { coreMemoryBlocks, messages, profiles } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
+import { env } from "../env.js";
 import { bootstrap } from "../index.js";
 import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
@@ -51,6 +60,11 @@ import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { createIsolatedUser } from "./isolated-user.js";
 import { fileTemporal } from "./worker-temporal.js";
 
+// `env` is built when `env.js` is first imported: the policy goes in before.
+vi.hoisted(() => {
+  process.env.TURN_BUSY_POLICY = "interrupt";
+});
+
 /** Each scenario's user message carries its marker; every marker is content no history may hold. */
 const STREAM_PROMPT = "stream-marker-3b9f: tell me about lighthouses";
 const TOOL_PROMPT = "tool-marker-51d2: remember my project";
@@ -62,6 +76,12 @@ const STALL_REPLY = "reply-stall-4e85: tides follow the moon.";
 const PARTIAL_TEXT = "partial-text-a2f0 ";
 const TOOL_CONTENT = "tool-input-6f17: building a boat";
 const REFUSAL_TEXT = "refusal-text-b830";
+const INTERRUPT_PROMPT = "interrupt-marker-58ad: tell me about rivers";
+const NEXT_PROMPT = "next-marker-c3e1: and about lakes";
+const INTERRUPT_PARTIAL = "partial-interrupt-91b7 ";
+const INTERRUPT_REPLY = "reply-interrupt-2f64: lakes are still.";
+const ABANDON_PROMPT = "abandon-marker-7d20: tell me about deserts";
+const ABANDON_PARTIAL = "partial-abandon-e5c9 ";
 const CONTENT = [
   STREAM_PROMPT,
   TOOL_PROMPT,
@@ -73,6 +93,13 @@ const CONTENT = [
   PARTIAL_TEXT.trim(),
   TOOL_CONTENT,
   REFUSAL_TEXT,
+  INTERRUPT_PROMPT,
+  NEXT_PROMPT,
+  INTERRUPT_PARTIAL.trim(),
+  INTERRUPT_REPLY,
+  STREAM_STOPPED_COPY,
+  ABANDON_PROMPT,
+  ABANDON_PARTIAL.trim(),
 ];
 
 /** Longer than `TURN_HEARTBEAT_TIMEOUT` (15 s), so the server times the silent attempt out. */
@@ -114,6 +141,11 @@ function aborted(signal: AbortSignal | undefined): Promise<never> {
 /** Model streams started, per scenario prompt, in order. */
 const streamsStarted: string[] = [];
 
+/** Set once the interrupted stream's consumer has taken its partial text. */
+let interruptPartialTaken = false;
+/** Set once the abandoned stream's consumer has taken its partial text. */
+let abandonPartialTaken = false;
+
 /** Released by the mid-tool scenario once its worker is shutting down. */
 let coreMemoryLock: { release: () => void; held: Promise<void> } | null = null;
 
@@ -142,8 +174,14 @@ async function* script(
 ): AsyncGenerator<ChatStreamFrame> {
   const text = firstUserText(params);
   const prompt =
-    [STREAM_PROMPT, TOOL_PROMPT, STALL_PROMPT, REFUSED_PROMPT].find((p) => text.includes(p)) ??
-    text;
+    [
+      STREAM_PROMPT,
+      TOOL_PROMPT,
+      STALL_PROMPT,
+      REFUSED_PROMPT,
+      INTERRUPT_PROMPT,
+      ABANDON_PROMPT,
+    ].find((p) => text.includes(p)) ?? text;
   const done = (stopReason: "end_turn" | "tool_use"): ChatStreamFrame => ({
     type: "done",
     meta: { stopReason, model: params.model, usage },
@@ -167,6 +205,23 @@ async function* script(
       input: { key: "projects", content: TOOL_CONTENT },
     };
     yield done("tool_use");
+    return;
+  }
+  if (prompt === ABANDON_PROMPT) {
+    yield { type: "text_delta", text: ABANDON_PARTIAL };
+    abandonPartialTaken = true;
+    await aborted(options?.signal);
+  }
+  if (prompt === INTERRUPT_PROMPT) {
+    // The first turn's stream ends only on its cancellation; the next turn,
+    // whose transcript starts with the same message, answers.
+    if (attempt === 1) {
+      yield { type: "text_delta", text: INTERRUPT_PARTIAL };
+      interruptPartialTaken = true;
+      await aborted(options?.signal);
+    }
+    yield { type: "text_delta", text: INTERRUPT_REPLY };
+    yield done("end_turn");
     return;
   }
   if (prompt === STREAM_PROMPT || prompt === STALL_PROMPT) {
@@ -248,6 +303,7 @@ let feed: FeedReader;
 let directDeliver: MockInstance<Adapter["deliver"]>;
 
 beforeAll(async () => {
+  expect(env.TURN_BUSY_POLICY).toBe("interrupt");
   app = await bootstrap({ providerOverride: stubProvider });
   connection = await connect({ apps: [{ client: app.inngest, functions: app.functions }] });
   worker = await startFileWorker(app, { logger: workerLogger });
@@ -327,11 +383,18 @@ async function startTurn(prompt: string): Promise<StartedTurn> {
     })
     .returning({ id: channelSessions.id });
   const sessionId = expectDefined(session, "session").id;
+  const started = { conversationId: conversation.id, address, sessionId };
+  await arrive(started, prompt);
+  return started;
+}
+
+/** A user message `prompt` arriving on the turn's session, as the Direct ingress commits it. */
+async function arrive(started: StartedTurn, prompt: string): Promise<void> {
   const [inbound] = await db
     .insert(inboundMessages)
     .values({
-      channelSessionId: sessionId,
-      conversationId: conversation.id,
+      channelSessionId: started.sessionId,
+      conversationId: started.conversationId,
       content: prompt,
       platformTs: new Date(),
       source: "user",
@@ -340,11 +403,10 @@ async function startTurn(prompt: string): Promise<StartedTurn> {
     .returning({ id: inboundMessages.id });
   await app.orchestration.publisher.send(
     buildInboundArrivedEvent({
-      conversationId: conversation.id,
+      conversationId: started.conversationId,
       inboundMessageId: expectDefined(inbound, "inbound").id,
     }),
   );
-  return { conversationId: conversation.id, address, sessionId };
 }
 
 async function turnOf(conversationId: string) {
@@ -552,6 +614,157 @@ describe("the chat turn through worker faults", { timeout: 120_000 }, () => {
       .where(eq(turnIterations.turnId, turn.id));
     expect(iteration).toMatchObject({ iteration: 1, status: "completed", lease: retry.lease });
     expect(await assistantText(conversationId)).toEqual([STALL_REPLY]);
+  });
+
+  it("stops a turn a second message interrupts mid-stream, keeping its fragment, and answers the message", async () => {
+    const started = await startTurn(INTERRUPT_PROMPT);
+    const { conversationId, address } = started;
+    conversationsSeen.push(conversationId);
+    await vi.waitFor(
+      () => {
+        if (!interruptPartialTaken) throw new Error("the partial text has not been streamed yet");
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    const first = await turnOf(conversationId);
+    await arrive(started, NEXT_PROMPT);
+
+    const [stopped, next] = await vi.waitFor(
+      async () => {
+        const rows = await db
+          .select()
+          .from(turns)
+          .where(eq(turns.conversationId, conversationId))
+          .orderBy(asc(turns.id));
+        if (rows[0]?.status !== "interrupted" || rows[1]?.status !== "completed")
+          throw new Error("the interrupted turn and the next one have not settled yet");
+        return [rows[0], rows[1]];
+      },
+      { timeout: 60_000, interval: 250 },
+    );
+    expect(stopped.id).toBe(first.id);
+    expect(stopped.interruptWakeId).not.toBeNull();
+
+    // The acknowledged cancel keeps the fragment, with the request's head,
+    // before the stop: the attempt ends before interruptTurn starts.
+    const [iteration] = await db
+      .select()
+      .from(turnIterations)
+      .where(eq(turnIterations.turnId, stopped.id));
+    expect(iteration).toMatchObject({
+      iteration: 1,
+      status: "interrupted",
+      outcome: { kind: "partial", emitted: { text: INTERRUPT_PARTIAL } },
+    });
+    expect(iteration?.outcome).toHaveProperty("head");
+    const ended = attemptLines.findIndex(
+      (l) =>
+        l.turnId === stopped.id &&
+        l.activityType === "llmIteration" &&
+        l.msg === "activity attempt ended",
+    );
+    const stopStarted = attemptLines.findIndex(
+      (l) =>
+        l.turnId === stopped.id &&
+        l.activityType === "interruptTurn" &&
+        l.msg === "activity attempt started",
+    );
+    expect(attemptLines[ended]).toMatchObject({ attempt: 1, cancellation: "cancelled" });
+    expect(stopStarted).toBeGreaterThan(ended);
+
+    // One assistant row for the stopped turn: the fragment, then the closing
+    // copy tagged for the harness, its reply and carrying its head.
+    const [reply] = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, expectDefined(stopped.replyMessageId, "the stop's reply row")));
+    expect(reply?.content).toEqual([
+      { type: "text", text: INTERRUPT_PARTIAL },
+      { type: "text", text: STREAM_STOPPED_COPY, harness: "interrupt_notice" },
+    ]);
+    expect(reply?.transcriptHead).not.toBeNull();
+    expect(await assistantText(conversationId)).toEqual([
+      INTERRUPT_PARTIAL,
+      STREAM_STOPPED_COPY,
+      INTERRUPT_REPLY,
+    ]);
+    const inbound = await db
+      .select({ status: inboundMessages.batchStatus })
+      .from(inboundMessages)
+      .where(eq(inboundMessages.conversationId, conversationId));
+    expect(inbound.map((r) => r.status)).toEqual(["answered", "answered"]);
+    expect(next.status).toBe("completed");
+    await feed.waitFor((e) => e.address === address && entryText(e).includes(INTERRUPT_REPLY), {
+      timeoutMs: 30_000,
+      from: 0,
+      label: `with the next turn's reply at ${address}`,
+    });
+
+    // The stopped turn's history: ids, kinds and counts, none of the content.
+    const history = readable(
+      await app.orchestration.temporal.client.workflow
+        .getHandle(stopped.executionKey)
+        .fetchHistory(),
+    );
+    expect(history).toContain(stopped.id);
+    expect(history).toContain("turnInterrupt");
+    for (const text of [
+      INTERRUPT_PROMPT,
+      NEXT_PROMPT,
+      INTERRUPT_PARTIAL.trim(),
+      STREAM_STOPPED_COPY,
+      INTERRUPT_REPLY,
+    ])
+      expect(history).not.toContain(text);
+  });
+
+  it("cancels nothing on a signal with no request, and keeps no fragment for an abandon's cancel", async () => {
+    const { conversationId } = await startTurn(ABANDON_PROMPT);
+    conversationsSeen.push(conversationId);
+    await vi.waitFor(
+      () => {
+        if (!abandonPartialTaken) throw new Error("the partial text has not been streamed yet");
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    const turn = await turnOf(conversationId);
+    const handle = app.orchestration.temporal.client.workflow.getHandle(turn.executionKey);
+    const events = async () => (await handle.fetchHistory()).events ?? [];
+    const reads = (await events()).filter((e) => e.markerRecordedEventAttributes).length;
+    await handle.signal(turnInterruptSignal);
+    // The workflow task that took the watcher's read has completed: a cancel
+    // it decided on would be in history beside the read's marker.
+    await vi.waitFor(
+      async () => {
+        if ((await events()).filter((e) => e.markerRecordedEventAttributes).length <= reads)
+          throw new Error("the signal's read has not been recorded yet");
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    expect((await events()).filter((e) => e.activityTaskCancelRequestedEventAttributes)).toEqual(
+      [],
+    );
+    expect(linesOf(turn.id, "llmIteration", "ended")).toEqual([]);
+    const [open] = await db.select().from(turnIterations).where(eq(turnIterations.turnId, turn.id));
+    expect(open).toMatchObject({ iteration: 1, status: "open", outcome: null });
+
+    expect(
+      await handle.executeUpdate(turnControlUpdate, {
+        args: [{ action: "abandon" }],
+        updateId: randomUUID(),
+      }),
+    ).toEqual({ kind: "abandoned" });
+    const failed = await turnOf(conversationId);
+    expect(failed).toMatchObject({ status: "failed", failureKind: "operator" });
+    expect(linesOf(turn.id, "llmIteration", "ended")).toEqual([
+      expect.objectContaining({ attempt: 1, cancellation: "cancelled" }),
+    ]);
+    const [closed] = await db
+      .select()
+      .from(turnIterations)
+      .where(eq(turnIterations.turnId, turn.id));
+    expect(closed).toMatchObject({ iteration: 1, status: "failed", outcome: null });
+    expect(await assistantText(conversationId)).toEqual([]);
   });
 
   it("fails a refused turn, and no workflow's history holds the turns' content", async () => {

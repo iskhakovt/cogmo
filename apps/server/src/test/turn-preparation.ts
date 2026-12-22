@@ -1,6 +1,6 @@
 /**
  * A conversation over PGlite with the stores `prepareTurn` writes through:
- * history rows, a scheduled turn admitted over one inbound row, and the deps
+ * history rows, a scheduled or `user` turn admitted over one inbound row, and the deps
  * the preparation reads, with a provider whose counts and summaries each test
  * scripts.
  */
@@ -37,7 +37,7 @@ import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { inboundMessages } from "../transport/store/schema.js";
-import { seedConversation, TEST_MODEL } from "./agent-store-fixtures.js";
+import { seedConversation, seedSession, TEST_MODEL } from "./agent-store-fixtures.js";
 import { expectDefined } from "./assertions.js";
 import {
   mockAttachmentStore,
@@ -178,6 +178,58 @@ export async function admitScheduledTurn(
     ),
   );
   return turn.id;
+}
+
+/** A pending `user` row holding `content`, arrived on `sessionId`; returns its id. */
+export async function pendingUserRow(
+  db: Database,
+  conversationId: string,
+  sessionId: string,
+  content: InboundContent,
+): Promise<string> {
+  const [row] = await db
+    .insert(inboundMessages)
+    .values({
+      source: "user",
+      batchStatus: "pending",
+      channelSessionId: sessionId,
+      conversationId,
+      content,
+      platformTs: new Date(),
+    })
+    .returning({ id: inboundMessages.id });
+  return expectDefined(row, "inbound row").id;
+}
+
+/**
+ * Admit a `user` turn over one pending row holding `content`, arrived on a
+ * new session; returns the turn, its execution key and the session, which
+ * later rows arrive on.
+ */
+export async function admitUserTurn(
+  db: Database,
+  tx: Transactor,
+  conversationId: string,
+  content: InboundContent,
+): Promise<{ turnId: string; executionKey: string; sessionId: string }> {
+  const turnStore = new DrizzleAgentStore();
+  const sessionId = await seedSession(tx, conversationId);
+  const inboundId = await pendingUserRow(db, conversationId, sessionId, content);
+  const executionKey = `turn-${randomUUID()}`;
+  const turn = await tx(async (trx) =>
+    turnStore.admitTurn(
+      trx,
+      expectDefined(await turnStore.lockConversationForTurn(trx, conversationId), "lock"),
+      {
+        executionKey,
+        batchSource: "user",
+        inboundIds: [inboundId],
+        deferredIds: [],
+        probedCooldownEpoch: null,
+      },
+    ),
+  );
+  return { turnId: turn.id, executionKey, sessionId };
 }
 
 /** The turn `turnId` names, which must be open. */

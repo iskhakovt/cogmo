@@ -178,9 +178,12 @@ async function iteration(turnId: string, n: number) {
 async function apologyOf(turnId: string, n: number): Promise<string | null> {
   return match(await iteration(turnId, n))
     .with({ status: "degraded" }, ({ apology }) => apology)
-    .with({ status: P.union("open", "awaiting_tools", "completed", "failed") }, ({ status }) => {
-      throw new Error(`iteration ${n} is ${status}`);
-    })
+    .with(
+      { status: P.union("open", "awaiting_tools", "completed", "interrupted", "failed") },
+      ({ status }) => {
+        throw new Error(`iteration ${n} is ${status}`);
+      },
+    )
     .exhaustive();
 }
 

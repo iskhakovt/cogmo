@@ -4,7 +4,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { admitScheduledTurn } from "../../test/turn-preparation.js";
+import { admitScheduledTurn, admitUserTurn } from "../../test/turn-preparation.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
 import { type ResumeTurnDeps, resumeTurn } from "./resume-turn.js";
@@ -116,6 +116,24 @@ describe("resumeTurn", () => {
       generation: 1,
     });
     expect((await row(turnId)).status).toBe("failed");
+  });
+
+  it("refuses a paused turn carrying an interrupt request, writing nothing", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const { turnId } = await admitUserTurn(db, tx, conversationId, "question");
+    await pause(conversationId, turnId, 1);
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await store.lockConversationForTurn(trx, conversationId),
+        "lock",
+      );
+      await store.requestInterrupt(trx, locked, turnId, "inbound-ready-1");
+    });
+
+    expect(await resumeTurn(deps(), { conversationId, turnId, generation: 1 })).toEqual({
+      kind: "interrupt_requested",
+    });
+    expect(await row(turnId)).toEqual({ status: "paused", pauseReason: "auth", pauses: 1 });
   });
 
   it("throws for a turn or a conversation that doesn't exist", async () => {

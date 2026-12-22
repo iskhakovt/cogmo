@@ -82,6 +82,7 @@ describe("temporalTurnControl", () => {
     [{ kind: "resumed" }],
     [{ kind: "abandoned" }],
     [{ kind: "superseded", by: "deadline" }],
+    [{ kind: "superseded", by: "interrupt" }],
   ])("returns the answer %j of the update sent to the execution key", async (answer) => {
     const { workflow, handle } = client();
     handle.executeUpdate.mockResolvedValue(answer);
@@ -249,7 +250,7 @@ describe("temporalTurnControl", () => {
 
   it("refuses an answer outside the contract", async () => {
     const { workflow, handle } = client();
-    handle.executeUpdate.mockResolvedValue({ kind: "superseded", by: "interrupt" });
+    handle.executeUpdate.mockResolvedValue({ kind: "superseded", by: "pause" });
 
     await expect(temporalTurnControl(workflow).send(SEND)).rejects.toThrow();
   });

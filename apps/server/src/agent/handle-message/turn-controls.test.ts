@@ -3,18 +3,43 @@ import type { FailTurnVerdict } from "./turn-activities.js";
 import { abandonAnswer, decideAtSafePoint, supersededByEnd } from "./turn-controls.js";
 
 describe("decideAtSafePoint", () => {
-  it("ends a terminal turn before a pending abandon", () => {
-    for (const status of ["completed", "failed"] as const) {
-      for (const abandonPending of [false, true]) {
-        expect(decideAtSafePoint({ status, abandonPending })).toEqual({ kind: "terminal" });
+  const flags = [false, true] as const;
+
+  it("ends a terminal turn before a pending abandon and a recorded interrupt", () => {
+    for (const status of ["completed", "interrupted", "failed"] as const) {
+      for (const abandonPending of flags) {
+        for (const interruptRequested of flags) {
+          expect(decideAtSafePoint({ status, abandonPending, interruptRequested })).toEqual({
+            kind: "terminal",
+          });
+        }
       }
     }
   });
 
-  it("takes a pending abandon on a held turn, else goes on", () => {
+  it("takes a pending abandon on a held turn before a recorded interrupt", () => {
     for (const status of ["open", "paused"] as const) {
-      expect(decideAtSafePoint({ status, abandonPending: true })).toEqual({ kind: "abandon" });
-      expect(decideAtSafePoint({ status, abandonPending: false })).toEqual({ kind: "go_on" });
+      for (const interruptRequested of flags) {
+        expect(decideAtSafePoint({ status, abandonPending: true, interruptRequested })).toEqual({
+          kind: "abandon",
+        });
+      }
+    }
+  });
+
+  it("takes a recorded interrupt on a held turn with no abandon pending", () => {
+    for (const status of ["open", "paused"] as const) {
+      expect(
+        decideAtSafePoint({ status, abandonPending: false, interruptRequested: true }),
+      ).toEqual({ kind: "interrupt" });
+    }
+  });
+
+  it("goes on with a held turn, no abandon pending and no interrupt recorded", () => {
+    for (const status of ["open", "paused"] as const) {
+      expect(
+        decideAtSafePoint({ status, abandonPending: false, interruptRequested: false }),
+      ).toEqual({ kind: "go_on" });
     }
   });
 });
@@ -48,11 +73,25 @@ describe("abandonAnswer", () => {
       });
     },
   );
+
+  it("answers a turn the interrupt settled superseded by the interrupt", () => {
+    expect(abandonAnswer({ kind: "settled", turnId: "t", status: "interrupted" })).toEqual({
+      kind: "superseded",
+      by: "interrupt",
+    });
+  });
 });
 
 describe("supersededByEnd", () => {
-  it("supersedes a request pending at a completion by it, and at any other end by a failure", () => {
+  it("supersedes a request pending at a completion by it", () => {
     expect(supersededByEnd("completed")).toBe("completed");
+  });
+
+  it("supersedes a request pending at an interrupt's end by the interrupt", () => {
+    expect(supersededByEnd("interrupted")).toBe("interrupt");
+  });
+
+  it("supersedes a request pending at any other end by a failure", () => {
     for (const outcome of ["skipped", "superseded", "failed"] as const) {
       expect(supersededByEnd(outcome)).toBe("failed");
     }

@@ -205,6 +205,7 @@ export function createAgentFunctions(
       turnStore: core.agentStore,
       owedEvents: core.owedEventStore,
       relay: owedRelay,
+      busyPolicy: env.TURN_BUSY_POLICY,
       agentStore: core.agentStore,
       deliveryRouter,
     }),

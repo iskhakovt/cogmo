@@ -33,7 +33,7 @@ export interface FinishedStream {
 }
 
 /** What an aborted handle shows: fixed copy, never an error's text. */
-const STREAM_STOPPED_COPY = "Stopped to read your new message.";
+export const STREAM_STOPPED_COPY = "Stopped to read your new message.";
 const STREAM_FAILED_COPY = "This reply stopped before it finished.";
 
 /**
@@ -82,7 +82,13 @@ async function reachedSessions(
 ): Promise<FinishedStream> {
   const open = match(turn)
     .with({ status: "open" }, () => true)
-    .with({ status: "paused" }, { status: "completed" }, { status: "failed" }, () => false)
+    .with(
+      { status: "paused" },
+      { status: "completed" },
+      { status: "interrupted" },
+      { status: "failed" },
+      () => false,
+    )
     .exhaustive();
   if (!open || closed.sessions.length === 0) return { sessions: [] };
 

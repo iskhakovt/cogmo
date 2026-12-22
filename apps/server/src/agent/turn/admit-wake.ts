@@ -206,7 +206,9 @@ async function replay(
       const emptied = await failEmptiedTurn(tx, deps, locked, open);
       return ok({ admission: { kind: "none" }, ...emptied });
     })
-    .with({ status: "completed" }, { status: "failed" }, async () => decided({ kind: "settled" }))
+    .with({ status: "completed" }, { status: "interrupted" }, { status: "failed" }, async () =>
+      decided({ kind: "settled" }),
+    )
     .exhaustive();
 }
 

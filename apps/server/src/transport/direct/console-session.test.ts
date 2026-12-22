@@ -268,6 +268,15 @@ describe("DirectConsole", () => {
       ]);
     });
 
+    it("is interrupted when a newer message stopped the line's turn", async () => {
+      const { api, directConsole, printed } = harness();
+      api.accept.mockResolvedValue(ACCEPTED);
+      api.status.mockResolvedValue(ok({ state: "interrupted" }));
+
+      expect(await directConsole.send("hello")).toEqual({ kind: "interrupted" });
+      expect(printed).toEqual(["(stopped for a newer message; its reply answers both)"]);
+    });
+
     it("times out when no reply arrives before the deadline", async () => {
       const { api, directConsole } = harness();
       api.accept.mockResolvedValue(ACCEPTED);

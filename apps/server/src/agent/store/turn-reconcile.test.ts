@@ -76,7 +76,8 @@ type TurnShape =
   | { status: "open" }
   | { status: "paused" }
   | { status: "completed"; settlementWake: "none" | "owed" | "consumed" }
-  | { status: "failed"; settlementWake: "none" | "owed" | "consumed" };
+  | { status: "failed"; settlementWake: "none" | "owed" | "consumed" }
+  | { status: "interrupted"; settlementWake: "owed" };
 
 /** A turn row written as the transitions leave it; returns its id and the reply's id. */
 async function turn(
@@ -85,7 +86,9 @@ async function turn(
 ): Promise<{ id: string; replyId: string | null }> {
   const held = shape.status === "open" || shape.status === "paused";
   const owes = !held && shape.settlementWake !== "none";
-  const completed = shape.status === "completed";
+  const interrupted = shape.status === "interrupted";
+  // An interrupted turn has its user row and reply, as a completed one does.
+  const completed = shape.status === "completed" || interrupted;
   const userMessageId = completed ? await message(conv) : null;
   const replyId = completed ? await message(conv) : null;
   const [row] = await db
@@ -97,8 +100,9 @@ async function turn(
       batchSource: "user",
       failureKind: shape.status === "failed" ? (owes ? "abandoned" : "internal") : null,
       inboundIds: [randomUUID()],
-      // A completed turn owes its wake for rows deferred to it.
+      // A completed or interrupted turn owes its wake for rows deferred to it.
       deferredIds: completed && owes ? [randomUUID()] : [],
+      interruptWakeId: interrupted ? `inbound-ready-${randomUUID()}` : null,
       settlementWake: held ? "none" : shape.settlementWake,
       probedCooldownEpoch: null,
       userMessageId,
@@ -232,6 +236,18 @@ describe("listOwedTurnDeliveries", () => {
       store.listOwedTurnDeliveries(trx, { ...FIRST, createdAfter: new Date(0) }),
     );
     expect(older.map((row) => row.deliveryId)).toContain(old);
+  });
+});
+
+describe("listOwedSettlementTurns of an interrupted turn", () => {
+  it("reads an interrupted turn owing its wake", async () => {
+    const interrupted = await turn(await conversation(), {
+      status: "interrupted",
+      settlementWake: "owed",
+    });
+
+    const owed = await tx((trx) => store.listOwedSettlementTurns(trx, FIRST));
+    expect(owed.map((row) => row.turnId)).toEqual([interrupted.id]);
   });
 });
 

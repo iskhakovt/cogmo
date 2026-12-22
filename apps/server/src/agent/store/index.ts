@@ -181,6 +181,7 @@ export class DrizzleAgentStore implements AgentStore {
     this.#transcript,
   );
   readonly findUserMessage = this.#transcript.findUserMessage.bind(this.#transcript);
+  readonly getMessageStamp = this.#transcript.getMessageStamp.bind(this.#transcript);
   readonly insertMessages = this.#transcript.insertMessages.bind(this.#transcript);
   readonly getLastAssistantMessage = this.#transcript.getLastAssistantMessage.bind(
     this.#transcript,
@@ -402,6 +403,8 @@ export class DrizzleAgentStore implements AgentStore {
   readonly findTurnByExecutionKey = this.#turns.findTurnByExecutionKey.bind(this.#turns);
   readonly getTurn = this.#turns.getTurn.bind(this.#turns);
   readonly findHeldTurn = this.#turns.findHeldTurn.bind(this.#turns);
+  readonly findTurnByInterruptWake = this.#turns.findTurnByInterruptWake.bind(this.#turns);
+  readonly lockTurnForExit = this.#turns.lockTurnForExit.bind(this.#turns);
   readonly getInboundBatching = this.#turns.getInboundBatching.bind(this.#turns);
   readonly listPendingInbound = this.#turns.listPendingInbound.bind(this.#turns);
   readonly hasWaitingInbound = this.#turns.hasWaitingInbound.bind(this.#turns);
@@ -411,9 +414,12 @@ export class DrizzleAgentStore implements AgentStore {
   readonly deferToTurn = this.#turns.deferToTurn.bind(this.#turns);
   readonly pauseTurn = this.#turns.pauseTurn.bind(this.#turns);
   readonly resumeTurn = this.#turns.resumeTurn.bind(this.#turns);
+  readonly requestInterrupt = this.#turns.requestInterrupt.bind(this.#turns);
   readonly setTurnUserMessage = this.#turns.setTurnUserMessage.bind(this.#turns);
   readonly completeTurn = this.#turns.completeTurn.bind(this.#turns);
   readonly failTurn = this.#turns.failTurn.bind(this.#turns);
+  readonly interruptTurn = this.#turns.interruptTurn.bind(this.#turns);
+  readonly releaseTurn = this.#turns.releaseTurn.bind(this.#turns);
   readonly consumeSettlementWake = this.#turns.consumeSettlementWake.bind(this.#turns);
   readonly clearCooldownEpoch = this.#turns.clearCooldownEpoch.bind(this.#turns);
   readonly boundExitWrite = this.#turns.boundExitWrite.bind(this.#turns);
@@ -438,6 +444,12 @@ export class DrizzleAgentStore implements AgentStore {
   readonly startToolCall = this.#turnIterations.startToolCall.bind(this.#turnIterations);
   readonly settleToolCall = this.#turnIterations.settleToolCall.bind(this.#turnIterations);
   readonly closeFailedTurnRows = this.#turnIterations.closeFailedTurnRows.bind(
+    this.#turnIterations,
+  );
+  readonly recordInterruptedFragment = this.#turnIterations.recordInterruptedFragment.bind(
+    this.#turnIterations,
+  );
+  readonly closeInterruptedTurnRows = this.#turnIterations.closeInterruptedTurnRows.bind(
     this.#turnIterations,
   );
 

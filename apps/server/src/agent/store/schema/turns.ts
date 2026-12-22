@@ -27,7 +27,13 @@ import { messages } from "./transcript.js";
  * Where a turn is (design/turn-workflow.md → States). `open` and `paused` hold
  * the conversation.
  */
-export const turnStatus = pgEnum("turn_status", ["open", "completed", "failed", "paused"]);
+export const turnStatus = pgEnum("turn_status", [
+  "open",
+  "completed",
+  "failed",
+  "paused",
+  "interrupted",
+]);
 export type TurnStatusValue = (typeof turnStatus.enumValues)[number];
 
 /** Why a turn is paused: the pausing kind its provider call ran out of attempts with. */
@@ -45,8 +51,9 @@ export type TurnPauseReasonValue = (typeof turnPauseReason.enumValues)[number];
  * deleted with its channel (`rows_deleted`), a request the provider
  * refused (`bad_request`, terminal), a provider failure at the pause ceiling
  * (`auth`, `billing`, `provider_unavailable`, `timed_out`), a native
- * cancel or termination (`cancelled`, `terminated`), or an operator's abandon
- * (`operator`). See design/turn-workflow.md → `turns`.
+ * cancel or termination (`cancelled`, `terminated`), an operator's abandon
+ * (`operator`), or an interrupt before the turn's user row (`released`). See
+ * design/turn-workflow.md → `turns`.
  */
 export const turnFailureKind = pgEnum("turn_failure_kind", [
   "internal",
@@ -60,6 +67,7 @@ export const turnFailureKind = pgEnum("turn_failure_kind", [
   "cancelled",
   "terminated",
   "operator",
+  "released",
 ]);
 export type TurnFailureKindValue = (typeof turnFailureKind.enumValues)[number];
 
@@ -109,14 +117,16 @@ export const turns = pgTable(
     settlementWake: turnSettlementWake("settlement_wake").notNull(),
     // Null: the turn probed no elapsed cooldown. Else its `lastErroredAt`.
     probedCooldownEpoch: text("probed_cooldown_epoch"),
-    // Null until the turn's user row is written; set in `completed`.
+    // Null until the turn's user row is written; set in `completed` and `interrupted`.
     userMessageId: uuid("user_message_id").references(() => messages.id),
-    // Set exactly in `completed` (chk_turns_reply).
+    // Set exactly in `completed` and `interrupted` (chk_turns_reply).
     replyMessageId: uuid("reply_message_id").references(() => messages.id),
     // The pause generation: 0 before any pause, the count of pauses after.
     pauses: integer("pauses").notNull(),
     // Null until the turn's first resume; then its latest, from which liveness ages an open turn.
     resumedAt: timestamp("resumed_at", { withTimezone: true }),
+    // The `inbound/ready` id that asked the turn to stop; set once, never cleared.
+    interruptWakeId: text("interrupt_wake_id"),
     createdAt: ts(),
   },
   (t) => [
@@ -124,8 +134,14 @@ export const turns = pgTable(
     uniqueIndex("uq_turns_open").on(t.conversationId).where(sql`status IN ('open', 'paused')`),
     // The reconciler's scan for settlement wakes never admitted.
     index("turns_settlement_owed_idx").on(t.createdAt).where(sql`settlement_wake = 'owed'`),
+    // One request per wake: a retried route finds its answer by the wake's id.
+    uniqueIndex("uq_turns_interrupt_wake")
+      .on(t.interruptWakeId)
+      .where(sql`interrupt_wake_id IS NOT NULL`),
     check("chk_turns_inbound_ids", sql`cardinality(${t.inboundIds}) > 0`),
     check("chk_turns_pauses", sql`${t.pauses} >= 0`),
+    // Only a `user` turn is interrupted.
+    check("chk_turns_interrupt", sql`${t.interruptWakeId} IS NULL OR ${t.batchSource} = 'user'`),
     check(
       "chk_turns_failure_kind",
       sql`(${t.status} IN ('failed')) = (${t.failureKind} IS NOT NULL)`,
@@ -136,18 +152,29 @@ export const turns = pgTable(
     ),
     check(
       "chk_turns_reply",
-      sql`(${t.status} IN ('completed')) = (${t.replyMessageId} IS NOT NULL)`,
+      sql`(${t.status} IN ('completed', 'interrupted')) = (${t.replyMessageId} IS NOT NULL)`,
     ),
     check(
       "chk_turns_user_message",
-      sql`${t.status} NOT IN ('completed') OR ${t.userMessageId} IS NOT NULL`,
+      sql`${t.status} NOT IN ('completed', 'interrupted') OR ${t.userMessageId} IS NOT NULL`,
     ),
-    // Every exit owes the wake for its deferred rows, and an abandoned turn for
-    // its own. `failure_kind` is NULL outside `failed`, so its term sits under
-    // the `failed` guard, which keeps the predicate from reading NULL.
+    // An interrupted turn was asked to stop.
+    check(
+      "chk_turns_interrupted",
+      sql`${t.status} NOT IN ('interrupted') OR ${t.interruptWakeId} IS NOT NULL`,
+    ),
+    // A released turn was asked to stop before its user row.
+    check(
+      "chk_turns_released",
+      sql`${t.failureKind} IS DISTINCT FROM 'released' OR (${t.interruptWakeId} IS NOT NULL AND ${t.userMessageId} IS NULL)`,
+    ),
+    // Every exit owes the wake for its deferred rows, and an abandoned or
+    // released turn for its own. `failure_kind` is NULL outside `failed`, so
+    // its term sits under the `failed` guard, which keeps the predicate from
+    // reading NULL.
     check(
       "chk_turns_settlement_wake",
-      sql`(${t.settlementWake} <> 'none') = (${t.status} IN ('completed', 'failed') AND (cardinality(${t.deferredIds}) > 0 OR (${t.status} IN ('failed') AND ${t.failureKind} IN ('abandoned'))))`,
+      sql`(${t.settlementWake} <> 'none') = (${t.status} IN ('completed', 'interrupted', 'failed') AND (cardinality(${t.deferredIds}) > 0 OR (${t.status} IN ('failed') AND ${t.failureKind} IN ('abandoned', 'released'))))`,
     ),
   ],
 );
@@ -258,6 +285,7 @@ export const turnIterationStatus = pgEnum("turn_iteration_status", [
   "completed",
   "degraded",
   "failed",
+  "interrupted",
 ]);
 
 /** Why an iteration ended the turn on the degraded off-ramp, set exactly in `degraded`. */
@@ -373,7 +401,8 @@ export const turnIterations = pgTable(
     iteration: integer("iteration").notNull(),
     lease: integer("lease").notNull(),
     status: turnIterationStatus("status").notNull(),
-    // Null in `open`, optional in `failed`; its kind follows the status (chk_turn_iterations_outcome).
+    // Null in `open`, optional in `failed`, `partial` in `interrupted`; its kind
+    // follows the status (chk_turn_iterations_outcome).
     outcome: jsonbZod("outcome", TurnIterationOutcomeSchema),
     // Set exactly in `degraded` (chk_turn_iterations_degrade).
     degradeReason: turnDegradeReason("degrade_reason"),
@@ -392,6 +421,7 @@ export const turnIterations = pgTable(
         WHEN 'failed' THEN ${t.outcome} IS NULL OR COALESCE(${t.outcome}->>'kind', '') IN ('drained', 'partial')
         WHEN 'degraded' THEN COALESCE(${t.outcome}->>'kind', '') =
           CASE WHEN ${t.degradeReason} IN ('stuck_loop', 'stuck_loop_cumulative') THEN 'drained' ELSE 'partial' END
+        WHEN 'interrupted' THEN COALESCE(${t.outcome}->>'kind', '') = 'partial'
         ELSE COALESCE(${t.outcome}->>'kind', '') = 'drained' END`,
     ),
     check(

@@ -20,11 +20,12 @@ describe("the turn activities' kinds", () => {
     expect(TurnProviderFailureSchema.safeParse({ kind: "stale" }).success).toBe(false);
   });
 
-  it("name every failure kind Fail writes, which is every stored kind but admission's", () => {
-    expect([...TurnFailKindSchema.options, "rows_deleted"].sort()).toEqual(
+  it("name every failure kind Fail writes, which is every stored kind but admission's and the interrupt's", () => {
+    expect([...TurnFailKindSchema.options, "rows_deleted", "released"].sort()).toEqual(
       [...turnFailureKind.enumValues].sort(),
     );
     expect(TurnFailKindSchema.safeParse("rows_deleted").success).toBe(false);
+    expect(TurnFailKindSchema.safeParse("released").success).toBe(false);
     expect(TurnFailKindSchema.safeParse("Error").success).toBe(false);
   });
 
@@ -35,7 +36,7 @@ describe("the turn activities' kinds", () => {
     expectTypeOf<Arm<"settled">>().toEqualTypeOf<{
       kind: "settled";
       turnId: string;
-      status: "completed" | "failed";
+      status: "completed" | "interrupted" | "failed";
     }>();
     expectTypeOf<Arm<"no_turn">>().toEqualTypeOf<{ kind: "no_turn" }>();
     expectTypeOf<Arm<"superseded">>().toEqualTypeOf<{ kind: "superseded" }>();

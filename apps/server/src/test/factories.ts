@@ -119,6 +119,7 @@ export function turnFixture(
     probedCooldownEpoch: null,
     userMessageId: over.userMessageId === undefined ? "msg-user-1" : over.userMessageId,
     pauses: 0,
+    interruptWakeId: null,
     createdAt: new Date("2026-06-01T09:00:00.000Z"),
   };
   return match(status)
@@ -130,6 +131,13 @@ export function turnFixture(
       status: "completed",
       userMessageId: fields.userMessageId ?? "msg-user-1",
       replyMessageId: "msg-reply-1",
+    }))
+    .with("interrupted", () => ({
+      ...fields,
+      status: "interrupted",
+      userMessageId: fields.userMessageId ?? "msg-user-1",
+      replyMessageId: "msg-reply-1",
+      interruptWakeId: "inbound-ready-2",
     }))
     .with("failed", () => ({ ...fields, status: "failed", failureKind: "internal" }))
     .exhaustive();
@@ -180,6 +188,7 @@ export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDo
     deferredIds: [...fields.deferredIds],
     settlementWake: "none",
     pauses: 0,
+    interruptWakeId: null,
     createdAt: MOCK_MESSAGE_CREATED_AT,
     status: "open",
   });
@@ -280,6 +289,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       .fn()
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
     findUserMessage: vi.fn().mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
+    getMessageStamp: vi.fn().mockResolvedValue(undefined),
     insertMessages: vi.fn().mockResolvedValue({ id: "msg-1" }),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listConversationsAnsweredSince: vi.fn().mockResolvedValue([]),
@@ -523,6 +533,11 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     pauseTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     resumeTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    findTurnByInterruptWake: vi.fn().mockResolvedValue(undefined),
+    lockTurnForExit: vi.fn().mockResolvedValue(undefined),
+    requestInterrupt: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    interruptTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    releaseTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
     consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     clearCooldownEpoch: vi.fn().mockResolvedValue(false),
     boundExitWrite: vi.fn().mockResolvedValue(undefined),
@@ -542,6 +557,8 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     startToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
     settleToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
     closeFailedTurnRows: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    recordInterruptedFragment: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    closeInterruptedTurnRows: vi.fn().mockResolvedValue({ kind: "not_found" }),
     listHeldTurns: vi.fn().mockResolvedValue([]),
     listOwedSettlementTurns: vi.fn().mockResolvedValue([]),
     listOwedTurnDeliveries: vi.fn().mockResolvedValue([]),

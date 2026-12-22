@@ -363,6 +363,7 @@ describe("conversations.repair", () => {
       settlementWake: "none" as const,
       probedCooldownEpoch: null,
       userMessageId: null,
+      interruptWakeId: null,
       createdAt: new Date("2026-12-21T10:00:00.000Z"),
     };
     return status === "paused"

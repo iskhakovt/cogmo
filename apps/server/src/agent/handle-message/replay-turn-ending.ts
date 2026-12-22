@@ -100,7 +100,7 @@ export function replayTurnEnding(
     .with({ status: "degraded" }, ({ degradeReason }) =>
       notEnded(`is degraded (${degradeReason}) with a drained outcome`),
     )
-    .with({ status: P.union("open", "awaiting_tools", "failed") }, ({ status }) =>
+    .with({ status: P.union("open", "awaiting_tools", "interrupted", "failed") }, ({ status }) =>
       notEnded(`is ${status}`),
     )
     .exhaustive();
@@ -209,7 +209,7 @@ function drainedOf(iteration: TurnIterationWithResults["iteration"]): DrainedOut
     .with({ status: "completed" }, ({ outcome }) => outcome)
     .with({ status: "degraded", outcome: { kind: "drained" } }, ({ outcome }) => outcome)
     .with(
-      { status: P.union("open", "awaiting_tools", "degraded", "failed") },
+      { status: P.union("open", "awaiting_tools", "degraded", "interrupted", "failed") },
       ({ iteration: n, status }) => {
         throw new Error(`replayTurnEnding: iteration ${n} (${status}) holds no drained response`);
       },

@@ -77,6 +77,8 @@ export type LineOutcome =
   | { kind: "answered" }
   /** The turn holding the line failed; the conversation's next message retries it. */
   | { kind: "failed"; failureKind: string }
+  /** A newer message stopped the line's turn; the newer one's reply answers both. */
+  | { kind: "interrupted" }
   /** No reply before the deadline, or the server stayed unreachable. */
   | { kind: "timed_out" }
   /** The server refused the line; a retry meets the same answer. */
@@ -124,6 +126,7 @@ export class DirectConsole implements ConsoleSession {
           .with(
             { kind: "answered" },
             { kind: "failed" },
+            { kind: "interrupted" },
             { kind: "refused" },
             { kind: "unauthorized" },
             (outcome): Result<CatchUp, LineOutcome> => err(outcome),
@@ -196,6 +199,7 @@ export class DirectConsole implements ConsoleSession {
       .with(
         { kind: "answered" },
         { kind: "failed" },
+        { kind: "interrupted" },
         { kind: "refused" },
         { kind: "unauthorized" },
         (o) => o,
@@ -210,6 +214,10 @@ export class DirectConsole implements ConsoleSession {
       .with({ state: "failed" }, ({ failureKind }): Verdict => {
         this.#deps.print(`(the turn failed: ${failureKind}; your next message retries it)`);
         return { kind: "done", outcome: { kind: "failed", failureKind } };
+      })
+      .with({ state: "interrupted" }, (): Verdict => {
+        this.#deps.print("(stopped for a newer message; its reply answers both)");
+        return { kind: "done", outcome: { kind: "interrupted" } };
       })
       .with({ state: "answered" }, ({ messageId, text }): Verdict => {
         if (this.#replied.has(messageId)) {

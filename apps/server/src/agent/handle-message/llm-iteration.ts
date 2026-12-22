@@ -39,6 +39,7 @@ import {
   type InterceptedToolCall,
   type IterationVerdict,
   leaseGeneration,
+  type PartialOutcome,
   type TurnIterationWithResults,
 } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
@@ -48,6 +49,7 @@ import {
   type PrefixViolationPolicy,
   type RequestHead,
 } from "../transcript-head.js";
+import { errorName } from "../turn/send-turn-control.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
@@ -75,9 +77,11 @@ export interface LlmIterationArgs {
   /** `10 × generation + attempt` (design/turn-workflow.md → Units). */
   lease: number;
   /**
-   * The activity's cancellation: it aborts the request, and the attempt writes
-   * nothing once it has seen it and throws only its reason. A cancellation that
-   * lands while the outcome's commit is in flight leaves the outcome stored.
+   * The activity's cancellation: it aborts the request, and the attempt throws
+   * only its reason. Once it has seen it, the attempt's one write is the
+   * fragment, which the store keeps only for a turn carrying an interrupt
+   * request. A cancellation that lands while the outcome's commit is in flight
+   * leaves the outcome stored.
    */
   signal: AbortSignal;
 }
@@ -105,6 +109,7 @@ export type LlmIterationVerdict =
   | { kind: "final" }
   | { kind: "truncated" }
   | { kind: "degrade"; reason: TurnDegradeReasonValue }
+  | { kind: "interrupted" }
   | { kind: "turn_failed" };
 
 /**
@@ -131,13 +136,18 @@ const CALL_CAP_RESULT = `Error: this response made more than ${MAX_CALLS_PER_ITE
  * through the fenced stream, decide it as the loop does, and store the
  * outcome under the lease, then append the truncation notice and seal.
  *
- * A turn that is not `open` is `turn_failed`, and an iteration whose outcome
- * is stored returns it, each before any provider call. Every provider
- * request, the replay and each fallback candidate included, runs only after a
- * fence reads the row still this lease's; every write is guarded by the lease
- * and refused once the attempt has seen its cancellation; a cancelled attempt
- * throws only the signal's reason; and a failure is returned only after a
- * read of the rows, so an attempt another settled returns what the rows hold.
+ * A turn that is not `open` is `turn_failed`, an iteration whose outcome is
+ * stored returns it, and a turn carrying an interrupt request is
+ * `interrupted`, each before any provider call. Every provider request, the
+ * replay and each fallback candidate included, runs only after a fence reads
+ * the row still this lease's and the turn with no request; a fence that finds
+ * the request stores what the attempt streamed as the iteration's fragment
+ * and returns `interrupted`. Every write is guarded by the lease and refused
+ * once the attempt has seen its cancellation, but for the fragment a
+ * cancelled attempt offers the store, which keeps it only under a request; a
+ * cancelled attempt throws only the signal's reason; and a failure is
+ * returned only after a read of the rows, so an attempt another settled
+ * returns what the rows hold.
  */
 export async function llmIteration(
   deps: LlmIterationDeps,
@@ -173,6 +183,7 @@ async function runIteration(
   const current = loaded.iterations.find((row) => row.iteration.iteration === iteration);
   const stored = current === undefined ? null : storedVerdict(current, tools);
   if (stored !== null) return ok(stored);
+  if (loaded.turn.interruptWakeId !== null) return ok({ kind: "interrupted" });
 
   const claim = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
     deps.agentStore.claimIteration(tx, { turnId, iteration, lease }),
@@ -182,6 +193,7 @@ async function runIteration(
     .with({ kind: "claimed" }, () => runClaimed(deps, args, loaded, tools))
     .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
     .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
+    .with({ kind: "interrupt_requested" }, () => refusedClaim(deps, args, tools))
     .with({ kind: "out_of_order" }, ({ previous }) => {
       throw new Error(`llmIteration: iteration ${iteration} claimed after a ${previous} one`);
     })
@@ -189,6 +201,21 @@ async function runIteration(
       throw new Error(`llmIteration: no turn ${turnId}`);
     })
     .exhaustive();
+}
+
+/**
+ * A claim the turn's request refused, with no provider call: the verdict an
+ * earlier attempt's outcome stored, committed before the request and after
+ * this attempt's first read, else `interrupted`.
+ */
+async function refusedClaim(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+  tools: ToolRegistry,
+): Promise<IterationOutcome> {
+  const rows = await deps.runInTx((tx) => deps.agentStore.listTurnIterations(tx, args.turnId));
+  const row = rows.find((stored) => stored.iteration.iteration === args.iteration);
+  return ok((row === undefined ? null : storedVerdict(row, tools)) ?? { kind: "interrupted" });
 }
 
 interface LoadedTurn {
@@ -199,12 +226,89 @@ interface LoadedTurn {
   ctx: RoutingContext;
 }
 
-/** The claimed iteration: build its request, send it under the fence, and store what it decided. */
+/**
+ * What the attempt has streamed, by the loop's ledger rule over the pushes it
+ * made, and the request's head once a fence has passed: the fragment an
+ * interrupt keeps.
+ */
+interface Streamed {
+  emitted: { text: string; toolUseIds: string[] };
+  head: RequestHead | null;
+}
+
+function fragmentOf(streamed: Streamed): PartialOutcome {
+  const { emitted, head } = streamed;
+  return {
+    kind: "partial",
+    emitted: { text: emitted.text, toolUseIds: [...emitted.toolUseIds] },
+    ...(head !== null && { head: { ...head } }),
+  };
+}
+
+/**
+ * The claimed iteration. A cancellation offers the store what the attempt
+ * streamed before its reason is thrown; the store keeps it only for an open
+ * turn carrying an interrupt request, at the lease's generation, with the row
+ * `open` under this lease, so an abandon or a server timeout writes nothing.
+ */
 async function runClaimed(
   deps: LlmIterationDeps,
   args: LlmIterationArgs,
   loaded: LoadedTurn,
   tools: ToolRegistry,
+): Promise<IterationOutcome> {
+  const streamed: Streamed = { emitted: { text: "", toolUseIds: [] }, head: null };
+  try {
+    return await streamClaimed(deps, args, loaded, tools, streamed);
+  } catch (error) {
+    if (args.signal.aborted) await keepCancelledFragment(deps, args, loaded.turn, streamed);
+    throw error;
+  }
+}
+
+/**
+ * The fragment write after the attempt's cancellation, outside
+ * `writeUnlessCancelled`. The reason is thrown whatever this write does, so a
+ * write that throws is logged by its error's name.
+ */
+async function keepCancelledFragment(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+  turn: Turn,
+  streamed: Streamed,
+): Promise<void> {
+  const { turnId, iteration, lease } = args;
+  const turnLogger = logger.child({ turnId, conversationId: turn.conversationId, iteration });
+  try {
+    const kept = await deps.runInTx((tx) =>
+      deps.agentStore.recordInterruptedFragment(tx, {
+        turnId,
+        iteration,
+        lease,
+        fragment: fragmentOf(streamed),
+      }),
+    );
+    match(kept)
+      .with({ kind: "transitioned" }, () =>
+        turnLogger.info({ lease }, "the cancelled attempt kept its fragment for the interrupt"),
+      )
+      .with({ kind: P.union("stale", "turn_stale", "not_found") }, () => undefined)
+      .exhaustive();
+  } catch (error) {
+    turnLogger.warn(
+      { lease, errorName: errorName(error) },
+      "the cancelled attempt's fragment write failed",
+    );
+  }
+}
+
+/** Build the claimed iteration's request, send it under the fence, and store what it decided. */
+async function streamClaimed(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+  loaded: LoadedTurn,
+  tools: ToolRegistry,
+  streamed: Streamed,
 ): Promise<IterationOutcome> {
   const { turnId, iteration, lease, signal } = args;
   const { turn, inputs, ctx } = loaded;
@@ -240,11 +344,25 @@ async function runClaimed(
   if (stream.isErr()) return settledOrStale(deps, args, tools);
   const push = async (event: StreamEvent): Promise<void> => {
     signal.throwIfAborted();
+    match(event)
+      .with({ type: "text_delta" }, ({ text }) => {
+        streamed.emitted.text += text;
+      })
+      .with({ type: "tool_start" }, ({ id }) => {
+        streamed.emitted.toolUseIds.push(id);
+      })
+      .with(
+        { type: P.union("thinking_delta", "tool_result", "status", "retract") },
+        () => undefined,
+      )
+      .exhaustive();
     // A push that fails is recorded on its handle, which then gets final delivery.
     await stream.value.push(event);
   };
 
-  const attempt = fencedAttempt(deps, args, tools, resolved.value);
+  const attempt = fencedAttempt(deps, args, tools, resolved.value, () => {
+    streamed.head = request.head;
+  });
   let sent: SentIterationOutcome;
   try {
     sent = await runLlmIteration(
@@ -257,8 +375,14 @@ async function runClaimed(
     );
   } catch (error) {
     signal.throwIfAborted();
-    const lost = attempt.lost();
-    if (lost !== null) return lost;
+    const stopped = attempt.stopped();
+    if (stopped !== null) {
+      return match(stopped)
+        .returnType<Promise<IterationOutcome>>()
+        .with({ kind: "settled" }, async ({ outcome }) => outcome)
+        .with({ kind: "interrupt" }, () => interruptedAtFence(deps, args, tools, streamed))
+        .exhaustive();
+    }
     if (!attempt.threw(error)) throw error;
     return failed(deps, args, turn, tools, classifyProviderFailure(error), turnLogger);
   }
@@ -273,42 +397,47 @@ async function runClaimed(
       verdict: decided.verdict,
     }),
   );
-  return match(written)
-    .returnType<Promise<IterationOutcome>>()
-    .with({ kind: "transitioned" }, async () => {
-      // The notice goes before the seal, so a notice that never lands leaves
-      // the iteration unsealed. A cancellation stops both, and the retry
-      // returns the stored verdict without them.
-      if (decided.notice !== null) {
+  return (
+    match(written)
+      .returnType<Promise<IterationOutcome>>()
+      .with({ kind: "transitioned" }, async () => {
+        // The notice goes before the seal, so a notice that never lands leaves
+        // the iteration unsealed. A cancellation stops both, and the retry
+        // returns the stored verdict without them.
+        if (decided.notice !== null) {
+          signal.throwIfAborted();
+          const append = await deps.deliveryRouter.prepareAppend(ctx);
+          signal.throwIfAborted();
+          if (append.isOk()) await append.value.push({ type: "text_delta", text: decided.notice });
+          turnLogger.warn(
+            { event: "agent.truncated", maxTokens: inputs.limits.maxOutputTokens },
+            "agent loop reply truncated at the output cap",
+          );
+        }
         signal.throwIfAborted();
-        const append = await deps.deliveryRouter.prepareAppend(ctx);
-        signal.throwIfAborted();
-        if (append.isOk()) await append.value.push({ type: "text_delta", text: decided.notice });
-        turnLogger.warn(
-          { event: "agent.truncated", maxTokens: inputs.limits.maxOutputTokens },
-          "agent loop reply truncated at the output cap",
-        );
-      }
-      signal.throwIfAborted();
-      await stream.value.seal();
-      return ok(decided.result);
-    })
-    .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
-    .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
-    .with({ kind: "not_found" }, () => {
-      throw new Error(`llmIteration: iteration ${iteration} of turn ${turnId} has no row`);
-    })
-    .exhaustive();
+        await stream.value.seal();
+        return ok(decided.result);
+      })
+      .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
+      .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
+      // A request that committed after the last fence: the response's text is the fragment.
+      .with({ kind: "interrupt_requested" }, () => interruptedAtFence(deps, args, tools, streamed))
+      .with({ kind: "not_found" }, () => {
+        throw new Error(`llmIteration: iteration ${iteration} of turn ${turnId} has no row`);
+      })
+      .exhaustive()
+  );
 }
 
 /**
  * The provider as the attempt sends through it. Each request, the stream and
- * its replay alike, waits on a fence that reads the turn `open` and the row
- * this lease's. The same fence goes to the provider as `beforeRequest`: a
- * fallback provider awaits it before each candidate, and the attempt's hook
- * skips the first, which the request's own fence has just cleared. A fence
- * that finds the iteration another's aborts the attempt's requests and keeps
- * what the rows hold. The fence does not reach an SDK's own retries of one
+ * its replay alike, waits on a fence that reads the turn `open` with no
+ * interrupt request and the row this lease's; `passed` runs once it has. The
+ * same fence goes to the provider as `beforeRequest`: a fallback provider
+ * awaits it before each candidate, and the attempt's hook skips the first,
+ * which the request's own fence has just cleared. A fence that finds the
+ * iteration another's, or the request, aborts the attempt's requests and
+ * keeps what it found. The fence does not reach an SDK's own retries of one
  * candidate's request.
  *
  * Every response and stream frame passes the NUL rule where it enters
@@ -323,20 +452,24 @@ function fencedAttempt(
   args: LlmIterationArgs,
   tools: ToolRegistry,
   provider: LlmProvider,
+  passed: () => void,
 ) {
   const lostIteration = new AbortController();
   const signal = AbortSignal.any([args.signal, lostIteration.signal]);
-  const state: { lost: IterationOutcome | null } = { lost: null };
+  const state: { stopped: Stopped | null } = { stopped: null };
   const providerErrors = new Set<unknown>();
   const fenceErrors = new Set<unknown>();
   async function fence(): Promise<void> {
     try {
-      const lost = settledOutcome(await ownership(deps, args, tools));
-      if (lost !== null) {
-        state.lost = lost;
-        lostIteration.abort(new Error("the attempt no longer holds its iteration"));
-      }
+      match(await ownership(deps, args, tools))
+        .with({ kind: "held" }, () => undefined)
+        .with({ kind: P.union("settled", "interrupt") }, (stopped) => {
+          state.stopped = stopped;
+          lostIteration.abort(new Error("the attempt no longer runs its iteration"));
+        })
+        .exhaustive();
       signal.throwIfAborted();
+      passed();
     } catch (error) {
       fenceErrors.add(error);
       throw error;
@@ -396,7 +529,7 @@ function fencedAttempt(
   return {
     provider: fenced,
     signal,
-    lost: () => state.lost,
+    stopped: () => state.stopped,
     threw: (error: unknown) => providerErrors.has(error),
   };
 }
@@ -428,14 +561,22 @@ async function resolve(
   }
 }
 
-/** The row still this attempt's, or what the rows hold instead. */
-type Ownership = { kind: "held" } | { kind: "settled"; outcome: IterationOutcome };
+/**
+ * The row still this attempt's; what the rows hold instead; or `interrupt`:
+ * the row is this attempt's and the turn carries an interrupt request.
+ */
+type Ownership =
+  { kind: "held" } | { kind: "settled"; outcome: IterationOutcome } | { kind: "interrupt" };
+
+/** Why a fence stopped the attempt. */
+type Stopped = Exclude<Ownership, { kind: "held" }>;
 
 /**
  * What the rows hold for the attempt: `turn_failed` for a turn no longer
  * `open`, `stale` for a turn resumed past the lease's generation, the stored
  * verdict for an iteration past `open`, `stale` for one a larger lease holds,
- * and `held` while the row is `open` under this lease.
+ * and, while the row is `open` under this lease, `interrupt` for a turn
+ * carrying an interrupt request and `held` otherwise.
  */
 async function ownership(
   deps: LlmIterationDeps,
@@ -452,11 +593,13 @@ async function ownership(
     if (row === undefined) return settledAs(err({ kind: "stale" }));
     return match(row.iteration)
       .returnType<Ownership>()
-      .with({ status: "open" }, ({ lease }) =>
-        lease === args.lease ? { kind: "held" } : settledAs(err({ kind: "stale" })),
-      )
-      .with({ status: P.union("awaiting_tools", "completed", "degraded", "failed") }, () =>
-        settledAs(ok(verdictOf(row, tools))),
+      .with({ status: "open" }, ({ lease }): Ownership => {
+        if (lease !== args.lease) return settledAs(err({ kind: "stale" }));
+        return turn.interruptWakeId === null ? { kind: "held" } : { kind: "interrupt" };
+      })
+      .with(
+        { status: P.union("awaiting_tools", "completed", "degraded", "interrupted", "failed") },
+        () => settledAs(ok(verdictOf(row, tools))),
       )
       .exhaustive();
   });
@@ -470,12 +613,48 @@ async function settledOrStale(
   return settledOutcome(await ownership(deps, args, tools)) ?? err({ kind: "stale" });
 }
 
-/** What the rows hold instead of this attempt's row; null while it holds it. */
+/**
+ * What the attempt returns instead of sending a request; null while it holds
+ * its row. An interrupt found before anything was sent returns `interrupted`
+ * and writes nothing: `interruptTurn` closes the `open` row.
+ */
 function settledOutcome(held: Ownership): IterationOutcome | null {
   return match(held)
     .returnType<IterationOutcome | null>()
     .with({ kind: "held" }, () => null)
     .with({ kind: "settled" }, ({ outcome }) => outcome)
+    .with({ kind: "interrupt" }, () => ok({ kind: "interrupted" }))
+    .exhaustive();
+}
+
+/**
+ * A fence that found the request: store what the attempt streamed as the
+ * iteration's fragment, under the lease and refused once the attempt has seen
+ * its cancellation, and return `interrupted`; a write the rows refuse returns
+ * what they hold.
+ */
+async function interruptedAtFence(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+  tools: ToolRegistry,
+  streamed: Streamed,
+): Promise<IterationOutcome> {
+  const { turnId, iteration, lease } = args;
+  const kept = await writeUnlessCancelled(deps.runInTx, args.signal, (tx) =>
+    deps.agentStore.recordInterruptedFragment(tx, {
+      turnId,
+      iteration,
+      lease,
+      fragment: fragmentOf(streamed),
+    }),
+  );
+  return match(kept)
+    .returnType<Promise<IterationOutcome>>()
+    .with({ kind: "transitioned" }, async () => ok({ kind: "interrupted" }))
+    .with({ kind: P.union("stale", "turn_stale") }, () => settledOrStale(deps, args, tools))
+    .with({ kind: "not_found" }, () => {
+      throw new Error(`llmIteration: iteration ${iteration} of turn ${turnId} has no row`);
+    })
     .exhaustive();
 }
 
@@ -543,7 +722,7 @@ function checkStoredHeads(
       .with({ status: P.union("completed", "awaiting_tools") }, ({ outcome }) => outcome.head)
       .with({ status: "degraded", outcome: { kind: "drained" } }, ({ outcome }) => outcome.head)
       .with(
-        { status: P.union("open", "failed") },
+        { status: P.union("open", "interrupted", "failed") },
         { status: "degraded", outcome: { kind: "partial" } },
         ({ iteration: n }) => {
           throw new Error(`llmIteration: stored iteration ${n} has no drained outcome`);
@@ -755,8 +934,9 @@ function storedVerdict(
   return match(row.iteration)
     .returnType<LlmIterationVerdict | null>()
     .with({ status: "open" }, () => null)
-    .with({ status: P.union("awaiting_tools", "completed", "degraded", "failed") }, () =>
-      verdictOf(row, tools),
+    .with(
+      { status: P.union("awaiting_tools", "completed", "degraded", "interrupted", "failed") },
+      () => verdictOf(row, tools),
     )
     .exhaustive();
 }
@@ -810,6 +990,7 @@ function verdictOf(row: TurnIterationWithResults, tools: ToolRegistry): LlmItera
       kind: "degrade",
       reason: degradeReason,
     }))
+    .with({ status: "interrupted" }, () => ({ kind: "interrupted" }))
     .with({ status: "failed" }, () => ({ kind: "turn_failed" }))
     .with({ status: "open" }, () => {
       throw new Error(`iteration ${row.iteration.iteration} has no stored outcome`);

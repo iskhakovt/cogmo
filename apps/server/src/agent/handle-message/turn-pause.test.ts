@@ -72,29 +72,50 @@ describe("decidePaused", () => {
     resumeAt: 1_500,
     deadline: 3_000,
     pending: none,
+    interruptRequested: false,
   };
   const both = { abandon: true, resumeNow: true };
 
-  it("ends a terminal turn first, the deadline, the timer and both controls notwithstanding", () => {
-    for (const status of ["completed", "failed"] as const) {
-      expect(decidePaused({ ...at, status, now: 5_000, pending: both })).toEqual({
-        kind: "terminal",
-      });
+  it("ends a terminal turn first, the deadline, the timer, both controls and an interrupt notwithstanding", () => {
+    for (const status of ["completed", "interrupted", "failed"] as const) {
+      expect(
+        decidePaused({ ...at, status, now: 5_000, pending: both, interruptRequested: true }),
+      ).toEqual({ kind: "terminal" });
     }
   });
 
-  it("fails at the deadline before both controls and a due timer", () => {
+  it("fails at the deadline before both controls, an interrupt and a due timer", () => {
     expect(decidePaused({ ...at, now: 3_000 })).toEqual({ kind: "deadline" });
-    expect(decidePaused({ ...at, resumeAt: 3_000, now: 3_000, pending: both })).toEqual({
-      kind: "deadline",
-    });
+    expect(
+      decidePaused({
+        ...at,
+        resumeAt: 3_000,
+        now: 3_000,
+        pending: both,
+        interruptRequested: true,
+      }),
+    ).toEqual({ kind: "deadline" });
   });
 
-  it("takes a pending abandon before a pending resume and a due timer", () => {
+  it("takes a pending abandon before an interrupt, a pending resume and a due timer", () => {
     expect(decidePaused({ ...at, pending: { abandon: true, resumeNow: false } })).toEqual({
       kind: "abandon",
     });
-    expect(decidePaused({ ...at, now: 2_000, pending: both })).toEqual({ kind: "abandon" });
+    expect(decidePaused({ ...at, now: 2_000, pending: both, interruptRequested: true })).toEqual({
+      kind: "abandon",
+    });
+  });
+
+  it("takes a recorded interrupt before a pending resume and a due timer", () => {
+    expect(decidePaused({ ...at, interruptRequested: true })).toEqual({ kind: "interrupt" });
+    expect(
+      decidePaused({
+        ...at,
+        now: 2_000,
+        pending: { abandon: false, resumeNow: true },
+        interruptRequested: true,
+      }),
+    ).toEqual({ kind: "interrupt" });
   });
 
   it("resumes on a pending resume_now before the timer is due", () => {

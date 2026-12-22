@@ -74,7 +74,9 @@ export async function completeTurn(
       .with({ status: "completed" }, async ({ replyMessageId }) =>
         ok({ outcome: { kind: "already_completed", replyMessageId }, owesWake: false }),
       )
-      .with({ status: P.union("failed", "paused") }, async () => err({ kind: "turn_failed" }))
+      .with({ status: P.union("failed", "paused", "interrupted") }, async () =>
+        err({ kind: "turn_failed" }),
+      )
       .with({ status: "open" }, async (open) => {
         const reply = await deps.transcriptStore.insertMessages(tx, {
           ...args.reply(),

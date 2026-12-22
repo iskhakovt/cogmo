@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { Database, Transaction, Transactor } from "../../db/index.js";
 import { constraintNameOf, findPgErrorByCode } from "../../db/pg-errors.js";
-import { seedConversation } from "../../test/agent-store-fixtures.js";
+import { seedConversation, seedSession } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
@@ -52,6 +52,23 @@ async function inbound(
     .returning({ id: inboundMessages.id });
   if (row === undefined) throw new Error("no inbound row");
   return row.id;
+}
+
+/** A pending user inbound on a session of its own. */
+async function userInbound(conv: Seeded): Promise<string> {
+  const channelSessionId = await seedSession(tx, conv.conversationId);
+  const [row] = await db
+    .insert(inboundMessages)
+    .values({
+      source: "user",
+      batchStatus: "pending",
+      channelSessionId,
+      conversationId: conv.conversationId,
+      content: "hello",
+      platformTs: new Date(),
+    })
+    .returning({ id: inboundMessages.id });
+  return expectDefined(row, "the inbound").id;
 }
 
 async function message(conv: Seeded, role: "user" | "assistant", cursor: string): Promise<string> {
@@ -941,6 +958,251 @@ describe("DrizzleTurnStore", () => {
     });
   });
 
+  describe("the interrupt", () => {
+    /** A held `user` turn over a fresh user row, and that row's id. */
+    async function userTurn(conv: Seeded) {
+      const a = await userInbound(conv);
+      return { a, turn: await admit(conv, { inboundIds: [a], batchSource: "user" }) };
+    }
+
+    async function request(conv: Seeded, turnId: string, wake: string) {
+      return tx(async (trx) => store.requestInterrupt(trx, await lock(trx, conv), turnId, wake));
+    }
+
+    async function userRow(conv: Seeded, turnId: string, cursor: string) {
+      const row = await message(conv, "user", cursor);
+      await tx((trx) => store.setTurnUserMessage(trx, turnId, 0, row));
+    }
+
+    it("requestInterrupt writes the wake once on a held user turn, the status untouched", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+
+      const first = await request(conv, turn.id, "inbound-ready-1");
+      assertKind(first, "transitioned");
+      expect(first.turn).toMatchObject({ status: "open", interruptWakeId: "inbound-ready-1" });
+
+      const second = await request(conv, turn.id, "inbound-ready-2");
+      assertKind(second, "stale");
+      expect(second.turn.interruptWakeId).toBe("inbound-ready-1");
+      expect(await request(conv, randomUUID(), "inbound-ready-3")).toEqual({ kind: "not_found" });
+    });
+
+    it("resumeTurn refuses a paused turn carrying a request, writing nothing", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+      assertKind(await pause(conv, turn.id, 1), "paused");
+      assertKind(await request(conv, turn.id, "inbound-ready-1"), "transitioned");
+
+      const refused = await resume(conv, turn.id, 1);
+
+      assertKind(refused, "interrupt_requested");
+      expect(refused.turn).toMatchObject({ status: "paused", pauses: 1 });
+      expect(await pauseReasonOf(turn.id)).toBe("provider_unavailable");
+    });
+
+    it("resumeTurn's replay of a resume committed before the request returns resumed", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+      assertKind(await pause(conv, turn.id, 1), "paused");
+      assertKind(await resume(conv, turn.id, 1), "resumed");
+      assertKind(await request(conv, turn.id, "inbound-ready-1"), "transitioned");
+
+      assertKind(await resume(conv, turn.id, 1), "resumed");
+    });
+
+    it("requestInterrupt writes the wake on a paused user turn", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+      assertKind(await pause(conv, turn.id, 1), "paused");
+
+      const requested = await request(conv, turn.id, "inbound-ready-1");
+
+      assertKind(requested, "transitioned");
+      expect(requested.turn).toMatchObject({
+        status: "paused",
+        interruptWakeId: "inbound-ready-1",
+      });
+    });
+
+    it("requestInterrupt is stale on a held scheduled turn and on a completed one", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const scheduled = await openWithUserRow(conv, [a]);
+
+      const refused = await request(conv, scheduled.id, "inbound-ready-1");
+      assertKind(refused, "stale");
+      expect(refused.turn.interruptWakeId).toBeNull();
+
+      const reply = await message(conv, "assistant", a);
+      await tx(async (trx) => store.completeTurn(trx, await lock(trx, conv), scheduled.id, reply));
+      const late = await tx(async (trx) =>
+        store.requestInterrupt(trx, await lock(trx, conv), scheduled.id, "inbound-ready-2"),
+      );
+      assertKind(late, "stale");
+      expect(late.turn.status).toBe("completed");
+    });
+
+    it("findTurnByInterruptWake reads the turn its request named", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+      await request(conv, turn.id, "inbound-ready-1");
+
+      const found = await tx((trx) => store.findTurnByInterruptWake(trx, "inbound-ready-1"));
+      expect(found?.id).toBe(turn.id);
+      expect(
+        await tx((trx) => store.findTurnByInterruptWake(trx, "inbound-ready-2")),
+      ).toBeUndefined();
+    });
+
+    it("lockTurnForExit reads the turn, and throws for another conversation's", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+      const other = await tx((trx) =>
+        new DrizzleConversationStore().createConversation(trx, {
+          userId: conv.userId,
+          profileId: conv.profileId,
+          isPrivate: true,
+        }),
+      );
+
+      const found = await tx(async (trx) =>
+        store.lockTurnForExit(trx, await lock(trx, conv), turn.id),
+      );
+      expect(found?.id).toBe(turn.id);
+      expect(
+        await tx(async (trx) => store.lockTurnForExit(trx, await lock(trx, conv), randomUUID())),
+      ).toBeUndefined();
+      await expect(
+        tx(async (trx) =>
+          store.lockTurnForExit(
+            trx,
+            await lock(trx, { ...conv, conversationId: other.id }),
+            turn.id,
+          ),
+        ),
+      ).rejects.toThrow();
+    });
+
+    it("interruptTurn answers the rows of a requested turn with its user row, and owes the wake its deferred rows owe", async () => {
+      const conv = await seedConversation(tx);
+      const { a, turn } = await userTurn(conv);
+      const b = await userInbound(conv);
+      await tx(async (trx) => store.deferToTurn(trx, await lock(trx, conv), turn.id, [b]));
+      await userRow(conv, turn.id, a);
+      await request(conv, turn.id, "inbound-ready-1");
+      const reply = await message(conv, "assistant", a);
+
+      const done = await tx(async (trx) =>
+        store.interruptTurn(trx, await lock(trx, conv), turn.id, reply),
+      );
+
+      assertKind(done, "transitioned");
+      expect(done.turn).toMatchObject({
+        status: "interrupted",
+        replyMessageId: reply,
+        interruptWakeId: "inbound-ready-1",
+        settlementWake: "owed",
+      });
+      expect(await batchStatuses([a, b])).toEqual([
+        { status: "answered", turnId: turn.id },
+        { status: "pending", turnId: null },
+      ]);
+      expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toBeUndefined();
+      const again = await tx(async (trx) =>
+        store.interruptTurn(trx, await lock(trx, conv), turn.id, reply),
+      );
+      assertKind(again, "stale");
+      expect(again.turn.status).toBe("interrupted");
+    });
+
+    it("interruptTurn clears a paused turn's reason and owes no wake with nothing deferred", async () => {
+      const conv = await seedConversation(tx);
+      const { a, turn } = await userTurn(conv);
+      await userRow(conv, turn.id, a);
+      assertKind(await pause(conv, turn.id, 1), "paused");
+      await request(conv, turn.id, "inbound-ready-1");
+      const reply = await message(conv, "assistant", a);
+
+      const done = await tx(async (trx) =>
+        store.interruptTurn(trx, await lock(trx, conv), turn.id, reply),
+      );
+
+      assertKind(done, "transitioned");
+      expect(done.turn).toMatchObject({ status: "interrupted", settlementWake: "none" });
+      expect(await pauseReasonOf(turn.id)).toBeNull();
+    });
+
+    it("interruptTurn is stale on a turn with no request and on one with no user row", async () => {
+      const conv = await seedConversation(tx);
+      const { a, turn } = await userTurn(conv);
+      const reply = await message(conv, "assistant", a);
+      const interrupt = () =>
+        tx(async (trx) => store.interruptTurn(trx, await lock(trx, conv), turn.id, reply));
+
+      await userRow(conv, turn.id, a);
+      assertKind(await interrupt(), "stale");
+
+      const other = {
+        ...conv,
+        conversationId: (
+          await tx((trx) =>
+            new DrizzleConversationStore().createConversation(trx, {
+              userId: conv.userId,
+              profileId: conv.profileId,
+              isPrivate: true,
+            }),
+          )
+        ).id,
+      };
+      const unwritten = await userTurn(other);
+      await request(other, unwritten.turn.id, "inbound-ready-1");
+      const early = await tx(async (trx) =>
+        store.interruptTurn(trx, await lock(trx, other), unwritten.turn.id, reply),
+      );
+      assertKind(early, "stale");
+      expect(early.turn.status).toBe("open");
+      expect(await batchStatuses([a])).toEqual([{ status: "claimed", turnId: turn.id }]);
+    });
+
+    it("releaseTurn fails a requested turn with no user row, releasing its rows and owing the wake", async () => {
+      const conv = await seedConversation(tx);
+      const { a, turn } = await userTurn(conv);
+      await request(conv, turn.id, "inbound-ready-1");
+
+      const released = await tx(async (trx) =>
+        store.releaseTurn(trx, await lock(trx, conv), turn.id),
+      );
+
+      assertKind(released, "transitioned");
+      expect(released.turn).toMatchObject({
+        status: "failed",
+        failureKind: "released",
+        settlementWake: "owed",
+      });
+      expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
+      assertKind(
+        await tx(async (trx) => store.releaseTurn(trx, await lock(trx, conv), turn.id)),
+        "stale",
+      );
+    });
+
+    it("releaseTurn is stale on a turn with its user row and on one with no request", async () => {
+      const conv = await seedConversation(tx);
+      const { a, turn } = await userTurn(conv);
+      const release = () =>
+        tx(async (trx) => store.releaseTurn(trx, await lock(trx, conv), turn.id));
+
+      assertKind(await release(), "stale");
+      await userRow(conv, turn.id, a);
+      await request(conv, turn.id, "inbound-ready-1");
+      const late = await release();
+      assertKind(late, "stale");
+      expect(late.turn.status).toBe("open");
+      expect(await batchStatuses([a])).toEqual([{ status: "claimed", turnId: turn.id }]);
+    });
+  });
+
   describe("CHECKs", () => {
     /** Insert a turn row past the store, its columns as SQL literals over an open, owing-nothing default. */
     async function turnRow(conv: Seeded, inboundId: string, columns: Record<string, string>) {
@@ -1119,6 +1381,94 @@ describe("DrizzleTurnStore", () => {
       expect(
         await turnRow(conv, a, { status: "'paused'", pauses: "1", pause_reason: "'timed_out'" }),
       ).toBeNull();
+    });
+
+    it("hold an interrupted turn to its request, its user row and its reply", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const user = `'${await message(conv, "user", a)}'`;
+      const reply = `'${await message(conv, "assistant", a)}'`;
+      const interrupted = {
+        status: "'interrupted'",
+        batch_source: "'user'",
+        interrupt_wake_id: `'wake-${randomUUID()}'`,
+        user_message_id: user,
+        reply_message_id: reply,
+      };
+
+      expect(await turnRow(conv, a, interrupted)).toBeNull();
+      expect(await turnRow(conv, a, { ...interrupted, interrupt_wake_id: "NULL" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_interrupted",
+      });
+      expect(await turnRow(conv, a, { ...interrupted, reply_message_id: "NULL" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_reply",
+      });
+      expect(await turnRow(conv, a, { ...interrupted, user_message_id: "NULL" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_user_message",
+      });
+      expect(
+        await turnRow(conv, a, {
+          ...interrupted,
+          interrupt_wake_id: `'wake-${randomUUID()}'`,
+          deferred_ids: `ARRAY['${randomUUID()}']::uuid[]`,
+        }),
+      ).toEqual({ code: "23514", constraint: "chk_turns_settlement_wake" });
+    });
+
+    it("hold a released turn to its request before its user row, owing the wake", async () => {
+      const conv = await seedConversation(tx);
+      const a = await inbound(conv);
+      const user = `'${await message(conv, "user", a)}'`;
+      const released = {
+        status: "'failed'",
+        failure_kind: "'released'",
+        batch_source: "'user'",
+        interrupt_wake_id: `'wake-${randomUUID()}'`,
+        settlement_wake: "'owed'",
+      };
+      const refused = { code: "23514", constraint: "chk_turns_released" };
+
+      expect(await turnRow(conv, a, released)).toBeNull();
+      expect(
+        await turnRow(conv, a, {
+          ...released,
+          interrupt_wake_id: `'wake-${randomUUID()}'`,
+          user_message_id: user,
+        }),
+      ).toEqual(refused);
+      expect(await turnRow(conv, a, { ...released, interrupt_wake_id: "NULL" })).toEqual(refused);
+      expect(
+        await turnRow(conv, a, {
+          ...released,
+          interrupt_wake_id: `'wake-${randomUUID()}'`,
+          settlement_wake: "'none'",
+        }),
+      ).toEqual({ code: "23514", constraint: "chk_turns_settlement_wake" });
+    });
+
+    it("refuse a request on a scheduled turn, and one wake on two turns", async () => {
+      const conv = await seedConversation(tx);
+      const [a, b] = [await inbound(conv), await inbound(conv)];
+
+      expect(await turnRow(conv, a, { interrupt_wake_id: "'wake-1'" })).toEqual({
+        code: "23514",
+        constraint: "chk_turns_interrupt",
+      });
+      const failedUser = {
+        status: "'failed'",
+        failure_kind: "'released'",
+        batch_source: "'user'",
+        settlement_wake: "'owed'",
+        interrupt_wake_id: "'wake-2'",
+      };
+      expect(await turnRow(conv, a, failedUser)).toBeNull();
+      expect(await turnRow(conv, b, failedUser)).toEqual({
+        code: "23505",
+        constraint: "uq_turns_interrupt_wake",
+      });
     });
 
     it("refuse a second held turn on a conversation whose turn is paused", async () => {

@@ -107,26 +107,59 @@ async function fail(executionKey: string, failureKind: "internal" | "abandoned" 
   await tx(async (trx) => agentStore.failTurn(trx, await lock(trx), executionKey, failureKind));
 }
 
+/** The turn's user row and an assistant row of `reply`, whose id it returns. */
+async function persist(trx: Transaction, turnId: string, inboundId: string, reply: StoredContent) {
+  const stamp = { ...conv.stamp, lastInboundMessageId: inboundId, firstInboundMessageId: null };
+  const user = await agentStore.insertMessage(trx, {
+    conversationId: conv.conversationId,
+    role: "user",
+    content: "hello",
+    ...stamp,
+  });
+  await agentStore.setTurnUserMessage(trx, turnId, 0, user.id);
+  const replyRow = await agentStore.insertMessage(trx, {
+    conversationId: conv.conversationId,
+    role: "assistant",
+    content: reply,
+    ...stamp,
+  });
+  return replyRow.id;
+}
+
 async function complete(inboundId: string, reply: StoredContent): Promise<string> {
   const turn = await admit([inboundId]);
   return tx(async (trx) => {
-    const stamp = { ...conv.stamp, lastInboundMessageId: inboundId, firstInboundMessageId: null };
-    const user = await agentStore.insertMessage(trx, {
-      conversationId: conv.conversationId,
-      role: "user",
-      content: "hello",
-      ...stamp,
-    });
-    await agentStore.setTurnUserMessage(trx, turn.id, 0, user.id);
-    const replyRow = await agentStore.insertMessage(trx, {
-      conversationId: conv.conversationId,
-      role: "assistant",
-      content: reply,
-      ...stamp,
-    });
-    await agentStore.completeTurn(trx, await lock(trx), turn.id, replyRow.id);
-    return replyRow.id;
+    const replyId = await persist(trx, turn.id, inboundId, reply);
+    await agentStore.completeTurn(trx, await lock(trx), turn.id, replyId);
+    return replyId;
   });
+}
+
+async function requestInterrupt(turnId: string) {
+  await tx(async (trx) =>
+    agentStore.requestInterrupt(trx, await lock(trx), turnId, `inbound-ready-${randomUUID()}`),
+  );
+}
+
+/** A turn on the row, interrupted once its user row and closing row are written. */
+async function interrupt(inboundId: string) {
+  const turn = await admit([inboundId]);
+  await requestInterrupt(turn.id);
+  await tx(async (trx) => {
+    const closing = await persist(trx, turn.id, inboundId, "Stopped to read your new message.");
+    expect(await agentStore.interruptTurn(trx, await lock(trx), turn.id, closing)).toMatchObject({
+      kind: "transitioned",
+    });
+  });
+}
+
+/** A turn on the row, released before its user row. */
+async function release(inboundId: string) {
+  const turn = await admit([inboundId]);
+  await requestInterrupt(turn.id);
+  expect(
+    await tx(async (trx) => agentStore.releaseTurn(trx, await lock(trx), turn.id)),
+  ).toMatchObject({ kind: "transitioned" });
 }
 
 describe("readDirectStatus", () => {
@@ -206,6 +239,48 @@ describe("readDirectStatus", () => {
     await fail(retry.executionKey, "abandoned");
 
     expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "failed", failureKind: "abandoned" }));
+  });
+
+  it("reads a row its interrupted turn answered as interrupted, with no reply", async () => {
+    const id = await clientInbound();
+    await interrupt(id);
+
+    expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "interrupted" }));
+  });
+
+  it("reads a row its newest turn released as pending", async () => {
+    const id = await clientInbound();
+    await release(id);
+
+    expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "pending" }));
+  });
+
+  it("reads a released row a later turn took as that turn's state", async () => {
+    const id = await clientInbound();
+    await release(id);
+    const retry = await admit([id]);
+
+    expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "running" }));
+
+    await fail(retry.executionKey, "internal");
+
+    expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "failed", failureKind: "internal" }));
+  });
+
+  it("reads a released row a later turn interrupted as interrupted", async () => {
+    const id = await clientInbound();
+    await release(id);
+    await interrupt(id);
+
+    expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "interrupted" }));
+  });
+
+  it("reads a row released after a failure as pending", async () => {
+    const id = await clientInbound();
+    await fail((await admit([id])).executionKey, "internal");
+    await release(id);
+
+    expect(await read(id, TOKEN_HASH)).toEqual(ok({ state: "pending" }));
   });
 
   it("reads a pending row whose failed turn held another row only as pending", async () => {
@@ -310,7 +385,18 @@ describe("readDirectStatus", () => {
       .set({ batchStatus: "answered" })
       .where(eq(inboundMessages.id, id));
 
-    await expect(read(id, TOKEN_HASH)).rejects.toThrow(/not completed/);
+    await expect(read(id, TOKEN_HASH)).rejects.toThrow(/not ended/);
+  });
+
+  it("throws on a pending row whose newest turn is interrupted, which answers its rows", async () => {
+    const id = await clientInbound();
+    await interrupt(id);
+    await db
+      .update(inboundMessages)
+      .set({ batchStatus: "pending", turnId: null })
+      .where(eq(inboundMessages.id, id));
+
+    await expect(read(id, TOKEN_HASH)).rejects.toThrow(/interrupted/);
   });
 
   it("throws on a keyed row held exempt, which only a pipeline row carries", async () => {

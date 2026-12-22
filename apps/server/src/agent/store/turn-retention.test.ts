@@ -114,6 +114,7 @@ type TurnShape =
   | { status: "open" }
   | { status: "paused" }
   | { status: "completed" }
+  | { status: "interrupted" }
   | { status: "failed"; failureKind: "internal" | "abandoned" };
 
 interface SeededTurn {
@@ -128,7 +129,9 @@ interface SeededTurn {
  */
 async function turn(shape: TurnShape, createdAt: Date): Promise<SeededTurn> {
   const conv = await conversation();
-  const completed = shape.status === "completed";
+  const interrupted = shape.status === "interrupted";
+  // An interrupted turn has its user row and reply, as a completed one does.
+  const completed = shape.status === "completed" || interrupted;
   const abandoned = shape.status === "failed" && shape.failureKind === "abandoned";
   const userMessageId = completed ? await message(conv) : null;
   const replyId = completed ? await message(conv) : null;
@@ -142,6 +145,7 @@ async function turn(shape: TurnShape, createdAt: Date): Promise<SeededTurn> {
       failureKind: shape.status === "failed" ? shape.failureKind : null,
       inboundIds: [randomUUID()],
       deferredIds: [],
+      interruptWakeId: interrupted ? `inbound-ready-${randomUUID()}` : null,
       settlementWake: abandoned ? "owed" : "none",
       probedCooldownEpoch: null,
       userMessageId,
@@ -270,6 +274,13 @@ describe("sweepTerminalTurns", () => {
     expect(await childRows(young.id)).toEqual(ALL);
     expect(await childRows(failedYoung.id)).toEqual(ALL);
     expect(await deliveryIds([youngDelivered])).toEqual([youngDelivered]);
+  });
+
+  it("sweeps an old interrupted turn", async () => {
+    const interrupted = await turn({ status: "interrupted" }, OLD);
+
+    expect((await sweep(10)).turns).toBe(1);
+    expect(await childRows(interrupted.id)).toEqual(NONE);
   });
 
   it("keeps an old paused turn whole: it holds its conversation", async () => {

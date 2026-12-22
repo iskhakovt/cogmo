@@ -88,6 +88,7 @@ stateDiagram-v2
     open --> open: defer
     open --> completed: complete
     open --> failed: fail
+    open --> interrupted: (slice 6) interrupt after the user row
   }
   state "settlement wake" as W {
     [*] --> none: admit
@@ -98,7 +99,7 @@ stateDiagram-v2
   }
 ```
 
-`answered`, `legacy`, `exempt`, `completed`, `failed` and `consumed` are terminal; a terminal turn's `settlement_wake` is `none` or moves once, `owed` → `consumed`; from slice 6 it may pass through `redriven` on the way. Slice 6 adds `paused` ([Rollout](#rollout)) and `interrupted` ([Interrupt](#interrupt-slice-6-confirmed)).
+`answered`, `legacy`, `exempt`, `completed`, `interrupted`, `failed` and `consumed` are terminal; a terminal turn's `settlement_wake` is `none` or moves once, `owed` → `consumed`; from slice 6 it may pass through `redriven` on the way. Slice 6 adds `paused` ([Rollout](#rollout)) and `interrupted` ([Interrupt](#interrupt-slice-6-confirmed)); the turn's full table, the pause and the interrupt included, is [turn-workflow.md → Turn](turn-workflow.md#turn).
 
 | Transition | By | Guard | Writes, in one transaction |
 |-|-|-|-|
@@ -254,7 +255,7 @@ The wake knows its epoch by the write that armed it, not by `lastErroredAt`, whi
 - **The request is unlaned, and Postgres decides.** A function on the window's wake records the request on the open turn in one transaction behind the conversation write; the turn checks that record at its own durable points, and a signal only shortens the wait. A stopped turn does not touch the cooldown.
 - **One request per wake.** The request and its target turn are recorded against the wake's event id, so a replay or a delayed retry returns the recorded answer and never targets a newer turn.
 
-**What the first build reserves:** `interrupt` as a policy value boot refuses, `abandoned` in `turn_failure_kind` with its arm of the `settlement_wake` CHECK, `batch_source`, and the per-state CHECKs written as status lists. **What slice 6 alters** beyond new enum values (`interrupted` on turns and iterations): the CHECK lists widen; the owner index and the open-owner read cover `paused`; every reader of a terminal turn gains an `interrupted` arm (persist's re-run, Fail's stale match, the failure notice, reply routing, the rejected-attachment marks, the Observer); the settlement wake's authority covers a released turn's own rows. Defer's and Fail's guards widen to `paused`, Defer gains a caller before the lane, and admission's replay returns `settled` for a terminal turn ([turn-workflow.md → States](turn-workflow.md#states)).
+**What the first build reserves:** `interrupt` as a policy value boot refuses, `abandoned` in `turn_failure_kind` with its arm of the `settlement_wake` CHECK, `batch_source`, and the per-state CHECKs written as status lists. **What slice 6 alters** beyond new enum values (`interrupted` on turns and iterations, `released` among the failure kinds): the CHECK lists widen; the owner index and the open-owner read cover `paused`; every reader of a terminal turn gains an `interrupted` arm (persist's re-run, Fail's stale match, the failure notice, reply routing, the rejected-attachment marks, the reconciler's settlement scan, retention, the Observer); the settlement wake's authority covers a released turn's own rows. Defer's and Fail's guards widen to `paused`, Defer gains a caller before the lane, and admission's replay returns `settled` for a terminal turn ([turn-workflow.md → States](turn-workflow.md#states)).
 
 **Slice 6 settles** the state machine, authority (the wake's trigger row), the tool-start marker (`turn_tool_results.status = 'started'`), the kept transcript, release, the closing copy, cancellation and the activity budgets in [turn-workflow.md → Busy policy and interrupt](turn-workflow.md#busy-policy-and-interrupt).
 
@@ -361,7 +362,7 @@ Unit tier, PGlite:
 - **Failure after the reply committed:** no cooldown, no notice, rows `answered`.
 - **Wake authority.** A window wake with a lower-id pending row: admitted. A row committed during an open window is taken early, and its own wake then finds nothing.
 - **After a failure.** An `internal` Fail returns its rows and deferred rows to `pending`; a wake during the cooldown claims nothing, and one a `user` row triggered sends one notice; the first window wake after the lapse, a fire's included, admits every pending chat row as one batch per class; a settlement wake that arrives first admits only its turn's deferred rows, and the other failed rows stay `pending`.
-- **Busy policy config.** Boot refuses a set `DEBOUNCE_RESUME_POLICY` with the outcome for each of `debounce`, `flush` and `await_input`, and refuses `TURN_BUSY_POLICY=interrupt` before slice 6.
+- **Busy policy config.** Boot refuses a set `DEBOUNCE_RESUME_POLICY` with the outcome for each of `debounce`, `flush` and `await_input`, and accepts `TURN_BUSY_POLICY=interrupt`.
 - **Lapse wake** (slice 4):
   - **Trigger.** `conversation/cooldown/lapse-armed` is emitted at count 1 and not at 2; a retried Fail records it once, under the same id.
   - **One run per arming write.** A duplicate trigger starts no second workflow; two epochs of one conversation run at once, neither queued behind the other or behind the turn's lane; two epochs with one `lastErroredAt` each wake.

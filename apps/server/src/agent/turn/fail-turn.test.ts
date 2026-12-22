@@ -495,6 +495,7 @@ describe("failTurn", () => {
       probedCooldownEpoch: null,
       userMessageId: null,
       pauses: 0,
+      interruptWakeId: null,
       createdAt: dbNow,
     };
     turnStore.findTurnByExecutionKey.mockResolvedValue({ ...open, status: "open" });

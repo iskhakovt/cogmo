@@ -120,7 +120,7 @@ const activities: TurnActivities = {
   announceReply: async () => ({ kind: "announced" }),
   loadTurnFlags: async (args) => {
     const turn = turnOf(args);
-    return { status: turn.status, generation: turn.generation };
+    return { status: turn.status, generation: turn.generation, interruptRequested: false };
   },
   pauseTurn: async (args) => {
     const turn = ran("pauseTurn", args);
@@ -142,6 +142,10 @@ const activities: TurnActivities = {
       ok: true,
       value: { kind: "failed", turnId: byConversation.get(turn.conversationId) ?? "" },
     };
+  },
+  // No turn here records a request to stop it.
+  interruptTurn: async () => {
+    throw new Error("interruptTurn: not scripted");
   },
 };
 

@@ -276,7 +276,7 @@ function callOf(
   if (stored === undefined) throw new Error(`toolCall: no iteration ${iteration}`);
   const outcome = match(stored)
     .with({ status: "awaiting_tools" }, (awaiting) => awaiting.outcome)
-    .with({ status: P.union("open", "completed", "degraded", "failed") }, () => null)
+    .with({ status: P.union("open", "completed", "degraded", "interrupted", "failed") }, () => null)
     .exhaustive();
   if (outcome === null) return null;
   const call = outcome.content.filter((b) => b.type === "tool_use")[position];

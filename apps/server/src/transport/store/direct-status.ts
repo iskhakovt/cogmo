@@ -1,4 +1,4 @@
-import { and, arrayContains, desc, eq, like } from "drizzle-orm";
+import { and, arrayContains, desc, eq, inArray, like } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { messages, type TurnFailureKindValue, turns } from "../../agent/store/schema.js";
 import type { StoredContent } from "../../agent/stored-content.js";
@@ -18,7 +18,12 @@ export type HeldTurnStatus =
   | { status: "open" }
   | { status: "paused" }
   | { status: "completed" }
+  | { status: "interrupted" }
   | { status: "failed"; failureKind: TurnFailureKindValue };
+
+/** How a turn that answered its rows ended. */
+export type TurnAnswer =
+  { kind: "completed"; messageId: string; content: StoredContent } | { kind: "interrupted" };
 
 /**
  * The reads behind a Direct client's status route
@@ -42,11 +47,12 @@ export interface DirectStatusStore {
     params: { conversationId: string; inboundMessageId: string },
   ): Promise<HeldTurnStatus | undefined>;
 
-  /** A `completed` turn's reply row; undefined when the turn is in any other status. */
-  findTurnReply(
-    tx: Transaction,
-    turnId: string,
-  ): Promise<{ messageId: string; content: StoredContent } | undefined>;
+  /**
+   * What answered an inbound: a `completed` turn's reply row, or that the
+   * turn was `interrupted`, whose closing row is no answer; undefined for a
+   * turn in any other status.
+   */
+  findTurnReply(tx: Transaction, turnId: string): Promise<TurnAnswer | undefined>;
 }
 
 export class DrizzleDirectStatusStore implements DirectStatusStore {
@@ -94,6 +100,7 @@ export class DrizzleDirectStatusStore implements DirectStatusStore {
       .with("open", (): HeldTurnStatus => ({ status: "open" }))
       .with("paused", (): HeldTurnStatus => ({ status: "paused" }))
       .with("completed", (): HeldTurnStatus => ({ status: "completed" }))
+      .with("interrupted", (): HeldTurnStatus => ({ status: "interrupted" }))
       .with("failed", (): HeldTurnStatus => {
         // chk_turns_failure_kind sets it on a failed turn.
         if (row.failureKind === null) throw new Error(`turn ${row.id}: failed with no kind`);
@@ -102,15 +109,22 @@ export class DrizzleDirectStatusStore implements DirectStatusStore {
       .exhaustive();
   }
 
-  async findTurnReply(
-    tx: Transaction,
-    turnId: string,
-  ): Promise<{ messageId: string; content: StoredContent } | undefined> {
+  async findTurnReply(tx: Transaction, turnId: string): Promise<TurnAnswer | undefined> {
     const [row] = await tx
-      .select({ messageId: messages.id, content: messages.content })
+      .select({ status: turns.status, messageId: messages.id, content: messages.content })
       .from(turns)
       .innerJoin(messages, eq(messages.id, turns.replyMessageId))
-      .where(and(eq(turns.id, turnId), eq(turns.status, "completed")));
-    return row;
+      .where(and(eq(turns.id, turnId), inArray(turns.status, ["completed", "interrupted"])));
+    if (row === undefined) return undefined;
+    return match(row.status)
+      .returnType<TurnAnswer | undefined>()
+      .with("completed", () => ({
+        kind: "completed",
+        messageId: row.messageId,
+        content: row.content,
+      }))
+      .with("interrupted", () => ({ kind: "interrupted" }))
+      .with("open", "paused", "failed", () => undefined)
+      .exhaustive();
   }
 }

@@ -38,8 +38,8 @@ const UNLIMITED = {
 } as const;
 
 /**
- * `turnWorkflow`'s activities, by name. `failTurnAndArm` runs inside
- * `CancellationScope.nonCancellable`; `llmIteration` is cancelled with
+ * `turnWorkflow`'s activities, by name. `failTurnAndArm` and `interruptTurn`
+ * run inside `CancellationScope.nonCancellable`; `llmIteration` is cancelled with
  * `WAIT_CANCELLATION_COMPLETED`, so a cancel waits for the attempt's
  * acknowledgement.
  */
@@ -72,6 +72,7 @@ export const TURN_ACTIVITY_OPTIONS = {
   pauseTurn: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
   resumeTurn: { startToCloseTimeout: "30s", retry: { maximumAttempts: 5 } },
   failTurnAndArm: { startToCloseTimeout: "30s", retry: UNLIMITED },
+  interruptTurn: { startToCloseTimeout: "2m", retry: UNLIMITED },
 } as const satisfies Record<
   Exclude<keyof TurnActivities, "toolCall" | LocalTurnActivity>,
   ActivityOptions

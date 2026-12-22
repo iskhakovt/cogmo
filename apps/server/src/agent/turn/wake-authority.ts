@@ -4,7 +4,7 @@
  * with the conversation write. Admission and routing read it the same way.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import type { TurnWakeOrigin } from "../handle-message/turn-activities.js";
 import type { LockedConversation, PendingInbound, Turn, TurnStore } from "../store/turns.js";
@@ -61,16 +61,21 @@ export async function authorisedRows(
 
 /**
  * A settled turn's own rows that its settlement wake admits: an `abandoned`
- * turn's, which arms no cooldown and told the user nothing. Every other exit
- * leaves its own rows to the lapse wake or the next arrival.
+ * or `released` turn's, which arms no cooldown and told the user nothing.
+ * Every other exit leaves its own rows to the lapse wake or the next arrival,
+ * or answered them.
  */
 function ownRowsInAuthority(turn: Turn): ReadonlyArray<string> {
   return match(turn)
     .returnType<ReadonlyArray<string>>()
-    .with({ status: "failed", failureKind: "abandoned" }, ({ inboundIds }) => inboundIds)
+    .with(
+      { status: "failed", failureKind: P.union("abandoned", "released") },
+      ({ inboundIds }) => inboundIds,
+    )
     .with(
       { status: "failed" },
       { status: "completed" },
+      { status: "interrupted" },
       { status: "open" },
       { status: "paused" },
       () => [],

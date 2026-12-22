@@ -2,8 +2,8 @@ import { and, asc, eq, gt, inArray, notExists, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Transaction } from "../../db/index.js";
 import { replyDeliveries } from "../../transport/store/schema.js";
-import { turns } from "./schema.js";
-import { HELD } from "./turns.js";
+import { turnStatus, turns } from "./schema.js";
+import { HELD, TERMINAL } from "./turns.js";
 
 /** A turn row the reconciler weighs against its owner workflow, the turn's execution key. */
 export interface ReconcileTurnRow {
@@ -78,6 +78,8 @@ const TURN_ROW = {
   createdAt: turns.createdAt,
 };
 
+const TERMINAL_STATUSES = turnStatus.enumValues.filter((status) => TERMINAL[status]);
+
 const held = alias(turns, "held");
 
 /** No turn holds the conversation of the `turns` row in scope. */
@@ -118,7 +120,7 @@ export class DrizzleTurnReconcileStore implements TurnReconcileStore {
       .where(
         and(
           eq(turns.settlementWake, "owed"),
-          inArray(turns.status, ["completed", "failed"]),
+          inArray(turns.status, TERMINAL_STATUSES),
           noHeldTurn(tx),
           pastCursor(turns.id, page.afterId),
         ),

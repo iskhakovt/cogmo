@@ -519,7 +519,7 @@ function followable(
     .with({ status: "degraded" }, ({ degradeReason, outcome }) =>
       refuse(n, `is degraded (${degradeReason}) with a ${outcome.kind} outcome`),
     )
-    .with({ status: P.union("open", "awaiting_tools", "failed") }, ({ status }) =>
+    .with({ status: P.union("open", "awaiting_tools", "interrupted", "failed") }, ({ status }) =>
       refuse(n, `is ${status}`),
     )
     .exhaustive();

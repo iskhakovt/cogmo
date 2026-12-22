@@ -52,7 +52,7 @@ const TURN_ACTIVITY_KEYS = new Map<string, ReadonlySet<ArgumentKey>>(
     pauseTurn: ["turnId", "generation"],
     resumeTurn: ["turnId", "generation"],
     failTurnAndArm: ["conversationId"],
-    interruptTurn: ["turnId", "generation"],
+    interruptTurn: ["conversationId", "turnId", "generation"],
     reportTurnFailure: ["conversationId"],
     abandonTurn: ["conversationId", "turnId"],
     rewakeSettlement: ["conversationId", "turnId"],
@@ -71,11 +71,18 @@ const LEASED: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * `interruptTurn`'s lease, `10 × generation + 9`: above every attempt's lease
+ * of its generation, whatever its own attempt (→ Units).
+ */
+const INTERRUPT_LEASE_ATTEMPT = 9;
+
+/**
  * A turn activity's keys from its argument: those its entry above names, each
  * only when the argument holds it with its key's type, and `lease` for a leased
- * activity whose argument holds `generation`. Every other activity type, and an
- * argument it can't read, gets `{}`. Synchronous and total: it never throws and
- * leaves its input unchanged. The worker's `attemptKeys`, passed at boot.
+ * activity or `interruptTurn` whose argument holds `generation`. Every other
+ * activity type, and an argument it can't read, gets `{}`. Synchronous and
+ * total: it never throws and leaves its input unchanged. The worker's
+ * `attemptKeys`, passed at boot.
  */
 export function turnAttemptKeys(attempt: Parameters<AttemptKeyExtractor>[0]): AttemptKeys {
   try {
@@ -96,7 +103,7 @@ function keysOf({ activityType, attempt, args }: Parameters<AttemptKeyExtractor>
   const generation = typed(Count, own("generation"));
   const iteration = typed(Count, own("iteration"));
   const position = typed(Count, own("position"));
-  const lease = LEASED.has(activityType) ? leaseOf(generation, attempt) : undefined;
+  const lease = leaseKey(activityType, generation, attempt);
   return {
     ...(turnId !== undefined && { turnId }),
     ...(conversationId !== undefined && { conversationId }),
@@ -105,6 +112,17 @@ function keysOf({ activityType, attempt, args }: Parameters<AttemptKeyExtractor>
     ...(position !== undefined && { position }),
     ...(lease !== undefined && { lease }),
   };
+}
+
+/** The row lease the activity's binding computes, or none for an activity that takes no lease. */
+function leaseKey(
+  activityType: string,
+  generation: number | undefined,
+  attempt: number,
+): number | undefined {
+  if (LEASED.has(activityType)) return leaseOf(generation, attempt);
+  if (activityType === "interruptTurn") return leaseOf(generation, INTERRUPT_LEASE_ATTEMPT);
+  return undefined;
 }
 
 /** `value` when it has `schema`'s type. */

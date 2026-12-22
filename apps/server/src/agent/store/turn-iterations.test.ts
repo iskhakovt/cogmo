@@ -3,12 +3,16 @@ import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { constraintNameOf, findPgErrorByCode } from "../../db/pg-errors.js";
-import { seedConversation } from "../../test/agent-store-fixtures.js";
+import { seedConversation, seedSession } from "../../test/agent-store-fixtures.js";
 import { assertKind, assertStatus, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { TurnIterationOutcomeValue } from "./schema.js";
-import { DrizzleTurnIterationStore, type IterationVerdict } from "./turn-iterations.js";
+import {
+  DrizzleTurnIterationStore,
+  type IterationVerdict,
+  type PartialOutcome,
+} from "./turn-iterations.js";
 import { DrizzleTurnStore } from "./turns.js";
 
 type Drained = Extract<TurnIterationOutcomeValue, { kind: "drained" }>;
@@ -60,6 +64,62 @@ async function openTurn() {
     });
   });
   return { conv, turn };
+}
+
+/** An open `user` turn of a new conversation; `requestInterrupt` asks it to stop. */
+async function userTurn() {
+  const conv = await seedConversation(tx);
+  const channelSessionId = await seedSession(tx, conv.conversationId);
+  const [row] = await db
+    .insert(inboundMessages)
+    .values({
+      source: "user",
+      batchStatus: "pending",
+      channelSessionId,
+      conversationId: conv.conversationId,
+      content: "hello",
+      platformTs: new Date(),
+    })
+    .returning({ id: inboundMessages.id });
+  const inboundId = expectDefined(row, "inbound row").id;
+  const turn = await tx(async (trx) => {
+    const locked = expectDefined(
+      await turnStore.lockConversationForTurn(trx, conv.conversationId),
+      "the conversation",
+    );
+    return turnStore.admitTurn(trx, locked, {
+      executionKey: `turn-${randomUUID()}`,
+      batchSource: "user",
+      inboundIds: [inboundId],
+      deferredIds: [],
+      probedCooldownEpoch: null,
+    });
+  });
+  return { conv, turn };
+}
+
+async function requestInterrupt(conversationId: string, turnId: string) {
+  await tx(async (trx) => {
+    const locked = expectDefined(
+      await turnStore.lockConversationForTurn(trx, conversationId),
+      "the conversation",
+    );
+    assertKind(
+      await turnStore.requestInterrupt(trx, locked, turnId, `inbound-ready-${randomUUID()}`),
+      "transitioned",
+    );
+  });
+}
+
+/** Release a requested turn with no user row: `failed` (`released`). */
+async function releaseTurn(conversationId: string, turnId: string) {
+  await tx(async (trx) => {
+    const locked = expectDefined(
+      await turnStore.lockConversationForTurn(trx, conversationId),
+      "the conversation",
+    );
+    assertKind(await turnStore.releaseTurn(trx, locked, turnId), "transitioned");
+  });
 }
 
 async function failTurn(conversationId: string, executionKey: string) {
@@ -217,6 +277,27 @@ describe("DrizzleTurnIterationStore", () => {
       expect(await claim(randomUUID(), 1, 11)).toEqual({ kind: "not_found" });
       expect(await tx((trx) => store.listTurnIterations(trx, turn.id))).toEqual([]);
     });
+
+    it("refuses a larger lease's take of an open row on a turn carrying an interrupt request", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await claim(turn.id, 1, 2)).toEqual({ kind: "interrupt_requested" });
+      expect(await tx((trx) => store.getTurnIteration(trx, turn.id, 1))).toMatchObject({
+        status: "open",
+        lease: 1,
+      });
+    });
+
+    it("inserts no new row on a turn carrying an interrupt request", async () => {
+      const { conv, turn } = await userTurn();
+      await completed(turn.id, 1, 1);
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await claim(turn.id, 2, 1)).toEqual({ kind: "interrupt_requested" });
+      expect(await tx((trx) => store.getTurnIteration(trx, turn.id, 2))).toBeUndefined();
+    });
   });
 
   describe("holdIteration", () => {
@@ -239,6 +320,28 @@ describe("DrizzleTurnIterationStore", () => {
   });
 
   describe("recordIterationOutcome", () => {
+    it("writes nothing on a turn carrying an interrupt request, the row left open under its lease", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await record(turn.id, 1, 1, { status: "completed", outcome: drained([]) })).toEqual({
+        kind: "interrupt_requested",
+      });
+      expect(
+        await record(turn.id, 1, 1, {
+          status: "awaiting_tools",
+          outcome: drained(["a"]),
+          intercepted: [],
+        }),
+      ).toEqual({ kind: "interrupt_requested" });
+
+      expect(await tx((trx) => store.getTurnIteration(trx, turn.id, 1))).toMatchObject({
+        status: "open",
+        lease: 1,
+      });
+    });
+
     it("stores the outcome only under the lease that holds the row, once", async () => {
       const { turn } = await openTurn();
       await claim(turn.id, 1, 11);
@@ -708,6 +811,218 @@ describe("DrizzleTurnIterationStore", () => {
     });
   });
 
+  describe("the interrupt", () => {
+    const FRAGMENT: PartialOutcome = {
+      kind: "partial",
+      emitted: { text: "half a reply", toolUseIds: [] },
+    };
+    const EMPTY: PartialOutcome = { kind: "partial", emitted: { text: "", toolUseIds: [] } };
+
+    const fragment = (turnId: string, iteration: number, lease: number) =>
+      tx((trx) =>
+        store.recordInterruptedFragment(trx, { turnId, iteration, lease, fragment: FRAGMENT }),
+      );
+
+    const closeInterrupted = (turnId: string, lease: number) =>
+      tx((trx) => store.closeInterruptedTurnRows(trx, { turnId, lease, notStartedContent: "no" }));
+
+    it("recordInterruptedFragment writes the fragment under the row's lease once the turn holds a request", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+
+      expect(await fragment(turn.id, 1, 1)).toEqual({ kind: "turn_stale", status: "open" });
+      await requestInterrupt(conv.conversationId, turn.id);
+      const written = await fragment(turn.id, 1, 1);
+
+      assertKind(written, "transitioned");
+      expect(written.iteration).toMatchObject({ status: "interrupted", outcome: FRAGMENT });
+      const again = await fragment(turn.id, 1, 1);
+      assertKind(again, "stale");
+      expect(again.iteration.status).toBe("interrupted");
+    });
+
+    it("recordInterruptedFragment refuses a smaller lease and a lease of an earlier generation", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 2), "claimed");
+      await pauseAndResume(conv.conversationId, turn.id, 1);
+      assertKind(await claim(turn.id, 1, 12), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      const smaller = await fragment(turn.id, 1, 11);
+      assertKind(smaller, "stale");
+      expect(smaller.iteration).toMatchObject({ status: "open", lease: 12 });
+      expect(await fragment(turn.id, 1, 2)).toEqual({ kind: "turn_stale", status: "open" });
+    });
+
+    it("recordInterruptedFragment writes nothing on a terminal turn", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+      await releaseTurn(conv.conversationId, turn.id);
+
+      expect(await fragment(turn.id, 1, 1)).toEqual({ kind: "turn_stale", status: "failed" });
+      const [listed] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(expectDefined(listed).iteration.status).toBe("open");
+    });
+
+    it("closeInterruptedTurnRows closes an open last iteration interrupted with an empty fragment, on a requested turn only", async () => {
+      const { conv, turn } = await userTurn();
+      await completed(turn.id, 1, 1);
+      assertKind(await claim(turn.id, 2, 1), "claimed");
+
+      expect(await closeInterrupted(turn.id, 9)).toEqual({ kind: "turn_stale", status: "open" });
+      await requestInterrupt(conv.conversationId, turn.id);
+      expect(await closeInterrupted(turn.id, 9)).toEqual({
+        kind: "closed",
+        iterations: 1,
+        toolCalls: 0,
+      });
+
+      const listed = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(listed.map(({ iteration }) => iteration.status)).toEqual(["completed", "interrupted"]);
+      expect(expectDefined(listed[1]).iteration).toMatchObject({ outcome: EMPTY });
+      expect(await closeInterrupted(turn.id, 9)).toEqual({
+        kind: "closed",
+        iterations: 0,
+        toolCalls: 0,
+      });
+      expect(await closeInterrupted(randomUUID(), 9)).toEqual({ kind: "not_found" });
+    });
+
+    it("closeInterruptedTurnRows completes an awaiting iteration, a started call unknown and a missing one not_started at its lease", async () => {
+      const { conv, turn } = await userTurn();
+      await awaitingTools(turn.id, 1, 1, ["a", "b", "c"]);
+      await start(turn.id, 1, 0, 1);
+      await start(turn.id, 1, 1, 1);
+      await tx((trx) =>
+        store.settleToolCall(trx, {
+          turnId: turn.id,
+          iteration: 1,
+          position: 1,
+          lease: 1,
+          outcome: { kind: "rejected", message: "no" },
+        }),
+      );
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await closeInterrupted(turn.id, 9)).toEqual({
+        kind: "closed",
+        iterations: 1,
+        toolCalls: 2,
+      });
+
+      const [listed] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(expectDefined(listed).iteration).toMatchObject({
+        status: "completed",
+        outcome: drained(["a", "b", "c"]),
+      });
+      expect(expectDefined(listed).toolResults).toEqual([
+        expect.objectContaining({
+          position: 0,
+          lease: 1,
+          status: "settled",
+          outcome: { kind: "unknown" },
+        }),
+        expect.objectContaining({
+          position: 1,
+          lease: 1,
+          status: "settled",
+          outcome: { kind: "rejected", message: "no" },
+        }),
+        expect.objectContaining({
+          position: 2,
+          lease: 9,
+          status: "synthetic",
+          outcome: { kind: "synthetic", content: "no" },
+          syntheticReason: "not_started",
+        }),
+      ]);
+    });
+
+    it("closeInterruptedTurnRows keeps the fragment an iteration already holds", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+      assertKind(await fragment(turn.id, 1, 1), "transitioned");
+
+      expect(await closeInterrupted(turn.id, 9)).toEqual({
+        kind: "closed",
+        iterations: 0,
+        toolCalls: 0,
+      });
+      const [listed] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(expectDefined(listed).iteration).toMatchObject({
+        status: "interrupted",
+        outcome: FRAGMENT,
+      });
+    });
+
+    it.each<{ name: string; verdict: IterationVerdict }>([
+      { name: "a committed reply", verdict: { status: "completed", outcome: drained([]) } },
+      {
+        name: "a committed degrade",
+        verdict: { status: "degraded", reason: "refusal", outcome: EMPTY },
+      },
+    ])("closeInterruptedTurnRows leaves $name on a paused turn as it is", async ({ verdict }) => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      assertKind(await record(turn.id, 1, 1, verdict), "transitioned");
+      await tx(async (trx) => {
+        const locked = expectDefined(
+          await turnStore.lockConversationForTurn(trx, conv.conversationId),
+          "the conversation",
+        );
+        assertKind(
+          await turnStore.pauseTurn(trx, locked, turn.id, { reason: "timed_out", generation: 1 }),
+          "paused",
+        );
+      });
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await closeInterrupted(turn.id, 19)).toEqual({
+        kind: "closed",
+        iterations: 0,
+        toolCalls: 0,
+      });
+      const [listed] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(expectDefined(listed).iteration).toMatchObject({
+        status: verdict.status,
+        outcome: verdict.outcome,
+      });
+    });
+
+    it("closeInterruptedTurnRows throws for a failed iteration under a held turn, which only Fail's close writes", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+      // Past the store: no store write leaves a failed iteration under a held turn.
+      await db.execute(
+        sql`UPDATE turn_iterations SET status = 'failed' WHERE turn_id = ${turn.id} AND iteration = 1`,
+      );
+
+      await expect(closeInterrupted(turn.id, 9)).rejects.toThrow("failed on a held turn");
+    });
+
+    it("closeFailedTurnRows fails an interrupted iteration, keeping its fragment", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+      assertKind(await fragment(turn.id, 1, 1), "transitioned");
+      await releaseTurn(conv.conversationId, turn.id);
+
+      expect(await tx((trx) => store.closeFailedTurnRows(trx, turn.id))).toEqual({
+        kind: "closed",
+        iterations: 1,
+        toolCalls: 0,
+      });
+      const [listed] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(expectDefined(listed).iteration).toMatchObject({
+        status: "failed",
+        outcome: FRAGMENT,
+      });
+    });
+  });
+
   describe("CHECKs and keys, written past the store", () => {
     const drainedJson = () => `'${JSON.stringify(drained([]))}'::jsonb`;
     const partialJson = `'${JSON.stringify({ kind: "partial", emitted: { text: "", toolUseIds: [] } })}'::jsonb`;
@@ -762,6 +1077,8 @@ describe("DrizzleTurnIterationStore", () => {
       ["failed with an outcome of no kind", { status: "'failed'", outcome: "'{}'::jsonb" }],
       ["failed with a JSON null outcome", { status: "'failed'", outcome: "'null'::jsonb" }],
       ["failed with an unknown kind", { status: "'failed'", outcome: `'{"kind":"other"}'::jsonb` }],
+      ["interrupted with a drained outcome", { status: "'interrupted'", outcome: drainedJson() }],
+      ["interrupted with no outcome", { status: "'interrupted'" }],
     ])("refuse an iteration %s", async (_, columns) => {
       const { turn } = await openTurn();
 

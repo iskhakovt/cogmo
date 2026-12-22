@@ -47,9 +47,13 @@ export async function recordTurnResume(
   return match(held)
     .returnType<Promise<RecordTurnResumeOutcome>>()
     .with({ status: "paused" }, (paused) => recordPaused(deps, tx, paused))
-    .with({ status: "open" }, { status: "completed" }, { status: "failed" }, async () => ({
-      kind: "not_paused",
-    }))
+    .with(
+      { status: "open" },
+      { status: "completed" },
+      { status: "interrupted" },
+      { status: "failed" },
+      async () => ({ kind: "not_paused" }),
+    )
     .exhaustive();
 }
 
