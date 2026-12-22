@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
-import { assertKind } from "../../test/assertions.js";
+import { assertKind, expectDefined } from "../../test/assertions.js";
 import { losingFirstRace } from "../../test/lost-race.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { J, type LoopEnding, type SeededRun, stageRunHarness } from "../../test/stage-runs.js";
@@ -137,8 +137,7 @@ describe("a pipeline turn's Complete", () => {
   it("leaves another run of the conversation, whose checkpoint names another turn", async () => {
     const { run, turnId } = await looped();
     const [row] = await db.select().from(pipelineRuns);
-    if (row === undefined) throw new Error("no run");
-    const { id: _, ...copy } = row;
+    const { id: _, ...copy } = expectDefined(row, "run");
     const other = {
       kind: "turn" as const,
       stageIndex: 0,

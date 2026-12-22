@@ -166,7 +166,7 @@ Illegal: two open runs for one key and a job running twice. The server's workflo
 | The process dies with a job running | `open`, the job `running` | The job's activity times out and retries once a worker is back. The lane holds its slot, and later jobs wait in order. |
 | Inside `reportFailure`, before Temporal records it | `running` | The activity retries. The event id (`failed:<jobId>@<childRunId>`, or `failed:<jobId>` for a child that never started) makes consumers see one failure. |
 | `reportFailure` out of its attempts (10) | `failed`, unreported | The lane logs at error and moves on. Residual: the failure event is lost; the domain's sweepers and reconcilers are the backstop. |
-| Workflow-task failure: a bug or a non-determinism error | `open`, stalled | The server retries the task indefinitely, and every job on the key waits. Residual: needs an alert on failing workflow tasks; a deploy fixes it. |
+| Workflow-task failure: a bug or a non-determinism error | `open`, stalled | The server retries the task indefinitely, and every job on the key waits. The `workflows:stalled` liveness entry warns after about a minute ([liveness.md](liveness.md#stalled-workflows-confirmed)); a deploy fixes it. |
 | A deploy with the lane open | `open` | [Versioning](#versioning) |
 | Two producers enqueue at once | Both `queued` | The server orders the signals. Order is arrival at the server. |
 | The same event delivered twice | One job | Dropped while queued or running, `duplicate` after it closed. |

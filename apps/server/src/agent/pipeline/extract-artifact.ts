@@ -16,15 +16,19 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import { stringifyWellFormedJson } from "../../db/helpers.js";
 import { extractText } from "../../llm/content.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { Message } from "../../llm/types.js";
 import { compileOutputSchema } from "./output-schema.js";
-import type { StageArtifact } from "./run-types.js";
+import { JsonArtifactValueSchema, type StageArtifact } from "./run-types.js";
 import type { StageOutput } from "./types.js";
 
 /** One initial attempt plus this many feedback retries. */
 const JSON_ARTIFACT_RETRIES = 1;
+
+/** Nesting past which a reply is refused: far beyond any real result, well below what `jsonb` takes. */
+const MAX_JSON_DEPTH = 1_000;
 
 export interface ArtifactExtractionError {
   kind: "artifact_invalid";
@@ -72,11 +76,15 @@ export async function extractStageArtifact(args: {
     const text = extractText(response.content);
 
     const parsed = parseObject(text);
+    const refused = unstorable(parsed);
     if (parsed === null) {
       lastDetail = "reply was not a JSON object";
-    } else if (validate(parsed)) {
-      return ok({ kind: "json", value: parsed });
+    } else if (refused !== null) {
+      // Ahead of the validator, whose errors can quote a key into the stored detail.
+      lastDetail = `the JSON ${refused}`;
     } else {
+      const stored = asStored(parsed);
+      if (validate(stored)) return ok({ kind: "json", value: stored });
       lastDetail = (validate.errors ?? [])
         .map((e) => `${e.instancePath || "/"} ${e.message ?? "is invalid"}`)
         .join("; ");
@@ -102,4 +110,30 @@ function parseObject(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * `value` as the `stage_outputs` column reads it back, through its schema and
+ * its encoding, so what is validated is what a later stage gets.
+ */
+function asStored(value: Record<string, unknown>): Record<string, unknown> {
+  const encoded = stringifyWellFormedJson(JsonArtifactValueSchema.parse(value), "stage_outputs");
+  return JsonArtifactValueSchema.parse(JSON.parse(encoded));
+}
+
+/**
+ * Why Postgres can't store `value`, null when it can: its write would throw,
+ * and each retry would bill the conversion again. Walks without recursion.
+ */
+function unstorable(value: unknown): string | null {
+  const pending: Array<{ node: unknown; depth: number }> = [{ node: value, depth: 0 }];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { node, depth } = next;
+    if (depth > MAX_JSON_DEPTH) return `nests more than ${MAX_JSON_DEPTH} levels deep`;
+    if (typeof node === "string" && node.includes("\0")) return "holds a null character";
+    if (typeof node !== "object" || node === null) continue;
+    if (Object.keys(node).some((key) => key.includes("\0"))) return "holds a null character";
+    for (const child of Object.values(node)) pending.push({ node: child, depth: depth + 1 });
+  }
+  return null;
 }

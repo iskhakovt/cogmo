@@ -39,6 +39,10 @@ import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
 import { OPEN_TURN_CHECK_BOUNDS, openTurnCheck } from "../liveness/open-turn-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
 import { type Liveness, LivenessRegistry, SYSTEM_CLOCK } from "../liveness/registry.js";
+import {
+  STALLED_WORKFLOWS_CHECK_BOUNDS,
+  stalledWorkflowsCheck,
+} from "../liveness/stalled-workflows-check.js";
 import { logger } from "../logger.js";
 import { sandboxReaperFunction } from "../sandbox/reaper.js";
 import { skillCronFireFunction } from "../skills/cron-fire.js";
@@ -51,6 +55,7 @@ import { activityGroups } from "../temporal/activity-groups.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
+import { readStalledWorkflows } from "../temporal/stalled-workflows.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import {
   codingFailureNoticeFunction,
@@ -282,12 +287,19 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: OPEN_TURN_CHECK_BOUNDS,
   });
+  const stalledWorkflows = stalledWorkflowsCheck({
+    read: () =>
+      readStalledWorkflows(orchestration.temporal, STALLED_WORKFLOWS_CHECK_BOUNDS.readDeadlineMs),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: STALLED_WORKFLOWS_CHECK_BOUNDS,
+  });
   const registry = LivenessRegistry.start(
     [
       ...channelChecks(transport.adapters, transport.unsupportedChannels),
       owedCheck,
       firesUnresolved,
       openTurns,
+      stalledWorkflows,
     ],
     { meter, clock: SYSTEM_CLOCK },
   );
