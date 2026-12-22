@@ -52,10 +52,10 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   Temporal records the result leaves the outcome unknown, and Temporal may run
   the activity again, within its attempts and timeouts. A write that isn't
   idempotent by itself is a keyed insert ([store-pattern.md](store-pattern.md)
-  → Keyed inserts). An effect no key can dedup takes one attempt, and the workflow settles the unknown outcome
-  when it is lost: `completeIteration` records a lost `once` call as `unknown`,
-  and a coding run fails the task it still owns, keeping a worktree it can't
-  prove is free.
+  → Keyed inserts). An effect no key can dedup takes one attempt, and the
+  workflow settles the unknown outcome when it is lost: `completeIteration`
+  records a lost `once` call as `unknown`, and a coding run fails the task it
+  still owns, keeping a worktree it can't prove is free.
 - **Ids in, verdicts out, no secrets.** Arguments and results are stored in
   history in the clear, each payload under the server's 2 MB limit. Content
   and credentials stay in Postgres, object storage and the secrets store; the
