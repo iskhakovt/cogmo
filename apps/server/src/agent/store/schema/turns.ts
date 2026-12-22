@@ -47,7 +47,7 @@ export type TurnPauseReasonValue = (typeof turnPauseReason.enumValues)[number];
 
 /**
  * Why a turn failed: a reported run (`internal`), an owner that ended with no
- * report (`abandoned`), an admission replay that found every inbound row
+ * report or was lost with Temporal's state (`abandoned`), an admission replay that found every inbound row
  * deleted with its channel (`rows_deleted`), a request the provider
  * refused (`bad_request`, terminal), a provider failure at the pause ceiling
  * (`auth`, `billing`, `provider_unavailable`, `timed_out`), a native

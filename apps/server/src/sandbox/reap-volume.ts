@@ -1,7 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../logger.js";
-import type { DockerFacade, VolumeInspect } from "./docker-facade.js";
+import type { VolumeInspect } from "./docker-facade.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./labels.js";
 import {
   boundedDaemonCall,
@@ -17,6 +17,7 @@ import type {
   SandboxObjectTransitionResult,
   VolumeRow,
 } from "./store/index.js";
+import type { ReapDocker } from "./teardown-fence.js";
 import type { HeldName } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox" });
@@ -225,7 +226,7 @@ type Inspected = { kind: "present"; volume: VolumeInspect } | { kind: "gone" };
  * written, and the next pass retries.
  */
 export async function inspectVolume(
-  docker: DockerFacade,
+  docker: ReapDocker,
   name: string,
 ): Promise<Result<Inspected, ReapObjectError>> {
   const inspected = await boundedDaemonCall((abortSignal) =>
@@ -250,7 +251,7 @@ export async function inspectVolume(
 
 /** Remove a volume by its exact name: a 404 counts as removed, and a 409 is `in_use`. */
 export async function removeVolume(
-  docker: DockerFacade,
+  docker: ReapDocker,
   name: string,
 ): Promise<Result<RemoveOutcome, ReapObjectError>> {
   const removed = await boundedDaemonCall((abortSignal) =>
