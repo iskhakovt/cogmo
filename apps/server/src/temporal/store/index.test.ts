@@ -133,6 +133,22 @@ describe("record", () => {
   });
 });
 
+describe("findRecorded", () => {
+  it("reads an id as owed, refused with its reason, or not recorded", async () => {
+    await record([arrival("in-1"), arrival("in-2")]);
+    await refuseByEventId("inbound-arrived-in-2");
+    const find = (id: string) => tx((trx) => store.findRecorded(trx, id));
+
+    expect(await find("inbound-arrived-in-1")).toEqual({ kind: "owed" });
+    expect(await find("inbound-arrived-in-2")).toEqual({
+      kind: "refused",
+      eventId: "inbound-arrived-in-2",
+      reason: "invalid_event",
+    });
+    expect(await find("inbound-arrived-in-3")).toBeUndefined();
+  });
+});
+
 describe("listDue", () => {
   it("returns pending rows oldest id first, past the cursor, up to the limit", async () => {
     await record([arrival("in-1"), arrival("in-2"), arrival("in-3")]);

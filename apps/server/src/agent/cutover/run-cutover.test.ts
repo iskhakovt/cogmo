@@ -4,7 +4,8 @@ import { mock } from "vitest-mock-extended";
 import type { BootstrapLock } from "../../db/bootstrap-lock.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { Cutover, CutoverStore } from "../store/index.js";
-import { type CutoverBounds, type RearmStep, runCutover } from "./run-cutover.js";
+import type { Handover } from "./handover.js";
+import { type RearmStep, runCutover } from "./run-cutover.js";
 
 const CUTOVER_AT = new Date("2026-12-08T12:00:00Z");
 
@@ -30,6 +31,10 @@ function rowStore(stop: Date | null) {
     return { ...state.row };
   });
   store.findCutoverStop.mockResolvedValue(stop);
+  store.shareCutoverStatus.mockImplementation(async (_tx, id) => {
+    if (state.row?.id !== id) throw new Error("no cutover row");
+    return state.row.status;
+  });
   store.completeCutover.mockImplementation(async (_tx, id) => {
     const row = state.row;
     if (row === null || row.id !== id) throw new Error("no cutover row");
@@ -40,8 +45,15 @@ function rowStore(stop: Date | null) {
   return { store, state };
 }
 
+/** What the steps of the store's cutover are handed. */
+const handed = (stop: Date | null): Handover => ({
+  id: "cutover-1",
+  createdAt: CUTOVER_AT,
+  reach: { kind: "before_stop", stop },
+});
+
 function step(name: string, count: number) {
-  const rearm = vi.fn(async (_bounds: CutoverBounds) => ok(count));
+  const rearm = vi.fn(async (_handover: Handover) => ok(count));
   return { name, rearm } satisfies RearmStep;
 }
 
@@ -54,7 +66,7 @@ describe("runCutover", () => {
 
     const outcome = await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: [first, second] },
+      { steps: () => [first, second] },
     );
 
     expect(outcome).toEqual(
@@ -72,8 +84,8 @@ describe("runCutover", () => {
       "inngest_to_temporal",
     );
     expect(store.findCutoverStop).toHaveBeenCalledWith(expect.anything(), CUTOVER_AT);
-    expect(first.rearm).toHaveBeenCalledWith({ stop, cutoverAt: CUTOVER_AT });
-    expect(second.rearm).toHaveBeenCalledWith({ stop, cutoverAt: CUTOVER_AT });
+    expect(first.rearm).toHaveBeenCalledWith(handed(stop));
+    expect(second.rearm).toHaveBeenCalledWith(handed(stop));
   });
 
   it("hands the steps no stop on a fresh database", async () => {
@@ -82,21 +94,21 @@ describe("runCutover", () => {
 
     await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: [only] },
+      { steps: () => [only] },
     );
 
-    expect(only.rearm).toHaveBeenCalledWith({ stop: null, cutoverAt: CUTOVER_AT });
+    expect(only.rearm).toHaveBeenCalledWith(handed(null));
   });
 
   it("re-arms nothing on a boot that reads done", async () => {
     const { store } = rowStore(null);
     const lock = serialLock();
-    await runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: [] });
+    await runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [] });
     const again = step("again", 0);
 
     const outcome = await runCutover(
       { bootstrapLock: lock, runInTx: fakeRunInTx, store },
-      { steps: [again] },
+      { steps: () => [again] },
     );
 
     expect(outcome).toEqual(ok({ kind: "already_done" }));
@@ -110,8 +122,8 @@ describe("runCutover", () => {
     const shared = step("shared", 3);
 
     const outcomes = await Promise.all([
-      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: [shared] }),
-      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: [shared] }),
+      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [shared] }),
+      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [shared] }),
     ]);
 
     expect(shared.rearm).toHaveBeenCalledTimes(1);
@@ -126,20 +138,20 @@ describe("runCutover", () => {
     const lock = serialLock();
     const failing = {
       name: "flaky",
-      rearm: vi.fn(async (_bounds: CutoverBounds) => {
+      rearm: vi.fn(async (_handover: Handover) => {
         throw new Error("temporal unreachable");
       }),
     } satisfies RearmStep;
 
     await expect(
-      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: [failing] }),
+      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [failing] }),
     ).rejects.toThrow("temporal unreachable");
     expect(state.row?.status).toBe("rearming");
 
     const retry = step("flaky", 2);
     const outcome = await runCutover(
       { bootstrapLock: lock, runInTx: fakeRunInTx, store },
-      { steps: [retry] },
+      { steps: () => [retry] },
     );
 
     expect(outcome).toEqual(ok({ kind: "rearmed", rearmed: [{ step: "flaky", count: 2 }] }));
@@ -151,13 +163,13 @@ describe("runCutover", () => {
     const error = { kind: "missing_id" as const, event: "response/ready" };
     const refused = {
       name: "refused",
-      rearm: vi.fn(async (_bounds: CutoverBounds) => err(error)),
+      rearm: vi.fn(async (_handover: Handover) => err(error)),
     } satisfies RearmStep;
     const later = step("later", 0);
 
     const outcome = await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: [refused, later] },
+      { steps: () => [refused, later] },
     );
 
     expect(outcome).toEqual(err({ kind: "rearm_refused", step: "refused", error }));
@@ -170,7 +182,7 @@ describe("runCutover", () => {
     // Another boot, holding the lock this boot's dead session released, finishes first.
     const raced = {
       name: "raced",
-      rearm: vi.fn(async (_bounds: CutoverBounds) => {
+      rearm: vi.fn(async (_handover: Handover) => {
         if (state.row !== null) state.row = { ...state.row, status: "done" };
         return ok(1);
       }),
@@ -178,9 +190,36 @@ describe("runCutover", () => {
 
     const outcome = await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: [raced] },
+      { steps: () => [raced] },
     );
 
     expect(outcome).toEqual(err({ kind: "completed_elsewhere", status: "done" }));
+  });
+
+  it("stops at the first write after another boot finished, and runs no later step", async () => {
+    const { store, state } = rowStore(null);
+    const write = vi.fn(async () => 1);
+    const later = step("later", 0);
+
+    const outcome = await runCutover(
+      { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
+      {
+        steps: (fence) => [
+          {
+            name: "raced",
+            rearm: async () => {
+              if (state.row !== null) state.row = { ...state.row, status: "done" };
+              return ok(await fence.runInTx(write));
+            },
+          },
+          later,
+        ],
+      },
+    );
+
+    expect(outcome).toEqual(err({ kind: "completed_elsewhere", status: "done" }));
+    expect(write).not.toHaveBeenCalled();
+    expect(later.rearm).not.toHaveBeenCalled();
+    expect(store.completeCutover).not.toHaveBeenCalled();
   });
 });

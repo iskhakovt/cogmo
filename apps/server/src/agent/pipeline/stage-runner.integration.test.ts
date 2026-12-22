@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import { ApplicationFailure } from "@temporalio/common";
 import { asc, eq } from "drizzle-orm";
+import { ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "../../db/index.js";
 import { bootstrap } from "../../index.js";
@@ -33,6 +34,7 @@ import type { LlmProvider } from "../../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame } from "../../llm/types.js";
 import { type ActivityGroup, mergeActivityGroups } from "../../temporal/activity-groups.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
+import type { OwedEvent } from "../../temporal/owed/events.js";
 import {
   type FlowHarness,
   readableHistory,
@@ -48,8 +50,10 @@ import {
   FeedReader,
   type TestDirectClient,
 } from "../../test/direct-client.js";
+import { HANDOVER_ID, handoverAfter } from "../../test/handovers.js";
 import { createIsolatedUser } from "../../test/isolated-user.js";
 import { channelSessions, channels, replyDeliveries } from "../../transport/store/schema.js";
+import { rearmStages } from "../cutover/rearm-stages.js";
 import { turnControlUpdate } from "../handle-message/turn-control.js";
 import { turnIterations, turnToolResults } from "../store/schema/turns.js";
 import { coreMemoryBlocks, profiles, turns } from "../store/schema.js";
@@ -1089,6 +1093,90 @@ describe("a stage whose reply fails its run", { timeout: 60_000 }, () => {
     });
     expect((await sentTo(run))[0]).toBe(REPLY);
     await recordContentFree("pipeline-stage-invalid", job);
+  });
+});
+
+describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
+  /** A job lost with its turn open, and its stage restarted; the job's id, and the event the restart owes. */
+  async function restarted() {
+    const run = await seedRun(TWO_STAGES);
+    const preparation = held();
+    faults.set("prepareStageTurn", preparation.fault);
+    // Outside the lane, so no report follows its termination.
+    const lost = await runAlone(run, "pipelineStageWorkflow");
+    await until(preparation.reached, 20_000);
+    await handleOf(lost).terminate("test");
+    preparation.release();
+    faults.clear();
+    started = [];
+
+    const { runInTx, agentStore: turnStore, pipelineRunStore } = app;
+    const owed: OwedEvent[] = [];
+    const rearmed = await rearmStages(
+      {
+        runInTx,
+        turnStore,
+        stageRuns,
+        // This run alone, whatever the file's other tests left running.
+        runStore: {
+          listRunningRuns: async (tx, args) =>
+            (await pipelineRunStore.listRunningRuns(tx, args)).filter(({ id }) => id === run.runId),
+        },
+        // Held back from the relay, so the test says when the new job runs.
+        owedEvents: {
+          record: async (_tx, events) => {
+            owed.push(...events);
+            return [];
+          },
+        },
+      },
+      handoverAfter(HANDOVER_ID),
+    );
+    expect(rearmed).toEqual(ok(1));
+    return {
+      run,
+      lost,
+      due: expectDefined(
+        owed.find(({ name }) => name === "pipeline/stage.due"),
+        "the restart's event",
+      ),
+    };
+  }
+
+  it("ends the lost job's repeat stale, and finishes the stage from the new job's turn", async () => {
+    const { run, lost, due } = await restarted();
+
+    expect(await resultOf(await runAlone(run, "pipelineStageWorkflow"))).toBe("stale");
+    await recordContentFree("pipeline-stage-spent", lost);
+    const other = await chatTurn(run.conversationId);
+    expect(await resultOf(await runAlone(run, "pipelineStageWorkflow"))).toBe("stale");
+    await endChatTurn(other);
+    expect(started).not.toContain("failStageRun");
+    expect(await readRun(run)).toMatchObject({ status: "running", stagePhase: "none" });
+
+    await app.orchestration.publisher.send(due);
+    expect(await resultOf(jobId(due.id))).toBe("advanced");
+    await until(async () => (await readRun(run)).status === "completed", 30_000);
+    expect(model.calls.stream).toBe(2);
+  });
+
+  it("is finished once when the lost job's repeat meets the new turn's reply", async () => {
+    const { run, due } = await restarted();
+    const delivery = held();
+    faults.set("deliverToSession", delivery.fault);
+    await app.orchestration.publisher.send(due);
+    await until(delivery.reached, 20_000);
+    expect((await readRun(run)).stagePhase).toBe("ended");
+
+    expect(await resultOf(await runAlone(run, "pipelineStageWorkflow"))).toBe("advanced");
+    faults.clear();
+    delivery.release();
+
+    expect(await resultOf(jobId(due.id))).toBe("advanced");
+    // The notice follows the commit that completes the run.
+    await until(async () => (await sentTo(run)).includes(COMPLETED_NOTICE), 30_000);
+    expect(await sentTo(run)).toEqual([REPLY, REPLY, COMPLETED_NOTICE]);
+    expect(model.calls.stream).toBe(2);
   });
 });
 

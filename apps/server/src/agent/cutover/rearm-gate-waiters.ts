@@ -6,8 +6,8 @@ import {
   type StartNextGateWaiterDeps,
   startNextGateWaiter,
 } from "../pipeline/start-next-gate-waiter.js";
-import type { PipelineRunStore } from "../pipeline/store/index.js";
-import type { CutoverBounds } from "./run-cutover.js";
+import { type PipelineRunStore, parkedGateWaiter } from "../pipeline/store/index.js";
+import type { Handover } from "./handover.js";
 
 export interface RearmGateWaitersDeps extends StartNextGateWaiterDeps {
   runStore: StartNextGateWaiterDeps["runStore"] & Pick<PipelineRunStore, "listRunsParkedAtGate">;
@@ -15,32 +15,35 @@ export interface RearmGateWaitersDeps extends StartNextGateWaiterDeps {
 
 /**
  * The gate waiter's re-arm: moves every run parked at `waiting_gate` before
- * the cutover row from waiter 0, which the migration wrote, to waiter 1, whose
- * owed `pipeline/gate.pending` the relay publishes once the boot starts it.
- * That waiter runs the gate's full timeout and reminder count, and no second
- * keyboard is posted. A run past waiter 0, or no longer on the gate it was
- * listed at, is left alone, so a re-arm run twice starts one waiter.
- * Resolves to the number of waiters owed.
+ * the handover from its waiter to the next, whose owed `pipeline/gate.pending`
+ * the relay publishes once the boot starts it. That waiter runs the gate's
+ * full timeout and reminder count, and no second keyboard is posted. A second
+ * pass moves the gate once more, and the waiter it replaces stops at its next
+ * check. A run no longer on the gate or the waiter it was listed at is left
+ * alone. Resolves to the number of waiters owed.
  */
 export async function rearmGateWaiters(
   deps: RearmGateWaitersDeps,
-  bounds: CutoverBounds,
+  handover: Handover,
 ): Promise<Result<number, DispatchError>> {
   const parked = await deps.runInTx((tx) =>
-    deps.runStore.listRunsParkedAtGate(tx, { createdBefore: bounds.cutoverAt }),
+    deps.runStore.listRunsParkedAtGate(tx, { createdBefore: handover.createdAt }),
   );
   let rearmed = 0;
   for (const { run } of parked) {
+    const waiter = parkedGateWaiter(run);
+    // chk_pipeline_runs_stage_phase gives every `waiting_gate` run its waiter.
+    if (waiter === null) throw new Error(`run ${run.id} is parked and names no waiter`);
     const next = await startNextGateWaiter(deps, {
       runId: run.id,
       stageIndex: run.stageIndex,
       iteration: run.iteration,
-      waiter: 0,
+      waiter,
     });
     rearmed += match(next)
       .with({ kind: "moved" }, () => 1)
-      .with({ kind: "superseded" }, ({ waiter }) => {
-        logger.info({ runId: run.id, waiter }, "cutover: gate already re-armed");
+      .with({ kind: "superseded" }, (moved) => {
+        logger.info({ runId: run.id, waiter: moved.waiter }, "cutover: gate moved meanwhile");
         return 0;
       })
       .with({ kind: "gate_moved" }, { kind: "not_parked" }, { kind: "not_found" }, ({ kind }) => {

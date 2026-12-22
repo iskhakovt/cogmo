@@ -29,6 +29,12 @@ export interface CutoverStore {
    */
   insertOrReadCutover(tx: Transaction, kind: CutoverKindValue): Promise<Cutover>;
 
+  /**
+   * The row's status, held `FOR SHARE`: the row can't leave it before this
+   * transaction ends. A status written since the snapshot raises `40001`.
+   */
+  shareCutoverStatus(tx: Transaction, id: string): Promise<CutoverStatusValue>;
+
   /** `rearming → done`, conditional on the row still being `rearming`. */
   completeCutover(tx: Transaction, id: string): Promise<CutoverTransition>;
 
@@ -54,6 +60,15 @@ export class DrizzleCutoverStore implements CutoverStore {
         createdAt: orchestrationCutovers.createdAt,
       });
     return single(rows);
+  }
+
+  async shareCutoverStatus(tx: Transaction, id: string): Promise<CutoverStatusValue> {
+    const rows = await tx
+      .select({ status: orchestrationCutovers.status })
+      .from(orchestrationCutovers)
+      .where(eq(orchestrationCutovers.id, id))
+      .for("share");
+    return single(rows).status;
   }
 
   async completeCutover(tx: Transaction, id: string): Promise<CutoverTransition> {

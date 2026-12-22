@@ -4,6 +4,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind } from "../../test/assertions.js";
+import { HANDOVER_ID, handoverAfter, rebuildAt } from "../../test/handovers.js";
 import { losingFirstRace } from "../../test/lost-race.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { captureLogLines } from "../../test/telegram/harness.js";
@@ -24,8 +25,7 @@ const runStore = new DrizzlePipelineRunStore();
 const owedEvents = new DrizzleOwedEventStore();
 const deps = () => ({ runInTx: tx, runStore, owedEvents });
 
-/** A cutover row written after every run here, by a release that wrote nothing first. */
-const AFTER = { stop: null, cutoverAt: new Date("2999-01-01T00:00:00Z") };
+const AFTER = handoverAfter(HANDOVER_ID);
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
@@ -104,31 +104,57 @@ describe("rearmGateWaiters", () => {
     });
   });
 
-  it("starts one waiter when it runs twice", async () => {
+  it("moves a gate once more on each pass, owing a waiter for each", async () => {
     const run = await (await runOpener()).parked();
 
     expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(1));
-    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
+    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(1));
 
-    expect((await owed()).map((row) => row.eventId)).toEqual([pendingId(run.id, 1)]);
+    expect((await owed()).map((row) => row.eventId)).toEqual([
+      pendingId(run.id, 1),
+      pendingId(run.id, 2),
+    ]);
     expect(await tx((trx) => runStore.getRun(trx, run.id))).toMatchObject({
-      stageCheckpoint: { waiter: 1 },
+      stageCheckpoint: { waiter: 2 },
     });
   });
 
   it("leaves a run created after the cutover row alone", async () => {
     await (await runOpener()).parked();
 
-    expect(await rearmGateWaiters(deps(), { stop: null, cutoverAt: new Date(0) })).toEqual(ok(0));
+    expect(await rearmGateWaiters(deps(), rebuildAt(new Date(0)))).toEqual(ok(0));
     expect(await owed()).toEqual([]);
   });
 
-  it("leaves a run a resume has already moved to that waiter", async () => {
+  it("moves a gate its resumes have left at waiter 3 to waiter 4", async () => {
     const run = await (await runOpener()).parked();
-    await resumePipelineRun(deps(), { runId: run.id, resumeId: "resume-1" });
+    for (const resumeId of ["r-1", "r-2", "r-3"]) {
+      await resumePipelineRun(deps(), { runId: run.id, resumeId });
+    }
 
-    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
+    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(1));
+    expect((await owed()).map((row) => row.eventId)).toEqual(
+      [1, 2, 3, 4].map((waiter) => pendingId(run.id, waiter)),
+    );
+  });
+
+  it("leaves a gate a resume moves between the read and its own move to that waiter, logging ids alone", async () => {
+    const lines = captureLogLines();
+    const run = await (await runOpener()).parked();
+    const move = vi.spyOn(runStore, "nextGateWaiter");
+    const runInTx = losingFirstRace(tx, {
+      loses: () => move.mock.calls.length > 0,
+      meanwhile: async () => {
+        await resumePipelineRun(deps(), { runId: run.id, resumeId: "resume-1" });
+      },
+    });
+
+    expect(await rearmGateWaiters({ ...deps(), runInTx }, AFTER)).toEqual(ok(0));
     expect((await owed()).map((row) => row.eventId)).toEqual([pendingId(run.id, 1)]);
+    const text = lines.join("");
+    expect(text).toContain(run.id);
+    expect(text).not.toContain("plan-gate");
+    expect(text).not.toContain("issue-to-pr");
   });
 
   it("leaves a run whose gate was settled before the re-arm alone", async () => {
@@ -155,18 +181,5 @@ describe("rearmGateWaiters", () => {
 
     expect(await rearmGateWaiters({ ...deps(), runInTx }, AFTER)).toEqual(ok(0));
     expect(await owed()).toEqual([]);
-  });
-
-  it("logs ids and counts, never a pipeline's or a stage's name", async () => {
-    const lines = captureLogLines();
-    const run = await (await runOpener()).parked();
-
-    await rearmGateWaiters(deps(), AFTER);
-    await rearmGateWaiters(deps(), AFTER);
-
-    const text = lines.join("");
-    expect(text).toContain(run.id);
-    expect(text).not.toContain("plan-gate");
-    expect(text).not.toContain("issue-to-pr");
   });
 });

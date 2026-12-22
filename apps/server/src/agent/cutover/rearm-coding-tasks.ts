@@ -1,6 +1,6 @@
 /**
  * The coding tasks' re-arm (design/coding-delegation.md → Cutover re-arm),
- * over the tasks created before the cutover row, for the statuses whose run
+ * over the tasks created before the handover, for the statuses whose run
  * is on Temporal:
  *
  * - `queued`: its `coding/task/start`, which starts the plan run and the
@@ -52,13 +52,16 @@ import { attachOpenTaskPr, type GitHubDeps } from "../coding/open-pr.js";
 import { planGateEmission } from "../coding/plan-gate.js";
 import type { RepoIdentityDeps } from "../coding/repo-identity.js";
 import type { CutoverTask } from "../coding/store/index.js";
-import type { CutoverBounds } from "./run-cutover.js";
+import type { Handover } from "./handover.js";
+import type { HandoverFence } from "./handover-fence.js";
 
 const log = logger.child({ component: "cutover.coding" });
 
 /** `secretsStore` holds the GitHub identity a `pushed` task's PR lookup runs under. */
 export interface RearmCodingTasksDeps extends RepoIdentityDeps, GitHubDeps {
   owedEvents: Pick<OwedEventStore, "record">;
+  /** Read before each removal and askpass release: by then they may be a live run's. */
+  fence: Pick<HandoverFence, "check">;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit" | "startRun">;
   /** The coding sandbox a plan or execute run would take a task into, with the askpass root a verify run used. */
@@ -75,9 +78,9 @@ export type CodingSandboxAtCutover =
 
 export async function rearmCodingTasks(
   deps: RearmCodingTasksDeps,
-  bounds: CutoverBounds,
+  handover: Handover,
 ): Promise<Result<number, DispatchError>> {
-  const tasks = await deps.runInTx((tx) => deps.store.listTasksForCutover(tx, bounds.cutoverAt));
+  const tasks = await deps.runInTx((tx) => deps.store.listTasksForCutover(tx, handover.createdAt));
   let rearmed = 0;
   for (const task of tasks) {
     const result = await rearm(deps, task);
@@ -103,7 +106,7 @@ function rearm(
       .returnType<Promise<Result<boolean, DispatchError>>>()
       .with({ kind: "configured" }, trigger)
       .with({ kind: "absent" }, async ({ askpassBaseDir }) => {
-        cleanupAskpass({ baseDir: askpassBaseDir, rootTaskId: task.id });
+        await releaseAskpass(deps, askpassBaseDir, task.id);
         await abandon(deps, task.id);
         return ok(true);
       })
@@ -192,10 +195,7 @@ async function grantFix(
   configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
   task: CutoverTask,
 ): Promise<Result<boolean, DispatchError>> {
-  await configured.sandbox.deleteByTaskId(task.id).catch((deleteErr: unknown) => {
-    log.warn({ err: deleteErr, taskId: task.id }, "cutover: task container removal unconfirmed");
-  });
-  cleanupAskpass({ baseDir: configured.askpassBaseDir, rootTaskId: task.id });
+  await releaseSandbox(deps, configured, task.id);
   const refused = buildCodingTaskPresubmitRefusedEvent({
     taskId: task.id,
     fixPass: task.presubmitFixPasses,
@@ -214,6 +214,33 @@ async function grantVerify(
   return (await deps.dispatcher.emit([done])).map(() => true);
 }
 
+/** The task's containers removed, false when unconfirmed, and its askpass dir released. */
+async function releaseSandbox(
+  deps: RearmCodingTasksDeps,
+  configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
+  taskId: string,
+): Promise<boolean> {
+  await deps.fence.check();
+  const removed = await configured.sandbox.deleteByTaskId(taskId).then(
+    () => true,
+    (deleteErr: unknown) => {
+      log.warn({ err: deleteErr, taskId }, "cutover: task container removal unconfirmed");
+      return false;
+    },
+  );
+  await releaseAskpass(deps, configured.askpassBaseDir, taskId);
+  return removed;
+}
+
+async function releaseAskpass(
+  deps: RearmCodingTasksDeps,
+  baseDir: string,
+  rootTaskId: string,
+): Promise<void> {
+  await deps.fence.check();
+  cleanupAskpass({ baseDir, rootTaskId });
+}
+
 /**
  * The task's containers removed and its askpass dir, which holds the PAT,
  * released. The `deleted_at` stamp is guarded by the row's claimant; a
@@ -225,14 +252,7 @@ async function releaseParked(
   configured: Extract<CodingSandboxAtCutover, { kind: "configured" }>,
   task: CutoverTask,
 ): Promise<void> {
-  const removed = await configured.sandbox.deleteByTaskId(task.id).then(
-    () => true,
-    (deleteErr: unknown) => {
-      log.warn({ err: deleteErr, taskId: task.id }, "cutover: task container removal unconfirmed");
-      return false;
-    },
-  );
-  cleanupAskpass({ baseDir: configured.askpassBaseDir, rootTaskId: task.id });
+  const removed = await releaseSandbox(deps, configured, task.id);
   const claimant = task.claimedByRunId;
   if (removed && claimant !== null) {
     await deps.runInTx((tx) =>
