@@ -3,9 +3,12 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { SandboxClient } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { failedStatement } from "../../test/database-error.js";
 import { sendingGate } from "../../test/factories.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { seededRandom } from "../../test/seeded-random.js";
 import type { CtxHandler } from "../dispatcher.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
 import type { Death } from "../worker-state.js";
 import {
   ContainerWorkerPool,
@@ -25,6 +28,7 @@ interface FakeWorkerOptions {
   now?: () => number;
   /** Runs each task; defaults to an immediate, reusable success. */
   invoke?: (params: InvokeParams) => Promise<InvokeResult>;
+  caGeneration?: number;
   /** Runs on dispose. */
   onDispose?: () => Promise<void>;
 }
@@ -47,6 +51,7 @@ function fakeWorker(workerId: string, opts: FakeWorkerOptions = {}): FakeWorker 
 
   const worker: FakeWorker = {
     workerId,
+    caGeneration: opts.caGeneration ?? null,
     get state() {
       return status;
     },
@@ -108,6 +113,7 @@ function invokeParams(taskId: string): InvokeParams {
     skillName: "test",
     body: "async def run(inputs, ctx): return {}",
     inputs: {},
+    networked: false,
     ctxHandler: noopCtx,
     dispatch: sendingGate(),
     wallClockS: 60,
@@ -237,6 +243,127 @@ describe("ContainerWorkerPool", () => {
     await pool.invoke(invokeParams("t-grow"));
     expect(seen).toEqual(["cogmo-skills-deps-cache"]);
     await pool.dispose();
+  });
+
+  describe("with the egress proxy", () => {
+    /** A pool whose workers trust the generation active when they were made. */
+    async function rotatingPool(min: number, how: { max?: number; onSpawn?: () => void } = {}) {
+      const active = { generation: 1 };
+      const egress = mock<ContainerEgress>();
+      egress.activeCaGeneration.mockImplementation(async () => active.generation);
+      const ran: Array<{ task: string; trusts: number }> = [];
+      /** Holds each task that runs, once the test sets it. */
+      const hold: { until: Promise<void> } = { until: Promise.resolve() };
+      const pool = await poolWith({
+        min,
+        max: how.max ?? 3,
+        egress,
+        createWorker: async (opts) => {
+          expect(opts.egress).toBe(egress);
+          const caGeneration = active.generation;
+          how.onSpawn?.();
+          return fakeWorker(opts.workerId, {
+            caGeneration,
+            invoke: async (params) => {
+              ran.push({ task: params.taskId, trusts: caGeneration });
+              await hold.until;
+              return succeed();
+            },
+          });
+        },
+      }).pool;
+      return { pool, active, ran, egress, hold };
+    }
+
+    it("replaces a worker that lacks the active CA when a task would lease it", async () => {
+      const { pool, active, ran } = await rotatingPool(1);
+      assert((await pool.invoke(invokeParams("before"))).ok);
+      active.generation = 2;
+
+      assert((await pool.invoke(invokeParams("after"))).ok);
+      assert((await pool.invoke(invokeParams("again"))).ok);
+
+      expect(ran).toEqual([
+        { task: "before", trusts: 1 },
+        { task: "after", trusts: 2 },
+        { task: "again", trusts: 2 },
+      ]);
+      expect(pool.stats()).toMatchObject({ total: 1, idle: 1, dead: 0, queued: 0 });
+      await pool.dispose();
+    });
+
+    it("replaces a worker the CA was rotated under while the task queued for it", async () => {
+      const { pool, active, ran, hold } = await rotatingPool(1, { max: 1 });
+      const held = gate();
+      hold.until = held.promise;
+      const running = pool.invoke(invokeParams("running"));
+      await vi.waitFor(() => expect(ran).toHaveLength(1));
+      const queued = pool.invoke(invokeParams("queued"));
+      await vi.waitFor(() => expect(pool.stats().queued).toBe(1));
+
+      active.generation = 2;
+      held.open();
+
+      for (const outcome of await Promise.all([running, queued])) assert(outcome.ok);
+      expect(ran).toEqual([
+        { task: "running", trusts: 1 },
+        { task: "queued", trusts: 2 },
+      ]);
+      await pool.dispose();
+    });
+
+    it("gives up before dispatch when no replacement trusts the active CA", async () => {
+      const { pool, active, ran } = await rotatingPool(0, {
+        max: 2,
+        onSpawn: () => {
+          active.generation += 1;
+        },
+      });
+
+      expect(await pool.invoke(invokeParams("t"))).toMatchObject({
+        ok: false,
+        errorKind: "egress_unavailable",
+      });
+
+      expect(ran).toEqual([]);
+      expect(active.generation).toBe(4);
+      await vi.waitFor(() => expect(pool.stats()).toMatchObject({ total: 0, queued: 0 }));
+      await pool.dispose();
+    });
+
+    it("gives the worker back when the active CA cannot be read", async () => {
+      const lines = captureLogLines("warn");
+      const { pool, egress, ran } = await rotatingPool(1, { max: 1 });
+      egress.activeCaGeneration.mockRejectedValueOnce(failedStatement(["the row's text"], "57P01"));
+
+      expect(await pool.invoke(invokeParams("t"))).toEqual({
+        ok: false,
+        errorKind: "egress_unavailable",
+        error: "the egress proxy's active CA could not be read",
+        workerReusable: true,
+      });
+      expect(ran).toEqual([]);
+      expect(pool.stats()).toMatchObject({ total: 1, idle: 1 });
+      expect(lines()).toContainEqual(
+        expect.objectContaining({ err: expect.objectContaining({ name: "DrizzleQueryError" }) }),
+      );
+      expect(JSON.stringify(lines())).not.toContain("the row's text");
+      assert((await pool.invoke(invokeParams("next"))).ok);
+      await pool.dispose();
+    });
+
+    it("replaces every such worker, however many there are, and calls none a crash", async () => {
+      const { pool, active, ran } = await rotatingPool(3);
+      for (let generation = 2; generation <= 6; generation += 1) {
+        active.generation = generation;
+        const tasks = [1, 2, 3].map((n) => pool.invoke(invokeParams(`${generation}-${n}`)));
+        for (const outcome of await Promise.all(tasks)) assert(outcome.ok);
+      }
+
+      expect(ran).toHaveLength(15);
+      expect(ran.every(({ task, trusts }) => task.startsWith(`${trusts}-`))).toBe(true);
+      await pool.dispose();
+    });
   });
 
   it("acquires an idle worker on invoke and releases after success", async () => {

@@ -1,5 +1,5 @@
 {
-  "id": "1f11f464-a964-4851-9c7b-7487e99edf44",
+  "id": "d4fdd4ae-dcea-4631-a5cd-ce2853f9173b",
   "prevId": "527ddbbe-0ad1-4752-a07f-46e1becfe0fe",
   "version": "7",
   "dialect": "postgresql",
@@ -254,12 +254,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "published_commit": {
-          "name": "published_commit",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -318,7 +312,7 @@
         },
         "chk_coding_tasks_queued_bare": {
           "name": "chk_coding_tasks_queued_bare",
-          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0 AND \"coding_tasks\".\"published_commit\" IS NULL)"
+          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0)"
         },
         "chk_coding_tasks_plan_at_gate": {
           "name": "chk_coding_tasks_plan_at_gate",
@@ -331,10 +325,6 @@
         "chk_coding_tasks_pr_metadata_after_push": {
           "name": "chk_coding_tasks_pr_metadata_after_push",
           "value": "(\"coding_tasks\".\"pr_metadata\" IS NULL OR \"coding_tasks\".\"status\" IN ('pushed', 'pr_open', 'failed', 'cancelled')) AND (\"coding_tasks\".\"status\" <> 'pr_open' OR \"coding_tasks\".\"pr_metadata\" IS NOT NULL)"
-        },
-        "chk_coding_tasks_published_after_gate": {
-          "name": "chk_coding_tasks_published_after_gate",
-          "value": "\"coding_tasks\".\"published_commit\" IS NULL OR \"coding_tasks\".\"status\" NOT IN ('planning', 'awaiting_approval')"
         },
         "chk_coding_tasks_fix_passes_bound": {
           "name": "chk_coding_tasks_fix_passes_bound",
@@ -6925,7 +6915,6 @@
         "push_failed",
         "branch_conflict",
         "auth_failed",
-        "stage_failed",
         "verify_failed",
         "verify_timed_out",
         "presubmit_refused",
@@ -7305,7 +7294,7 @@
     "public.skill_egress_class": {
       "name": "skill_egress_class",
       "schema": "public",
-      "values": ["run"]
+      "values": ["run", "populate"]
     },
     "public.skill_egress_failure_reason": {
       "name": "skill_egress_failure_reason",

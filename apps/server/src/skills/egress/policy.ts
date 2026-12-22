@@ -9,6 +9,7 @@ import {
   portOf,
 } from "../http-destination.js";
 import type { EgressSubject } from "./credential.js";
+import type { EgressLimitsKey } from "./pin-tunnel.js";
 import type { RecordedRefusalReason } from "./reasons.js";
 
 /**
@@ -27,6 +28,8 @@ export type EgressAdmission =
       kind: "admitted";
       subject: EgressSubject;
       allow: ReadonlyArray<string>;
+      /** Which of the tunnel's limits hold for its connections. */
+      limits: EgressLimitsKey;
       /** A shadow run's writes are recorded and answered, never sent. */
       shadow: boolean;
     };
@@ -64,6 +67,7 @@ export type EgressDecision =
       target: EgressTarget;
       /** The URL that was checked, which is the one to send. */
       url: string;
+      limits: EgressLimitsKey;
     };
 
 /** One host, one spelling: lower case, no trailing dot, no IPv6 brackets. */
@@ -119,7 +123,13 @@ export function decideEgress(
       if (known.shadow && isWriteRequest(request.method, host, path)) {
         return { kind: "shadow", subject: known.subject, target };
       }
-      return { kind: "forward", subject: known.subject, target, url: url.value.href };
+      return {
+        kind: "forward",
+        subject: known.subject,
+        target,
+        url: url.value.href,
+        limits: known.limits,
+      };
     })
     .exhaustive();
 }

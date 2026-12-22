@@ -419,7 +419,7 @@ export type SkillRunError =
 /** The kinds a run that failed before its dispatch records: no skill code ran. */
 export type PreDispatchErrorKind = Extract<
   SkillRunErrorKind,
-  "runtime_unavailable" | "dependency_unavailable"
+  "runtime_unavailable" | "dependency_unavailable" | "egress_unavailable"
 >;
 
 /**

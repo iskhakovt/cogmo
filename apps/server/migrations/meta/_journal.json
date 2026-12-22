@@ -887,15 +887,22 @@
     {
       "idx": 126,
       "version": "7",
-      "when": 1797969054367,
-      "tag": "0126_coding_published_commit",
+      "when": 1797966085024,
+      "tag": "0126_skills_egress_populate_class",
       "breakpoints": true
     },
     {
       "idx": 127,
       "version": "7",
-      "when": 1797971099855,
-      "tag": "0127_coding_verify_findings",
+      "when": 1797972242600,
+      "tag": "0127_coding_published_commit",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1797972252714,
+      "tag": "0128_coding_verify_findings",
       "breakpoints": true
     }
   ]

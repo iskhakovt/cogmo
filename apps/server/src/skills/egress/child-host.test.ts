@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { ServeStore } from "../../serve/store/index.js";
+import { everyLimits } from "../../test/egress-limits.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import type { CtxHttpAnswer } from "../ctx-http.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
@@ -22,7 +23,7 @@ import {
   forkEgressChild,
   runOnEgressChild,
 } from "./child-host.js";
-import { mintEgressCredential } from "./credential.js";
+import { type EgressSubject, mintEgressCredential } from "./credential.js";
 import { type EgressListener, runEgressListener } from "./listener.js";
 import { probeEgressProxy } from "./probe.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
@@ -114,7 +115,7 @@ function optionsWith(over: Partial<EgressChildOptions>): EgressChildOptions {
     credentialKey: KEY,
     gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
     tunnel: {
-      limits: { run: { responseBytes: 100_000, connectionMs: 20_000 } },
+      limits: everyLimits({ responseBytes: 100_000, connectionMs: 20_000 }),
       dnsTimeoutMs: 1_000,
       connectTimeoutMs: 1_000,
     },
@@ -123,6 +124,7 @@ function optionsWith(over: Partial<EgressChildOptions>): EgressChildOptions {
       kind: "admitted",
       subject,
       allow: ["upstream.test", "crash.test", "print.test"].map((host) => `${host}:${port}`),
+      limits: "run",
       shadow: false,
     }),
     calls: new EgressCalls(80),
@@ -145,11 +147,11 @@ async function running(over: Partial<EgressChildOptions> = {}) {
 
 function send(
   path: string,
-  over: { host?: string; signal?: AbortSignal } = {},
+  over: { host?: string; signal?: AbortSignal; class?: EgressSubject["class"] } = {},
 ): Promise<CtxHttpAnswer> {
   return proxiedCtxHttp({
     socketPath,
-    credential: mintEgressCredential(KEY, { class: "run", runId: RUN }),
+    credential: mintEgressCredential(KEY, { class: over.class ?? "run", runId: RUN }),
     signal: over.signal ?? new AbortController().signal,
   }).send({
     method: "GET",
@@ -248,6 +250,31 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
     await expect
       .poll(() => completed)
       .toEqual([["row-1", { kind: "forwarded", status: 200, responseBytes: expect.any(Number) }]]);
+  });
+
+  it("holds a populate's connection to its own limits", async () => {
+    await running({
+      admit: async (subject) => ({
+        kind: "admitted",
+        subject,
+        allow: [`upstream.test:${port}`],
+        limits: subject.class,
+        shadow: false,
+      }),
+      tunnel: {
+        limits: {
+          ...everyLimits({ responseBytes: 10, connectionMs: 20_000 }),
+          populate: { responseBytes: 100_000, connectionMs: 20_000 },
+        },
+        dnsTimeoutMs: 1_000,
+        connectTimeoutMs: 1_000,
+      },
+    });
+
+    expect((await send("/")).result.isErr()).toBe(true);
+    expect((await send("/", { class: "populate" })).result._unsafeUnwrap()).toMatchObject({
+      status: 200,
+    });
   });
 
   it("passes on each admission as it was answered", async () => {
@@ -585,6 +612,7 @@ describe("a process that does not behave", { timeout: 60_000 }, () => {
       kind: "admitted",
       subject,
       allow,
+      limits: "run",
       shadow: false,
     }));
     const { child, proxy } = await misbehaving(
@@ -607,6 +635,7 @@ describe("a process that does not behave", { timeout: 60_000 }, () => {
       kind: "admitted",
       subject,
       allow,
+      limits: "run",
       shadow: false,
     }));
     const { sent } = await misbehaving(

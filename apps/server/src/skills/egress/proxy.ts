@@ -141,7 +141,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     });
     await server
       .forAnyRequest()
-      .matching((request) => subjectOf(options.credentialKey, request.tags)?.class === "run")
+      .matching((request) => subjectOf(options.credentialKey, request.tags) !== null)
       .always()
       .thenPassThrough({
         proxyConfig: () => ({ proxyUrl: proxyUrlOf(currentExchange.getStore()) }),
@@ -212,7 +212,7 @@ async function judge(
         await options.audit.shadowed({ subject: known, target });
         return { response: shadowReply() };
       })
-      .with({ kind: "forward" }, async ({ subject: known, target, url }) => {
+      .with({ kind: "forward" }, async ({ subject: known, target, url, limits }) => {
         const exchange = currentExchange.getStore();
         if (exchange === undefined) throw new Error("an egress request outside its exchange");
         const rowId = await options.audit.begin({
@@ -230,7 +230,7 @@ async function judge(
           });
           return refuse("unavailable");
         }
-        exchange.ticket = options.tunnel.issue(known.class);
+        exchange.ticket = options.tunnel.issue(limits);
         options.inFlight.set(request.id, { rowId, ticket: exchange.ticket });
         const headers = { ...request.headers };
         for (const name of ["keep-alive", "proxy-authorization"]) delete headers[name];

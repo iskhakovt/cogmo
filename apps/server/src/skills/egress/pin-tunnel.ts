@@ -7,7 +7,6 @@ import { err, ok, type Result } from "neverthrow";
 import { logger } from "../../logger.js";
 import { isBlockedAddress } from "../../util/blocked-address.js";
 import { loggableError } from "../../util/loggable-error.js";
-import type { EgressClass } from "./credential.js";
 import { listenOnLoopback } from "./listen.js";
 import { type EgressRefusalReason, rawRefusal } from "./reasons.js";
 
@@ -20,6 +19,14 @@ import { type EgressRefusalReason, rawRefusal } from "./reasons.js";
 
 const log = logger.child({ component: "skills.egress" });
 
+/**
+ * `run`: a wasm-tier run, whose only client is `ctx.http`. `container_run`: a
+ * container-tier run, whose own sockets have no other limit. `populate`: a
+ * dependency install.
+ */
+export const EGRESS_LIMITS_KEYS = ["run", "container_run", "populate"] as const;
+export type EgressLimitsKey = (typeof EGRESS_LIMITS_KEYS)[number];
+
 export interface TunnelLimits {
   /** Upstream-to-client bytes, TLS overhead and headers included. */
   responseBytes: number;
@@ -28,7 +35,7 @@ export interface TunnelLimits {
 }
 
 export interface PinTunnelOptions {
-  limits: Readonly<Record<EgressClass, TunnelLimits>>;
+  limits: Readonly<Record<EgressLimitsKey, TunnelLimits>>;
   dnsTimeoutMs: number;
   connectTimeoutMs: number;
   /** Every address of a host, both families; none when it has none. */
@@ -59,13 +66,13 @@ export interface TunnelTicket {
 }
 
 export interface PinTunnel {
-  issue(subjectClass: EgressClass): TunnelTicket;
+  issue(limits: EgressLimitsKey): TunnelTicket;
   close(): Promise<void>;
 }
 
 /** An unspent or open ticket's side of the tunnel. */
 interface Passage extends TunnelRecord {
-  class: EgressClass;
+  limits: TunnelLimits;
   /** Aborted once nobody waits for the connection to open. */
   opening: AbortController;
 }
@@ -108,8 +115,7 @@ export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunn
     port: number;
   }): Promise<void> {
     const { passage, client, head, host, port } = args;
-    const { opening } = passage;
-    const limits = options.limits[passage.class];
+    const { opening, limits } = passage;
     const life: { upstream: Socket | null } = { upstream: null };
     const cut = (end: TunnelEnd) => {
       if (passage.end.kind === "open") passage.end = end;
@@ -173,10 +179,10 @@ export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunn
   const port = await listenOnLoopback(server);
 
   return {
-    issue: (subjectClass) => {
+    issue: (key) => {
       const ticket = randomBytes(32).toString("base64url");
       const passage: Passage = {
-        class: subjectClass,
+        limits: options.limits[key],
         opening: new AbortController(),
         responseBytes: 0,
         end: { kind: "open" },
