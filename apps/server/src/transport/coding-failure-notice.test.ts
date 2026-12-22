@@ -78,6 +78,27 @@ describe("postCodingFailureNotice", () => {
     );
   });
 
+  it("names the branch a release without `published_commit` pushed, on its pre-submit verdict", async () => {
+    const { activities, channelActions } = setup([{ channelId: "tg", platformAddress: "42" }], {
+      ...ROW,
+      publishedCommit: null,
+      presubmitVerdict: {
+        kind: "stale_base",
+        runId: "run-1",
+        fixPass: 0,
+        sha: "a".repeat(40),
+        mainSha: "e".repeat(40),
+      },
+    });
+
+    await activities.postCodingFailureNotice({ ...NOTICE, reason: "presubmit_stale_base" });
+
+    expect(channelActions.perform).toHaveBeenCalledWith(
+      "tg",
+      expect.objectContaining({ branch: "cogmo/abc12345" }),
+    );
+  });
+
   it("posts the reason, with the row's detail and branch, to every chat of a channel", async () => {
     const { activities, transportStore, codingStore, channelActions } = setup(
       [

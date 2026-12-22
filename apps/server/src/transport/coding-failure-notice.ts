@@ -47,8 +47,10 @@ export function createCodingFailureNoticeActivities(
       if (!task?.worktreeAssignment) {
         throw new Error(`coding task ${taskId} has no row or no branch to announce`);
       }
-      // Null until a verify run pushes: a suite that never passed published nothing.
-      const branch = task.publishedCommit === null ? null : task.worktreeAssignment.branch;
+      // A suite that never passed published nothing. A row pushed by a release
+      // without `published_commit` holds the verdict its pre-submit then wrote.
+      const pushed = task.publishedCommit !== null || task.presubmitVerdict !== null;
+      const branch = pushed ? task.worktreeAssignment.branch : null;
       return performOnSessions(deps, {
         conversationId,
         actionFor: (platformAddress): PostCodingFailure => ({
