@@ -171,6 +171,24 @@ describe("extractStageArtifact", () => {
     });
   });
 
+  it("validates and returns an unpaired surrogate as the column stores it", async () => {
+    const schema = { type: "object", properties: { "\ufffd": { type: "number" } } };
+    const provider = providerReplying(
+      String.raw`{"\ufffd":3,"\ud800":"wrong"}`,
+      String.raw`{"\ufffd":3,"title":"\ud83d"}`,
+    );
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema },
+      provider,
+    });
+    expect(result._unsafeUnwrap()).toEqual({
+      kind: "json",
+      value: { "\ufffd": 3, title: "\ufffd" },
+    });
+    expect(provider.chat).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a null character's escape spelled out as text", async () => {
     const provider = providerReplying(String.raw`{"title":"\\u0000","hours":3}`);
     const result = await extractStageArtifact({

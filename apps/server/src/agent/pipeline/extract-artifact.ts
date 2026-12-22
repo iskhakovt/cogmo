@@ -16,6 +16,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import { stringifyWellFormedJson } from "../../db/helpers.js";
 import { extractText } from "../../llm/content.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { Message } from "../../llm/types.js";
@@ -26,7 +27,7 @@ import type { StageOutput } from "./types.js";
 /** One initial attempt plus this many feedback retries. */
 const JSON_ARTIFACT_RETRIES = 1;
 
-/** Nesting past which a reply is refused: far beyond any real result, far below what recursion or `jsonb` takes. */
+/** Nesting past which a reply is refused: far beyond any real result, well below what `jsonb` takes. */
 const MAX_JSON_DEPTH = 1_000;
 
 export interface ArtifactExtractionError {
@@ -76,13 +77,18 @@ export async function extractStageArtifact(args: {
 
     const parsed = parseObject(text);
     const refused = unstorable(parsed);
+    // As the column keeps it, so what is validated is what a later stage reads. The checks run
+    // ahead of the validator, whose errors can quote a key into the stored detail.
+    const stored =
+      parsed === null || refused !== null
+        ? null
+        : parseObject(stringifyWellFormedJson(parsed, "stage_outputs"));
     if (parsed === null) {
       lastDetail = "reply was not a JSON object";
-    } else if (refused !== null) {
-      // Ahead of the validator, whose errors can quote a key into the stored detail.
+    } else if (stored === null) {
       lastDetail = `the JSON ${refused}`;
-    } else if (validate(parsed)) {
-      return ok({ kind: "json", value: parsed });
+    } else if (validate(stored)) {
+      return ok({ kind: "json", value: stored });
     } else {
       lastDetail = (validate.errors ?? [])
         .map((e) => `${e.instancePath || "/"} ${e.message ?? "is invalid"}`)
