@@ -4,7 +4,16 @@ export type CheckStatus = "pass" | "warn";
 
 /** Why an entry warns: `/health`'s `reason`. */
 export type CheckReason =
-  "failed" | "wedged" | "flapping" | "retrying" | "stale" | "unsupported" | "check_error";
+  | "failed"
+  | "wedged"
+  | "flapping"
+  | "retrying"
+  | "stale"
+  | "overdue"
+  | "paused"
+  | "missing"
+  | "unsupported"
+  | "check_error";
 
 /** One evaluation of a check. `observedValue` is in seconds. */
 export type CheckReading =
