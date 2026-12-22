@@ -14,11 +14,11 @@ coverage:
 comment:
   layout: "reach, diff, flags, files"
   require_changes: true
-  # Three CI jobs upload coverage: Unit Tests and Unit Tests (Pyodide)
-  # under `unit`, Integration Tests under `integration`. Without
-  # `after_n_builds`, Codecov posts the comment as soon as the first
-  # upload arrives — patch% is then computed only against that upload,
-  # which for unit-tested code shows up as ~6% under the integration flag
+  # Three CI jobs upload coverage: Unit Test Report (both shards of
+  # Unit Tests) and Unit Tests (Pyodide) under `unit`, Integration Tests
+  # under `integration`. Without `after_n_builds`, Codecov posts the comment
+  # as soon as the first upload arrives — patch% is then computed only
+  # against that upload, which for unit-tested code shows up as ~6% under the integration flag
   # even when the file is 80%+ covered by unit tests. Waiting for all
   # three lets the comment reflect the union.
   after_n_builds: 3

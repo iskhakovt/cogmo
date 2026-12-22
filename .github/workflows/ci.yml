@@ -315,18 +315,23 @@ jobs:
         run: uv run pytest
 
   # `pnpm test` runs the `unit` and `unit-pyodide` projects one after the
-  # other; CI runs each in a job of its own, so the gate waits for the
-  # longer of the two rather than their sum (design/ci.md → Target layout
-  # item 3).
+  # other; CI runs each in jobs of its own, side by side, and `unit` in two
+  # shards (design/ci.md → Target layout item 3). Each shard passes its results
+  # and coverage to `unit-report` as a Vitest blob.
   unit:
-    name: Unit Tests
+    name: Unit Tests (${{ matrix.shard }}/2)
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
-      checks: write
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -344,10 +349,55 @@ jobs:
       # those need both a base (main) and a head (PR) report.
       - name: Unit tests (with coverage)
         if: github.event_name == 'push'
-        run: pnpm test:unit --coverage --coverage.reportsDirectory=coverage/unit
+        run: |
+          pnpm test:unit --shard="$SHARD/2" --reporter=default --reporter=blob \
+            --outputFile.blob="test-results/unit-$SHARD.json" \
+            --coverage --coverage.reportsDirectory=coverage/unit
       - name: Unit tests
         if: github.event_name != 'push'
-        run: pnpm test:unit
+        run: |
+          pnpm test:unit --shard="$SHARD/2" --reporter=default --reporter=blob \
+            --outputFile.blob="test-results/unit-$SHARD.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: unit-blob-${{ matrix.shard }}
+          path: apps/server/test-results/unit-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
+          # A rerun of a failed shard replaces its blob.
+          overwrite: true
+
+  # One JUnit report and one coverage upload for both shards. It runs after a
+  # failed shard too, to report the failure, and fails with it.
+  unit-report:
+    name: Unit Test Report
+    needs: [unit]
+    if: ${{ !cancelled() && needs.unit.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unit-blob-*
+          path: apps/server/unit-blobs
+          merge-multiple: true
+      - name: Merge reports (with coverage)
+        if: github.event_name == 'push'
+        run: pnpm test:unit --merge-reports=unit-blobs --coverage --coverage.reportsDirectory=coverage/unit
+      - name: Merge reports
+        if: github.event_name != 'push'
+        run: pnpm test:unit --merge-reports=unit-blobs
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: always() && github.event_name == 'push'
         with:
@@ -589,6 +639,7 @@ jobs:
       - hadolint
       - skills-runtime
       - unit
+      - unit-report
       - unit-pyodide
       - web
       - integration
@@ -600,4 +651,4 @@ jobs:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
-          allowed-skips: pr-title,schema-docs,check,connector-proto,hadolint,skills-runtime,unit,unit-pyodide,web,integration,e2e,container-e2e
+          allowed-skips: pr-title,schema-docs,check,connector-proto,hadolint,skills-runtime,unit,unit-report,unit-pyodide,web,integration,e2e,container-e2e

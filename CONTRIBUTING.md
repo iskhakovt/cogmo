@@ -86,7 +86,8 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 | **PR Title** | Validates Conventional Commits format (PRs only) |
 | **Schema ⇒ design doc** | Fails a PR that changes a store schema, a migration or a `jsonbZod` column's Zod schema without touching `design/`. A PR body line that is exactly `[schema-only]` waives it (PRs only) |
 | **Typecheck, Lint & Knip** | `pnpm typecheck && pnpm lint && pnpm knip` |
-| **Unit Tests** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM) + Codecov upload |
+| **Unit Tests (1/2)**, **(2/2)** | `pnpm test:unit`, the `unit` project of `pnpm test` (PGlite, mocked LLM), half the files in each |
+| **Unit Test Report** | Merges the two shards into one JUnit report and one Codecov upload |
 | **Unit Tests (Pyodide)** | `pnpm test:unit-pyodide`, the `unit-pyodide` project of `pnpm test`: the files that boot Pyodide, beside Unit Tests + Codecov upload |
 | **Integration Tests** | `pnpm test:integration` against testcontainers + llmock fixtures |
 | **Hadolint** | Lints the Dockerfiles |

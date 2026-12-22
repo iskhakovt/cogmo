@@ -1,0 +1,1 @@
+**CI runs the `unit` project in two shards.** Unit Tests (1/2) and (2/2) each run half the files, and Unit Test Report merges their results into one JUnit report and one coverage upload under the `unit` flag. All three are in `Required Checks`. `pnpm test:unit` still runs the whole project.

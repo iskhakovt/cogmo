@@ -38,7 +38,7 @@ Consequences:
 
 | Workflow | Runs on | In the gate | Does |
 |-|-|-|-|
-| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration, Container E2E; E2E on `main` and while a PR carries the `e2e` label |
+| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit (two shards and their merged report) and unit (Pyodide), web, integration, Container E2E; E2E on `main` and while a PR carries the `e2e` label |
 | E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
 | Container E2E (`container-e2e.yml`) | Called by CI on a push to `main` or a PR that changes code; dispatch | Yes, through CI | The suites that run task containers, against this commit's skills and devbase images, under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) it starts beside the runner's own, with `COGMO_TEST_HOST_ADDRESS` set; a skipped test fails it |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
@@ -102,12 +102,12 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **Residuals.**
      - A request isn't a gate: until its rerun starts, the earlier green `Required Checks` stands, so whoever requests E2E waits for it before merging.
      - A failed request (an API error, the per-run rerun limit, a fork PR's read-only token) shows red but can't block the merge. The owner sees the red request.
-2. **Shared setup.** `.github/actions/setup` (pnpm, Node, `pnpm install --frozen-lockfile`) replaces the steps CI's seven Node jobs, `container-e2e.yml` and `dependency-audit.yml` repeat.
-3. **Unit tests split by project (R11).** `[confirmed]` Verified on #921: both jobs ran side by side and `Required Checks` waited for both. On that run, Unit Tests (Pyodide) took 4.7 min, and Unit Tests 10.3 min, without #920's PGlite changes and on a slow runner.
-   - **Jobs.** Unit Tests runs the `unit` project (`pnpm test:unit`) and Unit Tests (Pyodide) the `unit-pyodide` project (`pnpm test:unit-pyodide`), the three files that boot Pyodide. `pnpm test` runs the two one after the other (`sequence.groupOrder`); as two jobs, the gate waits for the longer. Both are in the aggregator's `needs:` and allowed skips. A project added to `pnpm test` needs a job of its own.
-   - **Reports.** Each job reports its own JUnit file and, on `main`, uploads coverage under the `unit` flag, which Codecov merges across uploads.
-   - **Why not shards.** `--shard` splits by file, so a shard takes at least as long as its longest file. `unit-pyodide`'s three files run on 2 workers, `runner.register.test.ts` on one and the other two on the other, and the two sides take 2.5–4.5 min each on CI. The job can't beat that without splitting both sides' files or raising the worker cap. Sharding `unit` (the `blob` reporter and a merge job, Best practice → Speed) pays only when `unit` is the longer job.
-   - **Job budget.** One job more than the 14 with Container E2E in the gate: 15 per run (16 with E2E) for a code PR that doesn't touch `.github/`.
+2. **Shared setup.** `.github/actions/setup` (pnpm, Node, `pnpm install --frozen-lockfile`) replaces the steps CI's eight Node jobs, `container-e2e.yml` and `dependency-audit.yml` repeat.
+3. **Unit tests split by project, `unit` in two shards (R11).** `[confirmed]`
+   - **Jobs.** Unit Tests (1/2) and (2/2) run the `unit` project (`pnpm test:unit --shard`), half its files each, and Unit Tests (Pyodide) the `unit-pyodide` project (`pnpm test:unit-pyodide`), the three files that boot Pyodide. `pnpm test` runs the two projects one after the other (`sequence.groupOrder`). Every one of these jobs, Unit Test Report included, is in the aggregator's `needs:` and allowed skips. A project added to `pnpm test` needs a job of its own.
+   - **Reports.** Each shard uploads a Vitest `blob` (results and, on `main`, coverage). Unit Test Report merges the two (`--merge-reports`) into one JUnit report and one coverage upload; it runs after a failed shard too. Unit Tests (Pyodide) reports its own. Both uploads carry the `unit` flag, which Codecov merges.
+   - **Why two shards, and none for Pyodide.** Vitest assigns files to shards by a hash of their path, not by duration, and each shard repeats about a minute of setup. Two bring `unit` to about the length of Unit Tests (Pyodide), so a third would shorten nothing. A shard takes at least as long as its longest file: `unit-pyodide`'s three files run on 2 workers, `runner.register.test.ts` on one and the other two on the other, and the two sides take 2.5–4.5 min each on CI. The job can't beat that without splitting both sides' files or raising the worker cap.
+   - **Job budget.** 17 per run (18 with E2E) for a code PR that doesn't touch `.github/`.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
 6. **Container E2E in the gate** `[confirmed]`.
@@ -137,7 +137,7 @@ One PR per slice, each verified on its own runs:
    - `e2e` on a failed run reruns nothing and fails the request;
    - a push while a request waits leaves it doing nothing, and the push's run includes E2E.
 2. **Composite setup** (2). A pure refactor; check names don't change.
-3. **Unit tests split by project** (3). Measure gate latency over a week of PRs against R11.
+3. **Unit tests split by project, `unit` in two shards** (3). Measure gate latency over a week of PRs against R11.
 4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
 5. **Flake visibility** (5), after confirming uploads work from Dependabot PRs, which get no repository secrets.
 6. **Container E2E in the gate** (6) `[confirmed]`. Verified on #931:
