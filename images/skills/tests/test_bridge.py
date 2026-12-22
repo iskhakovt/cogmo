@@ -15,7 +15,7 @@ from collections.abc import Generator
 
 import pytest
 
-from cogmo_skills_runtime.bridge import EGRESS_BRIDGE_PORT
+from cogmo_skills_runtime.bridge import EGRESS_BRIDGE_PORT, READY
 
 from .egress_upstream import Upstream, free_port, read_to_eof
 
@@ -99,7 +99,8 @@ def test_pipes_bytes_both_ways_and_prints_none(bridge: _Bridge, upstream: Upstre
             thread.join(timeout=10)
     assert received.get("up") == up
     assert received.get("down") == down
-    assert bridge.stop() == b""
+    # Only that it listens.
+    assert bridge.stop() == READY
 
 
 def test_a_client_that_half_closes_still_gets_the_whole_response(bridge: _Bridge, upstream: Upstream) -> None:
@@ -202,11 +203,14 @@ def test_its_descriptors_are_closed_to_its_own_uid(bridge: _Bridge) -> None:
         os.listdir(f"/proc/{bridge.proc.pid}/fd")
 
 
-def test_runs_as_a_module_on_the_fixed_port() -> None:
-    proc = subprocess.Popen([sys.executable, "-I", "-m", "cogmo_skills_runtime.bridge"], stderr=subprocess.PIPE)
+def test_run_as_a_module_it_says_once_it_listens_on_the_fixed_port() -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-m", "cogmo_skills_runtime.bridge"], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
     try:
+        assert proc.stdout is not None
+        assert proc.stdout.read(1) == READY
         # No session socket is mounted here, so it closes what it accepts.
-        _await_listening(EGRESS_BRIDGE_PORT)
         with _connect(EGRESS_BRIDGE_PORT) as client:
             assert client.recv(1) == b""
         assert proc.poll() is None

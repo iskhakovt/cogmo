@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { err, ok, Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
-import type { ResourceLimits, SandboxClient } from "../../sandbox/index.js";
+import type { ResourceLimits, SessionSandbox } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import type { Death } from "../worker-state.js";
@@ -26,7 +26,7 @@ import {
 const log = logger.child({ component: "skills.worker.container.pool" });
 
 export interface ContainerWorkerPoolOptions {
-  sandbox: SandboxClient;
+  sandbox: SessionSandbox;
   image: string;
   /** Optional per-skill overrides applied to every worker in the pool. */
   resourceLimits?: Partial<ResourceLimits>;
@@ -87,7 +87,7 @@ export interface ContainerWorkerPoolOptions {
    */
   createWorker?: (opts: {
     workerId: string;
-    sandbox: SandboxClient;
+    sandbox: SessionSandbox;
     image: string;
     resourceLimits?: Partial<ResourceLimits>;
     expiresAt: Date;
@@ -180,7 +180,7 @@ export const DEFAULT_POOL_OPTIONS = {
  * Idempotent.
  */
 export class ContainerWorkerPool {
-  #sandbox: SandboxClient;
+  #sandbox: SessionSandbox;
   #image: string;
   #resourceLimits: Partial<ResourceLimits> | undefined;
   #depsCacheVolumeName: string | undefined;

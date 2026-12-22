@@ -9,6 +9,7 @@ import type { SkillFinding } from "../skill-gates.js";
 import { SKILL_TEST_FILE } from "../skill-source.js";
 import type { SkillTests } from "../skill-tests.js";
 import type { SkillManifest, SkillTestsNotRun, SkillTestsRecord } from "../types.js";
+import type { RegisterProxyEnv } from "./with-register-egress.js";
 
 const log = logger.child({ component: "skills.register" });
 
@@ -65,7 +66,7 @@ function planTests(
 export async function checkRegisterTests(
   tests: SkillTests | undefined,
   skill: TestedSkill,
-  opts: { testRunner: boolean; signal: AbortSignal | undefined },
+  opts: { testRunner: boolean; proxyEnv?: RegisterProxyEnv; signal: AbortSignal | undefined },
 ): Promise<Result<SkillTestsRecord, RegisterTestsRejection>> {
   return match(planTests(tests, skill, opts.testRunner))
     .returnType<Promise<Result<SkillTestsRecord, RegisterTestsRejection>>>()
@@ -75,6 +76,7 @@ export async function checkRegisterTests(
         files: plan.files,
         lockfile: skill.lockfile,
         resourceLimits: mapManifestResourceLimits(skill.manifest.resources),
+        proxyEnv: opts.proxyEnv,
         signal: opts.signal,
       });
       const path = `${skillDir(skill.name)}${SKILL_TEST_FILE}`;

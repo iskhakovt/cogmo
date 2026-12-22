@@ -14,6 +14,7 @@ import { parseManifest } from "../manifest.js";
 import { type TaskOutcome, withheldOutcome } from "../protocol.js";
 import type { SkillRunServices } from "../run-as.js";
 import { SkillSourceCache, type SkillSourceCacheEntry } from "../source-cache.js";
+import type { SkillEgressStore } from "../store/egress.js";
 import type { SkillRow, SkillRunRow, SkillStore } from "../store/index.js";
 import type { SkillManifest } from "../types.js";
 import { executeRun } from "./execute-run.js";
@@ -93,6 +94,7 @@ function egressStub(healthy: boolean) {
     open: vi.fn<RunEgress["open"]>(() => session),
     healthy: vi.fn(async () => healthy),
     containers: mock<ContainerEgress>(),
+    registerSessions: mock<SkillEgressStore>(),
   };
 }
 

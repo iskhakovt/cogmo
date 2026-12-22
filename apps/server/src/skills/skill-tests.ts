@@ -28,6 +28,8 @@ export interface SkillTests {
     lockfile: LockfileSnapshot | null;
     /** The skill's own limits, which the session takes where they exceed the defaults. */
     resourceLimits: Partial<ResourceLimits>;
+    /** The suite's proxy variables; undefined where the deployment has no egress proxy. */
+    proxyEnv?: Readonly<Record<string, string>> | undefined;
     signal: AbortSignal | undefined;
   }): Promise<Result<number, SkillTestsError>>;
 }

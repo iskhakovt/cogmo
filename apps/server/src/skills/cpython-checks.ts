@@ -37,6 +37,8 @@ export interface CpythonChecks {
     dependencies: readonly string[];
     /** The lockfile those dependencies install from; null without dependencies. */
     lockfile: LockfileSnapshot | null;
+    /** The install's proxy variables; undefined where the deployment has no egress proxy. */
+    proxyEnv?: Readonly<Record<string, string>> | undefined;
     signal: AbortSignal | undefined;
   }): Promise<Result<CpythonCheckOutcome, CpythonCheckError>>;
 }

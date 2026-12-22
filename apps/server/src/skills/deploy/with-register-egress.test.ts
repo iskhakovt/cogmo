@@ -1,0 +1,125 @@
+import { err, ok, type Result } from "neverthrow";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { type MockProxy, mock } from "vitest-mock-extended";
+import type { Transactor } from "../../db/index.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
+import type { RegisterEgressDeps } from "../egress/register-egress-down.js";
+import type { SkillEgressStore } from "../store/egress.js";
+import { type RegisterEgress, withRegisterEgress } from "./with-register-egress.js";
+
+const ID = "0190a5f0-0000-7000-8000-000000000001";
+const TIP = { skillName: "echo", tipSha: "a".repeat(40) };
+const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
+
+let store: MockProxy<SkillEgressStore>;
+let containers: MockProxy<ContainerEgress>;
+let deps: RegisterEgressDeps;
+
+beforeEach(() => {
+  store = mock<SkillEgressStore>();
+  store.insertRegisterSession.mockResolvedValue(ID);
+  store.startRegisterCode.mockResolvedValue(true);
+  store.endRegisterSession.mockResolvedValue(true);
+  store.getEgressRegisterSession.mockResolvedValue({ kind: "admitted", ...TIP });
+  containers = mock<ContainerEgress>();
+  containers.activeCaGeneration.mockResolvedValue(1);
+  containers.healthy.mockResolvedValue(true);
+  containers.proxyEnv.mockImplementation((subject) => ({ HTTPS_PROXY: subject.class }));
+  deps = { runInTx, store, containers };
+});
+
+const run = (checks: (egress: RegisterEgress) => Promise<Result<string, string>>) =>
+  withRegisterEgress(deps, TIP, (detail) => `unavailable: ${detail}`, checks);
+
+describe("withRegisterEgress", () => {
+  it("gives each phase its own credential, and ends the session once the checks have", async () => {
+    const seen: unknown[] = [];
+
+    const ran = await run(async ({ installEnv, startCode }) => {
+      seen.push(installEnv);
+      expect(store.startRegisterCode).not.toHaveBeenCalled();
+      seen.push((await startCode())._unsafeUnwrap());
+      expect(store.endRegisterSession).not.toHaveBeenCalled();
+      return ok("passed");
+    });
+
+    expect(ran._unsafeUnwrap()).toBe("passed");
+    expect(seen).toEqual([{ HTTPS_PROXY: "verify_install" }, { HTTPS_PROXY: "verify_code" }]);
+    expect(store.insertRegisterSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), TIP);
+    expect(store.startRegisterCode).toHaveBeenCalledExactlyOnceWith(expect.anything(), ID);
+    expect(store.endRegisterSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), ID);
+  });
+
+  it.each([
+    ["has no CA yet", () => containers.activeCaGeneration.mockResolvedValue(null), "no CA yet"],
+    ["does not answer", () => containers.healthy.mockResolvedValue(false), "does not answer"],
+  ])("starts no check while the proxy %s", async (_what, arrange, detail) => {
+    arrange();
+    const checks = vi.fn(async () => ok("passed"));
+
+    expect((await run(checks))._unsafeUnwrapErr()).toMatch(new RegExp(`^unavailable: .*${detail}`));
+    expect(checks).not.toHaveBeenCalled();
+    expect(store.insertRegisterSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps a refusal the proxy had no part in", async () => {
+    expect((await run(async () => err("lint_failed")))._unsafeUnwrapErr()).toBe("lint_failed");
+  });
+
+  it("reads a refusal met while the proxy is down as the proxy's", async () => {
+    const ran = await run(async () => {
+      containers.healthy.mockResolvedValue(false);
+      return err("resolver_failed");
+    });
+
+    expect(ran._unsafeUnwrapErr()).toBe("unavailable: the egress proxy does not answer");
+    expect(store.endRegisterSession).toHaveBeenCalledOnce();
+  });
+
+  it("reads a refusal met after the phase it was in ran out as the proxy's", async () => {
+    const ran = await run(async ({ startCode }) => {
+      await startCode();
+      store.getEgressRegisterSession.mockResolvedValue({ kind: "not_admitted" });
+      return err("tests_failed");
+    });
+
+    expect(ran._unsafeUnwrapErr()).toContain("credential ran out");
+    expect(store.getEgressRegisterSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      phase: "register_code",
+      registerSessionId: ID,
+    });
+  });
+
+  it("gives no code credential to a session that is no longer installing", async () => {
+    store.startRegisterCode.mockResolvedValue(false);
+
+    const ran = await run(async ({ startCode }) =>
+      (await startCode()).map(() => "code ran").mapErr((detail) => `refused: ${detail}`),
+    );
+
+    expect(ran._unsafeUnwrapErr()).toContain("had already ended");
+  });
+
+  it("ends the session when the checks throw, and lets a failed end stand aside", async () => {
+    await expect(
+      run(async () => {
+        throw new Error("a bug");
+      }),
+    ).rejects.toThrow("a bug");
+    expect(store.endRegisterSession).toHaveBeenCalledOnce();
+
+    store.endRegisterSession.mockRejectedValue(new Error("database down"));
+    expect((await run(async () => ok("passed")))._unsafeUnwrap()).toBe("passed");
+  });
+
+  it("gives the checks no credential without the proxy, and keeps no session", async () => {
+    const ran = await withRegisterEgress(
+      undefined,
+      TIP,
+      (detail) => detail,
+      async ({ installEnv, startCode }) => ok([installEnv, (await startCode())._unsafeUnwrap()]),
+    );
+
+    expect(ran._unsafeUnwrap()).toEqual([undefined, undefined]);
+  });
+});

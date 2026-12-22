@@ -8,6 +8,7 @@ import {
 import { checkRuntimePins } from "../runtime-packages.js";
 import type { SkillsRepo } from "../skill-files.js";
 import type { SkillManifest } from "../types.js";
+import type { RegisterProxyEnv } from "./with-register-egress.js";
 
 /**
  * Why the lockfile check refuses a sha: the compile's error kind when the
@@ -56,7 +57,7 @@ export async function readManifestLockfile(
   repo: SkillsRepo,
   gitSha: string,
   manifest: SkillManifest,
-  opts: { verifyFresh: boolean; signal?: AbortSignal },
+  opts: { verifyFresh: boolean; proxyEnv?: RegisterProxyEnv; signal?: AbortSignal },
 ): Promise<Result<LockfileSnapshot | null, LockfileCheckError>> {
   if (manifest.dependencies.length === 0) {
     return ok(null);
@@ -76,6 +77,7 @@ export async function readManifestLockfile(
 
   if (opts.verifyFresh && compiler) {
     const compiled = await compiler.compile(manifest.dependencies, {
+      ...(opts.proxyEnv && { proxyEnv: opts.proxyEnv }),
       ...(opts.signal && { signal: opts.signal }),
     });
     if (compiled.isErr()) {

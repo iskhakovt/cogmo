@@ -8,9 +8,8 @@ import {
   INSTALL_TIMEOUT_MS,
   isLockfileContentRefusal,
   type LockfileSnapshot,
-  RUNTIME_PYTHON,
 } from "../deps.js";
-import { CheckReplySchema, type CheckRequest } from "../protocol.js";
+import { CheckReplySchema, type CheckRequest, RUNTIME_PYTHON } from "../protocol.js";
 import { execForReply, type SkillsSessionHost, withOneShotSession } from "./one-shot-session.js";
 
 /** The tools' budget in a check session. */
@@ -31,13 +30,15 @@ export interface SandboxCpythonChecksOptions extends SkillsSessionHost {
  * dependencies and the shared volume, an install session with network
  * populates the lockfile's venv there, and the check session mounts it.
  * Without the volume, the check session populates the venv on its own disk
- * first, so it has network. Otherwise the check session has no network. Each
+ * first, so it has network. Otherwise the check session has no network. Behind
+ * the egress proxy, no session has one: each has its egress socket, and the
+ * populate alone a credential (design/skills.md → Egress proxy). Each
  * session is deleted whatever the outcome, and none outlives the register's
  * signal. Every session's bounds are Cogmo's, never the skill's.
  */
 export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): CpythonChecks {
   return {
-    async check({ body, testBody, dependencies, lockfile, signal }) {
+    async check({ body, testBody, dependencies, lockfile, proxyEnv, signal }) {
       const depsCacheVolume: DepsCacheVolumeSpec | undefined =
         lockfile !== null && opts.depsCacheVolumeName !== undefined
           ? { volumeName: opts.depsCacheVolumeName }
@@ -54,7 +55,8 @@ export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): Cpy
           },
           signal,
           unavailable,
-          (session, taskId) => populate(session, lockfile, taskId, signal),
+          (session, { taskId, signal: running }) =>
+            populate(session, lockfile, { workerId: taskId, proxyEnv, signal: running }),
         );
         if (installed.isErr()) return err(installed.error);
       }
@@ -76,12 +78,16 @@ export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): Cpy
         },
         signal,
         unavailable,
-        async (session, taskId) => {
+        async (session, { taskId, signal: running }) => {
           if (populating !== null) {
-            const populated = await populate(session, populating, taskId, signal);
+            const populated = await populate(session, populating, {
+              workerId: taskId,
+              proxyEnv,
+              signal: running,
+            });
             if (populated.isErr()) return err(populated.error);
           }
-          return runChecks(session, request, signal);
+          return runChecks(session, request, running);
         },
       );
     },
@@ -99,15 +105,20 @@ function unavailable(detail: string): CpythonCheckError {
 async function populate(
   session: SandboxSession,
   lockfile: LockfileSnapshot,
-  taskId: string,
-  signal: AbortSignal | undefined,
+  opts: {
+    workerId: string;
+    proxyEnv: Readonly<Record<string, string>> | undefined;
+    signal: AbortSignal | undefined;
+  },
 ): Promise<Result<void, CpythonCheckError>> {
+  const { workerId, proxyEnv, signal } = opts;
   const populated = await ensureVenvPopulated({
     session,
     lockfileHash: lockfile.hash,
     lockfileContents: lockfile.contents,
-    workerId: taskId,
+    workerId,
     timeoutMs: INSTALL_TIMEOUT_MS,
+    ...(proxyEnv && { proxyEnv }),
     ...(signal && { signal }),
   });
   return populated.mapErr((e) =>

@@ -8,6 +8,7 @@ import { failedStatement } from "../../test/database-error.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import { type ExecScript, fakeExec, sessionHarness } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
+import { mintEgressCredential, proxyUrl } from "../egress/credential.js";
 import { execForReply, type OneShotSessionSpec, withOneShotSession } from "./one-shot-session.js";
 
 const SPEC: OneShotSessionSpec = {
@@ -38,12 +39,17 @@ function sessionPlaying(script: ExecScript) {
   return { session, sent };
 }
 
-function reply(session: SandboxSession, signal?: AbortSignal) {
+function reply(
+  session: SandboxSession,
+  signal?: AbortSignal,
+  env?: Readonly<Record<string, string>>,
+) {
   return execForReply(session, {
     argv: ["python3", "-I", "-m", "cogmo_skills_runtime.check"],
     stdin: "the request",
     schema: ReplySchema,
     timeoutMs: 120_000,
+    env,
     signal,
     label: "the check runner",
   });
@@ -63,7 +69,7 @@ describe("withOneShotSession", () => {
       SPEC,
       undefined,
       unavailable,
-      async (_session, taskId) => ok(taskId),
+      async (_session, { taskId }) => ok(taskId),
     );
 
     const [spec] = h.specs;
@@ -321,6 +327,23 @@ describe("execForReply", () => {
       kind: "failed",
       message: "the check runner's exec has no stdin",
     });
+  });
+
+  it("masks an egress credential in the stderr it quotes, one its tail would cut included", async () => {
+    const credential = mintEgressCredential(new Uint8Array(32), {
+      class: "verify_code",
+      registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    // The last 4096 characters open 50 before the first one ends.
+    const stderr = `${credential} ${"x".repeat(4096 - credential.length - 52)} ${credential}`;
+    const { session } = sessionPlaying({ stderr, exitCode: 1 });
+
+    const { message } = (
+      await reply(session, undefined, { HTTPS_PROXY: proxyUrl(credential, 3128) })
+    )._unsafeUnwrapErr();
+
+    expect(message).toContain("[egress credential]");
+    expect(message).not.toContain(credential.slice(-20));
   });
 
   it("returns the reply when disposing the exec fails", async () => {

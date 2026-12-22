@@ -25,6 +25,8 @@ export interface ContainerSchemaImporter {
     resourceLimits: Partial<ResourceLimits>;
     /** The import's budget: the run's wall clock. */
     timeoutMs: number;
+    /** The import's proxy variables, in its exec's own environment. */
+    proxyEnv?: Readonly<Record<string, string>>;
     signal?: AbortSignal;
   }): Promise<Result<ImportedSchemas, SchemaImportError>>;
 }
@@ -65,7 +67,7 @@ export function makeSandboxSchemaImporter(
         },
         signal,
         unavailable,
-        async (session) => {
+        async (session, { signal: running }) => {
           const imported = await execForReply(session, {
             argv: [
               "python3",
@@ -77,7 +79,8 @@ export function makeSandboxSchemaImporter(
             stdin: params.body,
             schema: SchemaImportReplySchema,
             timeoutMs: params.timeoutMs,
-            signal,
+            env: params.proxyEnv,
+            signal: running,
             label: "the import",
           });
           // A reply past its cap is the skill's: module code printed it.

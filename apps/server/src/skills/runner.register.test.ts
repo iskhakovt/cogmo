@@ -16,9 +16,10 @@ import type { SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { GitHubIdentitySchema } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertKind, assertStatus, expectDefined } from "../test/assertions.js";
+import { EGRESS_SESSION, stubContainerEgress } from "../test/container-egress.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
-import { type ExecScript, sessionHarness } from "../test/session-harness.js";
+import { BRIDGE_LISTENS, type ExecScript, sessionHarness } from "../test/session-harness.js";
 import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { channels, userIdentities } from "../transport/store/schema.js";
@@ -27,10 +28,12 @@ import {
   hashLockfileContents,
   type LockfileCompiler,
   makeSandboxLockfileCompiler,
-  RUNTIME_PYTHON,
 } from "./deps.js";
+import type { WorkerEgressSession } from "./egress/container-egress.js";
+import type { RunEgress } from "./egress/run-egress.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
 import { ensureSkillsMirror } from "./mirror-reconcile.js";
+import { RUNTIME_PYTHON } from "./protocol.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
 import { __resetParserForTests, __setWasmPathForTests } from "./python-parser.js";
 import { bootstrapSkillsRepo } from "./repo.js";
@@ -42,8 +45,9 @@ import {
   SkillRunnerImpl,
 } from "./runner.js";
 import type { SchemaImportError } from "./schema-import.js";
+import { DrizzleSkillEgressStore } from "./store/egress.js";
 import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./store/index.js";
-import { skillDeploys, skills } from "./store/schema.js";
+import { skillDeploys, skillRegisterSessions, skills } from "./store/schema.js";
 import type { SkillInputs } from "./types.js";
 import type { ContainerSchemaImporter } from "./worker-container/schema-import.js";
 import type { WasmPackagesError, WasmSchemaImporter } from "./worker-wasm/wasm.js";
@@ -4444,6 +4448,194 @@ async def run(inputs, ctx):
         "tests: skills/echo/test_skill.py:4: test_echo: AssertionError: fetched https://REDACTED@example.com/data",
         "tests: skills/echo/test_skill.py:9: test_cut: AssertionError: https…",
       ]);
+    });
+  });
+
+  describe("behind the egress proxy", () => {
+    const LOCKFILE = "httpx==0.27.0 --hash=sha256:0\n";
+    const egressStore = new DrizzleSkillEgressStore();
+
+    const replying = (reply: object): ExecScript => ({
+      stdout: `${JSON.stringify(reply)}\n`,
+      exitCode: 0,
+    });
+    const COMPILED: ExecScript = { stdout: LOCKFILE, exitCode: 0 };
+    const CHECKED = replying({
+      type: "check_findings",
+      findings: [],
+      suppressions: [],
+      toolchainVersion: "dev",
+      testRunner: true,
+    });
+    const IMPORTED = replying({ type: "schemas", inputs: null, outputs: null });
+    const TESTED = replying({ type: "test_findings", findings: [], count: 1 });
+    /** Every session's first exec is its bridge. */
+    const bridged = (...scripts: ExecScript[]) => scripts.flatMap((s) => [BRIDGE_LISTENS, s]);
+
+    async function proxiedRunner(
+      h: ReturnType<typeof sessionHarness>,
+      containers = stubContainerEgress(),
+    ) {
+      const runner = await makeRunner({
+        registerSandbox: h.sandbox,
+        depsCacheVolumeName: "cogmo-skills-venvs",
+        egress: mock<RunEgress>({ containers, registerSessions: egressStore }),
+      });
+      return { runner, containers };
+    }
+
+    /** Push a container skill with a dependency and a test. */
+    async function pushTested(): Promise<string> {
+      await writeFile(skillFile(repo.work, "requirements.lock", "echo"), LOCKFILE);
+      await writeFile(skillFile(repo.work, "test_skill.py", "echo"), "def test_a():\n    pass\n");
+      return pushFeatureBranch({
+        work: repo.work,
+        branch: "skill/echo",
+        manifest: ECHO_WITH_DEPS.replace("tier: wasm", "tier: container"),
+        body: ECHO_BODY,
+      });
+    }
+
+    const sessions = () => db.select().from(skillRegisterSessions);
+    const classesOf = (h: ReturnType<typeof sessionHarness>) =>
+      h.envs.map((env) => {
+        const url = env?.HTTPS_PROXY;
+        const credential =
+          url && Buffer.from(new URL(url).password, "base64url").toString().split(":").at(-1);
+        return credential ? /verify_\w+/.exec(credential)?.[0] : undefined;
+      });
+
+    it("gives no session a network, and each exec its phase's credential, through register and approve", async () => {
+      const h = sessionHarness(
+        ...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED, COMPILED),
+      );
+      const { runner } = await proxiedRunner(h);
+      const sha = await pushTested();
+
+      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      assertStatus(result, "pending_approval");
+      expect(await sessions()).toEqual([
+        expect.objectContaining({ skillName: "echo", tipSha: sha, phase: "done" }),
+      ]);
+
+      const approved = await runner.approveDeploy({ pendingId: result.deployId, origin: OWNER });
+
+      assertStatus(approved, "live");
+      expect((await sessions()).map(({ phase }) => phase)).toEqual(["done", "done"]);
+      expect(h.specs).toHaveLength(6);
+      for (const spec of h.specs) expect(spec).toMatchObject(EGRESS_SESSION);
+      expect(classesOf(h).filter((_c, i) => i % 2 === 1)).toEqual([
+        "verify_install",
+        "verify_install",
+        undefined,
+        "verify_code",
+        "verify_code",
+        "verify_install",
+      ]);
+      expect(h.deleted).toBe(6);
+    });
+
+    it("has left the install phase before any code of the skill's runs", async () => {
+      const h = sessionHarness(...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED));
+      const { runner } = await proxiedRunner(h);
+      await pushTested();
+      const phases: string[] = [];
+      const create = expectDefined(
+        vi.mocked(h.sandbox.create).getMockImplementation(),
+        "the harness's create",
+      );
+      vi.mocked(h.sandbox.create).mockImplementation(async (spec) => {
+        phases.push(...(await sessions()).map(({ phase }) => phase));
+        return create(spec);
+      });
+
+      await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      expect(phases).toEqual([
+        "register_install",
+        "register_install",
+        "register_install",
+        "register_code",
+        "register_code",
+      ]);
+    });
+
+    it("pauses the register, its dry run and an approve while the proxy is down", async () => {
+      const up = sessionHarness(...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED));
+      const { runner, containers } = await proxiedRunner(up);
+      const sha = await pushTested();
+      const pending = await runner.register({ branch: "skill/echo", origin: OWNER });
+      assertStatus(pending, "pending_approval");
+      containers.healthy.mockResolvedValue(false);
+      const pause =
+        "registrar_unavailable: index: the egress proxy does not answer; retry the register";
+
+      const refused = await runner.register({ branch: "skill/echo", origin: OWNER });
+      const dry = await runner.checkRegister({ sha, signal: new AbortController().signal });
+      const approved = await runner.approveDeploy({ pendingId: pending.deployId, origin: OWNER });
+
+      assertStatus(refused, "rejected");
+      expect(refused.errors).toEqual([pause]);
+      expect(dry).toEqual({
+        kind: "unavailable",
+        sha,
+        cause: "registrar_unavailable",
+        detail: pause,
+      });
+      assertStatus(approved, "rejected");
+      expect(approved.errors[0]).toContain("registrar_unavailable: index:");
+      expect((await tx((trx) => store.getDeployById(trx, pending.deployId)))?.status).toBe(
+        "pending_approval",
+      );
+      expect(up.specs).toHaveLength(5);
+      expect(await sessions()).toHaveLength(1);
+    });
+
+    it("pauses on a compile that failed because the proxy went down, which is no verdict", async () => {
+      const h = sessionHarness(
+        ...bridged({ stderr: "error: tunnel error: failed to connect\n", exitCode: 2 }),
+      );
+      const { runner, containers } = await proxiedRunner(h);
+      const sha = await pushTested();
+      containers.healthy.mockResolvedValueOnce(true).mockResolvedValue(false);
+
+      const dry = await runner.checkRegister({ sha, signal: new AbortController().signal });
+
+      expect(dry).toMatchObject({ kind: "unavailable", cause: "registrar_unavailable" });
+      expect((await sessions()).map(({ phase }) => phase)).toEqual(["done"]);
+    });
+
+    it("creates no session that lacks its egress socket", async () => {
+      const h = sessionHarness();
+      const { runner, containers } = await proxiedRunner(h);
+      const { egressSocket: _none, ...session } = await containers.session();
+      containers.session.mockResolvedValue(session as WorkerEgressSession);
+      await pushTested();
+
+      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      assertStatus(result, "rejected");
+      expect(result.errors[0]).toContain("has its egress socket alone");
+      expect(h.specs).toEqual([]);
+    });
+
+    it("keeps no session of a register without a sandbox", async () => {
+      const runner = await makeRunner({
+        egress: mock<RunEgress>({
+          containers: stubContainerEgress(),
+          registerSessions: egressStore,
+        }),
+      });
+      await pushFeatureBranch({
+        work: repo.work,
+        branch: "skill/echo",
+        manifest: ECHO_MANIFEST,
+        body: ECHO_BODY,
+      });
+
+      assertStatus(await runner.register({ branch: "skill/echo", origin: OWNER }), "live");
+      expect(await sessions()).toEqual([]);
     });
   });
 

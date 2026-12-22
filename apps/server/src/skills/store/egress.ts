@@ -8,7 +8,6 @@ import {
   type egressCaStatus,
   PENDING_EGRESS,
   skillEgress,
-  type skillEgressClass,
   type skillEgressFailureReason,
   type skillRegisterPhase,
   skillRegisterSessions,
@@ -16,7 +15,6 @@ import {
   skills,
 } from "./schema.js";
 
-export type SkillEgressClass = (typeof skillEgressClass.enumValues)[number];
 type EgressCaStatus = (typeof egressCaStatus.enumValues)[number];
 export type SkillEgressFailureReason = (typeof skillEgressFailureReason.enumValues)[number];
 

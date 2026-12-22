@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
+import { EGRESS_SESSION, proxyEnvOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
+  BRIDGE_LISTENS,
   type ExecScript,
   type SessionHarness,
   sessionHarness,
 } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
-import { DEFAULT_DEPENDENCY_SESSION_LIMITS, RUNTIME_PYTHON } from "../deps.js";
+import { DEFAULT_DEPENDENCY_SESSION_LIMITS } from "../deps.js";
+import { RUNTIME_PYTHON } from "../protocol.js";
 import { makeSandboxCpythonChecks } from "./check-session.js";
 
 const VOLUME = "cogmo-skills-venvs";
@@ -33,6 +36,14 @@ function checks(h: SessionHarness, depsCacheVolumeName: string | undefined) {
     depsCacheVolumeName,
   });
 }
+
+const INSTALL_ENV = proxyEnvOf({
+  class: "verify_install",
+  registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+});
+/** An exec's, that runs uv through the proxy. */
+const PROXIED_UV = { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...INSTALL_ENV };
+const BRIDGE = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"];
 
 /** How long past its creation each recorded session expires. */
 function expiries(h: SessionHarness, createdBy: number): number[] {
@@ -402,5 +413,65 @@ describe("makeSandboxCpythonChecks", () => {
       detail: "install session did not start: register deadline",
     });
     expect(h.specs).toEqual([]);
+  });
+
+  describe("behind the egress proxy", () => {
+    const proxied = (h: SessionHarness, depsCacheVolumeName: string | undefined) =>
+      makeSandboxCpythonChecks({
+        sandbox: h.sandbox,
+        image: "cogmo-skills:test",
+        depsCacheVolumeName,
+        egress: stubContainerEgress(),
+      }).check({
+        body: BODY,
+        testBody: null,
+        dependencies: ["idna==3.10"],
+        lockfile: LOCKFILE,
+        proxyEnv: INSTALL_ENV,
+        signal: undefined,
+      });
+
+    it("gives no session a network, and the install alone the credential", async () => {
+      const h = sessionHarness(BRIDGE_LISTENS, { exitCode: 0 }, BRIDGE_LISTENS, {
+        stdout: FINDINGS_REPLY,
+        exitCode: 0,
+      });
+
+      expect((await proxied(h, VOLUME)).isOk()).toBe(true);
+      expect(h.specs).toEqual([
+        expect.objectContaining(EGRESS_SESSION),
+        expect.objectContaining(EGRESS_SESSION),
+      ]);
+      expect(h.execs.map((e) => e.cmd.slice(0, 4))).toEqual([
+        BRIDGE,
+        expect.arrayContaining(POPULATE),
+        BRIDGE,
+        CHECK_RUNNER,
+      ]);
+      expect(h.envs).toEqual([undefined, PROXIED_UV, undefined, undefined]);
+    });
+
+    it("gives the tools of a session that installs too no credential", async () => {
+      const h = sessionHarness(
+        BRIDGE_LISTENS,
+        { exitCode: 0 },
+        { stdout: FINDINGS_REPLY, exitCode: 0 },
+      );
+
+      expect((await proxied(h, undefined)).isOk()).toBe(true);
+      expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
+      expect(h.envs).toEqual([undefined, PROXIED_UV, undefined]);
+    });
+
+    it("runs nothing in a session whose bridge does not listen", async () => {
+      const h = sessionHarness({ bridge: { says: "", dies: Promise.resolve() } });
+
+      expect((await proxied(h, VOLUME))._unsafeUnwrapErr()).toEqual({
+        kind: "unavailable",
+        detail: expect.stringContaining("install session failed: the session's egress bridge"),
+      });
+      expect(h.execs).toHaveLength(1);
+      expect(h.deleted).toBe(1);
+    });
   });
 });
