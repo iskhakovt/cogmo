@@ -95,7 +95,7 @@ describe("createFlowActivities", () => {
   });
 
   it.each(["emit", "startRun", "reportFailure"] as const)(
-    "fails %s's invalid event with its kind and name, the schema's issues left to the worker's log",
+    "fails %s's invalid event with its kind and name, and keeps the schema's issues out of history and the log",
     async (activity) => {
       const refused = {
         kind: "invalid_event",
@@ -126,7 +126,10 @@ describe("createFlowActivities", () => {
         nonRetryable: true,
         details: [{ kind: "invalid_event", event: "conversation/idle" }],
       });
-      expect(warned).toHaveBeenCalledWith({ error: refused }, "flow: contract error");
+      expect(warned).toHaveBeenCalledExactlyOnceWith(
+        { contract: { kind: "invalid_event", event: "conversation/idle" } },
+        "flow: contract error",
+      );
     },
   );
 });

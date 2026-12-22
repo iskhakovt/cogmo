@@ -24,6 +24,7 @@ import type {
   ToolResultClearing,
 } from "../llm/types.js";
 import { logger } from "../logger.js";
+import { loggableError } from "../util/loggable-error.js";
 import { validateHistory } from "./history-invariants.js";
 import type { TranscriptView } from "./transcript.js";
 
@@ -463,7 +464,10 @@ export async function compactMessages(
       }
     } catch (err) {
       if (!deps.isStop?.(err)) {
-        logger.warn({ err }, "summarization failed, falling through to truncation");
+        logger.warn(
+          { err: loggableError(err) },
+          "summarization failed, falling through to truncation",
+        );
       }
     }
     if (deps.abandoned?.()) return { messages: [...messages], didCompact: false };

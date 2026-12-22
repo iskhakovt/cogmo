@@ -15,10 +15,13 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
+import { logger } from "../logger.js";
 import { type ActivityOutcome, resultActivity } from "../temporal/activity.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import { heartbeating } from "../temporal/heartbeat.js";
 import {
+  RETRYABLE_WASM_FAILURES,
+  type RetryableWasmFailure,
   SKILL_CRON_FIRE_DISPOSITIONS,
   type SkillCronFireError,
   type SkillCronFireResult,
@@ -62,12 +65,18 @@ type InvokeOptions = Parameters<SkillRunner["invoke"]>[0] & { idempotencyKey: st
 /** The fire, as `skills/cron.fire` carries it. */
 export interface SkillCronFireArgs {
   skillId: string;
-  skillName: string;
   scheduledFor: string;
 }
 
-/** A fire's skip: its reason, and what the reason alone doesn't say. */
-export interface SkillCronSkip {
+/** The closing fence's skip, as the workflow passes it: enums only. */
+export interface SkillCronFenceSkip {
+  reason: SkillCronSkipReason;
+  /** The last attempt's failure, on `wasm_packages_unavailable`. */
+  failure?: RetryableWasmFailure;
+}
+
+/** A fire's skip: its reason, and what the reason alone doesn't say. Stays in the activity. */
+interface SkillCronSkip {
   reason: SkillCronSkipReason;
   detail?: string;
 }
@@ -85,23 +94,21 @@ export interface SkillCronFireActivities {
   dispatchSkillCronFire(
     args: SkillCronFireArgs,
   ): Promise<ActivityOutcome<SkillCronFireResult, never>>;
-  fenceSkillCronFire(args: SkillCronFireArgs & SkillCronSkip): Promise<SkillCronFenceResult>;
+  fenceSkillCronFire(args: SkillCronFireArgs & SkillCronFenceSkip): Promise<SkillCronFenceResult>;
 }
 
 function fireKey({ skillId, scheduledFor }: SkillCronFireArgs): string {
   return `skill-cron:${skillId}:${scheduledFor}`;
 }
 
-function skipped({ reason, detail }: SkillCronSkip): SkillCronFireResult {
-  return { status: "skipped", reason, ...(detail !== undefined && { detail }) };
+function skipped(reason: SkillCronSkipReason): SkillCronFireResult {
+  return { status: "skipped", reason };
 }
 
 /** The fire's outcome from a run's result: a replayed tombstone is its skip. */
 function fireOutcome(run: SkillRunResult): SkillCronFireResult {
   return match(run)
-    .with({ errorKind: "fire_skipped" }, ({ skipReason, error }) =>
-      skipped({ reason: skipReason, detail: error }),
-    )
+    .with({ errorKind: "fire_skipped" }, ({ skipReason }) => skipped(skipReason))
     .with({ status: "success" }, { errorKind: P.not("fire_skipped") }, completed)
     .exhaustive();
 }
@@ -146,11 +153,12 @@ async function skipFire(
   skip: SkillCronSkip,
   signal: AbortSignal,
 ): Promise<SkillCronFireResult> {
+  logger.warn({ ...args, ...skip }, "skill cron fire skips");
   const fenced = await writeTombstone(deps, args, skip);
-  if (fenced.kind !== "recovered") return skipped(skip);
+  if (fenced.kind !== "recovered") return skipped(skip.reason);
   return match(await settledRun(deps, fireKey(args), signal))
     .with({ recoveryPoint: "finished" }, finishedOutcome)
-    .with({ recoveryPoint: "executed" }, () => skipped(skip))
+    .with({ recoveryPoint: "executed" }, () => skipped(skip.reason))
     .with(P.nullish, { recoveryPoint: P.union("started", "dispatched") }, () => {
       throw new Error(`cron fire ${fireKey(args)}: its recovered run is gone or still in flight`);
     })
@@ -177,13 +185,13 @@ const CLOSE_SKEW_MS = 60_000;
  */
 export async function fenceSkillCronFire(
   deps: SkillCronFireDeps,
-  args: SkillCronFireArgs & SkillCronSkip,
+  args: SkillCronFireArgs & SkillCronFenceSkip,
   signal: AbortSignal,
 ): Promise<SkillCronFenceResult> {
-  const { reason, detail, ...fire } = args;
+  const { reason, failure, ...fire } = args;
   const fenced = await writeTombstone(deps, fire, {
     reason,
-    ...(detail !== undefined && { detail }),
+    ...(failure !== undefined && { detail: `wasm packages unavailable: ${failure}` }),
   });
   return match(fenced)
     .returnType<Promise<SkillCronFenceResult>>()
@@ -222,24 +230,18 @@ export async function fenceSkillCronFire(
 }
 
 /**
- * Whether a retry of the fire may clear the rejection: wasm packages the
- * host could not fetch, verify or publish are fetched again by the next
- * attempt. A wheel with no pure build or a hash the lockfile does not carry
- * is terminal for the lockfile, and retries can't repair the rest.
+ * The rejection's failure when a retry of the fire may clear it, else null:
+ * wasm packages the host could not fetch, verify or publish are fetched again
+ * by the next attempt. A wheel with no pure build or a hash the lockfile does
+ * not carry is terminal for the lockfile, and retries can't repair the rest.
  */
-function retriesClear(rejection: SettledRejection): boolean {
+function retryableFailure(rejection: SettledRejection): RetryableWasmFailure | null {
   return match(rejection)
     .with({ kind: "wasm_packages_unavailable" }, ({ error }) =>
       match(error.kind)
-        .with(
-          "network_failed",
-          "prefetch_failed",
-          "publish_failed",
-          "bundled_unreadable",
-          "builtin_integrity",
-          () => true,
-        )
-        .with("wheel_unavailable", "hash_mismatch", () => false)
+        .returnType<RetryableWasmFailure | null>()
+        .with(...RETRYABLE_WASM_FAILURES, (kind) => kind)
+        .with("wheel_unavailable", "hash_mismatch", () => null)
         .exhaustive(),
     )
     .with(
@@ -247,7 +249,7 @@ function retriesClear(rejection: SettledRejection): boolean {
       { kind: "disabled" },
       { kind: "invalid_inputs" },
       { kind: "sandbox_unavailable" },
-      () => false,
+      () => null,
     )
     .exhaustive();
 }
@@ -359,7 +361,7 @@ export async function dispatchSkillCronFire(
   const invoked = await invokeSettled(
     deps,
     {
-      name: args.skillName,
+      name: skill.name,
       inputs: {},
       trigger: "cron",
       idempotencyKey,
@@ -371,7 +373,11 @@ export async function dispatchSkillCronFire(
   if (invoked.isOk()) return ok(fireOutcome(invoked.value));
   const rejection = invoked.error;
   const detail = describeInvokeRejection(rejection);
-  if (retriesClear(rejection)) return err({ kind: "wasm_packages_unavailable", detail });
+  const failure = retryableFailure(rejection);
+  if (failure !== null) {
+    logger.warn({ ...args, detail }, "skill cron fire: wasm packages unavailable");
+    return err({ kind: "wasm_packages_unavailable", failure });
+  }
   return ok(await skipFire(deps, args, { reason: skipReason(rejection), detail }, signal));
 }
 

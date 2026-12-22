@@ -21,6 +21,7 @@ import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
 import { finishesWithin } from "../../util/finishes-within.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { Dispatcher } from "../flow/dispatcher.js";
 import { isPublishRefused } from "../publisher.js";
 import type { DueRow, OwedEventStore, OwedRow, Refusal } from "../store/index.js";
@@ -154,7 +155,9 @@ class OwedEventRelayLoop implements OwedEventRelay {
   #run(): Promise<void> {
     if (this.#stopped) return Promise.resolve();
     const pass = this.#pass()
-      .catch((err: unknown) => logger.error({ err }, "owed events: relay pass failed"))
+      .catch((err: unknown) =>
+        logger.error({ err: loggableError(err) }, "owed events: relay pass failed"),
+      )
       .finally(() => {
         if (this.#current === pass) this.#current = null;
       });
@@ -258,7 +261,7 @@ class OwedEventRelayLoop implements OwedEventRelay {
         return CONTINUE;
       })
       .with({ kind: "failed" }, ({ error }) =>
-        this.#failedSingle(row, scan, { outcome: "failed", err: error }),
+        this.#failedSingle(row, scan, { outcome: "failed", err: loggableError(error) }),
       )
       .with({ kind: "timed_out" }, () => this.#failedSingle(row, scan, { outcome: "timed_out" }))
       .exhaustive();
@@ -283,7 +286,7 @@ class OwedEventRelayLoop implements OwedEventRelay {
     try {
       return await runInTx((tx) => store.listDue(tx, { afterId, limit: bounds.batchSize }));
     } catch (err) {
-      logger.error({ err }, "owed events: reading due rows failed");
+      logger.error({ err: loggableError(err) }, "owed events: reading due rows failed");
       return null;
     }
   }
@@ -321,14 +324,18 @@ class OwedEventRelayLoop implements OwedEventRelay {
         ),
       );
     } catch (err) {
-      logger.error({ err, rows: rows.length }, "owed events: settling published rows failed");
+      logger.error(
+        { err: loggableError(err), rows: rows.length },
+        "owed events: settling published rows failed",
+      );
     }
   }
 
   async #refuse(id: string, eventId: string, refusal: Refusal): Promise<void> {
     const { runInTx, store } = this.#deps;
+    // The issues can quote a thrown error, so only the row holds them (`cogmo events owed list`).
     logger.error(
-      { eventId, reason: refusal.reason, issues: refusal.issues },
+      { eventId, reason: refusal.reason },
       "owed events: event refused; it waits for an operator",
     );
     try {
@@ -340,7 +347,7 @@ class OwedEventRelayLoop implements OwedEventRelay {
         )
         .exhaustive();
     } catch (err) {
-      logger.error({ err, eventId }, "owed events: recording a refusal failed");
+      logger.error({ err: loggableError(err), eventId }, "owed events: recording a refusal failed");
     }
   }
 }

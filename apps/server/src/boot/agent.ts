@@ -42,6 +42,7 @@ import type { EventPublisher } from "../inngest/durable.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import { activityGroups } from "../temporal/activity-groups.js";
 import type { TemporalConnection } from "../temporal/client.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { adapterModules } from "../transport/adapters/index.js";
@@ -200,8 +201,8 @@ export function createAgentFunctions(
   // The chat turn on Temporal (design/turn-workflow.md): routing, the turn
   // workflow's activities, its lane report, `/repair`'s resume, the reconciler
   // and the retention sweep.
-  const turnActivities = {
-    ...createRouteWakeActivities({
+  const turnActivities = activityGroups(
+    createRouteWakeActivities({
       runInTx: core.runInTx,
       turnStore: core.agentStore,
       owedEvents: core.owedEventStore,
@@ -210,7 +211,7 @@ export function createAgentFunctions(
       agentStore: core.agentStore,
       deliveryRouter,
     }),
-    ...createTurnActivities({
+    createTurnActivities({
       ...turnDeps,
       attachments: core.attachmentStore,
       images: { screen: screenImage, normalize: normalizeImage },
@@ -237,17 +238,17 @@ export function createAgentFunctions(
         ),
       failTurn: failTurnEdge,
     }),
-    ...createTurnReportActivities({ failTurnAndArm: failTurnEdge }),
+    createTurnReportActivities({ failTurnAndArm: failTurnEdge }),
     // `/repair`'s resume request sent to the paused turn's workflow
     // (design/turn-workflow.md → Controls).
-    ...createResumePausedTurnActivities({
+    createResumePausedTurnActivities({
       runInTx: core.runInTx,
       turnStore: core.agentStore,
       turnControl: temporalTurnControl(temporal.client.workflow),
       phaseRetry: { ...PHASE_RETRIES, wait: (ms) => sleepFor(ms) },
       timer: systemTimer(),
     }),
-    ...createTurnReconcileActivities({
+    createTurnReconcileActivities({
       runInTx: core.runInTx,
       turnReconcileStore: core.agentStore,
       owners: temporalOwnerWorkflows(temporal),
@@ -256,13 +257,13 @@ export function createAgentFunctions(
       relay: owedRelay,
       failTurn: failTurnEdge,
     }),
-    ...createTurnRetentionActivities({
+    createTurnRetentionActivities({
       runInTx: core.runInTx,
       turnRetentionStore: core.agentStore,
       owners: temporalOwnerWorkflows(temporal),
       now: () => new Date(),
     }),
-  };
+  );
 
   // User-defined pipeline runs (design/pipelines.md → Execution Model): one
   // short function per stage, gates parked in the DB behind a timeout waiter,
@@ -280,41 +281,43 @@ export function createAgentFunctions(
   // Scheduled-task ticker — static 1-min cron that locks due rows from
   // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
-  const activities = {
+  const activities = [
     ...turnActivities,
-    ...createSchedulingTickerActivities({
-      runInTx: core.runInTx,
-      store: core.agentStore,
-      owedEvents: core.owedEventStore,
-      relay: owedRelay,
-    }),
-    // Scheduled-task fire — admits a fire: a synthetic inbound on the engaged
-    // conversation or a fresh one, with its `inbound/arrived` owed. See
-    // `src/agent/scheduling/scheduled-task-fire.ts`.
-    ...createScheduledTaskFireActivities({
-      runInTx: core.runInTx,
-      agentStore: core.agentStore,
-      transportStore: core.transportStore,
-      owedEvents: core.owedEventStore,
-      idleTimeoutMs: timing.idleTimeoutMs,
-      clock: () => new Date(),
-      relay: owedRelay,
-    }),
-    ...createPipelineGateActivities({
-      runInTx: core.runInTx,
-      runStore: core.pipelineRunStore,
-      deliveryRouter,
-      owedEvents: core.owedEventStore,
-      relay: owedRelay,
-    }),
-    ...createObserverActivities(observerDeps(core)),
-    // The wake at the lapse of a streak's first cooldown (design/turn-batching.md
-    // → After a failure).
-    ...createCooldownLapseWakeActivities({
-      runInTx: core.runInTx,
-      conversationStore: core.agentStore,
-    }),
-  };
+    ...activityGroups(
+      createSchedulingTickerActivities({
+        runInTx: core.runInTx,
+        store: core.agentStore,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+      }),
+      // Scheduled-task fire — admits a fire: a synthetic inbound on the engaged
+      // conversation or a fresh one, with its `inbound/arrived` owed. See
+      // `src/agent/scheduling/scheduled-task-fire.ts`.
+      createScheduledTaskFireActivities({
+        runInTx: core.runInTx,
+        agentStore: core.agentStore,
+        transportStore: core.transportStore,
+        owedEvents: core.owedEventStore,
+        idleTimeoutMs: timing.idleTimeoutMs,
+        clock: () => new Date(),
+        relay: owedRelay,
+      }),
+      createPipelineGateActivities({
+        runInTx: core.runInTx,
+        runStore: core.pipelineRunStore,
+        deliveryRouter,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+      }),
+      createObserverActivities(observerDeps(core)),
+      // The wake at the lapse of a streak's first cooldown (design/turn-batching.md
+      // → After a failure).
+      createCooldownLapseWakeActivities({
+        runInTx: core.runInTx,
+        conversationStore: core.agentStore,
+      }),
+    ),
+  ];
 
   return {
     pipelineStageRunner,

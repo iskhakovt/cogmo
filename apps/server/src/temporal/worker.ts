@@ -10,11 +10,13 @@ import type { Duration } from "@temporalio/common";
 import { bundleWorkflowCode, type NativeConnection, Worker } from "@temporalio/worker";
 import type { Logger } from "pino";
 import type { EventPublisher } from "../inngest/durable.js";
+import { type ActivityGroup, activityGroups, mergeActivityGroups } from "./activity-groups.js";
 import { type AttemptKeyExtractor, logActivityAttempts } from "./attempt-log.js";
 import { temporalLogger } from "./client.js";
 import { createFlowActivities } from "./flow/activities.js";
 import type { Dispatcher } from "./flow/dispatcher.js";
 import { scrubActivityFailures } from "./scrub-failures.js";
+import { traceActivityAttempts } from "./trace-activities.js";
 
 /** The source of the production bundle's entry. */
 export const WORKFLOWS_ENTRY = fileURLToPath(new URL("./workflows.ts", import.meta.url));
@@ -65,8 +67,8 @@ export interface TemporalWorkerOptions {
   dispatcher: Dispatcher;
   /** What every module emits through; a workflow's `emit` publishes through it too. */
   publisher: EventPublisher;
-  /** The domain's activities, by name. A name the flow layer uses is refused. */
-  activities: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
+  /** The domain's activities. A name two groups define, the flow layer's among them, is refused. */
+  activities: ReadonlyArray<ActivityGroup>;
   workflowBundle: WorkflowBundle;
   /** How long in-flight activities get to finish once shutdown starts. */
   shutdownGraceTime: Duration;
@@ -87,19 +89,18 @@ export async function createTemporalWorker(
     dispatcher: options.dispatcher,
     logger: options.logger,
   });
-  const clash = Object.keys(options.activities).filter((name) => name in flowActivities);
-  if (clash.length > 0)
-    throw new Error(`activity names taken by the flow layer: ${clash.join(", ")}`);
   return Worker.create({
     connection: options.connection,
     namespace: options.namespace,
     taskQueue: options.taskQueue,
     workflowBundle: options.workflowBundle,
-    activities: { ...options.activities, ...flowActivities },
+    activities: mergeActivityGroups([...options.activities, ...activityGroups(flowActivities)]),
     sinks: options.sinks,
-    // The attempt log wraps the scrub, so its end line reads the scrubbed failure.
+    // The attempt log and the span wrap the scrub, so both record the scrubbed
+    // failure; the span is outermost, so the attempt's lines carry its trace id.
     interceptors: {
       activity: [
+        traceActivityAttempts,
         logActivityAttempts(options.logger, options.attemptKeys),
         scrubActivityFailures(options.logger),
       ],

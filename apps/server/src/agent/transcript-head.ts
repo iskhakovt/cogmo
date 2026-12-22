@@ -136,9 +136,11 @@ export interface LoopRequests {
   /** Whether any response reported a transformation {@link isDivergingTransformation} accepts. */
   diverged: boolean;
   /**
-   * The first iteration whose request, as this invocation rebuilt it, differs
-   * from the head its memo recorded: the in-turn check under `reopen`. Null
-   * when every rebuilt request matched or had no head to compare.
+   * The iteration the in-turn check fails at under `reopen`: in the in-memory
+   * loop, the first whose request, as this invocation rebuilt it, differs from
+   * the head its memo recorded; over stored iterations, the first whose
+   * request does not extend the one before it (`firstDivergingRequest`). Null
+   * when every request held or had no head to compare.
    */
   violatedAt: number | null;
 }

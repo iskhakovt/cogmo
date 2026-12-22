@@ -1,25 +1,31 @@
-import { asc, gt } from "drizzle-orm";
+import { asc, eq, gt, sql } from "drizzle-orm";
 import { ok } from "neverthrow";
 import * as R from "remeda";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type { ContentFrame } from "../../llm/types.js";
-import { agentIterations } from "../../metrics.js";
-import { expectDefined } from "../../test/assertions.js";
+import { agentIterations, promptPrefixViolations } from "../../metrics.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { fakeReplyDeliveries } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { CASE_MEDIA, REPLY_DELIVERY_CASES } from "../../test/reply-delivery-cases.js";
 import { endedTurn, type ScriptStep } from "../../test/turn-ending.js";
-import { OVER_BUDGET, summaryResponse } from "../../test/turn-preparation.js";
+import {
+  admitScheduledTurn,
+  makePipelineTurn,
+  OVER_BUDGET,
+  summaryResponse,
+} from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { messages } from "../store/schema.js";
+import { messages, systemPromptSnapshots } from "../store/schema.js";
 import { type StoredContent, toStoredMessage } from "../stored-content.js";
 import { historyStart } from "../system-prompt-snapshot.js";
 import { ToolRegistry } from "../tools.js";
 import { rowHeads } from "../transcript-head.js";
 import { type PersistTurnRowsDeps, persistTurnRows } from "./persist-turn-rows.js";
+import { prepareTurn } from "./prepare-turn.js";
 import type { ReplyTargetParts } from "./reply-deliveries.js";
 
 let db: Database;
@@ -160,9 +166,42 @@ const TARGETS: ReadonlyArray<ReplyTargetParts> = [
   { sessionId: "s2", parts: ["text"], batch: true },
 ];
 
+/** Give iteration `n` the head of another view, as an attempt that rebuilt other bytes stores. */
+async function divergeHead(turnId: string, n: number): Promise<void> {
+  await db.execute(
+    sql`UPDATE turn_iterations SET outcome = jsonb_set(outcome, '{head,digest}', to_jsonb(repeat('0', 64))) WHERE turn_id = ${turnId} AND iteration = ${n}`,
+  );
+}
+
+/** The statuses of the heads the turn's assistant rows hold. */
+async function headStatuses(userMessageId: string) {
+  return (await rowsAfter(userMessageId)).flatMap(({ transcriptHead }) =>
+    transcriptHead === null ? [] : [transcriptHead.status],
+  );
+}
+
+/** Admit and prepare the conversation's next turn under `reopen`; returns its epochs' reasons. */
+async function epochsAfterNextTurn(ended: Awaited<ReturnType<typeof persistable>>) {
+  const { conversationId } = ended.prep;
+  const next = await admitScheduledTurn(db, tx, conversationId, "question 3");
+  expectOk(
+    await prepareTurn(
+      { ...ended.prep.deps, prefixViolation: "reopen" },
+      { turnId: next, generation: 0 },
+    ),
+  );
+  const epochs = await db
+    .select({ reason: systemPromptSnapshots.reason })
+    .from(systemPromptSnapshots)
+    .where(eq(systemPromptSnapshots.conversationId, conversationId))
+    .orderBy(asc(systemPromptSnapshots.id));
+  return epochs.map(({ reason }) => reason);
+}
+
 describe("persistTurnRows", () => {
   it("persists the rows and heads the Inngest turn persists for the same loop, and completes the turn", async () => {
     const record = vi.spyOn(agentIterations, "record");
+    const add = vi.spyOn(promptPrefixViolations, "add");
     const ended = await persistable([TOOL_ROUND, REPLY]);
 
     const outcome = await persistTurnRows(ended.deps, {
@@ -202,6 +241,7 @@ describe("persistTurnRows", () => {
       true,
     );
     expect(record).toHaveBeenCalledWith(2, { model: "mock-model" });
+    expect(add).not.toHaveBeenCalled();
   });
 
   it("persists a degraded turn's apology after the rows it kept", async () => {
@@ -329,5 +369,119 @@ describe("persistTurnRows", () => {
     expect(outcome).toEqual({ kind: "turn_failed" });
     expect(await rowsAfter(ended.userMessageId)).toEqual([]);
     expect(ended.deliveries).toEqual([]);
+  });
+
+  describe("the in-turn head check", () => {
+    it.each([
+      { source: "scheduled", site: "iteration" },
+      { source: "pipeline", site: "stage" },
+    ])(
+      "heads a $source turn whose requests diverge as diverged and counts it once under site $site, a retry adding nothing",
+      async ({ source, site }) => {
+        const add = vi.spyOn(promptPrefixViolations, "add");
+        const ended = await persistable([TOOL_ROUND, TOOL_ROUND, TOOL_ROUND, REPLY]);
+        if (source === "pipeline") await makePipelineTurn(db, ended.turnId);
+        // Two breaks, the second over the iterations after the first.
+        await divergeHead(ended.turnId, 1);
+        await divergeHead(ended.turnId, 3);
+        const args = { turnId: ended.turnId, targets: TARGETS, streamed: [] };
+
+        await persistTurnRows(ended.deps, args);
+        await persistTurnRows(ended.deps, args);
+        // An attempt that read the turn open before the commit builds the reply and writes nothing.
+        vi.spyOn(store, "getTurn").mockResolvedValueOnce(ended.turn);
+        await persistTurnRows(ended.deps, args);
+
+        expect(await headStatuses(ended.userMessageId)).toEqual(Array(4).fill("diverged"));
+        expect(add.mock.calls).toEqual([[1, { site }]]);
+      },
+    );
+
+    it("counts by the attempt that commits when the one before it rolled back", async () => {
+      const add = vi.spyOn(promptPrefixViolations, "add");
+      const ended = await persistable([TOOL_ROUND, REPLY]);
+      await divergeHead(ended.turnId, 1);
+      const args = { turnId: ended.turnId, targets: TARGETS, streamed: [] };
+      vi.spyOn(store, "completeTurn").mockRejectedValueOnce(new Error("connection lost"));
+
+      await expect(persistTurnRows(ended.deps, args)).rejects.toThrow("connection lost");
+      expect(add).not.toHaveBeenCalled();
+      await persistTurnRows(ended.deps, args);
+
+      expect(add.mock.calls).toEqual([[1, { site: "iteration" }]]);
+    });
+
+    it("counts the divergence of a turn its own compaction heads compacted", async () => {
+      const add = vi.spyOn(promptPrefixViolations, "add");
+      const ended = await persistable([TOOL_ROUND, REPLY], {
+        history: FOUR_EXCHANGES,
+        beforePrepare: (prep) => {
+          prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
+          prep.chat.mockResolvedValueOnce(summaryResponse("a summary", "max_tokens"));
+        },
+      });
+      await divergeHead(ended.turnId, 1);
+
+      await persistTurnRows(ended.deps, { turnId: ended.turnId, targets: TARGETS, streamed: [] });
+
+      expect(await headStatuses(ended.userMessageId)).toEqual(["compacted", "compacted"]);
+      expect(add.mock.calls).toEqual([[1, { site: "iteration" }]]);
+    });
+
+    it("counts nothing for a degrade whose request carried a continuation prompt the turn does not keep", async () => {
+      const add = vi.spyOn(promptPrefixViolations, "add");
+      const text = "Please complete your response.";
+      const ended = await persistable([
+        TOOL_ROUND,
+        {
+          frames: [],
+          stopReason: "end_turn",
+          verdict: {
+            kind: "repair",
+            subtype: "empty_end_turn",
+            instructions: { kind: "continuation_prompt", text },
+          },
+        },
+        REFUSAL,
+      ]);
+      const continuation = [
+        { role: "user", content: [{ type: "text", text, harness: "continuation" }] },
+      ];
+      await db.execute(
+        sql`UPDATE turn_iterations SET outcome = jsonb_set(outcome, '{syntheticMessages}', ${JSON.stringify(continuation)}::jsonb) WHERE turn_id = ${ended.turnId} AND iteration = 2`,
+      );
+      await tx((trx) =>
+        store.setIterationApology(trx, { turnId: ended.turnId, iteration: 3, apology: "Sorry." }),
+      );
+
+      await persistTurnRows(ended.deps, { turnId: ended.turnId, targets: TARGETS, streamed: [] });
+
+      expect(await headStatuses(ended.userMessageId)).toEqual(["intact", "intact"]);
+      expect(add).not.toHaveBeenCalled();
+    });
+
+    it("leaves the next turn an epoch to open and nothing to count", async () => {
+      const add = vi.spyOn(promptPrefixViolations, "add");
+      const ended = await persistable([TOOL_ROUND, REPLY]);
+      await divergeHead(ended.turnId, 1);
+      await persistTurnRows(ended.deps, { turnId: ended.turnId, targets: TARGETS, streamed: [] });
+
+      expect(await epochsAfterNextTurn(ended)).toEqual(["first_turn", "prefix_violation"]);
+      expect(add.mock.calls).toEqual([[1, { site: "iteration" }]]);
+    });
+
+    it("leaves a history that changes after the last request to the next turn's check", async () => {
+      const add = vi.spyOn(promptPrefixViolations, "add");
+      const ended = await persistable([TOOL_ROUND, REPLY]);
+      await db
+        .update(messages)
+        .set({ content: "another question" })
+        .where(eq(messages.id, expectDefined(ended.historyIds[0], "history row")));
+      await persistTurnRows(ended.deps, { turnId: ended.turnId, targets: TARGETS, streamed: [] });
+
+      expect(await headStatuses(ended.userMessageId)).toEqual(["intact", "intact"]);
+      expect(await epochsAfterNextTurn(ended)).toEqual(["first_turn", "prefix_violation"]);
+      expect(add.mock.calls).toEqual([[1, { site: "turn" }]]);
+    });
   });
 });

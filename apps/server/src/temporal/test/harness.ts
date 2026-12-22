@@ -15,6 +15,7 @@ import type { DefinedEvent } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fileTemporal } from "../../test/worker-temporal.js";
+import { activityGroups } from "../activity-groups.js";
 import { connectTemporal, type TemporalConnection } from "../client.js";
 import { createRegistry, type RegisteredFunction } from "../flow/define.js";
 import { createDispatcher, type Dispatcher } from "../flow/dispatcher.js";
@@ -123,7 +124,7 @@ export async function startFlowHarness(
     taskQueue,
     dispatcher: workerDispatcher,
     publisher,
-    activities: { ...options.activities, ...activities },
+    activities: activityGroups(options.activities ?? {}, activities),
     workflowBundle: await bundleWorkflows({
       workflowsPath: fileURLToPath(new URL("./workflows.ts", import.meta.url)),
       interceptorModules: [

@@ -94,7 +94,7 @@ async function run(kind: ThrowKind) {
 }
 
 describe("an activity's failure in history", () => {
-  it("holds the class name and a generic message of an untyped throw, retried, and logs the original with the ids", async () => {
+  it("holds the class name and a generic message of an untyped throw, retried, and logs its class with the ids", async () => {
     const logged = vi.spyOn(logger, "error");
 
     const { workflowId, seen, history, payloads } = await run("untyped");
@@ -113,12 +113,13 @@ describe("an activity's failure in history", () => {
     expect(attempts.untyped).toBe(2);
     expect(logged).toHaveBeenCalledWith(
       expect.objectContaining({
-        err: expect.objectContaining({ message: expect.stringContaining(MARKER) }),
+        err: expect.objectContaining({ name: "DrizzleQueryError" }),
         workflowId,
         activityType: "throwing",
       }),
       "activity failed",
     );
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(MARKER);
   });
 
   it("keeps a typed failure's kind and details intact, in the workflow and in history", async () => {

@@ -1006,25 +1006,25 @@ One sequence runs a fire: `runObserver` (`src/agent/evolution/observer.ts`), pur
 |-|-|
 | `loadObserverFire` | The conversation, its profile and active channel types, in one transaction; resolves the profile's model. No conversation or profile: the fire returns `skipped`. A model that doesn't resolve fails the run with a non-retryable `config` failure, before any phase, and writes no audit row. |
 | `discoverCorrectionTurns`, `discoverMemoryTurns` | Discovery and the plan ([Slice 1a](#slice-1a), [Slice 2a](#slice-2a) → One fire) |
-| `observeCorrectionTurn`, `observeMemoryTurn` | One planned turn, by its row, after loading the provider and, for memories, the compartments |
+| `observeCorrectionTurn`, `observeMemoryTurn` | One planned turn, by its row, after loading the provider and, for memories, the compartments and the profile's class |
 | `recordObservationAttempt` | The `exhausted` count after a turn's step failed for good |
 | `consolidateCorrectionRules` | Consolidation, when the active rule count crosses its threshold |
-| `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The drain: the batch's ids, then the classifier's labels per id, then the retain of the classified rows, returning the ids it retained, then the delete of those and the withheld rows. Each step re-reads its rows by id: a classified row the retain left out, deleted since by another fire's drain, is neither deleted nor counted in `drained`. |
+| `loadPendingMemoryBatch`, `classifyPendingMemoryBatch`, `retainPendingMemoryBatch`, `deletePendingMemoryBatch` | The drain: the batch's ids, then the classifier's labels per id, a custom compartment as its row's id, then the retain of the classified rows, which names each compartment again and returns the ids it retained, then the delete of those and the withheld rows. Each step re-reads its rows by id: a classified row the retain left out, deleted since by another fire's drain or classified under a custom compartment deleted since, is neither deleted nor counted in `drained`. |
 | `recordObserverEvent` | The audit row, with the conversation's message count |
 
-**Payloads.** A step takes and returns ids, counts, labels and verdicts. Message text, extractions and memory content stay in Postgres, and history holds none of it. Compartment descriptions and the turn's provider are loaded inside the step that uses them.
+**Payloads.** A step takes and returns ids, counts, enums and verdicts. Message text, extractions, memory content and the names the user gave stay in Postgres, and history holds none of it. The profile's class, the custom compartments and the turn's provider are loaded inside the step that uses them.
 
 **Failures are values.** A step that can fail for a reason that isn't the turn's returns a `Result` with `ObserverStepError` (`observation/step-error.ts`), which `resultActivity` converts once, on both engines:
 
 | Kind | When | Disposition |
 |-|-|-|
-| `extraction_unavailable` | The extraction throws something `classifyTurnFailure` doesn't place as the turn's; or, in a turn step, the provider or the compartments don't load | Retryable |
+| `extraction_unavailable` | The extraction throws something `classifyTurnFailure` doesn't place as the turn's; or, in a turn step, the provider, the compartments or the profile's class don't load | Retryable |
 | `retain_unavailable` | Hindsight refuses or misses a turn's retain | Retryable |
 | `config` | The model doesn't resolve (`ProviderConfigError`), in any step | Non-retryable |
 
 `ObserverSteps.settle` runs a step and returns `{ ok: true, value }` or `{ ok: false, failure }`, where `failure` is the step and a kind: one of the above, `timed_out` for a start-to-close timeout, `worker_lost` for a heartbeat timeout, or `internal` for anything else (`readStepFailure`). In the workflow the step's own cancellation rethrows; `/reflect`'s `settle` rethrows every failure. A turn walk counts `internal` and `timed_out` against the turn (`countsAgainstTurn`), recording `<step>: <kind>` as the attempt's message: a turn whose step runs past its timeout on every attempt would otherwise hold the walk for good. Every other kind leaves the turn uncounted. Inside consolidation and the drain, any failure, the provider's and the compartments' included, costs that phase. A failed step's phase is named in `failedPhases`, and the fire's later phases and audit row still run.
 
-**Messages stay in the worker.** A failure crosses history as its kind: the worker's activity interceptor logs what a step threw and fails it with the error's class name and a fixed message in place of the error's text, and an untyped throw once the step's cancellation has aborted becomes a `CancelledFailure`, while a typed failure passes as it is ([orchestration-temporal.md](orchestration-temporal.md) → Errors).
+**Messages stay in the worker.** A failure crosses history as its kind: the worker's activity interceptor logs the class, codes and stack frames of what a step threw and fails it with the error's class name and a fixed message in place of the error's text, and an untyped throw once the step's cancellation has aborted becomes a `CancelledFailure`, while a typed failure passes as it is ([orchestration-temporal.md](orchestration-temporal.md) → Errors).
 
 **Failure modes of the steps.** Each turn's row is its re-entry guard ([Slice 1a](#slice-1a), [Slice 2a](#slice-2a) → Failure modes), so a step's second attempt finds what its first committed.
 

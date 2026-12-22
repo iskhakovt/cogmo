@@ -13,7 +13,9 @@ import type { Adapter, StreamingAdapter } from "./types.js";
  * Coding-progress wiring — optional adapter dependency. An adapter that
  * follows coding tasks (today: Telegram's `follow_coding_task`) subscribes
  * to the streaming registry and renders the task's row, which it loads
- * through these. Adapters that don't show coding output ignore the field.
+ * through these. With `SkillsDeployDeps`, Telegram also registers its
+ * `coding/task/failure-notice` listener, whose text is the row's. Adapters
+ * that don't show coding output ignore the field.
  */
 export interface CodingProgressDeps {
   runInTx: Transactor;
@@ -25,9 +27,9 @@ export interface CodingProgressDeps {
  * Skill deploy-outcome wiring — adapters that render deploy outcomes
  * (today: Telegram) use this to register Inngest functions listening on
  * `skills/deploy/outcome`, which posts the outcome and its buttons into the
- * originating conversation's active session, and on
- * `coding/task/failure-notice`, a skills-repo coding task's failure that no
- * run renders. Adapters without skills UX leave it undefined.
+ * originating conversation's active session, and, given `CodingProgressDeps`
+ * too, on `coding/task/failure-notice`, a skills-repo coding task's failure
+ * that no run renders. Adapters without skills UX leave it undefined.
  */
 export interface SkillsDeployDeps {
   runInTx: Transactor;

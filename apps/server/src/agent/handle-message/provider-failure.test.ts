@@ -49,7 +49,11 @@ describe("recordProviderFailures", () => {
     const { rethrown } = await failingCount(httpError(402));
 
     expect(rethrown).toBeInstanceOf(Error);
-    expect(rethrown).toMatchObject({ message: "provider call failed: billing (HTTP 402)" });
+    expect(rethrown).toMatchObject({
+      message: "provider call failed: billing (HTTP 402)",
+      type: "billing",
+      httpStatus: 402,
+    });
     expect(rethrown).not.toHaveProperty("status");
     expect(expectDefined(rethrown, "rethrown")).not.toHaveProperty("cause", expect.anything());
   });

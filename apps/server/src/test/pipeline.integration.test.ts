@@ -60,7 +60,7 @@ beforeAll(async () => {
   // Set up the OTel harness BEFORE bootstrap so the global tracer/meter
   // providers exist by the time domain modules first call startSpan/record.
   // ProxyTracer caches its delegate on first use, so this ordering matters.
-  otel = setupOtelHarness();
+  otel = setupOtelHarness({ activeContext: true });
 
   // Wire app in-process and register Inngest functions via connect mode (WebSocket).
   // Connect mode self-registers with the Inngest dev server — no discovery needed.
@@ -578,6 +578,20 @@ describe("message pipeline", () => {
     expect(typeof first.attributes["gen_ai.request.model"]).toBe("string");
     expect(typeof first.attributes["gen_ai.usage.input_tokens"]).toBe("number");
     expect(typeof first.attributes["gen_ai.usage.output_tokens"]).toBe("number");
+
+    // The turn's model call runs in its iteration activity's span, which holds ids only.
+    const iterations = await collectSpansWhen(otel, "RunActivity:llmIteration");
+    const iteration = expectDefined(
+      iterations.find((s) => s.spanContext().spanId === first.parentSpanContext?.spanId),
+      "the chat span's parent",
+    );
+    expect(iteration.name).toBe("RunActivity:llmIteration");
+    expect(iteration.events).toEqual([]);
+    expect(Object.keys(iteration.attributes).sort()).toEqual([
+      "run_id",
+      "temporalActivityId",
+      "temporalWorkflowId",
+    ]);
 
     // Token counter receives input/output data points labeled by model+provider.
     // We assert on shape rather than magnitude — llmock fixture replay returns

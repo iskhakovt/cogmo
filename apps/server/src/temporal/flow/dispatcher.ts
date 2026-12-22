@@ -13,7 +13,7 @@ import {
 } from "@temporalio/client";
 import { err, ok, type Result } from "neverthrow";
 import type { FunctionRegistry, RegisteredFunction } from "./define.js";
-import { eventDataIssues } from "./events.js";
+import { parseEventData } from "./events.js";
 import type { laneWorkflow } from "./lane.workflow.js";
 import { arriveSignal, cancelSignal, enqueueSignal } from "./messages.js";
 import type { FlowCaps, FlowEvent, Job, WindowArrival } from "./types.js";
@@ -36,7 +36,7 @@ export interface Dispatcher {
   concerns(name: string): boolean;
   /** The first contract error among the events, an id missing or data its schema rejects; dispatches nothing. */
   check(events: ReadonlyArray<CandidateEvent>): Promise<Result<void, DispatchError>>;
-  /** Cancel what each event cancels, then trigger what it triggers. */
+  /** Cancel what each event cancels, then trigger what it triggers, with the data its schema declares. */
   emit(events: ReadonlyArray<FlowEvent>): Promise<Result<void, DispatchError>>;
   /**
    * Start or enqueue one function's run for an event, past its debounce
@@ -104,14 +104,17 @@ function windowId(fn: RegisteredFunction, key: string): string {
   return flowWorkflowId(`debounce:${fn.id}`, key);
 }
 
-async function validateAll(
+/** Every event as {@link parse} returns it, or the first one's contract error. */
+async function parseAll(
   events: ReadonlyArray<CandidateEvent>,
-): Promise<Result<void, DispatchError>> {
+): Promise<Result<FlowEvent[], DispatchError>> {
+  const parsed: FlowEvent[] = [];
   for (const event of events) {
-    const valid = await validate(event);
-    if (valid.isErr()) return valid;
+    const result = await parse(event);
+    if (result.isErr()) return err(result.error);
+    parsed.push(result.value);
   }
-  return ok(undefined);
+  return ok(parsed);
 }
 
 async function ignoring(
@@ -125,14 +128,21 @@ async function ignoring(
   }
 }
 
-async function validate(event: CandidateEvent): Promise<Result<void, DispatchError>> {
-  if (typeof event.id !== "string" || event.id === "") {
-    return err({ kind: "missing_id", event: event.name });
-  }
-  const issues = await eventDataIssues(event.name, event.data);
-  return issues === null
-    ? ok(undefined)
-    : err({ kind: "invalid_event", event: event.name, issues });
+/**
+ * The event as workflow history may hold it: its name, its id and the data its
+ * schema declares. A field the schema doesn't declare stays out of every lane
+ * signal, window and run argument.
+ */
+async function parse(event: CandidateEvent): Promise<Result<FlowEvent, DispatchError>> {
+  const { name, id } = event;
+  if (typeof id !== "string" || id === "") return err({ kind: "missing_id", event: name });
+  const data = await parseEventData(name, event.data);
+  return (
+    data
+      // The schema looked up by `name` returned the data, a pairing the lookup's type can't express.
+      .map((declared) => ({ name, id, data: declared }) as FlowEvent)
+      .mapErr((issues): DispatchError => ({ kind: "invalid_event", event: name, issues }))
+  );
 }
 
 export function createDispatcher(deps: DispatcherDeps): Dispatcher {
@@ -204,11 +214,11 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
   return {
     concerns: (name) =>
       registry.functions.some((fn) => fn.trigger === name || fn.cancelOn?.event === name),
-    check: validateAll,
+    check: async (events) => (await parseAll(events)).map(() => undefined),
     async emit(events) {
-      const valid = await validateAll(events);
-      if (valid.isErr()) return valid;
-      for (const event of events) {
+      const parsed = await parseAll(events);
+      if (parsed.isErr()) return err(parsed.error);
+      for (const event of parsed.value) {
         for (const fn of registry.functions) {
           if (fn.cancelOn?.event === event.name) await cancel(fn, event);
         }
@@ -218,11 +228,12 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
       }
       return ok(undefined);
     },
-    async startRun(functionId, event, runKey) {
+    async startRun(functionId, candidate, runKey) {
       const fn = registry.get(functionId);
       if (fn === undefined) return err({ kind: "unknown_function", functionId });
-      const valid = await validate(event);
-      if (valid.isErr()) return valid;
+      const parsed = await parse(candidate);
+      if (parsed.isErr()) return err(parsed.error);
+      const event = parsed.value;
       await run(fn, event, runKey === undefined ? runId(fn, event) : flowWorkflowId(fn.id, runKey));
       return ok(undefined);
     },

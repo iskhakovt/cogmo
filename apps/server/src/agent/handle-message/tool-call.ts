@@ -10,6 +10,7 @@ import type { AgentStore } from "../store/index.js";
 import type { ToolCallTransition, TurnToolResult } from "../store/turn-iterations.js";
 import { coercedWithoutNul } from "../tool-input-coercion.js";
 import { reject, runsInSettle, type ToolOutcome, type ToolSpec } from "../tools.js";
+import { errorName } from "../turn/send-turn-control.js";
 import type { RetainWriter } from "../turn-service.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
@@ -257,10 +258,7 @@ async function runHandler(
     );
   } catch (error) {
     signal.throwIfAborted();
-    turnLogger.error(
-      { errorClass: error instanceof Error ? error.constructor.name : typeof error },
-      "tool handler threw",
-    );
+    turnLogger.error({ errorClass: errorName(error) }, "tool handler threw");
     return {
       kind: "error",
       message: textWithoutNul(error instanceof Error ? error.message : String(error)),

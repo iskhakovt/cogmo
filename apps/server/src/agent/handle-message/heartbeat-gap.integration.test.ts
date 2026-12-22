@@ -171,10 +171,10 @@ function sampled(
 }
 
 function withSamples(
-  activities: TemporalWorkerOptions["activities"],
+  groups: TemporalWorkerOptions["activities"],
 ): TemporalWorkerOptions["activities"] {
-  return R.mapValues(activities, (run, name) =>
-    HEARTBEATING.has(name) ? sampled(name, run) : run,
+  return groups.map((group) =>
+    R.mapValues(group, (run, name) => (HEARTBEATING.has(name) ? sampled(name, run) : run)),
   );
 }
 

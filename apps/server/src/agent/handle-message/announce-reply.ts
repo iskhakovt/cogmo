@@ -3,6 +3,7 @@ import type { EventPublisher } from "../../inngest/durable.js";
 import { responseReady } from "../../inngest/events.js";
 import { replyAnnounceFailures } from "../../metrics.js";
 import { isPublishRefused } from "../../temporal/publisher.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { withRetry } from "../../util/with-retry.js";
 
 export type AnnounceOutcome = { kind: "announced" } | { kind: "unannounced" };
@@ -19,6 +20,11 @@ const ANNOUNCE_RETRY = {
   maxTimeoutMs: 2_000,
   maxRetryTimeMs: 10_000,
 };
+
+/** A failed attempt's log fields: `withRetry` logs an error's message by default. */
+function loggedFields(error: Error): Record<string, unknown> {
+  return { ...loggableError(error) };
+}
 
 /** The id of a reply's `response/ready`, the same on every send and every re-arm. */
 export function responseReadyId(messageId: string): string {
@@ -50,6 +56,7 @@ export async function announceReply(
       {
         ...ANNOUNCE_RETRY,
         context: "response/ready",
+        describeError: loggedFields,
         shouldRetry: (err) => !isPublishRefused(err),
       },
     );
@@ -57,13 +64,13 @@ export async function announceReply(
   } catch (err) {
     if (isPublishRefused(err)) {
       turnLogger.error(
-        { err, conversationId, messageId },
+        { err: loggableError(err), conversationId, messageId },
         "response/ready refused by the publisher; this reply arms no idle timer",
       );
       replyAnnounceFailures.add(1, { reason: "refused" });
     } else {
       turnLogger.error(
-        { err, conversationId, messageId },
+        { err: loggableError(err), conversationId, messageId },
         "response/ready unconfirmed; this reply may arm no idle timer",
       );
       replyAnnounceFailures.add(1, { reason: "unreachable" });

@@ -39,8 +39,8 @@ export interface FlowActivityDeps {
 
 /**
  * A contract error as workflow history holds it: its kind and the event or
- * function it names. A schema's issues quote the data they reject, so they go
- * to the worker's log.
+ * function it names. A schema's issues can quote the data they reject, so
+ * neither history nor the log holds them.
  */
 type ContractError =
   | { kind: "missing_id"; event: string }
@@ -52,11 +52,12 @@ function forHistory(
   result: Result<void, DispatchError>,
 ): Result<void, ContractError> {
   return result.mapErr((error) => {
-    logger.warn({ error }, "flow: contract error");
-    return match(error)
+    const contract = match(error)
       .with({ kind: "invalid_event" }, ({ kind, event }): ContractError => ({ kind, event }))
-      .with({ kind: "missing_id" }, { kind: "unknown_function" }, (contract) => contract)
+      .with({ kind: "missing_id" }, { kind: "unknown_function" }, (named) => named)
       .exhaustive();
+    logger.warn({ contract }, "flow: contract error");
+    return contract;
   });
 }
 

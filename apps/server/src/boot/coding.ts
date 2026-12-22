@@ -20,6 +20,7 @@ import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { createSandboxReaperActivities } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import { activityGroups } from "../temporal/activity-groups.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
 import type { BootstrapOptions, CoreDeps, SandboxDeps } from "./stages.js";
@@ -107,13 +108,13 @@ export function createCodingRuntime(
 
   const coding = sandbox.codingSandbox !== null;
   const { sandboxDocker, sandboxInstanceId, sandboxVolumeNameLock } = sandbox;
-  const codingActivities = {
-    ...leafActivities,
-    ...taskActivities,
+  const codingActivities = activityGroups(
+    leafActivities,
+    taskActivities,
     // Sandbox reaper — runs every minute, kills TTL-expired containers,
     // discovers orphans tagged with dead instance ids, marks stale DB rows
     // exited. See `src/sandbox/reaper.ts`.
-    ...createSandboxReaperActivities(
+    createSandboxReaperActivities(
       coding && sandboxDocker && sandboxInstanceId && sandboxVolumeNameLock
         ? {
             docker: sandboxDocker,
@@ -124,7 +125,7 @@ export function createCodingRuntime(
           }
         : null,
     ),
-  };
+  );
 
   return { codingStreamingRegistry, codingServiceFactory, codingActivities };
 }

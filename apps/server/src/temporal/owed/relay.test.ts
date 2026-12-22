@@ -2,6 +2,7 @@ import { err, ok } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
 import { buildInboundArrivedEvent } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CandidateEvent, Dispatcher } from "../flow/dispatcher.js";
@@ -166,7 +167,14 @@ describe("a pass", () => {
       if (ids.includes("inbound-arrived-in-2")) throw new PublishRefusedError("dispatch refused");
     });
 
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+
     await start(store, publisher, {}).wake();
+
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      { eventId: "inbound-arrived-in-2", reason: "invalid_event" },
+      "owed events: event refused; it waits for an operator",
+    );
 
     expect(refused()).toEqual([
       {
