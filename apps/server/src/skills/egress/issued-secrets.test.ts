@@ -51,15 +51,21 @@ describe("IssuedSecrets", () => {
     ["encodeURI", encodeURI],
     ["a form", (value: string) => new URLSearchParams({ v: value }).toString().slice(2)],
     ["encoding it twice", (value: string) => encodeURIComponent(encodeURIComponent(value))],
+    [
+      "a form, then encodeURIComponent",
+      (value: string) => encodeURIComponent(new URLSearchParams({ v: value }).toString().slice(2)),
+    ],
   ])("redacts a value written by %s", (_name, written) => {
     const value = "clé privée +&💧%41%";
     expect(redact(`/a/${written(value)}/b`, value)).toBe("/a/{{raw}}/b");
   });
 
-  it("takes a value as long as a certificate bundle", () => {
+  it("takes a value as long as a certificate bundle, and drops the path from where it starts", () => {
     const value = "MIIEpAIBAAKC".repeat(2_000);
     expect(redact("/health", value)).toBe("/health");
-    expect(redact(`/${value}/x`, value)).toBe("/{{raw}}/x");
+    expect(redact(`/${value}/x`, value)).toBe("/{{raw}}");
+    expect(redact(`/a/${value.slice(0, 64)}`, value)).toBe("/a/{{raw}}");
+    expect(redact(`/a/${value.slice(0, 60)}`, value)).toBe(`/a/${value.slice(0, 60)}`);
   });
 
   it("redacts a value that starts inside an escape of the path", () => {
@@ -82,6 +88,8 @@ describe("IssuedSecrets", () => {
     expect(redact(`/${"k".repeat(60_000)}`, "k")).toBe("/{{raw}}");
     expect(redact(`/%${"25".repeat(30_000)}`, "%")).toBe("/{{raw}}");
     expect(redact(`/${"%25".repeat(20_000)}`, `${"%25".repeat(20)}x`)).not.toContain("{{raw}}");
+    // As long as a request line may be.
+    expect(redact(`/${"k".repeat(16_000)}`, "k".repeat(8_000))).toBe("/{{raw}}");
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 
