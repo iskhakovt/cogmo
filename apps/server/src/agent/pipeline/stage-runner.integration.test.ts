@@ -21,6 +21,7 @@ import { WorkflowNotFoundError } from "@temporalio/client";
 import { ApplicationFailure } from "@temporalio/common";
 import { asc, eq } from "drizzle-orm";
 import { ok } from "neverthrow";
+import { isMatching, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "../../db/index.js";
 import { bootstrap } from "../../index.js";
@@ -88,11 +89,22 @@ const INSTRUCTIONS = "planted-instructions-5e90";
 const REPLY = "planted-reply-2b6d";
 const TOOL_CONTENT = "planted-tool-input-c418";
 const REFUSAL = "planted-refusal-06fe";
-const CONTENT = [PIPELINE, FIRST, SECOND, GATE, INSTRUCTIONS, REPLY, TOOL_CONTENT, REFUSAL];
+const APOLOGY = "planted-apology-93bd";
+const CONTENT = [
+  PIPELINE,
+  FIRST,
+  SECOND,
+  GATE,
+  INSTRUCTIONS,
+  REPLY,
+  TOOL_CONTENT,
+  REFUSAL,
+  APOLOGY,
+];
 
 const usage = { inputTokens: 10, outputTokens: 5 };
 
-type StopReason = "end_turn" | "max_tokens";
+type StopReason = "end_turn" | "max_tokens" | "refusal";
 
 /** The model as the running test sets it; `calls` counts what reached it. */
 const model = {
@@ -170,6 +182,14 @@ function resultLost(attempts: number): Fault {
 }
 
 const ALWAYS = Number.POSITIVE_INFINITY;
+
+/** `failStageRun` fails every attempt, before it writes, for each failure of the run but the lane report's. */
+const jobCannotFailRun: Fault = async (args, run) => {
+  if (!isMatching({ failure: { detail: P.string.startsWith("report_") } }, args)) {
+    throw new Error(REFUSAL);
+  }
+  return run();
+};
 
 /** Releases what the running test holds: the worker's shutdown waits for every activity. */
 let releases: Array<() => void> = [];
@@ -675,6 +695,23 @@ describe("a stage's job", { timeout: 60_000 }, () => {
     expect(await resultOf(await runInLaneFastRetries(run))).toBe("stale");
     expect(await sentTo(run)).toEqual([REPLY, COMPLETED_NOTICE]);
   });
+
+  it("reads as done, its run moved under the turn, once it is closed", async () => {
+    const run = await seedRun(TWO_STAGES);
+    model.stream = async function* (params) {
+      await db
+        .update(pipelineRuns)
+        .set({ status: "cancelled", failureReason: "cancelled_by_user" })
+        .where(eq(pipelineRuns.id, run.runId));
+      yield* replies(REPLY, "end_turn")(params);
+    };
+
+    const job = await runInLane(run);
+
+    expect(await resultOf(job)).toBe("stale");
+    expect(await handleOf(job).query(stageStateQuery)).toEqual({ kind: "done", outcome: "stale" });
+    expect((await readRun(run)).status).toBe("cancelled");
+  });
 });
 
 describe("a stage's activity out of attempts", { timeout: 60_000 }, () => {
@@ -756,6 +793,24 @@ describe("a stage's activity out of attempts", { timeout: 60_000 }, () => {
 
     expect(await resultOf(await runInLane(run))).toBe("failed");
     expect(await sentTo(run)).toHaveLength(1);
+  });
+
+  it.each([
+    { ending: "completed", output: TEXT },
+    { ending: "failed", output: JSON_OK },
+  ])("ends $ending as it would have, past a notice that never goes out", async (stage) => {
+    const run = await seedRun([agentic(FIRST, stage.output)]);
+    model.convert = async () => JSON.stringify({ ok: REPLY });
+    faults.set("notifyStageRun", async () => {
+      throw new Error(REFUSAL);
+    });
+
+    const job = await runInLaneFastRetries(run);
+
+    expect(await resultOf(job)).toBe(stage.ending);
+    expect((await readRun(run)).status).toBe(stage.ending);
+    expect(started.filter((name) => name === "notifyStageRun")).toHaveLength(3);
+    expect(await sentTo(run)).toEqual([REPLY]);
   });
 });
 
@@ -848,6 +903,45 @@ describe("a native cancel", { timeout: 60_000 }, () => {
     expect(await sentTo(run)).toContainEqual(expect.stringContaining(`"${FIRST}"`));
     await recordContentFree("pipeline-stage-cancelled-streaming", job);
   });
+
+  /** The job closed cancelled, and its lane report failed the run it could not. */
+  async function cancelReported(run: Seeded, job: string): Promise<void> {
+    await closed(job, "CANCELLED");
+    expect((await reportOf(job)).result).toBe("failed");
+    expect(await readRun(run)).toMatchObject({ ...CANCELLED, failureDetail: "report_cancelled" });
+    expect(await sentTo(run)).toContain(failedNotice("the stage failed (report_cancelled)"));
+  }
+
+  it("ends the job cancelled when its own failure write runs out of attempts", async () => {
+    const run = await seedRun(TWO_STAGES);
+    const delivery = held();
+    faults.set("deliverToSession", delivery.fault);
+    faults.set("failStageRun", jobCannotFailRun);
+    const job = await runInLaneFastRetries(run);
+    await until(delivery.reached, 20_000);
+
+    await handleOf(job).cancel();
+
+    await cancelReported(run, job);
+    delivery.release();
+    await recordContentFree("pipeline-stage-cancelled-unwritten", job);
+  });
+
+  it("ends the job cancelled when it arrives during another failure's write, which runs out of attempts", async () => {
+    const run = await seedRun([{ ...agentic(FIRST), kind: "wait" }]);
+    const write = held();
+    faults.set("failStageRun", (args, attempt) =>
+      write.fault(args, () => jobCannotFailRun(args, attempt)),
+    );
+    const job = await runInLaneFastRetries(run);
+    await until(write.reached, 20_000);
+
+    await handleOf(job).cancel();
+    write.release();
+
+    await cancelReported(run, job);
+    await recordContentFree("pipeline-stage-cancelled-writing", job);
+  });
 });
 
 describe("report-stage-failure", { timeout: 60_000 }, () => {
@@ -915,6 +1009,32 @@ describe("report-stage-failure", { timeout: 60_000 }, () => {
     expect((await reportOf(job)).result).toBe("failed");
     expect(await sentTo(run)).toContain(failedNotice("the stage failed (report_terminated)"));
     delivery.release();
+  });
+
+  it("cancelled while it writes, fails the run with its notice and ends cancelled", async () => {
+    const run = await seedRun(TWO_STAGES);
+    const delivery = held();
+    const write = held();
+    faults.set("deliverToSession", delivery.fault);
+    faults.set("failStageRun", write.fault);
+    const job = await runInLane(run);
+    await until(delivery.reached, 20_000);
+    const { runId } = await handleOf(job).describe();
+    await handleOf(job).terminate("test");
+    await until(write.reached, 20_000);
+    const report = `report-stage-failure:failed:${job}@${runId}`;
+
+    await handleOf(report).cancel();
+    write.release();
+
+    await closed(report, "CANCELLED");
+    expect(await readRun(run)).toMatchObject({
+      status: "failed",
+      failureDetail: "report_terminated",
+    });
+    expect(await sentTo(run)).toContain(failedNotice("the stage failed (report_terminated)"));
+    delivery.release();
+    await recordContentFree("report-stage-failure-cancelled", report);
   });
 
   it("lost, leaves an ended stage a resume finishes without running it again", async () => {
@@ -1066,17 +1186,31 @@ describe("a stage whose reply fails its run", { timeout: 60_000 }, () => {
     await recordContentFree("pipeline-stage-truncated", job);
   });
 
-  it("degraded: after its apology", async () => {
+  it.each([
+    { reason: "empty_end_turn", stream: replies("", "end_turn"), history: "empty" },
+    { reason: "refusal", stream: replies(REFUSAL, "refusal"), history: "refused" },
+  ])("degraded by $reason: after its apology", async ({ reason, stream, history }) => {
     const run = await seedRun(TWO_STAGES);
-    model.stream = () => {
-      throw providerError(400);
-    };
+    model.stream = stream;
+    model.convert = async () => APOLOGY;
 
     const job = await runInLane(run);
 
     expect(await resultOf(job)).toBe("failed");
-    expect(await readRun(run)).toMatchObject({ status: "failed" });
-    expect((await sentTo(run)).at(-1)).toContain(`"${FIRST}"`);
+    expect(await turnOf(run)).toMatchObject({ status: "completed", failureKind: null });
+    expect(await readRun(run)).toMatchObject({
+      status: "failed",
+      failureReason: "turn_degraded",
+      failureDetail: reason,
+    });
+    expect(await deliveriesOf(run)).toEqual(["delivered"]);
+    expect(await sentTo(run)).toEqual([
+      APOLOGY,
+      failedNotice(`the stage's agent turn could not finish (${reason})`),
+    ]);
+    expect(model.calls.convert).toBe(1);
+    expect(started).not.toContain("finishStage");
+    await recordContentFree(`pipeline-stage-degraded-${history}`, job);
   });
 
   it("invalid: the reply stands and the run fails artifact_invalid", async () => {

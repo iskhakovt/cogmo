@@ -189,7 +189,7 @@ Either is small next to re-reading the transcript itself — about $0.012 per tu
 - **Preserved thinking.** Removing last turn's block, or moving the block to the end of each tool iteration, edits the history the turn's thinking blocks were bound to. Where the check is enforced, that is a 400, or under `drop_block` every thinking block from the edit on is dropped — and dropped blocks change the messages cache from their position, so the cache goes too. This account isn't enforced (see [Validation](#validation-confirmed)); a new key, a new organization, or a model that enforces for everyone would be.
 - **Automatic caching keeps working.** With a trailing block, Anthropic's automatic breakpoint lands on the memory block itself, paying a cache write for it on every request that is never read back. Trailing memories need the breakpoint placed by hand just before the block: a "trailing, uncached" notion in `ChatParams` and marker placement in every adapter, against a single intent field here.
 - **Tool loops.** A trailing block left in place for the rest of its turn forces the next turn to re-write that whole turn, tool results included, once the block is dropped; one moved to the end of every request is paid at the full input rate on every iteration.
-- **Provenance.** `turn_contexts` records what the model saw on each turn, so any past request can be rebuilt; trailing memories survive only as long as Inngest's step state.
+- **Provenance.** `turn_contexts` records what the model saw on each turn, so any past request can be rebuilt; trailing memories survive only as long as the turn's working state.
 - **Grounding.** An earlier answer keeps the memory it was based on beside it.
 
 The deciding factor is the first: the persisted layout's costs are soft and bounded by deduplication and compaction, while the trailing layout fails hard the moment the preserved-thinking check applies.
@@ -222,13 +222,12 @@ What may be announced is limited by authority. An announcement is user content, 
 
 **Announcement tracking** compares a block's `updated_at` (set by `now()` on every write that changes its content) with the snapshot's `created_at` and with the versions turn contexts announced. A block is announced when it changed at or after the snapshot read core memory and no turn context the request still shows announced that version or a later one, so a version written while the announcing turn ran is announced again. An opening turn announces nothing, since its snapshot shows core memory as it is. A write from another conversation whose transaction starts before an opening turn's render and commits after the render's read goes unannounced until the next epoch, even if the block is later rewritten with the same content: the snapshot doesn't show it, its `updated_at` precedes the snapshot's `created_at`, and a write that changes nothing leaves `updated_at` as it is.
 
-**Residuals.** Three cases replay thinking blocks under a rewritten prefix:
+**Residuals.** Two cases replay thinking blocks under a rewritten prefix:
 
 - A turn whose `persist-summary` recovers a row `/compact` stored for the same span sends its own summary, while later turns load `/compact`'s with the same history start.
-- Two turns interleave: a retried step can run between two of a younger run's steps (`src/inngest/concurrency.ts`), so one turn's rows land between the other's load and its persist.
 - A kept tail under an unstored summary or Strategy 3 truncation keeps its thinking blocks.
 
-[Append-only Transcript](#append-only-transcript-confirmed) closes them. The head check catches the first two and counts each as a violation, since the next turn's history isn't the one a stored head describes. The compaction epoch and the `compacted` head status close the third.
+[Append-only Transcript](#append-only-transcript-confirmed) closes them. The head check catches the first and counts it as a violation, since the next turn's history isn't the one a stored head describes. The compaction epoch and the `compacted` head status close the second.
 
 ```
 system_prompt_snapshots

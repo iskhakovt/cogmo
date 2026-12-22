@@ -964,8 +964,6 @@ export type PipelineGateDecision = PipelineGateTapDecision | PipelineGateTimeout
 const GateResolvedBaseSchema = z.object({
   runId: z.string(),
   gateKey: z.string(),
-  /** The run's conversation. */
-  conversationId: z.string(),
 });
 
 /**

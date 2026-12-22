@@ -46,8 +46,7 @@ export interface RoutingContext {
   conversationId: string;
   /**
    * The stream the turn's pushes share in this process, which each adapter
-   * keys its handle by: the turn workflow's `execution_key`, or the bare run
-   * id for the Inngest turn and a pipeline stage.
+   * keys its handle by: the turn's `execution_key`.
    */
   streamKey: string;
   isPrivate: boolean;
@@ -523,10 +522,9 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
 }
 
 /**
- * Push `event`, throwing when a target failed. It runs inside a step, where a
- * throw is how a failure reaches Inngest: it
- * fails the step, and the step's retry reopens the streams. The failed handle
- * has left its adapter, so the retry streams into a fresh one.
+ * Push `event`, throwing when a target failed: the throw fails the attempt
+ * that pushed, whose retry reopens the streams. The failed handle has left its
+ * adapter, so the retry streams into a fresh one.
  */
 export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent): Promise<void> {
   const pushed = await delivery.push(event);

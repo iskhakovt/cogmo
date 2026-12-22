@@ -54,18 +54,16 @@ export function createPipelines(
         }
         return ok({
           gateKey: pipelineGateKey(run.id, run.stageIndex, run.iteration),
-          conversationId: run.conversationId,
           pipelineName: definition.name,
           stageId: run.currentStage,
         });
       });
       if (checked.isErr()) return err(checked.error);
-      const { gateKey, conversationId, pipelineName, stageId } = checked.value;
+      const { gateKey, pipelineName, stageId } = checked.value;
       await inngest.send(
         buildPipelineGateTapEvent({
           runId,
           gateKey,
-          conversationId,
           decision: action === "approve" ? "approved" : "cancelled",
         }),
       );

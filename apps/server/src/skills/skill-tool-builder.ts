@@ -143,8 +143,9 @@ export function buildSkillToolSpec(
         trigger: "manual",
         runAs: { userId: turn.userId, profileId: turn.profileId, service },
         // The key covers the crash between the skill's side effects committing
-        // and the call's result being stored. `runner.invoke` routes it to the `recovery_point` state
-        // machine, which replays or finalizes instead of re-executing.
+        // and the call's result being stored. `runner.invoke` routes it to the
+        // `recovery_point` state machine, which replays or finalizes instead of
+        // re-executing.
         ...(ctx !== undefined && {
           idempotencyKey: `skill-tool:${ctx.idempotencyKey}`,
           signal: ctx.signal,

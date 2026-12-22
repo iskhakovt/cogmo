@@ -295,8 +295,8 @@ function prefixSummarizer(
     // Step ID is hardcoded — relies on `compactMessages` calling
     // `summarize` at most once per invocation (contract on
     // ContextManagerDeps.summarize). If that ever changes, switch to
-    // a counter-based ID like `summarize-prefix-${i}` to avoid
-    // Inngest's duplicate-step-id error.
+    // a counter-based ID like `summarize-prefix-${i}`: a step id names
+    // one step of the turn.
     const summarized = await stepRun("summarize-prefix-outcome", async () => {
       // Status banner lives inside the step body so it reaches the
       // user exactly once — compactMessages re-runs on every
@@ -350,11 +350,9 @@ function prefixSummarizer(
 /**
  * Store the turn's summary; returns its cutoff, or null when the write failed.
  *
- * Every input is durable or memoized, so this step is planned the same way on
- * every invocation. The (conversation, cutoff) unique makes the write
- * idempotent under the retry that `durable` alone doesn't prevent — a crash
- * between the commit and Inngest recording the step recovers the existing row
- * rather than appending a second one.
+ * The (conversation, cutoff) unique makes the write idempotent: a preparation
+ * retried after a crash past the commit recovers the existing row rather than
+ * appending a second one.
  *
  * Caching a summary is not worth the turn. The write sits between compaction
  * and the agent loop, so an unhandled failure here costs the user their reply
@@ -362,15 +360,8 @@ function prefixSummarizer(
  * reasoning that has `auto-recall` degrade inside its own step body rather
  * than propagate.
  *
- * Projected down to the id: the full row would push the summary text into
- * Inngest step state a second time, and its `createdAt` would come back from
- * the cache as a string rather than a Date.
- *
- * Caught around the step, not inside it. Inside, `stepRun` never sees the
- * error, so Inngest cannot retry and one connection blip discards a summary
- * already paid for. Out here the step keeps its retry budget and only a
- * permanently-failed one reaches this catch — where degrading is the designed
- * channel.
+ * Caught around the step, not inside it, so a step runner that retries keeps
+ * its budget and only a step that failed for good degrades here.
  *
  * Step: `persist-summary`.
  */
@@ -413,9 +404,7 @@ async function persistTurnSummary(
           "summary for this span was already stored; keeping the stored text",
         );
       }
-      // The id is not read by any caller — it is here to show up in the
-      // Inngest run view, where it is the only handle on which row a
-      // summarizing turn wrote.
+      // No caller reads the id: the step's result names the row it wrote.
       return { id: row.id };
     });
     return span.cutoff;

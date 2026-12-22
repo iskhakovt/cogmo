@@ -54,11 +54,10 @@ const tracer = trace.getTracer("cogmo.agent");
  * Wraps one durable unit of work in a step: the port's {@link Durable.run}.
  * The agent loop creates two kinds of steps through it: each streaming LLM
  * iteration (`llm-iter<N>`, returning an {@link LlmIterationOutcome}) and each
- * tool handler (`tool-iter<N>-<P>`, returning a `ToolStepResult`,
- * rejections included). Results are cached exactly-once across Inngest
- * re-invocations of the surrounding function; body errors propagate (Inngest
- * per-step retries fire first, then the error bubbles up — a cached failure
- * re-throws).
+ * tool handler (`tool-iter<N>-<P>`, returning a `ToolStepResult`, rejections
+ * included). Results are cached exactly-once across Inngest re-invocations of
+ * the surrounding function; body errors propagate (Inngest per-step retries
+ * fire first, then the error bubbles up — a cached failure re-throws).
  *
  * Injected as a bare function, so the loop runs without an Inngest context
  * in tests. When undefined, all work runs directly and nothing is memoized.
@@ -94,9 +93,9 @@ export interface AgentLoopParams {
   /**
    * Optional durability wrapper. See `StepRunner`. When provided, the
    * streaming loop wraps each LLM iteration in a `llm-iter<N>` step, and
-   * both loops wrap each tool call in a `tool-iter<N>-<P>` step (`<N>` = iteration counter, `<P>` = position in
-   * the iteration's tool_use sub-list — both SDK-local, stable across
-   * Inngest replays).
+   * both loops wrap each tool call in a `tool-iter<N>-<P>` step (`<N>` =
+   * iteration counter, `<P>` = position in the iteration's tool_use sub-list —
+   * both SDK-local, stable across Inngest replays).
    */
   stepRun?: StepRunner;
   /**
@@ -1113,14 +1112,14 @@ export async function runStreamingAgentLoop(
 
     // The iteration's tool_result events are emitted from their own durable
     // boundary. The bare-body continuation is the wrong place: under
-    // Inngest's parallel-step orchestration (which any Promise.all of
-    // tools triggers, and which then pins the whole run via
-    // disableImmediateExecution), a targeted request executes only the
-    // step body — the continuation runs solely in later, fully-memoized
-    // invocations. A bare-body emission is therefore lost (the bodies
-    // ran in requests that never reached it). Wrapping the pushes in a step makes the
-    // emission itself exactly-once: live in the invocation that runs the
-    // body, suppressed on every replay.
+    // Inngest's parallel-step orchestration (which any Promise.all of tools
+    // triggers, and which then pins the whole run via
+    // disableImmediateExecution), a targeted request executes only the step
+    // body — the continuation runs solely in later, fully-memoized
+    // invocations. A bare-body emission is therefore lost (the bodies ran
+    // in requests that never reached it). Wrapping the pushes in a step
+    // makes the emission itself exactly-once: live in the invocation that
+    // runs the body, suppressed on every replay.
     const emitToolResults = async (): Promise<null> => {
       for (const block of toolResults) {
         if (block.type === "tool_result") {

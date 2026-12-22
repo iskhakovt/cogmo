@@ -154,14 +154,9 @@ A wake that reaches admission while T1 is open (the concurrency key is best-effo
 
 `cogmo.debounce.wait_ms` (`kind: window`) records, per run, the age of the arrival the window handed on when the run reads its trigger, from the arrival's UUIDv7 time: close to the period for a burst that went quiet, under it for one the ceiling cut. A retried read samples again.
 
-## Inngest Concurrency Queue
+## The Conversation's Lane
 
-When `inbound/ready` fires while the orchestrator is busy (concurrency limit 1 per conversation), the function invocation is **queued by Inngest**, not dropped:
-
-- Queue is persistent, FIFO ordered
-- Queued invocations fire automatically when the slot opens
-- No TTL by default (configurable via `timeouts.start`)
-- This is what makes the `queue` busy policy work without explicit resume logic
+A wake that arrives while a turn or a pipeline stage runs on its conversation is **queued on the conversation's lane** ([orchestration-temporal.md](../orchestration-temporal.md#lane)), not dropped: the lane is durable, first in first out, and starts the wake's job when the running one closes.
 
 ## Failed Turn Recovery
 

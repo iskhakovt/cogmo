@@ -74,8 +74,8 @@ export interface PreparedTurnView {
  * Settle what a turn sends before its first request: the frozen inputs, the
  * model and its limits, the history rendered and head-checked, the turn
  * context and compaction, then, through `finalize`, the epoch with the stored
- * turn context, ending in the turn's opened transcript. `prepareTurn` calls it with a
- * `step` and `stepRun` that run each body inline.
+ * turn context, ending in the turn's opened transcript. `prepareTurn` calls it
+ * with a `step` and `stepRun` that run each body inline.
  *
  * Steps, in order: `freezeTurnInputs`'s, `freeze-model-limits`,
  * `assembleTurnContext`'s, `compactTurn`'s; then `finalize`'s,

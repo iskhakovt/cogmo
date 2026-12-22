@@ -295,7 +295,6 @@ describe("pipeline-gate-resolver", () => {
             data: {
               runId,
               gateKey,
-              conversationId: "conv-1",
               decision: "timeout_abort",
               waiter: 0,
             },
@@ -323,7 +322,6 @@ describe("pipeline-gate-resolver", () => {
     const tap = buildPipelineGateTapEvent({
       runId,
       gateKey,
-      conversationId: "conv-1",
       decision: "approved",
     });
     expect(
@@ -359,7 +357,6 @@ describe("pipeline-gate-resolver", () => {
     const tap = buildPipelineGateTapEvent({
       runId,
       gateKey,
-      conversationId: "conv-1",
       decision: "approved",
     });
     expect(

@@ -5,16 +5,32 @@
  * run's notice.
  */
 
-import { ApplicationFailure, CancellationScope, log, proxyActivities } from "@temporalio/workflow";
+import {
+  ActivityFailure,
+  ApplicationFailure,
+  CancellationScope,
+  CancelledFailure,
+  isCancellation,
+  log,
+  proxyActivities,
+} from "@temporalio/workflow";
 import { match } from "ts-pattern";
-import { rethrowUnlessActivityFailure } from "../../temporal/activity-failure.js";
+import {
+  readActivityFailure,
+  rethrowUnlessActivityFailure,
+} from "../../temporal/activity-failure.js";
 import { TURN_ACTIVITY_OPTIONS } from "../handle-message/activity-options.js";
 import {
   type TurnActivities,
   type TurnFailKind,
   turnFailedWriteKey,
 } from "../handle-message/turn-activities.js";
-import type { NotifyStageRunArgs, StageActivities, StageRunFailure } from "./stage-activities.js";
+import {
+  type NotifyStageRunArgs,
+  type StageActivities,
+  StageActivityErrorSchema,
+  type StageRunFailure,
+} from "./stage-activities.js";
 import { STAGE_ACTIVITY_OPTIONS } from "./stage-activity-options.js";
 import type { StageCursor } from "./store/index.js";
 
@@ -61,6 +77,30 @@ export async function notifyRun(args: NotifyStageRunArgs): Promise<void> {
     rethrowUnlessActivityFailure(error);
     log.warn("stage: run notice out of attempts", { ...args });
   }
+}
+
+/**
+ * Run a workflow's work so that a cancel requested before it is over ends the
+ * workflow cancelled: in place of its result, which would swallow the cancel,
+ * and of an activity's failure out of attempts, which is logged by its kind.
+ * The non-cancellable {@link endStage} can end either way after the request.
+ * Any other error is a bug's, and is rethrown.
+ */
+export async function cancelWins<T>(job: StageJob, work: () => Promise<T>): Promise<T> {
+  const cancelled = () => CancellationScope.current().consideredCancelled;
+  try {
+    const result = await work();
+    if (!cancelled()) return result;
+  } catch (error) {
+    if (isCancellation(error) || !(error instanceof ActivityFailure) || !cancelled()) throw error;
+    const { kind } = readActivityFailure(error, StageActivityErrorSchema);
+    log.error("stage: cancelled with its ending out of attempts", {
+      ...job.cursor,
+      jobId: job.workflowId,
+      kind,
+    });
+  }
+  throw new CancelledFailure("stage cancelled");
 }
 
 /**

@@ -295,7 +295,7 @@ describe("a resumed gate", () => {
   }, 60_000);
 
   it("is left to its new waiter by the old one's late timeout, and settled by a tap", async () => {
-    const { runId, conversationId, gateKey } = await parkedRun({
+    const { runId, gateKey } = await parkedRun({
       timeout: "1d",
       onTimeout: { kind: "abort" },
     });
@@ -309,7 +309,7 @@ describe("a resumed gate", () => {
       {
         name: "pipeline/gate.resolved",
         id: lateId,
-        data: { runId, gateKey, conversationId, decision: "timeout_abort", waiter: 0 },
+        data: { runId, gateKey, decision: "timeout_abort", waiter: 0 },
       },
     ]);
     expect(late.isOk()).toBe(true);
@@ -323,7 +323,6 @@ describe("a resumed gate", () => {
     const tap = buildPipelineGateTapEvent({
       runId,
       gateKey,
-      conversationId,
       decision: "approved",
     });
     expect(
@@ -338,7 +337,7 @@ describe("a resumed gate", () => {
 
 describe("a resolution whose every result is lost", () => {
   it("still has its next stage emitted, and the inspection names its claim", async () => {
-    const { runId, conversationId, gateKey } = await parkedRun({
+    const { runId, gateKey } = await parkedRun({
       timeout: "1d",
       onTimeout: { kind: "abort" },
     });
@@ -346,7 +345,6 @@ describe("a resolution whose every result is lost", () => {
     const tap = buildPipelineGateTapEvent({
       runId,
       gateKey,
-      conversationId,
       decision: "approved",
     });
     expect(
