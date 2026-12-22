@@ -182,6 +182,18 @@ describe("create", () => {
     expect(docker.createContainer).not.toHaveBeenCalled();
   });
 
+  it("creates what it checked, whatever its caller does to the spec meanwhile", async () => {
+    const asked = spec();
+    const creating = sandbox.create(asked);
+    asked.network = "bridge";
+    asked.taskId = "019d0000-0000-7000-8000-0000000000c2";
+    await creating;
+
+    const created = expectDefined(docker.createContainer.mock.calls[0]?.[0], "the create");
+    expect(created.HostConfig?.NetworkMode).toBe("none");
+    expect((await tx((trx) => store.listContainersForTask(trx, TASK_ID))).length).toBe(1);
+  });
+
   it("refuses the socket when the client has no socket directory", async () => {
     const without = await LocalDockerSandboxClient.create({
       docker,
@@ -321,12 +333,19 @@ describe("teardown", () => {
     expect(await answers()).toBe(true);
   });
 
-  it("of the client finishes when a socket cannot be removed", async () => {
-    await sandbox.create(spec());
-    await blockRemoval();
-
-    await expect(sandbox.shutdown()).resolves.toBeUndefined();
-  });
+  // Root passes the mode that keeps the file from being removed.
+  it.skipIf(process.getuid?.() === 0)(
+    "of the client finishes when the instance's directory cannot be removed",
+    async () => {
+      await sandbox.create(spec());
+      await chmod(join(socketDir, "egress"), 0o500);
+      try {
+        await expect(sandbox.shutdown()).resolves.toBeUndefined();
+      } finally {
+        await chmod(join(socketDir, "egress"), 0o700);
+      }
+    },
+  );
 
   it("of the client removes every socket with the instance's directory", async () => {
     await sandbox.create(spec());
@@ -363,19 +382,23 @@ describe("reconcileCrashedInstances", () => {
     expect(await answers()).toBe(true);
   });
 
-  it("finishes when a crashed instance's sockets cannot be removed", async () => {
-    const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
-    const dir = join(socketDir, "egress", crashed.id);
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "task.sock"), "");
-    await chmod(dir, 0o500);
-    try {
-      await expect(sandbox.reconcileCrashedInstances(instanceId)).resolves.toEqual({
-        orphansReaped: 0,
-      });
-      expect(await readdir(dir)).toEqual(["task.sock"]);
-    } finally {
-      await chmod(dir, 0o700);
-    }
-  });
+  // Root passes the mode that keeps the file from being removed.
+  it.skipIf(process.getuid?.() === 0)(
+    "finishes when a crashed instance's sockets cannot be removed",
+    async () => {
+      const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
+      const dir = join(socketDir, "egress", crashed.id);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "task.sock"), "");
+      await chmod(dir, 0o500);
+      try {
+        await expect(sandbox.reconcileCrashedInstances(instanceId)).resolves.toEqual({
+          orphansReaped: 0,
+        });
+        expect(await readdir(dir)).toEqual(["task.sock"]);
+      } finally {
+        await chmod(dir, 0o700);
+      }
+    },
+  );
 });

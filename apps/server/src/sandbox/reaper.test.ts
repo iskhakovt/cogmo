@@ -1687,25 +1687,29 @@ describe("runReap — egress sockets", () => {
     expect((await readdir(join(socketDir, "egress"))).sort()).toEqual([instanceId, unknown].sort());
   });
 
-  it("goes on to the next instance when one's directory cannot be removed", async () => {
-    const [stuck, removable] = await Promise.all(
-      [2, 3].map((pid) => tx((trx) => insertSandboxInstance(trx, { host: "h", pid }))),
-    ).then((rows) => rows.map(({ id }) => id).sort());
-    for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
-      await tx((trx) => store.closeInstance(trx, id));
-      await mkdir(join(socketDir, "egress", id), { recursive: true });
-      await writeFile(join(socketDir, "egress", id, "task.sock"), "");
-    }
-    const kept = join(socketDir, "egress", expectDefined(stuck, "an instance"));
-    await chmod(kept, 0o500);
-    try {
-      await reap(fakeDocker().docker);
+  // Root passes the mode that keeps the file from being removed.
+  it.skipIf(process.getuid?.() === 0)(
+    "goes on to the next instance when one's directory cannot be removed",
+    async () => {
+      const [stuck, removable] = await Promise.all(
+        [2, 3].map((pid) => tx((trx) => insertSandboxInstance(trx, { host: "h", pid }))),
+      ).then((rows) => rows.map(({ id }) => id).sort());
+      for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
+        await tx((trx) => store.closeInstance(trx, id));
+        await mkdir(join(socketDir, "egress", id), { recursive: true });
+        await writeFile(join(socketDir, "egress", id, "task.sock"), "");
+      }
+      const kept = join(socketDir, "egress", expectDefined(stuck, "an instance"));
+      await chmod(kept, 0o500);
+      try {
+        await reap(fakeDocker().docker);
 
-      expect(await readdir(join(socketDir, "egress"))).toEqual([stuck]);
-    } finally {
-      await chmod(kept, 0o700);
-    }
-  });
+        expect(await readdir(join(socketDir, "egress"))).toEqual([stuck]);
+      } finally {
+        await chmod(kept, 0o700);
+      }
+    },
+  );
 
   it("finishes the tick when the directory cannot be read", async () => {
     await writeFile(join(socketDir, "egress"), "not a directory");

@@ -310,6 +310,8 @@ export class LocalDockerSandboxClient implements SandboxClient {
     if (this.#egressSockets === undefined) {
       throw new Error(`task ${taskId} asks for an egress socket and no socket directory is set`);
     }
+    // Taken before the first await: what was checked is what is created.
+    const checked: SessionSpec = { ...spec, network: "none", dockerSocket: false };
     const opened = await this.#egressSockets.open(taskId, spec.egressSocket.targetPath);
     if (opened.isErr()) {
       // `create`'s contract is a rejection.
@@ -324,7 +326,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
     }
     const egress = opened.value;
     try {
-      return await this.#createSession({ ...spec, network: "none", dockerSocket: false }, egress);
+      return await this.#createSession(checked, egress);
     } catch (err) {
       // The container is gone by now, as far as the rollback could remove it.
       await egress.close().catch((closeErr: unknown) => {
