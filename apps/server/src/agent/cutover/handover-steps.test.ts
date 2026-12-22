@@ -3,14 +3,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Database, Transactor } from "../../db/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
-import { expectDefined, expectOk } from "../../test/assertions.js";
+import { expectDefined } from "../../test/assertions.js";
 import { handoverWork } from "../../test/handover-work.js";
 import { handoverAfter } from "../../test/handovers.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { J } from "../../test/stage-runs.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { codingTasks } from "../coding/store/schema.js";
-import { GATHER, PLAN_GATE, validPipelineDefinition } from "../pipeline/test-fixtures.js";
 import { conversations, orchestrationCutovers, scheduledTaskFires } from "../store/schema.js";
 import type { Handover } from "./handover.js";
 import { behindHandoverFence } from "./handover-fence.js";
@@ -25,7 +23,7 @@ beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
   work = handoverWork(db, tx);
 });
-beforeEach(seedEveryKind);
+beforeEach(async () => work.seedEveryKind(await seedConversation(tx)));
 afterEach(() => truncateAll(db));
 afterAll(() => close());
 
@@ -40,64 +38,6 @@ const STEPS = [
   "coding-task",
   "pipeline-stage-runner",
 ];
-
-/** One item for every step, each in a conversation of its own. */
-async function seedEveryKind(): Promise<void> {
-  const conv = await seedConversation(tx);
-  const { agentStore, codingStore, h } = work;
-  await work.heldTurn(conv);
-
-  const failed = await work.sibling(conv);
-  const { executionKey } = await work.heldTurn(failed);
-  await h.fail({ ...failed, cursor: NO_CURSOR }, executionKey, "internal");
-  await db.delete(owedEvents);
-
-  const answered = await work.sibling(conv);
-  await tx((trx) =>
-    agentStore.insertMessage(trx, {
-      conversationId: answered.conversationId,
-      role: "assistant",
-      content: "reply",
-      lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
-      firstInboundMessageId: null,
-      ...answered.stamp,
-    }),
-  );
-  await work.owedFire(conv, new Date("2026-12-08T09:00:00Z"));
-
-  const start = async (stage: typeof GATHER) =>
-    h.startRun(await work.sibling(conv), stage, validPipelineDefinition(), null);
-  const parked = await start(PLAN_GATE);
-  await tx((trx) => h.deps.runStore.parkAtGate(trx, parked.cursor));
-  await h.openTurnOf(await start(GATHER), J);
-
-  const repo = await tx((trx) =>
-    codingStore.insertRepo(trx, {
-      name: "repo",
-      localPath: "/repo",
-      defaultBranch: "main",
-      remoteUrl: "git@github.com:user/repo.git",
-      devcontainer: null,
-      allowedBackends: ["claude"],
-      verifyCommand: "true",
-      taskTokenBudget: 1,
-      taskWallTimeSeconds: 1,
-      maxConcurrentTasks: 1,
-    }),
-  ).then(expectOk);
-  const task = {
-    repoId: repo.id,
-    goal: "g",
-    triggerSource: "user",
-    backend: "claude",
-  } as const;
-  await tx((trx) => codingStore.insertTask(trx, task));
-  const { id } = await tx((trx) => codingStore.insertTask(trx, task));
-  await tx((trx) => codingStore.transitionTaskStatus(trx, id, "queued", "planning"));
-}
-
-/** A fail names no cursor: only its conversation is read. */
-const NO_CURSOR = { runId: "", stageIndex: 0, iteration: 0 };
 
 /** Every row a step may write. */
 const snapshot = async () => ({
@@ -213,11 +153,13 @@ describe("handoverSteps", () => {
     },
   );
 
-  it.each(STEPS)("%s writes and sends nothing once the handover is done", async (name) => {
-    const handoverId = await work.handoverRow("done");
+  it.each(
+    STEPS.flatMap((name) => (["done", "superseded"] as const).map((status) => ({ name, status }))),
+  )("$name writes and sends nothing once the handover is $status", async ({ name, status }) => {
+    const handoverId = await work.handoverRow(status);
     const before = await snapshot();
 
-    expect((await runStep(name, handoverId))._unsafeUnwrapErr()).toBe("done");
+    expect((await runStep(name, handoverId))._unsafeUnwrapErr()).toBe(status);
 
     expect(await snapshot()).toEqual(before);
     expect(work.dispatcher.emit).not.toHaveBeenCalled();

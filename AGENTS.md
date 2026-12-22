@@ -30,7 +30,7 @@ Read `design/` for the full picture. Key docs:
 | [evolution.md](design/evolution.md) | 6-stage self-evolution ladder, safety patterns |
 | [observation.md](design/observation.md) | Observer by turn — turn unit, per-turn state machine, failure modes, backfill, rollout |
 | [scheduling.md](design/scheduling.md) | Functions, crons and fan-out on Temporal, agent self-scheduling — the task table, the ticker, fires and their lateness |
-| [orchestration-temporal.md](design/orchestration-temporal.md) | Orchestration on Temporal — engine evaluation, the declarative flow layer (lanes, debounce windows, event fan-out), the activity model, deployment, the major's migration plan and cutover |
+| [orchestration-temporal.md](design/orchestration-temporal.md) | Orchestration on Temporal — engine evaluation, the declarative flow layer (lanes, debounce windows, event fan-out), the activity model, deployment, the major's migration record and cutover |
 | [temporal-rebuild.md](design/temporal-rebuild.md) | Rebuilding orchestration from an empty Temporal — after losing its databases or restoring cogmo's: the handover row, the re-arm steps, `cogmo temporal rebuild`, operator procedure |
 | [turn-workflow.md](design/turn-workflow.md) | The chat turn on Temporal — turn, iteration and tool-call tables, the turn workflow and its activities, pauses, per-session delivery, interrupt, failure modes |
 | [stage-workflow.md](design/stage-workflow.md) | The pipeline stage on Temporal — the stage turn as a `turns` row on the turn lane, the stage phase and checkpoint, run ownership, the origin wait, gates by index and waiter generations, the stage's activities, failure modes and PR series |

@@ -305,36 +305,7 @@ Both read the image from the `generate_image` tool result (`parseGeneratedImageP
 
 ### Shared extraction helper
 
-```typescript
-// src/agent/extract-images.ts — pure function
-function extractGeneratedImages(messages: Message[]): OutboundImageRef[] {
-  // Build toolUseId → toolName map first, then filter tool_results by originating tool name.
-  // This avoids false positives from other tools that happen to return {path, mediaType} JSON.
-  const toolNames = new Map<string, string>();
-  for (const msg of messages) {
-    if (typeof msg.content === "string") continue;
-    for (const block of msg.content) {
-      if (block.type === "tool_use") toolNames.set(block.id, block.name);
-    }
-  }
-
-  const images: OutboundImageRef[] = [];
-  for (const msg of messages) {
-    if (typeof msg.content === "string") continue;
-    for (const block of msg.content) {
-      if (block.type !== "tool_result") continue;
-      if (toolNames.get(block.toolUseId) !== "generate_image") continue;
-      try {
-        const parsed = JSON.parse(block.content);
-        if (parsed.path && parsed.mediaType) {
-          images.push({ path: parsed.path, mediaType: parsed.mediaType });
-        }
-      } catch { /* not JSON — skip */ }
-    }
-  }
-  return images;
-}
-```
+`extractGeneratedImages(messages)` (`src/agent/extract-images.ts`) is a pure function. It maps each `toolUseId` to its tool's name, then reads the results of `generate_image` calls through `parseGeneratedImagePayload`, so another tool that returns `{path, mediaType}` JSON is not mistaken for an image. Error results and malformed payloads are skipped.
 
 **Why convention-based extraction over a side-channel:** Alternatives considered — extending `Service` with an output accumulator, extending `ToolHandler` return type to `{ text, images? }`, adding a new `StreamEvent`. All require interface changes across multiple layers. This is a pure function that reads existing data. Scoped to `generate_image` tool specifically (via the toolUseId→name map) — forward-compatible when other tools produce JSON output.
 

@@ -17,7 +17,7 @@
  * database's `now()`. Its cases, in order:
  *
  * - The cooldown blob holds this write's key: the arming write committed
- *   before, and returns the recorded blob, writing nothing.
+ *   before, and returns `armed` again, writing nothing.
  * - The blob lists the key among the writes it absorbed since: a late attempt
  *   of a write already applied, which writes nothing (`superseded`).
  * - No turn holds the execution key: nothing is written (`no_turn`).
@@ -40,7 +40,6 @@ import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
-import type { CooldownCauseClass } from "../../temporal/events.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
@@ -83,31 +82,39 @@ export interface FailTurnDeps {
  */
 export type FailTurnArgs = FailTurnAndArmArgs;
 
-/** What a kind does to the cooldown (design/turn-workflow.md → `turns`, the kind table). */
-type KindCooldown = { arms: true; causeClass: CooldownCauseClass } | { arms: false };
-
-function kindCooldown(kind: TurnFailureKindValue): KindCooldown {
+/** Whether a kind arms the cooldown (design/turn-workflow.md → `turns`, the kind table). */
+function kindArms(kind: TurnFailureKindValue): boolean {
   return match(kind)
-    .returnType<KindCooldown>()
-    .with("internal", () => ({ arms: true, causeClass: "bug" }))
-    .with("bad_request", "auth", "billing", () => ({ arms: true, causeClass: "B" }))
-    .with("provider_unavailable", "timed_out", () => ({ arms: true, causeClass: "A" }))
-    .with("abandoned", "cancelled", "terminated", "operator", "rows_deleted", "released", () => ({
-      arms: false,
-    }))
+    .with(
+      "internal",
+      "bad_request",
+      "auth",
+      "billing",
+      "provider_unavailable",
+      "timed_out",
+      () => true,
+    )
+    .with(
+      "abandoned",
+      "cancelled",
+      "terminated",
+      "operator",
+      "rows_deleted",
+      "released",
+      () => false,
+    )
     .exhaustive();
 }
 
 /**
- * What failing `turn` with `kind` does to the cooldown. A pipeline turn arms
+ * Whether failing `turn` with `kind` arms the cooldown. A pipeline turn arms
  * none: the cooldown throttles a conversation's chat turns, and no arrival
  * retries a stage (design/stage-workflow.md → Decision).
  */
-function turnCooldown(turn: Turn, kind: TurnFailureKindValue): KindCooldown {
+function turnArms(turn: Turn, kind: TurnFailureKindValue): boolean {
   return match(turn.batchSource)
-    .returnType<KindCooldown>()
-    .with("user", "scheduled", () => kindCooldown(kind))
-    .with("pipeline", () => ({ arms: false }))
+    .with("user", "scheduled", () => kindArms(kind))
+    .with("pipeline", () => false)
     .exhaustive();
 }
 
@@ -136,16 +143,12 @@ export async function failTurn(
       ok({ verdict, recorded: 0, refused: [] });
 
     if (recorded?.writeKey === args.writeKey) {
-      // The write committed before: its verdict is the turn it failed and the
-      // blob it wrote, whatever kind the retry carries.
+      // The write committed before: its verdict is the turn it failed,
+      // whatever kind the retry carries.
       const replayed = match(turn)
         .returnType<FailTurnVerdict>()
         .with({ status: "failed" }, ({ id, failureKind }) =>
-          match(kindCooldown(failureKind))
-            .returnType<FailTurnVerdict>()
-            .with({ arms: true }, ({ causeClass }) => armed(id, recorded, causeClass))
-            .with({ arms: false }, () => noArmingFail(args.writeKey))
-            .exhaustive(),
+          kindArms(failureKind) ? { kind: "armed", turnId: id } : noArmingFail(args.writeKey),
         )
         .with(undefined, { status: P.union("open", "paused", "completed", "interrupted") }, () =>
           noArmingFail(args.writeKey),
@@ -155,7 +158,7 @@ export async function failTurn(
     }
     if (recorded?.priorWriteKeys?.includes(args.writeKey)) return nothing({ kind: "superseded" });
     if (turn === undefined) return nothing({ kind: "no_turn" });
-    const cooldown = turnCooldown(turn, args.kind);
+    const arms = turnArms(turn, args.kind);
 
     return match(turn)
       .returnType<Promise<Result<Written, ConversationNotFound>>>()
@@ -164,7 +167,7 @@ export async function failTurn(
       )
       .with({ status: "failed" }, async (failed) =>
         nothing(
-          !cooldown.arms && failed.failureKind === args.kind
+          !arms && failed.failureKind === args.kind
             ? {
                 kind: "failed",
                 turnId: failed.id,
@@ -175,14 +178,14 @@ export async function failTurn(
       )
       .with({ status: P.union("open", "paused") }, async (open) => {
         const settlement = await failHeldTurn(tx, deps, locked, open, args.kind);
-        const arming = cooldown.arms
-          ? await arm(deps, tx, args, recorded, locked.now, cooldown.causeClass, open.id)
-          : null;
-        const events = [...settlement, ...(arming?.events ?? [])];
+        const lapse = arms ? await arm(deps, tx, args, recorded, locked.now) : [];
+        const events = [...settlement, ...lapse];
         const outcomes = events.length > 0 ? await deps.owedEvents.record(tx, events) : [];
         const stageRun = await stageRunOf(open, (ref) => failStageTurn(tx, deps, ref, args.kind));
         return ok({
-          verdict: arming?.verdict ?? { kind: "failed", turnId: open.id, stageRun },
+          verdict: arms
+            ? { kind: "armed", turnId: open.id }
+            : { kind: "failed", turnId: open.id, stageRun },
           recorded: events.length,
           refused: refusedOf(outcomes),
         });
@@ -211,16 +214,14 @@ async function stageRunOf(
     .exhaustive();
 }
 
-/** The keyed cooldown write, and the lapse wake a streak's first failure owes. */
+/** The keyed cooldown write; returns the lapse wake a streak's first failure owes. */
 async function arm(
   deps: FailTurnDeps,
   tx: Transaction,
   args: FailTurnArgs,
   recorded: CooldownState | null,
   now: Date,
-  causeClass: CooldownCauseClass,
-  turnId: string,
-): Promise<{ verdict: FailTurnVerdict; events: ReadonlyArray<OwedEvent> }> {
+): Promise<ReadonlyArray<OwedEvent>> {
   const priorWriteKeys = [
     ...(recorded?.writeKey === undefined ? [] : [recorded.writeKey]),
     ...(recorded?.priorWriteKeys ?? []),
@@ -231,35 +232,18 @@ async function arm(
     ...(priorWriteKeys.length > 0 && { priorWriteKeys }),
   };
   await deps.conversationStore.writeCooldownState(tx, args.conversationId, state);
-  const lapse: ReadonlyArray<OwedEvent> =
-    state.consecutiveFailures === 1
-      ? [
-          cooldownLapseArmedEvent({
-            conversationId: args.conversationId,
-            writeKey: args.writeKey,
-            cooldownSeconds: state.cooldownSeconds,
-          }),
-        ]
-      : [];
-  return { verdict: armed(turnId, state, causeClass), events: lapse };
+  return state.consecutiveFailures === 1
+    ? [
+        cooldownLapseArmedEvent({
+          conversationId: args.conversationId,
+          writeKey: args.writeKey,
+          cooldownSeconds: state.cooldownSeconds,
+        }),
+      ]
+    : [];
 }
 
 /** Only an arming Fail of the key's turn writes its key into the blob. */
 function noArmingFail(writeKey: string): never {
   throw new Error(`fail: the cooldown holds write ${writeKey} with no arming Fail`);
-}
-
-function armed(
-  turnId: string,
-  state: CooldownState,
-  causeClass: CooldownCauseClass,
-): FailTurnVerdict {
-  return {
-    kind: "armed",
-    turnId,
-    lastErroredAt: state.lastErroredAt,
-    cooldownSeconds: state.cooldownSeconds,
-    consecutiveFailures: state.consecutiveFailures,
-    causeClass,
-  };
 }

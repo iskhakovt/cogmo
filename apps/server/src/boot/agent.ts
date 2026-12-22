@@ -248,6 +248,7 @@ export function createAgentFunctions(
     createTurnReconcileActivities({
       runInTx: core.runInTx,
       turnReconcileStore: core.agentStore,
+      cutoverStore: core.agentStore,
       owners: temporalOwnerWorkflows(temporal),
       now: () => new Date(),
       owedEvents: core.owedEventStore,

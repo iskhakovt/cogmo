@@ -193,7 +193,7 @@ Closing the old session stops pending responses from the old conversation from b
 
 `closeActiveSession(address)`: one conditional UPDATE on the chat's active session, with no lookup to go stale against; `none` replies "No active conversation." The next inbound message will create a fresh conversation via the normal first-message flow (`resolveSession` returns null → `createConversation`). Same in-flight behavior as `/new`.
 
-**TODO:** Consider halting the running turn on session closure. Currently the turn finishes and its reply is skipped at delivery. Halting would save compute; a turn can be interrupted ([turn-workflow.md → Busy policy and interrupt](../turn-workflow.md#busy-policy-and-interrupt)), but closing a session doesn't do it.
+**Stopping the turn** `[proposed]`. `/new` and `/end` will also stop the closed conversation's running chat turn through the interrupt ([turn-workflow.md → Busy policy and interrupt](../turn-workflow.md#busy-policy-and-interrupt)), so a reply nobody will receive costs no more tokens. A turn whose conversation still has an active session, such as an open web tab, runs on. The interrupt is recorded only by a newer message's wake today, so closing a session needs a request and a closing copy of its own. Until then the turn finishes and its reply is skipped at delivery.
 
 
 ### Web UI Sessions
@@ -212,7 +212,7 @@ This is the canonical "where can we reach this user for this profile?" query, us
 
 ## Cleanup
 
-**TODO:** Consider periodic cleanup of expired and closed sessions. Both are already excluded from routing, so cleanup is only about table size — may never be needed at personal scale.
+**TODO:** Consider periodic cleanup of closed sessions. They are already excluded from routing, but [Reachability Lookups](#reachability-lookups) read them, so a cleanup keeps each address's newest row per profile. It would only save table size, and may never be needed at personal scale.
 
 ## Session and Routing
 
@@ -248,6 +248,7 @@ Sessions on `isPrivate: false` conversations are constrained:
 channel_session_status   AS ENUM ('active', 'closed');
 channel_session_receive  AS ENUM ('none', 'routed', 'all');
 inbound_message_source   AS ENUM ('user', 'scheduled', 'pipeline');
+inbound_batch_status     AS ENUM ('pending', 'claimed', 'answered', 'legacy', 'exempt');
 
 channel_sessions (
   id               UUID v7 PK,
@@ -256,7 +257,7 @@ channel_sessions (
   conversation_id  UUID FK → conversations NOT NULL,
   status           channel_session_status NOT NULL,
   receive          channel_session_receive NOT NULL,
-  expires_at       TIMESTAMPTZ,                            -- NULL = never expires
+  expires_at       TIMESTAMPTZ,                            -- nothing reads or writes it
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -267,14 +268,19 @@ inbound_messages (
   content             JSONB NOT NULL,                        -- InboundContentSchema
   platform_ts         TIMESTAMPTZ NOT NULL,
   source              inbound_message_source NOT NULL,       -- 'user' | 'scheduled' | 'pipeline'
-  idempotency_key     TEXT,                                  -- NOT NULL ⟺ source <> 'user'
+  idempotency_key     TEXT,                                  -- required unless source = 'user'; a Direct client's message carries one too
+  batch_status        inbound_batch_status NOT NULL,         -- turn-batching.md → Schema
+  turn_id             UUID FK → turns,                       -- set ⟺ batch_status IN ('claimed', 'answered')
   created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((source = 'user' AND channel_session_id IS NOT NULL AND idempotency_key IS NULL)
-      OR (source <> 'user' AND channel_session_id IS NULL AND idempotency_key IS NOT NULL))
+  CHECK ((source = 'user' AND channel_session_id IS NOT NULL)
+      OR (source <> 'user' AND channel_session_id IS NULL AND idempotency_key IS NOT NULL)),
+  CHECK ((source = 'pipeline') = (batch_status = 'exempt')),
+  CHECK ((batch_status IN ('claimed', 'answered')) = (turn_id IS NOT NULL))
 );
--- Partial unique index — idempotency for system-originated inbounds
+-- Partial unique index — idempotency for keyed inbounds
 -- (scheduled fires: `${taskId}:${scheduledFor}`; pipeline stages:
--- `pipeline:${runId}:${stageId}:${iteration}`)
+-- `pipeline:${runId}:${stageId}:${iteration}`; a Direct client's:
+-- `direct:${clientId}:${Idempotency-Key}`)
 CREATE UNIQUE INDEX uq_inbound_idempotency_key
   ON inbound_messages (idempotency_key)
   WHERE idempotency_key IS NOT NULL;

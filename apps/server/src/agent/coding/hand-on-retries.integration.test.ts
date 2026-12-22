@@ -309,7 +309,7 @@ describe.each([
   });
 
   it.each(["pushed", "pr_open"] as const)(
-    "publishes the task once through a drop at %s, each event owed once",
+    "publishes the task once through a drop at %s, its event owed once",
     async (to) => {
       const taskId = await insertCodingTaskAt(runInTx, store, "pending_verify", ASSIGNMENT);
       faults.set(taskId, { to, when, remaining: 1 });
@@ -319,7 +319,7 @@ describe.each([
       const task = await row(taskId);
       expect(task).toMatchObject({ status: "pr_open", failureReason: null });
       expect(task.prMetadata?.number).toBe(PR_NUMBER);
-      expect(await owedNames(taskId)).toEqual(["coding/task/pushed", "coding/task/pr-opened"]);
+      expect(await owedNames(taskId)).toEqual(["coding/task/pr-opened"]);
       expect(matched(taskId, to)).toBe(matches);
       expect(cleaned(taskId)).toEqual([]);
     },
@@ -364,7 +364,7 @@ describe("an operator's cancel during recordPrOpened", () => {
 
     await ended;
     expect(await row(taskId)).toMatchObject({ status: "failed", failureReason: "run_terminated" });
-    expect(await owedNames(taskId)).toEqual(["coding/task/pushed", "coding/task/failed"]);
+    expect(await owedNames(taskId)).toEqual(["coding/task/failed"]);
     expect(cleaned(taskId)).toContain("releaseTaskSandbox");
   });
 });

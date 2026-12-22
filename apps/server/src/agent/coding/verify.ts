@@ -61,8 +61,6 @@ export interface VerifyResult {
   exitCode: number;
   /** Combined stdout+stderr, secrets masked, truncated at `OUTPUT_CAP_BYTES`. */
   output: string;
-  /** Wall-clock duration in milliseconds. */
-  durationMs: number;
   /** True iff the timeout fired before the process exited. */
   timedOut: boolean;
 }
@@ -77,10 +75,6 @@ export async function runVerifyStreaming(
   params: VerifyParams,
 ): Promise<Result<VerifyResult, Aborted>> {
   const { container, verifyCommand, timeoutSeconds, signal } = params;
-  // Monotonic: a wall-clock step during the run cannot make the duration
-  // negative, which the `coding/task/verify-complete` schema rejects.
-  const start = performance.now();
-
   let handle: ExecStreamingHandle;
   try {
     handle = await container.execStreaming(["bash", "-lc", verifyCommand], {
@@ -92,7 +86,7 @@ export async function runVerifyStreaming(
     throw e;
   }
   try {
-    return await captureVerify(handle, { timeoutSeconds, start, signal });
+    return await captureVerify(handle, { timeoutSeconds, signal });
   } finally {
     await handle.dispose();
   }
@@ -100,9 +94,9 @@ export async function runVerifyStreaming(
 
 async function captureVerify(
   handle: ExecStreamingHandle,
-  opts: { timeoutSeconds: number; start: number; signal: AbortSignal | undefined },
+  opts: { timeoutSeconds: number; signal: AbortSignal | undefined },
 ): Promise<Result<VerifyResult, Aborted>> {
-  const { timeoutSeconds, start, signal } = opts;
+  const { timeoutSeconds, signal } = opts;
 
   // One decoder per stream — TextDecoder carries streaming state for
   // multi-byte UTF-8 sequences split across chunk boundaries. Sharing one
@@ -136,14 +130,13 @@ async function captureVerify(
   const exited = await handle.exited;
   await pumped;
 
-  const durationMs = Math.round(performance.now() - start);
   const { kept, truncated } = maskCapture(captured, dropped);
   if (exited.isErr()) {
     if (disposedBy(signal, exited.error)) return err(ABORTED);
     if (exited.error.kind !== "timed_out") throw execFailureError(exited.error);
     const note = `\n\n[verify timed out after ${timeoutSeconds}s]`;
     const output = appendNote(kept, note, truncated);
-    return ok({ ok: false, exitCode: TIMEOUT_EXIT_CODE, output, durationMs, timedOut: true });
+    return ok({ ok: false, exitCode: TIMEOUT_EXIT_CODE, output, timedOut: true });
   }
 
   const exitCode = exited.value.exitCode;
@@ -151,7 +144,6 @@ async function captureVerify(
     ok: exitCode === 0,
     exitCode,
     output: truncated ? `${kept}\n\n[output truncated at ${OUTPUT_CAP_BYTES} bytes]` : kept,
-    durationMs,
     timedOut: false,
   });
 }

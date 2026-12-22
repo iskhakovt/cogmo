@@ -206,10 +206,10 @@ Reference: `src/sandbox/supervisor.test.ts` "stopTask still calls cleanupAskpass
 ### Audit row invariants ("every X produces a Y")
 
 Cross-module contracts that no single module test can verify:
-- Every `setTaskStatus(...)` produces the corresponding `coding/task/<status>` event on the bus.
+- Every coding task that enters `failed` owes one `coding/task/failed` event, recorded in the same transaction.
 - Every `ctx.*` skill RPC produces a `skill_context_calls` audit row with method + target.
 
-These belong in **integration tests** that exercise the orchestrator + event bus + audit table together, not in module-isolated unit tests.
+These belong in **integration tests** that exercise the workflow, the publisher and the audit table together, not in module-isolated unit tests.
 
 ### CLI exit-code matrices
 

@@ -1,10 +1,7 @@
 import { and, eq, notInArray, sql } from "drizzle-orm";
-import { z } from "zod";
-import { executeRowsSchema } from "../../db/helpers.js";
 import type { Database } from "../../db/index.js";
+import { tableExists } from "../../db/table-exists.js";
 import { codingTasks } from "./store/schema.js";
-
-const PresentRowsSchema = executeRowsSchema(z.object({ present: z.boolean() }));
 
 /**
  * The table this release's first migration creates. The previous release has
@@ -12,13 +9,6 @@ const PresentRowsSchema = executeRowsSchema(z.object({ present: z.boolean() }));
  * presence means this release has migrated the database.
  */
 const THIS_RELEASE_FIRST_TABLE = "owed_events";
-
-async function tableExists(db: Database, table: string): Promise<boolean> {
-  const [row] = PresentRowsSchema.parse(
-    await db.execute(sql`SELECT to_regclass(${table}::text) IS NOT NULL AS present`),
-  );
-  return row?.present ?? false;
-}
 
 /**
  * Refuse a database holding an unfinished coding task on the `git-remote`

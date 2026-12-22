@@ -105,7 +105,6 @@ const EXPECTED = [
   "skills-mirror-reconcile",
   "turn-abandoned",
   "turn-continue-as-new",
-  "turn-cooldown-cleared",
   "turn-degraded",
   "turn-delivery-failed",
   "turn-failed",
