@@ -108,6 +108,7 @@ import {
   startGiteaContainer,
 } from "./gitea.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
+import { insertSandboxInstance } from "./sandbox-instance.js";
 import { runTeardown, type TeardownStep } from "./teardown.js";
 
 const execFileP = promisify(execFileCb);
@@ -203,7 +204,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     const store = new DrizzleSandboxStore();
     const runInTx = transactor(db);
     const instance = await runInTx((tx) =>
-      store.insertInstance(tx, { host: "skill-authoring", pid: process.pid }),
+      insertSandboxInstance(tx, { host: "skill-authoring", pid: process.pid }),
     );
     sandboxInstanceId = instance.id;
     const sandbox = await LocalDockerSandboxClient.create({

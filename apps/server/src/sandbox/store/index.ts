@@ -66,6 +66,8 @@ export type SandboxObjectTransitionResult =
 
 export interface CogmoInstance {
   id: string;
+  /** The `serve_instances` row of the process this instance belongs to. */
+  serveInstanceId: string;
   host: string;
   pid: number;
   stoppedAt: Date | null;
@@ -149,8 +151,11 @@ export interface SandboxObjectInsert {
 export interface SandboxStore {
   // --- Instances ---
 
-  /** Insert a new Cogmo instance row. Called once at boot. */
-  insertInstance(tx: Transaction, params: { host: string; pid: number }): Promise<CogmoInstance>;
+  /** Insert the row of a sandbox client the process `serveInstanceId` builds. */
+  insertInstance(
+    tx: Transaction,
+    params: { host: string; pid: number; serveInstanceId: string },
+  ): Promise<CogmoInstance>;
 
   /** Mark an instance as stopped, if it is still open. Called on graceful shutdown. */
   closeInstance(tx: Transaction, id: string): Promise<void>;
@@ -302,16 +307,20 @@ export class DrizzleSandboxStore implements SandboxStore {
 
   async insertInstance(
     tx: Transaction,
-    params: { host: string; pid: number },
+    params: { host: string; pid: number; serveInstanceId: string },
   ): Promise<CogmoInstance> {
     return single(
-      await tx.insert(cogmoInstances).values({ host: params.host, pid: params.pid }).returning({
-        id: cogmoInstances.id,
-        host: cogmoInstances.host,
-        pid: cogmoInstances.pid,
-        stoppedAt: cogmoInstances.stoppedAt,
-        createdAt: cogmoInstances.createdAt,
-      }),
+      await tx
+        .insert(cogmoInstances)
+        .values({ host: params.host, pid: params.pid, serveInstanceId: params.serveInstanceId })
+        .returning({
+          id: cogmoInstances.id,
+          serveInstanceId: cogmoInstances.serveInstanceId,
+          host: cogmoInstances.host,
+          pid: cogmoInstances.pid,
+          stoppedAt: cogmoInstances.stoppedAt,
+          createdAt: cogmoInstances.createdAt,
+        }),
     );
   }
 
@@ -331,6 +340,7 @@ export class DrizzleSandboxStore implements SandboxStore {
     const rows = await tx
       .select({
         id: cogmoInstances.id,
+        serveInstanceId: cogmoInstances.serveInstanceId,
         host: cogmoInstances.host,
         pid: cogmoInstances.pid,
         stoppedAt: cogmoInstances.stoppedAt,
@@ -346,6 +356,7 @@ export class DrizzleSandboxStore implements SandboxStore {
     return tx
       .select({
         id: cogmoInstances.id,
+        serveInstanceId: cogmoInstances.serveInstanceId,
         host: cogmoInstances.host,
         pid: cogmoInstances.pid,
         stoppedAt: cogmoInstances.stoppedAt,
