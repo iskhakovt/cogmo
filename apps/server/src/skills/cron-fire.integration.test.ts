@@ -16,7 +16,7 @@ import { ActivityFailure } from "@temporalio/common";
 import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { buildSkillCronFireEvent } from "../inngest/events.js";
+import { buildSkillCronFireEvent } from "../temporal/events.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import { FLOW_CAPS, flowWorkflowId } from "../temporal/flow/dispatcher.js";
 import {
@@ -160,7 +160,7 @@ describe("skill-cron-fire", () => {
       runAs: RUN_AS,
       signal: expect.any(AbortSignal),
     });
-    // Retries spaced as Inngest's were: 15 s, then 30 s.
+    // Retries are spaced 15 s, then 30 s.
     const history = await flow.temporal.client.workflow.getHandle(runId).fetchHistory();
     const scheduled = expectDefined(
       history.events?.find((e) => e.activityTaskScheduledEventAttributes)

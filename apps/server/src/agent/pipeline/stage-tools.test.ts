@@ -1,8 +1,9 @@
 import { ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { expectDefined } from "../../test/assertions.js";
 import { defineTool, ToolRegistry } from "../tools.js";
-import { restrictToStage } from "./stage-tools.js";
+import { restrictToStage, stageToolNames } from "./stage-tools.js";
 
 function registryOf(...names: string[]): ToolRegistry {
   const registry = new ToolRegistry();
@@ -64,5 +65,18 @@ describe("restrictToStage", () => {
     const profileTools = registryOf("web_search", "read_file");
     restrictToStage(profileTools, ["web_search"]);
     expect(names(profileTools)).toEqual(["web_search", "read_file"]);
+  });
+});
+
+describe("stageToolNames", () => {
+  it("leaves out pipeline tools, tools a stage would be refused and tools with no live spec", () => {
+    const turnTools = registryOf("web_search", "list_pipelines", "schedule_task", "generate_image");
+    const live = registryOf("web_search", "list_pipelines", "not_offered");
+    live.register({
+      ...expectDefined(turnTools.get("schedule_task"), "schedule_task"),
+      requires: "user_turn",
+    });
+
+    expect(stageToolNames(turnTools, live)).toEqual(["web_search"]);
   });
 });

@@ -26,7 +26,7 @@ import {
   type PipelineGateDecision,
   parsePipelineGateKey,
   pipelineGateKey,
-} from "../../inngest/events.js";
+} from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { oweFreshEvent } from "./owe-event.js";
 import {

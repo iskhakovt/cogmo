@@ -47,6 +47,46 @@ describe("renderTurnContext", () => {
     );
   });
 
+  it.each([
+    {
+      source: "scheduled",
+      line: "Turn source: scheduled task. The user didn't send this message and isn't present: it is a task's saved prompt.",
+    },
+    {
+      source: "pipeline",
+      line: "Turn source: pipeline stage. The user didn't send this message and isn't present: it is a pipeline stage's instructions.",
+    },
+  ] as const)("names a $source turn's source and the tools it is refused", ({ source, line }) => {
+    const render = (refusedTools: string[]) =>
+      renderTurnContext({
+        handledAt: HANDLED_AT,
+        timezone: "UTC",
+        coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
+        context: context({ authority: { source, refusedTools } }),
+      });
+
+    expect(render(["schedule_task", "delegate_coding"])).toBe(
+      "<turn_context>\n" +
+        "Current time: Friday, September 25, 2026, 08:14 (UTC)\n\n" +
+        `${line} Refused in this turn: schedule_task, delegate_coding.\n\n` +
+        "Reply modality: text\n" +
+        "</turn_context>\n\n",
+    );
+    expect(render([])).toContain(`${line}\n\nReply modality`);
+  });
+
+  it("adds no line to a user turn's block", () => {
+    const render = (over: Partial<TurnContext>) =>
+      renderTurnContext({
+        handledAt: HANDLED_AT,
+        timezone: "UTC",
+        coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
+        context: context(over),
+      });
+
+    expect(render({ authority: { source: "user", refusedTools: [] } })).toBe(render({}));
+  });
+
   it("wraps recalled memories in the untrusted envelope, data-not-instructions header first", () => {
     const rendered = renderTurnContext({
       handledAt: HANDLED_AT,

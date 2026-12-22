@@ -11,17 +11,17 @@ import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { historyToJSON } from "@temporalio/common/proto-utils";
 import { err } from "neverthrow";
-import type { DefinedEvent } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fileTemporal } from "../../test/worker-temporal.js";
 import { activityGroups } from "../activity-groups.js";
 import { connectTemporal, type TemporalConnection } from "../client.js";
+import type { DefinedEvent, EventPublisher } from "../event-publisher.js";
 import { createRegistry, type RegisteredFunction } from "../flow/define.js";
 import { createDispatcher, type Dispatcher } from "../flow/dispatcher.js";
 import { reconcileSchedules } from "../flow/schedules.js";
 import type { FlowCaps } from "../flow/types.js";
-import { createDualPublisher } from "../publisher.js";
+import { createPublisher } from "../publisher.js";
 import { bundleWorkflows, createTemporalWorker } from "../worker.js";
 import type { HandlerPlan, TestActivities } from "./handlers.workflow.js";
 import type { ClosingCommand } from "./hold-interceptor.js";
@@ -48,10 +48,10 @@ export interface FlowHarness {
   holds: Map<string, Hold>;
   /** Job ids whose failure report the worker's dispatcher refuses as a contract error. */
   refusedReports: Set<string>;
-  /** What workflows published to Inngest. */
-  inngestSent: DefinedEvent[];
-  /** Sends to Inngest still to reject, one per send, before any is accepted. */
-  inngestFaults: { remaining: number };
+  /** What workflows published, whether or not a function concerns it. */
+  published: DefinedEvent[];
+  /** Publishes still to reject, one per send, before any is accepted. */
+  publishFaults: { remaining: number };
   close(): Promise<void>;
 }
 
@@ -97,21 +97,19 @@ export async function startFlowHarness(
       );
     },
   };
-  const inngestSent: DefinedEvent[] = [];
-  const inngestFaults = { remaining: 0 };
-  const publisher = createDualPublisher({
-    inngest: {
-      send: async (events) => {
-        if (inngestFaults.remaining > 0) {
-          inngestFaults.remaining--;
-          throw new Error("inngest unreachable (test fault)");
-        }
-        inngestSent.push(...(Array.isArray(events) ? events : [events]));
-        return { ids: [] };
-      },
+  const published: DefinedEvent[] = [];
+  const publishFaults = { remaining: 0 };
+  const dispatching = createPublisher({ dispatcher: workerDispatcher });
+  const publisher: EventPublisher = {
+    send: async (events) => {
+      if (publishFaults.remaining > 0) {
+        publishFaults.remaining--;
+        throw new Error("publisher unreachable (test fault)");
+      }
+      published.push(...(Array.isArray(events) ? events : [events]));
+      await dispatching.send(events);
     },
-    dispatcher: workerDispatcher,
-  });
+  };
   const activities: TestActivities = {
     begin: async ({ workflowId, eventId, data }) => {
       journal.push({ workflowId, eventId, data, mark: "begin", at: Date.now() });
@@ -160,8 +158,8 @@ export async function startFlowHarness(
     plans,
     holds,
     refusedReports,
-    inngestSent,
-    inngestFaults,
+    published,
+    publishFaults,
     async close() {
       worker.shutdown();
       await running;

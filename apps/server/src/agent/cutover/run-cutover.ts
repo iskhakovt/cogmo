@@ -6,23 +6,18 @@ import { logger } from "../../logger.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
 import type { Cutover, CutoverStore } from "../store/index.js";
 import type { CutoverStatusValue } from "../store/schema.js";
-
-/** What a re-arm reads its bounds from (design/orchestration-temporal.md → Cutover → Boot). */
-export interface CutoverBounds {
-  /** The stop's proxy: the newest inbound or message before the row; `null` when there is none. */
-  stop: Date | null;
-  /** The cutover row's `created_at`. */
-  cutoverAt: Date;
-}
+import type { Handover } from "./handover.js";
+import { behindHandoverFence, type HandoverFence } from "./handover-fence.js";
 
 /**
- * The re-arm of one kind of work Inngest held, from Postgres. Each item it
- * re-arms carries a fixed id, so a step run twice lands once. Resolves to the
- * number of items it re-armed.
+ * The re-arm of one kind of work the last engine held, from Postgres. A boot
+ * that dies mid-re-arm leaves the next one every step to run again, so each
+ * item carries an id or a guard that lands it once. Resolves to the number of
+ * items it re-armed.
  */
 export interface RearmStep {
   name: string;
-  rearm(bounds: CutoverBounds): Promise<Result<number, DispatchError>>;
+  rearm(handover: Handover): Promise<Result<number, DispatchError>>;
 }
 
 export type CutoverOutcome =
@@ -34,7 +29,7 @@ export type CutoverOutcome =
  * re-arm, a contract bug no retry clears, and the row stays `rearming`.
  * `completed_elsewhere`: the row left `rearming` during this boot's re-arm,
  * moved by a boot that took the bootstrap lock after this boot's lock
- * session died.
+ * session died; the step that found it wrote nothing.
  */
 export type CutoverError =
   | { kind: "rearm_refused"; step: string; error: DispatchError }
@@ -43,8 +38,14 @@ export type CutoverError =
 export interface RunCutoverDeps {
   bootstrapLock: BootstrapLock;
   runInTx: Transactor;
-  store: Pick<CutoverStore, "insertOrReadCutover" | "completeCutover" | "findCutoverStop">;
+  store: Pick<
+    CutoverStore,
+    "insertOrReadCutover" | "completeCutover" | "findCutoverStop" | "shareCutoverStatus"
+  >;
 }
+
+/** The steps, each writing through the fence it is given, in the order they run. */
+type FencedSteps = (fence: HandoverFence) => ReadonlyArray<RearmStep>;
 
 /**
  * The boot's cutover step, under the bootstrap lock: insert or read the
@@ -55,11 +56,12 @@ export interface RunCutoverDeps {
  *
  * The lock is a session lock: when its connection dies mid-re-arm, Postgres
  * releases it and another boot can re-arm and finish while this one runs on.
- * This boot then finds the row moved and returns `completed_elsewhere`.
+ * The fence then stops this one at its next write (`handover-fence.ts`), and
+ * its own move to `done` misses; either returns `completed_elsewhere`.
  */
 export async function runCutover(
   deps: RunCutoverDeps,
-  args: { steps: ReadonlyArray<RearmStep> },
+  args: { steps: FencedSteps },
 ): Promise<Result<CutoverOutcome, CutoverError>> {
   return deps.bootstrapLock(async () => {
     const cutover = await deps.runInTx((tx) =>
@@ -78,27 +80,49 @@ export async function runCutover(
 async function rearm(
   deps: RunCutoverDeps,
   cutover: Cutover,
-  steps: ReadonlyArray<RearmStep>,
+  steps: FencedSteps,
 ): Promise<Result<CutoverOutcome, CutoverError>> {
   const stop = await deps.runInTx((tx) => deps.store.findCutoverStop(tx, cutover.createdAt));
-  const bounds: CutoverBounds = { stop, cutoverAt: cutover.createdAt };
-  const rearmed: Array<{ step: string; count: number }> = [];
-  for (const step of steps) {
-    const result = await step.rearm(bounds);
-    if (result.isErr()) return err({ kind: "rearm_refused", step: step.name, error: result.error });
-    rearmed.push({ step: step.name, count: result.value });
-  }
+  const handover: Handover = {
+    id: cutover.id,
+    createdAt: cutover.createdAt,
+    reach: { kind: "before_stop", stop },
+  };
+  const ran = await behindHandoverFence(deps, cutover.id, (fence) =>
+    runSteps(steps(fence), handover),
+  );
+  if (ran.isErr()) return completedElsewhere(cutover.id, ran.error);
+  if (ran.value.isErr()) return err(ran.value.error);
+  const rearmed = ran.value.value;
   const moved = await deps.runInTx((tx) => deps.store.completeCutover(tx, cutover.id));
   return match(moved)
     .with(
       { kind: "transitioned" },
-      (): Result<CutoverOutcome, CutoverError> => ok({ kind: "rearmed", rearmed: [...rearmed] }),
+      (): Result<CutoverOutcome, CutoverError> => ok({ kind: "rearmed", rearmed }),
     )
-    .with({ kind: "stale" }, ({ status }): Result<CutoverOutcome, CutoverError> => {
-      // Logged here as well as returned: the lock's unlock rejects on the
-      // dead connection and that rejection replaces this result.
-      logger.error({ cutoverId: cutover.id, status }, "cutover completed by another boot");
-      return err({ kind: "completed_elsewhere", status });
-    })
+    .with({ kind: "stale" }, ({ status }) => completedElsewhere(cutover.id, status))
     .exhaustive();
+}
+
+async function runSteps(
+  steps: ReadonlyArray<RearmStep>,
+  handover: Handover,
+): Promise<Result<ReadonlyArray<{ step: string; count: number }>, CutoverError>> {
+  const rearmed: Array<{ step: string; count: number }> = [];
+  for (const step of steps) {
+    const result = await step.rearm(handover);
+    if (result.isErr()) return err({ kind: "rearm_refused", step: step.name, error: result.error });
+    rearmed.push({ step: step.name, count: result.value });
+  }
+  return ok(rearmed);
+}
+
+function completedElsewhere(
+  cutoverId: string,
+  status: CutoverStatusValue,
+): Result<CutoverOutcome, CutoverError> {
+  // Logged here as well as returned: the lock's unlock rejects on the dead
+  // connection and that rejection replaces this result.
+  logger.error({ cutoverId, status }, "cutover completed by another boot");
+  return err({ kind: "completed_elsewhere", status });
 }

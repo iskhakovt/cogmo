@@ -1,8 +1,8 @@
 import { err, ok } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
+import type { EventPublisher } from "../event-publisher.js";
 import { createFlowActivities } from "./activities.js";
 import type { Dispatcher } from "./dispatcher.js";
 import type { FlowEvent } from "./types.js";
@@ -20,7 +20,7 @@ const ready: FlowEvent = {
 
 beforeEach(() => {
   publisher.send.mockReset();
-  publisher.send.mockResolvedValue({ ids: [] });
+  publisher.send.mockResolvedValue(undefined);
   dispatcher.check.mockReset();
   dispatcher.check.mockResolvedValue(ok(undefined));
   dispatcher.emit.mockReset();
@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 describe("createFlowActivities", () => {
-  it("publishes a workflow's emits through the shared publisher, so Inngest hears them too", async () => {
+  it("publishes a workflow's emits through the shared publisher", async () => {
     await expect(activities.emit([idle])).resolves.toEqual({ ok: true, value: undefined });
     expect(publisher.send).toHaveBeenCalledWith([idle]);
     expect(dispatcher.emit).not.toHaveBeenCalled();

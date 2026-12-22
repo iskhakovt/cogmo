@@ -31,7 +31,7 @@ export const coreMemoryUpdate = defineTool({
     "what used to be true: memory_retain.",
   // Retry safe: rewriting a block with the same content converges.
   retry: "safe",
-  requires: "any_turn",
+  requires: "user_turn",
   schema: z.object({
     key: z
       .string()

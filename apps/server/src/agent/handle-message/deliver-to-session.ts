@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import type { Message } from "../../llm/types.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
 import type {
   DeliveryRouter,
@@ -19,7 +20,6 @@ import type { ReplyDeliveryStatus } from "../../transport/store/schema.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 import { extractGeneratedDocuments, extractGeneratedImages } from "../extract-images.js";
-import type { AgentLoopResult } from "../loop.js";
 import type { SessionStream } from "./reply-deliveries.js";
 
 export interface DeliverToSessionDeps {
@@ -36,7 +36,7 @@ export interface DeliverToSessionArgs {
   deliveryId: string;
   conversationId: string;
   /** The persisted reply's text, and the turn's messages its generated media come from. */
-  reply: Pick<AgentLoopResult, "text" | "newMessages">;
+  reply: { text: string; newMessages: ReadonlyArray<Message> };
   /**
    * What the turn's stream left each session it reached (`finishStream`):
    * whether it covered the text, and the positions of the reply's media its

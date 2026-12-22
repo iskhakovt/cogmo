@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPipelineStageDueEvent, buildTurnWakeEvent } from "../../inngest/events.js";
+import { buildPipelineStageDueEvent, buildTurnWakeEvent } from "../../temporal/events.js";
 import { createRegistry } from "../../temporal/flow/define.js";
 import { runId } from "../../temporal/flow/dispatcher.js";
 import type { FlowEvent, FunctionFailedData } from "../../temporal/flow/types.js";

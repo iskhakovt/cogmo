@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type {
   ExecStreamingHandle,
@@ -13,6 +14,7 @@ import type {
   SandboxSessionState,
 } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { codingAuthSecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
@@ -463,7 +465,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         }),
       }),
       codingStore: store,
-      inngest: { send: vi.fn() } as any,
+      publisher: mock<EventPublisher>(),
       owedEvents,
       owedRelay: relay,
       attachments: {} as any,
@@ -610,7 +612,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         }),
       }),
       codingStore: store,
-      inngest: { send: vi.fn() } as any,
+      publisher: mock<EventPublisher>(),
       owedEvents,
       owedRelay: relay,
       attachments: {} as any,

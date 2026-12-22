@@ -3,17 +3,19 @@ import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AttachmentRejection } from "../../transport/store/schema.js";
-import { llmIterStepId } from "../loop.js";
 import type { TranscriptStore } from "../store/index.js";
 import type { TurnStore } from "../store/turns.js";
 import { refOriginals } from "../stored-content.js";
-import { countTokensStepId } from "./compact-turn.js";
 
-/** A provider's refusal of a request: its HTTP status, and which of the turn's requests it was. */
+/** A provider's refusal of a request that carried the turn's rows. */
 export interface ProviderRefusal {
   status: number;
-  /** The step id of the count or the iteration that sent it. */
-  step: string;
+  /**
+   * Whether the request was the first of its kind: the turn's first token
+   * count, or its first iteration. A later one carried the rows after the
+   * provider accepted them once.
+   */
+  first: boolean;
 }
 
 interface MarkTurnOriginalsDeps {
@@ -23,22 +25,13 @@ interface MarkTurnOriginalsDeps {
 }
 
 /**
- * Whether a refused request was the first of its kind to carry the turn's
- * rows: the first count, or the first iteration. A later count or iteration
- * carried them after the provider accepted them once.
- */
-function isFirstRequest(step: string): boolean {
-  return step === countTokensStepId(1) || step === llmIterStepId(1);
-}
-
-/**
  * What a refusal says about the turn's attachments: a 413 is a request over
  * the size cap, which attachments reach, and a 400 a request the provider
- * can't read. Null when it marks nothing: another status, a request after
- * one the provider accepted, or no refusal.
+ * can't read. Null when it marks nothing: another status, or a request after
+ * one the provider accepted.
  */
-export function rejectionOf(refusal: ProviderRefusal | null): AttachmentRejection | null {
-  if (refusal === null || !isFirstRequest(refusal.step)) return null;
+export function rejectionOf(refusal: ProviderRefusal): AttachmentRejection | null {
+  if (!refusal.first) return null;
   return match(refusal.status)
     .returnType<AttachmentRejection | null>()
     .with(400, () => "bad_request")

@@ -16,7 +16,7 @@ import {
 } from "../agent/store/schema.js";
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
-import { buildInboundArrivedEvent } from "../inngest/events.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { createRegistry } from "../temporal/flow/define.js";
 import { createDispatcher, FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import { DirectHttpClient } from "../transport/direct/http-client.js";

@@ -7,12 +7,13 @@ import type { Database, Transactor } from "../../db/index.js";
 import type { Dispatcher } from "../../temporal/flow/dispatcher.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
+import { cutoverAt, rebuildAt } from "../../test/handovers.js";
 import { createTestDatabase } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { type AgentStore, DrizzleAgentStore } from "../store/index.js";
 import { rearmInbound } from "./rearm-inbound.js";
 
-const cutoverAt = new Date("2026-12-08T12:00:00Z");
+const at = new Date("2026-12-08T12:00:00Z");
 
 function setup(rows: ReadonlyArray<{ conversationId: string; inboundMessageId: string }>) {
   const agentStore = mock<Pick<AgentStore, "listNewestWaitingInbound">>();
@@ -27,7 +28,7 @@ describe("rearmInbound", () => {
   it("re-arms nothing and reads nothing when nothing was written before the row", async () => {
     const { deps, agentStore, dispatcher } = setup([]);
 
-    expect(await rearmInbound(deps, { stop: null, cutoverAt })).toEqual(ok(0));
+    expect(await rearmInbound(deps, cutoverAt(at, null))).toEqual(ok(0));
     expect(agentStore.listNewestWaitingInbound).not.toHaveBeenCalled();
     expect(dispatcher.emit).not.toHaveBeenCalled();
   });
@@ -36,11 +37,11 @@ describe("rearmInbound", () => {
     const { deps, agentStore } = setup([]);
     const stop = new Date("2026-12-08T11:30:00Z");
 
-    await rearmInbound(deps, { stop, cutoverAt });
+    await rearmInbound(deps, cutoverAt(at, stop));
 
     expect(agentStore.listNewestWaitingInbound).toHaveBeenCalledWith(expect.anything(), {
       after: new Date("2026-12-08T10:30:00Z"),
-      before: cutoverAt,
+      before: at,
     });
   });
 
@@ -48,11 +49,22 @@ describe("rearmInbound", () => {
     const { deps, agentStore } = setup([]);
     const stop = new Date("2026-12-07T12:30:00Z");
 
-    await rearmInbound(deps, { stop, cutoverAt });
+    await rearmInbound(deps, cutoverAt(at, stop));
 
     expect(agentStore.listNewestWaitingInbound).toHaveBeenCalledWith(expect.anything(), {
       after: new Date("2026-12-07T12:00:00Z"),
-      before: cutoverAt,
+      before: at,
+    });
+  });
+
+  it("reads the whole day before a rebuild, whenever the stop was", async () => {
+    const { deps, agentStore } = setup([]);
+
+    await rearmInbound(deps, rebuildAt(at));
+
+    expect(agentStore.listNewestWaitingInbound).toHaveBeenCalledWith(expect.anything(), {
+      after: new Date("2026-12-07T12:00:00Z"),
+      before: at,
     });
   });
 
@@ -62,7 +74,7 @@ describe("rearmInbound", () => {
       { conversationId: "conv-b", inboundMessageId: "in-2" },
     ]);
 
-    expect(await rearmInbound(deps, { stop: cutoverAt, cutoverAt })).toEqual(ok(2));
+    expect(await rearmInbound(deps, cutoverAt(at, at))).toEqual(ok(2));
     expect(dispatcher.emit.mock.calls).toEqual([
       [
         [
@@ -93,7 +105,7 @@ describe("rearmInbound", () => {
     const refusal = { kind: "invalid_event" as const, event: "inbound/arrived", issues: "bad" };
     dispatcher.emit.mockResolvedValueOnce(err(refusal));
 
-    expect(await rearmInbound(deps, { stop: cutoverAt, cutoverAt })).toEqual(err(refusal));
+    expect(await rearmInbound(deps, cutoverAt(at, at))).toEqual(err(refusal));
     expect(dispatcher.emit).toHaveBeenCalledTimes(1);
   });
 
@@ -145,13 +157,13 @@ describe("rearmInbound", () => {
       await inboundAt(await newConversation(), bound);
       const inside = await inboundAt(await newConversation(), new Date(bound.getTime() + 1));
       // At the cutover row's time: outside the window, so it re-arms nothing.
-      await inboundAt(await newConversation(), cutoverAt);
+      await inboundAt(await newConversation(), at);
       const dispatcher = mock<Pick<Dispatcher, "emit">>();
       dispatcher.emit.mockResolvedValue(ok(undefined));
       const deps = { runInTx: tx, agentStore: store, dispatcher };
 
-      await rearmInbound(deps, { stop, cutoverAt });
-      await rearmInbound(deps, { stop, cutoverAt });
+      await rearmInbound(deps, cutoverAt(at, stop));
+      await rearmInbound(deps, cutoverAt(at, stop));
 
       const ids = dispatcher.emit.mock.calls.map(([events]) => events.map((event) => event.id));
       const once = [atStop, inside].sort().map((id) => [`inbound-arrived-${id}`]);

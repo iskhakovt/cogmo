@@ -30,16 +30,12 @@ export function writeGeneratedObject(
   mediaType: string,
   ctx: ToolCallContext | undefined,
 ): Promise<string> {
-  const opts = ctx !== undefined ? { signal: ctx.signal } : {};
-  if (ctx === undefined || ctx.turnId === null || ctx.attempt === null) {
-    return attachments.upload(data, mediaType, GENERATED_PREFIX, opts);
+  if (ctx === undefined) {
+    return attachments.upload(data, mediaType, GENERATED_PREFIX);
   }
-  return attachments.put(
-    turnObjectPrefix(ctx.turnId) + attemptKey(ctx.attempt),
-    data,
-    mediaType,
-    opts,
-  );
+  return attachments.put(turnObjectPrefix(ctx.turnId) + attemptKey(ctx.attempt), data, mediaType, {
+    signal: ctx.signal,
+  });
 }
 
 /** The prefix of every object the turn's calls wrote, ending in `/`. */

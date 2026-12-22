@@ -46,13 +46,11 @@ export type LlmProviderResolver = (model: string) => Promise<ResolvedLlm>;
  * Permanent provider-resolution failures — missing routing row, missing
  * secret, malformed `llm_providers` row, unknown adapter type. These are
  * all operator-fix-needed config errors, not transient infrastructure
- * problems, so the agent runtime should rewrap them as `NonRetriableError`
- * before letting Inngest see them. Using a dedicated subclass (rather than
- * a duck-typed marker on `Error`) keeps the producer/consumer contract
- * type-safe — `instanceof` is the discriminator.
+ * problems, which no retry clears: a caller matches on the class and reports
+ * them as a configuration failure (`auth` in a turn).
  *
  * Transient errors (DB blip, secret rotation race, network) keep the plain
- * `Error` shape so the existing retry path stays default.
+ * `Error` shape, for the caller's retry.
  */
 export class ProviderConfigError extends Error {
   override readonly name = "ProviderConfigError";
@@ -69,8 +67,7 @@ export interface DbResolverDeps {
  * one adapter per row, wraps in `FallbackLlmProvider`. Memoizes by model
  * string. Throws `ProviderConfigError` for permanent operator-fix-needed
  * failures (missing routing row, missing secret, malformed row); plain
- * `Error` for transient infrastructure problems. The agent runtime
- * rewraps the former as `NonRetriableError`.
+ * `Error` for transient infrastructure problems.
  */
 export function createDbProviderResolver(deps: DbResolverDeps): LlmProviderResolver {
   const cache = new Map<string, Promise<ResolvedLlm>>();

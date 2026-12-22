@@ -1,10 +1,10 @@
 import { err, ok } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
-import { buildInboundArrivedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
+import type { DefinedEvent, EventPublisher } from "../event-publisher.js";
+import { buildInboundArrivedEvent } from "../events.js";
 import type { CandidateEvent, Dispatcher } from "../flow/dispatcher.js";
 import { PublishRefusedError } from "../publisher.js";
 import type { DueRow, OwedEventStore, Refusal } from "../store/index.js";
@@ -72,6 +72,7 @@ function fakeStore(inboundIds: ReadonlyArray<string | null>) {
   });
   const store: OwedEventStore = {
     record: vi.fn(),
+    findRecorded: vi.fn(),
     listDue,
     settle,
     refuse,
@@ -91,7 +92,7 @@ function batchOf(events: Parameters<EventPublisher["send"]>[0]): DefinedEvent[] 
 }
 
 /** A publisher whose `send` runs `decide` on each batch's event ids. */
-function fakePublisher(decide: (ids: string[]) => Promise<unknown>) {
+function fakePublisher(decide: (ids: string[]) => Promise<void>) {
   const send = vi.fn((events: Parameters<EventPublisher["send"]>[0]) =>
     decide(batchOf(events).map((event) => event.id ?? "")),
   );

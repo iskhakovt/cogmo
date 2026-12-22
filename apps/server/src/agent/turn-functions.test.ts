@@ -3,7 +3,7 @@ import {
   buildInboundArrivedEvent,
   buildTurnResumeRequestedEvent,
   buildTurnWakeEvent,
-} from "../inngest/events.js";
+} from "../temporal/events.js";
 import { createRegistry } from "../temporal/flow/define.js";
 import { runId } from "../temporal/flow/dispatcher.js";
 import type { FlowEvent, FunctionFailedData } from "../temporal/flow/types.js";

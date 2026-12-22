@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { GatePrompt } from "../agent/pipeline/load-gate-prompt.js";
-import type { PipelineGatePendingData } from "../inngest/events.js";
+import type { PipelineGatePendingData } from "../temporal/events.js";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
 import type { ChannelActions } from "./channel-actions.js";
 import {

@@ -1,0 +1,1 @@
+The steps that re-arm unfinished work at a cutover can run again under a later one. They abandon held chat turns and queue their messages again, restart a pipeline stage whose turn was held, move parked gates to a new waiter, and re-arm cooldowns, recorded settlements and scheduled fires. A boot that another has overtaken stops before it writes.

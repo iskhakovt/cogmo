@@ -27,9 +27,13 @@ export type RecordOutcome =
   /** Recorded before and refused, waiting for an operator; the record leaves it as it is. */
   | { kind: "refused"; eventId: string; reason: OwedEventRefusal };
 
+/** A recorded event by its state, whatever its payload. */
+export type RecordedEvent =
+  { kind: "owed" } | { kind: "refused"; eventId: string; reason: OwedEventRefusal };
+
 /** The refused outcomes of a `record`, for the owing use case to log once its transaction commits. */
 export function refusedOf(
-  outcomes: ReadonlyArray<RecordOutcome>,
+  outcomes: ReadonlyArray<RecordOutcome | RecordedEvent>,
 ): Array<{ eventId: string; reason: OwedEventRefusal }> {
   return outcomes.flatMap((outcome) =>
     match(outcome)
@@ -74,6 +78,11 @@ export interface OwedEventStore {
    * id already recorded with another payload: both are bugs in the emitter.
    */
   record(tx: Transaction, events: ReadonlyArray<OwedEvent>): Promise<ReadonlyArray<RecordOutcome>>;
+  /** How each of `eventIds` is recorded, pending or refused, by its id; an id no row holds is absent. */
+  findRecorded(
+    tx: Transaction,
+    eventIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, RecordedEvent>>;
   /** Up to `limit` pending rows with an id past `afterId`, oldest id first. */
   listDue(
     tx: Transaction,
@@ -156,6 +165,24 @@ export class DrizzleOwedEventStore implements OwedEventStore {
         })
         .exhaustive();
     });
+  }
+
+  async findRecorded(
+    tx: Transaction,
+    eventIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, RecordedEvent>> {
+    if (eventIds.length === 0) return new Map();
+    const rows = await tx
+      .select({ eventId: owedEvents.eventId, reason: owedEvents.refusalReason })
+      .from(owedEvents)
+      .where(inArray(owedEvents.eventId, [...eventIds]));
+    return new Map(
+      // chk_owed_events_refusal sets the reason on the refused rows and no other.
+      rows.map(({ eventId, reason }): [string, RecordedEvent] => [
+        eventId,
+        reason === null ? { kind: "owed" } : { kind: "refused", eventId, reason },
+      ]),
+    );
   }
 
   async listDue(

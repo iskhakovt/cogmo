@@ -2946,6 +2946,30 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
     });
   });
 
+  it("a teardown whose fence refuses from the start touches neither the proxy nor the daemon", async () => {
+    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const { docker, order } = objectDaemon([]);
+    await tx((trx) => store.insertNetwork(trx, objectRow("net-task", inst.id)));
+    const proxy = mock<CogmoSocketProxy>();
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: inst.id,
+      proxy,
+    });
+    const lost = new Error("the task is another run's");
+    const refuse = () => Promise.reject(lost);
+
+    await expect(sandbox.deleteByTaskId(TASK_ID, { runInTx: refuse, check: refuse })).rejects.toBe(
+      lost,
+    );
+
+    expect(proxy.unregisterTask).not.toHaveBeenCalled();
+    expect(order).toEqual([]);
+  });
+
   it("reconcile removes the networks and volumes labelled with another open instance and reaps their rows", async () => {
     const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));

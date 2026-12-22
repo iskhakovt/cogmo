@@ -15,7 +15,7 @@ import { announceTaskFailure } from "../agent/coding/announce-task-failure.js";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import { createLogger } from "../logger.js";
 import { FLOW_CAPS } from "../temporal/flow/dispatcher.js";
-import { createDualPublisher } from "../temporal/publisher.js";
+import { createPublisher } from "../temporal/publisher.js";
 import {
   type FlowHarness,
   readableHistory,
@@ -136,17 +136,14 @@ afterAll(async () => {
   await flow?.close();
 });
 
-/** The announcer's activity, sending through the publisher both engines share. */
+/** The announcer's activity, sending through the publisher. */
 function announce(taskId: string) {
   codingStore.getTask.mockResolvedValue(taskRow(taskId));
   return announceTaskFailure(
     {
       runInTx: fakeRunInTx,
       store: codingStore,
-      publisher: createDualPublisher({
-        inngest: { send: async () => ({ ids: [] }) },
-        dispatcher: flow.dispatcher,
-      }),
+      publisher: createPublisher({ dispatcher: flow.dispatcher }),
     },
     { taskId, reason: "presubmit_refused" },
   );

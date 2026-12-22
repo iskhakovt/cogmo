@@ -6,8 +6,8 @@
 
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import { parsePipelineGateKey } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { parsePipelineGateKey } from "../../temporal/events.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import type { PipelineRunStore } from "./store/index.js";
 

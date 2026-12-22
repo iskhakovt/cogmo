@@ -1,9 +1,9 @@
 /**
  * What an execute run reads from the row on a skills-repo fix pass, inside
- * the step body that uses it (design/coding-delegation.md → Skills-repo
+ * the activity that uses it (design/coding-delegation.md → Skills-repo
  * pre-submit → The fix pass): the findings and budget its prompt carries.
- * Never in the bare body, since the next verify run rewrites the verdict
- * while this run's later boundaries still replay.
+ * It is not handed from one activity to another, since the next verify run
+ * rewrites the verdict and the findings are text history must not hold.
  */
 
 import type { FixContext } from "./backend.js";

@@ -1,11 +1,10 @@
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
-import type { ToolDefinition } from "../../llm/types.js";
 import type { MemoryProvider } from "../../memory/provider.js";
 import type { SkillRunner } from "../../skills/runner.js";
 import { createSkillsService } from "../../skills/skills-service.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
@@ -14,7 +13,6 @@ import type { CoreMemoryScope } from "../core-memory/scope.js";
 import type { FileWorkspace } from "../files.js";
 import { createPipelinesService } from "../pipeline/pipelines-service.js";
 import type { PipelineRunStore, PipelineStore } from "../pipeline/store/index.js";
-import { PIPELINE_TOOL_NAMES } from "../pipeline/tools.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import type { Service } from "../service.js";
 import type { AgentStore, Profile } from "../store/index.js";
@@ -51,8 +49,8 @@ export interface ChatTurnServiceArgs {
   coreMemoryScope: CoreMemoryScope;
   /** The turn snapshot's model, which the pipeline compiler runs on. */
   model: string;
-  /** The turn's offered tools, which a pipeline stage's tool-globs are validated against. */
-  toolDefs: ReadonlyArray<ToolDefinition>;
+  /** The turn's tools a pipeline stage may use, which a stage's tool-globs are validated against. */
+  stageTools: ReadonlyArray<string>;
   /** Where `memory.stageRetain` writes its row (`RetainWriter`). */
   retainWriter: RetainWriter;
 }
@@ -60,8 +58,8 @@ export interface ChatTurnServiceArgs {
 /**
  * The scoped `Service` a turn's tools run against, with every namespace a chat
  * turn exposes; a pipeline stage's turn defines, activates and starts no
- * pipeline (design/pipelines.md → Safety). Bare body, on every invocation: services hold handlers,
- * not state.
+ * pipeline (design/pipelines.md → Safety). Each activity builds its own:
+ * services hold handlers, not state.
  */
 export async function buildChatTurnService(
   deps: ChatTurnServiceDeps,
@@ -72,7 +70,7 @@ export async function buildChatTurnService(
   const skillsService = deps.skillRunner
     ? createSkillsService({
         runner: deps.skillRunner,
-        inngest: deps.publisher,
+        publisher: deps.publisher,
         conversationId,
         origin: { userId, profileId },
       })
@@ -89,11 +87,9 @@ export async function buildChatTurnService(
     defaultTimezone: deps.userTimezone,
   });
   // Pipelines service compiles on the conversation's current model and
-  // validates stage tool-globs against this turn's composed tool list,
-  // so a definition can't allowlist a tool the profile can't see. The
-  // pipeline tools themselves are excluded — a run defining/activating
-  // pipelines mid-run is a self-modification surface the
-  // preview/confirm gate exists to prevent.
+  // validates stage tool-globs against the tools of this turn a stage may
+  // use, so a definition can't allowlist a tool the profile can't see or a
+  // stage would be refused.
   const pipelineStore = match(args.batchSource)
     .with("user", "scheduled", () => deps.pipelineStore)
     .with("pipeline", () => undefined)
@@ -106,9 +102,7 @@ export async function buildChatTurnService(
         resolveProvider: deps.resolveProvider,
         model: args.model,
         validation: {
-          availableTools: args.toolDefs
-            .map((d) => d.name)
-            .filter((name) => !PIPELINE_TOOL_NAMES.includes(name)),
+          availableTools: args.stageTools,
           knownEventSources: [],
         },
         ...(deps.pipelineRunStore !== undefined && {

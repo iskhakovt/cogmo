@@ -16,7 +16,7 @@ import {
   buildPipelineGateSettledEvent,
   buildPipelineGateTapEvent,
   pipelineGateKey,
-} from "../../inngest/events.js";
+} from "../../temporal/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import { laneStateQuery } from "../../temporal/flow/messages.js";
 import {

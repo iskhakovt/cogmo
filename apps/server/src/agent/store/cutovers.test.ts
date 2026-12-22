@@ -116,6 +116,13 @@ describe("DrizzleCutoverStore", () => {
     });
   });
 
+  it("shareCutoverStatus reads the row's status", async () => {
+    const { id } = await tx((trx) => store.insertOrReadCutover(trx, "inngest_to_temporal"));
+    expect(await tx((trx) => store.shareCutoverStatus(trx, id))).toBe("rearming");
+    await tx((trx) => store.completeCutover(trx, id));
+    expect(await tx((trx) => store.shareCutoverStatus(trx, id))).toBe("done");
+  });
+
   describe("findCutoverStop", () => {
     it("is null on a database with no inbound and no message", async () => {
       expect(await tx((trx) => store.findCutoverStop(trx, at("2026-12-08T12:00:00Z")))).toBeNull();

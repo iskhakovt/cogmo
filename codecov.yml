@@ -42,7 +42,7 @@ ignore:
   - "**/src/test/**"
   - "**/store/schema.ts"
   - "**/types.ts"
-  - "**/inngest/events.ts"
+  - "**/temporal/events.ts"
   - "**/migrations/**"
   - "**/scripts/**"
   - "**/dev/**"

@@ -4,11 +4,12 @@
  */
 
 import { match, P } from "ts-pattern";
-import type { TurnBatchSource } from "./store/turns.js";
-import type { ToolSpec } from "./tools.js";
+import type { ToolRegistry, ToolSpec } from "./tools.js";
 
-/** Who started the turn: `turns.batch_source`, never message content. */
-export type TurnSource = TurnBatchSource;
+/** The values of `turns.batch_source`: who started the turn, never read from message content. */
+export const TURN_SOURCES = ["user", "scheduled", "pipeline"] as const;
+
+export type TurnSource = (typeof TURN_SOURCES)[number];
 
 export interface TurnAuthority {
   kind: "turn";
@@ -19,7 +20,7 @@ export type ToolVerdict =
   | { kind: "allowed" }
   | { kind: "refused"; reason: "needs_user_turn"; source: Exclude<TurnSource, "user"> };
 
-export function turnAuthorityOf(turn: { batchSource: TurnBatchSource }): TurnAuthority {
+export function turnAuthorityOf(turn: { batchSource: TurnSource }): TurnAuthority {
   return { kind: "turn", source: turn.batchSource };
 }
 
@@ -34,6 +35,20 @@ export function authorize(authority: TurnAuthority, spec: Pick<ToolSpec, "requir
       source,
     }))
     .exhaustive();
+}
+
+/** The turn's source and the tools of `tools` it is refused, as its turn context names them. */
+export function refusalsOf(
+  authority: TurnAuthority,
+  tools: ToolRegistry,
+): { source: TurnSource; refusedTools: string[] } {
+  return {
+    source: authority.source,
+    refusedTools: tools
+      .snapshot()
+      .filter((spec) => authorize(authority, spec).kind === "refused")
+      .map((spec) => spec.name),
+  };
 }
 
 /** What the model reads for a refused call. */

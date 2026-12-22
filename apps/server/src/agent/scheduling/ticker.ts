@@ -32,8 +32,8 @@
 import { Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
-import { buildScheduledTaskFireEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import { defineFunction } from "../../temporal/flow/define.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";

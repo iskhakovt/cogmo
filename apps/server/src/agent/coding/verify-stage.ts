@@ -11,12 +11,12 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
+import { logger } from "../../logger.js";
+import type { SandboxClient, SandboxSessionState } from "../../sandbox/index.js";
 import {
   buildCodingTaskFailedEvent,
   buildCodingTaskVerifyCompleteEvent,
-} from "../../inngest/events.js";
-import { logger } from "../../logger.js";
-import type { SandboxClient, SandboxSessionState } from "../../sandbox/index.js";
+} from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import { loadTaskAndRepo, type TaskStoreDeps } from "./coding-run.js";
 import {

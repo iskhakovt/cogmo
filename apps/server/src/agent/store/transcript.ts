@@ -331,7 +331,7 @@ export interface TranscriptStore {
    * Append a summary, or recover the existing row when this
    * (conversationId, throughMessageId) pair was already written.
    *
-   * The pair is the idempotency key for the Inngest step that writes it: a
+   * The pair is the idempotency key for the activity that writes it: a
    * retry that re-runs a committed insert lands on the conflict arm rather
    * than appending a second row for the same span. `kind` reports which arm
    * ran, so a caller can tell a fresh compaction from a replayed one.

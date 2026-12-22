@@ -6,7 +6,7 @@
 
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildCodingTaskStartEvent } from "../inngest/events.js";
+import { buildCodingTaskStartEvent } from "../temporal/events.js";
 import { FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import { type FlowHarness, recordHistory, startFlowHarness } from "../temporal/test/harness.js";
 import type { CodingProgressActivities } from "./coding-progress.js";

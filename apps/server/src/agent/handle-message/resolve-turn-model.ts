@@ -1,4 +1,3 @@
-import { NonRetriableError } from "inngest";
 import {
   type AttachmentBudget,
   type AttachmentLimits,
@@ -6,34 +5,9 @@ import {
 } from "../../llm/attachment-limits.js";
 import { computeBudget, type ResolvedLimits, resolveLimits } from "../../llm/models.js";
 import type { LlmProvider } from "../../llm/provider.js";
-import { MAX_VIEW_BYTES, viewBytesFor } from "../../llm/request-size.js";
-import {
-  type LlmProviderResolver,
-  ProviderConfigError,
-  type ResolvedLlm,
-} from "../../llm/resolver.js";
-import { type CompactionPolicy, compactionPolicy, uncappedCompactionPolicy } from "../context.js";
-import type { StepRunner } from "../loop.js";
-
-/**
- * Resolve a provider, rewrapping permanent config errors as
- * `NonRetriableError`. Transient errors (DB blip, network) keep their plain
- * shape. A preparation returns the `auth` failure its recorder read from a
- * config error (`provider-failure.ts`), whatever the error it is thrown as.
- */
-export async function resolveOrFail(
-  resolveProvider: LlmProviderResolver,
-  model: string,
-): Promise<ResolvedLlm> {
-  try {
-    return await resolveProvider(model);
-  } catch (err) {
-    if (err instanceof ProviderConfigError) {
-      throw new NonRetriableError(err.message, { cause: err });
-    }
-    throw err;
-  }
-}
+import { viewBytesFor } from "../../llm/request-size.js";
+import type { LlmProviderResolver } from "../../llm/resolver.js";
+import { type CompactionPolicy, compactionPolicy } from "../context.js";
 
 export interface TurnModel {
   model: string;
@@ -43,32 +17,19 @@ export interface TurnModel {
   budget: number;
   /** The turn's frozen compaction policy; its summarization fork carries its own clearing intent. */
   compaction: CompactionPolicy;
-  /**
-   * What the view's attachments may weigh; null when the run's
-   * `freeze-model-limits` memo predates attachment limits, which fixes no
-   * cutoff.
-   */
-  attachmentBudget: AttachmentBudget | null;
+  /** What the view's attachments may weigh. */
+  attachmentBudget: AttachmentBudget;
   /** The size trigger's cap: the route's request cap less the wire overhead. */
   maxViewBytes: number;
 }
 
-/**
- * The model's limits, its route's attachment limits and the turn's compaction
- * policy, as `freeze-model-limits` memoizes them.
- */
+/** The model's limits, its route's attachment limits and the turn's compaction policy. */
 export interface FrozenLimits extends ResolvedLimits {
-  /** Absent in a memo written before attachment limits. */
-  attachments?: AttachmentLimits;
-  /** Absent in an older memo, whose run keeps the uncapped policy it planned on. */
-  compaction?: CompactionPolicy;
+  attachments: AttachmentLimits;
+  compaction: CompactionPolicy;
 }
 
-/**
- * Resolve `model`'s limits, its route's attachment limits and the compaction
- * policy they give: the body of `freeze-model-limits`, in chat and stage turns
- * alike.
- */
+/** Resolve `model`'s limits, its route's attachment limits and the compaction policy they give. */
 export function freezeLimits(
   model: string,
   provider: Pick<LlmProvider, "attachmentLimits">,
@@ -86,47 +47,28 @@ export function freezeLimits(
 export function limitsPolicy(limits: FrozenLimits): {
   budget: number;
   compaction: CompactionPolicy;
-  attachmentBudget: AttachmentBudget | null;
+  attachmentBudget: AttachmentBudget;
   maxViewBytes: number;
 } {
-  const budget = computeBudget(limits);
   return {
-    budget,
-    compaction: limits.compaction ?? uncappedCompactionPolicy(budget),
-    attachmentBudget: limits.attachments ? attachmentBudget(limits.attachments) : null,
-    maxViewBytes: limits.attachments
-      ? viewBytesFor(limits.attachments.requestBytes)
-      : MAX_VIEW_BYTES,
+    budget: computeBudget(limits),
+    compaction: limits.compaction,
+    attachmentBudget: attachmentBudget(limits.attachments),
+    maxViewBytes: viewBytesFor(limits.attachments.requestBytes),
   };
 }
 
 /**
- * The turn's provider and its frozen limits.
- *
- * Per-turn provider dispatch — the snapshot's model determines which
- * adapter (Anthropic, xAI via OpenAI-compat, etc.) handles the chat,
- * streaming, and token-counting calls. Resolved outside any `step.run`
- * because the resolver returns an `LlmProvider` instance that isn't
- * JSON-serializable; the production resolver caches by model, so this is
- * one DB read + one AES decrypt the first time a model is seen, then a Map
- * lookup for the rest of the process. `resolveOrFail` rewraps permanent
- * config errors (no routing row, no secret, malformed `llm_providers` row).
- * See design/providers.md → Provider dispatch.
- *
- * Step: `freeze-model-limits`.
+ * The turn's provider and its frozen limits. The snapshot's model picks the
+ * adapter that streams and counts tokens; the resolver caches by model
+ * (design/providers.md → Provider dispatch). Limits resolve in layers: row
+ * override, LiteLLM catalog, conservative default.
  */
 export async function resolveTurnModel(
-  stepRun: StepRunner,
   resolveProvider: LlmProviderResolver,
   model: string,
 ): Promise<TurnModel> {
-  const { provider, limits: rowLimits } = await resolveOrFail(resolveProvider, model);
-  // Layered limits: row override → LiteLLM catalog → conservative
-  // default. Durable: a catalog refresh landing between invocations
-  // swaps the in-process catalog, and the budget and compaction policy
-  // decide which compaction steps the run plans.
-  const limits = await stepRun("freeze-model-limits", async () =>
-    freezeLimits(model, provider, rowLimits),
-  );
+  const { provider, limits: rowLimits } = await resolveProvider(model);
+  const limits = freezeLimits(model, provider, rowLimits);
   return { model, provider, limits, ...limitsPolicy(limits) };
 }

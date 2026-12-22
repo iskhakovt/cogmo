@@ -6,12 +6,7 @@
  * the stages they need. See `src/main.ts` for the dispatch.
  */
 
-import {
-  checkInngestAuth,
-  checkS3Bucket,
-  independentProbeContext,
-  runBootChecks,
-} from "./boot/checks.js";
+import { checkS3Bucket, independentProbeContext, runBootChecks } from "./boot/checks.js";
 import { bootstrapCore } from "./boot/core.js";
 import { verifyHindsight } from "./boot/memory.js";
 import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
@@ -21,7 +16,6 @@ import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps, ServeCoreDeps } from "./boot/stages.js";
 import { connectOrchestration, createOrchestration, temporalTarget } from "./boot/temporal.js";
 import { env } from "./env.js";
-import { inngest } from "./inngest/index.js";
 import { logger } from "./logger.js";
 import type { TemporalConnection } from "./temporal/client.js";
 
@@ -34,8 +28,8 @@ export type { BootstrapOptions } from "./boot/stages.js";
 /**
  * Probe the dependencies `cogmo serve` needs before it takes traffic, and
  * return the Temporal connection its check opened. Runs in `bootstrap`, not
- * `bootstrapCore`, so one-shot CLIs neither wait on dependencies they may
- * never touch nor need Inngest keys.
+ * `bootstrapCore`, so one-shot CLIs don't wait on dependencies they may never
+ * touch.
  */
 async function verifyDependencies(core: CoreDeps): Promise<TemporalConnection> {
   const checked: { temporal: TemporalConnection | null } = { temporal: null };
@@ -44,16 +38,6 @@ async function verifyDependencies(core: CoreDeps): Promise<TemporalConnection> {
       (context) =>
         checkS3Bucket(core.s3Client, { bucket: env.S3_BUCKET, region: env.S3_REGION }, context),
       (context) => verifyHindsight(core, context),
-      (context) =>
-        checkInngestAuth(
-          { fetch, ...context },
-          {
-            baseUrl: env.INNGEST_BASE_URL,
-            dev: env.INNGEST_DEV,
-            eventKey: env.INNGEST_EVENT_KEY,
-            signingKey: env.INNGEST_SIGNING_KEY,
-          },
-        ),
       async (context) => {
         checked.temporal = await connectOrchestration(temporalTarget(), context);
       },
@@ -126,15 +110,13 @@ async function bootstrapStages(
   });
 
   // Spread every stage so any field added to a stage interface flows
-  // through to callers without touching the aggregate. `inngest`,
-  // `skillRunner` and `orchestration` are added explicitly because they're
-  // not on any stage shape (the inngest client is a module-level singleton;
-  // the skill runner and the orchestration return from their own factories).
+  // through to callers without touching the aggregate. `skillRunner` and
+  // `orchestration` are added explicitly because they're not on any stage
+  // shape: each returns from its own factory.
   return {
     ...core,
     ...sandbox,
     ...runtime,
-    inngest,
     skillRunner,
     egressListener,
     orchestration,

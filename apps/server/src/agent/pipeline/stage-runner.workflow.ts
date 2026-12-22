@@ -370,6 +370,9 @@ async function openTurn(stage: Stage, waits: number): Promise<StageOpening> {
         await sleep(limits.heldPollMs);
         return openStage(stage, waits + 1);
       })
+      .with({ kind: "ran", value: { value: { kind: "spent" } } }, async () =>
+        owes({ kind: "nothing", outcome: "stale" }),
+      )
       // The run moved between the load and the open. Counted, so the loop is bounded.
       .with({ kind: "ran", value: { value: { kind: "stale" } } }, async () =>
         waits >= limits.heldWaits

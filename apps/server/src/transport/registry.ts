@@ -6,12 +6,12 @@ import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflect
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
-import type { EventPublisher } from "../inngest/durable.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import type { BoundaryConfig } from "./adapter-module.js";
@@ -151,7 +151,7 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.mcpRegistry && { mcpRegistry: deps.mcpRegistry }),
       ...(deps.triggerReflection && { triggerReflection: deps.triggerReflection }),
       ...(deps.compactConversation && { compactConversation: deps.compactConversation }),
-      inngest: deps.publisher,
+      publisher: deps.publisher,
       owedEvents: deps.owedEvents,
       owedRelay: deps.owedRelay,
       attachments: deps.attachments,

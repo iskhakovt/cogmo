@@ -1,6 +1,5 @@
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
-import type { Durable } from "../../inngest/durable.js";
 import type { ToolDefinition } from "../../llm/types.js";
 import { promptPrefixViolations } from "../../metrics.js";
 import type { LoadedSystemPrompt } from "../conversation/load-system-prompt.js";
@@ -23,6 +22,7 @@ import {
   newMemories,
   replaceTurnContext,
   shownMemories,
+  type TurnContextAuthority,
 } from "../turn-context.js";
 import type { TurnSystemPromptArgs } from "./freeze-turn-inputs.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
@@ -32,7 +32,7 @@ export interface FinalizeTurnContextArgs {
   /** The compacted view, the turn's message led by its provisional turn context. */
   compacted: TranscriptView;
   provisionalTurnContext: string;
-  /** The rows `load-turn-transcript` loaded. */
+  /** The rows the turn loaded. */
   transcript: TurnTranscript;
   /** The history as sent, and the attachment cutoff an epoch the turn opens stores. */
   view: TurnView;
@@ -51,6 +51,7 @@ export interface FinalizeTurnContextArgs {
   recalledMemories: ReadonlyArray<string>;
   handledAt: Date;
   voiceMode: boolean;
+  authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
   timezone: string;
   turnLogger: Logger;
@@ -72,12 +73,8 @@ export interface FinalizedTurnContext {
  * compacted view, and open the turn's transcript on them. An epoch opened on a
  * violated head check counts `cogmo.prompt.prefix_violations{site: "turn"}`
  * and warns, once: only the attempt whose insert stored the snapshot does.
- *
- * Steps, in order: `open-system-prompt-epoch` (unless the turn continues its
- * epoch), `render-turn-context`.
  */
 export async function finalizeTurnContext(
-  step: Pick<Durable, "run">,
   deps: SystemPromptDeps,
   args: FinalizeTurnContextArgs,
 ): Promise<FinalizedTurnContext> {
@@ -95,24 +92,7 @@ export async function finalizeTurnContext(
   const epoch =
     continuing !== null && continuing.historyStart === epochStart && !args.rewroteView
       ? continuing
-      : await step.run("open-system-prompt-epoch", async () => {
-          const opened = await openSystemPromptEpoch(deps, {
-            ...args.systemPromptArgs,
-            openedBy: turn.id,
-            historyStart: epochStart,
-            attachmentCutoff: args.view.cutoff.cutoff,
-            reason: epochReason(args.loadedSystemPrompt.snapshot, {
-              configDigest: args.loadedSystemPrompt.configDigest,
-              loadedStart: historyStart(turnHistory.messageIds, null),
-              epochStart,
-              compacted: args.rewroteView,
-              cutoff: args.view.cutoff,
-              head: args.head,
-            }),
-          });
-          reportViolation(opened.kind, args.head, args.turnLogger);
-          return opened.epoch;
-        });
+      : await openEpoch(deps, args, epochStart);
   const opensEpoch = epoch.openedBy === turn.id;
   const historyMessages = opensEpoch
     ? stripThinkingBefore(compacted.messages, turnPosition)
@@ -132,24 +112,23 @@ export async function finalizeTurnContext(
         args.loadedSystemPrompt.coreMemoryChanges,
         announcedInView(earlierInView, sentHistory),
       );
-  const renderedTurnContext = await step.run("render-turn-context", () =>
-    storeTurnContext(
-      { runInTx: deps.runInTx, agentStore: deps.agentStore },
-      {
-        messageId: turn.id,
-        handledAt: args.handledAt,
-        timezone: args.timezone,
-        context: {
-          recalledMemories: newMemories(
-            args.recalledMemories,
-            shownMemories(earlierInView, sentHistory),
-          ),
-          voiceMode: args.voiceMode,
-          channelTypes: args.loadedSystemPrompt.channelTypes,
-        },
-        coreMemoryUpdates: { scope: args.coreMemoryScope, blocks: announced },
+  const renderedTurnContext = await storeTurnContext(
+    { runInTx: deps.runInTx, agentStore: deps.agentStore },
+    {
+      messageId: turn.id,
+      handledAt: args.handledAt,
+      timezone: args.timezone,
+      context: {
+        recalledMemories: newMemories(
+          args.recalledMemories,
+          shownMemories(earlierInView, sentHistory),
+        ),
+        voiceMode: args.voiceMode,
+        channelTypes: args.loadedSystemPrompt.channelTypes,
+        authority: args.authority,
       },
-    ),
+      coreMemoryUpdates: { scope: args.coreMemoryScope, blocks: announced },
+    },
   );
 
   return {
@@ -163,6 +142,31 @@ export async function finalizeTurnContext(
       args.turnLogger,
     ),
   };
+}
+
+/** Open an epoch over the compacted view, reporting the head check that called for it. */
+async function openEpoch(
+  deps: SystemPromptDeps,
+  args: FinalizeTurnContextArgs,
+  epochStart: string,
+): Promise<EpochSnapshot> {
+  const { loadedSystemPrompt, transcript, view, head } = args;
+  const opened = await openSystemPromptEpoch(deps, {
+    ...args.systemPromptArgs,
+    openedBy: transcript.turn.id,
+    historyStart: epochStart,
+    attachmentCutoff: view.cutoff.cutoff,
+    reason: epochReason(loadedSystemPrompt.snapshot, {
+      configDigest: loadedSystemPrompt.configDigest,
+      loadedStart: historyStart(transcript.history.messageIds, null),
+      epochStart,
+      compacted: args.rewroteView,
+      cutoff: view.cutoff,
+      head,
+    }),
+  });
+  reportViolation(opened.kind, head, args.turnLogger);
+  return opened.epoch;
 }
 
 /**

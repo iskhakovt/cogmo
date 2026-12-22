@@ -7,7 +7,7 @@ import {
   buildTurnResumeRequestedEvent,
   buildTurnSettledEvent,
   buildTurnWakeEvent,
-} from "../../inngest/events.js";
+} from "../events.js";
 import { OWED_EVENT_TYPES, type OwedEvent, type OwedEventBody, OwedEventSchema } from "./events.js";
 
 /** An owed event's name and data, variant by variant. */

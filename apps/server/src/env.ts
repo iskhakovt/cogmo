@@ -34,13 +34,7 @@ export function defaultSkillsImage(): string {
 // Apply _FILE convention for Docker secrets before Zod validation.
 // Only specific vars support this — not a global wrapper.
 const resolved: Record<string, string | undefined> = { ...process.env };
-for (const name of [
-  "COGMO_MASTER_KEY",
-  "DATABASE_URL",
-  "HINDSIGHT_API_KEY",
-  "INNGEST_EVENT_KEY",
-  "INNGEST_SIGNING_KEY",
-]) {
+for (const name of ["COGMO_MASTER_KEY", "DATABASE_URL", "HINDSIGHT_API_KEY"]) {
   const val = resolveEnvFile(process.env, name);
   if (val !== undefined) resolved[name] = val;
 }
@@ -91,6 +85,15 @@ export const ResumePolicySchema = z
 export const TurnBusyPolicySchema = z.enum(["queue", "interrupt"]).default("queue");
 
 export type TurnBusyPolicy = z.output<typeof TurnBusyPolicySchema>;
+
+/**
+ * A flag, on for `true` or `1`. Not `z.coerce.boolean()`, which takes any
+ * non-empty string, `false` and `0` included, as true.
+ */
+const EnvFlagSchema = z
+  .string()
+  .optional()
+  .transform((v) => v === "true" || v === "1");
 
 /**
  * A service base URL without `user:password@` — credentials go in the
@@ -170,8 +173,6 @@ export const env = createEnv({
      * ~1500 tokens regardless of the cap.
      */
     HINDSIGHT_RECALL_MAX_QUERY_TOKENS: z.coerce.number().int().positive().default(500),
-    INNGEST_MODE: z.enum(["connect", "serve"]).default("connect"),
-    INNGEST_SERVE_PORT: z.coerce.number().default(3000),
     /**
      * Web UI bind host. Default `0.0.0.0` (container convention — required for
      * published ports / orchestrator probes). The security boundary is the
@@ -208,13 +209,9 @@ export const env = createEnv({
      * Dev escape hatch: drop the `__Host-` prefix + `Secure` so the session
      * cookie works on plain `http://localhost` (Chrome/Safari reject
      * `__Host-`+`Secure` there). Local dev only — prod leaves this unset for the
-     * hardened cookie. Same `"true" | "1"` semantics as `INNGEST_DEV` (no
-     * `z.coerce`).
+     * hardened cookie.
      */
-    WEB_INSECURE_COOKIES: z
-      .string()
-      .optional()
-      .transform((v) => v === "true" || v === "1"),
+    WEB_INSECURE_COOKIES: EnvFlagSchema,
     /**
      * Dev escape hatch for the SSE chat stream. When the SPA is served by the
      * Vite dev server on a different origin than the API, its EventSource hits
@@ -226,23 +223,6 @@ export const env = createEnv({
      * the SPA same-origin and leaves this unset (no CORS, locked down).
      */
     WEB_DEV_ALLOW_ORIGIN: z.string().url().optional(),
-    // `z.coerce.boolean()` is JS-truthy on any non-empty string —
-    // `INNGEST_DEV=false` or `INNGEST_DEV=0` would both come out `true`,
-    // which would force Dev mode in production and disable the SDK's
-    // Cloud-mode signature verification. Match the explicit "true" / "1"
-    // semantics the original raw-`process.env` check used.
-    INNGEST_DEV: z
-      .string()
-      .optional()
-      .transform((v) => v === "true" || v === "1"),
-    /**
-     * Keys the self-hosted server was started with. Optional only for
-     * `INNGEST_DEV`; `cogmo serve` refuses to start without both
-     * (`checkInngestAuth`).
-     */
-    INNGEST_EVENT_KEY: z.string().optional(),
-    INNGEST_SIGNING_KEY: z.string().optional(),
-    INNGEST_BASE_URL: ServiceUrlSchema,
     /** The Temporal frontend's gRPC address (design/orchestration-temporal.md → Deployment). */
     TEMPORAL_ADDRESS: ServiceAddressSchema,
     /**
@@ -295,14 +275,9 @@ export const env = createEnv({
      * the AWS S3 Encryption Client convention. If you need to keep
      * file names secret, choose non-revealing names. Cost: master-key
      * rotation still requires re-encrypting every existing object, and
-     * the bucket loses direct-browser-serve. Off by default. Same
-     * `"true" | "1"` semantics as `INNGEST_DEV` — see that comment for
-     * why we don't `z.coerce`.
+     * the bucket loses direct-browser-serve. Off by default.
      */
-    S3_CLIENT_ENCRYPT: z
-      .string()
-      .optional()
-      .transform((v) => v === "true" || v === "1"),
+    S3_CLIENT_ENCRYPT: EnvFlagSchema,
     SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().default(60),
     DEBOUNCE_IDLE_SECONDS: z.coerce.number().default(3),
     DEBOUNCE_MAXWAIT_SECONDS: z.coerce.number().default(30),
@@ -422,13 +397,9 @@ export const env = createEnv({
      * Lets the Local-Docker sandbox start on a Docker daemon running as root
      * (the task containers' or the proxy's), which it otherwise refuses: a
      * container that escapes such a daemon reaches host root
-     * (design/sandbox.md → Runtime). Same `"true" | "1"` semantics as
-     * `INNGEST_DEV`.
+     * (design/sandbox.md → Runtime).
      */
-    SANDBOX_ALLOW_ROOTFUL_DAEMON: z
-      .string()
-      .optional()
-      .transform((v) => v === "true" || v === "1"),
+    SANDBOX_ALLOW_ROOTFUL_DAEMON: EnvFlagSchema,
     /**
      * Host root for per-task git-askpass material. Each task gets
      * `${SANDBOX_ASKPASS_DIR}/<task-id>/` provisioned with a helper script,

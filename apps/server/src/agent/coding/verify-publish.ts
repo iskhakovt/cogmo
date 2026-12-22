@@ -10,14 +10,14 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
+import { logger } from "../../logger.js";
+import { askpassMaterialsFor } from "../../sandbox/askpass.js";
+import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
 import {
   buildCodingTaskFailedEvent,
   buildCodingTaskPrOpenedEvent,
   buildCodingTaskPushedEvent,
-} from "../../inngest/events.js";
-import { logger } from "../../logger.js";
-import { askpassMaterialsFor } from "../../sandbox/askpass.js";
-import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
+} from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import { describeError } from "../../util/describe-error.js";
 import { loadTaskAndRepo } from "./coding-run.js";

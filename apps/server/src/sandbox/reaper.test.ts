@@ -1078,9 +1078,8 @@ describe("runReap — the next tick after a failure", () => {
 });
 
 describe("runReap — concurrent invocation", () => {
-  // Production guarantee: Inngest's singleton-by-name semantics on the
-  // cron function id `sandbox-reaper` (see reaper.ts:223) prevent two
-  // ticks from overlapping. The reaper itself takes no DB advisory lock
+  // Production guarantee: the `sandbox-reaper` Schedule's overlap policy
+  // prevents two ticks from overlapping. The reaper itself takes no DB advisory lock
   // — its concurrency safety relies on that scheduler property.
   //
   // These tests pin the *post-interleave* contract: if two `runReap`
@@ -1131,7 +1130,7 @@ describe("runReap — concurrent invocation", () => {
     // Sequential, not interleaved: the second call starts cleanly after
     // the first has committed its terminal `reaped` row. This is the
     // "next cron tick" scenario — the production-realistic flow given
-    // Inngest's singleton-by-name. Must be a complete no-op.
+    // the Schedule's overlap policy. Must be a complete no-op.
     const { docker, killCalls } = fakeDocker({
       containers: [{ Id: "c-seq", Created: LONG_AGO, Labels: labels() }],
     });

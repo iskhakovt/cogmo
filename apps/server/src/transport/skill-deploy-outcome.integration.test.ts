@@ -27,7 +27,7 @@ import type { DeployOutcome } from "../skills/deploy/load-deploy-outcome.js";
 import { SKILLS_CODING_REPO_NAME } from "../skills/repo.js";
 import type { RegisterResult, SkillRunner } from "../skills/runner.js";
 import { FLOW_CAPS } from "../temporal/flow/dispatcher.js";
-import { createDualPublisher } from "../temporal/publisher.js";
+import { createPublisher } from "../temporal/publisher.js";
 import {
   type FlowHarness,
   readableHistory,
@@ -188,10 +188,7 @@ beforeAll(async () => {
               getSecret: vi.fn().mockResolvedValue(JSON.stringify(identity)),
             }),
             skillRunner,
-            publisher: createDualPublisher({
-              inngest: { send: async () => ({ ids: [] }) },
-              dispatcher: flow.dispatcher,
-            }),
+            publisher: createPublisher({ dispatcher: flow.dispatcher }),
             postRejection: (rejection) => postSkillRejection(channels, rejection),
             skillsRepoPath: skillsRepo.path,
           },

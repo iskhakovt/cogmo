@@ -39,7 +39,7 @@ describe("scheduledTaskTickerWorkflow", () => {
 
     expect(await run.result).toEqual({ picked: 2 });
     expect(advance).toHaveBeenCalledTimes(1);
-    expect(flow.inngestSent).toEqual([]);
+    expect(flow.published).toEqual([]);
     await recordHistory(flow, "scheduled-task-ticker", run.workflowId, null);
   });
 
