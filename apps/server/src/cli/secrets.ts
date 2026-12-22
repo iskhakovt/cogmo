@@ -3,14 +3,13 @@
  * (design/infrastructure.md → Replacing a secret).
  */
 
-import { command, positional, restPositionals, string, subcommands } from "cmd-ts";
+import { command, rest, subcommands } from "cmd-ts";
 import { match } from "ts-pattern";
 import {
   type ReplaceSecretDeps,
   type ReplaceSecretError,
   replaceSecret,
 } from "../secrets/replace-secret.js";
-import { identifier } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
 export type SecretsCliDeps = ReplaceSecretDeps;
@@ -25,16 +24,12 @@ export function secretsCli(io: CliIo, loadDeps: LoadDeps<SecretsCliDeps>) {
         description:
           "Replace a stored secret's value, read from standard input or, on a terminal, asked for without showing it.",
         args: {
-          name: positional({
-            type: identifier("name"),
+          // Everything given, options too: cmd-ts prints one it doesn't know,
+          // and that could be the value.
+          given: rest({
             displayName: "name",
-            description: "A secret already stored, such as llm_provider:anthropic.",
-          }),
-          // Taken only to refuse it: cmd-ts prints an argument it doesn't know.
-          extra: restPositionals({
-            type: string,
-            displayName: "nothing",
-            description: "Refused: the value is never an argument.",
+            description:
+              "One secret already stored, such as llm_provider:anthropic. The value is never an argument.",
           }),
         },
         examples: [
@@ -43,10 +38,11 @@ export function secretsCli(io: CliIo, loadDeps: LoadDeps<SecretsCliDeps>) {
             command: "cogmo secrets set llm_provider:anthropic < key.txt",
           },
         ],
-        handler: async ({ name, extra }) => {
-          if (extra.length > 0) {
+        handler: async ({ given }) => {
+          const [name, ...others] = given;
+          if (name === undefined || name.startsWith("-") || others.length > 0) {
             io.err(
-              "error: the value is never an argument, where other processes and the shell's history can see it. Pipe it in, or run the command on a terminal.",
+              "error: give the secret's name and nothing else. The value is never an argument, where other processes and the shell's history can see it: pipe it in, or run the command on a terminal.",
             );
             return EXIT_USAGE;
           }
@@ -74,7 +70,7 @@ function describe(e: ReplaceSecretError, name: string): string {
   return match(e)
     .with({ kind: "unknown_name" }, ({ known }) =>
       [
-        `No secret named "${name}" is stored. This command only replaces one; \`cogmo setup\`, \`cogmo provider add\` and \`cogmo image-provider add\` store new ones.`,
+        `No secret with that name is stored. This command only replaces one; \`cogmo setup\`, \`cogmo provider add\` and \`cogmo image-provider add\` store new ones.`,
         known.length === 0 ? "None is stored yet." : `Stored: ${known.join(", ")}`,
       ].join("\n"),
     )

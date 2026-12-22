@@ -48,7 +48,7 @@ describe("secretsCli set", () => {
   });
 
   it.each([
-    ["tavily", VALUE, /No secret named "tavily" is stored[\s\S]*Stored: tavily_api_key/],
+    ["tavily", VALUE, /No secret with that name is stored[\s\S]*Stored: tavily_api_key/],
     ["egress-ca/1", VALUE, /cogmo skills rotate-egress-ca/],
     ["github_identity:default", VALUE, /cogmo setup/],
     ["tavily_api_key", "", /The value is empty\. Nothing changed\./],
@@ -64,12 +64,18 @@ describe("secretsCli set", () => {
     expect(secretsStore.putSecret).not.toHaveBeenCalled();
   });
 
-  it("refuses a value given as an argument without repeating it (exit 2)", async () => {
+  it.each([
+    [["tavily_api_key", VALUE]],
+    [["tavily_api_key", `--value=${VALUE}`]],
+    [["tavily_api_key", "--value", VALUE]],
+    [[`--value=${VALUE}`, "tavily_api_key"]],
+    [["tavily_api_key", `-h${VALUE}`]],
+  ])("refuses a value among the arguments without repeating it (exit 2)", async (args) => {
     const { run, loadDeps, out, err } = setup(VALUE);
 
-    expect(await run(["set", "tavily_api_key", VALUE])).toBe(2);
+    expect(await run(["set", ...args])).toBe(2);
 
-    expect(err.join("\n")).toContain("the value is never an argument");
+    expect(err.join("\n")).toContain("error:");
     expect([...out, ...err].join("\n")).not.toContain(VALUE);
     expect(loadDeps).not.toHaveBeenCalled();
   });
@@ -87,6 +93,12 @@ describe("secretsCli set", () => {
   it("requires a name (exit 2)", async () => {
     const { run, err } = setup(VALUE);
     expect(await run(["set"])).toBe(2);
-    expect(err.join("\n")).toContain("No value provided for name");
+    expect(err.join("\n")).toContain("give the secret's name and nothing else");
+  });
+
+  it("doesn't repeat a key given in place of the name (exit 1)", async () => {
+    const { run, err } = setup(VALUE);
+    expect(await run(["set", VALUE])).toBe(1);
+    expect(err.join("\n")).not.toContain(VALUE);
   });
 });
