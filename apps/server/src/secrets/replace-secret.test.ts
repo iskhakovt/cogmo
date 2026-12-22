@@ -1,10 +1,11 @@
+import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../db/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "./encryption.js";
 import { gitHubIdentitySecretName } from "./github.js";
 import { egressCaSecretName, llmProviderSecretName } from "./names.js";
-import { replaceSecret } from "./replace-secret.js";
+import { type ReplaceSecretDeps, replaceSecret } from "./replace-secret.js";
 import { DrizzleSecretsStore } from "./store/index.js";
 
 let db: Database;
@@ -27,7 +28,7 @@ afterAll(() => close());
 const store = (name: string, plaintext: string) =>
   runInTx((tx) => secretsStore.putSecret(tx, { name, plaintext, description: "a key" }));
 const stored = (name: string) => runInTx((tx) => secretsStore.getSecret(tx, name));
-const replace = (name: string, readValue: () => Promise<string | null>) =>
+const replace = (name: string, readValue: ReplaceSecretDeps["readValue"]) =>
   replaceSecret({ runInTx, secretsStore, readValue }, { name });
 
 describe("replaceSecret", () => {
@@ -36,7 +37,7 @@ describe("replaceSecret", () => {
     await store("tavily_api_key", "other");
     await runInTx((tx) => secretsStore.markValidated(tx, NAME));
 
-    expect((await replace(NAME, async () => " new\nkey ")).isOk()).toBe(true);
+    expect((await replace(NAME, async () => ok(" new\nkey "))).isOk()).toBe(true);
 
     expect(await runInTx((tx) => secretsStore.getSecretById(tx, id))).toBe(" new\nkey ");
     expect(await runInTx((tx) => secretsStore.getSecretMeta(tx, NAME))).toEqual({
@@ -53,7 +54,7 @@ describe("replaceSecret", () => {
     await store("fal_api_key", "fal");
     await store(egressCaSecretName(1), "ca");
     await store(gitHubIdentitySecretName("default"), "{}");
-    const readValue = vi.fn(async () => "new");
+    const readValue = vi.fn(async () => ok("new"));
 
     const refused = await replace("llm_provider:antropic", readValue);
 
@@ -69,7 +70,7 @@ describe("replaceSecret", () => {
     [egressCaSecretName(1), "egress_ca"],
     [gitHubIdentitySecretName("default"), "github_identity"],
   ])("refuses %s, stored or not, before asking for a value", async (name, kind) => {
-    const readValue = vi.fn(async () => "new");
+    const readValue = vi.fn(async () => ok("new"));
     expect((await replace(name, readValue))._unsafeUnwrapErr()).toEqual({ kind });
 
     await store(name, "old");
@@ -80,9 +81,10 @@ describe("replaceSecret", () => {
   });
 
   it.each([
-    ["", "empty_value"],
-    [" \n", "empty_value"],
-    [null, "cancelled"],
+    [ok(""), "empty_value"],
+    [ok(" \n"), "empty_value"],
+    [err({ kind: "cancelled" } as const), "cancelled"],
+    [err({ kind: "several_lines" } as const), "several_lines"],
   ])("keeps the old value when given %j", async (value, kind) => {
     await store(NAME, "old");
     expect((await replace(NAME, async () => value))._unsafeUnwrapErr()).toEqual({ kind });
@@ -94,7 +96,7 @@ describe("replaceSecret", () => {
     const refused = await replace(NAME, async () => {
       await runInTx((tx) => secretsStore.deleteSecret(tx, NAME));
       await store(NAME, "another's");
-      return "new";
+      return ok("new");
     });
     expect(refused.isErr()).toBe(true);
     expect(await stored(NAME)).toBe("another's");
@@ -104,7 +106,7 @@ describe("replaceSecret", () => {
     await store(NAME, "old");
     const refused = await replace(NAME, async () => {
       await runInTx((tx) => secretsStore.deleteSecret(tx, NAME));
-      return "new";
+      return ok("new");
     });
     expect(refused._unsafeUnwrapErr()).toEqual({ kind: "unknown_name", known: [] });
     expect(await stored(NAME)).toBeUndefined();

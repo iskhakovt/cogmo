@@ -7,9 +7,15 @@ import type { SecretsStore } from "./store/index.js";
 export interface ReplaceSecretDeps {
   runInTx: Transactor;
   secretsStore: Pick<SecretsStore, "getSecretMeta" | "listSecrets" | "replaceSecretValue">;
-  /** The new value, or null when the operator cancels. */
-  readValue: (name: string) => Promise<string | null>;
+  readValue: (name: string) => Promise<Result<string, ReadValueError>>;
 }
+
+export type ReadValueError =
+  | { kind: "cancelled" }
+  /** A prompt takes one line, and more was pasted. */
+  | { kind: "several_lines" }
+  /** Piped bytes that aren't UTF-8. */
+  | { kind: "not_text" };
 
 export type ReplaceSecretError =
   /** No row has the name; `known` are those that can be replaced. */
@@ -19,7 +25,7 @@ export type ReplaceSecretError =
   /** A GitHub token bundled with its account and signing key, which setup builds. */
   | { kind: "github_identity" }
   | { kind: "empty_value" }
-  | { kind: "cancelled" };
+  | ReadValueError;
 
 /**
  * Replace the value of a stored secret in place, so whatever points at its row
@@ -36,11 +42,11 @@ export async function replaceSecret(
   if (secret === undefined) return err(await unknownName(deps));
 
   const value = await deps.readValue(name);
-  if (value === null) return err({ kind: "cancelled" });
-  if (value.trim() === "") return err({ kind: "empty_value" });
+  if (value.isErr()) return err(value.error);
+  if (value.value.trim() === "") return err({ kind: "empty_value" });
 
   const replaced = await deps.runInTx((tx) =>
-    deps.secretsStore.replaceSecretValue(tx, secret.id, value),
+    deps.secretsStore.replaceSecretValue(tx, secret.id, value.value),
   );
   return replaced ? ok() : err(await unknownName(deps));
 }

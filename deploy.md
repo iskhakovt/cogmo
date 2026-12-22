@@ -471,7 +471,7 @@ docker exec -it cogmo cogmo secrets set llm_provider:anthropic
 docker exec -i cogmo cogmo secrets set telegram_bot_token < token.txt
 ```
 
-An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
+The prompt takes one line: pipe a value of several, such as a private key. An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
 
 **Restart `serve` afterwards.** The Claude Code token, voice keys and the secrets skills read apply from their next use, but for anything else it may go on using the old value until then.
 

@@ -16,10 +16,10 @@ import type { CliIo, CommandTree, LoadDeps } from "./run.js";
 export type SecretsCliDeps = ReplaceSecretDeps;
 
 const USAGE =
-  "give the secret's name and nothing else. The value is never an argument, where other processes and the shell's history can see it: pipe it in, or run the command on a terminal.";
+  "use `cogmo secrets set <name>`, with the secret's name and nothing else. The value is never an argument, where other processes and the shell's history can see it: pipe it in, or run the command on a terminal.";
 
 export function secretsCli(io: CliIo, loadDeps: LoadDeps<SecretsCliDeps>) {
-  const setCommand = command({
+  const set = command({
     name: "set",
     description:
       "Replace a stored secret's value, read from standard input or, on a terminal, asked for without showing it.",
@@ -33,13 +33,15 @@ export function secretsCli(io: CliIo, loadDeps: LoadDeps<SecretsCliDeps>) {
     examples: [
       { description: "From a file", command: "cogmo secrets set llm_provider:anthropic < key.txt" },
     ],
-    handler: async ({ name }) => set(name, await loadDeps(), io),
+    handler: async ({ name }) => replace(name, await loadDeps(), io),
   });
-  return subcommands({
-    name: "secrets",
-    description: "Manage the credentials stored in cogmo's database.",
-    cmds: { set: withoutArgumentsShown(setCommand) },
-  });
+  return withoutArgumentsShown(
+    subcommands({
+      name: "secrets",
+      description: "Manage the credentials stored in cogmo's database.",
+      cmds: { set },
+    }),
+  );
 }
 
 /** cmd-ts prints the arguments it rejects, and one of them could be the value. */
@@ -55,7 +57,7 @@ function withoutArgumentsShown(cmd: CommandTree): CommandTree {
   };
 }
 
-async function set(name: string, deps: SecretsCliDeps, io: CliIo): Promise<number> {
+async function replace(name: string, deps: SecretsCliDeps, io: CliIo): Promise<number> {
   const replaced = await replaceSecret(deps, { name });
   if (replaced.isErr()) {
     io.err(describe(replaced.error, name));
@@ -84,6 +86,11 @@ function describe(e: ReplaceSecretError, name: string): string {
         `"${name}" holds a GitHub token together with its account and signing key: replace it with \`cogmo setup\`.`,
     )
     .with({ kind: "empty_value" }, () => "The value is empty. Nothing changed.")
+    .with(
+      { kind: "several_lines" },
+      () => "The prompt takes one line. Pipe a value of several in. Nothing changed.",
+    )
+    .with({ kind: "not_text" }, () => "The value isn't UTF-8 text. Nothing changed.")
     .with({ kind: "cancelled" }, () => "Cancelled. Nothing changed.")
     .exhaustive();
 }
