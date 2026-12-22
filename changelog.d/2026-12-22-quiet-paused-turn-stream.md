@@ -1,0 +1,1 @@
+A paused turn shows no typing indicator on Telegram. When a turn pauses because the model can't be reached, its stream goes quiet: text already sent stays, and the indicator returns when the resumed turn streams, on the same stream. A late attempt from before the pause can't bring it back.
