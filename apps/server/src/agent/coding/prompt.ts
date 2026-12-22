@@ -1,6 +1,7 @@
+import { match, P } from "ts-pattern";
 import { ENTRYPOINT_RULE, ENTRYPOINT_SIGNATURE } from "../../skills/ast-rules.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
-import type { FixContext } from "./backend.js";
+import type { FixCause, FixContext } from "./backend.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 
 /**
@@ -106,10 +107,11 @@ const SKILLS_REPO_CONVENTION = [
   "```",
 ].join("\n");
 
-/** A code fence no finding can close: one backtick longer than the longest run in them, at least 3. */
-function findingsFence(findings: readonly string[]): string {
-  const runs = findings.flatMap((f) => Array.from(f.matchAll(/`+/g), ([run]) => run.length));
-  return "`".repeat(Math.max(3, ...runs.map((length) => length + 1)));
+/** `texts` between code fences none can close: one backtick longer than the longest run in them, at least 3. */
+function fenced(texts: readonly string[]): string[] {
+  const runs = texts.flatMap((f) => Array.from(f.matchAll(/`+/g), ([run]) => run.length));
+  const fence = "`".repeat(Math.max(3, ...runs.map((length) => length + 1)));
+  return [fence, ...texts, fence];
 }
 
 function repoConvention(repo: CodingRepoRow): string {
@@ -179,11 +181,38 @@ export function buildExecutePrompt(repo: CodingRepoRow): string {
   ].join("\n");
 }
 
+/** The prompt's account of the failure, and the rules on fixing it. */
+function whatFailed(cause: FixCause, branch: string): string[] {
+  const held = `The branch ${branch} already holds the work for this plan, and is`;
+  return match(cause)
+    .with({ kind: "refused" }, ({ findings }) => [
+      "# Register refused the branch",
+      held,
+      "checked out in /workspace. Registration's checks refused its tip with these findings:",
+      ...fenced(findings),
+      "",
+      "# What to do",
+      "- Change only what the findings name. A finding about a file outside the skill's directory is fixed by restoring it to `main`'s version, or deleting it if `main` has none.",
+      "- Where the task asks for something the findings refuse, the findings win.",
+    ])
+    .with({ kind: P.union("verify_failed", "verify_timed_out") }, ({ kind, output }) => [
+      "# The verify command failed",
+      held,
+      "checked out in /workspace. Cogmo ran the verify command below on it, in a fresh checkout and",
+      `container without your home directory, and it ${kind === "verify_failed" ? "failed" : "outlived its time limit"}. Its exit code and the end of its output:`,
+      ...fenced([output]),
+      "",
+      "# What to do",
+      "- Fix the cause. Do not weaken or skip a test to make the command pass.",
+    ])
+    .exhaustive();
+}
+
 /**
- * A skills-repo fix pass's prompt, for a fresh execute session after
- * register's dry run refused the pushed tip (design/coding-delegation.md →
- * Skills-repo pre-submit → The fix pass). The session has no scrollback, so
- * it carries the goal, the approved plan and the findings verbatim.
+ * A fix pass's prompt, for a fresh execute session after a failed suite, or
+ * after register's dry run refused the pushed tip (design/coding-delegation.md
+ * → Skills-repo pre-submit → The fix pass). The session has no scrollback, so
+ * it carries the goal, the approved plan and what failed verbatim.
  */
 export function buildFixPrompt(task: CodingTaskRow, repo: CodingRepoRow, fix: FixContext): string {
   if (!task.worktreeAssignment || task.plan === null) {
@@ -196,16 +225,7 @@ export function buildFixPrompt(task: CodingTaskRow, repo: CodingRepoRow, fix: Fi
     "# Approved plan",
     task.plan,
     "",
-    "# Register refused the branch",
-    `The branch ${task.worktreeAssignment.branch} already holds the work for this plan, and is`,
-    "checked out in /workspace. Registration's checks refused its tip with these findings:",
-    findingsFence(fix.findings),
-    ...fix.findings,
-    findingsFence(fix.findings),
-    "",
-    "# What to do",
-    "- Change only what the findings name. A finding about a file outside the skill's directory is fixed by restoring it to `main`'s version, or deleting it if `main` has none.",
-    "- Where the task asks for something the findings refuse, the findings win.",
+    ...whatFailed(fix.cause, task.worktreeAssignment.branch),
     "- Commit on top of the branch. Do not amend, rebase or reset the commits already on it.",
     "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
     "- Run the verify command and iterate until it passes.",

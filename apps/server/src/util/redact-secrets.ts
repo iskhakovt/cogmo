@@ -158,6 +158,19 @@ export function truncationSafeLength(text: string): number {
   return start === -1 ? text.length : runStart + start;
 }
 
+/** What no secret holds, its start included: a URL's `/` is part of one. */
+const SECRET_FREE = /[\s?#"\\]/;
+
+/**
+ * Where the text to keep for masking begins in `text`, cut off at its start. A
+ * secret the cut ran through has lost the start it is recognised by, and ends
+ * at the first character no shape holds; nothing is kept when there is none.
+ */
+export function truncationSafeStart(text: string): number {
+  const end = text.search(SECRET_FREE);
+  return end === -1 ? text.length : end + 1;
+}
+
 const ALPHANUMERIC = /^[A-Za-z0-9]$/;
 
 /** `byte` as `%XX`, each hex letter in either case. */

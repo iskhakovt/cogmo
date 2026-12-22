@@ -34,6 +34,7 @@ import {
   type SessionUsage,
   SessionUsageSchema,
   type TaskFailure,
+  type VerifyFindings,
   type WorktreeAssignment,
 } from "../types.js";
 import { codingRepos, codingTasks } from "./schema.js";
@@ -192,7 +193,9 @@ export interface CodingTaskRow {
   claimedByRunId: string | null;
   /** The skills repo's latest pre-submit verdict; null until the first, and on every other repo. */
   presubmitVerdict: PresubmitVerdict | null;
-  /** Fix passes granted after pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
+  /** Why the latest failed suite handed the task back; null until the first. */
+  verifyFindings: VerifyFindings | null;
+  /** Fix passes granted after failed suites and pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
   presubmitFixPasses: number;
   /** The suite's masked output, for the PR body; set at `verifying`, cleared by a hand-back to a fix pass. */
   verifyOutput: string | null;
@@ -277,6 +280,7 @@ export interface OwnedTaskFields {
   plan?: string;
   verifyOutput?: string;
   publishedCommit?: PublishedCommit;
+  verifyFindings?: VerifyFindings;
 }
 
 /** Where a task at `status` went from a run that no longer owns it. */
@@ -1251,6 +1255,12 @@ export class DrizzleCodingStore implements CodingStore {
     | { kind: "not_found" }
   > {
     const verdict = codingTasks.presubmitVerdict;
+    /** The column's key names this run at this pass. JSONB paths, which the typed API does not reach. */
+    const keyed = (column: typeof verdict | typeof codingTasks.verifyFindings) =>
+      and(
+        sql`${column}->>'runId' = ${key.runId}`,
+        sql`${column}->>'fixPass' = ${String(key.fixPass)}`,
+      );
     const updated = await tx
       .update(codingTasks)
       .set({ status: "pending_fix", presubmitFixPasses: key.fixPass + 1, verifyOutput: null })
@@ -1260,10 +1270,10 @@ export class DrizzleCodingStore implements CodingStore {
           eq(codingTasks.status, "verifying"),
           eq(codingTasks.claimedByRunId, key.runId),
           eq(codingTasks.presubmitFixPasses, key.fixPass),
-          // JSONB paths, which the typed API does not reach.
-          sql`${verdict}->>'kind' = 'refused'`,
-          sql`${verdict}->>'runId' = ${key.runId}`,
-          sql`${verdict}->>'fixPass' = ${String(key.fixPass)}`,
+          or(
+            and(sql`${verdict}->>'kind' = 'refused'`, keyed(verdict)),
+            keyed(codingTasks.verifyFindings),
+          ),
         ),
       )
       .returning({ id: codingTasks.id });

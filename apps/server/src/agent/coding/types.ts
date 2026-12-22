@@ -100,6 +100,22 @@ export const PublishedCommitSchema = z
   .strict();
 export type PublishedCommit = z.infer<typeof PublishedCommitSchema>;
 
+/**
+ * Why a verify run handed the task back before it published anything
+ * (`coding_tasks.verify_findings`), keyed by the run and pass whose suite
+ * failed. `output` is the failure's text: the exit code, then the suite's
+ * masked output's last 8 KiB.
+ */
+export const VerifyFindingsSchema = z
+  .object({
+    runId: z.string().min(1),
+    fixPass: z.number().int().nonnegative(),
+    reason: z.enum(["verify_failed", "verify_timed_out"]),
+    output: z.string(),
+  })
+  .strict();
+export type VerifyFindings = z.infer<typeof VerifyFindingsSchema>;
+
 /** The key every pre-submit verdict carries: the run and fix pass that wrote it, when, under which release. */
 const PresubmitKeyShape = {
   /** The verify run that claimed the task, its `claimed_by_run_id`. */
@@ -166,7 +182,7 @@ export const PresubmitVerdictSchema = z.discriminatedUnion("kind", [
 ]);
 export type PresubmitVerdict = z.infer<typeof PresubmitVerdictSchema>;
 
-/** Fix passes a task is granted after pre-submit refusals; `chk_coding_tasks_fix_passes_bound` holds the same bound. */
+/** Fix passes a task is granted, after failed suites and pre-submit refusals together; `chk_coding_tasks_fix_passes_bound` holds the same bound. */
 export const PRESUBMIT_FIX_PASSES = 2;
 
 /**

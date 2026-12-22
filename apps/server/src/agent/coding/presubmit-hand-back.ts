@@ -1,8 +1,9 @@
 /**
- * The verify run's activities after the push (design/coding-delegation.md →
+ * The verify run's activities after its sessions (design/coding-delegation.md →
  * Activities, Skills-repo pre-submit → The fix pass): `releaseVerifySandbox`,
- * the run's container and askpass dir released ahead of the pre-submit;
- * `handBackForFix`, the hand-back of a refused tip, whose transaction records
+ * the run's container and askpass dir released ahead of the pre-submit or the
+ * hand-back; `handBackForFix`, the hand-back of a failed suite or a refused
+ * tip, whose transaction records
  * `coding/task/presubmit-refused` owed, the fix pass's trigger; and
  * `failPresubmit`, the failure the row's verdict stands for. The release
  * comes first, so it never removes the container the fix pass creates.
@@ -80,8 +81,8 @@ export interface HandBackForFixArgs extends RunOwner {
 
 /**
  * The `handBackForFix` activity: `verifying → pending_fix` under the run's
- * token at pass `fixPass`, its own refusal on the row, the verify output
- * cleared, with `presubmit-refused` for pass `fixPass + 1` owed in the
+ * token at pass `fixPass`, its own refusal or failed suite on the row, the
+ * verify output cleared, with `presubmit-refused` for pass `fixPass + 1` owed in the
  * transaction. The run decided `hand_back` on the verdict it wrote, so a row
  * it still claims at `verifying` that refuses the move is an invariant
  * violation. A repeat whose earlier attempt committed returns its success and

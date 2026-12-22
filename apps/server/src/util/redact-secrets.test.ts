@@ -4,6 +4,7 @@ import {
   redactLiterals,
   redactSecretsInText,
   truncationSafeLength,
+  truncationSafeStart,
 } from "./redact-secrets.js";
 
 /** What a token-shaped path segment becomes. */
@@ -351,5 +352,18 @@ describe("truncationSafeLength", () => {
     ["an OpenRouter key the cut ran through", "auth Bearer sk-or-v1-0e6", 12],
   ])("keeps all before a cut secret could begin: %s", (_label, text, expected) => {
     expect(truncationSafeLength(text)).toBe(expected);
+  });
+});
+
+describe("truncationSafeStart", () => {
+  it.each([
+    ["the empty text", "", 0],
+    ["a token the cut ran through", "a1B2c3 then more", 7],
+    ["a password the cut ran through, its slash included", "/pass@host/o/r\nnext", 15],
+    ["a secret a JSON string's quote ends", 'a1B2","ok":true', 5],
+    ["a secret a JSON escape ends", "a1B2\\nnext", 5],
+    ["text with no place a secret must end", "a1B2c3", 6],
+  ])("keeps what follows the end of a cut secret: %s", (_label, text, expected) => {
+    expect(truncationSafeStart(text)).toBe(expected);
   });
 });

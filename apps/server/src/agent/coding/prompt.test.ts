@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ENTRYPOINT_RULE } from "../../skills/ast-rules.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import { gateGuidanceSignature } from "../../test/skills-fixtures.js";
+import type { FixContext } from "./backend.js";
 import { buildFixPrompt, buildPlanPrompt } from "./prompt.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 
@@ -45,6 +46,7 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     planApprovedAt: null,
     prMetadata: null,
     publishedCommit: null,
+    verifyFindings: null,
     status: "queued",
     failureReason: null,
     failureDetail: null,
@@ -90,16 +92,18 @@ describe("buildPlanPrompt", () => {
 
 describe("buildFixPrompt", () => {
   const planned = () => task({ plan: "## Plan\n1. Write skills/echo/skill.py\n" });
-  const fix = {
-    findings: ["ruff: skills/echo/skill.py:1:1: E501 Line too long", "pyrefly: bad-return"],
+  const findings = ["ruff: skills/echo/skill.py:1:1: E501 Line too long", "pyrefly: bad-return"];
+  const refused = (of: readonly string[]): FixContext => ({
+    cause: { kind: "refused", findings: of },
     tokenBudgetLeft: 42_000,
-  };
+  });
+  const fix = refused(findings);
 
   it("carries the goal, the approved plan and the findings verbatim, for a session with no scrollback", () => {
     const out = buildFixPrompt(planned(), repo({ name: SKILLS_CODING_REPO_NAME }), fix);
     expect(out).toContain("# Task\nrefactor steering rules to support per-channel scoping");
     expect(out).toContain("# Approved plan\n## Plan\n1. Write skills/echo/skill.py");
-    expect(out).toContain(`\`\`\`\n${fix.findings.join("\n")}\n\`\`\``);
+    expect(out).toContain(`\`\`\`\n${findings.join("\n")}\n\`\`\``);
     expect(out).toContain("cogmo/abc123 already holds the work");
   });
 
@@ -120,12 +124,30 @@ describe("buildFixPrompt", () => {
   });
 
   it("fences the findings one backtick longer than the longest run inside them", () => {
-    const fenced = { ...fix, findings: ["skill.py:3: ````python is not closed", "a `x` b ```"] };
-    const out = buildFixPrompt(planned(), repo(), fenced);
-    expect(out).toContain(`\`\`\`\`\`\n${fenced.findings.join("\n")}\n\`\`\`\`\`\n`);
-    expect(buildFixPrompt(planned(), repo(), { ...fix, findings: ["a `x` b"] })).toContain(
+    const ticked = ["skill.py:3: ````python is not closed", "a `x` b ```"];
+    const out = buildFixPrompt(planned(), repo(), refused(ticked));
+    expect(out).toContain(`\`\`\`\`\`\n${ticked.join("\n")}\n\`\`\`\`\`\n`);
+    expect(buildFixPrompt(planned(), repo(), refused(["a `x` b"]))).toContain(
       "```\na `x` b\n```\n",
     );
+  });
+
+  it.each([
+    { kind: "verify_failed", says: "it failed." },
+    { kind: "verify_timed_out", says: "it outlived its time limit." },
+  ] as const)("after $kind, carries the suite's output in place of findings", ({ kind, says }) => {
+    const output = "exit 1\n\nFAIL src/a.test.ts\n```\nexpected 1";
+    const out = buildFixPrompt(planned(), repo(), {
+      cause: { kind, output },
+      tokenBudgetLeft: 42_000,
+    });
+
+    expect(out).toContain(says);
+    expect(out).toContain(`\`\`\`\`\n${output}\n\`\`\`\`\n`);
+    expect(out).toContain("# Approved plan\n## Plan\n1. Write skills/echo/skill.py");
+    expect(out).toMatch(/Commit on top of the branch\. Do not amend, rebase or reset/);
+    expect(out).toContain("# Verify command\npnpm typecheck && pnpm lint && pnpm test");
+    expect(out).not.toMatch(/Register|findings/);
   });
 
   it("names the token budget left", () => {

@@ -85,7 +85,12 @@ import {
   type RecordPrOpenedArgs,
   recordPrOpened,
 } from "./verify-publish.js";
-import { type RunVerifyArgs, readVerifyTimeout, runVerify } from "./verify-stage.js";
+import {
+  type RunVerifyArgs,
+  readVerifyTimeout,
+  runVerify,
+  type VerifyDecision,
+} from "./verify-stage.js";
 
 const log = logger.child({ component: "coding.task-activities" });
 
@@ -141,7 +146,7 @@ export interface CodingTaskActivities {
   readVerifyHandOff(args: ReadVerifyHandOffArgs): Promise<HandOffDisposition>;
   readVerifyTimeout(args: { taskId: string }): Promise<number>;
   stageTree(args: StageTreeArgs): Promise<ActivityOutcome<{ sha: string }, RunExit>>;
-  runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<"passed", RunExit>>;
+  runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<VerifyDecision, RunExit>>;
   publishTree(args: PublishTreeArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
   /** It only refuses; the success is what a run opened under the order before recorded. */
   commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;

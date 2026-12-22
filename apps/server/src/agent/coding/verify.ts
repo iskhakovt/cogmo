@@ -1,15 +1,7 @@
 /**
- * Post-hoc verify runner — slice 4.0e.
- *
- * Executes `bash -lc <verify_command>` inside the task container exactly
- * once, captures the combined stdout+stderr for storage (secrets masked,
- * truncated to `OUTPUT_CAP_BYTES`), and returns the exit code + wall time.
- *
- * No retry loop. Iterating on failure was the CLI's job during execute
- * per `design/coding-delegation.md → Self-verify clause`; this step exists
- * only to confirm the CLI's "done" claim. Pass → orchestrator proceeds to
- * push + PR (4.0f / 4.0g); fail → task is marked failed with the captured
- * output as the failure reason.
+ * The verify suite's runner: `bash -lc <verify_command>` in the suite's
+ * container, once, its combined stdout and stderr captured for storage
+ * (secrets masked, the last `OUTPUT_CAP_BYTES`) with its exit code.
  *
  * Timeout: a single wall-clock cap (`coding_repos.verify_timeout_seconds`),
  * the exec's own `timeoutMs`. When it passes the exec settles at once and
@@ -27,19 +19,18 @@ import {
   execFailureError,
   type SandboxSession,
 } from "../../sandbox/index.js";
-import { redactSecretsInText, truncationSafeLength } from "../../util/redact-secrets.js";
+import { redactSecretsInText, truncationSafeStart } from "../../util/redact-secrets.js";
 import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
 
 /** Cap for the captured verify output (8 KiB). */
 export const OUTPUT_CAP_BYTES = 8 * 1024;
 
 /**
- * How far the capture reads past the cap. A credential that ends within it is
- * masked whole even when the cap cuts through it, and the slack lets the kept
- * text still fill the cap after masking shortens it and `maskCapture` drops a
- * secret the capture stopped inside.
+ * How much the capture holds ahead of the cap: a credential the cap cuts
+ * through is masked whole when it starts here, and the kept text can still
+ * fill the cap once masking shortens it.
  */
-const MASK_LOOKAHEAD_BYTES = 1024;
+const MASK_LOOKBEHIND_BYTES = 1024;
 
 /** Synthetic exit code returned when the verify exceeds its wall-clock budget. */
 export const TIMEOUT_EXIT_CODE = 124;
@@ -59,7 +50,7 @@ export interface VerifyResult {
   ok: boolean;
   /** `TIMEOUT_EXIT_CODE` when timed out. */
   exitCode: number;
-  /** Combined stdout+stderr, secrets masked, truncated at `OUTPUT_CAP_BYTES`. */
+  /** Combined stdout+stderr, secrets masked, its last `OUTPUT_CAP_BYTES`. */
   output: string;
   /** True iff the timeout fired before the process exited. */
   timedOut: boolean;
@@ -108,12 +99,10 @@ async function captureVerify(
   let dropped = false;
 
   function record(text: string): void {
-    if (dropped) return;
-    const remaining = OUTPUT_CAP_BYTES + MASK_LOOKAHEAD_BYTES - captured.length;
-    if (text.length <= remaining) {
-      captured += text;
-    } else {
-      captured += text.slice(0, remaining);
+    const window = OUTPUT_CAP_BYTES + MASK_LOOKBEHIND_BYTES;
+    captured += text;
+    if (captured.length > window) {
+      captured = captured.slice(-window);
       dropped = true;
     }
   }
@@ -130,46 +119,41 @@ async function captureVerify(
   const exited = await handle.exited;
   await pumped;
 
-  const { kept, truncated } = maskCapture(captured, dropped);
+  const output = maskCapture(captured, dropped);
   if (exited.isErr()) {
     if (disposedBy(signal, exited.error)) return err(ABORTED);
     if (exited.error.kind !== "timed_out") throw execFailureError(exited.error);
-    const note = `\n\n[verify timed out after ${timeoutSeconds}s]`;
-    const output = appendNote(kept, note, truncated);
-    return ok({ ok: false, exitCode: TIMEOUT_EXIT_CODE, output, timedOut: true });
+    return ok({
+      ok: false,
+      exitCode: TIMEOUT_EXIT_CODE,
+      output: `${output}\n\n[verify timed out after ${timeoutSeconds}s]`,
+      timedOut: true,
+    });
   }
 
   const exitCode = exited.value.exitCode;
   return ok({
     ok: exitCode === 0,
     exitCode,
-    output: truncated ? `${kept}\n\n[output truncated at ${OUTPUT_CAP_BYTES} bytes]` : kept,
+    output,
     timedOut: false,
   });
 }
 
 /**
- * The capture masked, then cut to the cap. NUL bytes go first, since Postgres
- * `text`, where the output is stored, refuses them, and a NUL inside a secret
- * would hide it from the masker. A capture that dropped output may stop
- * inside a secret, of any length, that masking can't recognise there;
- * `truncationSafeLength` drops it whole before masking.
+ * The capture masked, then cut to its last `OUTPUT_CAP_BYTES`, where a test
+ * runner puts its failures. NUL bytes go first, since Postgres refuses them,
+ * and a NUL inside a secret would hide it from the masker. A capture that
+ * dropped output may open inside a secret masking can't recognise there;
+ * `truncationSafeStart` drops it. Postgres refuses half a surrogate pair in
+ * JSON, which either cut can leave.
  */
-function maskCapture(captured: string, dropped: boolean): { kept: string; truncated: boolean } {
+function maskCapture(captured: string, dropped: boolean): string {
   const text = captured.replaceAll("\u0000", "");
-  const complete = dropped ? text.slice(0, truncationSafeLength(text)) : text;
-  const masked = redactSecretsInText(complete);
-  return {
-    kept: masked.slice(0, OUTPUT_CAP_BYTES),
-    truncated: dropped || masked.length > OUTPUT_CAP_BYTES,
-  };
-}
-
-function appendNote(captured: string, note: string, truncated: boolean): string {
-  if (truncated) {
-    return `${captured}\n\n[output truncated at ${OUTPUT_CAP_BYTES} bytes]${note}`;
-  }
-  return `${captured}${note}`;
+  const whole = dropped ? text.slice(truncationSafeStart(text)) : text;
+  const masked = redactSecretsInText(whole);
+  if (!dropped && masked.length <= OUTPUT_CAP_BYTES) return masked.toWellFormed();
+  return `[output truncated to its last ${OUTPUT_CAP_BYTES} bytes]\n\n${masked.slice(-OUTPUT_CAP_BYTES).toWellFormed()}`;
 }
 
 async function pumpStream(

@@ -49,10 +49,15 @@ export interface BackendCallContext {
   signal?: AbortSignal;
 }
 
-/** What a skills-repo fix pass's session is told beyond the task's goal and plan. */
+/** What sent the task back: register's findings on its pushed tip, or its suite's failure. */
+export type FixCause =
+  | { kind: "refused"; findings: readonly string[] }
+  /** `output` opens with the exit code. */
+  | { kind: "verify_failed" | "verify_timed_out"; output: string };
+
+/** What a fix pass's session is told beyond the task's goal and plan. */
 export interface FixContext {
-  /** Register's findings on the refused tip, as the task's verdict carries them. */
-  findings: readonly string[];
+  cause: FixCause;
   /** The task's token budget less the tokens recorded so far, at least 0. */
   tokenBudgetLeft: number;
 }
@@ -72,9 +77,9 @@ export interface CodingBackend {
    */
   execute(ctx: BackendCallContext, sessionId: string): AsyncIterable<CodingEvent>;
   /**
-   * A fresh execute-mode session, no `--resume`, for a skills-repo fix pass
-   * after a pre-submit refusal: the `fix` prompt carries the goal, the
-   * approved plan and the findings.
+   * A fresh execute-mode session, no `--resume`, for a fix pass after a
+   * failed suite or a pre-submit refusal: the `fix` prompt carries the goal,
+   * the approved plan and what failed.
    */
   fix(ctx: BackendCallContext, fix: FixContext): AsyncIterable<CodingEvent>;
 }

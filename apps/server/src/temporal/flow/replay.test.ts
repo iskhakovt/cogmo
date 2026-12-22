@@ -45,6 +45,7 @@ const EXPECTED = [
   "coding-task-verify-presubmit-failed",
   "coding-task-verify-publish-failed",
   "coding-task-verify-sessions",
+  "coding-task-verify-suite-hand-back",
   "coding-task-verify-unrecorded-failure",
   "cooldown-lapse-wake",
   "cooldown-lapse-wake-unconfirmed",

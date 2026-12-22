@@ -18,7 +18,7 @@ import type { CodingTaskRow } from "./store/index.js";
 
 const log = logger.child({ component: "coding.check-executable" });
 
-/** What started an execute run: the plan gate clearing, or a pre-submit refusal granting a fix pass. */
+/** What started an execute run: the plan gate clearing, or a verify run granting a fix pass. */
 export type ExecuteTrigger = "approved" | "fix";
 
 /** The session an execute run runs: the plan's, resumed, or a fix pass's fresh one. */

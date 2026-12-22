@@ -1,4 +1,5 @@
 import { CancelledFailure } from "@temporalio/common";
+import { err } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
@@ -10,6 +11,7 @@ import {
 } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleCodingStore } from "./store/index.js";
+import { PRESUBMIT_FIX_PASSES } from "./types.js";
 import { readVerifyTimeout, runVerify } from "./verify-stage.js";
 
 let db: Database;
@@ -130,7 +132,7 @@ describe("runVerify", () => {
     expect(stored).toContain("REDACTED");
   });
 
-  it("a failing suite fails the task with its output and owes task-failed alone", async () => {
+  it("a failing suite of a run that names no pass fails the task with its output and owes task-failed alone", async () => {
     const taskId = await verifyingTask();
     const s = suite({ output: "1 failed\n", exitCode: 3 });
 
@@ -146,6 +148,63 @@ describe("runVerify", () => {
     expect(task.verifyOutput).toContain("1 failed");
     expect((await owed()).map((e) => e.name)).toEqual(["coding/task/failed"]);
     expect(s.deps.relay.wake).toHaveBeenCalled();
+  });
+
+  it("a failing suite with a pass left records its findings under the run's key and hands back", async () => {
+    const taskId = await verifyingTask();
+    const s = suite({ output: "1 failed\n", exitCode: 3 });
+
+    const decided = await runVerify(s.deps, { ...s.args(taskId), fixPass: 1 }, BOUNDS);
+
+    expect(expectOk(decided)).toBe("hand_back");
+    expect(await row(taskId)).toMatchObject({
+      status: "verifying",
+      failureReason: null,
+      verifyOutput: "1 failed\n",
+      verifyFindings: {
+        runId: TOKEN,
+        fixPass: 1,
+        reason: "verify_failed",
+        output: "exit 3\n\n1 failed\n",
+      },
+    });
+    expect(await owed()).toEqual([]);
+  });
+
+  it("a suite past its cap hands back with the timeout named", async () => {
+    const taskId = await verifyingTask();
+    const s = suite({ output: "", exitCode: 0 });
+    vi.mocked(
+      expectDefined(await s.fake.sandbox.tryResumeByTaskId(taskId), "the session").execStreaming,
+    ).mockImplementation(async () =>
+      fakeExecHandle({
+        stdout: "slow\n",
+        exited: Promise.resolve(err({ kind: "timed_out", deadline: "total", timeoutMs: 30_000 })),
+      }),
+    );
+
+    const decided = await runVerify(s.deps, { ...s.args(taskId), fixPass: 0 }, BOUNDS);
+
+    expect(expectOk(decided)).toBe("hand_back");
+    expect((await row(taskId)).verifyFindings).toMatchObject({
+      fixPass: 0,
+      reason: "verify_timed_out",
+      output: expect.stringMatching(/^exit 124\n\nslow\n/),
+    });
+  });
+
+  it("a failing suite with no pass left fails the task, recording no findings", async () => {
+    const taskId = await verifyingTask();
+    const s = suite({ output: "1 failed\n", exitCode: 3 });
+
+    const decided = await runVerify(
+      s.deps,
+      { ...s.args(taskId), fixPass: PRESUBMIT_FIX_PASSES },
+      BOUNDS,
+    );
+
+    expect(decided._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "verify_failed" });
+    expect(await row(taskId)).toMatchObject({ status: "failed", verifyFindings: null });
   });
 
   it("a container this process did not start fails the task sandbox_not_released, running nothing", async () => {

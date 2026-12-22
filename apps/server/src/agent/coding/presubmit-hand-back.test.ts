@@ -7,6 +7,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import {
+  FAILED_SUITE_FINDINGS,
   fakeCodingSandbox,
   insertCodingTaskAt,
   REFUSED_PRESUBMIT_VERDICT,
@@ -179,6 +180,25 @@ describe("handBackForFix", () => {
     expect(task.verifyOutput).toBeNull();
     expect(await owed()).toEqual([`presubmit-refused-${taskId}-f1`]);
     expect(d.deps.relay.wake).toHaveBeenCalled();
+  });
+
+  it("hands a failed suite back on its findings, with no verdict", async () => {
+    const taskId = await insertCodingTaskAt(tx, store, "pending_verify", ASSIGNMENT);
+    await tx((trx) =>
+      store.transitionTaskStatus(trx, taskId, "pending_verify", "verifying", { claim: TOKEN }),
+    );
+    await tx((trx) =>
+      store.setOwnedTaskFields(trx, taskId, TOKEN, {
+        verifyFindings: { ...FAILED_SUITE_FINDINGS, runId: TOKEN },
+      }),
+    );
+
+    expect(expectOk(await handBackForFix(deps().deps, { taskId, token: TOKEN, fixPass: 0 }))).toBe(
+      "handed_off",
+    );
+
+    expect(await row(taskId)).toMatchObject({ status: "pending_fix", presubmitFixPasses: 1 });
+    expect(await owed()).toEqual([`presubmit-refused-${taskId}-f1`]);
   });
 
   it("leaves a task another run claimed, owing nothing", async () => {
