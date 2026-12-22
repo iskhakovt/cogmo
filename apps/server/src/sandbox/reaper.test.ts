@@ -11,6 +11,7 @@ import {
   hungDaemonCall,
 } from "../test/hung-daemon-call.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerFacade } from "./docker-facade.js";
 import { createSandboxReaperActivities, runReap, sandboxReaperFunction } from "./reaper.js";
 import { type ContainerTransition, DrizzleSandboxStore } from "./store/index.js";
@@ -40,7 +41,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   instanceId = inst.id;
 });
 
@@ -416,7 +417,7 @@ describe("runReap — TTL pass", () => {
 
 describe("runReap — orphan pass", () => {
   it("reaps a container labelled with a dead instance id", async () => {
-    const deadInstance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const deadInstance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, deadInstance.id));
     const { docker, killCalls, removeCalls } = fakeDocker({
       containers: [
@@ -478,7 +479,7 @@ describe("runReap — orphan pass", () => {
   });
 
   it("reaps a fresh container labelled with a dead instance at once", async () => {
-    const deadInstance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const deadInstance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, deadInstance.id));
     const { docker, killCalls } = fakeDocker({
       containers: [
@@ -497,7 +498,7 @@ describe("runReap — orphan pass", () => {
   it("leaves a fresh rowless container labelled with a prior instance whose row is still open", async () => {
     // A crash between the daemon's 201 and the insert leaves the instance row
     // open, which counts as live until boot reconcile closes it.
-    const crashed = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 98 }));
+    const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 98 }));
     const { docker, killCalls } = fakeDocker({
       containers: [
         {
@@ -523,7 +524,7 @@ describe("runReap — orphan pass", () => {
   });
 
   it("marks the DB row reaped when an orphan with a stale-instance row is killed", async () => {
-    const deadInstance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const deadInstance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, deadInstance.id));
     const cogmoId = await insertContainer({
       dockerId: "c-stale-row",
@@ -987,7 +988,7 @@ describe("runReap — the next tick after a failure", () => {
   it("reaps at once a row and container whose instance reconcile closed after failing to remove it", async () => {
     // Reconcile closes the instance row even when its kill failed, so the
     // next tick sees the instance dead, whatever the container's age.
-    const prior = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 97 }));
+    const prior = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 97 }));
     const id = await insertContainer({
       dockerId: "c-reconcile-failed",
       ttlMs: 60_000,
@@ -1018,7 +1019,7 @@ describe("runReap — the next tick after a failure", () => {
   it("removes at once a fresh rowless child whose instance reconcile closed after failing to remove it", async () => {
     // Reconcile closes the prior instance however its removals went, so the
     // child's grace window, which covers only a live instance, does not apply.
-    const prior = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 95 }));
+    const prior = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 95 }));
     await tx((trx) => store.closeInstances(trx, [prior.id]));
     const { docker, killCalls } = fakeDocker({
       containers: [
@@ -1037,7 +1038,7 @@ describe("runReap — the next tick after a failure", () => {
   });
 
   it("makes one transition when two orphan passes remove one dead-instance object, each counting it", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 96 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 96 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const id = await insertContainer({
       dockerId: "c-twice",
@@ -1248,7 +1249,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: removes a network labelled with a dead instance and moves its row to dead_instance", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 90 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 90 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const id = await insertNetwork({ dockerId: "net-dead", ttlMs: 60_000, instanceId: dead.id });
     const { docker, networkRemoveCalls } = fakeDocker({
@@ -1374,7 +1375,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("TTL pass: an expired volume of another instance is not this pass's", async () => {
-    const other = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 91 }));
+    const other = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 91 }));
     const id = await insertVolume({ dockerId: "vol-other", ttlMs: -1000, instanceId: other.id });
     const { docker, volumeRemoveCalls } = fakeDocker({
       volumes: [
@@ -1431,7 +1432,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: removes a volume of a dead instance at once and reaps its row", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 92 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 92 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const id = await insertVolume({ dockerId: "vol-dead", ttlMs: 60_000, instanceId: dead.id });
     const { docker, volumeRemoveCalls } = fakeDocker({
@@ -1471,7 +1472,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: leaves a dead instance's listed volume that the re-inspect finds replaced by an unmanaged one", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 93 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 93 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const { docker, volumeRemoveCalls } = fakeDocker({
       volumes: [
@@ -1495,7 +1496,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a network row lookup the store fails is logged, and later networks are still reaped", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 94 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 94 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const { docker, networkRemoveCalls } = fakeDocker({
@@ -1529,7 +1530,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a listed network no longer there by its id counts 0, is not removed, and its row moves to gone", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const id = await insertNetwork({
@@ -1556,7 +1557,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a failed network listing is logged, and the volumes are still reaped", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 95 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 95 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const { docker, volumeRemoveCalls } = fakeDocker({
@@ -1571,7 +1572,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a failed volume listing is logged, and the networks are still reaped", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 96 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 96 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const { docker, networkRemoveCalls } = fakeDocker({
@@ -1605,7 +1606,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("TTL pass: a failed read of the instance's volume rows is logged, and the orphan pass still runs", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 97 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 97 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const { docker, volumeRemoveCalls } = fakeDocker({
       volumes: [
@@ -1638,7 +1639,7 @@ describe("runReap — network and volume transitions", () => {
     const { docker, networkRemoveCalls, volumeRemoveCalls } = fakeDocker({ networks, volumes });
     const listNetworks = vi.mocked(docker.listNetworks);
     listNetworks.mockImplementation(async () => {
-      const booted = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 98 }));
+      const booted = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 98 }));
       const bootedLabels = { ...labels(), "cogmo.instance": booted.id };
       networks.push({ Id: "net-booted", Created: rfc3339Ago(1_000), Labels: bootedLabels });
       volumes.push({ Name: "vol-booted", CreatedAt: rfc3339Ago(1_000), Labels: bootedLabels });

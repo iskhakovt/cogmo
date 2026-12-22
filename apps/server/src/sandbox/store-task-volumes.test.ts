@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerFacade, DockerVolume } from "./docker-facade.js";
 import type { VolumeRecord } from "./proxy/index.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -33,7 +34,7 @@ afterAll(async () => {
 });
 
 async function newInstance(): Promise<string> {
-  return (await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }))).id;
+  return (await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }))).id;
 }
 
 /** A record of `dockerId` under a fresh depth-0 row of `taskId`, on `instanceId`. */

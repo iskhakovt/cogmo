@@ -12,6 +12,7 @@ import { expectDefined } from "../test/assertions.js";
 import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { fakeAbortSignalTimeout, hungDaemonCall } from "../test/hung-daemon-call.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type {
   ContainerInspect,
   DockerContainer,
@@ -218,7 +219,7 @@ function fakeProxy(): {
 
 describe("LocalDockerSandboxClient — proxy wiring", () => {
   it("registers the proxy with no anchor, then anchors it to the task container", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-task-xyz" });
     const { proxy, registers, anchors } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -317,7 +318,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     kind: string;
     spec: Omit<SessionSpec, "taskId" | "image" | "resourceLimits" | "expiresAt">;
   }>)("creates a $kind session with no-new-privileges and CapDrop ALL", async ({ spec }) => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-hardened" });
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -344,7 +345,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("caps the container's CPUs, memory and pids, and sets no disk quota", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-caps" });
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -378,7 +379,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("mounts depsCacheVolume at /skill-venvs when set", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-vol" });
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -407,7 +408,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("omits the /skill-venvs mount when depsCacheVolume is absent", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-novol" });
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -434,7 +435,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   it.each(["none", "bridge"] as const)(
     "creates a %s session with that NetworkMode",
     async (network) => {
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
       const { docker, calls } = fakeDocker({ dockerId: `docker-${network}` });
       const { proxy } = fakeProxy();
       const sandbox = await LocalDockerSandboxClient.create({
@@ -460,7 +461,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   );
 
   it("unregisters the proxy on stopTask", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-x" });
     const { proxy, unregisters } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -487,7 +488,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("rolls back the proxy registration when Docker createContainer fails", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker();
     docker.createContainer.mockRejectedValue(new Error("daemon refused"));
     const { proxy, registers, unregisters, releases } = fakeProxy();
@@ -524,7 +525,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("rolls back the proxy registration when container.start fails", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-fail-start", failStart: true });
     const { proxy, registers, anchors, unregisters, releases } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -567,7 +568,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("works without a proxy (no socket mount, no register calls)", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-no-proxy" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -598,7 +599,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("mounts no socket and registers no scope for a session without dockerSocket", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-no-socket" });
     const { proxy, registers } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -671,7 +672,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     async ({ instance, arrange }) => {
       // The salvage session shares its coding task's id.
       const taskId = "019d0000-0000-7000-8000-000000000e02";
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
       const { docker } = fakeDocker({ dockerId: "docker-coding" });
       const { proxy, registers, unregisters, releases } = fakeProxy();
       const clientOn = (instanceId: string) =>
@@ -710,7 +711,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   );
 
   it("bind-mounts the askpass dir read-only when askpassMount is provided", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-askpass" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -751,7 +752,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "pat"), "secret");
 
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-stopAskpass" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -797,7 +798,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     mkdirSync(taskDir, { recursive: true });
     writeFileSync(join(taskDir, "pat"), "secret");
 
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     // Custom docker stub: kill rejects with a non-recoverable error
     // (statusCode 500 — not the 304/409/404 the supervisor swallows). The
     // error must propagate out of the for-loop into the finally without
@@ -847,7 +848,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("stopTask is a no-op for askpass when no baseDir is configured", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-noaskpass" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -876,7 +877,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     // injection: the orchestrator hands us env, we lift it onto the
     // container's process env, and nothing leaks onto the home volume or
     // labels. KEY=VALUE encoding follows dockerode's array convention.
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-env" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -904,7 +905,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     // Without an explicit env, dockerode's container should pick up the
     // image's default env — we must NOT pass an empty array, which would
     // override that.
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-no-env" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -928,7 +929,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
   });
 
   it("shutdown closes the proxy", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker();
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -958,7 +959,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   };
 
   it("deleteByTaskId leaves a row the reaper finished during the kill untouched", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-raced" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -984,7 +985,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("deleteByTaskId reaps a row that create() moved to running during the kill", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-fwd" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1035,7 +1036,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("deleteByTaskId waits for a removal another path has in progress to finish", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-removing" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1091,7 +1092,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
     { jump: "backward", ms: -60_000 },
     { jump: "forward", ms: 60_000 },
   ])("deleteByTaskId's deadline ignores a wall clock set $jump", async ({ ms }) => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-clock" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1122,7 +1123,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("deleteByTaskId leaves an unconfirmed removal's row for the next delete, which rejects too", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-unconfirmed" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1143,8 +1144,8 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("deleteByTaskId does not resolve early when the crash reconcile got the 409 first", async () => {
-    const crashed = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     await tx((trx) =>
       store.insertContainer(trx, {
         dockerId: "docker-reconciling",
@@ -1188,7 +1189,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
     ],
     ["an unresponsive daemon", () => new Promise<ContainerInspect>(() => undefined)],
   ])("deleteByTaskId's confirmation ends at its deadline with %s", async (_label, inspect) => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-slow" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1207,7 +1208,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("deleteByTaskId rejects when a removal in progress is not confirmed gone", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-stuck" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1232,7 +1233,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("create kills and removes the container it started when its row was finished mid-start", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = fakeDocker({ dockerId: "docker-midstart" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1262,7 +1263,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("create rejects a CPU limit below one nano-CPU before the daemon sees it", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-subnano" });
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -1310,7 +1311,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("create reaps its container and rejects, starting nothing, when the task is torn down before its anchor", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container, calls } = fakeDocker({ dockerId: "docker-torn-down" });
     const { proxy, registers, unregisters, releases } = fakeProxy();
     // The task's registration is gone by the time its row exists.
@@ -1346,7 +1347,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("create still rejects, starting nothing, when the daemon refuses the reap of a torn-down task's container", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container, calls } = fakeDocker({ dockerId: "docker-torn-down-refused" });
     container.kill.mockRejectedValue(Object.assign(new Error("daemon i/o"), { statusCode: 500 }));
     const { proxy } = fakeProxy();
@@ -1371,7 +1372,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("create's rollback releases only the registration it got, leaving a newer one serving", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-rolled-back" });
     const socketDir = await mkdtemp(join(tmpdir(), "cogmo-supervisor-release-"));
     const proxy = await CogmoSocketProxy.create({
@@ -1421,7 +1422,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("create reaps its container and leaves a newer registration unanchored when the task is torn down and registered again before its anchor", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container, calls } = fakeDocker({ dockerId: "docker-slow-anchor" });
     const socketDir = await mkdtemp(join(tmpdir(), "cogmo-supervisor-reanchor-"));
     const containerRows = mock<ContainerRows>();
@@ -1490,7 +1491,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("deleteByTaskId reaps the task's rows when the proxy's teardown rejects", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-teardown-rejects" });
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -1513,7 +1514,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("deleteByTaskId reaps a child whose row a create in flight inserted during the proxy's teardown", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-parent-teardown" });
     const { proxy } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -1554,7 +1555,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("a start failure whose kill the daemon refuses leaves the row starting and surfaces the start error", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container, calls } = fakeDocker({ dockerId: "docker-refuse", failStart: true });
     container.kill.mockRejectedValue(Object.assign(new Error("daemon i/o"), { statusCode: 500 }));
     const { proxy, unregisters, releases } = fakeProxy();
@@ -1581,7 +1582,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("a start failure whose reap throws still releases the proxy and surfaces the start error", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-reap-throws", failStart: true });
     const { proxy, unregisters, releases } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -1614,7 +1615,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("a finished row after a successful start with a refused kill still throws and releases the proxy", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container, calls } = fakeDocker({ dockerId: "docker-midstart-refused" });
     const { proxy, unregisters, releases } = fakeProxy();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -1644,7 +1645,7 @@ describe("LocalDockerSandboxClient — container row transitions", () => {
   });
 
   it("a failing proxy release does not mask the start error", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = fakeDocker({ dockerId: "docker-busy-sock", failStart: true });
     const { proxy } = fakeProxy();
     vi.mocked(proxy.releaseTask).mockRejectedValue(new Error("socket busy"));
@@ -1696,7 +1697,7 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
    * stops the command's process group through a second exec, and resolves.
    */
   it("dispose() stops the command through a kill exec, then resolves", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
 
     // Hijacked stream that never emits 'end' or 'error' on its own —
     // mimics a long-running exec that's still attached to the daemon.
@@ -1764,7 +1765,7 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
   // total-deadline `ExecError` and tears the stream down via the same path
   // `dispose()` uses.
   it("timeoutMs: total cap on a held-open stream rejects wait() with a total-deadline ExecError", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { PassThrough } = await import("node:stream");
     const hijack = new PassThrough();
     const execObj = {
@@ -1831,7 +1832,7 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
     execStart: ReturnType<typeof vi.fn<() => Promise<PassThrough>>>;
     containerExec: ReturnType<typeof stubContainerExec>;
   }> {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { PassThrough } = await import("node:stream");
     const hijack = new PassThrough();
     let outSink: Writable | undefined;
@@ -2124,7 +2125,7 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
  */
 describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recovery)", () => {
   it("resume: inspect succeeds + DB row present → returns a wrapped session", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     // Seed a container row that resume() will look up.
     const taskId = "019d0000-0000-7000-8000-000000000b01";
     const row = await tx((trx) =>
@@ -2162,8 +2163,8 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   });
 
   it("resume: refuses a checkpointed container another instance started, before its reconcile", async () => {
-    const previous = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const previous = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const taskId = "019d0000-0000-7000-8000-000000000b06";
     const row = await tx((trx) =>
       store.insertContainer(trx, {
@@ -2198,7 +2199,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   });
 
   it("resume: throws when no DB row exists for the docker id (orphan state blob)", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
 
     const { docker } = mockDockerFacade();
     const sandbox = await LocalDockerSandboxClient.create({
@@ -2223,7 +2224,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
     // resume contract is "verify the container is still present"; if
     // it isn't, the caller's exception handler decides whether to
     // start fresh or surface the error.
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container } = mockDockerFacade();
     container.inspect.mockRejectedValue(
       Object.assign(new Error("no such container"), { statusCode: 404 }),
@@ -2246,7 +2247,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   });
 
   it("tryResumeByTaskId: no rows for taskId → null", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = mockDockerFacade();
     const sandbox = await LocalDockerSandboxClient.create({
       volumeNameLock: new InMemoryVolumeNameLock(),
@@ -2263,7 +2264,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   it("tryResumeByTaskId: only a depth>0 row exists → null (filter, not just ordering)", async () => {
     // The contract is "root session", not "any descendant". A task with
     // only a sibling docker-in-docker child must NOT resume into it.
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const taskId = "019d0000-0000-7000-8000-000000000c02";
     await tx((trx) =>
       store.insertContainer(trx, {
@@ -2296,7 +2297,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   it("tryResumeByTaskId: depth=0 row wins when a depth>0 sibling also exists", async () => {
     // Ordering invariant — `listContainersForTask` returns DESC by depth,
     // and the filter picks the first depth=0 row.
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const taskId = "019d0000-0000-7000-8000-000000000c0a";
     const parent = await tx((trx) =>
       store.insertContainer(trx, {
@@ -2341,8 +2342,8 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   });
 
   it("tryResumeByTaskId: a container the crash reconcile failed to remove is not resumed", async () => {
-    const crashed = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const taskId = "019d0000-0000-7000-8000-000000000c0b";
     await tx((trx) =>
       store.insertContainer(trx, {
@@ -2386,7 +2387,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   it("tryResumeByTaskId: docker.inspect returns 404 → skips that row, continues", async () => {
     // Two depth=0 candidates: the first is gone from Docker (404), the
     // second is live. Resume must walk past the dead row.
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const taskId = "019d0000-0000-7000-8000-000000000c03";
     await tx((trx) =>
       store.insertContainer(trx, {
@@ -2445,7 +2446,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   });
 
   it("tryResumeByTaskId: docker.inspect non-404 errors propagate (don't silently skip)", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const taskId = "019d0000-0000-7000-8000-000000000c04";
     await tx((trx) =>
       store.insertContainer(trx, {
@@ -2480,7 +2481,7 @@ describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recover
   it("tryResumeByTaskId: a row whose State.Status is not 'running' is skipped", async () => {
     // Container exists on the daemon but isn't actually running (paused,
     // exited, etc.) — supervisor must not return a stale session.
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const taskId = "019d0000-0000-7000-8000-000000000c05";
     await tx((trx) =>
       store.insertContainer(trx, {
@@ -2516,7 +2517,7 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
   // Reap scope is "instance id present in this store", not "any
   // `cogmo.managed=true` container on the daemon".
   it("ignores containers labelled with an instance id not in this store", async () => {
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = mockDockerFacade();
     docker.listContainers.mockResolvedValue([
       containerInfoStub("docker-foreign", {
@@ -2539,8 +2540,8 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
   });
 
   it("reaps containers stamped with a stale instance row from the same store", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, container } = mockDockerFacade();
     docker.listContainers.mockResolvedValue([
       containerInfoStub("docker-stale", { [LABEL_MANAGED]: "true", [LABEL_INSTANCE]: stale.id }),
@@ -2570,8 +2571,8 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
   });
 
   it("reaps a fresh rowless container a crashed create left under a prior open instance", async () => {
-    const crashed = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, container } = mockDockerFacade();
     const fresh = containerInfoStub("docker-crashed-create", {
       [LABEL_MANAGED]: "true",
@@ -2604,8 +2605,8 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
   });
 
   it("closes the prior instance though it failed to remove a fresh rowless child of it", async () => {
-    const prior = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const prior = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, container } = mockDockerFacade();
     const child = containerInfoStub("docker-rowless-child", {
       [LABEL_MANAGED]: "true",
@@ -2632,8 +2633,8 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
   });
 
   it("closes the stale instance rows it targeted, so the orphan pass retries what it could not kill", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, container } = mockDockerFacade();
     docker.listContainers.mockResolvedValue([
       containerInfoStub("docker-stale-close", {
@@ -2658,8 +2659,8 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
   });
 
   it("logs a refused kill, reaps the next container, and still closes the instance", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const insertRow = (dockerId: string) =>
       tx((trx) =>
         store.insertContainer(trx, {
@@ -2721,7 +2722,7 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
 
   it("skips listContainers entirely when no peer instance rows exist", async () => {
     // No peers → no daemon round-trip.
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = mockDockerFacade();
 
     const sandbox = await LocalDockerSandboxClient.create({
@@ -2741,7 +2742,7 @@ describe("LocalDockerSandboxClient — reconcileCrashedInstances", () => {
 
 describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull)", () => {
   it("inspect succeeds → no pull, returns silently", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = mockDockerFacade();
     const image = mock<DockerImage>();
     image.inspect.mockResolvedValue({ Id: "sha256:abc" });
@@ -2762,7 +2763,7 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
 
   it("inspect 404 → pulls + waits for followProgress to complete", async () => {
     const { PassThrough } = await import("node:stream");
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = mockDockerFacade();
     const image = mock<DockerImage>();
     image.inspect.mockRejectedValue(Object.assign(new Error("no such image"), { statusCode: 404 }));
@@ -2789,7 +2790,7 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
   });
 
   it("inspect non-404 error → propagates (caller decides retry vs surface)", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = mockDockerFacade();
     const image = mock<DockerImage>();
     image.inspect.mockRejectedValue(Object.assign(new Error("ECONNREFUSED"), { statusCode: 500 }));
@@ -2810,7 +2811,7 @@ describe("LocalDockerSandboxClient — ensureImagePresent (first-boot image pull
     // must surface as a rejected promise; the supervisor mustn't return
     // success while the image is half-pulled.
     const { PassThrough } = await import("node:stream");
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker } = mockDockerFacade();
     const image = mock<DockerImage>();
     image.inspect.mockRejectedValue(Object.assign(new Error("no such image"), { statusCode: 404 }));
@@ -2906,7 +2907,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   }
 
   it("the cascade reaps the task's networks and volumes after its containers", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, order } = objectDaemon([{ Name: "vol-task", Labels: objectLabels(inst.id) }]);
     await tx((trx) =>
       store.insertContainer(trx, {
@@ -2946,8 +2947,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   });
 
   it("reconcile removes the networks and volumes labelled with another open instance and reaps their rows", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, order } = objectDaemon([
       { Name: "vol-stale", Labels: objectLabels(stale.id) },
       { Name: "vol-current", Labels: objectLabels(current.id) },
@@ -2987,7 +2988,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   });
 
   it("the cascade waits for a busy volume name, then re-reads the row under it", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, order } = objectDaemon([{ Name: "vol-held", Labels: objectLabels(inst.id) }]);
     const vol = await tx((trx) => store.insertVolume(trx, objectRow("vol-held", inst.id)));
     const volumeNameLock = new InMemoryVolumeNameLock();
@@ -3021,8 +3022,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   });
 
   it("reconcile leaves a volume whose name stays busy to the orphan pass", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, order } = objectDaemon([{ Name: "vol-busy", Labels: objectLabels(stale.id) }]);
     docker.listVolumes.mockResolvedValue({
       Volumes: [{ Name: "vol-busy", Labels: objectLabels(stale.id) }],
@@ -3046,8 +3047,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   });
 
   it("reconcile counts a listed network no longer there by its id as 0, removes nothing and moves its row to gone", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, order } = objectDaemon([]);
     const listing = [
       {
@@ -3081,8 +3082,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   });
 
   it("reconcile leaves a listed volume whose re-inspect is no longer managed", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     // The re-inspect finds the name holding a volume without `cogmo.managed`.
     const { docker, order } = objectDaemon([
       { Name: "vol-replaced", Labels: { [LABEL_INSTANCE]: stale.id } },
@@ -3104,8 +3105,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   });
 
   it("reconcile logs a network row lookup the store fails, reaps the next network and still closes its instances", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, order } = objectDaemon([]);
     docker.listNetworks.mockResolvedValue([
       { Id: "net-lookup-fails", Created: new Date().toISOString(), Labels: objectLabels(stale.id) },
@@ -3139,7 +3140,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   ])(
     "the cascade leaves %s created and goes on to the rest",
     async (_label, refused, statusCode) => {
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
       const { docker, order } = objectDaemon(
         [{ Name: "vol-task", Labels: objectLabels(inst.id) }],
         new Map([[refused, statusCode]]),
@@ -3191,7 +3192,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   }
 
   it("the cascade reaps the networks and volumes after a container it failed to remove, then rejects with the daemon's error", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, container, order } = objectDaemon([
       { Name: "vol-task", Labels: objectLabels(inst.id) },
     ]);
@@ -3219,7 +3220,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   ] as const)(
     "the cascade logs a failed read of the task's %s rows, reaps the other kind, then rejects",
     async (_kind, read, reaped) => {
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
       const { docker, order } = objectDaemon([{ Name: "vol-task", Labels: objectLabels(inst.id) }]);
       await taskWithObjects(inst.id);
       const failing = vi.spyOn(store, read);
@@ -3243,8 +3244,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   );
 
   it("reconcile takes a volume listing whose Volumes is null as none and still closes its instances", async () => {
-    const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker } = objectDaemon([]);
     docker.listVolumes.mockResolvedValue({ Volumes: null });
     const sandbox = await LocalDockerSandboxClient.create({
@@ -3266,8 +3267,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   ])(
     "reconcile logs a failed %s listing, reaps the rest and still closes its instances",
     async (failing, reaped) => {
-      const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-      const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+      const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+      const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
       const { docker, order } = objectDaemon([
         { Name: "vol-stale", Labels: objectLabels(stale.id) },
       ]);
@@ -3302,7 +3303,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
     });
 
     it("the cascade cuts a kill off at 30 seconds, reaps the networks and volumes, then rejects, the container row left live", async () => {
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
       const { docker, container, order } = objectDaemon([
         { Name: "vol-task", Labels: objectLabels(inst.id) },
       ]);
@@ -3332,8 +3333,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
     });
 
     it("reconcile cuts the container listing off at 30 seconds and leaves an open peer's unattached network, volume and instance row", async () => {
-      const stale = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-      const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+      const stale = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+      const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
       const { docker, order } = objectDaemon([
         { Name: "vol-stale", Labels: objectLabels(stale.id) },
       ]);
@@ -3366,8 +3367,8 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
   });
 
   it("after a failed reconcile listing, the orphan pass leaves another open instance's containers running", async () => {
-    const peer = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-    const current = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
+    const peer = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const current = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
     const { docker, container, order } = objectDaemon([]);
     await taskWithObjects(peer.id);
     docker.listContainers.mockRejectedValueOnce(new Error("daemon down"));

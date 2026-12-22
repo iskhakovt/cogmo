@@ -61,7 +61,7 @@ Tables are documented in the design doc that owns their domain:
 | `skills_repo_layout` | [skills.md](skills.md#data-model-confirmed), [Per-skill structure](skills.md#per-skill-structure) | Singleton record of the commit that moved skills to `skills/<name>/`. |
 | `skill_egress` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Audit | One row per request through the skills egress proxy: destination without its query, size, status, outcome and why it failed. |
 | `egress_ca_generations` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → CA rotation | The generations of the CA the egress proxy signs with; each key is in a `secrets` row. |
-| `serve_instances`, `serve_heartbeats` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Listener state | A `cogmo serve` process, and the state of its egress listener with a 30 s heartbeat. |
+| `serve_instances`, `serve_heartbeats` | [skills.md](skills.md#data-model-confirmed) → Egress proxy → Listener state | A `cogmo serve` process, or a CLI one that builds a sandbox client; and the state of a serve's egress listener with a 30 s heartbeat. |
 | `web_sessions` | [web-ui.md](web-ui.md#auth-and-bind) | Web UI sessions, keyed by the SHA-256 of the opaque cookie token. |
 
 [turn-batching.md](turn-batching.md#schema) `[confirmed]` adds `inbound_messages.batch_status` and `turn_id` and a `turns` table, and ends `messages.first_inbound_message_id`'s use as a batch boundary. Its first build, ahead of plan slice 3, rewrites the `messages` and `inbound_messages` rows and adds the `turns` row.

@@ -16,6 +16,7 @@ import * as schema from "../db/schemas.js";
 import { type Transaction, transactor } from "../db/transactor.js";
 import { assertKind, expectDefined } from "../test/assertions.js";
 import { fileDatabaseUrl } from "../test/integration-file.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { insertOrSupersedeVolume } from "./insert-or-supersede-volume.js";
 import type { VolumeRecord } from "./proxy/index.js";
 import { DrizzleSandboxStore, type VolumeRow } from "./store/index.js";
@@ -41,7 +42,7 @@ beforeAll(async () => {
   const [row] = await loserSql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
   loserPid = expectDefined(row, "loser pid").pid;
   await transactor(drizzle(observerSql, { schema }))(async (trx) => {
-    instanceId = (await store.insertInstance(trx, { host: "it", pid: 1 })).id;
+    instanceId = (await insertSandboxInstance(trx, { host: "it", pid: 1 })).id;
     parentId = (
       await store.insertContainer(trx, {
         dockerId: "race-task-container",
