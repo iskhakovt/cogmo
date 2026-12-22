@@ -9,11 +9,11 @@ import type { EgressCa } from "./proxy.js";
 
 /** Custody of the CA the proxy signs with (design/skills.md → Egress proxy → CA rotation). */
 
-/** Secrets under this prefix are the proxy's own, and never a skill's. */
-const CA_SECRET_PREFIX = "egress-ca/";
+/** The secret of a CA generation, which is the proxy's own and never a skill's. */
+const caSecretName = (generation: number) => `egress-ca/${generation}`;
 
 export function isEgressCaSecret(name: string): boolean {
-  return name.startsWith(CA_SECRET_PREFIX);
+  return /^egress-ca\/\d+$/.test(name);
 }
 
 const EgressCaSchema = z.object({ key: z.string().min(1), cert: z.string().min(1) });
@@ -22,7 +22,7 @@ export interface EgressCaDeps {
   bootstrapLock: BootstrapLock;
   runInTx: Transactor;
   store: Pick<SkillEgressStore, "getActiveCa" | "insertCa" | "retireCa">;
-  secretsStore: Pick<SecretsStore, "getSecret" | "putSecret">;
+  secretsStore: Pick<SecretsStore, "getSecret" | "getSecretMeta" | "putSecret">;
   generate(): Promise<EgressCa>;
 }
 
@@ -46,9 +46,13 @@ export async function mintEgressCa(
 ): Promise<Result<{ generation: number; ca: EgressCa }, { kind: "rotation_pending" }>> {
   const ca = await deps.generate();
   return deps.runInTx(async (tx) =>
-    match(await deps.store.insertCa(tx, (generation) => `${CA_SECRET_PREFIX}${generation}`))
+    match(await deps.store.insertCa(tx, caSecretName))
       .with({ kind: "retiring_exists" }, () => err({ kind: "rotation_pending" as const }))
       .with({ kind: "inserted" }, async ({ generation, secretName }) => {
+        // The operator's, since a generation's own goes with its row. Thrown to undo the insert.
+        if ((await deps.secretsStore.getSecretMeta(tx, secretName)) !== undefined) {
+          throw new Error(`a secret named ${secretName} already exists`);
+        }
         await deps.secretsStore.putSecret(tx, {
           name: secretName,
           plaintext: JSON.stringify(ca),
