@@ -218,8 +218,7 @@ export function createCodingTaskStoreActivities(
  *   attempts are out.
  *
  * A long one runs under `heartbeating`, and so does a short one that acts on
- * its cancellation signal, which fires on a timeout only once a heartbeat
- * learns of it.
+ * its cancellation signal, since a cancel reaches it only through a heartbeat.
  */
 export function createCodingTaskActivities(deps: CodingTaskActivityDeps): CodingTaskActivities {
   const recording = { ...deps, cancellationSignal: () => Context.current().cancellationSignal };
