@@ -22,6 +22,7 @@ function tools(): ToolRegistry {
   const registry = new ToolRegistry();
   registry.register({
     retry: "safe",
+    requires: "any_turn",
     name: "tool_a",
     description: "A test tool.",
     inputSchema: { type: "object", properties: { q: { type: "string" } } },

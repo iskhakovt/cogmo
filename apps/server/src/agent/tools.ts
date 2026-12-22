@@ -107,6 +107,13 @@ export interface ToolSpec {
    */
   retry: ToolRetry;
   /**
+   * Whose turn may call it (design/agents.md → Turn Authority): `user_turn`
+   * where a call extends the agent's own work, launches unattended work or
+   * writes a standing instruction, `any_turn` otherwise. Read from the live
+   * spec, never from the frozen tool table.
+   */
+  requires: ToolRequires;
+  /**
    * Canonicalize raw provider arguments into the value the handler will
    * actually receive. The loop digests THIS into the call's idempotency
    * key, so a re-delivery that phrases the same request differently — a
@@ -175,6 +182,9 @@ export const TOOL_RETRY_CLASSES = ["safe", "in_settle", "once"] as const;
 
 export type ToolRetry = (typeof TOOL_RETRY_CLASSES)[number];
 
+/** The turns that may call a tool ({@link ToolSpec.requires}). */
+export type ToolRequires = "any_turn" | "user_turn";
+
 /**
  * The tools whose handler calls only `Service` methods `toolCall` can scope
  * to the settle transaction: `memory.stageRetain`. Only these may declare
@@ -212,6 +222,8 @@ export function defineTool<T>(opts: {
   handler: (input: T, service: Service, ctx?: ToolCallContext) => Promise<ToolOutcome>;
   /** See `ToolSpec.retry`. */
   retry: ToolRetry;
+  /** See `ToolSpec.requires`. */
+  requires: ToolRequires;
   /** See `ToolSpec.parallelSafe`. */
   parallelSafe?: boolean;
   /** See `ToolSpec.sideEffectful`. */
@@ -275,6 +287,7 @@ export function defineTool<T>(opts: {
     // its normalized arguments rather than the raw payload.
     normalizeInput: parseOnce,
     retry: opts.retry,
+    requires: opts.requires,
     ...(opts.parallelSafe !== undefined && { parallelSafe: opts.parallelSafe }),
     ...(opts.sideEffectful !== undefined && { sideEffectful: opts.sideEffectful }),
     ...(opts.invocationBudget !== undefined && { invocationBudget: opts.invocationBudget }),
@@ -338,6 +351,7 @@ export function createDefaultTools(extraTools: ToolSpec[], defaultTimezone: stri
         "or in another timezone.",
       // Retry safe: a read.
       retry: "safe",
+      requires: "any_turn",
       parallelSafe: true,
       sideEffectful: false,
       schema: z.object({
