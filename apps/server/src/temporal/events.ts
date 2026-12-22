@@ -184,9 +184,8 @@ export type CooldownClearedBy = (typeof cooldownClearedBy)[number];
  * `elapsedCooldownSeconds` is the wall-clock distance from
  * `cooldown_state.lastErroredAt` to the clear moment. Can be less than
  * the prior `cooldownSeconds` (e.g. `/repair` mid-window) OR greater
- * (e.g. half-open probe ran after the window elapsed). Subscribers
- * compare against the prior `entered` event's `cooldownSeconds` if
- * they want to discriminate the two.
+ * (e.g. half-open probe ran after the window elapsed); the prior `entered`
+ * event's `cooldownSeconds` tells the two apart.
  *
  * See `design/agent-resilience.md` → Telemetry.
  */

@@ -146,17 +146,15 @@ export interface ScheduledTaskStore {
    * Lock and return up to `limit` rows whose `next_run_at <= now` and that
    * are enabled, in `next_run_at` order; a one-off that has fired
    * (`last_run_at` set), or a task whose `next_run_at` is not after its
-   * `last_run_at` (disabled at its final slot), is never due. Uses `FOR UPDATE SKIP LOCKED` so
-   * a concurrent transaction (a tick that starts while a timed-out tick's
-   * transaction is still open) doesn't double-pick
-   * the same row. Caller MUST advance every returned row in the same
+   * `last_run_at` (disabled at its final slot), is never due. Uses `FOR UPDATE SKIP
+   * LOCKED` so a concurrent transaction (a tick that starts while a timed-out
+   * tick's transaction is still open) doesn't double-pick the same row. Caller MUST advance every returned row in the same
    * transaction via `advanceScheduledTask` before commit, otherwise the
    * row will re-fire on the next tick.
    *
-   * This method does NOT need to be deterministic across calls: its
-   * return value is the ticker's activity result, which Temporal records, so
-   * the workflow never re-reads it. `now` is just the timestamp the caller snapshots once and passes in
-   * so the SQL predicate is explicit, not a determinism mechanism.
+   * It runs inside the ticker's activity, so it needs no determinism. `now` is
+   * the timestamp the caller reads once and passes in, so the SQL predicate is
+   * explicit.
    */
   lockDueScheduledTasks(
     tx: Transaction,

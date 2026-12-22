@@ -56,10 +56,10 @@ Generate a master key once and keep it in your secret manager — it encrypts ev
 docker run --rm ghcr.io/iskhakovt/cogmo:<version> gen-key
 ```
 
-Once the container can reach your DB, Temporal and Hindsight, run the wizard:
+Once the container can reach your DB, Temporal and Hindsight (`--network` below names the Docker network they share), run the wizard:
 
 ```bash
-docker run --rm -it \
+docker run --rm -it --network cogmo \
   -v /var/lib/cogmo:/var/lib/cogmo \
   -e DATABASE_URL=postgresql://... \
   -e COGMO_MASTER_KEY=... \
@@ -82,7 +82,7 @@ Credentials are checked against the live service where one offers a cheap check 
 Then start the long-running process with the same env vars plus the bucket, a persistent state directory, and room for a graceful shutdown. Create `/var/lib/cogmo` on the host owned by UID 1000 first ([`deploy.md` → Bind-mount permissions](deploy.md#bind-mount-permissions)):
 
 ```bash
-docker run -d \
+docker run -d --name cogmo --network cogmo \
   --restart=unless-stopped \
   --stop-timeout 60 \
   -v /var/lib/cogmo:/var/lib/cogmo \
