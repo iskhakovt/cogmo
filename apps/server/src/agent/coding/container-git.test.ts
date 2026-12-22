@@ -165,7 +165,14 @@ describe("reading a refused push", () => {
   it.each([
     [` ! [rejected] x -> x (non-fast-forward)\n${refused}`, true],
     [` ! [rejected] x -> x (fetch first)\n${refused}`, true],
-    [` ! [remote rejected] x -> x (cannot lock ref 'refs/heads/x': is at a)\n${refused}`, true],
+    [
+      ` ! [remote rejected] x -> x (cannot lock ref 'refs/heads/x': is at a but expected b)\n${refused}`,
+      true,
+    ],
+    [
+      ` ! [remote rejected] x -> x (cannot lock ref 'refs/heads/x': Unable to create 'x.lock')\n${refused}`,
+      false,
+    ],
     [` ! [remote rejected] x -> x (pre-receive hook declined)\n${refused}`, false],
     ["fatal: Could not resolve host", false],
   ])("reads a ref conflict only where the branch moved: %s", (output, conflict) => {

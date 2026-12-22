@@ -49,11 +49,17 @@ const COPY_IGNORED = [
 ].join("; ");
 
 /**
- * The checkout reads no git config but its own: a filter the worktree
- * configured ran in this container and could have written the user's or the
- * system's, and one there would change the files the suite reads.
+ * The checkout reads no git config or attributes but its own: a filter the
+ * worktree configured ran in this container and could have written the user's
+ * or the system's, and one there would change the files the suite reads. Git
+ * reads the user's attributes file with no config naming it.
  */
-const NO_AMBIENT_CONFIG = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as const;
+const NO_AMBIENT_ENV = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ATTR_NOSYSTEM: "1",
+} as const;
+const NO_USER_ATTRIBUTES = ["-c", "core.attributesFile=/dev/null"] as const;
 
 export interface StageWorktreeParams {
   container: Pick<SandboxSession, "execStreaming">;
@@ -107,9 +113,9 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
   const inTree = (args: ReadonlyArray<string>, timeoutMs: number) =>
     runSignalledGit(
       container,
-      [...HARDENED_CONFIG_FLAGS, ...args],
+      [...HARDENED_CONFIG_FLAGS, ...NO_USER_ATTRIBUTES, ...args],
       // A checkout prints nothing while it writes, so only the total caps it.
-      { workingDir: treeDir, env: NO_AMBIENT_CONFIG, timeoutMs, idleTimeoutMs: timeoutMs },
+      { workingDir: treeDir, env: NO_AMBIENT_ENV, timeoutMs, idleTimeoutMs: timeoutMs },
       signal,
     );
   const steps: ReadonlyArray<() => Promise<Result<ExecCapture, Aborted>>> = [

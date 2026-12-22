@@ -268,6 +268,25 @@ describe("the WIP salvage against a real clone", () => {
     expect(await remoteRef(wipRef)).toBe(committed.sha);
   });
 
+  it("pushes a shallow clone's commit to a remote that holds its boundary", async () => {
+    await execFileP("git", ["-C", clone, "push", "--quiet", "origin", branch]);
+    rmSync(clone, { recursive: true });
+    await execFileP("git", [
+      "clone",
+      "--quiet",
+      "--depth=1",
+      `--branch=${branch}`,
+      `file://${bare}`,
+      clone,
+    ]);
+    writeFileSync(join(clone, "new.txt"), "x\n");
+    const committed = await commit();
+    assertKind(committed, "needs_push");
+
+    expect(await push(committed.sha)).toEqual({ kind: "pushed", wipRef, sha: committed.sha });
+    expect(await remoteRef(wipRef)).toBe(committed.sha);
+  });
+
   it("refuses to push a HEAD other than the one committed", async () => {
     const result = await push("0123456789012345678901234567890123456789");
 

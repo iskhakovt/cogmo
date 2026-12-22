@@ -215,7 +215,7 @@ export function looksLikeBranchConflict(output: string): boolean {
   return (
     /\[rejected\]/i.test(output) ||
     /non-fast-forward/i.test(output) ||
-    /cannot lock ref/i.test(output) ||
+    /cannot lock ref .*: is at \S+ but expected/i.test(output) ||
     /already exists/i.test(output)
   );
 }

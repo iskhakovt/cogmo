@@ -202,6 +202,24 @@ describe("stageWorktree", () => {
     expect(existsSync(mark)).toBe(false);
   });
 
+  it("reads no git attributes a filter wrote to the user's file", async () => {
+    vi.stubEnv("XDG_CONFIG_HOME", dir);
+    try {
+      mkdirSync(join(dir, "git"));
+      writeFileSync(join(dir, "git", "attributes"), "*.txt working-tree-encoding=UTF-16LE\n");
+      // The worktree itself reads its files as they are.
+      writeFileSync(join(worktree, ".gitattributes"), "");
+      await git("-C", worktree, "config", "core.attributesFile", "/dev/null");
+      writeFileSync(join(worktree, "a.txt"), "x\n");
+
+      assertKind(await stage(), "staged");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(readFileSync(join(tree, "a.txt"), "utf8")).toBe("x\n");
+  });
+
   it("stages an untracked file the worktree's config hides from status", async () => {
     await git("-C", worktree, "config", "status.showUntrackedFiles", "no");
     writeFileSync(join(worktree, "new.ts"), "");

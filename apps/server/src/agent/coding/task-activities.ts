@@ -143,7 +143,8 @@ export interface CodingTaskActivities {
   stageTree(args: StageTreeArgs): Promise<ActivityOutcome<{ sha: string }, RunExit>>;
   runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<"passed", RunExit>>;
   publishTree(args: PublishTreeArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
-  commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<never, RunExit>>;
+  /** It only refuses; the success is what a run opened under the order before recorded. */
+  commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
   releaseVerifySandbox(args: RunOwner): Promise<ActivityOutcome<"released", RunExit>>;
   runPresubmit(args: RunPresubmitArgs): Promise<ActivityOutcome<PresubmitDecision, RunExit>>;
   handBackForFix(args: HandBackForFixArgs): Promise<ActivityOutcome<"handed_off", RunExit>>;
