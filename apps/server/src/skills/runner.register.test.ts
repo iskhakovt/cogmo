@@ -4479,7 +4479,11 @@ async def run(inputs, ctx):
       const runner = await makeRunner({
         registerSandbox: h.sandbox,
         depsCacheVolumeName: "cogmo-skills-venvs",
-        egress: mock<RunEgress>({ containers, registerSessions: egressStore }),
+        egress: mock<RunEgress>({
+          containers,
+          registerSessions: egressStore,
+          listenerId: async () => "listener",
+        }),
       });
       return { runner, containers };
     }
@@ -4646,6 +4650,7 @@ async def run(inputs, ctx):
         egress: mock<RunEgress>({
           containers: stubContainerEgress(),
           registerSessions: egressStore,
+          listenerId: async () => "listener",
         }),
       });
       await pushFeatureBranch({

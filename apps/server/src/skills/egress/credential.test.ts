@@ -180,6 +180,16 @@ describe("egressMask, on text", () => {
     expect(mask.text(`${text}-${minted}`)).toBe(`${text}-[egress credential]`);
   });
 
+  it.each([
+    ["two hex digits", "ab"],
+    ["one", "5"],
+    ["the pairs of a character encoded many times over", "25".repeat(100_000)],
+  ])("leaves %s that begin a text before a whole one", (_name, before) => {
+    for (const form of [...forms, ...forms.map(everyCharacter)]) {
+      expect(mask.text(`${before}${form}!`)).toBe(`${before}[egress credential]!`);
+    }
+  });
+
   it("masks two in a row, and leaves what follows one", () => {
     for (const form of forms) {
       expect(mask.text(`${form}-${form}-key.x`)).toBe(
@@ -218,7 +228,9 @@ describe("egressMask, on text", () => {
             const start = form.slice(0, at);
             for (const mark of ["", "…"]) {
               const kept = hidden.text(`saw ${start}${mark}`);
-              if (at >= (open + 1) * width) expect(kept).toMatch(/^saw \[egress credential\]/);
+              // From the first hex digit that depends on the MAC.
+              if (at >= open * width + Math.max(1, width - 1))
+                expect(kept).toMatch(/^saw \[egress credential\]/);
               // What comes before the MAC is no secret, and other text can end in it.
               // The character it begins in may be the same for every MAC.
               if (at <= (open - 1) * width) expect(kept).toBe(`saw ${start}${mark}`);
