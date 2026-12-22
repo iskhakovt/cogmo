@@ -123,18 +123,24 @@ interface SessionSpec {
    */
   egressSocket?: { targetPath: string; caBundlePath: string };
   /**
-   * `[proposed]` (skills S14) `ReadonlyRootfs`, a tmpfs at each path,
-   * `ShmSize` and `IpcMode: private` (skills.md → State reset between
-   * tasks → Inter-task wipe). `execGroups` is the tmpfs at
-   * `/run/cogmo-exec`, mode 0700, owned by the supervisor uid, where the
-   * backend's exec wrappers record their process groups; it is required,
-   * so no session with a read-only root starts without it.
+   * `ReadonlyRootfs`, a tmpfs at each path, `ShmSize` and
+   * `IpcMode: private` (skills.md → State reset between tasks →
+   * Inter-task wipe). `execGroups` is the tmpfs at `/run/cogmo-exec`,
+   * mode 0700, owned by the session's user, where the backend's exec
+   * wrappers record their process groups; it is required, so no session
+   * with a read-only root starts without it. An exec under another `user`
+   * can't record its group, so it can't be stopped.
    */
   readOnlyRoot?: {
     tmpfs: ReadonlyArray<{ path: string; sizeBytes: number; uid: number; mode: number }>;
     execGroups: { path: "/run/cogmo-exec"; sizeBytes: number; uid: number; mode: 0o700 };
     shmSizeBytes: number;
   };
+  /**
+   * Who the session's processes run as, and which of the dropped
+   * capabilities they keep. Absent, the image's user with none.
+   */
+  user?: { uid: number; gid: number; capabilities: ReadonlyArray<"SETUID" | "SETGID" | "KILL"> };
   /**
    * `[proposed]` (skills S14) The skills venv cache volume, mounted at
    * `/skill-venvs`, in place of `depsCacheVolume`. Absent, no venv volume
@@ -223,7 +229,7 @@ any live state ─ deadline · dispose · start_failed · stream_failed ─► s
 `execStreaming()` resolves with the handle once the command has started, with `stdin` attached if `attachStdin` asked for it. `exited` reports a stream that fails after that, and writes to `stdin` fail from then on. `draining` fetches the exit code.
 
 - **Settlement never waits on teardown.** A deadline, `dispose()` or an aborted `signal` settles `exited` at once; teardown is an effect of settling, bounded by its own timeout. A teardown that fails (an unreachable daemon) leaves a logged failure, not a hung caller.
-- **What a teardown stops.** The Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group, and teardown signals the group (TERM, then KILL) from a second exec.
+- **What a teardown stops.** The Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group (in `/tmp`, or in `/run/cogmo-exec` where the root is read-only), and teardown signals the group (TERM, then KILL) from a second exec.
 - **The exit code is fetched before teardown,** which can change it. The fetch re-inspects until the daemon has reaped the exec, since the attach stream can end while `ExitCode` is still null, and reports `no_exit_code` if it never is.
 - **Deadlines bound the whole exec,** start included: an exec create or attach that never returns settles as `timed_out`. A start still in flight sees the settlement on its `AbortSignal` and stops before its next remote step; whatever it acquires late is torn down again.
 - **The first settling event wins.** Output after settlement is dropped and restarts nothing; only output while `running` restarts the idle deadline. What the transport reports while the start is in flight is delivered after the start's own outcome, so the order never depends on microtask timing.
@@ -280,7 +286,7 @@ Tested 2026-12-02 with gVisor release-20260406 on a rootless Docker daemon; the 
 
 In order of cost:
 
-1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
+1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A skills worker or one-shot adds back `SETUID`, `SETGID` and `KILL` for its supervisor, which runs as container root over tasks of another uid ([skills.md → Inter-task wipe](skills.md#inter-task-wipe)); none of the three passes a file's permissions. A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
 2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts would take `:idmap` to keep the worktree's ownership. A spike decides whether Podman becomes the supported engine: Cogmo targets one. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
 3. **[Worker split](#worker-split-proposed).**
 
