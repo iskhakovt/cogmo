@@ -1,5 +1,6 @@
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout } from "node:timers/promises";
 import { isCancel, password } from "@clack/prompts";
 import { err, ok, type Result } from "neverthrow";
@@ -13,6 +14,9 @@ const PASTE_START = "\u001b[200~";
 const PASTE_END = "\u001b[201~";
 const MARK_PASTES = "\u001b[?2004h";
 const STOP_MARKING_PASTES = "\u001b[?2004l";
+
+const CTRL_C = "\u0003";
+const CTRL_D = "\u0004";
 
 type Input = Readable & { isTTY?: boolean; setRawMode?: (raw: boolean) => unknown };
 
@@ -51,11 +55,13 @@ async function ask(
   prompts: Writable,
 ): Promise<Result<string, ReadValueError>> {
   const keys = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => keys });
+  const decoder = new StringDecoder("utf8");
   let typed = "";
-  const take = (chunk: Buffer | string) => {
-    typed += chunk.toString();
+  const take = (chunk: Buffer) => {
     // The prompt never settles on Ctrl-D, so it gets a Ctrl-C.
-    keys.write(chunk.toString().replaceAll("\u0004", "\u0003"));
+    const text = decoder.write(chunk).replaceAll(CTRL_D, CTRL_C);
+    typed += text;
+    keys.write(text);
   };
   input.setRawMode?.(true);
   prompts.write(MARK_PASTES);
@@ -71,9 +77,9 @@ async function ask(
     do {
       before = typed.length;
       await setTimeout(PASTE_SETTLE_MS);
-    } while (typed.length > before || isPasteOpen(typed));
+    } while (!typed.includes(CTRL_C) && (typed.length > before || isPasteOpen(typed)));
 
-    if (isCancel(value)) return err({ kind: "cancelled" });
+    if (isCancel(value) || typed.includes(CTRL_C)) return err({ kind: "cancelled" });
     const lines = typed.replaceAll(PASTE_START, "").replaceAll(PASTE_END, "");
     if (/[\r\n]+[^\r\n]/.test(lines)) return err({ kind: "several_lines" });
     // An empty line resolves to no string at all.

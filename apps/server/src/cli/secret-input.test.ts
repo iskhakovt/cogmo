@@ -33,15 +33,15 @@ describe("readSecretValue", () => {
   });
 
   /** A terminal the chunks are typed or pasted on, and everything it showed. */
-  async function typed(chunks: ReadonlyArray<string | { pauseMs: number }>) {
+  async function typed(chunks: ReadonlyArray<string | Buffer | { pauseMs: number }>) {
     const setRawMode = vi.fn();
     const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode });
     const prompts = new PassThrough();
     const reading = readSecretValue("key", input, prompts);
     for (const chunk of chunks) {
       await setImmediate();
-      if (typeof chunk === "string") input.write(chunk);
-      else await setTimeout(chunk.pauseMs);
+      if (typeof chunk === "object" && "pauseMs" in chunk) await setTimeout(chunk.pauseMs);
+      else input.write(chunk);
     }
     const value = await reading;
     prompts.end();
@@ -55,6 +55,16 @@ describe("readSecretValue", () => {
     expect(screen).not.toMatch(/[QZ▪•*]/);
     // Raw throughout: a prompt that left it midway would let the rest show.
     expect(setRawMode.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("reads a character that arrives in two pieces", async () => {
+    const [first, second] = [Buffer.from([0xc3]), Buffer.from([0xa9])];
+    expect((await typed(["Q", first, second, "\r"])).value).toEqual(ok("Qé"));
+  });
+
+  it("lets Ctrl-C out of a paste whose end mark never comes", async () => {
+    const { value } = await typed(["\u001b[200~QZ1\rQZ2", { pauseMs: 250 }, "\u0003"]);
+    expect(value).toEqual(err({ kind: "cancelled" }));
   });
 
   it("reads a line pasted between a terminal's marks", async () => {
