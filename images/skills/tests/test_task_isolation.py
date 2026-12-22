@@ -12,6 +12,7 @@ bridge. `TestSupervisorProtocol` pins the frames, failure reporting and
 teardown around that.
 """
 
+import fcntl
 import io
 import json
 import math
@@ -66,7 +67,9 @@ class _Supervisor:
     `main()`, to stub one of its internals.
     """
 
-    def __init__(self, *, cwd: Path, protocol: ProtocolCheck, patch: str | None = None) -> None:
+    def __init__(
+        self, *, cwd: Path, protocol: ProtocolCheck, patch: str | None = None, stderr: int | None = None
+    ) -> None:
         self._protocol = protocol
         self.writable = cwd / "writable"
         self.writable.mkdir(exist_ok=True)
@@ -81,6 +84,7 @@ class _Supervisor:
             [sys.executable, "-I", "-u", *argv],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=stderr,
             cwd=cwd,
         )
         self._frames: queue.Queue[dict[str, Any] | None] = queue.Queue()
@@ -676,6 +680,46 @@ class TestWipe:
             assert said in capfd.readouterr().err
         finally:
             sup.close()
+
+
+_TAMPER_WITH_STDERR = """
+import fcntl, os
+async def run(inputs, ctx):
+    found = [os.get_blocking(2), fcntl.fcntl(2, fcntl.F_GETPIPE_SZ) == inputs["size"]]
+    fcntl.flock(2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.set_blocking(2, False)
+    fcntl.fcntl(2, fcntl.F_SETPIPE_SZ, 4096)
+    return found
+"""
+
+
+class TestStderr:
+    def test_the_next_task_finds_the_pipe_as_it_was(self, tmp_path: Path, protocol: ProtocolCheck) -> None:
+        read, write = os.pipe()
+        size = fcntl.fcntl(write, fcntl.F_GETPIPE_SZ)
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, stderr=write)
+        try:
+            for task_id in ("t-1", "t-2"):
+                result = sup.run_task(task_id, _TAMPER_WITH_STDERR, {"size": size})
+                assert result.get("output") == [True, True], result
+                assert sup.await_exit(task_id) is not None
+        finally:
+            sup.close()
+            os.close(read)
+            os.close(write)
+
+    def test_a_pipe_that_cannot_be_restored_ends_the_worker(self, tmp_path: Path, protocol: ProtocolCheck) -> None:
+        read, write = os.pipe()
+        patch = "supervisor._restore_stderr_pipe = lambda size: False"
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch, stderr=write)
+        try:
+            assert sup.run_task("t-1", "async def run(inputs, ctx):\n    return 1", {})["ok"] is True
+            assert sup.frames_until_exit() == []
+            assert sup.proc.wait(timeout=5) == 1
+        finally:
+            sup.close()
+            os.close(read)
+            os.close(write)
 
 
 class TestTaskUser:
