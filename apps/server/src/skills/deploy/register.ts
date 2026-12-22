@@ -269,7 +269,7 @@ export async function prepareRegister(
   const checked = await checkRegisterBody(
     { runGates: runSkillGates, classify: classifyWithAst },
     { name, gitSha: sha, manifest, body, testBody },
-    deps.capabilities,
+    await deps.readCapabilities(),
   );
   if (checked.isErr()) return err(bodyRejection(checked.error));
   const classifierLog = checked.value;

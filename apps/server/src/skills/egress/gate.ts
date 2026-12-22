@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, Server, Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -6,6 +7,7 @@ import type { Mockttp } from "mockttp";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
+import { runUntraced } from "../../util/untraced.js";
 import { hostAllowed } from "../http-destination.js";
 import {
   credentialOfAuthorization,
@@ -23,6 +25,8 @@ import {
 import {
   EGRESS_REASON_HEADER,
   type EgressRefusalReason,
+  isRecordedRefusal,
+  type RecordedRefusalReason,
   rawRefusal,
   refusalReply,
 } from "./reasons.js";
@@ -58,7 +62,7 @@ export interface GateOptions {
   refused(args: {
     subject: EgressSubject;
     target: EgressTarget;
-    reason: Exclude<EgressRefusalReason, "credential_missing">;
+    reason: RecordedRefusalReason;
   }): Promise<void>;
   /** A forwarded request that ended short of a whole response; what to answer if nothing was sent. */
   failed(requestId: string, how: BrokenResponse): EgressRefusalReason;
@@ -155,7 +159,7 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
   const judged = (request: IncomingMessage, host: string | null): Promise<Verdict> =>
     judge(request, host).catch((e: unknown) => {
       log.error({ err: loggableError(e) }, "egress admission failed; refusing the request");
-      return { kind: "refuse", reason: "upstream_error", subject: null };
+      return { kind: "refuse", reason: "unavailable", subject: null };
     });
 
   /** Inside a tunnel its `CONNECT` was judged, and a second credential is one too many. */
@@ -198,18 +202,25 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     { reason, subject }: Pick<Extract<Verdict, { kind: "refuse" }>, "reason" | "subject">,
     target: EgressTarget,
   ): Promise<void> => {
-    if (subject === null || reason === "credential_missing") {
-      log.debug("egress request refused: no valid credential");
-    } else {
+    let answer = reason;
+    if (subject !== null && isRecordedRefusal(reason)) {
       try {
         await options.refused({ subject, target, reason });
       } catch (e) {
         log.error({ err: loggableError(e) }, "recording a refused egress request failed");
+        answer = "unavailable";
       }
+    } else {
+      // At `debug`, so a stray client cannot fill the log.
+      log.debug({ reason }, "egress request refused without a row");
     }
-    socket.end(rawRefusal(reason));
+    socket.end(rawRefusal(answer));
   };
 
+  // Past `http.Server.prototype.emit`, which telemetry patches: a span would
+  // hold a request's path, and the listeners it wraps fail mockttp's capture
+  // of the body.
+  http.emit = EventEmitter.prototype.emit;
   replaceListeners<[IncomingMessage, Duplex, Buffer]>(http, "connect", (inner, ...args) => {
     const [request, socket] = args;
     const authority = request.url ?? "";
@@ -240,7 +251,8 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
       if (!isFirst(socket)) return;
       const exchange: EgressExchange = { ticket: null };
       guardResponse(request, response, exchange, options.failed);
-      const handle = () => currentExchange.run(exchange, () => inner(request, response));
+      const handle = () =>
+        currentExchange.run(exchange, () => runUntraced(() => inner(request, response)));
       void judgedRequest(request).then((verdict) =>
         match(verdict)
           // Before mockttp reads the body, so an unauthenticated one is never held.

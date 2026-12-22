@@ -22,10 +22,16 @@ export interface SkillsCapabilities {
    * since the gap it closes costs availability, not a secret.
    */
   wasmMemoryBounded: boolean;
+  /**
+   * An egress listener is up (design/skills.md → Egress proxy → Listener
+   * state). Recorded beside the tier; no rule reads it until the review panel.
+   */
+  egressListener: boolean;
 }
 
 /**
- * The capabilities of this build. `reviewPanel` becomes a `deployment_flags`
+ * The capabilities of this build, before what the database says of its
+ * processes. `reviewPanel` becomes a `deployment_flags`
  * read once the review stage ships.
  */
 export const BUILD_CAPABILITIES: Readonly<SkillsCapabilities> = Object.freeze({
@@ -33,4 +39,5 @@ export const BUILD_CAPABILITIES: Readonly<SkillsCapabilities> = Object.freeze({
   reviewPanel: false,
   // The per-child cgroup needs the delegation sandbox.md defers.
   wasmMemoryBounded: false,
+  egressListener: false,
 });

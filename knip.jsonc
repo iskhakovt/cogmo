@@ -28,6 +28,7 @@
         "src/temporal/test/disallowed.workflow.ts",
         // The probe process otel.test.ts bundles by path and preloads with otel.ts.
         "src/test/otel-pino-probe.ts",
+        "src/test/otel-egress-probe.ts",
         // The snapshot builder pglite-setup.ts runs by path in a process of its own.
         "src/test/pglite-snapshot.ts"
       ],

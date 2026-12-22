@@ -285,6 +285,7 @@ const ClassifierLogCapabilitiesSchema = z.object({
   reviewPanel: z.boolean(),
   /** Rows written before the flag was recorded read false. */
   wasmMemoryBounded: z.boolean().default(false),
+  egressListener: z.boolean().default(false),
 });
 
 /** Capability keys a row may carry, read as the flag each names. */

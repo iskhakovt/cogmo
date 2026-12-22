@@ -309,6 +309,21 @@ describe("SkillRunnerImpl.register (P3.3)", { timeout: 60_000 }, () => {
     return makeRunner({ skillsRepoPath, ...offlineWasm(skillsRepoPath) });
   }
 
+  it.each([true, false])("records whether an egress listener is up: %s", async (up) => {
+    const runner = await makeRunner({ isEgressListening: async () => up });
+    await pushFeatureBranch({
+      work: repo.work,
+      branch: "skill/echo",
+      manifest: ECHO_MANIFEST,
+      body: ECHO_BODY,
+    });
+    const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+    assertStatus(result, "live");
+
+    const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
+    expect(deploy?.classifierLog?.capabilities?.egressListener).toBe(up);
+  });
+
   it("registers a fresh skill — advances main, writes DB rows, deletes branch", async () => {
     const runner = await makeRunner();
     const sha = await pushFeatureBranch({

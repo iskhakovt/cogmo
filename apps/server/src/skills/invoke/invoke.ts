@@ -4,7 +4,8 @@ import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import type { DefaultCtxHandlerOptions } from "../ctx-handler.js";
+import type { DirectCtxHttpOptions } from "../ctx-http.js";
+import type { RunEgress } from "../egress/run-egress.js";
 import type { SkillInvokeRejection } from "../invoke-rejection.js";
 import type { SkillRunAs } from "../run-as.js";
 import {
@@ -35,8 +36,10 @@ export interface InvokeDeps {
   sandbox: SandboxClient | undefined;
   warmPool: LazyWarmPool;
   runtime: RuntimeConfig;
-  /** The network `ctx.http` reaches; unset for real DNS and the global `fetch`. */
-  ctxHttp: Required<Pick<DefaultCtxHandlerOptions, "resolveHost" | "fetch">> | undefined;
+  /** The network `ctx.http` reaches without `egress`; unset for real DNS and the global `fetch`. */
+  ctxHttp: Required<Pick<DirectCtxHttpOptions, "resolveHost" | "fetch">> | undefined;
+  /** The egress proxy, then `ctx.http`'s only way out; unset where it is off. */
+  egress: RunEgress | undefined;
 }
 
 export interface InvokeArgs {

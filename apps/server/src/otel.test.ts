@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -45,9 +45,15 @@ let outDir: string;
 let byDefault: ProbeRun;
 let blankExporters: ProbeRun;
 let logsExported: ProbeRun;
+let egress: ProbeRun;
+/** The headers of what the egress probe's upstream received, by path. */
+const egressUpstream = new Map<string, IncomingHttpHeaders>();
 
-/** Run the probe once against a fresh local OTLP endpoint, with `env` added to its environment. */
-async function runProbe(env: Record<string, string>): Promise<ProbeRun> {
+/** Run a probe once against a fresh local OTLP endpoint, with `env` added to its environment. */
+async function runProbe(
+  env: Record<string, string>,
+  probe: { entry: string; argument: string } = { entry: "otel-pino-probe", argument: ARGV_SECRET },
+): Promise<ProbeRun> {
   const received = new Map<string, Buffer[]>();
   const collector = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -62,7 +68,7 @@ async function runProbe(env: Record<string, string>): Promise<ProbeRun> {
   const { port } = collector.address() as AddressInfo;
   try {
     const { code, stdout, stderr } = await new Promise<Omit<ProbeRun, "received">>((done, fail) => {
-      const args = ["--import", "./otel.js", "./otel-pino-probe.js", ARGV_SECRET];
+      const args = ["--import", "./otel.js", `./${probe.entry}.js`, probe.argument];
       const child = spawn(process.execPath, args, {
         cwd: outDir,
         env: {
@@ -97,7 +103,11 @@ beforeAll(async () => {
     // The options above are the whole build: `tsup.config.ts` would add its
     // own, the wasm child's build among them.
     config: false,
-    entry: { otel: "src/otel.ts", "otel-pino-probe": "src/test/otel-pino-probe.ts" },
+    entry: {
+      otel: "src/otel.ts",
+      "otel-pino-probe": "src/test/otel-pino-probe.ts",
+      "otel-egress-probe": "src/test/otel-egress-probe.ts",
+    },
     silent: true,
   });
   // The bundles import their dependencies by bare specifier, resolved from
@@ -106,11 +116,20 @@ beforeAll(async () => {
   await symlink(resolve("node_modules"), join(outDir, "node_modules"), "dir");
   await writeFile(join(outDir, "package.json"), JSON.stringify({ type: "module" }));
 
-  [byDefault, blankExporters, logsExported] = await Promise.all([
+  const upstream = createServer((req, res) => {
+    egressUpstream.set(req.url ?? "", req.headers);
+    res.end("hello");
+  });
+  await new Promise<void>((listening) => upstream.listen(0, "127.0.0.1", listening));
+  const { port } = upstream.address() as AddressInfo;
+
+  [byDefault, blankExporters, logsExported, egress] = await Promise.all([
     runProbe({}),
     runProbe({ OTEL_LOGS_EXPORTER: " , ", OTEL_NODE_RESOURCE_DETECTORS: " " }),
     runProbe({ OTEL_LOGS_EXPORTER: "otlp", OTEL_RESOURCE_ATTRIBUTES: `host.name=${HOST_NAME}` }),
+    runProbe({}, { entry: "otel-egress-probe", argument: String(port) }),
   ]);
+  upstream.close();
 }, BUILD_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -141,6 +160,17 @@ function exported(run: ProbeRun, path: string): Buffer {
 }
 
 describe("otel.ts preloaded with --import", () => {
+  it("leaves what a skill sends through the egress proxy out of the traces, and the trace out of it", () => {
+    expect(egress.code, egress.stderr).toBe(0);
+    const traces = exported(egress, "/v1/traces");
+
+    expect(traces.includes("otel-egress-probe")).toBe(true);
+    expect(traces.includes("planted")).toBe(false);
+    expect(traces.includes("upstream.test")).toBe(false);
+    expect(egressUpstream.get("/planted-client")).toBeDefined();
+    expect(egressUpstream.get("/planted-client")).not.toHaveProperty("traceparent");
+  });
+
   it("puts the active span's trace_id and span_id on a pino line", () => {
     const line = probeLine(byDefault);
 

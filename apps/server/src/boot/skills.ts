@@ -18,6 +18,7 @@ import { loadPythonParser } from "../skills/python-parser.js";
 import { resolveSkillRunAs } from "../skills/run-as.js";
 import { SkillRunnerImpl } from "../skills/runner.js";
 import { createSkillRunsSweeperActivities } from "../skills/runs-sweeper.js";
+import { recordedSkillsRepo } from "../skills/skill-files.js";
 import {
   readBootId,
   readStartTime,
@@ -26,6 +27,7 @@ import {
 import { activityGroups } from "../temporal/activity-groups.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { describeError } from "../util/describe-error.js";
+import { createSkillEgress } from "./egress.js";
 import type {
   BootstrapOptions,
   CoreDeps,
@@ -73,6 +75,13 @@ export async function bootstrapSkillRunner(
       opts.wasmReapHostOverride ?? { platform: process.platform, readBootId },
     );
   }
+  const egress = createSkillEgress(
+    core,
+    recordedSkillsRepo(env.COGMO_SKILLS_PATH, () =>
+      core.runInTx((tx) => core.skillStore.getLayoutCommitSha(tx)),
+    ),
+    env.COGMO_SKILLS_EGRESS_PORT,
+  );
   const skillRunner = await SkillRunnerImpl.create({
     store: core.skillStore,
     runInTx: core.runInTx,
@@ -97,8 +106,11 @@ export async function bootstrapSkillRunner(
       idleShutdownMs: env.COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS,
     },
     ...(opts.skillCtxHttpOverride && { ctxHttp: opts.skillCtxHttpOverride }),
+    ...(egress && { egress: egress.run }),
+    isEgressListening: async () =>
+      (await core.runInTx((tx) => core.serveStore.getLiveListener(tx))) !== null,
   });
-  return { skillRunner };
+  return { skillRunner, egress };
 }
 
 function skillsMirrorDeps(core: CoreDeps): SkillsMirrorReconcileDeps {

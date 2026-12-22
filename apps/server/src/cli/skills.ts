@@ -12,7 +12,10 @@ import {
   subcommands,
   type Type,
 } from "cmd-ts";
+import type { Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { describeDenyDeployError } from "../skills/deploy/deny.js";
+import type { RotateEgressCaError } from "../skills/egress/rotate-egress-ca.js";
 import { describeInvokeRejection } from "../skills/invoke-rejection.js";
 import type { SkillRunAs } from "../skills/run-as.js";
 import type { RegisterResult, SkillDeployOrigin, SkillRunner } from "../skills/runner.js";
@@ -23,6 +26,7 @@ export interface SkillsCliDeps {
   runner: SkillRunner;
   /** The install owner with the default profile — whom `run` runs as. */
   ownerRunAs(): Promise<SkillRunAs>;
+  rotateEgressCa(): Promise<Result<{ generation: number }, RotateEgressCaError>>;
   /**
    * Close what the dependencies hold open, the CLI sandbox's instance row,
    * once the command ends, whether it returned or threw.
@@ -142,6 +146,12 @@ export function skillsCli(io: CliIo, loadDeps: LoadDeps<SkillsCliDeps>) {
         args: { name: skillName("The skill.") },
         handler: (args) => withDeps(loadDeps, (deps) => deregisterSkill(args, deps, io)),
       }),
+      "rotate-egress-ca": command({
+        name: "rotate-egress-ca",
+        description: "Mint a new CA for the skills egress proxy, used once `cogmo serve` restarts.",
+        args: {},
+        handler: () => withDeps(loadDeps, (deps) => rotateEgressCa(deps, io)),
+      }),
     },
   });
 }
@@ -244,4 +254,27 @@ async function deregisterSkill(
   }
   io.out(JSON.stringify({ name: result.name, status: "disabled" }, null, 2));
   return 0;
+}
+
+async function rotateEgressCa(deps: SkillsCliDeps, io: CliIo): Promise<number> {
+  return (await deps.rotateEgressCa()).match(
+    ({ generation }) => {
+      io.out(`egress CA generation ${generation} minted; restart \`cogmo serve\` to use it`);
+      return 0;
+    },
+    (error) => {
+      const why = match(error)
+        .with(
+          { kind: "no_ca" },
+          () => "there is no CA yet; the proxy mints the first one when it starts",
+        )
+        .with(
+          { kind: "rotation_pending" },
+          () => "the last rotation is not in use yet; restart `cogmo serve` first",
+        )
+        .exhaustive();
+      io.err(`rotate-egress-ca failed: ${why}`);
+      return 1;
+    },
+  );
 }

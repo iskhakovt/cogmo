@@ -3,7 +3,7 @@ import { match } from "ts-pattern";
 import { isWriteRequest } from "../ast-rules.js";
 import { hostAllowed, parseHttpUrl } from "../http-destination.js";
 import type { EgressSubject } from "./credential.js";
-import type { EgressRefusalReason } from "./reasons.js";
+import type { RecordedRefusalReason } from "./reasons.js";
 
 /**
  * What the egress proxy does with one request: a pure function of the request
@@ -47,7 +47,7 @@ export type EgressDecision =
   | { kind: "refuse"; reason: "credential_missing" }
   | {
       kind: "refuse";
-      reason: Exclude<EgressRefusalReason, "credential_missing">;
+      reason: RecordedRefusalReason;
       subject: EgressSubject;
       target: EgressTarget;
     }
@@ -91,7 +91,7 @@ export function decideEgress(
     .with({ kind: "admitted" }, (known) => {
       const url = checkedUrl(request.url);
       const target = egressTarget(request.method, request.url);
-      const refuse = (reason: Exclude<EgressRefusalReason, "credential_missing">) =>
+      const refuse = (reason: RecordedRefusalReason) =>
         ({ kind: "refuse", reason, subject: known.subject, target }) as const;
       if (url.isErr()) return refuse("not_http");
       if (overCap(request, requestCapBytes)) return refuse("too_large");
