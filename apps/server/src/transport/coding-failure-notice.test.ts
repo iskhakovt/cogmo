@@ -84,6 +84,8 @@ describe("postCodingFailureNotice", () => {
       publishedCommit: null,
       presubmitVerdict: {
         kind: "stale_base",
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        releaseVersion: "1.0.0",
         runId: "run-1",
         fixPass: 0,
         sha: "a".repeat(40),
