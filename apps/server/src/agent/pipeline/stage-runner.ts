@@ -39,6 +39,7 @@ import {
 } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { AgentStore } from "../store/index.js";
 import { createTurnStepRunner } from "../turn-step-runner.js";
 import { gatePendingEvent } from "./gate-functions.js";
@@ -113,7 +114,7 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
         const { runId, stageIndex, iteration } = event.data.event.data;
         const durable = fromStepTools(step, deps.publisher);
         const log = logger.child({ component: "pipeline.stage-runner", runId, stageIndex });
-        log.error({ err: error }, "pipeline stage failed after retries");
+        log.error({ err: loggableError(error) }, "pipeline stage failed after retries");
         const failed = await durable.run<FailRunStepResult>("fail-run", () =>
           deps.runInTx((tx) =>
             deps.runStore.failRunAt(

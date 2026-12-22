@@ -16,11 +16,13 @@ import { cogmoInstances } from "../sandbox/store/schema.js";
 import { LocalDockerSandboxClient } from "../sandbox/supervisor.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { expectDefined } from "../test/assertions.js";
+import { failedStatement } from "../test/database-error.js";
 import {
   type FakeDockerDaemon,
   respondJson,
   startFakeDockerDaemon,
 } from "../test/fake-docker-daemon.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { BOOT_PROBE_DEADLINE_MS, systemBootClock } from "./checks.js";
 import {
@@ -769,10 +771,12 @@ describe("bootstrapCliSandbox", () => {
     }
   });
 
-  it("logs an instance row it cannot close, and resolves", async () => {
-    const warn = vi.spyOn(logger, "warn");
+  it("logs an instance row it cannot close by its SQLSTATE, and resolves", async () => {
+    const lines = captureLogLines("warn");
     const sandboxStore = new DrizzleSandboxStore();
-    vi.spyOn(sandboxStore, "closeInstance").mockRejectedValue(new Error("database gone"));
+    vi.spyOn(sandboxStore, "closeInstance").mockRejectedValue(
+      failedStatement(["PLANTED-TEXT"], "57P01"),
+    );
     const cli = await bootstrapCliSandbox(
       { ...core, sandboxStore },
       {
@@ -781,19 +785,19 @@ describe("bootstrapCliSandbox", () => {
         signals: fakeSignals().signals,
       },
     );
-    try {
-      await expectDefined(cli.sandbox, "the CLI's sandbox").ensureImagePresent("cogmo-skills:test");
+    await expectDefined(cli.sandbox, "the CLI's sandbox").ensureImagePresent("cogmo-skills:test");
 
-      await expect(cli.close()).resolves.toBeUndefined();
+    await expect(cli.close()).resolves.toBeUndefined();
 
-      const [row] = await instances();
-      expect(warn).toHaveBeenCalledWith(
-        { instanceId: expectDefined(row, "instance row").id, err: "database gone" },
-        "cli sandbox: instance row not closed",
-      );
-    } finally {
-      warn.mockRestore();
-    }
+    const [row] = await instances();
+    expect(lines()).toContainEqual(
+      expect.objectContaining({
+        msg: "cli sandbox: instance row not closed",
+        instanceId: expectDefined(row, "instance row").id,
+        err: expect.objectContaining({ name: "DrizzleQueryError", code: "57P01" }),
+      }),
+    );
+    expect(JSON.stringify(lines())).not.toContain("PLANTED-TEXT");
   });
 
   /** A client whose create waits for `start`, so a session can still be starting when the command closes. */

@@ -1,13 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 import type { Transactor } from "../db/index.js";
-import { loggableDbError } from "../db/pg-errors.js";
 import type { LivenessReadings } from "../liveness/registry.js";
 import { logger } from "../logger.js";
 import type { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { Transport } from "../transport/transport.js";
 import { abortable } from "../util/abortable.js";
 import { finishesWithin } from "../util/finishes-within.js";
+import { loggableError } from "../util/loggable-error.js";
 import {
   buildClearCookie,
   buildSessionCookie,
@@ -22,8 +22,8 @@ import {
   DIRECT_MAX_OPEN_POLLS,
   DirectPollSlots,
   handleDirect,
-  loggableDirectUrl,
 } from "./direct.js";
+import { loggableDirectUrl } from "./direct-url.js";
 import { writeHealth } from "./health-route.js";
 import { OWNER_HANDLE } from "./rpc/context.js";
 import { handleRpc } from "./rpc/handler.js";
@@ -184,7 +184,10 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
       );
       return identity !== null;
     } catch (err) {
-      logger.warn({ err }, "health: the session lookup failed; answering the public body");
+      logger.warn(
+        { err: loggableError(err) },
+        "health: the session lookup failed; answering the public body",
+      );
       return false;
     }
   }
@@ -322,7 +325,7 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
       const url = req.url === undefined ? undefined : loggableDirectUrl(req.url);
-      logger.error({ err: loggableDbError(err), url }, "web request handler failed");
+      logger.error({ err: loggableError(err), url }, "web request handler failed");
       if (!res.headersSent) send(res, 500, "Internal Server Error");
       else res.end();
     });

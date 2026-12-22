@@ -7,7 +7,7 @@ import {
   buildSkillsLiveKeyboard,
   type SkillsInlineKeyboardMarkup,
 } from "../../../skills/skills-keyboard.js";
-import { loggableSendError } from "../../send-error.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 import { fitTelegramMessage } from "./message-limit.js";
 
@@ -184,7 +184,7 @@ export async function postSkillDeployOutcome(args: {
     return "posted";
   } catch (err) {
     logger.warn(
-      { err: loggableSendError(err), status: outcome.status, ...outcomeIds(outcome) },
+      { err: loggableError(err), status: outcome.status, ...outcomeIds(outcome) },
       "telegram: failed to post a skill deploy outcome",
     );
     return "post_failed";

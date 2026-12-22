@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { failedStatement } from "../test/database-error.js";
 import { PYTHON_ABI_TAG_COMMAND } from "./deps.js";
 import { reapSkillVenvs } from "./deps-reaper.js";
 
@@ -149,6 +150,24 @@ describe("reapSkillVenvs", () => {
     if (!result.isErr()) return;
     expect(result.error.kind).toBe("transport_failed");
     expect(result.error.message).toContain("sandbox quota exceeded");
+  });
+
+  it("names a create that failed in the database by the error's class", async () => {
+    const sandbox = mock<SandboxClient>();
+    sandbox.ensureImagePresent.mockResolvedValue();
+    sandbox.create.mockRejectedValue(failedStatement(["PLANTED-PARAM"], "23505"));
+
+    const result = await reapSkillVenvs({
+      sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: "deps-vol-x",
+      reachableHashes: new Set(),
+    });
+
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: "transport_failed",
+      message: "DrizzleQueryError (23505)",
+    });
   });
 
   it("returns `transport_failed` when execStreaming itself rejects", async () => {

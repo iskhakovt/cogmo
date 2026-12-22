@@ -4,6 +4,7 @@ import type { Transactor } from "../db/index.js";
 import type { StreamEvent } from "../llm/types.js";
 import { logger } from "../logger.js";
 import { describeError } from "../util/describe-error.js";
+import { loggableError } from "../util/loggable-error.js";
 import type {
   OutboundDocument,
   OutboundImage,
@@ -19,7 +20,6 @@ import {
   type StreamEnding,
 } from "./fenced-streams.js";
 import { isReplyContent } from "./reply-content.js";
-import { loggableSendError } from "./send-error.js";
 import type { Session, TransportStore } from "./store/index.js";
 import {
   type Adapter,
@@ -513,7 +513,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
           await adapter.deliver(session.platformAddress, rendered);
         } catch (err) {
           logger.error(
-            { err: loggableSendError(err), conversationId, channelId: session.channelId },
+            { err: loggableError(err), conversationId, channelId: session.channelId },
             "notifyConversation: deliver failed",
           );
         }

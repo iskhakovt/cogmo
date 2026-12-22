@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { McpServer } from "../config.js";
 import { type McpConnection, SdkMcpConnection } from "./client.js";
 import { createTransport } from "./transport.js";
@@ -44,7 +45,7 @@ export class HostRunner implements Runner {
     const transport = await createTransport(server.config, secrets, runInTx);
     signal.throwIfAborted();
     const client = new Client(CLIENT_INFO);
-    const connection = new SdkMcpConnection(client, transport, server.name);
+    const connection = new SdkMcpConnection(client, transport, server.id);
     // The MCP spec forbids cancelling `initialize`, so an abort closes the
     // connection, which fails the handshake, rather than reaching the SDK.
     const abandon = () => {
@@ -57,7 +58,7 @@ export class HostRunner implements Runner {
       // A failed or abandoned handshake may leave the transport half-open.
       await connection.close().catch((closeErr: unknown) => {
         logger.debug(
-          { err: closeErr, mcpServer: server.name },
+          { err: loggableError(closeErr), serverId: server.id },
           "MCP close after a failed connect failed",
         );
       });

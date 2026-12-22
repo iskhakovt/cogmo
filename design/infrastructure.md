@@ -36,7 +36,7 @@ All configuration via environment variables. See `src/env.ts` for the schema.
 | `REDIS_HOST` | `127.0.0.1` | Redis host |
 | `REDIS_PORT` | `6380` | Redis port |
 | `NODE_ENV` | `development` | Environment |
-| `LOG_LEVEL` | `info` | Pino log level |
+| `LOG_LEVEL` | `info` | Pino log level; `trace` adds each SQL statement, without its parameters' values |
 
 ## Secrets `[confirmed]`
 

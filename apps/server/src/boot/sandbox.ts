@@ -25,6 +25,7 @@ import { storeTaskVolumes } from "../sandbox/store-task-volumes.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { abortable } from "../util/abortable.js";
 import { describeError } from "../util/describe-error.js";
+import { loggableError } from "../util/loggable-error.js";
 import {
   BOOT_PROBE_DEADLINE_MS,
   BootCheckError,
@@ -357,7 +358,7 @@ function localDockerCliSandbox(
       await core.runInTx((tx) => core.sandboxStore.closeInstance(tx, id));
     } catch (e) {
       logger.warn(
-        { instanceId: id, err: describeError(e) },
+        { instanceId: id, err: loggableError(e) },
         "cli sandbox: instance row not closed",
       );
     }

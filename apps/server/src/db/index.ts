@@ -22,8 +22,11 @@ export const db = drizzle({
   client,
   schema,
   logger: {
+    // The parameters hold rows' content, so only their count is logged. The
+    // statement's text holds none: `sql` binds every interpolated value, and
+    // `sql.raw`, which doesn't, takes only constants.
     logQuery(query, params) {
-      logger.trace({ query, params }, "drizzle query");
+      logger.trace({ query, paramCount: params.length }, "drizzle query");
     },
   },
 });

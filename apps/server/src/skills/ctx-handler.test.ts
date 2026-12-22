@@ -4,7 +4,9 @@ import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Service } from "../agent/service.js";
 import type { Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { failedStatement } from "../test/database-error.js";
 import { mockFilesService } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
 import { DefaultCtxHandler } from "./ctx-handler.js";
 import type { CtxFailure } from "./dispatcher.js";
@@ -104,6 +106,29 @@ function makeHandler(
 }
 
 describe("DefaultCtxHandler", () => {
+  it("logs a failed audit write without the statement's text, and still answers", async () => {
+    const warnings = captureLogLines("warn");
+    const d = deps({
+      recordContextCall: vi
+        .fn()
+        .mockRejectedValue(failedStatement(["PLANTED-TARGET"], "23503", "fk_run")),
+    });
+
+    await served(makeHandler(manifest(), d).handle({ method: "now", args: {} }));
+
+    expect(warnings()).toEqual([
+      expect.objectContaining({
+        msg: "failed to record ctx audit row",
+        err: expect.objectContaining({
+          name: "DrizzleQueryError",
+          code: "23503",
+          constraint: "fk_run",
+        }),
+      }),
+    ]);
+    expect(JSON.stringify(warnings())).not.toContain("PLANTED");
+  });
+
   describe("secrets.get", () => {
     it("returns the value when declared and present", async () => {
       const m = manifest("secrets:\n  - api_key");

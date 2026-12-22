@@ -1,6 +1,6 @@
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
-import { describeError } from "../../util/describe-error.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { Death } from "../worker-state.js";
 
 /**
@@ -292,7 +292,7 @@ function onSpawnFailed<W extends WorkerRef, Q>(
   if (waiter === undefined || (crashLooping(state) && busy(state))) {
     return step(next, [
       log("warn", "worker spawn failed; the pool stays below min until a death or the sweep", {
-        err: describeError(error),
+        err: loggableError(error),
       }),
     ]);
   }
