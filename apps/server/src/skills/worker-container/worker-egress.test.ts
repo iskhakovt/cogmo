@@ -329,6 +329,18 @@ describe("with the proxy off", () => {
 });
 
 describe("the worker's stderr behind the proxy", () => {
+  it("keeps a line of 64 Ki characters whose CRLF is cut between two reads", async () => {
+    const lines = captureLogLines("debug");
+    await leased();
+    const longest = "y".repeat(64 * 1024);
+
+    stderr.write(`${longest}\r`);
+    stderr.write("\nnext\n");
+
+    await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain("next"));
+    expect(lines().map(({ msg }) => msg)).toContain(longest);
+  });
+
   it.each([
     ["with its end in one read", (line: string) => [`${line}\n`]],
     ["over several reads", (line: string) => [line.slice(0, 60_000), line.slice(60_000), "\n"]],
