@@ -117,7 +117,7 @@ stateDiagram-v2
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `pending` | `record(tx, events)` in the owing transaction | `INSERT … ON CONFLICT (event_id) DO UPDATE` with a no-op SET, `RETURNING`, the keyed-insert shape in [inngest.md](../.agents/rules/inngest.md). On the conflict arm the store compares the stored event with the recorded one by `canonicalJsonAsSent` (`util/canonical-json.ts`); a different name or data under one id is an invariant violation, thrown, rolling the owing transaction back. |
+| — | `pending` | `record(tx, events)` in the owing transaction | `INSERT … ON CONFLICT (event_id) DO UPDATE` with a no-op SET, `RETURNING`, the keyed-insert shape in [store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts). On the conflict arm the store compares the stored event with the recorded one by `canonicalJsonAsSent` (`util/canonical-json.ts`); a different name or data under one id is an invariant violation, thrown, rolling the owing transaction back. |
 | `pending` | deleted | The publisher accepted the event | `DELETE … WHERE id = ANY($ids) AND status = 'pending' RETURNING id`, in its own transaction |
 | `pending` | `pending` | The publisher threw anything but `PublishRefusedError` | — |
 | `pending` | `refused` | A check error, `PublishRefusedError`, or an unparseable row | `UPDATE … SET status = 'refused', refusal_reason, refusal_issues WHERE id = $1 AND status = 'pending'`, returning whether it happened |

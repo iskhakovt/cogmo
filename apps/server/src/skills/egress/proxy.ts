@@ -1,0 +1,253 @@
+import type { CompletedRequest } from "mockttp";
+import { match, P } from "ts-pattern";
+import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
+import type { EgressAudit, EgressCompletion } from "./audit.js";
+import { credentialOfTags, type EgressSubject, verifyEgressCredential } from "./credential.js";
+import { currentExchange, type EgressExchange } from "./exchange.js";
+import { type Gate, type GateLimits, openGate } from "./gate.js";
+import {
+  type PinTunnel,
+  type PinTunnelOptions,
+  startPinTunnel,
+  type TunnelEnd,
+  type TunnelTicket,
+} from "./pin-tunnel.js";
+import { decideEgress, type EgressAdmission } from "./policy.js";
+import { type EgressRefusalReason, refusalReply, shadowReply } from "./reasons.js";
+
+/**
+ * The egress proxy: mockttp as the wire, behind the gate and in front of the
+ * pin tunnel (design/skills.md → Egress proxy).
+ */
+
+const log = logger.child({ component: "skills.egress" });
+
+/** The largest request body forwarded. */
+export const EGRESS_REQUEST_CAP_BYTES = 5 * 1024 * 1024;
+
+export interface EgressCa {
+  /** PEM. */
+  key: string;
+  cert: string;
+}
+
+export interface EgressProxyOptions {
+  /** The port on 127.0.0.1; 0 picks one. */
+  port: number;
+  ca: EgressCa;
+  credentialKey: Uint8Array;
+  audit: EgressAudit;
+  admit(subject: EgressSubject): Promise<EgressAdmission>;
+  gate: GateLimits;
+  tunnel: PinTunnelOptions;
+  /** Roots trusted upstream beside Node's; a test's own CA. */
+  upstreamCas?: ReadonlyArray<string>;
+}
+
+export interface EgressProxy {
+  readonly port: number;
+  close(): Promise<void>;
+}
+
+/** A forwarded request, until its response or abort completes its row. */
+interface InFlight {
+  rowId: string;
+  ticket: TunnelTicket;
+}
+
+export async function startEgressProxy(options: EgressProxyOptions): Promise<EgressProxy> {
+  // Loaded on use: a deployment without the proxy never pays for it.
+  const { getLocal } = await import("mockttp");
+  const tunnel = await startPinTunnel(options.tunnel);
+  const server = getLocal({
+    https: { key: options.ca.key, cert: options.ca.cert },
+    http2: false,
+    recordTraffic: false,
+    suggestChanges: false,
+    maxBodySize: EGRESS_REQUEST_CAP_BYTES,
+  });
+  const inFlight = new Map<string, InFlight>();
+  let gate: Gate | null = null;
+
+  const complete = async (rowId: string, completion: EgressCompletion) => {
+    try {
+      await options.audit.complete(rowId, completion);
+    } catch (e) {
+      log.error({ err: loggableError(e) }, "completing an egress audit row failed");
+    }
+  };
+
+  /** Completes a request's row, once, from the tunnel's record of its connection. */
+  const settle = (id: string, completion: (end: TunnelEnd) => Ending): TunnelEnd | null => {
+    const flight = inFlight.get(id);
+    if (flight === undefined) return null;
+    inFlight.delete(id);
+    const { end, responseBytes } = flight.ticket.settle();
+    void complete(flight.rowId, { ...completion(end), responseBytes });
+    return end;
+  };
+
+  const close = async () => {
+    try {
+      await gate?.close();
+      await server.stop().catch((e: unknown) => {
+        // The gate closed mockttp's listening socket, which its own stop finds gone.
+        if (!(e instanceof Error && "code" in e && e.code === "ERR_SERVER_NOT_RUNNING")) throw e;
+      });
+    } finally {
+      await tunnel.close();
+    }
+  };
+
+  try {
+    await server.start(0);
+    gate = await openGate(server, {
+      port: options.port,
+      credentialKey: options.credentialKey,
+      limits: options.gate,
+      admit: options.admit,
+      refused: (refusal) => options.audit.refused(refusal),
+      failed: (id, { clientGone, status }) => {
+        const reason = clientGone ? "client_aborted" : "upstream_error";
+        const ended = settle(
+          id,
+          (end) => endedShort(end, status) ?? { kind: "failed", reason, status },
+        );
+        return match(ended)
+          .returnType<EgressRefusalReason>()
+          .with({ kind: "refused" }, ({ reason }) => reason)
+          .with(
+            null,
+            { kind: P.union("open", "closed", "timeout", "too_large") },
+            () => "upstream_error",
+          )
+          .exhaustive();
+      },
+    });
+    await server
+      .forAnyRequest()
+      .matching((request) => subjectOf(options.credentialKey, request.tags)?.class === "run")
+      .always()
+      .thenPassThrough({
+        proxyConfig: () => ({ proxyUrl: proxyUrlOf(currentExchange.getStore()) }),
+        additionalTrustedCAs: (options.upstreamCas ?? []).map((cert) => ({ cert })),
+        beforeRequest: (request) => judge({ ...options, tunnel, inFlight }, request),
+      });
+    const missing = refusalReply("credential_missing");
+    await server
+      .forUnmatchedRequest()
+      .always()
+      .thenReply(missing.statusCode, missing.body, missing.headers);
+
+    await server.on("response", ({ id, statusCode }) => {
+      settle(id, (end) => endedShort(end, statusCode) ?? { kind: "forwarded", status: statusCode });
+    });
+    await server.on("abort", ({ id }) => {
+      settle(
+        id,
+        (end) =>
+          endedShort(end, null) ?? { kind: "failed", reason: "client_aborted", status: null },
+      );
+    });
+  } catch (e) {
+    await close().catch((closing: unknown) => {
+      log.warn(
+        { err: loggableError(closing) },
+        "closing an egress proxy that did not start failed",
+      );
+    });
+    throw e;
+  }
+  return { port: gate.port, close };
+}
+
+function subjectOf(key: Uint8Array, tags: ReadonlyArray<string>): EgressSubject | null {
+  const credential = credentialOfTags(tags);
+  return credential === null ? null : verifyEgressCredential(key, credential).unwrapOr(null);
+}
+
+/** `beforeRequest`: the policy's decision, audited before anything is forwarded. */
+async function judge(
+  options: Pick<EgressProxyOptions, "audit" | "admit" | "credentialKey"> & {
+    tunnel: PinTunnel;
+    inFlight: Map<string, InFlight>;
+  },
+  request: CompletedRequest,
+) {
+  const refuse = (reason: EgressRefusalReason) => ({ response: refusalReply(reason) });
+  try {
+    const subject = subjectOf(options.credentialKey, request.tags);
+    const decision = decideEgress(
+      {
+        method: request.method,
+        url: request.url,
+        destinationHost: request.destination.hostname,
+        headers: request.rawHeaders,
+        heldBodyBytes: request.body.buffer.byteLength,
+      },
+      subject === null ? { kind: "missing" } : await options.admit(subject),
+      EGRESS_REQUEST_CAP_BYTES,
+    );
+    return await match(decision)
+      .with({ kind: "refuse", reason: "credential_missing" }, ({ reason }) => refuse(reason))
+      .with({ kind: "refuse" }, async ({ subject: known, target, reason }) => {
+        await options.audit.refused({ subject: known, target, reason });
+        return refuse(reason);
+      })
+      .with({ kind: "shadow" }, async ({ subject: known, target }) => {
+        await options.audit.shadowed({ subject: known, target });
+        return { response: shadowReply() };
+      })
+      .with({ kind: "forward" }, async ({ subject: known, target, url }) => {
+        const exchange = currentExchange.getStore();
+        if (exchange === undefined) throw new Error("an egress request outside its exchange");
+        const rowId = await options.audit.begin({
+          subject: known,
+          target,
+          requestBytes: request.body.buffer.byteLength,
+        });
+        exchange.ticket = options.tunnel.issue(known.class);
+        options.inFlight.set(request.id, { rowId, ticket: exchange.ticket });
+        const headers = { ...request.headers };
+        for (const name of ["keep-alive", "proxy-authorization"]) delete headers[name];
+        return { url, headers: { ...headers, connection: "close" } };
+      })
+      .exhaustive();
+  } catch (e) {
+    // No decision or no audit row: refused, never forwarded.
+    log.error({ err: loggableError(e) }, "egress request refused: it could not be judged");
+    return refuse("upstream_error");
+  }
+}
+
+/** Throws rather than answer none, which mockttp reads as a direct connection. */
+function proxyUrlOf(exchange: EgressExchange | undefined): string {
+  if (!exchange?.ticket) throw new Error("an egress request with no way out");
+  return exchange.ticket.proxyUrl;
+}
+
+type WithoutBytes<T> = T extends unknown ? Omit<T, "responseBytes"> : never;
+type Ending = WithoutBytes<EgressCompletion>;
+
+/**
+ * How the tunnel ended a connection, or null when it did not. Its record
+ * decides, never a response's headers, which are the upstream's to write.
+ */
+function endedShort(end: TunnelEnd, status: number | null): Ending | null {
+  return match(end)
+    .returnType<Ending | null>()
+    .with({ kind: "open" }, { kind: "closed" }, () => null)
+    .with({ kind: "refused", reason: "blocked_address" }, ({ reason }) => ({
+      kind: "denied",
+      reason,
+      status: null,
+    }))
+    .with({ kind: "refused" }, () => ({ kind: "failed", reason: "upstream_error", status }))
+    .with({ kind: "timeout" }, { kind: "too_large" }, ({ kind }) => ({
+      kind: "failed",
+      reason: kind,
+      status,
+    }))
+    .exhaustive();
+}

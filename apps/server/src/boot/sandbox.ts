@@ -343,8 +343,8 @@ export async function bootstrapCliSandbox(
  * The CLI's Local-Docker client. Building it checks the daemon as serve's
  * boot does, then inserts the process's own records: its `cogmo_instances`
  * row, which labels every container the client creates. This is also the
- * seam for the `[proposed]` `serve_instances` row (design/skills.md → Data
- * model), which no table holds yet.
+ * seam for the `[proposed]` `serve_instances` row of a CLI process
+ * (design/skills.md → Data model).
  */
 function localDockerCliSandbox(
   core: Pick<CoreDeps, "runInTx" | "sandboxStore">,

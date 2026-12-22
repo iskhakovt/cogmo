@@ -842,7 +842,7 @@ The Telegram adapter's `act` keeps one subscriber per task and chat: a second `f
 
 ### Cutover re-arm
 
-Each orchestrator's PR adds the re-arm rows of the statuses it moves ([temporal.md](../.agents/rules/temporal.md) → On the train), in `agent/cutover/rearm-coding-tasks.ts` over `CodingStore.listTasksForCutover` (rows created before the cutover row), after the gate re-arm. The re-arm runs before the adapters start, so it acts on a channel only through a workflow the worker runs later. A parked task first gets the cleanup its Inngest predecessor ran after its hand-off. Every item uses its normal path's id, so a re-run lands once; the claims, conditional on status and pass, make each trigger safe. A failure write records `task-failed-<taskId>` owed, which the relay sends once the cutover is `done`. The steps run behind the handover's [fence](temporal-rebuild.md#the-steps): each transaction, dispatch, kill, container, network or volume removal and askpass release first checks that its row is still `rearming`. `deleteByTaskId` takes the fence and passes it to every step of the teardown, so a boot another has overtaken stops at its next effect. Residual: the one effect already past its check runs, and can take one object, or the askpass dir, of a run the other boot started.
+Each orchestrator's PR adds the re-arm rows of the statuses it moves, in `agent/cutover/rearm-coding-tasks.ts` over `CodingStore.listTasksForCutover` (rows created before the cutover row), after the gate re-arm. The re-arm runs before the adapters start, so it acts on a channel only through a workflow the worker runs later. A parked task first gets the cleanup its Inngest predecessor ran after its hand-off. Every item uses its normal path's id, so a re-run lands once; the claims, conditional on status and pass, make each trigger safe. A failure write records `task-failed-<taskId>` owed, which the relay sends once the cutover is `done`. The steps run behind the handover's [fence](temporal-rebuild.md#the-steps): each transaction, dispatch, kill, container, network or volume removal and askpass release first checks that its row is still `rearming`. `deleteByTaskId` takes the fence and passes it to every step of the teardown, so a boot another has overtaken stops at its next effect. Residual: the one effect already past its check runs, and can take one object, or the askpass dir, of a run the other boot started.
 
 | Status at the cutover | Re-arm | PR |
 |-|-|-|
@@ -962,7 +962,7 @@ stateDiagram-v2
 
 ### Build order
 
-Each PR moves what it names wholesale, deletes the Inngest version and adds the re-arm rows of what it moves ([temporal.md](../.agents/rules/temporal.md) → On the train). Train builds are never deployed, so no run crosses an engine move except at the cutover, which the re-arm covers.
+Each PR moves what it names wholesale, deletes the Inngest version and adds the re-arm rows of what it moves. Train builds are never deployed, so no run crosses an engine move except at the cutover, which the re-arm covers.
 
 | # | PR | Contains | Gates |
 |-|-|-|-|
