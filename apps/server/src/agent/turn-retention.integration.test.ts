@@ -67,6 +67,7 @@ beforeAll(async () => {
         runInTx,
         turnRetentionStore: agentStore,
         attachments: bucket,
+        random: Math.random,
         // The harness's connection, which exists by the time an activity runs.
         owners: {
           status: (id, deadline) => temporalOwnerWorkflows(flow.temporal).status(id, deadline),

@@ -564,7 +564,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     listOwedTurnDeliveries: vi.fn().mockResolvedValue([]),
     redriveSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
     listSweepableTurns: vi.fn().mockResolvedValue([]),
-    listSettledToolCalls: vi.fn().mockResolvedValue([]),
+    readSettledToolCalls: vi.fn().mockResolvedValue({ kind: "gone" }),
     sweepTerminalTurns: vi.fn().mockResolvedValue({ turns: 0, deliveries: 0 }),
     listAgedDeliveries: vi.fn().mockResolvedValue([]),
     deleteAgedDeliveries: vi.fn().mockResolvedValue({ deleted: 0, owed: 0 }),
@@ -1335,7 +1335,7 @@ export function mockAttachmentStore(overrides?: Partial<AttachmentStore>): Attac
     download: vi.fn().mockResolvedValue(Buffer.from([1, 2, 3])),
     read: vi.fn().mockResolvedValue(ok(Buffer.from([1, 2, 3]))),
     delete: vi.fn().mockResolvedValue(undefined),
-    list: vi.fn().mockResolvedValue([]),
+    list: vi.fn().mockResolvedValue(ok([])),
     ...overrides,
   };
 }

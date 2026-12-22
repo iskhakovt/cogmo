@@ -12,8 +12,8 @@ export interface SweepCutoffs {
   createdBefore: Date;
   /**
    * A turn that called a tool of `GENERATED_OBJECT_TOOLS` waits until its
-   * newest tool row was created before it, so an attempt that outlived the
-   * turn has ended and its object is there to list.
+   * newest tool row was created before it: by then an attempt that outlived
+   * the turn has normally ended, its object there to list.
    */
   toolRowsBefore: Date;
 }
@@ -24,6 +24,10 @@ export interface SweepableTurn {
   /** Whether it called a tool of `GENERATED_OBJECT_TOOLS`. */
   mayHoldObjects: boolean;
 }
+
+/** A turn's settled calls, or that it no longer has the rows that record them. */
+export type SettledToolCallsRead =
+  { kind: "present"; settled: ReadonlyArray<SettledToolCall> } | { kind: "gone" };
 
 /** What one sweep of terminal turns deleted: the turns it swept and their delivery rows. */
 export interface TerminalTurnSweep {
@@ -53,8 +57,17 @@ export interface TurnRetentionStore {
     args: SweepCutoffs & { afterId: string | null; limit: number },
   ): Promise<ReadonlyArray<SweepableTurn>>;
 
-  /** The turn's settled tool calls, every outcome included. */
-  listSettledToolCalls(tx: Transaction, turnId: string): Promise<ReadonlyArray<SettledToolCall>>;
+  /**
+   * The settled tool calls of a turn `listSweepableTurns` reported as
+   * `mayHoldObjects`, every outcome included; `gone` once it would report it
+   * so no more, as after another sweep deleted its rows. One statement reads
+   * the turn's conditions and its tool rows, which are only ever deleted
+   * together, so `present` holds every settled call the turn will ever have.
+   */
+  readSettledToolCalls(
+    tx: Transaction,
+    args: SweepCutoffs & { turnId: string },
+  ): Promise<SettledToolCallsRead>;
 
   /**
    * For each turn among `turnIds` that `listSweepableTurns` would still
@@ -175,27 +188,37 @@ export class DrizzleTurnRetentionStore implements TurnRetentionStore {
     return found.map(({ id }) => ({ turnId: id, mayHoldObjects: mayHold.has(id) }));
   }
 
-  async listSettledToolCalls(
+  async readSettledToolCalls(
     tx: Transaction,
-    turnId: string,
-  ): Promise<ReadonlyArray<SettledToolCall>> {
+    args: SweepCutoffs & { turnId: string },
+  ): Promise<SettledToolCallsRead> {
     const rows = await tx
       .select({
         iteration: turnToolResults.iteration,
         position: turnToolResults.position,
         lease: turnToolResults.lease,
+        status: turnToolResults.status,
         outcome: turnToolResults.outcome,
       })
-      .from(turnToolResults)
-      .where(and(eq(turnToolResults.turnId, turnId), eq(turnToolResults.status, "settled")));
-    return rows.map(({ outcome, ...call }) => ({
-      ...call,
-      text: match(outcome)
-        .with({ kind: P.union("ok", "synthetic") }, ({ content }) => content)
-        .with({ kind: P.union("rejected", "error") }, ({ message }) => message)
-        .with({ kind: "unknown" }, null, () => null)
-        .exhaustive(),
-    }));
+      .from(turns)
+      .innerJoin(turnToolResults, eq(turnToolResults.turnId, turns.id))
+      .where(and(eq(turns.id, args.turnId), sweepable(tx, args), exists(objectCalls(tx))));
+    if (rows.length === 0) return { kind: "gone" };
+    return {
+      kind: "present",
+      settled: rows
+        .filter((row) => row.status === "settled")
+        .map(({ iteration, position, lease, outcome }) => ({
+          iteration,
+          position,
+          lease,
+          text: match(outcome)
+            .with({ kind: P.union("ok", "synthetic") }, ({ content }) => content)
+            .with({ kind: P.union("rejected", "error") }, ({ message }) => message)
+            .with({ kind: "unknown" }, null, () => null)
+            .exhaustive(),
+        })),
+    };
   }
 
   async sweepTerminalTurns(

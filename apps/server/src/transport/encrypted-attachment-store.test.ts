@@ -62,7 +62,7 @@ function fakeStore(): {
       blobs.delete(path);
     }),
     list: vi.fn(async (prefix: string) =>
-      [...blobs.keys()].filter((path) => path.startsWith(prefix)),
+      ok([...blobs.keys()].filter((path) => path.startsWith(prefix))),
     ),
   };
   return { store, uploads, puts, blobs };
@@ -350,7 +350,7 @@ describe("wrapAttachmentStoreWithEncryption — list and signals", () => {
     const { signal } = new AbortController();
 
     const path = await wrapped.put("generated/t/1/0/1", Buffer.from("x"), "image/png", { signal });
-    expect(await wrapped.list("generated/t/", { signal })).toEqual(["generated/t/1/0/1.bin"]);
+    expect(await wrapped.list("generated/t/", { signal })).toEqual(ok(["generated/t/1/0/1.bin"]));
     await wrapped.delete(path, { signal });
 
     expect(vi.mocked(store.put).mock.calls[0]?.[3]).toEqual({ signal });

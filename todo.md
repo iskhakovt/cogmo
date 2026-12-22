@@ -68,6 +68,7 @@
 - [ ] `p3` Fenced streams: let a stream handle report what a `retract` took back, so a session whose superseded text was taken back in full stays covered. Today any take-back sends the session to final delivery, and a stream that takes text back in full (the web UI's) shows the reply twice after a retried iteration (design/turn-workflow.md → Streaming and delivery).
 - [ ] `p3` Telegram adapter: a media upload that succeeds after its stream handle settled re-creates the stream's sent-media entry (`adapters/telegram/adapter.ts`), which nothing clears for the life of the process. Reachable once a fenced stream ends a handle whose call is still in flight (design/turn-workflow.md → Streaming and delivery, Residuals).
 - [ ] `p3` `send_document` with a non-ASCII `mediaType` fails: the object store rejects the upload's `Content-Type`. Refuse it as a tool rejection, or normalise it.
+- [ ] `p3` Bound `turn-retention`'s database reads and deletes against the activity's budget: a blocked statement runs to `startToCloseTimeout`, and the age path is not reached in that attempt.
 
 ### Coding delegation & sandbox
 

@@ -259,6 +259,7 @@ export function createAgentFunctions(
       runInTx: core.runInTx,
       turnRetentionStore: core.agentStore,
       attachments: core.attachmentStore,
+      random: Math.random,
       owners: temporalOwnerWorkflows(temporal),
       now: () => new Date(),
     }),

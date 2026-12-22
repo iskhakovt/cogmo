@@ -1,3 +1,4 @@
+import { err, ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../../db/index.js";
@@ -32,13 +33,13 @@ function setup(count: number, holders: ReadonlyArray<string>) {
   store.listSweepableTurns.mockImplementation(async (_tx, { afterId, limit }) =>
     all.filter((t) => present.has(t.turnId) && t.turnId > (afterId ?? "")).slice(0, limit),
   );
-  store.listSettledToolCalls.mockResolvedValue([]);
+  store.readSettledToolCalls.mockResolvedValue({ kind: "present", settled: [] });
   store.sweepTerminalTurns.mockImplementation(async (_tx, { turnIds }) => {
     for (const id of turnIds) present.delete(id);
     return { turns: turnIds.length, deliveries: turnIds.length };
   });
   const attachments = mock<AttachmentStore>();
-  attachments.list.mockImplementation(async (prefix) => [`${prefix}1/0/1.png`]);
+  attachments.list.mockImplementation(async (prefix) => ok([`${prefix}1/0/1.png`]));
   attachments.delete.mockResolvedValue(undefined);
   const inTx = { open: 0 };
   const runInTx: Transactor = async (cb) => {
@@ -49,7 +50,7 @@ function setup(count: number, holders: ReadonlyArray<string>) {
       inTx.open -= 1;
     }
   };
-  const deps = { runInTx, turnRetentionStore: store, attachments, now: () => NOW };
+  const deps = { runInTx, turnRetentionStore: store, attachments, now: () => NOW, random: () => 0 };
   return { deps, store, attachments, inTx, present };
 }
 
@@ -106,7 +107,9 @@ describe("sweepTerminalTurns", () => {
 
   it("keeps the rows of a turn whose listing or delete fails, and sweeps the turns after it", async () => {
     const { deps, attachments, present } = setup(5, ["t1", "t2", "t3", "t4"]);
-    attachments.list.mockRejectedValueOnce(new Error("socket hang up"));
+    attachments.list.mockResolvedValueOnce(
+      err({ kind: "request_failed", cause: new Error("socket hang up") }),
+    );
     attachments.delete.mockRejectedValueOnce(new Error("AccessDenied"));
 
     expect(await sweepTerminalTurns(deps, ARGS)).toEqual({
@@ -126,8 +129,10 @@ describe("sweepTerminalTurns", () => {
     const { deps, attachments, present } = setup(2, ["t1", "t2"]);
     attachments.list.mockImplementationOnce(
       (_prefix, opts) =>
-        new Promise((_, reject) => {
-          opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        new Promise((resolve) => {
+          opts?.signal?.addEventListener("abort", () =>
+            resolve(err({ kind: "request_failed", cause: new Error("aborted") })),
+          );
         }),
     );
 
@@ -150,6 +155,55 @@ describe("sweepTerminalTurns", () => {
     });
     expect(attachments.list).not.toHaveBeenCalled();
     expect([...present]).toEqual(["t2", "t4"]);
+  });
+
+  it("gives healthy turns their share of the object time over runs that meet the same slow turns", async () => {
+    const slow = ["t1", "t2", "t3", "t4"];
+    const { deps, attachments, present } = setup(8, [
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+      "t7",
+      "t8",
+    ]);
+    let clock = NOW.getTime();
+    attachments.list.mockImplementation(async (prefix) => {
+      if (!slow.some((id) => prefix === `generated/${id}/`)) return ok([]);
+      clock += 15_000;
+      return err({ kind: "request_failed", cause: new Error("timed out") });
+    });
+    // A fixed sequence, so every run of the test meets the same orders.
+    let seed = 1;
+    const random = () => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed / 2_147_483_647;
+    };
+
+    for (let run = 0; run < 5; run++) {
+      const objectsDeadline = new Date(clock + 60_000);
+      await sweepTerminalTurns(
+        { ...deps, random, now: () => new Date(clock) },
+        { ...ARGS, batchSize: 10, objectsDeadline },
+      );
+    }
+
+    expect([...present]).toEqual(slow);
+  });
+
+  it("passes over a turn whose rows went after the page was read, neither swept nor failed", async () => {
+    const { deps, store, attachments } = setup(2, ["t1"]);
+    store.readSettledToolCalls.mockResolvedValue({ kind: "gone" });
+
+    expect(await sweepTerminalTurns(deps, ARGS)).toEqual({
+      turns: 1,
+      deliveries: 1,
+      ...NO_OBJECTS,
+    });
+    expect(attachments.list).not.toHaveBeenCalled();
+    expect(store.sweepTerminalTurns.mock.calls[0]?.[1].turnIds).toEqual(["t2"]);
   });
 
   it("deletes no row once the signal aborts among a turn's objects", async () => {

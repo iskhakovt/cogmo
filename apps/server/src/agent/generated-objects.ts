@@ -68,8 +68,8 @@ export function strayObjects(
   });
 }
 
-/** `<iteration>/<position>/<lease>` as `attemptKey` writes it, then the store's extension. */
-const ATTEMPT_KEY = /^((?:0|[1-9]\d*)\/(?:0|[1-9]\d*)\/(?:0|[1-9]\d*))\.[^/]+$/;
+/** `<iteration>/<position>/<lease>` as `attemptKey` writes it, positions alone from 0, then the store's extension. */
+const ATTEMPT_KEY = /^([1-9]\d*\/(?:0|[1-9]\d*)\/[1-9]\d*)\.[^/]+$/;
 
 function attemptKey(at: { iteration: number; position: number; lease: number }): string {
   return `${at.iteration}/${at.position}/${at.lease}`;

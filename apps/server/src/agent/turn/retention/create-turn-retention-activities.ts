@@ -37,9 +37,9 @@ const TURN_RETENTION_OWNER_READ_MS = 60_000;
 const TURN_OBJECT_WAIT_MS = 60 * 60_000;
 
 /**
- * How long the terminal path may spend on the bucket, from the attempt's
- * start, and on one turn's objects within it: a slow bucket leaves the age
- * path its own time.
+ * When the terminal path takes its last turn to the bucket, from the
+ * attempt's start, and how long one turn's objects may take: the two add up
+ * to about 75 s at most, and a slow bucket leaves the age path its own time.
  */
 const TURN_RETENTION_OBJECTS_MS = 60_000;
 const TURN_RETENTION_TURN_OBJECTS_MS = 15_000;
@@ -49,12 +49,14 @@ export interface TurnRetentionDeps {
   turnRetentionStore: Pick<
     TurnRetentionStore,
     | "listSweepableTurns"
-    | "listSettledToolCalls"
+    | "readSettledToolCalls"
     | "sweepTerminalTurns"
     | "listAgedDeliveries"
     | "deleteAgedDeliveries"
   >;
   attachments: Pick<AttachmentStore, "list" | "delete">;
+  /** A number in [0, 1), which orders a page's turns for the bucket. */
+  random: () => number;
   owners: Pick<OwnerWorkflows, "status" | "retentionMs">;
   now: () => Date;
 }

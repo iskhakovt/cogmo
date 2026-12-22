@@ -10,9 +10,13 @@
  * any, and the rows of the turns whose objects are done deleted in another,
  * which reads the turns' conditions again. The rows say which objects to
  * keep, so they go last: a turn whose objects failed, or whose sweep died,
- * keeps its rows for the next run.
+ * keeps its rows for the next run. Two sweeps may overlap (a timed-out
+ * attempt beside its retry): a turn whose rows the other deleted after this
+ * one read its page is passed over.
  */
 
+import * as R from "remeda";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../../db/index.js";
 import type { SweepableTurn, SweepCutoffs, TurnRetentionStore } from "../../store/index.js";
 import { type SweepTurnObjectsDeps, sweepTurnObjects } from "./sweep-turn-objects.js";
@@ -21,9 +25,11 @@ export interface SweepTerminalTurnsDeps extends SweepTurnObjectsDeps {
   runInTx: Transactor;
   turnRetentionStore: Pick<
     TurnRetentionStore,
-    "listSweepableTurns" | "listSettledToolCalls" | "sweepTerminalTurns"
+    "listSweepableTurns" | "readSettledToolCalls" | "sweepTerminalTurns"
   >;
   now: () => Date;
+  /** A number in [0, 1), which orders a page's turns for the bucket. */
+  random: () => number;
 }
 
 /** Counts of what the path deleted, and of the turns it kept for their objects. */
@@ -39,8 +45,10 @@ export interface TerminalPathSweep {
 
 /**
  * Pages of `batchSize` turns, at most `maxBatches`, until one comes back
- * short or `signal` aborts. One turn's objects get at most `turnObjectsMs`,
- * then count as failed; past `objectsDeadline` the path sweeps only turns
+ * short or `signal` aborts. A page's turns that may hold objects go to the
+ * bucket in random order, so the same slow ones don't spend every run's time.
+ * One turn's objects get at most `turnObjectsMs`, then count as failed; past
+ * `objectsDeadline`, checked before each turn, the path sweeps only turns
  * that hold none.
  */
 export async function sweepTerminalTurns(
@@ -72,27 +80,37 @@ export async function sweepTerminalTurns(
         limit: args.batchSize,
       }),
     );
-    const turnIds: string[] = [];
-    for (const { turnId, mayHoldObjects } of page) {
+    const [holders, others] = R.partition(page, (turn) => turn.mayHoldObjects);
+    const turnIds = others.map((turn) => turn.turnId);
+    for (const { turnId } of shuffled(holders, deps.random)) {
       if (signal.aborted) return total;
-      if (!mayHoldObjects) {
-        turnIds.push(turnId);
-        continue;
-      }
-      const left = args.objectsDeadline.getTime() - deps.now().getTime();
-      if (left <= 0) {
+      if (deps.now().getTime() >= args.objectsDeadline.getTime()) {
         total.objectTurnsWaiting += 1;
         continue;
       }
       const swept = await sweepTurnObjects(deps, {
         turnId,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(args.turnObjectsMs)]),
+        createdBefore,
+        toolRowsBefore,
+        signal,
+        timeoutMs: args.turnObjectsMs,
       });
-      total.objects += swept.deleted;
-      if (signal.aborted) return total;
-      if (swept.done) turnIds.push(turnId);
-      else total.objectTurnsFailed += 1;
+      match(swept)
+        .with({ kind: "swept" }, ({ deleted }) => {
+          total.objects += deleted;
+          turnIds.push(turnId);
+        })
+        .with({ kind: "failed" }, ({ deleted }) => {
+          total.objects += deleted;
+          total.objectTurnsFailed += 1;
+        })
+        .with({ kind: "aborted" }, ({ deleted }) => {
+          total.objects += deleted;
+        })
+        .with({ kind: "gone" }, () => {})
+        .exhaustive();
     }
+    if (signal.aborted) return total;
     const rows = await deps.runInTx(async (tx) =>
       signal.aborted
         ? { turns: 0, deliveries: 0 }
@@ -109,4 +127,14 @@ export async function sweepTerminalTurns(
     afterId = last.turnId;
   }
   return total;
+}
+
+/** `items` in an order `random` draws, each order as likely. */
+function shuffled<T>(items: ReadonlyArray<T>, random: () => number): T[] {
+  return R.pipe(
+    items,
+    R.map((item) => ({ item, key: random() })),
+    R.sortBy(({ key }) => key),
+    R.map(({ item }) => item),
+  );
 }

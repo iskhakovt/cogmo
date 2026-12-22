@@ -8,8 +8,9 @@
 
 import { randomUUID } from "node:crypto";
 import { S3Client } from "@aws-sdk/client-s3";
+import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { expectDefined } from "../test/assertions.js";
+import { expectDefined, expectOk } from "../test/assertions.js";
 import { type AttachmentStore, createAttachmentStore } from "./attachment-store.js";
 
 let s3: S3Client;
@@ -45,7 +46,7 @@ describe("AttachmentStore.list on the object store", () => {
       );
     }
 
-    expect([...(await store.list(prefix))].sort()).toEqual(written.sort());
+    expect([...expectOk(await store.list(prefix))].sort()).toEqual(written.sort());
   });
 
   it("lists only the prefix it is given, and what is left after a delete repeated", async () => {
@@ -57,8 +58,8 @@ describe("AttachmentStore.list on the object store", () => {
     await store.delete(gone);
     await store.delete(gone);
 
-    expect(await store.list(`generated/${id}/`)).toEqual([mine]);
-    expect(await store.list(`generated/${randomUUID()}/`)).toEqual([]);
+    expect(await store.list(`generated/${id}/`)).toEqual(ok([mine]));
+    expect(await store.list(`generated/${randomUUID()}/`)).toEqual(ok([]));
   });
 
   it("returns the key an odd media type gave, which then reads and deletes", async () => {
@@ -68,13 +69,13 @@ describe("AttachmentStore.list on the object store", () => {
       odd.map((mediaType, i) => store.put(`${prefix}1/${i}/1`, Buffer.from("x"), mediaType)),
     );
 
-    const listed = await store.list(prefix);
+    const listed = expectOk(await store.list(prefix));
 
     expect([...listed].sort()).toEqual([...written].sort());
     for (const path of listed) {
       expect((await store.read(path)).isOk()).toBe(true);
       await store.delete(path);
     }
-    expect(await store.list(prefix)).toEqual([]);
+    expect(await store.list(prefix)).toEqual(ok([]));
   });
 });

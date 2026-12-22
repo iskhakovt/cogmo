@@ -3,7 +3,7 @@ import { eq, inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation, seedSession } from "../../test/agent-store-fixtures.js";
-import { expectDefined } from "../../test/assertions.js";
+import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages, replyDeliveries } from "../../transport/store/schema.js";
 import { DrizzleConversationStore } from "./conversations.js";
@@ -225,14 +225,15 @@ async function deliveryIds(ids: ReadonlyArray<string>): Promise<string[]> {
 const LATER = new Date("2100-01-01T00:00:00.000Z");
 const CUTOFFS = { createdBefore: CUTOFF, toolRowsBefore: LATER };
 
-const list = (limit: number, cutoffs: SweepCutoffs = CUTOFFS, afterId: string | null = null) =>
+const list = (limit: number, cutoffs: SweepCutoffs, afterId: string | null) =>
   tx((trx) => store.listSweepableTurns(trx, { ...cutoffs, afterId, limit }));
 
-const sweepTurns = (turnIds: ReadonlyArray<string>, cutoffs: SweepCutoffs = CUTOFFS) =>
-  tx((trx) => store.sweepTerminalTurns(trx, { ...cutoffs, turnIds }));
+const sweepTurns = (turnIds: ReadonlyArray<string>) =>
+  tx((trx) => store.sweepTerminalTurns(trx, { ...CUTOFFS, turnIds }));
 
 /** One page read and swept. */
-const sweep = async (limit: number) => sweepTurns((await list(limit)).map((t) => t.turnId));
+const sweep = async (limit: number) =>
+  sweepTurns((await list(limit, CUTOFFS, null)).map((t) => t.turnId));
 
 /** The turn's one tool row, as another tool's call created at another time. */
 async function toolRow(turnId: string, toolName: string, createdAt: Date): Promise<void> {
@@ -349,7 +350,7 @@ describe("listSweepableTurns", () => {
     const document = await turn({ status: "completed" }, OLD);
     await toolRow(document.id, "send_document", OLD);
 
-    const first = await list(2);
+    const first = await list(2, CUTOFFS, null);
 
     expect(first).toEqual([
       { turnId: plain.id, mayHoldObjects: false },
@@ -383,11 +384,11 @@ describe("listSweepableTurns", () => {
       createdAt: YOUNG,
     });
 
-    expect((await list(10, cutoffs)).map((t) => t.turnId)).toEqual([plain.id, waited.id]);
+    expect((await list(10, cutoffs, null)).map((t) => t.turnId)).toEqual([plain.id, waited.id]);
   });
 });
 
-describe("listSettledToolCalls", () => {
+describe("readSettledToolCalls", () => {
   it("reads a turn's settled calls of every outcome with the text the model read, and no other call", async () => {
     const done = await turn({ status: "completed" }, OLD);
     const other = await turn({ status: "completed" }, OLD);
@@ -412,14 +413,34 @@ describe("listSettledToolCalls", () => {
       );
     }
 
-    const settled = await tx((trx) => store.listSettledToolCalls(trx, done.id));
+    const read = await tx((trx) =>
+      store.readSettledToolCalls(trx, { ...CUTOFFS, turnId: done.id }),
+    );
 
-    expect([...settled].sort((a, b) => a.position - b.position)).toEqual([
+    assertKind(read, "present");
+    expect([...read.settled].sort((a, b) => a.position - b.position)).toEqual([
       { iteration: 1, position: 1, lease: 11, text: "content" },
       { iteration: 1, position: 2, lease: 12, text: "rejection" },
       { iteration: 1, position: 3, lease: 13, text: "thrown" },
       { iteration: 1, position: 4, lease: 14, text: null },
     ]);
+  });
+
+  it("tells a turn with no settled call from one whose rows are gone or that may not be swept", async () => {
+    const read = (turnId: string) =>
+      tx((trx) => store.readSettledToolCalls(trx, { ...CUTOFFS, turnId }));
+    const done = await turn({ status: "completed" }, OLD);
+    await toolRow(done.id, "generate_image", OLD);
+    const open = await turn({ status: "open" }, OLD);
+    await toolRow(open.id, "generate_image", OLD);
+    const plain = await turn({ status: "completed" }, OLD);
+
+    expect(await read(done.id)).toEqual({ kind: "present", settled: [] });
+    expect(await read(open.id)).toEqual({ kind: "gone" });
+    expect(await read(plain.id)).toEqual({ kind: "gone" });
+
+    expect((await sweepTurns([done.id])).turns).toBe(1);
+    expect(await read(done.id)).toEqual({ kind: "gone" });
   });
 });
 
@@ -449,7 +470,7 @@ describe("sweepTerminalTurns after the read", () => {
     async (_, change) => {
       const changed = await turn({ status: "completed" }, OLD);
       const same = await turn({ status: "completed" }, OLD);
-      const read = (await list(10)).map((t) => t.turnId);
+      const read = (await list(10, CUTOFFS, null)).map((t) => t.turnId);
       expect(read).toEqual([changed.id, same.id]);
       await change(changed);
 

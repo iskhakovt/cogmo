@@ -1,3 +1,4 @@
+import { err } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx } from "../../../test/factories.js";
@@ -47,6 +48,7 @@ describe("sweepTurnRows", () => {
       runInTx: fakeRunInTx,
       turnRetentionStore: store,
       attachments: mock<AttachmentStore>(),
+      random: () => 0,
       owners,
       now: () => NOW,
     });
@@ -82,18 +84,21 @@ describe("sweepTurnRows", () => {
   it("reports a turn kept for a failed listing in its counts and a warning, by the error's class only", async () => {
     const store = mock<TurnRetentionStore>();
     store.listSweepableTurns.mockResolvedValue([{ turnId: "turn-1", mayHoldObjects: true }]);
-    store.listSettledToolCalls.mockResolvedValue([]);
+    store.readSettledToolCalls.mockResolvedValue({ kind: "present", settled: [] });
     store.sweepTerminalTurns.mockResolvedValue({ turns: 0, deliveries: 0 });
     store.listAgedDeliveries.mockResolvedValue([]);
     store.deleteAgedDeliveries.mockResolvedValue({ deleted: 0, owed: 0 });
     const owners = mock<OwnerWorkflows>();
     owners.retentionMs.mockResolvedValue(RETENTION_MS);
     const attachments = mock<AttachmentStore>();
-    attachments.list.mockRejectedValue(new TypeError("SENTINEL private text"));
+    attachments.list.mockResolvedValue(
+      err({ kind: "request_failed", cause: new TypeError("SENTINEL private text") }),
+    );
     const sweep = await createTurnRetentionActivities({
       runInTx: fakeRunInTx,
       turnRetentionStore: store,
       attachments,
+      random: () => 0,
       owners,
       now: () => NOW,
     }).sweepTurnRows({ batchSize: 100, maxBatches: 10 });

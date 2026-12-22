@@ -17,6 +17,13 @@ import { err, ok, type Result } from "neverthrow";
 export type AttachmentUnreadable = { kind: "missing" } | { kind: "undecryptable"; bytes: number };
 
 /**
+ * Why a listing has no answer: the bucket failed a request, or said more
+ * objects follow without saying where. A retry may read it.
+ */
+export type AttachmentListFailure =
+  { kind: "request_failed"; cause: unknown } | { kind: "cut_short" };
+
+/**
  * Binary attachment storage — system-facing, not exposed to agent tools.
  *
  * Used by Transport (upload inbound images) and the orchestrator
@@ -66,11 +73,14 @@ export interface AttachmentStore {
    */
   delete(path: string, opts?: { signal?: AbortSignal }): Promise<void>;
   /**
-   * Every path that starts with `prefix`, read to the listing's end; a
-   * failure on any page throws. End the prefix in `/`: `a/1` also matches
-   * `a/10`. `signal` aborts the request.
+   * Every path that starts with `prefix`, read to the listing's end, or why
+   * a page of it failed, `signal` aborting the request included. End the prefix in `/`: `a/1` also matches
+   * `a/10`.
    */
-  list(prefix: string, opts?: { signal?: AbortSignal }): Promise<ReadonlyArray<string>>;
+  list(
+    prefix: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<Result<ReadonlyArray<string>, AttachmentListFailure>>;
 }
 
 const MIME_EXT: Record<string, string> = {
@@ -128,6 +138,29 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
     return path;
   }
 
+  async function listPage(
+    prefix: string,
+    token: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<ListObjectsV2CommandOutput, AttachmentListFailure>> {
+    try {
+      return ok(
+        await client.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: prefix,
+            // A key can hold characters XML can't, such as a control character.
+            EncodingType: "url",
+            ...(token !== undefined && { ContinuationToken: token }),
+          }),
+          signal !== undefined ? { abortSignal: signal } : {},
+        ),
+      );
+    } catch (cause) {
+      return err({ kind: "request_failed", cause });
+    }
+  }
+
   return {
     async upload(data, mediaType, prefix, opts) {
       return putObject(`${prefix}/${randomUUID()}`, data, mediaType, opts?.signal);
@@ -155,26 +188,15 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
       const paths: string[] = [];
       let token: string | undefined;
       do {
-        const page: ListObjectsV2CommandOutput = await client.send(
-          new ListObjectsV2Command({
-            Bucket: bucket,
-            Prefix: prefix,
-            // A key can hold characters XML can't, such as a control character.
-            EncodingType: "url",
-            ...(token !== undefined && { ContinuationToken: token }),
-          }),
-          opts?.signal !== undefined ? { abortSignal: opts.signal } : {},
-        );
-        const encoded = page.EncodingType === "url";
-        for (const { Key: key } of page.Contents ?? []) {
-          if (key !== undefined) paths.push(encoded ? decodeKey(key) : key);
-        }
+        const listed = await listPage(prefix, token, opts?.signal);
+        if (listed.isErr()) return err(listed.error);
+        const page = listed.value;
+        const keys = (page.Contents ?? []).map(({ Key }) => Key).filter((key) => key !== undefined);
+        paths.push(...(page.EncodingType === "url" ? keys.map(decodeKey) : keys));
         token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
-        if (page.IsTruncated === true && !token) {
-          throw new Error("a truncated listing carried no continuation token");
-        }
+        if (page.IsTruncated === true && !token) return err({ kind: "cut_short" });
       } while (token !== undefined);
-      return paths;
+      return ok(paths);
     },
   };
 }

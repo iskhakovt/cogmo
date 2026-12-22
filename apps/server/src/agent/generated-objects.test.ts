@@ -86,6 +86,8 @@ describe("strayObjects", () => {
     at("1/0/1."),
     at("1/0/x.png"),
     at("01/0/1.png"),
+    at("0/0/1.png"),
+    at("1/0/0.png"),
     at("1/0/1/2.png"),
     at("1/0/1.png/more"),
     at("notes.txt"),

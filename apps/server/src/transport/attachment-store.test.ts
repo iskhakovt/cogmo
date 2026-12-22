@@ -6,6 +6,7 @@ import {
   PutObjectCommand,
   type S3Client,
 } from "@aws-sdk/client-s3";
+import { err, ok } from "neverthrow";
 import { describe, expect, it, type Mock, vi } from "vitest";
 import { expectDefined } from "../test/assertions.js";
 import { type AttachmentStore, createAttachmentStore, mediaTypeToExt } from "./attachment-store.js";
@@ -330,10 +331,9 @@ describe("createAttachmentStore().list", () => {
     ]);
     const { signal } = new AbortController();
 
-    expect(await store.list("generated/t/", { signal })).toEqual([
-      "generated/t/1",
-      "generated/t/2",
-    ]);
+    expect(await store.list("generated/t/", { signal })).toEqual(
+      ok(["generated/t/1", "generated/t/2"]),
+    );
     expect(send).toHaveBeenCalledTimes(2);
     const [first, second] = send.mock.calls;
     expect(expectDefined(first, "page 1")[0]).toBeInstanceOf(ListObjectsV2Command);
@@ -351,21 +351,28 @@ describe("createAttachmentStore().list", () => {
     const encoded = listing([{ EncodingType: "url", Contents: [{ Key: key }] }]);
     const plain = listing([{ Contents: [{ Key: key }] }]);
 
-    expect(await encoded.store.list("generated/t/")).toEqual(["generated/t/1.a b+%"]);
-    expect(await plain.store.list("generated/t/")).toEqual([key]);
+    expect(await encoded.store.list("generated/t/")).toEqual(ok(["generated/t/1.a b+%"]));
+    expect(await plain.store.list("generated/t/")).toEqual(ok([key]));
   });
 
   it("returns nothing for an empty prefix listing", async () => {
-    expect(await listing([{}]).store.list("generated/t/")).toEqual([]);
+    expect(await listing([{}]).store.list("generated/t/")).toEqual(ok([]));
   });
 
-  it("throws rather than return a listing cut short", async () => {
-    await expect(listing([{ IsTruncated: true }]).store.list("generated/t/")).rejects.toThrow(
-      "no continuation token",
+  it("answers a listing cut short as a failure, whichever page it was", async () => {
+    expect(await listing([{ IsTruncated: true }]).store.list("generated/t/")).toEqual(
+      err({ kind: "cut_short" }),
     );
+    const cause = new Error("socket hang up");
     const { send, store } = listing([{ IsTruncated: true, NextContinuationToken: "t1" }]);
-    send.mockRejectedValueOnce(new Error("socket hang up"));
-    await expect(store.list("generated/t/")).rejects.toThrow("socket hang up");
+    send.mockRejectedValueOnce(cause);
+    expect(await store.list("generated/t/")).toEqual(err({ kind: "request_failed", cause }));
+  });
+
+  it("throws on a key it can't decode, which is no failed request", async () => {
+    const { store } = listing([{ EncodingType: "url", Contents: [{ Key: "generated/t/%" }] }]);
+
+    await expect(store.list("generated/t/")).rejects.toThrow(URIError);
   });
 });
 

@@ -441,7 +441,7 @@ describe("durability policy invariant", () => {
         download: async () => Buffer.from(""),
         read: async () => ok(Buffer.from("")),
         delete: async () => {},
-        list: async () => [],
+        list: async () => ok([]),
       }),
       ...createDefaultTools([], "UTC").snapshot(),
     ];

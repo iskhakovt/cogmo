@@ -467,7 +467,7 @@ export class DrizzleAgentStore implements AgentStore {
   );
 
   readonly listSweepableTurns = this.#turnRetention.listSweepableTurns.bind(this.#turnRetention);
-  readonly listSettledToolCalls = this.#turnRetention.listSettledToolCalls.bind(
+  readonly readSettledToolCalls = this.#turnRetention.readSettledToolCalls.bind(
     this.#turnRetention,
   );
   readonly sweepTerminalTurns = this.#turnRetention.sweepTerminalTurns.bind(this.#turnRetention);
