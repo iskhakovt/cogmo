@@ -99,7 +99,7 @@ interface ToolRejection { readonly message: string } // LLM-facing
 
 **Data in** (from LLM) and **capabilities** (from orchestrator), plus an optional per-call context. Capabilities are pre-scoped, so tools don't need per-request metadata like userId. Files and attachments are accessed through capabilities (`readAttachment(id)`), not passed as input.
 
-**Outcome.** `ok(content)` becomes the `tool_result` content. An expected failure — arguments the tool can't honour, an unconfigured capability, a domain error from the service, an upstream refusal — is `reject(message)`: the loop answers it with `{ content: "Error: <message>", isError: true }`. The flag is what the rest of the turn reads: Class D counts a rejected call as no progress, the volume-cluster summary counts it as a failure, and delivery (the Telegram stream handle's mid-stream image and document sends) skips it. A throw is a bug; the loop still answers with an `is_error` tool_result, so the turn carries on, and logs it at error level. A durable tool's rejection is its `tool-iter<N>-<P>` step's result, not a failed step — see [crash-recovery.md](crash-recovery.md#per-tool-durability).
+**Outcome.** `ok(content)` becomes the `tool_result` content. An expected failure — arguments the tool can't honour, an unconfigured capability, a domain error from the service, an upstream refusal — is `reject(message)`: the loop answers it with `{ content: "Error: <message>", isError: true }`. The flag is what the rest of the turn reads: Class D counts a rejected call as no progress, the volume-cluster summary counts it as a failure, and delivery (the Telegram stream handle's mid-stream image and document sends) skips it. A throw is a bug; the loop still answers with an `is_error` tool_result, so the turn carries on, and logs it at error level. A rejection settles the call's row like a success and is never run again — see [crash-recovery.md](crash-recovery.md#per-tool-idempotency-confirmed).
 
 ### Tool Registry
 
@@ -131,9 +131,9 @@ What a turn's tools may do depends on who started the turn. A user turn acts wit
 
 **Sources.** `TurnSource` is the value set of the `inbound_message_source` pgEnum: `user`, `scheduled`, `pipeline`. A new value is a compile error in every exhaustive match over it until it has a policy. Nothing else starts a turn: a sub-agent is a tool-free call inside one, and a skill invoked as a tool acts through its turn's `Service`.
 
-**Where the source comes from.** Durable state, never message content. `handle-message` computes `turnAuthorityOf` from the admitted turn's `batch_source`, which `load-inbound` memoized: the class every row of the batch carries as its `source`. The pipeline stage runner passes `pipeline`: it runs only stage turns, and its `persist-stage-prompt` writes the inbound as `source='pipeline'`. The turn's authority is `TurnAuthority = { kind: "turn"; source: TurnSource }`.
+**Where the source comes from.** Durable state, never message content. `toolCall` computes `turnAuthorityOf` from the turn's `batch_source`, the class every row of the batch carries as its `source`: `pipeline` for a stage's turn, whose prompt `openStageTurn` writes as a `source='pipeline'` inbound. The turn's authority is `TurnAuthority = { kind: "turn"; source: TurnSource }`.
 
-**Policy.** Every `ToolSpec` declares `requires: "any_turn" | "user_turn"`. The field is required, where `durable` is optional, so a tool can't ship without a decision; `defineTool` and the MCP, skill and sub-agent builders set it. `ToolRegistry.register` throws on a `user_turn` spec that isn't `durable`, so every verdict that can refuse is memoized. `authorize(authority, spec)` in `src/agent/turn-authority.ts` applies it: a user turn may call every tool, a scheduled or pipeline turn only `any_turn` ones. A stage's allowlist narrows its set further ([pipelines.md](pipelines.md#safety-proposed)).
+**Policy.** Every `ToolSpec` declares `requires: "any_turn" | "user_turn"`. The field is required, so a tool can't ship without a decision; `defineTool` and the MCP, skill and sub-agent builders set it. A refusal settles the call's `turn_tool_results` row like any other result, so a retry reads the verdict back. `authorize(authority, spec)` in `src/agent/turn-authority.ts` applies it: a user turn may call every tool, a scheduled or pipeline turn only `any_turn` ones. A stage's allowlist narrows its set further ([pipelines.md](pipelines.md#safety-proposed)).
 
 | Tool | Requires | Scheduled and pipeline turns | Why |
 |-|-|-|-|
@@ -175,7 +175,7 @@ A refused tool stays in the turn's tool table, so chat and fire turns share one 
 
 | Case | What happens | Why it is safe, or the residual |
 |-|-|-|
-| Crash inside a tool step before Inngest records it | The retry re-runs the thunk and gets the same verdict; an allowed call reaches the handler with its usual idempotency key | As for any durable tool ([crash-recovery.md](crash-recovery.md#per-tool-durability)) |
+| Crash inside a tool call before Temporal records it | The retry gets the same verdict; an allowed call reaches the handler with its usual idempotency key | As for any tool ([crash-recovery.md](crash-recovery.md#per-tool-idempotency-confirmed)) |
 | A run in flight across a deploy that changes declarations | Memoized steps replay their result; steps not yet run get the verdict of the table the run froze, `any_turn` for one frozen before the field | A memoized result and a frozen table are the contract with runs in flight. Residual: a fire in flight across the deploy that first declares `user_turn` can still schedule; `list_tasks` shows the task |
 | A re-delivered turn (a new run, empty step cache) after such a deploy | It freezes a fresh table, so its calls meet the current declarations; its batch is one class, as above | Residual: a call the first delivery committed stays while the re-delivery may refuse it and say nothing was done; `list_tasks` shows what exists |
 | Two runs on one conversation | The conversation concurrency key serializes chat and stage turns; each run's authority comes from its own batch | Nothing shared |
@@ -203,7 +203,7 @@ A **sub-agent** is a specialist model the orchestrator can delegate a subtask to
 
 **No profile↔sub-agent join table.** Availability is per-profile through the existing `profiles.tool_set` globs — the same mechanism that gates built-ins, skills, and MCP tools. Definitions are global/reusable; a profile opts in by listing `subagent__<name>` (or `subagent__*`). `tool_set` holds plain strings with no FK, so deleting a sub-agent just removes the tool next turn.
 
-**Runtime (v0 — text-in/text-out).** `buildSubAgentTools` (`src/agent/subagent/sub-agent-tool-builder.ts`) turns each row into a `ToolSpec` whose handler resolves the model and runs a single `provider.chat({ system, messages, /* no tools */ })`. The specialist gets no `Service` and no tools — the orchestrator curates context in via `{ task, context }` and acts on the text out. Tool metadata: `parallelSafe` (independent LLM call), `sideEffectful: false` (keeps the Class-D loop gate honest), `invocationBudget: 3` (caps runaway delegation), `durable: true` (a `handle-message` retry replays the cached result instead of re-billing). `handle-message` loads the rows each turn and folds the specs into the built-ins set fed to `composeTurnTools`. Managed via `cogmo subagent add/list/remove`.
+**Runtime (v0 — text-in/text-out).** `buildSubAgentTools` (`src/agent/subagent/sub-agent-tool-builder.ts`) turns each row into a `ToolSpec` whose handler resolves the model and runs a single `provider.chat({ system, messages, /* no tools */ })`. The specialist gets no `Service` and no tools — the orchestrator curates context in via `{ task, context }` and acts on the text out. Tool metadata: `parallelSafe` (independent LLM call), `sideEffectful: false` (keeps the Class-D loop gate honest), `invocationBudget: 3` (caps runaway delegation), and its `retry` class. The turn loads the rows each turn and folds the specs into the built-ins set fed to `composeTurnTools`. Managed via `cogmo subagent add/list/remove`.
 
 This satisfies **Security: Orchestrator Holds Secrets** trivially — the specialist never receives a `Service` or a key; the orchestrator's process makes the call.
 
@@ -267,9 +267,7 @@ Future: if per-observation precision matters (rule graduated from mixed channels
 
 ## Crash Recovery `[confirmed]`
 
-Inngest re-invokes the whole function at every step boundary (on success, not just retry); cached steps replay from state without re-executing their bodies. In `handle-message`, every expensive or user-visible unit inside the streaming section is itself a durable step — each LLM iteration (`llm-iter<N>`, which streams tokens live from inside its body and is suppressed on replay), each durable tool handler (`tool-iter<N>-<P>`), the degraded-reply off-ramp, and auto-recall. Only cheap deterministic glue re-executes per invocation.
-
-See [turn-workflow.md](turn-workflow.md) for the chat turn's durability, and [crash-recovery.md](crash-recovery.md) for a pipeline stage's on Inngest: its durability map, the tool durability policy, the streaming dedup story, and the test contract.
+A turn is a Temporal workflow whose activities store each iteration and tool call in Postgres, so a crash repeats at most the work in flight. [crash-recovery.md](crash-recovery.md) maps each part to where its durability is described; [turn-workflow.md](turn-workflow.md) has the chat turn's and [stage-workflow.md](stage-workflow.md) a pipeline stage's.
 
 ## Activity-Based Timeouts `[proposed]`
 

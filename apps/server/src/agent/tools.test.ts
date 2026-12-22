@@ -397,24 +397,11 @@ describe("createDefaultTools", () => {
   });
 });
 
-describe("durability policy invariant", () => {
-  // Side-effectful, billable, or output that can change within the turn ⇒
-  // durable, and every built-in qualifies: a clock, or a read a same-turn
-  // write changes. Inngest re-invokes the whole function at every step
-  // boundary, so a non-durable handler re-executes once per remaining
-  // boundary of the turn — the bug class design/crash-recovery.md → Tool
-  // durability policy exists to prevent. This sweeps every
-  // statically-constructible built-in spec so a forgotten flag on a new tool
-  // fails loudly instead of shipping on comment discipline. The policy's one
-  // exemption, a handler whose output is a pure function of its input, has no
-  // built-in today; a built-in that takes it is named in this sweep, in the
-  // same change. (Factory-built sets — image tools, skill tools, sub-agent
-  // tools, MCP tools — carry the flag in their builders, asserted in their
-  // own test files.)
+describe("built-in tools", () => {
   /**
-   * Every statically-constructible built-in spec. Shared by both sweeps below
-   * — building it twice invites the two lists to drift, and a tool missing
-   * from one sweep silently loses the coverage that sweep exists to give it.
+   * Every statically-constructible built-in spec, shared by the sweeps below.
+   * Factory-built sets (image, skill, sub-agent and MCP tools) are asserted in
+   * their own test files.
    */
   async function builtInSpecs(): Promise<ToolSpec[]> {
     const { memoryTools } = await import("./memory-tools.js");
@@ -446,13 +433,6 @@ describe("durability policy invariant", () => {
       ...createDefaultTools([], "UTC").snapshot(),
     ];
   }
-
-  it("every built-in tool is durable", async () => {
-    const specs = await builtInSpecs();
-    expect(specs.length).toBeGreaterThan(15);
-    const violations = specs.filter((spec) => spec.durable !== true).map((spec) => spec.name);
-    expect(violations).toEqual([]);
-  });
 
   // The retry classes of design/turn-workflow.md → Tools under activities.
   it("every built-in tool declares its retry class", async () => {

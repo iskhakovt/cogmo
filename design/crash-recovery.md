@@ -1,254 +1,43 @@
 # Crash Recovery `[confirmed]`
 
-How a pipeline stage's agent turn, which runs on Inngest, survives worker crashes, what re-executes on resume, and why some side effects intentionally re-run. The chat turn runs on Temporal; its durability is [turn-workflow.md](turn-workflow.md)'s.
+How an agent turn, a chat turn's or a pipeline stage's, survives a worker crash, what runs again, and what a new piece of work in it must keep. Both are Temporal workflows over one body ([turn-workflow.md](turn-workflow.md), [stage-workflow.md](stage-workflow.md)); the rules for workflow and activity code are [temporal.md](../.agents/rules/temporal.md)'s.
 
-## The Inngest model in one paragraph `[confirmed]`
+## The model in one paragraph `[confirmed]`
 
-Inngest does not pause and resume coroutines. It re-invokes the entire function over the wire — **at every step boundary, on success, not just on retry**. The SDK matches each `step.run("id", ...)` against state stored on the Inngest server and, if the ID is already in the state, returns the cached value **without calling the body**. Code outside `step.run` runs on every invocation, so a function with N steps executes its bare body up to N+1 times on a clean run.
+A workflow replays: a worker that rebuilds one re-runs its code against the recorded history, and an activity whose result is recorded isn't called again. An activity runs at least once: a crash after its write commits and before Temporal records the result runs it again. So a turn's content and progress live in Postgres rows each activity finds again by the turn's id and its position in it, and history holds ids, kinds and counts.
 
-SDK v4's checkpointing usually collapses that: sequential steps execute in one request, with results checkpointed in the background. But checkpointing is an *optimization with documented fallbacks*, not the contract — the SDK drops back to one-invocation-per-boundary orchestration whenever it hits parallel steps (`Promise.all` over durable tools does this every time), a step failure/retry, a lease migration, or the connect-mode `maxRuntime` (300s of continuous execution). Design every function for the per-boundary model; treat single-request execution as a bonus.
+## Where each part's durability is `[confirmed]`
 
-This has two consequences:
+| Part | What a crash runs again | Where |
+|-|-|-|
+| Opening the turn | Nothing: the turn is found by its execution key | [turn-workflow.md → Failure modes](turn-workflow.md#failure-modes), [stage-workflow.md → Run ownership](stage-workflow.md#run-ownership) |
+| Preparation | What was not yet stored; `turn_inputs` is written last and ends it | [Turn inputs are frozen](#turn-inputs-are-frozen-confirmed) |
+| A model iteration | The iteration in flight, billed again under a larger lease; a stored one is read back | [turn-workflow.md → Activities](turn-workflow.md#activities) |
+| A tool call | By the tool's `retry` class; a settled call never | [turn-workflow.md → Tools under activities](turn-workflow.md#tools-under-activities) |
+| Streaming | The stream resumes in a new message, and final delivery covers the session | [turn-workflow.md → Per-process state a restart loses](turn-workflow.md#per-process-state-a-restart-loses) |
+| The ending | Nothing: Complete and Fail replay from the turn's row | [turn-workflow.md → Failure modes](turn-workflow.md#failure-modes) |
+| Delivery | A send whose settle was lost, once more | [stage-workflow.md → Reply delivery](stage-workflow.md#reply-delivery) |
+| A stage's conversion and advance | The conversion, billed again, until its transaction commits | [stage-workflow.md → Failure modes](stage-workflow.md#failure-modes) |
 
-1. **Side effects inside `step.run` run once per step across replays.** Inserting a row, sending an event via `Durable.sendEvent`, calling an LLM via `step.run` — each runs, then its result is cached. Each runs at least once: a retry after the side effect and before the step is recorded runs it again, so a side effect that must not repeat carries an idempotency key. Side effects *emitted from inside a step body* (streaming tokens to a transport, pushing a status banner) fire live on the execution and are suppressed on replay — only the *return value* must be JSON-serializable, not the work.
-2. **Everything outside `step.run` is at-least-once — typically once per remaining boundary.** A DB write, an API call, or an LLM call in the bare function body re-fires on every re-invocation. On the happy path. This is not a retry concern: a clean turn with three durable tool calls re-executes its bare body about four times.
+## Turn inputs are frozen `[confirmed]`
 
-The bug class to catch is #2 — and to catch it you have to **count boundaries, not retries**. The contract below makes #1 vs #2 explicit for the stage runner.
+The model limits and compaction policy, the core-memory scope, the tool table, the voice mode and the view's pins are stored in the turn's `turn_inputs` row ([turn-workflow.md → Storage](turn-workflow.md#storage)), so every later activity builds the requests its first iteration sent, over a deploy, a settings change or a pause.
 
-## Stage durability map `[confirmed]`
+- **The tool table** is each spec's data half, the provider-facing definition plus `parallelSafe`, `sideEffectful`, `invocationBudget` and `retry`, kept as JSON text (`agent/turn-tools.ts`). Each activity builds the live catalog, where a skill whose source is unreadable is skipped, and `bindFrozenTools` attaches its handlers to the frozen table. A frozen tool missing from the live catalog answers with an `is_error` result; a live tool the turn didn't freeze isn't offered. A tool edited mid-turn keeps its frozen definition while the live handler serves the call.
+- **The turn context** is rendered once and stored on the turn's user row ([prompt-caching.md → Turn Context](prompt-caching.md#turn-context-confirmed)).
 
-`pipeline-stage-runner` (`src/agent/pipeline/stage-runner.ts`, `retries: 2`) runs an `agentic` stage through `runAgenticStage` (`src/agent/pipeline/run-agentic-stage.ts`), whose doc and comments name what each step freezes. In order:
+## A failed summarization falls back to truncation `[confirmed]`
 
-| Phase | Step ID | Body | Side effect |
-|-|-|-|-|
-| Load | `load-stage-context` | The conversation and its profile: user, model, summarization model | DB read |
-| Persist | `persist-stage-prompt` | The stage's prompt as a `source='pipeline'` inbound keyed `pipeline:<runId>:<stageId>:<iteration>`, and its user row, in one transaction; a retry finds the inbound and returns its id | **DB write** |
-| Load | `load-turn-transcript` | `loadTurnHistory` over the stage's prompt row, without the transcript heads | DB read |
-| Load | `freeze-core-memory-scope`, `freeze-turn-inputs` | The core-memory scope, then the tool table restricted to the stage | freezes non-durable reads |
-| Load | `assemble-prompt` | The stage's own system prompt over the frozen tools | DB read + assembly |
-| Load | `freeze-model-limits`, `load-last-tokens` | The limits and compaction policy; the skip-counting input `persist-new-messages` rewrites | freezes non-durable reads |
-| Compact | `count-tokens-<n>`, `summarize-prefix-outcome`, `persist-summary` (conditional) | As compaction decides ([Why only summarization's LLM call is durable](#why-only-summarizations-llm-call-is-durable-confirmed)) | **full-payload POST**, **LLM call**, **DB write** |
-| Context | `render-turn-context` | The stage's turn context, stored once | **DB write** |
-| Loop | `llm-iter<N>`, `tool-iter<N>-<P>`, `emit-tool-results-iter<N>`, `truncation-notice-iter<N>` | [Durable LLM iterations](#durable-llm-iterations), [Per-tool durability](#per-tool-durability) | **LLM stream + emission**, **tool side effect**, **stream pushes** |
-| Degrade | `retract-degraded-output` (conditional) | The retraction of the iteration a degrade dropped | **stream push** |
-| Close | `finish-stream` | Closes the stream; returns the sessions whose stream failed at finish | **stream writes** |
-| Persist | `persist-new-messages` | The stage's rows, each assistant row with its transcript head | **DB write** |
-| Deliver | `batch-delivery`, `redeliver-unstreamed` (conditional) | The reply through each batch target's `deliver`, then to the sessions whose stream failed | **network send** |
-| Extract | `extract-artifact` | The stage's artifact from its reply | **LLM call** |
+`compactMessages` catches a failed summarization, logs a warning and truncates: degraded context beats a failed turn. A stored summary is reused by every later attempt ([context-management.md → Durable summaries](context-management.md#durable-summaries-confirmed)).
 
-The non-durable regions are:
+## Per-tool idempotency `[confirmed]`
 
-- **`compactMessages` orchestration.** The threshold decisions are cheap relative to what a step would cost to freeze, and the history carries resolved base64 image payloads that must not land in Inngest state. Its inputs are stable across invocations (durable history, the frozen tool table, `load-last-tokens` and deterministic image resolution), and each count is a durable `count-tokens-<n>`, so every replay reaches the same verdicts. Its one LLM call, summarization, is durable.
-- **Streaming glue.** The loop's control flow, delivery-handle preparation, per-turn tool-handler and service assembly, the live tool catalogs and image resolution re-run on every invocation. This is fine *because* everything expensive or emitting inside the loop is a step: the drain of each LLM iteration (including its live token emission) runs inside `llm-iter<N>`, so a replayed invocation walks the loop over cached outcomes without touching the provider or the user's screen. *Returning* a stream from a step is impossible (the return value is a single JSON payload); *emitting* to a transport from inside a step body is normal, and suppressed on replay, which is exactly the desired behavior.
+A retried call hands its handler the same `ToolCallContext.idempotencyKey`, derived from the turn, the iteration, the position and a digest of the call, never from the model's `tool_use_id`, which a re-run iteration mints anew. The table of tools, their `retry` classes and the keys downstream is [turn-workflow.md → Tools under activities](turn-workflow.md#tools-under-activities). A rejection is a result ([agents.md → Handler signature](agents.md#handler-signature-confirmed)): it settles like a success and isn't run again.
 
-**Turn inputs are frozen.** `freeze-turn-inputs` records the tool table, each spec's data half — the provider-facing definition plus `durable`, `parallelSafe`, `sideEffectful` and `invocationBudget` — returned as JSON text and parsed on every invocation, the first included, because the server re-sorts object keys in memoized output (`src/agent/turn-tools.ts`). Every invocation still builds the live catalog, where `SkillRunner.listToolDefs` skips a skill whose source is unreadable and `buildSkillTools` returns `[]` when the whole list fails, and `bindFrozenTools` attaches its handlers to the frozen table, so the offered tools, `# Tools`, the step graph and the Class D verdicts are the same on every invocation. A frozen tool missing from the live catalog answers with an `is_error` result, or replays its `tool-iter<N>-<P>` result if that step already ran; a live tool the stage didn't freeze is not offered. `freeze-core-memory-scope` records which core memory the stage reads and writes ([memory.md](memory.md#core-memory-scope-by-profile-class-confirmed)); the prompt, the Service and the tool table all take it from there. `freeze-model-limits` records the model's resolved context window and output limit, the route's attachment limits, and the compaction policy those limits give ([context-management.md](context-management.md#compaction-ceiling-confirmed)), so a run keeps them across a catalog refresh ([providers.md](providers.md#limits-resolution)) or a deploy that moves one. Accepted residuals:
+## Adding work to a turn `[confirmed]`
 
-- The frozen table and the base prompt can come from profile reads in different invocations if a settings change lands between them. `# Tools` and `tools` always match.
-- A tool edited mid-stage keeps its frozen definition while the live handler serves the call.
-- On a deploy that adds a step, an in-flight run whose later steps are requested by name (it has planned a parallel tool group) reaches the unrun step. The SDK neither runs nor reports a new step while another is requested, so after its 10-second step timeout it answers `step-not-found` and that attempt fails. Other in-flight runs execute the step once.
-
-**The turn context is rendered once.** `render-turn-context` adds one step boundary per stage. The bare body renders the provisional block from the prompt row's `created_at` and swaps the step's stored text into the stage's message. The step returns a string, so the server's key sorting can't reach it. A retry after the insert commits returns the stored row's text (see [prompt-caching.md](prompt-caching.md) → Turn Context → Data model).
-
-**Where the turn's row comes from.** The turn context is keyed to the stage's user row and shows its `created_at`. `load-turn-transcript` reads the row on the prompt inbound `persist-stage-prompt` returns (`findUserMessageByInbound`, with the turn-row predicate in [prompt-caching.md](prompt-caching.md#stored-shapes-confirmed) → Stored shapes), in the same transaction as the history. The insert step doesn't return the row (why: `.agents/rules/inngest.md` → A memoized result is a contract with runs in flight). A missing row fails the step without retries (`TurnRowMissingError`).
-
-**Delivery.** A stage broadcasts to every session of the run's conversation. `finish-stream` returns the sessions whose stream failed at finish, so every later invocation knows them; after `persist-new-messages`, `batch-delivery` sends the reply through each batch target's `deliver`, and `redeliver-unstreamed` sends it to those sessions. A send that lands before its step's result is recorded is sent again on the retry (at least once).
-
-## Why only summarization's LLM call is durable `[confirmed]`
-
-The compaction pipeline (`compactMessages`) has three kinds of work:
-
-1. **Cheap, deterministic-ish:** decide whether to summarize, truncate. Pure functions over the inputs.
-2. **Counts:** each `count-tokens-<n>` is a full-payload POST, so it is a durable step of its own, as is `load-last-tokens`, the skip decision's input.
-3. **Expensive:** the summarization LLM round trip — easily 5-10 seconds and a few cents of tokens.
-
-Wrapping the entire pipeline in a `step.run` would:
-
-- **Freeze the decision against stale inputs.** The pipeline closes over `model` and `budget`. If those changed between attempts, the cached compacted history would be consistent with the OLD inputs while the agent loop received the NEW ones. Both are durable (`load-stage-context` and `freeze-model-limits`), as is the system prompt (`assemble-prompt`), which weakens this leg; the image-payload leg below still decides it.
-- **Persist large image payloads.** By the time compaction runs, the history may contain base64 `image` blocks for the latest inbound attachments (~150-700KB per Telegram photo). Storing that in step state on every image-bearing stage is wasteful.
-
-Wrapping only the counts and the summarize callback avoids both. The cached values are integers and the summary text (a few KB). `compactMessages` runs on every retry, so its decisions always reflect the actual inputs the agent loop will receive. If summarization triggers and the step has a cached value, the LLM call is skipped; otherwise it runs fresh.
-
-The summarization step does close over `system` (the system prompt at call time) and `msgs` (the prefix slice), so the cached summary may technically have been generated against a slightly different system prompt than the current attempt. In practice this is fine: the prefix messages are stable (`history` is durable), and the summary content depends on those messages — not on the persona variation in the system prompt.
-
-**Failure mode: when summarization itself fails.** If the summarize step body throws (LLM error, timeout), Inngest's per-step retries fire first. Once those exhaust, the rejection bubbles into `compactMessages`, which catches it (`context.ts`), logs a warning, and falls through to the truncation strategy. The function-level `retries: 2` does **not** see this failure — the function never throws. This is the deliberate design: truncation is a safe fallback (degraded context beats a failed stage), and the stage replies on the same attempt. The honest framing of the contract is therefore "summarization is exactly-once **if it ever succeeds**" — if every retry fails, the conversation downgrades silently to truncation. If silent downgrade ever becomes a debugging problem, the fix is to surface compaction events (`logger.info` already emits `strategies` per stage) to a metrics sink.
-
-## What this means in practice `[confirmed]`
-
-### Durable LLM iterations
-
-Each pass of `runStreamingAgentLoop` runs its model call inside `step.run("llm-iter<N>")`, where `<N>` is the SDK-local iteration counter. The step body drains the stream — forwarding `text_delta` / `tool_start` events to the delivery layer live as they arrive — and returns a JSON `LlmIterationOutcome`: the reconstructed content blocks, stop reason, usage, whether the in-step Class C repair consumed a budget, and an `emitted` ledger of exactly what was forwarded. On a replayed invocation the cached outcome reproduces the iteration bit-for-bit with **no provider call and no re-emission**.
-
-What this buys, per failure mode:
-
-| Problem | Why it goes away |
-|-|-|
-| N× token spend per turn | The model is billed once per iteration, not once per iteration per remaining boundary |
-| Duplicate streamed preambles | Memoized step ⇒ no re-emission; the `#activeStreams` handle only ever sees each token once |
-| `step-not-found` run failures | Cached content ⇒ identical tool_use blocks ⇒ identical downstream step graph on every replay |
-| Semantic mismatch on tool cache hits | A replayed iteration cannot emit a different tool at the same position |
-
-**Class C lives inside the step body.** `classifyStreamError` and the non-streaming replay run inside `llm-iter<N>` and come back as *data* (`repaired` / a degrade outcome), not as throws. A `ProviderProtocolError` that escaped the body would be blind-retried by Inngest (bypassing the repair budgets) and would eventually surface wrapped in Inngest's step-failure error, where `instanceof` classification can no longer see it. Only Class A errors (network, 5xx — where a blind retry is the correct treatment) throw; they fail the step and Inngest's per-step retries own them. Budget decrements happen in the loop, driven by the returned outcome, so replays recompute identical budget state from the cache.
-
-**Tool_result emission is its own step (`emit-tool-results-iter<N>`).** The bare-body continuation after a `Promise.all` of steps is the wrong place for a push: Inngest executes a parallel group's bodies in *targeted* requests that run only the step body (and once a run has seen parallel steps, `disableImmediateExecution` pins even single steps to that pattern), so the continuation only ever runs in later, fully-memoized invocations. A bare-body emission there is deterministically lost for durable tools — no invocation both runs the body and reaches the emission. Wrapping the pushes in a step makes the emission exactly-once: live in the invocation whose targeted request runs the body, suppressed on every replay.
-
-**The `streamed` ledger.** `AgentLoopResult.streamed` (all forwarded text + tool_start ids) is rebuilt from the cached `emitted` ledgers, so the orchestrator's degraded-turn retraction sees the same picture on every invocation. An orchestrator-side ledger of live emissions would come back empty on a replay whose iterations all came from cache — and the retraction would silently no-op.
-
-**What a mid-step crash still costs.** If the process dies mid-stream the step never completed, so the retry re-runs the body and re-streams from the top of that iteration (and re-bills it — inherent to any retry of a failed attempt). The runId-keyed `#activeStreams` dedup turns the re-stream into edits of the same message. Durable steps cover the boundary-replay path; the dedup map covers the crash path. Keep both. Two narrower crash-window residuals, both accepted:
-
-- *Duplicated in-body pushes on step retry.* If a step body fails after some of its pushes (the `summarize-prefix-outcome` status banner, the `retract-degraded-output` retraction, a partially-emitted `emit-tool-results-iter<N>`), the per-step retry re-runs the body and pushes again. Media dedups by path at the handle; text banners and non-media cards may append twice. Cosmetic, and bounded by the step's retry budget.
-- *File-freshness cache after process death.* The read-before-mutate gate lives in one map per process (`createFileWorkspace`, `agent/files.ts`), keyed by conversation and path, so a read gates writes in its own conversation only; a skill run outside a conversation keeps a map of its own. A cross-process replay reads every `read_file` and `write_file` result from its step without re-executing it, so the new process lacks every file the turn read or created before the old one died. A later live `edit_file` errors with "read the file first", which is itself the recovery instruction: the model re-reads and retries. Self-healing; not worth persisting the cache.
-
-**Bare-body cost scales with the boundary count.** Durable iterations and durable tools took a turn from roughly 4 bare-body executions to roughly `3×iterations + tools + 4`, and everything left in the streaming glue pays that multiplier. The one that is not merely cheap is attachment rendering: `attachments.download()` is an S3 GET plus a base64 encode per image, so a 5-iteration turn carrying a photo does ~15 of each, and from Append-only step 4 every attachment in view is rendered. It is an idempotent read, so it is correct — but "idempotent" is a correctness claim, not a cost one. The attachment memo (`agent/attachments/attachment-reader.ts`) lands with the same step ([prompt-caching.md](prompt-caching.md#one-renderer-confirmed) → One renderer), in process and deliberately not step state, since the payloads are exactly what must stay out of Inngest's store.
-
-**Replayed tool results.** A non-durable tool re-executes per invocation. A result that changes between invocations — a read after a same-turn write, a timestamp, an error flipping to success — reaches later iterations, the persisted row and Class D's side-effect gate, which in the worst case reaches a different degrade verdict and diverges the step graph. `[confirmed]` Every tool whose output can change is durable ([Tool durability policy](#tool-durability-policy)), so a replayed invocation reads each result from its step, and the in-turn head check reports any rebuilt request that differs from the one sent ([prompt-caching.md](prompt-caching.md#head-check-confirmed) → Head check).
-
-### When the streaming section crashes
-
-If the loop throws a Class A error (network blip, 5xx, OOM):
-
-1. The error escapes the `llm-iter<N>` body and fails the step; Inngest's per-step retries re-run just that iteration (every earlier step — including earlier iterations — replays from cache).
-2. On each re-invocation, the streaming glue re-runs from scratch: `attachments.download` re-fetches images (idempotent read), `deliveryRouter.prepare` reuses the runId-keyed handle, the loop walks its cached outcomes.
-3. Deterministic 4xx provider errors short-circuit: the injected `stepRun` wrapper converts them to `NonRetriableError` inside the step body, so the run fails to `onFailure` immediately instead of burning retries.
-4. If the retried iteration succeeds, the turn continues; `persist-new-messages` inserts everything exactly once.
-
-The user observes a message that took longer than usual, but never sees a corrupted conversation, never a duplicate user message, and is never re-billed for completed iterations, summarization, or durable tools.
-
-### Tool durability policy
-
-Tool handlers run in the loop, in the bare body unless marked durable — so a non-durable handler re-executes **once per remaining step boundary of the turn**, not merely on retry. That count is what decides the flag:
-
-**Durable (side-effectful or billable — replay-safe per turn):** `generate_image`, `web_answer`, `web_search`, `fetch_url`, `memory_recall`, `memory_reflect`, `memory_retain`, `write_file`, `edit_file`, `core_memory_update`, `schedule_task`, `remove_task`, `activate_pipeline`, `define_pipeline`, `start_pipeline`, `delegate_coding`, `register_skill`, `send_document`, every `subagent__*` tool, and every MCP tool (`src/mcp/adapter.ts`).
-
-**Durable because the output changes during the turn** `[confirmed]`: `read_file`, `list_files`, `list_tasks`, `list_pipelines`, `core_memory_read` and `get_current_time`.
-
-- `get_current_time` returns a new millisecond timestamp on each re-execution.
-- A read re-executed after a same-turn write returns the written state: `read_file` after `edit_file`, `list_tasks` after `schedule_task`, `core_memory_read` after `core_memory_update`.
-- Non-durable, later iterations and the persisted row would carry output the model never saw: a cache miss, and where preserved thinking is enforced, a 400 for every later thinking block ([prompt-caching.md](prompt-caching.md#sources-and-fixes) → source (g)).
-- Step state holds their outputs: `read_file` stops at 100,000 characters, `list_files` returns one S3 page of up to 1,000 keys, and the other list tools return every row they match.
-- `durable` is in the frozen tool table, which the configuration digest hashes: changing a flag opens one `configuration` epoch per conversation at its next turn, and a run in flight keeps the policy its `freeze-turn-inputs` froze until the turn ends.
-
-**Non-durable:** a handler whose output is a pure function of its input. No built-in tool qualifies. `tools.test.ts` holds every built-in durable, so a built-in that qualifies is named there as an exemption in the same change.
-
-Marking a tool `durable: true` is a cost decision with two sides: it buys exactly-once for the handler and pins the recorded `tool_result` to what the model actually saw, and it charges one extra step boundary — which, with LLM iterations durable, costs a cheap cached replay rather than a fresh model call. Justify both sides in the PR that flips a flag.
-
-#### The crash window each durable tool still carries
-
-`durable: true` buys replay-safety, not exactly-once: the body still runs at least once, and a crash between its side effect committing and Inngest recording the step result re-runs it. Closing that needs a caller-supplied idempotency key with somewhere to attach it. The loop mints one per call (`ToolCallContext.idempotencyKey`, see [Per-tool durability](#per-tool-durability)); whether a tool can use it depends on whether its side effect has a dedup point.
-
-| Tool | Crash-window disposition |
-|-|-|
-| `delegate_coding` | **Keyed** — `coding_tasks.idempotency_key`, plain `UNIQUE` + `ON CONFLICT DO UPDATE` with a no-op SET and an `xmax = 0` discriminator (see `.agents/rules/inngest.md`). A duplicate would mint a second sandbox, a second billable claude session and a second PR. |
-| `schedule_task` | **Keyed** — `scheduled_tasks.idempotency_key`. The worst duplicate on this list: it fires on every tick from then on, and only an explicit `remove_task` stops it. |
-| `start_pipeline` | **Keyed** — `pipeline_runs.idempotency_key`, written by `insertOrRecoverRun` with `ON CONFLICT DO UPDATE`. A retry looks the run up by key first and re-sends the first `pipeline/stage.due`, which is bus-deduped on the run cursor. A duplicate would open a second run, conversation and session rotation. |
-| skill tools (`buildSkillToolSpec`) | **Keyed** — forwarded to `runner.invoke`, which drives the `skill_runs` `recovery_point` state machine. |
-| `register_skill` | Self-deduping — a register against an unchanged branch tip resolves as `no_op` rather than a second deploy. |
-| `activate_pipeline` | Naturally idempotent — activation is a state, not an event; re-activating the same version converges. |
-| `define_pipeline` | Residual: a retry compiles again (re-billed) and saves a second definition version. Versions are immutable and inert until activated, so the cost is a stray row plus one compile. |
-| `write_file`, `core_memory_update` | Naturally idempotent — last-writer-wins on identical content. A `write_file` retried in a new process after its write committed meets an existing file with no freshness entry, finds its own bytes stored, and succeeds without a second PUT. |
-| `edit_file` | Self-protecting — the second apply finds its match already replaced and errors rather than double-applying; in a new process it errors `not_read` first. Either way the model reads an error for an edit that landed. |
-| `memory_retain` | Residual — the handler stages an unkeyed `pending_memories` row (`stageRetain`), so a retry stages a second one, which costs an Observer pass before Hindsight's consolidation absorbs it ([memory.md](memory.md#hindsight-operations-confirmed) → Hindsight Operations). In the chat turn the staging row commits in the transaction that settles the tool call, so a retry finds the call settled ([turn-workflow.md → Tools under activities](turn-workflow.md#tools-under-activities)). |
-| `remove_task` | Naturally idempotent — deleting an already-deleted row is `not_found`. |
-| `web_search`, `web_answer`, `fetch_url`, `memory_recall`, `memory_reflect`, `subagent__*` | Reads and generations with no persistent duplicate state. Durable because billable; a crash retry costs one extra call. No upstream idempotency slot to key on. |
-| `read_file`, `list_files`, `list_tasks`, `list_pipelines`, `core_memory_read`, `get_current_time` | Reads with no side effect. A crash retry reads again, and the step records the retry's output. |
-| `generate_image`, `send_document` | Residual: a retry re-bills the generation and uploads under a new random path, leaving the first object orphaned; a second copy reaches the user only when the first result had already been delivered. |
-| MCP tools | Residual, unclosable here: the MCP tool contract has no idempotency-token slot. `ToolCallContext` is available to forward the day a server accepts one. |
-
-The residuals are accepted at single-user scale, and all of them fail in the safe direction — a duplicate the user can see, never a silently-dropped request.
-
-### Per-tool durability
-
-Individual tool handlers may opt into durability via `ToolSpec.durable = true`. When set, the agent loop wraps that specific handler invocation in `step.run("tool-iter<N>-<P>", fn)`, where `<N>` is the agent-loop iteration counter and `<P>` is the position of the block within that iteration's `tool_use` sub-list — i.e. the index after filtering out text/thinking blocks. Both indices are derived purely from SDK-local state — the loop counter increments by one per iteration of the same function invocation, and the position is a simple array index over the filtered list the SDK produced. They are byte-identical on every attempt regardless of what the LLM emits.
-
-The step id must never derive from model output. The LLM-minted `tool_use_id` (e.g. `toolu_01ABC`) is stable across *boundary replays* now that the iteration content is cached, but it is NOT stable across a **mid-step retry** — a crash inside `llm-iter<N>` re-runs the drain, the provider mints fresh ids, and the non-streaming `runAgentLoop` never had iteration steps at all. A step id keyed on `tool_use_id` would yield a different hash on those paths; Inngest's planner pins the first attempt's hash, can't find a matching step, and fails the run with `Could not find step <hash> to run; timed out` — a stalled stage. Keying on `(iteration, position)` keeps the step graph in sync regardless of what the model emits.
-
-**Semantic mismatch on cache hit — now confined to the mid-step-crash path.** With iteration outcomes cached, a boundary replay reproduces the exact tool_use blocks, so a cached `tool-iter<N>-<P>` always pairs with the same call that produced it. The mismatch (attempt 0 cached `tool-iter1-0 = fetch_url("/A")` → attempt 1's fresh drain emits `fetch_url("/B")` at position 0, which replays "/A"'s contents) survives only when the *iteration step itself* re-ran — i.e. a crash mid-`llm-iter<N>` after a durable tool of that iteration had completed. The Anthropic pairing invariant holds (the `tool_result` is rebuilt with the current attempt's id), the repair budgets and Class D bound the damage, and the alternative (step-not-found and a stalled stage) remains strictly worse.
-
-The same reasoning covers Class C asymmetry across attempts: iteration numbering is derived from cached outcomes, so it can only shift on a mid-step retry, where an unmatched `tool-iter<N>-<P>` id simply misses the cache and the tool re-executes — the double-bill exposure, not a deadlock.
-
-**Rejections are step results.** The step body returns `{ ok: true, content } | { ok: false, message }` (`src/agent/tool-step-result.ts`), so a handler's rejection ([agents.md](agents.md#handler-signature-confirmed)) memoizes like a success and replays without the handler running. Every invocation, the one that ran the body included, parses the memo with Zod; a run in flight may hold a bare-string memo, which reads as a success. A throw — a bug — fails the step (final); `runOne` (`src/agent/loop.ts`) answers the re-throw with an `is_error` result. Either way the result carries `isError`, which `iterationHadSideEffect` filters out, so a stuck-loop fingerprint doesn't credit the iteration with progress it never made.
-
-The chat path runs with provider-default sampling (temperature unset, no seed) — see the `chatParams` construction in `src/agent/loop.ts`. With iterations durable this only matters on the mid-step-crash path; pinning sampling would shrink that window further and is tracked as optional hardening.
-
-The LLM call itself IS durable — see "Durable LLM iterations" above. (An earlier revision of this section argued it couldn't be, on the premise that streaming can't cross a `step.run` boundary; that premise confused returning a stream from a step with emitting to a transport from inside the body. The emission works, and its suppression on replay is the fix for duplicate streamed output.)
-
-See the unit regression tests in `src/agent/loop.test.ts` ("emits identical step ids across attempts even when the LLM mints different tool_use ids", the "durable LLM iterations (stepRun)" describe block) and the stage's in `src/agent/pipeline/run-agentic-stage.test.ts` ("plans the same step ids on every invocation").
-
-Handlers execute **between** stream events (after the stream iteration finishes for a turn, before the next `onEvent("tool_result")` emission). Wrapping a single handler in `step.run` therefore doesn't reorder `onEvent` emissions — it just turns a direct `await handler(...)` into an `await step.run(id, () => handler(...))`, awaited in exactly the same place in the loop. Stream-handle side effects still see events in the same order as without durability.
-
-The flag policy — which tools are durable and why — lives in "Tool durability policy" above.
-
-### Streaming dedup across the same process
-
-`deliveryRouter.prepare()` re-runs on every re-invocation — each step boundary, plus retries — and would normally call `openStream()` again, creating a second Telegram message. Streaming adapters dedupe on the Inngest `runId` (stable across all invocations of the same run) and the chat:
-
-```typescript
-// TelegramAdapter
-#activeStreams = new Map<string, TelegramStreamHandle>();
-
-async openStream(platformAddress, runId) {
-  const existing = this.#activeStreams.get(`${runId}:${platformAddress}`);
-  if (existing) return existing; // retry — reuse the existing Telegram message
-  // ... create new ...
-}
-```
-
-The map lives in memory in the long-running Inngest connect-mode worker, so it survives within-process retries. A handle leaves it once it settles, failure included, so the retry of a step whose push failed streams into a fresh handle. See [transport/streaming.md](transport/streaming.md) → "Retry Deduplication".
-
-### Process death
-
-If the entire Node process dies (OOM, supervisor kill) and a different worker picks up the retry:
-
-- Durable steps still replay correctly — they live in Inngest's state store, not in process memory.
-- The streaming dedup map is lost, and with it everything the old handle held: buffered sub-500ms-throttle deltas that were never flushed to Telegram, and the knowledge of what was already delivered. The new worker's fresh handle receives only what the REMAINING live steps push — completed iterations replay from cache without re-emitting. The visible symptom is a truncated turn on the user's screen with a complete transcript in the DB: mid-turn, the tail of the reply streams into a new message while the head stays in the orphaned one; after all steps completed, nothing more is pushed at all. Pushes that happened inside now-cached step bodies (the `retract-degraded-output` retraction, `emit-tool-results-iter<N>` cards) are likewise not re-issued — a retraction that was buffered but unflushed when the process died is permanently lost.
-
-This is documented as accepted (same trigger class as before durable iterations — process death — with the symptom flipped from "duplicate message" to "missing tail"). Cross-process stream resumption would require persisting `(runId → platform message ID)` plus a delivered-cursor to the DB before tokens are sent. Out of scope for v0; revisit if process deaths become common. Note the corollary: the streaming UX now assumes a single long-lived worker per run — routine multi-invocation turns spread pushes across invocations, and only the in-process handle stitches them into one message.
-
-## Test coverage `[confirmed]`
-
-`src/agent/pipeline/run-agentic-stage.test.ts` runs a stage over step runners that memoize by id, so a second run over the same memo behaves as a re-invocation of the same run, and a test can hand a replay what the server would return. It pins the stage's durability contract:
-
-- the same step ids on every invocation;
-- a recovered `persist-stage-prompt`, which writes no second prompt, and a replay of only its inbound id, which loads the committed row; a prompt row missing on recovery fails without retries;
-- `load-turn-transcript`'s memo without the transcript heads;
-- the frozen tool table: the same `tools` on every invocation when a skill stops loading, and byte-identical tools when replayed from the server's key-sorted copy;
-- the frozen core-memory scope, and the frozen limits across a catalog refresh between invocations;
-- the degraded stage's retraction before the stream closes, and none when it persists everything it streamed;
-- the persisted reply delivered through a durable step to a session whose stream failed at finish, and nothing redelivered when every stream finished.
-
-`src/agent/pipeline/stage-runner.test.ts` runs the stage runner's own steps through `@inngest/test`. The loop-level companions live in `src/agent/loop.test.ts` → "durable LLM iterations (stepRun)": cached iterations don't call the provider or re-emit, the `streamed` ledger rebuilds from cached outcomes, cached durable tools don't re-emit their `tool_result` events, and repair budgets recompute deterministically from cached outcomes.
-
-For **wire-level** crash recovery (real Inngest server, real retries) we rely on Inngest itself, library-tested upstream; `pipeline-run.integration.test.ts` runs a stage end to end against a real dev server. No test forces a crash there.
-
-## State serialization `[confirmed]`
-
-Inngest stores step return values via JSON, so anything returned from a `step.run` body must round-trip through `JSON.stringify` / `JSON.parse` losslessly. Lossless means values, not key order: the server hands memoized objects back with their keys sorted at every depth, so a result whose bytes are compared downstream is returned as a string (see `.agents/rules/inngest.md`). `load-turn-transcript` returns `{ messages, messageIds, turnContexts, turn }`, where `messageIds` and `turnContexts` carry `null` for the synthetic summary entry (and `turnContexts` for a row without a stored context) — `null` survives JSON, `undefined` would not, which is why the loader emits the former — and `turn` carries the row's `created_at` as an ISO string, since a `Date` doesn't survive JSON. Its step id changes with its payload's shape: a memo without `turn`, replayed into this reader, would dereference `undefined` (`.agents/rules/inngest.md` → A memoized result is a contract with runs in flight). `summarize-prefix-outcome` carries a new id for the same reason — its payload became `{ text, stopReason }` where the old `summarize-prefix` returned a bare string, and the old value replayed into the new reader would have reached `summary.trim()` as `undefined` and degraded the turn to truncation through `compactMessages`' catch. Steps returning user-supplied or model-supplied data: `summarize-prefix-outcome` (text + stop reason), `tool-iter<N>-<P>` (the handler's outcome as `{ ok, content | message }`), `freeze-turn-inputs` (the tool table as JSON text, its schemas from Zod, skill manifests and MCP servers), `assemble-prompt` (the system prompt, which renders core memory and rules), `extract-artifact` (the stage's artifact), and `llm-iter<N>` (`LlmIterationOutcome`, whose `content: ContentBlock[]` is the interesting payload).
-
-For `ContentBlock[]`, the type contract guarantees JSON safety:
-
-- `ImageBlock.data` is `string` (base64 or URL), never a `Buffer` — `attachments.download()` returns a Buffer but the renderer immediately calls `.toString("base64")` before placing the bytes in any block.
-- `ToolUseBlock.input` is `unknown` but only ever holds JSON-parsed LLM output.
-- `ToolResultBlock.content` is `string`.
-
-If a future change introduces a binary field anywhere in `ContentBlock`, it must be encoded to a string before reaching any `step.run` return path. `Durable.run` rejects a result type the compiler can see won't round-trip (a `Date`, a `Map`, a class with methods, `undefined` in a union), but it can't see into `unknown`, so the rule lives here.
-
-**Size.** `llm-iter<N>` is the only step whose output scales with model verbosity: one iteration's content — including full thinking blocks and their signatures — is bounded by `maxOutputTokens` (roughly a few hundred KB of JSON at a 64k-token cap, typically far less). That sits comfortably under Inngest's per-step output limits, but run state is cumulative across iterations and the executor re-ships memoized state on every invocation, so a long thinking-heavy turn pays O(boundaries × state) transfer to the local server. Acceptable at personal scale; if step-state size ever becomes a problem, note that stripping thinking blocks from the outcome is not an option (they must be replayed to the API on subsequent iterations) — the real levers are a lower thinking budget or a tighter iteration cap. `freeze-turn-inputs` carries every offered tool's schema once per turn, so it scales with the tool catalog rather than the turn. `[confirmed]` Durable reads ([Tool durability policy](#tool-durability-policy)) add their outputs to that state, so it also scales with what a turn reads, and two or more parallel-safe durable calls in one iteration are a parallel step group, which pins the run to `disableImmediateExecution`: every later boundary is its own invocation.
-
-## Adding a new durable boundary `[confirmed]`
-
-Before wrapping (or deciding not to), **count the boundaries**: state how many step boundaries follow the code in question on a typical run — that's how many times it re-executes when left bare, on success. "It only happens on retry" is the framing error that shipped the N× model-billing bug.
-
-Wrap work in `step.run` when **all** of these are true:
-
-- The RETURN VALUE is JSON-serializable and bounded: Inngest stores it and re-ships it on every later invocation ([State serialization](#state-serialization-confirmed) → Size). The work itself may stream, emit to a transport, or take minutes — side effects fired from inside the body happen live and are suppressed on replay, which is usually exactly what's wanted (see `llm-iter<N>`).
-- Re-executing it would be expensive, billable, wrong, or visible to the user. A read whose output can change during the run and reaches the model, a persisted row or the step graph is wrong to re-execute, however cheap — every tool read is durable for this reason ([Tool durability policy](#tool-durability-policy)).
-- The step's inputs are themselves durable, OR the cached output remains valid even if the inputs drift slightly between attempts. Otherwise the cache freezes against stale inputs.
-- If the step is conditional, the condition derives from durable state — a gate on a non-durable read can flip between invocations and diverge the step graph (`summarize-prefix-outcome` carries a documented residual of this against concurrent profile edits).
-
-Do **not** wrap:
-
-- Reads whose output can't change during the run, and reads whose payload must stay out of step state (`attachments.download()`, whose bytes the renderer re-fetches each invocation).
-- Code that must genuinely observe every invocation (the `#activeStreams`-deduped `deliveryRouter.prepare`, the loop's control flow) — a step would freeze its first execution's view.
-- The loop's *orchestration* (`runStreamingAgentLoop` as a whole) — it is deterministic glue over cached outcomes and must re-walk them each invocation. The expensive work inside it is already wrapped: each iteration in `llm-iter<N>`, each durable tool in `tool-iter<N>-<P>`.
-- Pipelines that build large intermediate values (image base64, full message histories) just to return a small final result. Wrap only the expensive sub-step.
-
-When adding a new step, add a corresponding case to `run-agentic-stage.test.ts` proving the body does not re-execute on cached replay.
+- Expensive, billable or non-deterministic work, and every read or write, is an activity, never workflow code.
+- An activity is idempotent on durable state: it finds what an earlier attempt committed by the turn's id and a position, and it says what a retry after the commit does.
+- Its arguments and result are ids, kinds and counts. Image payloads, transcripts and model output stay in Postgres and object storage.
+- A read whose output can change during the turn and reaches the model is stored before the model sees it, as a tool's result and the turn's inputs are.
+- A test covers the lost result: the activity commits, its result is lost, and the retry changes nothing.

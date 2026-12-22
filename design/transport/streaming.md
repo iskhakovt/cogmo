@@ -145,49 +145,13 @@ Each adapter decides how to render `StreamEvent`s. The interface delivers typed 
 
 ## Orchestrator Changes
 
-A chat turn streams from its activities: each `llmIteration` pushes tokens to the turn's stream handle as they arrive and stores only the iteration's outcome, `finishStream` closes the key and reports what each session was shown, `persistTurn` writes the reply with its delivery rows, and `deliverToSession` sends what the stream didn't cover ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)). An agentic pipeline stage, an Inngest function, runs the loop inside its steps and delivers through the router itself, as below.
+A turn, a chat message's or a pipeline stage's, streams from its activities: each `llmIteration` pushes tokens to the turn's stream handle as they arrive and stores only the iteration's outcome, `finishStream` closes the key and reports what each session was shown, `persistTurn` writes the reply with its delivery rows, and `deliverToSession` sends what the stream didn't cover ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)).
 
-**`response/ready` is now a notification, not a delivery trigger.** It signals that the response is persisted — consumed by the Observer (correction extraction), metrics, logging. No per-channel respond functions needed.
+**`response/ready` is a notification, not a delivery trigger.** It signals that a chat turn's response is persisted, for the idle timer. No per-channel respond functions needed.
 
-**Error handling:** The orchestrator wraps the streaming section in try/catch. On failure, calls `delivery.abort(error)` so adapters can show the error to the user.
+**A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
 
-```typescript
-  // ──── NON-DURABLE: resolve targets + stream ────
-  const delivery = await deliveryRouter.prepare(conversationId, runId);
-
-  try {
-    const result = await runStreamingAgentLoop({
-      provider, model, systemPrompt, history, tools, service,
-      onEvent: (event) => pushOrThrow(delivery, event),
-    });
-    stream = await step.run("close-stream", async () => {
-      const finished = await delivery.finish();
-      const failed = finished.isOk() ? [] : finished.error.failures.map((f) => f.sessionId);
-      const coverage = delivery.streamCoverage(); // a handle carried content, replaced none
-      return {
-        // the generated media each session's handle reports it sent
-        mediaSent: coverage.map((c) => ({ sessionId: c.sessionId, paths: [...c.mediaSent] })),
-        coveredSessionIds: coverage
-          .filter((c) => c.carried && !failed.includes(c.sessionId))
-          .map((c) => c.sessionId),
-      };
-    });
-  } catch (err) {
-    const aborted = await delivery.abort(err instanceof Error ? err.message : "Unknown error");
-    if (aborted.isErr()) log.warn({ err: aborted.error }, "stream delivery failed at abort");
-    throw classify(err); // the loop's error decides the retry
-  }
-```
-
-A delivery failure is handled by where it happens:
-
-| Call | On a failed target | Why |
-|-|-|-|
-| `push` | `pushOrThrow` throws, failing the step that pushed | The step's retry re-streams the iteration into a fresh handle. |
-| `finish` | Logged; the session is left out of the stream's coverage, so the persisted reply owes it a `text` delivery row, sent through its adapter's batch `deliver` by `deliverToSession` ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)) | The stream may have shown nothing (append-only mode writes only at chunk boundaries and at finish) or a cut-short preview, and replayed iterations re-emit nothing, so a retry of the turn wouldn't deliver it. The activity's own retries can outlast a wait the handle gave up on. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name. |
-| `abort` | Logged; the loop's error is rethrown with its classification | A delivery failure must not turn a deterministic 4xx retriable, or the reverse. |
-
-**Crash behavior:** If the process crashes mid-stream, the `llm-iter<N>` step never completed, so the retry re-runs that iteration's body and re-streams it from the top; completed iterations replay from cache without re-emitting. The adapter deduplicates the handle via `runId` — see Retry Deduplication below.
+**Crash behavior:** a process that dies mid-stream leaves the iteration unstored, so the retry runs it again under a larger lease and streams it from the top; a stored iteration is read back and streams nothing. See Retry Deduplication below.
 
 ## Delivery Router
 
@@ -253,9 +217,9 @@ function createDeliveryRouter(deps: {
 
 ## Retry Deduplication
 
-Inngest re-invokes the function at every step boundary (and on retries), and `deliveryRouter.prepare()` re-executes each time — calling `openStream()` again. Without dedup, each re-invocation that pushes anything would open a second message.
+Each iteration of a turn, and each attempt of one, prepares its delivery and so calls `openStream()` again. Without dedup, each would open a second message.
 
-**Solution:** `openStream()` receives the turn's stream key (`RoutingContext.streamKey`): the Inngest turn and a pipeline stage pass their bare run ID, stable across all invocations of the run; the turn workflow passes its `execution_key` ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)). Adapters deduplicate in-memory, keyed on the stream key and the chat, since one turn can reach two chats of one adapter:
+**Solution:** `openStream()` receives the turn's stream key (`RoutingContext.streamKey`), its `execution_key`, stable across every attempt ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)). Adapters deduplicate in-memory, keyed on the stream key and the chat, since one turn can reach two chats of one adapter:
 
 ```typescript
 // Inside TelegramAdapter
@@ -264,7 +228,7 @@ Inngest re-invokes the function at every step boundary (and on retries), and `de
 async openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle> {
   const key = streamKey(runId, platformAddress); // `${runId}:${platformAddress}`
   const existing = this.#activeStreams.get(key);
-  if (existing) return existing; // re-invocation — keep writing the same message
+  if (existing) return existing; // a later iteration or attempt — keep writing the same message
 
   const handle = new TelegramStreamHandle(bot, attachments, chatId, runId, opts, sentMediaOf(key));
   this.#activeStreams.set(key, handle);
@@ -276,9 +240,9 @@ async openStream(platformAddress: string, runId: string, opts?: StreamOpts): Pro
 }
 ```
 
-This works because Inngest connect mode runs in a long-lived process — the in-memory map survives across retries. If the process itself crashes, the map is lost but the old Telegram message is also unreachable (we don't know its ID), so creating a new one is correct.
+This works because the worker runs in a long-lived process — the in-memory map survives across retries. If the process itself crashes, the map is lost but the old Telegram message is also unreachable (we don't know its ID), so creating a new one is correct.
 
-A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets a retry recover: the retry of the step whose push failed opens a fresh handle and streams into a new message. The media a run has sent to a chat are recorded per run and chat, not per handle, so the fresh handle doesn't send a photo again and reports it among `sentMedia()`; the record goes once a handle settles ok.
+A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets the turn recover: its next iteration, or the attempt's retry, opens a fresh handle and streams into a new message, and the session gets the persisted reply at delivery. The media a run has sent to a chat are recorded per run and chat, not per handle, so the fresh handle doesn't send a photo again and reports it among `sentMedia()`; the record goes once a handle settles ok.
 
 ## LLM Provider: `chatStream()`
 

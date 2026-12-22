@@ -12,6 +12,8 @@ import {
   validPipelineDefinition,
 } from "./test-fixtures.js";
 
+const ARGS = { runId: "run-1", resumeId: "resume-1" };
+
 /** The run as the command's own read finds it. */
 function harness(run: PipelineRunRow | undefined) {
   const runStore = mock<PipelineRunStore>();
@@ -40,7 +42,7 @@ describe("resumePipelineRun", () => {
     const moved = { kind: "gate_moved" as const, stageIndex: 2, iteration: 0 };
     deps.runStore.nextGateWaiter.mockResolvedValue(moved);
 
-    expect(await resumePipelineRun(deps, { runId: "run-1" })).toEqual(moved);
+    expect(await resumePipelineRun(deps, ARGS)).toEqual(moved);
     expect(deps.runStore.nextGateWaiter).toHaveBeenCalledWith(expect.anything(), {
       runId: "run-1",
       stageIndex: 1,
@@ -50,15 +52,43 @@ describe("resumePipelineRun", () => {
     expect(deps.owedEvents.record).not.toHaveBeenCalled();
   });
 
-  it("moves nothing for a run that isn't parked or doesn't exist", async () => {
-    const running = harness(pipelineRunRow());
-    expect(await resumePipelineRun(running, { runId: "run-1" })).toEqual({
-      kind: "not_parked",
-      status: "running",
+  it.each(["none", "ended"] as const)(
+    "owes a running run's stage a job under the request's id, in phase %s",
+    async (stagePhase) => {
+      const deps = harness(pipelineRunRow({ stagePhase, iteration: 2 }));
+      deps.owedEvents.record.mockResolvedValue([]);
+
+      expect(await resumePipelineRun(deps, ARGS)).toEqual({ kind: "stage_due", stageIndex: 0 });
+      const events = deps.owedEvents.record.mock.calls.flatMap(([, recorded]) => recorded);
+      expect(events).toMatchObject([
+        {
+          name: "pipeline/stage.due",
+          id: "pipeline-stage-due-run-1-0-2:resume-resume-1",
+          data: { runId: "run-1", stageIndex: 0, iteration: 2, conversationId: "conv-1" },
+        },
+      ]);
+      expect(deps.runStore.nextGateWaiter).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves a run whose stage's turn is held to the turn's own controls", async () => {
+    const deps = harness(pipelineRunRow({ stagePhase: "turn" }));
+
+    expect(await resumePipelineRun(deps, ARGS)).toEqual({
+      kind: "turn_held",
+      conversationId: "conv-1",
     });
-    expect(running.runStore.nextGateWaiter).not.toHaveBeenCalled();
-    expect(await resumePipelineRun(harness(undefined), { runId: "run-1" })).toEqual({
-      kind: "not_found",
-    });
+    expect(deps.owedEvents.record).not.toHaveBeenCalled();
+  });
+
+  it.each(["completed", "failed", "cancelled"] as const)("resumes no %s run", async (status) => {
+    const deps = harness(pipelineRunRow({ status }));
+
+    expect(await resumePipelineRun(deps, ARGS)).toEqual({ kind: "not_resumable", status });
+    expect(deps.owedEvents.record).not.toHaveBeenCalled();
+  });
+
+  it("reports a run that doesn't exist", async () => {
+    expect(await resumePipelineRun(harness(undefined), ARGS)).toEqual({ kind: "not_found" });
   });
 });

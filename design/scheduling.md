@@ -231,7 +231,7 @@ scheduled_tasks (
   lateness        JSONB NOT NULL,                -- LatenessSchema, the fire's deadline policy (Fires → Lateness)
   last_dispatched_for TIMESTAMPTZ,               -- nullable: the highest slot dispatched (Fires)
   source          schedule_source NOT NULL,      -- pgEnum: 'agent' | 'wizard' | 'manual'
-  idempotency_key TEXT UNIQUE,                   -- caller-supplied deterministic-per-request token from the tool call's ToolCallContext; null for callers with no retry semantics (wizard, CLI), which Postgres's NULL-not-equal unique semantics let coexist. A duplicate schedule fires on every tick from then on, so this is the durable tool whose crash window matters most — see design/crash-recovery.md → Tool durability policy.
+  idempotency_key TEXT UNIQUE,                   -- caller-supplied deterministic-per-request token from the tool call's ToolCallContext; null for callers with no retry semantics (wizard, CLI), which Postgres's NULL-not-equal unique semantics let coexist. A duplicate schedule fires on every tick from then on, so this is the tool whose crash window matters most — see design/crash-recovery.md → Per-tool idempotency.
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```

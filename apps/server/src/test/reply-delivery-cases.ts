@@ -5,9 +5,8 @@ export const CASE_MEDIA = ["generated/first.png", "generated/second.png"] as con
 
 /**
  * One session's end of a reply with two generated media, and the `text` row
- * both the Inngest turn and the turn workflow record for it: the session's
- * adapter (`batch`), whether the stream covered its text, and the positions of
- * the media its handle sent.
+ * the turn records for it: the session's adapter (`batch`), whether the stream
+ * covered its text, and the positions of the media its handle sent.
  */
 export interface ReplyDeliveryCase {
   name: string;

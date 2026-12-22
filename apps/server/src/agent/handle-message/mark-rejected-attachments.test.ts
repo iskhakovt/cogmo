@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { mockAgentStore, mockTransportStore, turnFixture } from "../../test/factories.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
-import type { ProviderRefusal } from "../turn-step-runner.js";
-import { markTurnOriginals, rejectionOf } from "./mark-rejected-attachments.js";
+import {
+  markTurnOriginals,
+  type ProviderRefusal,
+  rejectionOf,
+} from "./mark-rejected-attachments.js";
 
 const PDF_ROW: StoredContent = [
   { type: "text", text: "read this" },
@@ -60,7 +63,7 @@ function mark(d: ReturnType<typeof deps>, rejection: "bad_request" | "too_large"
   });
 }
 
-const FIRST_REQUEST: ProviderRefusal = { status: 400, step: "llm-iter1", cursor: "inbound-3" };
+const FIRST_REQUEST: ProviderRefusal = { status: 400, step: "llm-iter1" };
 
 describe("rejectionOf", () => {
   it.each([

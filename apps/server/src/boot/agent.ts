@@ -1,7 +1,7 @@
 /**
  * The agent: its tools and prompt source, the `/reflect` and `/compact`
- * drivers, the pipeline stage runner, and the activities of the functions
- * that run the chat turn, the Observer and scheduled tasks.
+ * drivers, and the activities of the functions that run the chat turn, a
+ * pipeline's stages and gates, the Observer and scheduled tasks.
  */
 
 import { setTimeout as sleepFor } from "node:timers/promises";
@@ -17,10 +17,8 @@ import { createTurnActivities } from "../agent/handle-message/create-turn-activi
 import { createTurnReportActivities } from "../agent/handle-message/report-turn-failure.js";
 import type { FailTurnAndArmArgs } from "../agent/handle-message/turn-activities.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
-import { runStreamingAgentLoop } from "../agent/loop.js";
+import { createStageActivities } from "../agent/pipeline/create-stage-activities.js";
 import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.js";
-import { type AgenticStageDeps, runAgenticStage } from "../agent/pipeline/run-agentic-stage.js";
-import { createPipelineStageRunner } from "../agent/pipeline/stage-runner.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
 import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
@@ -149,10 +147,12 @@ export function createAgentFunctions(
   } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
 
-  // What a chat turn and an agentic pipeline stage both run the agent loop with.
-  const turnDeps: AgenticStageDeps = {
+  // What a chat turn and an agentic pipeline stage both prepare and run with.
+  const turnDeps = {
     runInTx: core.runInTx,
     publisher,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
     agentStore: core.agentStore,
     transportStore: core.transportStore,
     resolveProvider: core.resolveProvider,
@@ -163,7 +163,6 @@ export function createAgentFunctions(
     fileWorkspace: core.fileWorkspace,
     attachmentReader: agentTools.attachmentReader,
     deliveryRouter,
-    runStreamingAgentLoop,
     codingServiceFactory,
     skillRunner,
     mcpRegistry,
@@ -171,7 +170,7 @@ export function createAgentFunctions(
     // An unexplained divergence opens an epoch and is counted; tests throw
     // (design/prompt-caching.md → Head check).
     prefixViolation: "reopen",
-  };
+  } as const;
 
   // Voice: a lazy per-turn resolver over `voice_config` and its secrets,
   // caching constructed providers by content hash, so a config edit or a
@@ -215,8 +214,6 @@ export function createAgentFunctions(
       ...turnDeps,
       attachments: core.attachmentStore,
       images: { screen: screenImage, normalize: normalizeImage },
-      owedEvents: core.owedEventStore,
-      relay: owedRelay,
       voiceResolver,
       pipelineStore: core.pipelineStore,
       pipelineRunStore: core.pipelineRunStore,
@@ -267,19 +264,6 @@ export function createAgentFunctions(
     }),
   );
 
-  // User-defined pipeline runs (design/pipelines.md → Execution Model): one
-  // short function per stage, gates parked in the DB behind a timeout waiter,
-  // and a resolver that owns the `waiting_gate` transition for taps and
-  // timeouts alike. The gates' functions run on Temporal.
-  const pipelineStageRunner = createPipelineStageRunner({
-    runInTx: core.runInTx,
-    runStore: core.pipelineRunStore,
-    turnStore: core.agentStore,
-    deliveryRouter,
-    publisher,
-    executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
-  });
-
   // Scheduled-task ticker — static 1-min cron that locks due rows from
   // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
@@ -304,6 +288,17 @@ export function createAgentFunctions(
         clock: () => new Date(),
         relay: owedRelay,
       }),
+      // User-defined pipeline runs (design/pipelines.md → Execution Model): one
+      // job per stage, gates parked in the DB behind a timeout waiter, and a
+      // resolver that owns the `waiting_gate` transition for taps and timeouts
+      // alike.
+      createStageActivities({
+        ...turnDeps,
+        runStore: core.pipelineRunStore,
+        stageRuns: core.stageRunStore,
+        turnStore: core.agentStore,
+        transcriptStore: core.agentStore,
+      }),
       createPipelineGateActivities({
         runInTx: core.runInTx,
         runStore: core.pipelineRunStore,
@@ -321,10 +316,7 @@ export function createAgentFunctions(
     ),
   ];
 
-  return {
-    pipelineStageRunner,
-    activities,
-  };
+  return { activities };
 }
 
 /** The Observer's deps, shared by its activities and the `/reflect` driver. */

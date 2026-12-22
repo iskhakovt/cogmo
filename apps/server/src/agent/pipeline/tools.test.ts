@@ -97,10 +97,6 @@ describe("define_pipeline", () => {
 
     expect(result._unsafeUnwrapErr().message).toBe(expected);
   });
-
-  it("is marked durable — the compile is a billable LLM interaction", () => {
-    expect(definePipelineTool.durable).toBe(true);
-  });
 });
 
 describe("pipeline tools without the pipelines namespace", () => {
@@ -190,10 +186,6 @@ describe("start_pipeline", () => {
       firstStage: "gather-context",
       note: expect.stringContaining("new conversation"),
     });
-  });
-
-  it("is durable, so a retried turn recovers the run instead of opening another", () => {
-    expect(startPipelineTool.durable).toBe(true);
   });
 
   it("starts an unkeyed run outside a retrying context", async () => {
