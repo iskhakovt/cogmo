@@ -288,7 +288,7 @@ Skills are written by the agent and reviewed by agents, and any of them may carr
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| The wipe fails, or leaves an entry | the worker discarded | the supervisor exits before `task_exited`, so no later task runs on the worker |
+| The wipe fails, leaves an entry, or the size of the stderr pipe can't be set back | the worker discarded | the supervisor exits before `task_exited`, so no later task runs on the worker |
 | The supervisor dies mid-wipe | the worker discarded | the channel closes before `task_exited` |
 | A task leaves a tree nested past the interpreter's recursion limit, or more files than 2 s removes | the worker discarded | as a failed wipe; the task keeps its result. Counting what is left has no limit of its own: the host's bound on the supervisor ends it |
 | A task fills a tmpfs | its own writes fail with `ENOSPC` | each mount is sized within the container's memory limit, and the wipe empties it before the next task |
@@ -1849,7 +1849,7 @@ First task using a given lockfile hash populates the venv. Concurrent populators
                                    rename fails and it exits success after seeing .ready.)
 ```
 
-**Populate session.** The populate runs in a session of its own (`populateInOwnSession`), never on a worker. The session runs the populate script and no skill code, and is deleted before its caller goes on. It runs as the image's user, which owns the volume, under the dependency sessions' limits (1 CPU, 512 MiB, 256 pids), 30 s for the daemon to create it and a 180 s cap for the script. Behind the egress proxy it is behind it as every skills session is, with its subject's credential in the script's environment: the run's `populate`, or register's `verify_install`. Without the proxy it has the container's network.
+**Populate session.** The populate runs in a session of its own (`populateInOwnSession`), never on a worker. The session runs the populate script and no skill code, and is deleted before its caller goes on. It runs as the image's user, which owns the volume, under the dependency sessions' limits (1 CPU, 512 MiB, 256 pids), 30 s each for the daemon to create and delete it, and a 180 s cap for the script. Behind the egress proxy it is behind it as every skills session is, with its subject's credential in the script's environment: the run's `populate`, or register's `verify_install`. Without the proxy it has the container's network.
 
 `SessionSpec.dependencyCache` says who may write ([sandbox.md → Two interfaces](sandbox.md#two-interfaces)): `readOnly: true` on workers, one-shots and register's import, check and test sessions, and `false` only on a populate session and the deps reaper's, which runs no skill code and has no network and no egress socket. A session without the field mounts no venv volume, as register's compile session doesn't, since resolving can run a build backend. So a task activates a venv no task can change.
 
@@ -1866,7 +1866,7 @@ The populate compiles bytecode, since no task can cache what it imports: uncompi
 | The proxy is down on a miss | no populate session | `egress_unavailable`. On a hit a task with no `network:` block runs |
 | The worker dies during the install | the install stopped, its session deleted | the task ends as one on a dead worker, `runtime_unavailable` |
 | Cogmo dies during the install | the session, until its `expiresAt` or the next boot's reconcile; a `.tmp.<sessionId>` directory | nothing reads a directory without `.ready`, and a later populate sweeps it |
-| Deleting the session fails | the session, idle, until its `expiresAt` | the task goes on: the script was stopped before the delete, and no skill code ever ran beside it |
+| Deleting the session fails or takes over 30 s | the session, until its `expiresAt` | a task whose install finished goes on: its script has ended. A script given up is stopped first; one the daemon can't stop either may still publish a complete venv or leave its own `.tmp.<sessionId>` directory, as a session that dies does. No skill code ever ran beside it |
 | Two workers miss one lockfile at once | two sessions, one venv | the rename publishes one; the loser finds `.ready` and succeeds |
 | An older Cogmo runs on the labelled volume (a rollback that keeps `COGMO_SKILLS_DEPS_VOLUME`) | the label, over venvs tasks could write | **Residual:** the label claims more than it can. The operator removes the volume before upgrading again (deploy.md) |
 

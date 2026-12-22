@@ -160,6 +160,25 @@ describe("withOneShotSession", () => {
     },
   );
 
+  it("returns its result though the delete never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = sessionHarness();
+      vi.mocked(h.sandbox.delete).mockReturnValue(new Promise(() => {}));
+      const running = withOneShotSession(
+        { sandbox: h.sandbox, image: "cogmo-skills:test" },
+        SPEC,
+        undefined,
+        unavailable,
+        async () => ok("used"),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await running)._unsafeUnwrap()).toBe("used");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("deletes the session when use errs", async () => {
     const h = sessionHarness();
 

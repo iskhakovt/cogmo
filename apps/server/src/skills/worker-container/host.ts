@@ -38,8 +38,12 @@ export const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
  */
 const REAPER_BACKSTOP_S = 30;
 
-/** What a task's missing dependencies may take before it is sent: the look for them, a session, the install. */
-const PREPARE_S = 60 + INSTALL_TIMEOUT_MS / 1000;
+/**
+ * What a task's missing dependencies may take before it is sent: the install,
+ * and two minutes for the look for them, the install session's create, bridge
+ * and delete, and the worker's own start.
+ */
+const PREPARE_S = 120 + INSTALL_TIMEOUT_MS / 1000;
 
 export interface RunOnContainerParams {
   taskId: string;

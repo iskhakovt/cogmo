@@ -21,8 +21,8 @@ const log = logger.child({ component: "skills.one-shot-session" });
 /** Beyond a session's own budget, before the reaper may take it. */
 const SESSION_EXPIRY_MARGIN_MS = 60_000;
 
-/** How long the daemon may take to create a session, whose image is present by then. */
-const SESSION_CREATE_TIMEOUT_MS = 30_000;
+/** How long the daemon may take to create a session, whose image is present by then, and to delete it. */
+const SESSION_DAEMON_TIMEOUT_MS = 30_000;
 
 /** A reply exec's stdout carries one line; what the code it runs prints goes to stderr. */
 const MAX_REPLY_BYTES = 1024 * 1024;
@@ -102,7 +102,7 @@ export async function withOneShotSession<T, E>(
         dependencyCache: { volume: spec.venvsVolume, readOnly: spec.kind === "skill_code" },
       }),
     });
-    const deadline = timeoutSignal(SESSION_CREATE_TIMEOUT_MS);
+    const deadline = timeoutSignal(SESSION_DAEMON_TIMEOUT_MS);
     try {
       session = await abortable(creating, signal ? AbortSignal.any([signal, deadline]) : deadline);
     } catch (e) {
@@ -128,13 +128,15 @@ export async function withOneShotSession<T, E>(
   }
 }
 
+/** Delete `session`. One not gone within the deadline is left to the delete still running, then the reaper. */
 async function deleteSession(
   host: SkillsSessionHost,
   spec: OneShotSessionSpec,
   taskId: string,
   session: SandboxSession,
 ): Promise<void> {
-  await host.sandbox.delete(session).catch((e: unknown) => {
+  const deleting = host.sandbox.delete(session);
+  await abortable(deleting, timeoutSignal(SESSION_DAEMON_TIMEOUT_MS)).catch((e: unknown) => {
     log.warn({ taskId, session: spec.name, err: loggableError(e) }, "sandbox.delete failed");
   });
 }
