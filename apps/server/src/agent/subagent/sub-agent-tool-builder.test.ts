@@ -156,7 +156,7 @@ describe("buildSubAgentTools", () => {
     expect(out._unsafeUnwrapErr().message).toBe('No provider configured for model "ghost".');
   });
 
-  it("rethrows a transient resolve error so the activity can retry", async () => {
+  it("rethrows a transient resolve error", async () => {
     const resolveProvider: LlmProviderResolver = () => Promise.reject(new Error("network blip"));
     const tools = buildSubAgentTools([row()], resolveProvider);
     await expect(

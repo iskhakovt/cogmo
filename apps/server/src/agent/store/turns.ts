@@ -347,7 +347,8 @@ export interface TurnStore {
   /**
    * Fail: a held turn (`open` or `paused`) → `failed`, its pause reason
    * cleared, a chat turn's rows back to `pending`, and `settlement_wake`
-   * `owed` when rows were deferred to it or the kind is `abandoned`.
+   * `owed` when rows were deferred to it or the kind is `abandoned` or
+   * `released`.
    */
   failTurn(
     tx: Transaction,

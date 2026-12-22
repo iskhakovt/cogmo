@@ -101,7 +101,7 @@ function uniqueTaskId(): string {
   return `019d0000-0000-7000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
 }
 
-/** A standalone clone at a fresh path, as `allocate-worktree` leaves it. */
+/** A standalone clone at a fresh path, as `allocateTaskWorktree` leaves it. */
 async function allocatedWorktree(
   taskId: string,
 ): Promise<{ worktreePath: string; branch: string }> {

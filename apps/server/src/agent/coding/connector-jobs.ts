@@ -3,8 +3,8 @@
  * Data model). Boot wires it to the session hub in `src/connector/`. It takes
  * the protobuf `Job` a stage builds, whose spec the job id digests, and
  * returns plain, readonly values the hub translates from the wire and freezes:
- * they carry no protobuf representation, and a step can return them as they
- * are.
+ * they carry no protobuf representation. They can hold text, so an activity
+ * writes that to the task row and returns ids and verdicts.
  */
 
 import type { Job } from "@cogmo/connector-proto";
