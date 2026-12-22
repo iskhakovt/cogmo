@@ -1594,7 +1594,7 @@ export class DrizzleSkillStore implements SkillStore {
     if (params.inputs === null || params.inputs === undefined) {
       throw new Error("startOrRecoverRun: inputs must not be null/undefined");
     }
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(skillRuns)
       .values({ ...newRunColumns(params), idempotencyKey: params.idempotencyKey })
@@ -1613,8 +1613,9 @@ export class DrizzleSkillStore implements SkillStore {
       .from(skills)
       .where(eq(skills.id, params.skillId));
     if (skill === undefined) return { kind: "no_skill" };
-    // Keyed insert: see `.agents/rules/inngest.md`. No skill code runs, as no
-    // one, so the audit columns stay null (`chk_skill_runs_audit_together`).
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts. No
+    // skill code runs, as no one, so the audit columns stay null
+    // (`chk_skill_runs_audit_together`).
     const rows = await tx
       .insert(skillRuns)
       .values({

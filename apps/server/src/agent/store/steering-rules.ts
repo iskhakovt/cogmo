@@ -277,9 +277,10 @@ function inScope(profileId: string | null, channelType: string | null): SQL | un
 }
 
 /**
- * Keyed insert on `uq_steering_rules_instruction`: see `.agents/rules/inngest.md`.
- * Raw SQL because `onConflictDoUpdate` takes column targets only, and the
- * index's key is expressions.
+ * Keyed insert on `uq_steering_rules_instruction`: see
+ * `.agents/rules/store-pattern.md` → Keyed inserts. Raw SQL because
+ * `onConflictDoUpdate` takes column targets only, and the index's key is
+ * expressions.
  */
 async function upsertInstructionRule(
   tx: Transaction,

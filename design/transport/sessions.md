@@ -12,7 +12,7 @@ A channel session is a row in `channel_sessions` that links a platform address (
 
 ## Lifecycle `[confirmed]`
 
-A session is a state machine ([state-machines.md](../../.agents/rules/state-machines.md)). The unit is one `channel_sessions` row; its durable id is `channel_sessions.id`. Every transition that opens a session is one store write, `swapSession`: close every active row on the address, then insert the new one. The partial unique index `uq_sessions_active_address` on `(channel_id, platform_address) WHERE status = 'active'` allows one active row per address, and the insert is keyed on it ([inngest.md](../../.agents/rules/inngest.md) → keyed insert), so an open that races another raises `40001` rather than `23505`, and the transactor's retry closes the row that won.
+A session is a state machine ([state-machines.md](../../.agents/rules/state-machines.md)). The unit is one `channel_sessions` row; its durable id is `channel_sessions.id`. Every transition that opens a session is one store write, `swapSession`: close every active row on the address, then insert the new one. The partial unique index `uq_sessions_active_address` on `(channel_id, platform_address) WHERE status = 'active'` allows one active row per address, and the insert is keyed on it ([store-pattern.md](../../.agents/rules/store-pattern.md#keyed-inserts) → Keyed inserts), so an open that races another raises `40001` rather than `23505`, and the transactor's retry closes the row that won.
 
 ```
        create · supersede · resume
