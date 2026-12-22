@@ -29,6 +29,7 @@
 - [ ] `p3` Rename `persistTurnRows` to `persistTurn` when the Inngest `persistTurn` is removed.
 - [ ] `p3` Temporal turn: show the summarization banner. `prepareTurn` opens no stream and pushes nothing, so a turn that summarizes shows no status while it does (design/turn-workflow.md → `prepareTurn`). Push it through the fenced stream once the iteration use cases own the handle.
 - [ ] `p3` Log the remaining raw errors on a turn's path through `loggableError`: a thrown tool handler (`agent/loop.ts`), a schema the provider can't compile (`llm/anthropic.ts`), and MCP transport and close failures (`mcp/client/client.ts`, `mcp/client/runner.ts`). Then extend `no-raw-logged-error` to `src/mcp/`.
+- [ ] `p3` Make `TtsProvider.tts` return a `Result`: it fails by throwing, so the setup wizard tells an ElevenLabs refusal apart with `instanceof` (`setup/wizard/voice.ts`).
 - [ ] `p3` Give a register check that could not run a closed reason (session not started, timed out, no reply), so its log line says more than the tip's sha.
 - [ ] `p3` Open a `tool.execute` span around a chat turn's tool call (`agent/handle-message/tool-call.ts`). Only the pipeline stage's loop opens one, so a turn's tools show as `RunActivity:toolCall` with no tool name.
 - [ ] `p3` `prepareTurn`: an attempt that skips its summarization call because another attempt stored the summary logs compaction's "empty summary" line. Tell the skip apart from an empty summary.
