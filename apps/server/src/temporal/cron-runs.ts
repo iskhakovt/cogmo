@@ -1,7 +1,7 @@
 /**
  * The read behind the `crons:heartbeat` liveness entries (design/liveness.md →
- * Cron heartbeats): each cron function's Schedule, and when its last completed
- * run started, from the visibility store.
+ * Cron heartbeats): each cron function's Schedule, and when a run of it last
+ * completed, from the visibility store.
  */
 
 import {
@@ -27,26 +27,30 @@ export interface CronRunsConnection {
 /** A registered function with an unpaused cron. */
 export interface ScheduledFunction extends DeclaredCron {
   readonly trigger: RegisteredFunction["trigger"];
+  readonly workflowType: string;
 }
 
 /** The registry's functions whose Schedule should be firing. */
 export function scheduledFunctions({ functions }: FunctionRegistry): ScheduledFunction[] {
-  return functions.flatMap(({ id, trigger, cron }) =>
-    cron === null || cron.paused ? [] : [{ functionId: id, trigger, schedule: cron.schedule }],
+  return functions.flatMap(({ id, trigger, workflowType, cron }) =>
+    cron === null || cron.paused
+      ? []
+      : [{ functionId: id, trigger, workflowType, schedule: cron.schedule }],
   );
 }
 
 /**
  * The function's completed cron runs. A cron alone is started by its Schedule;
  * with a trigger, the Schedule's own workflow only enqueues the tick, and the
- * run is the lane's job, told from a triggered one by its id.
+ * run is the lane's job, told from a triggered one by its id. The type is
+ * checked so that a Schedule edited to run another workflow doesn't count.
  */
-function completedRuns({ functionId, trigger }: ScheduledFunction): string {
+function completedRuns({ functionId, trigger, workflowType }: ScheduledFunction): string {
   const runs =
     trigger === null
       ? `TemporalScheduledById = "${scheduleIdOf(functionId)}"`
       : `WorkflowId STARTS_WITH "${cronTickRunPrefix(functionId)}"`;
-  return `${runs} AND ExecutionStatus = "Completed"`;
+  return `${runs} AND WorkflowType = "${workflowType}" AND ExecutionStatus = "Completed"`;
 }
 
 async function observe(
@@ -67,12 +71,13 @@ async function observe(
   const lastCompleted = async (): Promise<Date | null> => {
     // The server lists closed runs newest close first, and a cron's runs never overlap.
     for await (const run of client.workflow.list({ query: completedRuns(fn), pageSize: 1 })) {
-      return run.startTime;
+      if (run.closeTime === undefined) throw new Error(`${run.workflowId} completed with no time`);
+      return run.closeTime;
     }
     return null;
   };
-  const [schedule, lastCompletedStart] = await Promise.all([describeSchedule(), lastCompleted()]);
-  return { schedule, lastCompletedStart };
+  const [schedule, lastCompletedAt] = await Promise.all([describeSchedule(), lastCompleted()]);
+  return { schedule, lastCompletedAt };
 }
 
 /**

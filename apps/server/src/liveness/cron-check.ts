@@ -2,7 +2,7 @@
  * The `crons:heartbeat` entries (design/liveness.md → Cron heartbeats), one
  * per cron function: a cron that stops firing, or whose runs stop finishing,
  * raises no error anywhere. Each entry counts from the function's last
- * completed run, or its Schedule's creation before the first, and warns
+ * completed run, or its Schedule's creation when that is later, and warns
  * `overdue` once the ticks its declared schedule promises have gone unserved,
  * `missing` or `paused` when its Schedule can't fire, or `stale` when Temporal
  * could not be read for longer than the read threshold.
@@ -25,8 +25,8 @@ export interface CronObservation {
     | { readonly kind: "active" | "paused"; readonly createdAt: Date }
     /** No Schedule under the function's id. */
     | { readonly kind: "missing" };
-  /** When the last run to complete started; null when the namespace retains none. */
-  readonly lastCompletedStart: Date | null;
+  /** When the last run to complete did; null when the namespace retains none. */
+  readonly lastCompletedAt: Date | null;
 }
 
 /** One read of every declared cron, by function id. */
@@ -148,19 +148,20 @@ class CronCheck implements LivenessCheck {
     }
     const observation = this.#reads.observation(this.#cron.functionId);
     if (observation === null) return { status: "pass", observedValue: null };
-    const { schedule, lastCompletedStart } = observation;
+    const { schedule, lastCompletedAt } = observation;
     const age =
-      lastCompletedStart === null ? null : seconds(wall.getTime() - lastCompletedStart.getTime());
+      lastCompletedAt === null ? null : seconds(wall.getTime() - lastCompletedAt.getTime());
     const reconciled = wall.getTime() - this.#reads.startedAt.getTime() > bounds.reconcileGraceMs;
     const unable = reconciled ? this.#unable(observation, age) : null;
     if (unable !== null) return unable;
 
-    const reference =
-      lastCompletedStart ??
-      match(schedule)
-        .with({ kind: P.union("active", "paused") }, ({ createdAt }) => createdAt)
-        .with({ kind: "missing" }, () => null)
-        .exhaustive();
+    // A Schedule owes no tick from before it was created, whatever ran under its id then.
+    const reference = match(schedule)
+      .with({ kind: P.union("active", "paused") }, ({ createdAt }) =>
+        lastCompletedAt !== null && lastCompletedAt > createdAt ? lastCompletedAt : createdAt,
+      )
+      .with({ kind: "missing" }, () => lastCompletedAt)
+      .exhaustive();
     if (reference === null || wall <= overdueAt(this.#cron.schedule, reference)) {
       return { status: "pass", observedValue: age };
     }
@@ -196,8 +197,8 @@ class CronCheck implements LivenessCheck {
       .exhaustive();
   }
 
-  #detail({ lastCompletedStart }: CronObservation): string {
-    return `schedule="${this.#cron.schedule}" last=${lastCompletedStart?.toISOString() ?? "none"}`;
+  #detail({ lastCompletedAt }: CronObservation): string {
+    return `schedule="${this.#cron.schedule}" last=${lastCompletedAt?.toISOString() ?? "none"}`;
   }
 }
 

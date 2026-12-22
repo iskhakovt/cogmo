@@ -24,10 +24,10 @@ const later = (ms: number) => new Date(NOW.getTime() + ms);
 
 function observed(
   kind: CronObservation["schedule"]["kind"],
-  lastCompletedStart: Date | null,
+  lastCompletedAt: Date | null,
   createdAt = LONG_AGO,
 ): CronObservation {
-  return { schedule: kind === "missing" ? { kind } : { kind, createdAt }, lastCompletedStart };
+  return { schedule: kind === "missing" ? { kind } : { kind, createdAt }, lastCompletedAt };
 }
 
 describe("overdueAt", () => {
@@ -113,6 +113,13 @@ describe("cronChecks", () => {
     clock.now = later(-29_000);
     expect(check.evaluate(0)).toMatchObject({ status: "warn", reason: "overdue" });
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a recreated Schedule from its creation, not a run from before it", async () => {
+    const old = later(-60 * MINUTE);
+    expect(await readingAt(0, observed("active", old, later(-MINUTE)))).toMatchObject({
+      status: "pass",
+    });
   });
 
   it("counts a cron that never completed a run from its Schedule's creation", async () => {

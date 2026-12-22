@@ -54,11 +54,11 @@ async function observe(functionId: string) {
   return expectDefined(observations.get(functionId), functionId);
 }
 
-/** The start of the function's last completed run, once it is later than `after`. */
+/** When the function's last completed run did, once that is later than `after`. */
 async function completedSince(functionId: string, after: Date): Promise<Date> {
   let last: Date | null = null;
   await until(async () => {
-    last = (await observe(functionId)).lastCompletedStart;
+    last = (await observe(functionId)).lastCompletedAt;
     return last !== null && last > after;
   }, 15_000);
   return expectDefined<Date>(last, `${functionId}'s last completed run`);
@@ -78,7 +78,7 @@ describe("readCronRuns", () => {
   it("reads a cron's newest completed run, and a Schedule paused, resumed and deleted", async () => {
     expect(await observe("beat-a")).toEqual({
       schedule: { kind: "missing" },
-      lastCompletedStart: null,
+      lastCompletedAt: null,
     });
 
     await (await runCronOnce(flow, ALONE)).result;
@@ -94,19 +94,29 @@ describe("readCronRuns", () => {
     expect((await observe("beat-a")).schedule).toMatchObject({ kind: "active" });
     await handle.delete();
     await until(async () => (await observe("beat-a")).schedule.kind === "missing", 10_000);
-    expect((await observe("beat-a")).lastCompletedStart).toEqual(second);
+    expect((await observe("beat-a")).lastCompletedAt).toEqual(second);
   }, 60_000);
 
   it("doesn't count a run that never finishes, or one that was terminated", async () => {
     const run = await runCronOnce(flow, UNFINISHED);
     run.result.catch(() => {});
-    expect((await observe("beat-a-b")).lastCompletedStart).toBeNull();
+    expect((await observe("beat-a-b")).lastCompletedAt).toBeNull();
     await flow.temporal.client.workflow.getHandle(run.workflowId).terminate();
     await until(async () => {
       const { status } = await flow.temporal.client.workflow.getHandle(run.workflowId).describe();
       return status.name === "TERMINATED";
     }, 10_000);
-    expect((await observe("beat-a-b")).lastCompletedStart).toBeNull();
+    expect((await observe("beat-a-b")).lastCompletedAt).toBeNull();
+  }, 60_000);
+
+  it("doesn't count a run of another workflow that the Schedule was edited to start", async () => {
+    const run = await runCronOnce(flow, { ...UNFINISHED, workflowType: "testCronWorkflow" });
+    await run.result;
+    await until(async () => {
+      const { status } = await flow.temporal.client.workflow.getHandle(run.workflowId).describe();
+      return status.name === "COMPLETED";
+    }, 10_000);
+    expect((await observe("beat-a-b")).lastCompletedAt).toBeNull();
   }, 60_000);
 
   it("counts a triggered cron by its tick's job, not by a requested run or the tick alone", async () => {
@@ -118,7 +128,7 @@ describe("readCronRuns", () => {
       () => flow.journal.some((e) => e.workflowId === "beat-t:beat-requested" && e.mark === "end"),
       15_000,
     );
-    expect((await observe("beat-t")).lastCompletedStart).toBeNull();
+    expect((await observe("beat-t")).lastCompletedAt).toBeNull();
 
     await flow.temporal.client.schedule.getHandle("cron:beat-t").trigger();
     await completedSince("beat-t", EPOCH);

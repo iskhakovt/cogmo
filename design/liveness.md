@@ -2,7 +2,7 @@
 
 Some of cogmo's work fails by not happening: a Telegram receive loop that has exited, a cron that no longer fires. Such a failure leaves at most one log line, and `/health` stays `pass`. This doc defines the checks that turn that absence into a signal, the registry they report to, and what an operator alerts on. It serves [#801](https://github.com/iskhakovt/cogmo/issues/801) (channel adapters) and [#427](https://github.com/iskhakovt/cogmo/issues/427) (crons).
 
-**Decisions** (the owner, 2026-11-22):
+**Decisions** (the owner, 2026-11-22, except 4 and 5, 2026-12-22, which the owner has yet to confirm):
 
 1. Adapter contract: `liveness(): ChannelLiveness | null`, required on `Adapter` and `StreamingAdapter`; `startChannels` reports every row ([Channel contract](#channel-contract-confirmed)).
 2. Surface: `/health`'s top-level `status` stays public, and `checks` appears only for a valid web session ([Surface](#surface-confirmed)).
@@ -72,7 +72,7 @@ The public body, and the same with a session:
 | One projection alone | `/health` alone needs a JSON exporter for a metrics-based alerting stack; the gauge alone leaves operators without one nothing to probe; log rules alone miss a state reached without a transition (a stale poll, a cron that stops). |
 | A Prometheus scrape endpoint | A runtime dependency and a second export path beside OTLP, and the scraper needs a route to a port deploy.md publishes on loopback only; `absent_over_time` covers the missing `up`. |
 | Dead-man's-switch pings per cron | A ping URL and key per check in cogmo, an outbound call per fire, and crons only. |
-| Inngest's run history | No documented self-hosted API returns a function's last run, and it would read the system whose failure #427 was. |
+| Inngest's run history | No documented self-hosted API returns a function's last run. |
 | Persisting channel state | [Not persisted](#not-persisted). |
 
 ## Channel contract `[confirmed]`
@@ -101,7 +101,7 @@ interface ChannelError { readonly code: string; readonly detail: string | null }
 
 A pure `channelCheck(liveness, now)` turns a projection into a reading ([Verdict](#verdict-and-thresholds)), reusable by a later channel with a loop. Ages are monotonic.
 
-`startChannels` returns each row it read: the started ones with their adapter and `channelId`, and the ones whose type this build has no adapter for, which it skips with a warning; each skipped row gets a `channels:adapter` entry that always warns `unsupported`. A setup that throws fails boot (design/infrastructure.md → Boot-Time Blocking Policy), so no running process has a channel whose setup threw. `bootstrapRuntime` builds the registry from those rows and, from Rollout step 3, the crons `createCronFunction` recorded, and returns it on `RuntimeDeps` for `/health` and the gauge. The tick timer is unref'd and cleared on shutdown.
+`startChannels` returns each row it read: the started ones with their adapter and `channelId`, and the ones whose type this build has no adapter for, which it skips with a warning; each skipped row gets a `channels:adapter` entry that always warns `unsupported`. A setup that throws fails boot (design/infrastructure.md → Boot-Time Blocking Policy), so no running process has a channel whose setup threw. `bootstrapRuntime` builds the registry from those rows and the function registry's unpaused crons, and returns it on `RuntimeDeps` for `/health` and the gauge. The tick timer is unref'd and cleared on shutdown.
 
 ## Telegram receive loop `[confirmed]`
 
@@ -242,7 +242,7 @@ One `crons:heartbeat` entry per function the registry declares with an unpaused 
 **Signal.** Temporal records what the check needs, so cogmo writes nothing. At most once a minute, one read under `CachedRead`'s rules, `readCronRuns` (`src/temporal/cron-runs.ts`), asks for each function, its requests sharing a 10 s deadline:
 
 1. **Its Schedule**, `cron:<function id>`: absent, paused or active, and when it was created.
-2. **When its last completed run started**: the newest closed run with `ExecutionStatus = "Completed"`. A cron alone is found by `TemporalScheduledById`. With a trigger, the Schedule's own workflow only enqueues the tick, so its runs are the lane's jobs, `<function id>:#cron:…`; an operator's `model-catalog/refresh.requested` never counts.
+2. **When a run of it last completed**: the newest closed run of the function's own workflow type with `ExecutionStatus = "Completed"`. A cron alone is found by `TemporalScheduledById`. With a trigger, the Schedule's own workflow only enqueues the tick, so its runs are the lane's jobs, `<function id>:#cron:…`; an operator's `model-catalog/refresh.requested` never counts.
 
 **Verdict.** Every tick ages the last read. The first matching row decides:
 
@@ -256,14 +256,14 @@ One `crons:heartbeat` entry per function the registry declares with an unpaused 
 
 The 5 minutes cover boot, which reconciles the Schedules after the check starts: a new cron has none until then, and a paused one is resumed. The cutoff has no such grace, so a process that restarts often can't hide a stopped cron.
 
-**The cutoff** counts from the reference, the last completed run's start, or else the Schedule's creation:
+**The cutoff** counts from the reference: when a run last completed, or the Schedule's creation when that is later. A completion, not a start, since the Schedule skips the ticks a long run overlaps.
 
 - **A period under a day:** 5 minutes past the second tick after the reference, so one missed or failed run passes unseen; about 7 minutes for a per-minute ticker.
 - **A day or more:** 30 minutes past the first tick after it, so one missed or failed run warns. 30 minutes covers its queueing, its run time and a deploy across the tick.
 
-Ticks come from croner in UTC over the schedule the code declares, never the one the server holds. So a Schedule edited to fire less often, sent to another task queue, given an end or a limit, or whose runs hang or fail all read `overdue`. `observedValue` is the seconds since the last completed run's start, `null` before one; `detail`, for the verdict log line only, is the declared schedule and that start.
+Ticks come from croner in UTC over the schedule the code declares, never the one the server holds. So a Schedule edited to fire less often, sent to another task queue or workflow, given an end or a limit, or whose runs hang or fail all read `overdue`. `observedValue` is the seconds since that completion, `null` before one; `detail`, for the verdict log line only, is the declared schedule and its time.
 
-**Operator action:** `overdue`: open the Schedule `cron:<function id>` in Temporal. A run still open holds the Schedule's single flight, so its state is the cause; failed runs carry theirs in the worker's log lines; no runs at all is the Schedule's own spec or the server. `paused` and `missing`: restart cogmo, whose boot reconciles both. A Schedule edited in place isn't repaired by a restart, since the server doesn't return the cron string it holds: delete it, then restart.
+**Operator action:** `overdue`: open the Schedule `cron:<function id>` in Temporal. A run still open holds the Schedule's single flight, or for `model-catalog-refresh` its lane, `lane:model-catalog-refresh`, so its state is the cause; failed runs carry theirs in the worker's log lines; no runs at all is the Schedule's own spec or the server. `paused` and `missing`: restart cogmo. Boot's reconcile restores a Schedule that is gone, paused, or edited to another workflow, queue, arguments or overlap policy, but not one whose timing alone was edited, since the server doesn't return the cron string it holds: delete that one, then restart.
 
 | # | Crash, race or event | Reads | Why it is safe, or the residual |
 |-|-|-|-|
@@ -275,7 +275,7 @@ Ticks come from croner in UTC over the schedule the code declares, never the one
 | f | The Temporal server is down across ticks | As a, then the last run | It starts the missed tick when it returns; that run's completion clears the entry. |
 | g | A cron added by a deploy | No run | Counted from its Schedule's creation, which later boots keep. |
 | h | A cron removed from code | Not read | Its Schedule is deleted at boot. |
-| i | A cron off for a while and declared again (`MODEL_CATALOG_URL`) | Its old runs | `overdue` at once if it was off past its cutoff, until its next run. Residual. |
+| i | A cron off for a while and declared again (`MODEL_CATALOG_URL`) | Its old runs, under a new Schedule | Boot deleted the old Schedule, so it counts from the new one's creation. The same holds for a Schedule deleted to repair it. |
 | j | An operator triggers a Schedule by hand | A run that completed | Counts as a served tick: it delays an `overdue` by at most one cutoff. |
 | k | The namespace's retention is shorter than a cron's period | No run | Counted from the Schedule's creation, so a healthy cron reads `overdue`. Residual: retention under about a day; deploy.md asks for 720 h. |
 | l | A new, empty Temporal | No run, and no Schedule until boot's reconcile | Counted from the new Schedule's creation. |
@@ -400,7 +400,7 @@ absent_over_time(cogmo_check_status{job="cogmo", check="crons:heartbeat", status
 
 `cogmo.owed_events.oldest_pending_age` gives the oldest pending owed event's age in seconds, 0 when none is pending, so a backend can alert on a relay that stopped without trusting cogmo's own evaluation.
 
-`cogmo.cron.last_tick` gives each cron's last completed run's start, or its Schedule's creation before the first, in seconds since the epoch, with `component_id` as above; its unit `s` makes it `cogmo_cron_last_tick_seconds` after translation, so a backend can alert on `time() -` it without trusting cogmo's own evaluation.
+`cogmo.cron.last_tick` gives when a run of each cron last completed, or its Schedule's creation when that is later, in seconds since the epoch, with `component_id` as above; its unit `s` makes it `cogmo_cron_last_tick_seconds` after translation, so a backend can alert on `time() -` it without trusting cogmo's own evaluation.
 
 **`/health`:** any prober that reads the public `status`, such as Gatus with `[BODY].status == pass`.
 
@@ -441,7 +441,7 @@ Messaging the owner when the loop warns works only for a 409 or a wedged handler
 - The outcome table, one case per row: each throw shape (system code, `invalid-json`, grammY's timeout, `AbortError`, unwrapped), no `ok`, `error_code` 302, `ok: true` with no `result`, a non-array one, and `[{}]` (`bad_reply`, no progress), `[]` (progress), and the `failed` (`rejected`) mapping; no `code` carries the URL.
 - Redaction: the token, raw and percent-encoded, bare or in a URL, masked in each adapter line that carries a Bot API error once setup has registered it; `/health` shows no `detail`.
 - `/health`: always 200 and `Cache-Control: no-store`; `status` without `checks` with no session, an invalid one, or a lookup that rejects or passes its deadline; `checks` with a valid one; a throwing check; an `unsupported` row.
-- The gauges: exactly three attributes on `cogmo.check.status`; `cogmo.cron.last_tick` at the Schedule's creation, then the last completed run's start.
-- Cron heartbeats: each cutoff at its boundary, per-minute, six-hourly, daily and weekly; each verdict, precedence and the reconcile grace; an entry turning `overdue` between reads; one shared read a minute; the read's queries over a fake connection; and on the dev server, completed runs in order, a Schedule paused, resumed and deleted, a run that never finishes and one terminated, and a triggered cron counted by its tick's job only.
+- The gauges: exactly three attributes on `cogmo.check.status`; `cogmo.cron.last_tick` at the Schedule's creation, then at the last completion.
+- Cron heartbeats: each cutoff at its boundary, per-minute, six-hourly, daily and weekly; each verdict, precedence and the reconcile grace; an entry turning `overdue` between reads; one shared read a minute; the read's queries over a fake connection; and on the dev server, completed runs in order, a Schedule paused, resumed and deleted, a run that never finishes, one terminated and one of another workflow, and a triggered cron counted by its tick's job only.
 - Open turns, on PGlite: the oldest open turn's age; an open turn past `openAfter` beside an older paused turn (`wedged`), a resumed turn aged from its resume, a waiting row past `waitingAfter` beside a paused turn (`stale`), and a paused turn beside an older open turn under `openAfter` and a row under `waitingAfter` (`retrying`); a waiting row before and after the cutover, in cooldown and after it, with an open turn, and with a later stage reply counted from the row; `legacy`, `exempt` and `answered` rows not read. The verdict: each row at its threshold, precedence, and `detail` carrying ids and an age only.
 - Stalled workflows: each verdict over a fake reader, precedence and the read deadline; the read's query, sample and missing capability over a fake connection; and on the dev server, in a namespace of the test's own, a workflow whose tasks really fail warning `wedged`, then passing once it recovers or is terminated.

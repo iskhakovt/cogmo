@@ -4,12 +4,13 @@ import { type CronRunsConnection, readCronRuns, scheduledFunctions } from "./cro
 import { createRegistry, defineFunction } from "./flow/define.js";
 
 const CREATED = new Date("2026-12-01T00:00:00.000Z");
-const STARTED = new Date("2026-12-22T09:00:01.000Z");
+const COMPLETED = new Date("2026-12-22T09:00:01.000Z");
 const FUNCTIONS = [
-  { functionId: "ticker", trigger: null, schedule: "* * * * *" },
+  { functionId: "ticker", trigger: null, workflowType: "tickWorkflow", schedule: "* * * * *" },
   {
     functionId: "refresh",
     trigger: "model-catalog/refresh.requested" as const,
+    workflowType: "refreshWorkflow",
     schedule: "17 */6 * * *",
   },
 ];
@@ -19,8 +20,8 @@ function connection(options: {
   completed: Record<string, Date>;
 }) {
   const list = vi.fn(async function* ({ query }: { query: string }) {
-    const startTime = options.completed[query];
-    if (startTime !== undefined) yield { startTime };
+    const closeTime = options.completed[query];
+    if (closeTime !== undefined) yield { closeTime };
   });
   const withDeadline = vi.fn((_deadline: number, fn: () => Promise<unknown>) => fn());
   const temporal = {
@@ -45,7 +46,7 @@ describe("scheduledFunctions", () => {
     });
     const registry = createRegistry([cron("on", false), cron("off", true), triggered]);
     expect(scheduledFunctions(registry)).toEqual([
-      { functionId: "on", trigger: null, schedule: "* * * * *" },
+      { functionId: "on", trigger: null, workflowType: "w", schedule: "* * * * *" },
     ]);
   });
 });
@@ -58,8 +59,10 @@ describe("readCronRuns", () => {
         info: { createdAt: CREATED },
       }),
       completed: {
-        'TemporalScheduledById = "cron:ticker" AND ExecutionStatus = "Completed"': STARTED,
-        'WorkflowId STARTS_WITH "refresh:#cron:" AND ExecutionStatus = "Completed"': STARTED,
+        'TemporalScheduledById = "cron:ticker" AND WorkflowType = "tickWorkflow" AND ExecutionStatus = "Completed"':
+          COMPLETED,
+        'WorkflowId STARTS_WITH "refresh:#cron:" AND WorkflowType = "refreshWorkflow" AND ExecutionStatus = "Completed"':
+          COMPLETED,
       },
     });
     const before = Date.now();
@@ -67,11 +70,11 @@ describe("readCronRuns", () => {
       new Map([
         [
           "ticker",
-          { schedule: { kind: "active", createdAt: CREATED }, lastCompletedStart: STARTED },
+          { schedule: { kind: "active", createdAt: CREATED }, lastCompletedAt: COMPLETED },
         ],
         [
           "refresh",
-          { schedule: { kind: "paused", createdAt: CREATED }, lastCompletedStart: STARTED },
+          { schedule: { kind: "paused", createdAt: CREATED }, lastCompletedAt: COMPLETED },
         ],
       ]),
     );
@@ -86,7 +89,7 @@ describe("readCronRuns", () => {
     });
     expect((await readCronRuns(temporal, FUNCTIONS, 10_000)).get("ticker")).toEqual({
       schedule: { kind: "missing" },
-      lastCompletedStart: null,
+      lastCompletedAt: null,
     });
   });
 
