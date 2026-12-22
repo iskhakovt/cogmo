@@ -101,12 +101,8 @@ export function verifyEgressCredential(
   return timingSafeEqual(given, expected) ? ok(subject) : err("invalid");
 }
 
-function metadataJson(credential: string): string {
-  return JSON.stringify({ tags: [credential] });
-}
-
 function metadataOf(credential: string): string {
-  return Buffer.from(metadataJson(credential)).toString("base64url");
+  return Buffer.from(JSON.stringify({ tags: [credential] })).toString("base64url");
 }
 
 /** The `Proxy-Authorization` that carries `credential`, in mockttp's metadata form. */
@@ -135,9 +131,26 @@ export interface EgressMask {
   json(value: unknown): unknown;
 }
 
-/** Where in base64 the first character is that holds any of the byte at `offset`. */
-function base64Index(offset: number): number {
-  return Math.floor((offset * 8) / 6);
+const BASE64URL = Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
+
+/** Itself, a proxy URL's password, and a `Proxy-Authorization`'s payload with its padding. */
+function spellingsOf(credential: string): string[] {
+  const password = metadataOf(credential);
+  const payload = Buffer.from(`${METADATA_USER}:${password}`).toString("base64");
+  return [credential, password, payload];
+}
+
+/** The forms `credential` is written in, each with its first character that depends on the MAC. */
+function writtenForms(credential: string): WrittenForm[] {
+  const claim = credential.slice(0, credential.lastIndexOf(".") + 1);
+  const others = BASE64URL.map((first) => spellingsOf(claim + first));
+  return spellingsOf(credential).map((spelling, form) => {
+    const text = spelling.replace(/=+$/, "");
+    const macAt = Array.from(text).findIndex((character, at) =>
+      others.some((other) => other[form]?.[at] !== character),
+    );
+    return { text, macAt, padding: spelling.length - text.length };
+  });
 }
 
 /**
@@ -148,17 +161,7 @@ function base64Index(offset: number): number {
  * as it is.
  */
 export function egressMask(credential: string): EgressMask {
-  const password = metadataOf(credential);
-  const payload = Buffer.from(`${METADATA_USER}:${password}`).toString("base64");
-  const [unpadded = payload] = payload.split("=");
-  const macAt = credential.lastIndexOf(".") + 1;
-  const macAtInPassword = base64Index(metadataJson(credential).indexOf(credential) + macAt);
-  const macAtInPayload = base64Index(`${METADATA_USER}:`.length + macAtInPassword);
-  const forms: WrittenForm[] = [
-    { text: credential, macAt, padding: 0 },
-    { text: password, macAt: macAtInPassword, padding: 0 },
-    { text: unpadded, macAt: macAtInPayload, padding: payload.length - unpadded.length },
-  ];
+  const forms = writtenForms(credential);
   const mask = (text: string): string => {
     const spans = findWrittenForms(text, forms);
     const kept = spans.map(({ start }, i) => text.slice(spans[i - 1]?.end ?? 0, start));
