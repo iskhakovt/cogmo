@@ -61,10 +61,11 @@ function deployOutcomeText(outcome: SkillDeployOutcome): string {
         live.facts.description,
         "",
         // Only an approval puts an `approve` deploy live, and its schedule
-        // then runs as the approver.
+        // then runs as the approver. A later enable makes it the enabler, so
+        // the line says what the deploy set.
         ...factLines(
           live,
-          live.riskTier === "approve" ? "whoever approved it" : "whoever registered it",
+          `deployed to run as whoever ${live.riskTier === "approve" ? "approved" : "registered"} it`,
         ),
       ].join("\n");
     })
@@ -78,7 +79,7 @@ function deployOutcomeText(outcome: SkillDeployOutcome): string {
         `🛡️ Skill deploy awaiting approval: ${pending.skillName}`,
         pending.facts.description,
         "",
-        ...factLines(pending, "whoever approves it"),
+        ...factLines(pending, "runs as whoever approves it"),
         commit,
         "",
         "Approve puts it live. Deny resolves this deploy as denied; a changed version needs a new register.",
@@ -110,7 +111,7 @@ function factLines({ riskTier, facts }: DeployedOutcome, runsAs: string): string
         ]
       : []),
     ...(facts.dependencies.length > 0 ? [`Dependencies: ${facts.dependencies.join(", ")}`] : []),
-    ...(facts.schedule !== null ? [`Schedule: ${facts.schedule} — runs as ${runsAs}`] : []),
+    ...(facts.schedule !== null ? [`Schedule: ${facts.schedule} — ${runsAs}`] : []),
   ];
 }
 

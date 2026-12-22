@@ -18,8 +18,8 @@ export interface DeployOutcome {
 /**
  * A deploy as its row stands, with the facts of its version's manifest; null
  * when it has no message: a denied deploy, a rollback's row, and a live one
- * that is no longer the skill's current deploy, whose Disable would turn off
- * another version. Register read the manifest and committed the row before it
+ * that is no longer the skill's current deploy, whose Disable would act
+ * on the skill as it now stands. Register read the manifest and committed the row before it
  * returned the id, so a row or a manifest that doesn't read throws.
  */
 export async function loadDeployOutcome(

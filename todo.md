@@ -57,7 +57,7 @@
 - [ ] `p3` Remove the `<path>.partial` clone an allocation cut off mid-checkout leaves (design/coding-delegation.md → Failure modes); nothing sweeps it.
 - [ ] `p3` Coding on Temporal, crash cases without an integration test: a killed worker, which shows as a heartbeat timeout, and a shutdown mid-suite in verify.
 - [ ] `p3` Heartbeat the coding auto-register's activity (`agent/coding/auto-register-skill.workflow.ts`): it runs for up to 10 minutes with no heartbeat, so a dead worker shows only at that limit and a cancel never reaches it.
-- [ ] `p3` Keep a skill's name and error text out of the register checks' log lines (`skills/deploy/check-register-body.ts`, `check-register-tests.ts`).
+- [ ] `p3` Keep a skill's name and error text out of the register checks' log lines (`skills/deploy/check-register-body.ts`, `check-register-tests.ts`, `check-register-cpython.ts`).
 - [ ] `p3` Order a fix pass's failure notice after a coding progress stream that outlived the first execute session: both render the failure, and the notice can come first.
 - [ ] `p3` Build every lease through one helper beside `leaseGeneration` (`agent/store/turn-iterations.ts`): `create-turn-activities.ts`, `attempt-keys.ts` and `stop-turn.ts` each write `10 × generation + attempt`.
 - [ ] `p2` Coding cutover: a task abandoned at `executing`, `verifying` or `pushed` keeps its worktree on disk, since cleaning it needs the salvage path (`teardownTaskWorktree`); the `executing` arm also removes no container or askpass directory, where `verifying` and `pushed` do (`agent/cutover/rearm-coding-tasks.ts`).

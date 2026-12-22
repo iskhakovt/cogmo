@@ -88,14 +88,16 @@ describe("the message text", () => {
         "Hosts: api.example.com, *.cdn.example.com",
         "Secrets: api_key (bound), legacy_token (raw)",
         "Dependencies: httpx==0.27.0",
-        "Schedule: 0 9 * * * — runs as whoever registered it",
+        "Schedule: 0 9 * * * — deployed to run as whoever registered it",
       ].join("\n"),
     );
   });
 
   it("live once approved: the schedule runs as the approver", async () => {
     const approved = { ...deployed("live", FULL_FACTS), riskTier: "approve" as const };
-    expect(await textOf(approved)).toContain("Schedule: 0 9 * * * — runs as whoever approved it");
+    expect(await textOf(approved)).toContain(
+      "Schedule: 0 9 * * * — deployed to run as whoever approved it",
+    );
   });
 
   it("live, update: names both shas", async () => {
