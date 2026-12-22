@@ -16,6 +16,7 @@ import {
 } from "../egress/credential.js";
 import type { TaskResult } from "../protocol.js";
 import { SUPERVISOR_PROTOCOL_VERSION, TaskInvokeSchema } from "../protocol.js";
+import { asTaskUser } from "./task-isolation.js";
 import { ContainerSkillWorker, type InvokeParams } from "./worker.js";
 
 /** A worker behind the egress proxy (design/skills.md → Egress proxy → One path). */
@@ -71,7 +72,7 @@ beforeEach(() => {
   });
   session = mock<SandboxSession>();
   session.execStreaming.mockImplementation(async (cmd) => {
-    if (cmd[3] === "populate") {
+    if (cmd.includes("populate")) {
       return fakeExecHandle({
         stdin: new PassThrough(),
         stderr: populate.stderr,
@@ -126,7 +127,8 @@ function params(overrides: Partial<InvokeParams> = {}): InvokeParams {
   };
 }
 
-const populates = () => session.execStreaming.mock.calls.filter(([cmd]) => cmd[3] === "populate");
+const populates = () =>
+  session.execStreaming.mock.calls.filter(([cmd]) => cmd.includes("populate"));
 
 /** Whether the venv is there already, as the check inside the container says. */
 function venvReady(ready: boolean): void {
@@ -199,6 +201,16 @@ describe("a task's credentials", () => {
       { class: "populate", runId: RUN },
       { class: "run", runId: RUN },
     ]);
+  });
+
+  it("reach an install that runs as the volume's owner, behind its wrapper", async () => {
+    const worker = await leased();
+    await worker.invoke(params({ deps: DEPS }));
+
+    const [cmd, opts] = expectDefined(populates()[0], "the install");
+    expect(cmd).toEqual(asTaskUser(cmd.slice(cmd.indexOf("sh"))));
+    expect(opts).not.toHaveProperty("user");
+    expect(opts?.env).toMatchObject(envOf("populate"));
   });
 
   it("are in no container environment and no command line", async () => {
@@ -434,6 +446,15 @@ describe("a task while the proxy is not answering", () => {
     const worker = await leased();
 
     expect((await worker.invoke(params(needs))).ok).toBe(true);
+  });
+
+  it("looks for its dependencies as the install would, as the volume's owner", async () => {
+    venvReady(true);
+    const worker = await leased();
+    await worker.invoke(params({ networked: false, deps: DEPS }));
+
+    const [cmd] = expectDefined(session.exec.mock.calls[0], "the check");
+    expect(cmd).toEqual(asTaskUser(cmd.slice(cmd.indexOf("sh"))));
   });
 
   it("is not dispatched when the installed dependencies cannot be checked", async () => {

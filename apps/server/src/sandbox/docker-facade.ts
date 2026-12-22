@@ -38,13 +38,13 @@ export interface DockerInfo {
 /**
  * Narrow shape capturing only what the supervisor reads from
  * `container.inspect()` — `State.Status` (lifecycle state) and
- * `HostConfig` (echoed for the proxy / cgroup wiring). The real
+ * `HostConfig.Tmpfs` (where its exec wrappers keep their files). The real
  * dockerode `ContainerInspectInfo` has dozens of fields we don't touch,
  * which would bleed into test fixture authoring.
  */
 export interface ContainerInspect {
   State: { Status: string };
-  HostConfig?: unknown;
+  HostConfig?: { Tmpfs?: Record<string, string> | undefined };
 }
 
 /**
