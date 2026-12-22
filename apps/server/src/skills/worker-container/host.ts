@@ -1,6 +1,7 @@
 import { logger } from "../../logger.js";
 import type { ResourceLimits, SessionSandbox } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { INSTALL_TIMEOUT_MS } from "../deps.js";
 import type { CtxHandler } from "../dispatcher.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import type { DispatchGate, TaskRun } from "../protocol.js";
@@ -32,9 +33,17 @@ export const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
  * timer kills the child first; this gives the reaper a 30 s margin to
  * never beat us during normal operation. If the host crashes between
  * create and dispose, the reaper still collects the orphan within
- * `wallClockS + REAPER_BACKSTOP_S`.
+ * `wallClockS + REAPER_BACKSTOP_S`, and `PREPARE_S` more for a task with
+ * dependencies.
  */
 const REAPER_BACKSTOP_S = 30;
+
+/**
+ * What a task's missing dependencies may take before it is sent: the install,
+ * and two minutes for the look for them, the install session's create, bridge
+ * and delete, and the worker's own start.
+ */
+const PREPARE_S = 120 + INSTALL_TIMEOUT_MS / 1000;
 
 export interface RunOnContainerParams {
   taskId: string;
@@ -61,8 +70,8 @@ export interface RunOnContainerParams {
   isolation?: "subinterpreter" | "recycle";
   /**
    * Per-skill dependency artefacts. Same shape as the pooled path's
-   * `InvokeParams.deps` — the worker calls `ensureVenvPopulated` before
-   * invoking and threads the resulting venv path into the supervisor.
+   * `InvokeParams.deps` — the worker has the venv installed where it is missing
+   * and threads its lockfile hash into the supervisor.
    * Absent for skills with no declared dependencies.
    */
   deps?: {
@@ -70,11 +79,8 @@ export interface RunOnContainerParams {
     lockfileContents: string;
   };
   /**
-   * Shared deps-cache volume name. When set, the one-shot container
-   * mounts the same Docker volume that pool workers use, so a venv
-   * populated on the pool is reused by this one-shot invocation
-   * (and vice versa). Without it the container can install nothing: its root
-   * is read-only.
+   * Shared venv volume, the one pool workers mount too. Without it, a task
+   * with dependencies fails.
    */
   depsCacheVolumeName?: string;
   /** Asked immediately before `task_invoke` is sent (`ContainerSkillWorker.invoke`). */
@@ -97,9 +103,10 @@ export interface RunOnContainerParams {
  */
 export async function runOnContainer(params: RunOnContainerParams): Promise<InvokeResult> {
   const { wallClockS } = params;
-  // expiresAt is the reaper backstop: the wall clock plus a margin. The
-  // worker is disposed immediately after the single task either way.
-  const ttlS = wallClockS + REAPER_BACKSTOP_S;
+  // expiresAt is the reaper backstop: the wall clock plus a margin, and an
+  // install, which runs while the worker waits. The worker is disposed
+  // immediately after the single task either way.
+  const ttlS = wallClockS + REAPER_BACKSTOP_S + (params.deps === undefined ? 0 : PREPARE_S);
   const expiresAt = new Date(Date.now() + ttlS * 1000);
 
   let worker: ContainerSkillWorker;

@@ -129,7 +129,7 @@ export async function reapSkillVenvs(
       image: opts.image,
       resourceLimits: { cpus: 1, memory_bytes: 256 * 1024 * 1024, pids: 64 },
       expiresAt,
-      depsCacheVolume: { volumeName: opts.depsCacheVolumeName },
+      dependencyCache: { volume: opts.depsCacheVolumeName, readOnly: false },
       // The sweep only lists and removes directories on the volume.
       network: "none",
       dockerSocket: false,

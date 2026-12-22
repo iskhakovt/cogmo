@@ -12,11 +12,12 @@ import { isUuid } from "../../util/uuid.js";
 import type { EgressGrant } from "../egress/container-egress.js";
 import { egressMask, mintEgressCredential, proxyUrl } from "../egress/credential.js";
 import { execForReply, type OneShotSessionSpec, withOneShotSession } from "./one-shot-session.js";
+import { asTaskUser, taskIsolation } from "./task-isolation.js";
 
 const SPEC: OneShotSessionSpec = {
   name: "check",
-  network: "none",
-  depsCacheVolume: { volumeName: "cogmo-skills-venvs" },
+  kind: "skill_code",
+  venvsVolume: "cogmo-skills-venvs",
   resourceLimits: { cpus: 1, memory_bytes: 512 * 1024 * 1024, pids: 256 },
   budgetMs: 120_000,
 };
@@ -75,8 +76,9 @@ describe("withOneShotSession", () => {
       image: "cogmo-skills:test",
       network: "none",
       dockerSocket: false,
-      depsCacheVolume: { volumeName: "cogmo-skills-venvs" },
+      dependencyCache: { volume: "cogmo-skills-venvs", readOnly: true },
       resourceLimits: SPEC.resourceLimits,
+      ...taskIsolation(SPEC.resourceLimits.memory_bytes),
     });
     // Local-Docker names the session's cgroup slice after its task id.
     expect(result._unsafeUnwrap()).toBe(expectDefined(spec, "spec").taskId);
@@ -93,13 +95,88 @@ describe("withOneShotSession", () => {
 
     await withOneShotSession(
       { sandbox: h.sandbox, image: "cogmo-skills:test" },
-      { ...SPEC, depsCacheVolume: undefined },
+      { ...SPEC, venvsVolume: undefined },
       undefined,
       unavailable,
       async () => ok(undefined),
     );
 
-    expect(h.specs[0]).not.toHaveProperty("depsCacheVolume");
+    expect(h.specs[0]).not.toHaveProperty("dependencyCache");
+  });
+
+  it("lets a populate session alone write the volume and reach a network, as the image's user", async () => {
+    const h = sessionHarness();
+
+    await withOneShotSession(
+      { sandbox: h.sandbox, image: "cogmo-skills:test" },
+      { ...SPEC, name: "install", kind: "populate" },
+      undefined,
+      unavailable,
+      async () => ok(undefined),
+    );
+
+    const spec = expectDefined(h.specs[0], "spec");
+    expect(spec).toMatchObject({
+      network: "bridge",
+      dockerSocket: false,
+      dependencyCache: { volume: "cogmo-skills-venvs", readOnly: false },
+    });
+    expect(spec).not.toHaveProperty("user");
+    expect(spec).not.toHaveProperty("readOnlyRoot");
+  });
+
+  it.each([
+    ["its deadline", undefined, "timed out after 30000ms"],
+    ["its caller", new AbortController(), "given up"],
+  ])(
+    "gives up a create past %s, and deletes the session it still makes",
+    async (_name, caller, why) => {
+      vi.useFakeTimers();
+      try {
+        const h = sessionHarness();
+        const creating = Promise.withResolvers<SandboxSession>();
+        vi.mocked(h.sandbox.create).mockReturnValue(creating.promise);
+        const use = vi.fn();
+        const running = withOneShotSession(
+          { sandbox: h.sandbox, image: "cogmo-skills:test" },
+          SPEC,
+          caller?.signal,
+          unavailable,
+          use,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        caller?.abort(new Error("given up"));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(JSON.stringify((await running)._unsafeUnwrapErr())).toContain(why);
+
+        const late = mock<SandboxSession>();
+        creating.resolve(late);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sandbox.delete).toHaveBeenCalledExactlyOnceWith(late);
+        expect(use).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("returns its result though the delete never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = sessionHarness();
+      vi.mocked(h.sandbox.delete).mockReturnValue(new Promise(() => {}));
+      const running = withOneShotSession(
+        { sandbox: h.sandbox, image: "cogmo-skills:test" },
+        SPEC,
+        undefined,
+        unavailable,
+        async () => ok("used"),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await running)._unsafeUnwrap()).toBe("used");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("deletes the session when use errs", async () => {
@@ -224,7 +301,7 @@ describe("execForReply", () => {
     expect(result._unsafeUnwrap()).toEqual({ type: "done", n: 1 });
     expect(sent).toEqual([
       {
-        cmd: ["python3", "-I", "-m", "cogmo_skills_runtime.check"],
+        cmd: asTaskUser(["python3", "-I", "-m", "cogmo_skills_runtime.check"]),
         stdin: "the request",
         opts: { workingDir: "/", attachStdin: true, timeoutMs: 120_000, signal },
       },
