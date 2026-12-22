@@ -1,0 +1,111 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<system-reminder>\nAttribution for git commits and pull requests you create from here on (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder; the user's own instructions about these lines, such as a CLAUDE.md or memory rule, take precedence over this reminder, but do not add attribution lines this reminder leaves out):\n- End git commit messages with:\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n- End pull request descriptions with:\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n</system-reminder>\n# Approved\nThe plan you proposed has been approved. Proceed with the implementation.\n\n# Reminders\n- Stay on the current branch and inside /workspace.\n- Git credentials are NOT available — do not `git push` or `gh pr create`.\n  Cogmo handles push and PR opening after verifying your work.\n- When you believe the task is done, run the verify command and report\n  the result. If it fails, iterate.\n\n# Verify command\necho verify",
+        "model": "claude-opus-5-6",
+        "turnIndex": 2,
+        "hasToolResult": false
+      },
+      "response": {
+        "content": "The approval says to implement, so I'm applying the `@param` and format tweak, the only edit the plan proposed.",
+        "toolCalls": [
+          {
+            "name": "Bash",
+            "arguments": "{\"command\": \"cd /workspace && sed -i 's|^ \\\\* @returns .*| * @param name - The name of the person to greet.\\\\n * @returns The string `Hello, <name>!`, with `<name>` replaced by the provided name.|' greet.ts && cat greet.ts && echo verify\", \"description\": \"Update the greet JSDoc, show the file, and run the verify command\"}",
+            "id": "toolu_012DPayiUqC3Mz9arHSdqPmR"
+          }
+        ],
+        "reasoningSignature": "CAQS/QYKEAgkGAI4AUIIdGhpbmtpbmcSDDJd5Alx8hN+6TgKphoMaXc7171x1L+JSNC1IjCSKZ3DCOq5Jlt4OfDfcJgXzSZ9/iojh7/59UOCk3O4wIbWI2EQXR1cXbXL10X1HDMqmgbtQ4otXmkv/6qLkczmQwHjRZY39nEXSUVAoGwfxMzAbIuXnYq8f0/NY+t2X/J7DSBePA7r6+1Lie5/38u3GeqvH2V38YIpvscECwP/+UGLgxyjws3s9NWc65p4qjEkyStHLgjkLID9FJS7LqaexqAI2wAfzE2ZeIIDYv//yWlJjkZkySTF22cjfhoDVuUdqmi0EqJ+XrPFZ0e+pDJzCKdzLia00AK99CQVVenq8TcGApC5bOoF/3JMwumnp/u4kFxyQa4kULTvPVaiZ5jCbUleKmuaEYIwrixyYo5l5ffjlOPcOcPa1sVCEXaOvitpMhnlnAJlkgtkkEi/QVRIHVeESxjmgScQsBvFbH1kbFbq4umtD+FIIdlRejgeCev9rUx8eOZozZDlfNd47vp/dG4GORFKH8dDnXktvAwNQ4B5hTi/Y2Z2A44do2mKsEiSOWZAcp6lXUS0XXViLpLL2fJAprN01nRKU8ldIubb4RWB+f0VcdddR8160OJgLFJRtZUbuAs6aalV20abUh9Eqjb3Xv8Nk+KM0MFsjVsvyOR7KfMn7CaNIN0jFdjaL48xZt/O05ZJucYJJt7FTOL4o86avUE1o9kZtekXFG+3xvKIZmiPKzUyYgCjP5WpWFeR7FVmMUEkFPDzXx7y3liCdlZSgSI4EuEsm2/hUCW5IlEz9XcRS7te2BFPMY7C6ncAvX7Teqis6houYlCP75BGM7I9MvXe012bIQFnWHFJQ5aLsSQo4bW+XxCNRoXeRmVEe3hp0c6i3KaeYqNKddk0FXxnDgJARi/YehLCoYJl/QTqryqz167kBcTSP3DkSPOF5Uq6b/hCE9OkFjOqbi/WABuXfu9EOhtGb/SgKaNSHUJ53TS8vO9uhOghEUgi0yt+6Qf2Tchlwdnm7bcs4sj7/C1Am7Z/egVEgQWBLCMELUuUwI+kGbC4pkPqanMufJqa2pDxkcOlAWZZsjmPevKQOaRXVuTNVLZB72U1n3+UJGd1rPJJS/oLrVzxCmObI/TFZFRiZpVWAb6Le8hmZ5lrp2hvFPye1EqpQ+eRcBgB",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 19006,
+          "cache_read_input_tokens": 0,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 19006,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "output_tokens": 278
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 624,
+        "interChunkDelaysMs": [
+          0,
+          289,
+          0,
+          94,
+          1,
+          0,
+          0,
+          0,
+          215,
+          1,
+          0,
+          0,
+          18,
+          47,
+          50,
+          96,
+          0,
+          0,
+          810,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          292,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "totalDurationMs": 2538
+      },
+      "metadata": {
+        "systemHash": "7b529828",
+        "toolsHash": "c8ff5292",
+        "requestHash": "eb8cf271f34c9307"
+      }
+    }
+  ]
+}
