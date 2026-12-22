@@ -1,11 +1,20 @@
 /** The schema of every event the dispatcher accepts: the project's events, and the flow layer's own. */
 
 import type { StandardSchemaV1 } from "inngest";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import * as definedEvents from "../../inngest/events.js";
 import { FAILURE_REASONS } from "./types.js";
 
-const FlowEventEnvelopeSchema = z.object({ name: z.string(), id: z.string(), data: z.unknown() });
+/** The event a report embeds, its data parsed by that event's own schema. */
+const FlowEventEnvelopeSchema = z
+  .object({ name: z.string(), id: z.string(), data: z.unknown() })
+  .transform(async (event, ctx) => {
+    const data = await parseEventData(event.name, event.data);
+    if (data.isOk()) return { ...event, data: data.value };
+    ctx.addIssue({ code: "custom", message: data.error });
+    return z.NEVER;
+  });
 
 const flowSchemas: Record<string, StandardSchemaV1> = {
   "flow/function.failed": z.object({
@@ -39,11 +48,17 @@ const schemas = new Map<string, StandardSchemaV1>([
   ...Object.entries(flowSchemas),
 ]);
 
-/** The issues `data` has against its event's schema, or null when it conforms. An unknown name is an issue. */
-export async function eventDataIssues(name: string, data: unknown): Promise<string | null> {
+/**
+ * `data` as its event's schema returns it, without the fields the schema
+ * doesn't declare, or the issues it has. An unknown name is an issue.
+ */
+export async function parseEventData(
+  name: string,
+  data: unknown,
+): Promise<Result<unknown, string>> {
   const schema = schemas.get(name);
-  if (schema === undefined) return `no event named ${name}`;
+  if (schema === undefined) return err(`no event named ${name}`);
   const result = await schema["~standard"].validate(data);
-  if (result.issues === undefined) return null;
-  return result.issues.map((issue) => issue.message).join("; ");
+  if (result.issues === undefined) return ok(result.value);
+  return err(result.issues.map((issue) => issue.message).join("; "));
 }
