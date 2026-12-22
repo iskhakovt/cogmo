@@ -27,6 +27,7 @@ import type {
   StreamOpts,
 } from "../../types.js";
 import { editResolvedBoundaryPrompt } from "./boundary-prompt-editor.js";
+import { postCodingFailure } from "./coding-failure-notice-poster.js";
 import type { CodingProgressFollower } from "./coding-progress-follower.js";
 import { postPipelineGateKeyboard } from "./pipeline-gate-poster.js";
 import {
@@ -400,6 +401,14 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
               outcome: this.#codingProgress.follow(follow),
             },
       )
+      .with({ kind: "post_coding_failure" }, async (post) => ({
+        kind: "performed" as const,
+        action: post.kind,
+        outcome: await postCodingFailure({
+          action: post,
+          sendMessage: (chatId, text) => this.#bot.api.sendMessage(chatId, text),
+        }),
+      }))
       .exhaustive();
   }
 

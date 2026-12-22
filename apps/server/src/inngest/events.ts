@@ -668,11 +668,11 @@ export function buildCodingTaskFailedEvent(data: z.infer<typeof codingTaskFailed
 /**
  * Coding delegation — a skills-repo task's failure that no run renders,
  * emitted by `coding-announce-task-failure` on `coding/task/failed`
- * (design/coding-delegation.md → Skills-repo pre-submit → Announcing). A
- * channel renders it in the session on `conversationId` as a coding-task
- * failure, so a `skills/deploy/outcome` stays a register result alone.
- * The channel reads the failure's detail and the pushed branch from the task
- * row, so neither is in the event.
+ * (design/coding-delegation.md → Skills-repo pre-submit → Announcing).
+ * `coding-failure-notice` posts it to every active session on
+ * `conversationId` as a coding-task failure, so a `skills/deploy/outcome`
+ * stays a register result alone. It reads the failure's detail and the pushed
+ * branch from the task row, so neither is in the event.
  */
 export const codingTaskFailureNotice = eventType("coding/task/failure-notice", {
   schema: z.object({
@@ -685,8 +685,8 @@ export const codingTaskFailureNotice = eventType("coding/task/failure-notice", {
 export type CodingTaskFailureNoticeData = z.infer<typeof codingTaskFailureNotice.schema>;
 
 /**
- * Build a `coding/task/failure-notice` event. The bus-dedup `id` covers a
- * re-run of the emitting step after a lost result: one notice per task.
+ * Build a `coding/task/failure-notice` event. The `id` names the notice's run,
+ * so a re-run of the emitting activity after a lost result posts nothing twice.
  */
 export function buildCodingTaskFailureNoticeEvent(data: CodingTaskFailureNoticeData) {
   return { ...codingTaskFailureNotice.create(data), id: `failure-notice-${data.taskId}` };
