@@ -1315,6 +1315,7 @@ export function mockVoiceResolver(bundle?: VoiceBundle): VoiceProviderResolver {
 export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStore {
   return {
     putSecret: vi.fn().mockResolvedValue({ id: "secret-1" }),
+    replaceSecretValue: vi.fn().mockResolvedValue(true),
     getSecret: vi.fn().mockResolvedValue(null),
     getSecretById: vi.fn().mockResolvedValue(null),
     getSecretMeta: vi.fn().mockResolvedValue(null),

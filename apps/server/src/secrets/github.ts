@@ -51,6 +51,11 @@ export function gitHubIdentitySecretName(name: string): string {
   return `${SECRET_NAME_PREFIX}${name}`;
 }
 
+/** Whether a secret holds an identity bundle, which only setup can build. */
+export function isGitHubIdentitySecret(name: string): boolean {
+  return name.startsWith(SECRET_NAME_PREFIX);
+}
+
 export type ResolveIdentityError =
   | { code: "missing"; identityName: string }
   | { code: "malformed_json"; identityName: string }
