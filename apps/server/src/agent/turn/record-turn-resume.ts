@@ -11,7 +11,7 @@
 
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
-import { buildTurnResumeRequestedEvent } from "../../inngest/events.js";
+import { buildTurnResumeRequestedEvent } from "../../temporal/events.js";
 import type { OwedEventRefusal, OwedEventStore } from "../../temporal/store/index.js";
 import type { Turn, TurnStore } from "../store/turns.js";
 

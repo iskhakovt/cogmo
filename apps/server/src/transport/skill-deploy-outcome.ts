@@ -10,8 +10,8 @@
  * and `/skills` lists the deploy.
  */
 
-import type { SkillsDeployOutcomeData } from "../inngest/events.js";
 import type { SkillRunner } from "../skills/runner.js";
+import type { SkillsDeployOutcomeData } from "../temporal/events.js";
 import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
 import {
   type PerformOnSessionsDeps,

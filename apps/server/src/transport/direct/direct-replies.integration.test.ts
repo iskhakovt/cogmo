@@ -20,7 +20,7 @@ import { messages } from "../../agent/store/schema.js";
 import type { Transactor } from "../../db/index.js";
 import * as schema from "../../db/schemas.js";
 import { type Transaction, transactor } from "../../db/transactor.js";
-import type { EventPublisher } from "../../inngest/durable.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { asBatchAdapter, assertKind, expectDefined, expectOk } from "../../test/assertions.js";
@@ -189,7 +189,7 @@ function feedTransport(runInTx: Transactor, attachments: AttachmentStore) {
     runInTx,
     transportStore,
     agentStore,
-    inngest: mock<EventPublisher>(),
+    publisher: mock<EventPublisher>(),
     owedEvents,
     owedRelay: mock<OwedEventRelay>(),
     attachments,

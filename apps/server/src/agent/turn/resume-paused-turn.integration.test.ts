@@ -13,8 +13,8 @@ import { randomUUID } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { buildTurnResumeRequestedEvent } from "../../inngest/events.js";
 import { resultActivity } from "../../temporal/activity.js";
+import { buildTurnResumeRequestedEvent } from "../../temporal/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import {

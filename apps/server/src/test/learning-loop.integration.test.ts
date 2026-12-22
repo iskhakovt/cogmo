@@ -44,8 +44,8 @@ import {
 } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { DEFAULT_BASE_PROMPT } from "../setup/seed.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";

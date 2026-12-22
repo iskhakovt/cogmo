@@ -17,8 +17,8 @@
  * same side-effect-free tool calls.
  *
  * The repair *semantics* live here; the *budget bookkeeping* and the
- * fingerprint counters live in the loop (`runStreamingAgentLoop`) — one
- * budget set / counter set per Inngest invocation. See
+ * fingerprint counters live in the loop's control state (`loop/control.ts`),
+ * rebuilt from the turn's stored iterations. See
  * `design/agent-resilience.md` → Class C / Class D.
  */
 
@@ -77,10 +77,9 @@ export type RepairSubtype =
 
 /**
  * Subtypes that can land on the degraded off-ramp. `volume_cluster` is a
- * repair only — the loop continues, no `conversation/degraded` event,
- * no entry on {@link AgentLoopResult.degraded.subtype}. Narrowing here
- * keeps the event schema and the result type aligned to what actually
- * can show up at the degrade boundary.
+ * repair only — the loop continues, with no `conversation/degraded` event.
+ * Narrowing here keeps the event schema aligned to what can show up at the
+ * degrade boundary.
  */
 export type DegradeSubtype = Exclude<RepairSubtype, "volume_cluster">;
 
@@ -107,10 +106,9 @@ export interface RepairBudgets {
 }
 
 /**
- * Per-subtype repair budget starting values. Tracked per turn (one Inngest
- * invocation = one budget set). Per-subtype rather than shared because the
- * subtypes have genuinely different failure dynamics — exhausting one
- * shouldn't lock out the other.
+ * Per-subtype repair budget starting values. Tracked per turn. Per-subtype
+ * rather than shared because the subtypes have genuinely different failure
+ * dynamics — exhausting one shouldn't lock out the other.
  *
  *  - `empty_end_turn: 1` — Anthropic's documented recovery is a single
  *    continuation nudge.
@@ -513,7 +511,7 @@ function synthesisMaxTokens(subtype: DegradeSubtype | null): number {
  * Inputs to {@link synthesizeDegradedReply}. The `messages` slice is the
  * full conversation history at the point of degrade — the model needs
  * it to know what the user asked and what was attempted. `reason` and
- * `subtype` come from {@link AgentLoopResult.degraded}.
+ * `subtype` say why the loop degraded.
  */
 export interface SynthesizeDegradedReplyDeps {
   provider: LlmProvider;
@@ -577,8 +575,7 @@ export interface SynthesizeDegradedReplyResult {
  * events is an upstream symptom, not a synthesis-logic bug.
  *
  * The provider's `input_transformations` count under `site`, so the
- * caller runs this inside the step that owns the reply, and a replay counts
- * nothing.
+ * caller runs this once per reply it stores.
  *
  * The `context_overflow` subtype still attempts synthesis. The call is not
  * a re-run of the failed turn: it keeps the output cap tight (see

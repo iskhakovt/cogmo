@@ -96,7 +96,7 @@ async function reply(conversationId: string, messageId: string): Promise<void> {
 
 /** The `conversation/idle` events the fires published for one conversation. */
 function idles(conversationId: string) {
-  return flow.inngestSent.filter(
+  return flow.published.filter(
     (event) => event.name === "conversation/idle" && event.data.conversationId === conversationId,
   );
 }

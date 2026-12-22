@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { EventPublisher } from "../../inngest/durable.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { codingRepoRow, codingTaskRow, FIXTURE_TASK_ID } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import { type AnnounceTaskFailureDeps, announceTaskFailure } from "./announce-task-failure.js";

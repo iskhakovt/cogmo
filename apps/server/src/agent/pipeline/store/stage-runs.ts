@@ -57,6 +57,9 @@ export interface StageRunStore {
   /** `turn` → `ended`, naming the same turn. */
   endStageTurn(tx: Transaction, run: LockedStageRun): Promise<void>;
 
+  /** `turn` → `none` at the same cursor, its turn failed: the stage starts again. */
+  restartStage(tx: Transaction, run: LockedStageRun): Promise<void>;
+
   /**
    * `ended` → `none` at `next`, or `completed` with no `next`, keeping the
    * phase. The artifact, null for a stage that declares no output, goes to
@@ -146,6 +149,10 @@ export class DrizzleStageRunStore implements StageRunStore {
         turnId: run.turnId,
       },
     });
+  }
+
+  async restartStage(tx: Transaction, run: LockedStageRun): Promise<void> {
+    await this.#write(tx, run, "turn", { stagePhase: "none", stageCheckpoint: null });
   }
 
   async advanceRun(

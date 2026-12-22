@@ -16,7 +16,6 @@ import postgres from "postgres";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { deriveMasterKey, encrypt, parseMasterKey, toBase64 } from "../secrets/encryption.js";
 import { fileDatabaseUrl } from "../test/integration-file.js";
-import { workerInngestBaseUrl } from "../test/worker-inngest.js";
 
 const SUITE = randomBytes(4).toString("hex");
 const skillName = (tag: string) => `it-${SUITE}-${tag}`;
@@ -93,10 +92,8 @@ function runCli(
         DATABASE_URL: fileDatabaseUrl(),
         HINDSIGHT_URL: inject("hindsightUrl"),
         HINDSIGHT_API_KEY: inject("hindsightApiKey"),
-        INNGEST_BASE_URL: workerInngestBaseUrl(),
         COGMO_MASTER_KEY: process.env.COGMO_MASTER_KEY,
         COGMO_SKILLS_PATH: process.env.COGMO_SKILLS_PATH,
-        INNGEST_DEV: "true",
         LOG_LEVEL: "error",
         ...extraEnv,
       },
@@ -156,10 +153,8 @@ async function seedSkill(name: string, manifestSource: string, body: string): Pr
         DATABASE_URL: fileDatabaseUrl(),
         HINDSIGHT_URL: inject("hindsightUrl"),
         HINDSIGHT_API_KEY: inject("hindsightApiKey"),
-        INNGEST_BASE_URL: workerInngestBaseUrl(),
         COGMO_MASTER_KEY: process.env.COGMO_MASTER_KEY,
         COGMO_SKILLS_PATH: process.env.COGMO_SKILLS_PATH,
-        INNGEST_DEV: "true",
         LOG_LEVEL: "error",
       },
     });

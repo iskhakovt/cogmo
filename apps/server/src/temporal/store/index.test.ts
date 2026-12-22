@@ -1,9 +1,9 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
-import { buildBoundaryResolvedEvent, buildInboundArrivedEvent } from "../../inngest/events.js";
 import { assertKind, expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { buildBoundaryResolvedEvent, buildInboundArrivedEvent } from "../events.js";
 import type { OwedEvent } from "../owed/events.js";
 import { DrizzleOwedEventStore } from "./index.js";
 import { owedEvents } from "./schema.js";
@@ -130,6 +130,25 @@ describe("record", () => {
     ).rejects.toThrow("the owing transaction failed");
 
     expect(await ids()).toEqual([]);
+  });
+});
+
+describe("findRecorded", () => {
+  it("reads an id as owed, refused with its reason, or not recorded", async () => {
+    await record([arrival("in-1"), arrival("in-2")]);
+    await refuseByEventId("inbound-arrived-in-2");
+    const ids = ["in-1", "in-2", "in-3"].map((id) => `inbound-arrived-${id}`);
+
+    expect(await tx((trx) => store.findRecorded(trx, ids))).toEqual(
+      new Map([
+        ["inbound-arrived-in-1", { kind: "owed" }],
+        [
+          "inbound-arrived-in-2",
+          { kind: "refused", eventId: "inbound-arrived-in-2", reason: "invalid_event" },
+        ],
+      ]),
+    );
+    expect(await tx((trx) => store.findRecorded(trx, []))).toEqual(new Map());
   });
 });
 

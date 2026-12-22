@@ -10,11 +10,11 @@ import { randomUUID } from "node:crypto";
 import { Context } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ActivityOutcome } from "../../temporal/activity.js";
 import {
   buildCodingTaskPlanApprovedEvent,
   buildCodingTaskPresubmitRefusedEvent,
-} from "../../inngest/events.js";
-import type { ActivityOutcome } from "../../temporal/activity.js";
+} from "../../temporal/events.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import {
   type FlowHarness,

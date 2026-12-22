@@ -28,7 +28,7 @@ export interface RenderSystemPromptArgs {
   coreMemoryScope: CoreMemoryScope;
   /** The definitions `# Tools` lists: the frozen tool table's. */
   toolDefinitions: ReadonlyArray<ToolDefinition>;
-  /** The frozen tool table (`freeze-turn-inputs`), whose `tools` the epoch sends. */
+  /** The frozen tool table, whose `tools` the epoch sends. */
   toolTable: string;
 }
 

@@ -203,7 +203,7 @@ describe("transactor", () => {
 
   it("gives up after 3 total attempts on persistent 40001", async () => {
     // Bounded retries; persistent conflicts surface to the caller
-    // (Inngest's outer retry budget catches them) with the wrapper intact.
+    // (an activity's retries catch them) with the wrapper intact.
     vi.stubEnv("RETRY_DISABLED", "false");
     const failures = [
       serializationFailure("attempt 1"),

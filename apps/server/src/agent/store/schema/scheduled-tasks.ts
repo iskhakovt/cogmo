@@ -101,8 +101,8 @@ export const scheduledTasks = pgTable(
     lateness: jsonbZod("lateness", LatenessSchema).notNull(),
     source: scheduleSource("source").notNull(),
     // Caller-supplied deterministic-per-request token. `schedule_task` runs
-    // inside a durable step, so a crash between this row committing and
-    // Inngest recording the step result re-runs the body — and a duplicate
+    // in an activity, so a crash between this row committing and the call's
+    // result being recorded re-runs the handler — and a duplicate
     // schedule fires forever, unlike most tool duplicates. Null for callers
     // with no retry semantics (wizard, CLI, tests); Postgres's
     // NULL-not-equal unique semantics let those coexist.

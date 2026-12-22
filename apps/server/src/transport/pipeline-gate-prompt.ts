@@ -14,7 +14,7 @@
 
 import type { GatePrompt } from "../agent/pipeline/load-gate-prompt.js";
 import type { Transactor } from "../db/index.js";
-import type { PipelineGatePendingData } from "../inngest/events.js";
+import type { PipelineGatePendingData } from "../temporal/events.js";
 import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
 import type { ChannelActionResult, ChannelActions } from "./channel-actions.js";
 import type { TransportStore } from "./store/index.js";

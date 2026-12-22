@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { responseReady } from "../../inngest/events.js";
 import { replyAnnounceFailures } from "../../metrics.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import { responseReady } from "../../temporal/events.js";
 import { isPublishRefused } from "../../temporal/publisher.js";
 import { loggableError } from "../../util/loggable-error.js";
 import { withRetry } from "../../util/with-retry.js";
@@ -33,8 +33,7 @@ export function responseReadyId(messageId: string): string {
 
 /**
  * Publish `response/ready` for a persisted, delivered reply, as
- * `response-ready-<messageId>`: Inngest's copy first, then the dispatcher's.
- * The id makes a resend land once on both engines. A transport failure is
+ * `response-ready-<messageId>`: the id makes a resend land once. A transport failure is
  * retried within `ANNOUNCE_RETRY`; once that is spent the announcement is
  * unconfirmed, logged and counted as `unreachable`: at worst this reply arms no
  * idle timer, and the next reply arms a new one. A contract refusal is a bug in

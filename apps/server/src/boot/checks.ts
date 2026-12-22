@@ -4,8 +4,7 @@
  * `checkUuidv7`, `checkS3KeyPair` and `checkHindsightClientVersion` run from
  * `bootstrapCore`, `checkDirWritable` from `bootstrapSandbox`, and the network
  * probes from `bootstrap()` — Hindsight's also from the memory CLIs, and
- * Temporal's also from `cogmo model refresh` when a Temporal function
- * concerns an event it publishes.
+ * Temporal's also from the one-shot commands that connect to it.
  *
  * Policy: a deterministic, deployment-shaped problem throws `BootCheckError`
  * at once. A dependency that can't be reached or answers inconclusively is
@@ -490,16 +489,13 @@ function serviceUrl(baseUrl: string, path: string): string {
   return url.toString();
 }
 
-/** `url` for logs: no userinfo, query or fragment; `redactLastSegment` hides the Inngest event key. */
-function displayUrl(url: string, options: { redactLastSegment: boolean }): string {
+/** `url` for logs: no userinfo, query or fragment. */
+function displayUrl(url: string): string {
   const shown = new URL(url);
   shown.username = "";
   shown.password = "";
   shown.search = "";
   shown.hash = "";
-  if (options.redactLastSegment) {
-    shown.pathname = shown.pathname.replace(/[^/]+$/, "REDACTED");
-  }
   return shown.toString();
 }
 
@@ -508,7 +504,7 @@ function assertNoEmbeddedCredentials(envVarName: string, baseUrl: string): void 
   const url = new URL(baseUrl);
   if (url.username !== "" || url.password !== "") {
     throw new BootCheckError(
-      `${envVarName} must not embed credentials (${displayUrl(baseUrl, { redactLastSegment: false })}). ` +
+      `${envVarName} must not embed credentials (${displayUrl(baseUrl)}). ` +
         "Remove the user:password part of the URL.",
     );
   }
@@ -562,9 +558,9 @@ export async function checkHindsightAuth(
   apiKey: string,
 ): Promise<void> {
   assertNoEmbeddedCredentials("HINDSIGHT_URL", baseUrl);
-  const shownBase = displayUrl(baseUrl, { redactLastSegment: false });
+  const shownBase = displayUrl(baseUrl);
   const url = serviceUrl(baseUrl, "/v1/default/banks");
-  const shownUrl = displayUrl(url, { redactLastSegment: false });
+  const shownUrl = displayUrl(url);
   await retryUntilConclusive("hindsight auth check", deps, async (signal) => {
     const anonymous = await probe(deps.fetch, url, {}, signal);
     if (isSuccess(anonymous)) {
@@ -591,84 +587,6 @@ export async function checkHindsightAuth(
     return conclusive(undefined);
   });
   logger.info("hindsight auth check passed");
-}
-
-export interface InngestAuthConfig {
-  baseUrl: string;
-  /** `INNGEST_DEV`: the dev server has no keys. */
-  dev: boolean;
-  eventKey: string | undefined;
-  signingKey: string | undefined;
-}
-
-/**
- * Verify self-hosted Inngest enforces its keys and holds ours: `GET /v1/events`
- * must refuse an anonymous request and accept the signing key, and an empty
- * event batch — which creates no event — must be accepted under the event key.
- * Skipped under `INNGEST_DEV`, which also disables SDK signature verification;
- * never set it in production. Keys don't cover the dashboard or GraphQL API —
- * see deploy.md → Securing internal services.
- */
-export async function checkInngestAuth(
-  deps: BootProbeDeps,
-  config: InngestAuthConfig,
-): Promise<void> {
-  if (config.dev) {
-    logger.info("INNGEST_DEV set — skipping inngest key check");
-    return;
-  }
-  const { baseUrl, eventKey, signingKey } = config;
-  if (eventKey === undefined || signingKey === undefined) {
-    throw new BootCheckError(
-      "INNGEST_EVENT_KEY and INNGEST_SIGNING_KEY are required unless INNGEST_DEV is set. " +
-        "Use the values the server was started with (`inngest start --event-key … --signing-key …`).",
-    );
-  }
-  assertNoEmbeddedCredentials("INNGEST_BASE_URL", baseUrl);
-  const shownBase = displayUrl(baseUrl, { redactLastSegment: false });
-  const eventsUrl = serviceUrl(baseUrl, "/v1/events");
-  const shownEventsUrl = displayUrl(eventsUrl, { redactLastSegment: false });
-  const eventUrl = serviceUrl(baseUrl, `/e/${encodeURIComponent(eventKey)}`);
-  const shownEventUrl = displayUrl(eventUrl, { redactLastSegment: true });
-  await retryUntilConclusive("inngest auth check", deps, async (signal) => {
-    const anonymous = await probe(deps.fetch, eventsUrl, {}, signal);
-    if (isSuccess(anonymous)) {
-      throw new BootCheckError(
-        `Inngest at ${shownBase} answered an unauthenticated API request (${statusText(anonymous)}), ` +
-          "so it is not enforcing keys — likely `inngest dev`. Run `inngest start` with " +
-          "--event-key and --signing-key, or set INNGEST_DEV for local development.",
-      );
-    }
-    if (!isAuthRejection(anonymous)) return inconclusive(shownEventsUrl, anonymous);
-    const signed = await probe(
-      deps.fetch,
-      eventsUrl,
-      { headers: { Authorization: `Bearer ${signingKey}` } },
-      signal,
-    );
-    if (isAuthRejection(signed)) {
-      throw new BootCheckError(
-        `Inngest at ${shownBase} rejected INNGEST_SIGNING_KEY (${statusText(signed)}). ` +
-          "It must equal the server's --signing-key.",
-      );
-    }
-    if (!isSuccess(signed)) return inconclusive(shownEventsUrl, signed);
-    const event = await probe(
-      deps.fetch,
-      eventUrl,
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: "[]" },
-      signal,
-    );
-    if (isAuthRejection(event)) {
-      throw new BootCheckError(
-        `Inngest at ${shownBase} rejected INNGEST_EVENT_KEY (${statusText(event)}). ` +
-          "It must be one of the server's --event-key values.",
-      );
-    }
-    if (!isSuccess(event)) return inconclusive(shownEventUrl, event);
-    return conclusive(undefined);
-  });
-  logger.info("inngest auth check passed");
 }
 
 /** How `checkTemporal` reaches the server; `C` is the connection it hands back. */

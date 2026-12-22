@@ -37,10 +37,10 @@ import { coreMemoryBlocks, messages, profiles } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { env } from "../env.js";
 import { bootstrap } from "../index.js";
-import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame, LlmResponse } from "../llm/types.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import {
   channelSessions,
   channels,

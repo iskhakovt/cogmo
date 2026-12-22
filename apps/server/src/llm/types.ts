@@ -237,8 +237,8 @@ export interface LlmResponse extends ResponseMeta {
  *
  * Most members mirror what a provider stream yields, but the union is the
  * orchestrator→adapter presentation channel, not a pure provider transcript:
- * `status` is emitted by the pre-flight compaction stage, and `retract` by the
- * degraded off-ramp and by the delivery router's stream fence.
+ * `retract` comes from the degraded off-ramp and the delivery router's stream
+ * fence. Nothing emits `status`; it is kept for a compaction banner (todo.md).
  *
  * `retract` names the streamed assistant output that the turn is NOT going to
  * persist, so the user is never left reading something the transcript doesn't

@@ -41,6 +41,7 @@ import {
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
 import { assertRuntimeAvailable, OCI_RUNTIME } from "./runtime.js";
 import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
+import { fencedDocker, type TeardownFence } from "./teardown-fence.js";
 import { AdmittedResourceLimitsSchema, type ContainerLabels } from "./types.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
 
@@ -149,8 +150,8 @@ const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
  * Local-Docker backend. Spawns task containers as siblings on the host
  * Docker daemon under {@link OCI_RUNTIME}, the daemon running
  * rootless (design/sandbox.md → Runtime). Slice-3 features (proxy, cgroup
- * parent, askpass) wired in optionally; the reaper runs as a separate
- * Inngest cron, not on this client.
+ * parent, askpass) wired in optionally; the reaper runs as a scheduled
+ * function of its own, not on this client.
  */
 export class LocalDockerSandboxClient implements SandboxClient {
   #docker: DockerFacade;
@@ -500,7 +501,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
         // found it missing. The container this call started goes too — no
         // pass looks at a terminal row again — and there is no session to
         // hand back. `create` is the `SandboxClient` boundary: callers run
-        // it inside an Inngest step, whose failure channel is a rejection.
+        // it inside an activity, whose failure channel is a rejection.
         const removed = await killAndRemoveContainer(this.#docker, container.id);
         removed.match(
           () => undefined,
@@ -579,7 +580,9 @@ export class LocalDockerSandboxClient implements SandboxClient {
     await this.deleteByTaskId(session.state.taskId);
   }
 
-  async deleteByTaskId(taskId: string): Promise<void> {
+  async deleteByTaskId(taskId: string, fence?: TeardownFence): Promise<void> {
+    const deps = this.#reapDeps(fence);
+    await fence?.check();
     // The proxy goes first: it stops taking requests, then waits for the
     // container creates in flight, so a child the daemon has created has
     // its row before the cascade below lists the task's rows. A failure is
@@ -590,7 +593,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
       });
     }
     try {
-      const rows = await this.#runInTx((tx) => this.#store.listContainersForTask(tx, taskId));
+      const rows = await deps.runInTx((tx) => this.#store.listContainersForTask(tx, taskId));
       // Cascade order: deepest first, so a parent isn't reaped while a
       // child still depends on it.
       const ordered = [...rows].sort((a, b) => b.depth - a.depth);
@@ -603,7 +606,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
       const removing: ContainerRow[] = [];
       for (const row of ordered) {
         if (row.status === "reaped") continue;
-        const reaped = await reapContainer(this.#reapDeps(), {
+        const reaped = await reapContainer(deps, {
           id: row.id,
           dockerId: row.dockerId,
           reason: "cascade",
@@ -618,8 +621,8 @@ export class LocalDockerSandboxClient implements SandboxClient {
           .with({ kind: "transitioned" }, { kind: "stale" }, () => undefined)
           .exhaustive();
       }
-      const surviving = await this.#reapOnceGone(removing);
-      const unread = await this.#cascadeNetworksAndVolumes(taskId);
+      const surviving = await this.#reapOnceGone(deps, removing);
+      const unread = await this.#cascadeNetworksAndVolumes(deps, taskId);
       // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
       // a rejection; the daemon's error is rethrown as it came, once, here.
       if (refused !== undefined) throw refused.error;
@@ -633,8 +636,9 @@ export class LocalDockerSandboxClient implements SandboxClient {
       }
     } finally {
       // Wipe per-task askpass material. Idempotent — a missing directory
-      // is a no-op. Failure is logged inside `cleanupAskpass`; we never
-      // throw out of the finally.
+      // is a no-op. Failure is logged inside `cleanupAskpass`, so only the
+      // fence throws out of the finally: the material is another run's then.
+      await fence?.check();
       if (this.#askpassBaseDir) {
         cleanupAskpass({ baseDir: this.#askpassBaseDir, rootTaskId: taskId });
       }
@@ -657,7 +661,10 @@ export class LocalDockerSandboxClient implements SandboxClient {
    * to `reaped`; returns the docker ids still left, whose rows stay live for a
    * later pass.
    */
-  async #reapOnceGone(rows: ReadonlyArray<ContainerRow>): Promise<string[]> {
+  async #reapOnceGone(
+    deps: ReapContainerDeps,
+    rows: ReadonlyArray<ContainerRow>,
+  ): Promise<string[]> {
     const left = new Set(
       await confirmContainersGone(
         this.#docker,
@@ -666,7 +673,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
     );
     const gone = rows.filter((r) => !left.has(r.dockerId));
     for (const row of gone) {
-      await recordContainerReaped(this.#reapDeps(), {
+      await recordContainerReaped(deps, {
         id: row.id,
         dockerId: row.dockerId,
         reason: "cascade",
@@ -702,10 +709,12 @@ export class LocalDockerSandboxClient implements SandboxClient {
    * A failed read of one kind's rows is logged, the other kind is still
    * reaped, and the kinds left unread are returned for the caller to reject.
    */
-  async #cascadeNetworksAndVolumes(taskId: string): Promise<Array<"network" | "volume">> {
+  async #cascadeNetworksAndVolumes(
+    deps: ReapContainerDeps,
+    taskId: string,
+  ): Promise<Array<"network" | "volume">> {
     const unread: Array<"network" | "volume"> = [];
-    const deps = this.#reapDeps();
-    const networks = await storeCall(this.#runInTx, (tx) =>
+    const networks = await storeCall(deps.runInTx, (tx) =>
       this.#store.listNetworksForTask(tx, taskId),
     );
     if (networks.isErr()) {
@@ -730,7 +739,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
         (e) => logReapError(e, row.dockerId, "cascade: network reap failed"),
       );
     }
-    const volumes = await storeCall(this.#runInTx, (tx) =>
+    const volumes = await storeCall(deps.runInTx, (tx) =>
       this.#store.listVolumesForTask(tx, taskId),
     );
     if (volumes.isErr()) {
@@ -851,8 +860,13 @@ export class LocalDockerSandboxClient implements SandboxClient {
     return removed;
   }
 
-  #reapDeps(): ReapContainerDeps {
-    return { docker: this.#docker, store: this.#store, runInTx: this.#runInTx };
+  /** What a reap runs over, each of its effects behind `fence` when the caller has one. */
+  #reapDeps(fence?: TeardownFence): ReapContainerDeps {
+    return {
+      docker: fence === undefined ? this.#docker : fencedDocker(this.#docker, fence),
+      store: this.#store,
+      runInTx: fence?.runInTx ?? this.#runInTx,
+    };
   }
 
   #wrapSession(state: SandboxSessionState): SandboxSession {

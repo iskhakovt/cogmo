@@ -35,10 +35,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { db } from "../../db/index.js";
 import { bootstrap } from "../../index.js";
-import { buildInboundArrivedEvent } from "../../inngest/events.js";
 import { AnthropicProvider } from "../../llm/anthropic.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../../llm/attachment-limits.js";
 import { logger } from "../../logger.js";
+import { buildInboundArrivedEvent } from "../../temporal/events.js";
 import { type BeatRecord, beatRecordOf } from "../../temporal/heartbeat.js";
 import {
   createTemporalWorker,

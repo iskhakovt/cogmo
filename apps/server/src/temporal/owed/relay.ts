@@ -17,11 +17,11 @@
 
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
 import { finishesWithin } from "../../util/finishes-within.js";
 import { loggableError } from "../../util/loggable-error.js";
+import type { DefinedEvent, EventPublisher } from "../event-publisher.js";
 import type { Dispatcher } from "../flow/dispatcher.js";
 import { isPublishRefused } from "../publisher.js";
 import type { DueRow, OwedEventStore, OwedRow, Refusal } from "../store/index.js";

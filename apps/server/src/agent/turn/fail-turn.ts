@@ -39,16 +39,13 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
-import {
-  buildTurnSettledEvent,
-  type CooldownCauseClass,
-  conversationCooldownLapseArmed,
-} from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import type { CooldownCauseClass } from "../../temporal/events.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
-import { COOLDOWN_LAPSE_CAPS, cooldownLapseArmedEventId, nextCooldownState } from "../cooldown.js";
+import { nextCooldownState } from "../cooldown.js";
+import { cooldownLapseArmedEvent } from "../cooldown-lapse-armed-event.js";
 import type {
   ConversationNotFound,
   FailTurnAndArmArgs,
@@ -62,8 +59,8 @@ import {
 import type { StageRunStore } from "../pipeline/store/stage-runs.js";
 import type { ConversationStore } from "../store/index.js";
 import type { CooldownState, TurnFailureKindValue } from "../store/schema.js";
-import type { TurnIterationStore } from "../store/turn-iterations.js";
 import type { Turn, TurnStore } from "../store/turns.js";
+import { type FailHeldTurnDeps, failHeldTurn } from "./fail-held-turn.js";
 
 const log = logger.child({ component: "turn.fail-turn" });
 
@@ -71,9 +68,9 @@ export interface FailTurnDeps {
   runInTx: Transactor;
   turnStore: Pick<
     TurnStore,
-    "boundExitWrite" | "lockConversationForTurn" | "findTurnByExecutionKey" | "failTurn"
+    "boundExitWrite" | "lockConversationForTurn" | "findTurnByExecutionKey"
   > &
-    Pick<TurnIterationStore, "closeFailedTurnRows">;
+    FailHeldTurnDeps["turnStore"];
   conversationStore: Pick<ConversationStore, "writeCooldownState">;
   stageRuns: Pick<StageRunStore, "findRunNamingTurn" | "lockStageRun" | "failStageRun">;
   owedEvents: Pick<OwedEventStore, "record">;
@@ -177,22 +174,7 @@ export async function failTurn(
         ),
       )
       .with({ status: P.union("open", "paused") }, async (open) => {
-        const failed = match(await turnStore.failTurn(tx, locked, args.executionKey, args.kind))
-          .returnType<Turn>()
-          .with({ kind: "transitioned" }, ({ turn: transitioned }) => transitioned)
-          // The conversation write holds the open turn open for the transaction.
-          .with({ kind: "stale" }, { kind: "not_found" }, ({ kind }) => {
-            throw new Error(`fail: turn ${open.id} read ${kind} under its lock`);
-          })
-          .exhaustive();
-        match(await turnStore.closeFailedTurnRows(tx, open.id))
-          .with({ kind: "closed" }, () => undefined)
-          // The turn this transaction failed is `failed` and exists.
-          .with({ kind: "turn_stale" }, { kind: "not_found" }, ({ kind }) => {
-            throw new Error(`fail: closing turn ${open.id}'s rows read ${kind}`);
-          })
-          .exhaustive();
-        const settlement = settlementWake(args.conversationId, failed);
+        const settlement = await failHeldTurn(tx, deps, locked, open, args.kind);
         const arming = cooldown.arms
           ? await arm(deps, tx, args, recorded, locked.now, cooldown.causeClass, open.id)
           : null;
@@ -229,15 +211,6 @@ async function stageRunOf(
     .exhaustive();
 }
 
-/** The settlement wake, when the store set the turn's `settlement_wake` `owed`. */
-function settlementWake(conversationId: string, turn: Turn): ReadonlyArray<OwedEvent> {
-  return match(turn.settlementWake)
-    .returnType<ReadonlyArray<OwedEvent>>()
-    .with("owed", () => [buildTurnSettledEvent({ conversationId, turnId: turn.id })])
-    .with("none", "consumed", "redriven", () => [])
-    .exhaustive();
-}
-
 /** The keyed cooldown write, and the lapse wake a streak's first failure owes. */
 async function arm(
   deps: FailTurnDeps,
@@ -261,15 +234,11 @@ async function arm(
   const lapse: ReadonlyArray<OwedEvent> =
     state.consecutiveFailures === 1
       ? [
-          {
-            ...conversationCooldownLapseArmed.create({
-              conversationId: args.conversationId,
-              writeKey: args.writeKey,
-              cooldownSeconds: state.cooldownSeconds,
-              ...COOLDOWN_LAPSE_CAPS,
-            }),
-            id: cooldownLapseArmedEventId(args.writeKey),
-          },
+          cooldownLapseArmedEvent({
+            conversationId: args.conversationId,
+            writeKey: args.writeKey,
+            cooldownSeconds: state.cooldownSeconds,
+          }),
         ]
       : [];
   return { verdict: armed(turnId, state, causeClass), events: lapse };

@@ -3,7 +3,6 @@ import type { Transactor } from "../../db/index.js";
 import { resolveLimits } from "../../llm/models.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { CountTokensParams, Message, ToolDefinition } from "../../llm/types.js";
-import { type DeliveryHandle, pushOrThrow } from "../../transport/delivery-router.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { renderForkSpan } from "../attachments/render-fork-span.js";
@@ -17,24 +16,20 @@ import {
   summarizationRequest,
 } from "../context.js";
 import { summarizedSpan } from "../conversation/load-turn-history.js";
-import type { StepRunner } from "../loop.js";
 import { countServerMismatches } from "../server-mismatches.js";
 import type { AgentStore } from "../store/index.js";
 import type { StoredMessage } from "../stored-content.js";
 import type { TranscriptView } from "../transcript.js";
 import type { RequestClass } from "./request-class.js";
-import { resolveOrFail, type TurnModel } from "./resolve-turn-model.js";
-
-/** The id of the durable step that makes the turn's `count`th token count, from 1. */
-export function countTokensStepId(count: number): string {
-  return `count-tokens-${count}`;
-}
+import type { TurnModel } from "./resolve-turn-model.js";
 
 export interface CompactTurnDeps {
   runInTx: Transactor;
   attachmentReader: AttachmentReader;
   agentStore: Pick<AgentStore, "getLastTokens" | "insertOrRecoverSummary">;
   resolveProvider: LlmProviderResolver;
+  /** Runs the turn's `n`th count of its view, from 1. */
+  viewCount: (n: number, count: () => Promise<number>) => Promise<number>;
   /**
    * Consulted before the summarization call, with the cutoff of the span it
    * would summarize: false abandons the compaction, with no call, no cut and
@@ -62,10 +57,10 @@ export interface CompactTurnArgs {
   system: string;
   messages: ReadonlyArray<Message>;
   toolDefs: ToolDefinition[];
-  /** `load-turn-transcript`'s message ids, positionally aligned with `messages`. */
+  /** The loaded history's message ids, positionally aligned with `messages`. */
   messageIds: ReadonlyArray<string | null>;
   /**
-   * `load-turn-transcript`'s stored rows, positionally aligned with
+   * The loaded history's stored rows, positionally aligned with
    * `messages`: the summarization fork re-renders its span from them when its
    * route's attachment budget is smaller (a placeholder names a ref's file).
    */
@@ -76,8 +71,6 @@ export interface CompactTurnArgs {
   newContentChars: number;
   /** The site the summarization's server mismatches count under. */
   forkSite: RequestClass["forkSite"];
-  /** The status banner a summarizing turn shows goes here. */
-  delivery: DeliveryHandle;
   turnLogger: Logger;
 }
 
@@ -101,45 +94,20 @@ export interface CompactedTurn {
   rewroteView: boolean;
   /** What the rewrite kept, its position indexing `messageIds`; null for a view left unchanged. */
   rewrite: CompactionRewrite | null;
-  /** The previous reply's token counts, as `load-last-tokens` read them; null before the first reply. */
+  /** The previous reply's token counts, null before the first reply. */
   lastTokens: { inputTokens: number | null; outputTokens: number } | null;
 }
 
-/**
- * Context window compaction.
- *
- * `compactMessages` orchestration runs on every invocation — the threshold
- * decisions are pure functions, and the history carries resolved image
- * payloads that must not land in step state, so the pipeline itself
- * can't be a step. Its expensive or decision-bearing inputs ARE steps:
- * history, auto-recall, the frozen tool table, `load-last-tokens` (freezes the
- * skip decision persist-new-messages would otherwise flip mid-run), each
- * `count-tokens-<n>` round-trip, and the `summarize-prefix-outcome` LLM call.
- * A step runner that memoizes therefore walks the same decision tree over
- * cached values on a replay.
- *
- * Steps, in order: `load-last-tokens`, `count-tokens-<n>` (as compaction
- * counts), `summarize-prefix-outcome` and `persist-summary` (when Strategy 2
- * summarizes).
- */
+/** Context window compaction (design/context-management.md). */
 export async function compactTurn(
-  stepRun: StepRunner,
   deps: CompactTurnDeps,
   args: CompactTurnArgs,
 ): Promise<CompactedTurn> {
   const { turnModel } = args;
   const { budget } = turnModel;
 
-  // Durable: persist-new-messages rewrites the row this reads MID-RUN,
-  // so a bare-body read would flip `skipBudgetStrategies` between
-  // invocations — and with it the compaction decisions and the
-  // existence of the conditional `summarize-prefix-outcome` / `count-tokens-*`
-  // steps. Freezing the read pins the whole compaction decision tree
-  // for the run.
-  const lastTokens = await stepRun("load-last-tokens", async () => {
-    const last = await deps.runInTx((tx) => deps.agentStore.getLastTokens(tx, args.conversationId));
-    return last ?? null;
-  });
+  const lastTokens =
+    (await deps.runInTx((tx) => deps.agentStore.getLastTokens(tx, args.conversationId))) ?? null;
   // The turn context is new input too: recalled memories are in no earlier
   // request's usage.
   const skipBudgetStrategies = shouldSkipCounting(
@@ -149,7 +117,7 @@ export async function compactTurn(
     turnModel.compaction,
   );
 
-  const summarizer = prefixSummarizer(stepRun, deps, args);
+  const summarizer = prefixSummarizer(deps, args);
 
   // The skip-counting decision flows in as `skipBudgetStrategies`, which
   // spares compactMessages the provider.countTokens round-trip when budget
@@ -159,7 +127,7 @@ export async function compactTurn(
     args.messages,
     args.toolDefs,
     {
-      countTokens: countTokensSteps(stepRun, turnModel),
+      countTokens: viewCounter(deps, turnModel),
       budget,
       policy: turnModel.compaction,
       maxViewBytes: turnModel.maxViewBytes,
@@ -188,7 +156,7 @@ export async function compactTurn(
   const summary = summarizer.outcome();
   const storedCutoff =
     summary !== null && span !== null && !summary.truncated
-      ? await persistTurnSummary(stepRun, deps, {
+      ? await persistTurnSummary(deps, {
           conversationId: args.conversationId,
           text: summary.text,
           span,
@@ -206,22 +174,15 @@ export async function compactTurn(
   };
 }
 
-/**
- * Each count is a full-payload POST (system + history + tool schemas +
- * resolved images) — durable so re-invocations replay the integer instead of
- * re-shipping megabytes per boundary. The call sequence is deterministic per
- * run: compaction's inputs are frozen (durable history, auto-recall, the
- * frozen tool table, load-last-tokens), so the counter-keyed ids line up on
- * every replay.
- */
-function countTokensSteps(
-  stepRun: StepRunner,
+/** Counts the view on the turn's route, numbering each count for the failure it records. */
+function viewCounter(
+  deps: Pick<CompactTurnDeps, "viewCount">,
   { provider, model }: TurnModel,
 ): (params: CountTokensParams) => Promise<number> {
-  let countCall = 0;
+  let counts = 0;
   return (params) => {
-    countCall += 1;
-    return stepRun(countTokensStepId(countCall), () => provider.countTokens({ ...params, model }));
+    counts += 1;
+    return deps.viewCount(counts, () => provider.countTokens({ ...params, model }));
   };
 }
 
@@ -236,14 +197,8 @@ interface PrefixSummary {
   truncated: boolean;
 }
 
-/**
- * Strategy 2's summarize callback, and what it produced. The outcome is set on
- * every invocation that reaches the strategy — `summarize-prefix-outcome`
- * hands back the memoized text on a replay just as it does on the first pass —
- * so the persist step downstream is planned identically each time.
- */
+/** Strategy 2's summarize callback, and what it produced. */
 function prefixSummarizer(
-  stepRun: StepRunner,
   deps: Pick<CompactTurnDeps, "resolveProvider" | "attachmentReader" | "shouldSummarize">,
   args: Pick<
     CompactTurnArgs,
@@ -251,7 +206,6 @@ function prefixSummarizer(
     | "summarizationModel"
     | "toolDefs"
     | "forkSite"
-    | "delivery"
     | "turnLogger"
     | "storedMessages"
     | "messageIds"
@@ -263,7 +217,7 @@ function prefixSummarizer(
   /** Whether `shouldSummarize` declined the call. */
   declined: () => boolean;
 } {
-  const { turnModel, summarizationModel, delivery, turnLogger } = args;
+  const { turnModel, summarizationModel, turnLogger } = args;
   let outcome: PrefixSummary | null = null;
   let declined = false;
   const summarize = async (system: string, msgs: Message[]): Promise<string> => {
@@ -272,77 +226,47 @@ function prefixSummarizer(
       declined = true;
       return "";
     }
-    // Resolve the summarization provider lazily — only when
-    // compaction actually picks the SUMMARIZE strategy. Resolving
-    // eagerly at turn start would surface a misconfigured
-    // `summarizationModel` (missing routing row, missing secret)
-    // as a per-turn failure, even on small messages that never
-    // trigger summarization. The memoized resolver makes this
-    // a `Map` lookup after the first hit per process. Stays
-    // outside the `step.run` below because the provider instance
-    // isn't JSON-serializable.
-    // Keep the resolved limits, not just the provider: the cap
-    // below has to respect this model's own output ceiling, and
-    // the main model's row overrides don't describe it.
+    // Resolved lazily, so a misconfigured `summarizationModel` (missing
+    // routing row, missing secret) fails only a turn that summarizes.
+    // The resolved limits are kept too: the cap below has to respect this
+    // model's own output ceiling, and the main model's row overrides don't
+    // describe it.
     const resolvedSummarization =
       summarizationModel === turnModel.model
         ? null
-        : await resolveOrFail(deps.resolveProvider, summarizationModel);
+        : await deps.resolveProvider(summarizationModel);
     const summarizationProvider = resolvedSummarization?.provider ?? turnModel.provider;
     const summarizationLimits = resolvedSummarization
       ? resolveLimits(summarizationModel, resolvedSummarization.limits)
       : turnModel.limits;
-    // Step ID is hardcoded — relies on `compactMessages` calling
-    // `summarize` at most once per invocation (contract on
-    // ContextManagerDeps.summarize). If that ever changes, switch to
-    // a counter-based ID like `summarize-prefix-${i}`: a step id names
-    // one step of the turn.
-    const summarized = await stepRun("summarize-prefix-outcome", async () => {
-      // Status banner lives inside the step body so it reaches the
-      // user exactly once — compactMessages re-runs on every
-      // invocation, and a bare-body push would re-append the banner
-      // (or open a stray message on a post-finish replay handle)
-      // each time.
-      await pushOrThrow(delivery, {
-        type: "status",
-        message: "Summarizing conversation...",
-      });
-      // Decided in the body, so the fork's cutoff and its reads happen once:
-      // the summarization route's limits come from a bare-body resolve.
-      const span = await renderForkSpan(deps.attachmentReader, {
-        messages: args.storedMessages.slice(0, msgs.length),
-        messageIds: args.messageIds.slice(0, msgs.length),
-        cutoff: args.attachmentCutoff,
-        limits: summarizationProvider.attachmentLimits(summarizationLimits.contextWindow),
-        sent: msgs,
-      });
-      // The prompt and tools the view is counted with, which the turn sends.
-      const response = await summarizationProvider.chat(
-        summarizationRequest({
-          model: summarizationModel,
-          limits: summarizationLimits,
-          system,
-          tools: args.toolDefs,
-          messages: span,
-        }),
-      );
-      // Counted in the body, so a replay adds nothing. No later request
-      // replays a fork, so it changes no head.
-      countServerMismatches(response.inputTransformations ?? [], args.forkSite);
-      const text = extractSummaryText(response.content);
-      if (response.stopReason === "max_tokens") {
-        // Logged from the step body so replay suppresses it. In the
-        // bare body this would re-emit once per remaining boundary of
-        // the turn, over-reporting by the turn's step count.
-        turnLogger.warn(
-          { summaryChars: text.length },
-          "summarization hit its output cap; using the text for this turn but not storing it",
-        );
-      }
-      return { text, stopReason: response.stopReason };
+    const forkSpan = await renderForkSpan(deps.attachmentReader, {
+      messages: args.storedMessages.slice(0, msgs.length),
+      messageIds: args.messageIds.slice(0, msgs.length),
+      cutoff: args.attachmentCutoff,
+      limits: summarizationProvider.attachmentLimits(summarizationLimits.contextWindow),
+      sent: msgs,
     });
-    outcome = { text: summarized.text, truncated: summarized.stopReason === "max_tokens" };
-    return summarized.text;
+    // The prompt and tools the view is counted with, which the turn sends.
+    const response = await summarizationProvider.chat(
+      summarizationRequest({
+        model: summarizationModel,
+        limits: summarizationLimits,
+        system,
+        tools: args.toolDefs,
+        messages: forkSpan,
+      }),
+    );
+    // No later request replays a fork, so it changes no head.
+    countServerMismatches(response.inputTransformations ?? [], args.forkSite);
+    const text = extractSummaryText(response.content);
+    if (response.stopReason === "max_tokens") {
+      turnLogger.warn(
+        { summaryChars: text.length },
+        "summarization hit its output cap; using the text for this turn but not storing it",
+      );
+    }
+    outcome = { text, truncated: response.stopReason === "max_tokens" };
+    return text;
   };
   return { summarize, outcome: () => outcome, declined: () => declined };
 }
@@ -354,19 +278,10 @@ function prefixSummarizer(
  * retried after a crash past the commit recovers the existing row rather than
  * appending a second one.
  *
- * Caching a summary is not worth the turn. The write sits between compaction
- * and the agent loop, so an unhandled failure here costs the user their reply
- * over a span that would simply be re-summarized next turn — the same
- * reasoning that has `auto-recall` degrade inside its own step body rather
- * than propagate.
- *
- * Caught around the step, not inside it, so a step runner that retries keeps
- * its budget and only a step that failed for good degrades here.
- *
- * Step: `persist-summary`.
+ * Caching a summary is not worth the turn: a failed write costs a span that
+ * would simply be re-summarized next turn, so it degrades here.
  */
 async function persistTurnSummary(
-  stepRun: StepRunner,
   deps: Pick<CompactTurnDeps, "runInTx" | "agentStore" | "isStop">,
   args: {
     conversationId: string;
@@ -378,35 +293,31 @@ async function persistTurnSummary(
 ): Promise<string | null> {
   const { span, turnLogger } = args;
   try {
-    await stepRun("persist-summary", async () => {
-      const { kind, row } = await deps.runInTx((tx) =>
-        deps.agentStore.insertOrRecoverSummary(tx, {
-          conversationId: args.conversationId,
-          summary: args.text,
-          throughMessageId: span.cutoff,
-          // The real messages replaced, not the compaction-view entries:
-          // the column is an audit trail, and counting a folded-in
-          // previous summary as content would overstate every
-          // re-compaction by one.
-          messagesSummarized: span.messageCount,
-          model: args.summarizationModel,
-          source: "turn",
-        }),
+    const { kind, row } = await deps.runInTx((tx) =>
+      deps.agentStore.insertOrRecoverSummary(tx, {
+        conversationId: args.conversationId,
+        summary: args.text,
+        throughMessageId: span.cutoff,
+        // The real messages replaced, not the compaction-view entries:
+        // the column is an audit trail, and counting a folded-in
+        // previous summary as content would overstate every
+        // re-compaction by one.
+        messagesSummarized: span.messageCount,
+        model: args.summarizationModel,
+        source: "turn",
+      }),
+    );
+    if (kind === "recovered") {
+      // A concurrent `/compact` stored this span first and the conflict
+      // arm kept its text. This turn answers from the summary it just
+      // computed while every later turn replays the other one — the
+      // same signal `compactConversation` reports as `nothing_new`,
+      // which here is only worth a log.
+      turnLogger.info(
+        { summaryId: row.id },
+        "summary for this span was already stored; keeping the stored text",
       );
-      if (kind === "recovered") {
-        // A concurrent `/compact` stored this span first and the conflict
-        // arm kept its text. This turn answers from the summary it just
-        // computed while every later turn replays the other one — the
-        // same signal `compactConversation` reports as `nothing_new`,
-        // which here is only worth a log.
-        turnLogger.info(
-          { summaryId: row.id },
-          "summary for this span was already stored; keeping the stored text",
-        );
-      }
-      // No caller reads the id: the step's result names the row it wrote.
-      return { id: row.id };
-    });
+    }
     return span.cutoff;
   } catch (err) {
     // The caller's guard refused the write: no failure to report.

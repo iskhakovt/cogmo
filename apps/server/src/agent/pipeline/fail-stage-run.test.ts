@@ -80,6 +80,27 @@ describe("failStageRun", () => {
     );
   });
 
+  it.each([
+    ["nothing opened since", async () => undefined],
+    [
+      "the new job's turn completed",
+      async (run: SeededRun) => {
+        await h.end(run, O);
+      },
+    ],
+  ])("leaves a restarted run to its new job, with %s", async (_name, since) => {
+    const { run } = await h.restarted(J);
+    await since(run);
+    const before = await h.rows();
+
+    expect(await fail(run, J)).toEqual({ kind: "left", at: "spent" });
+    expect(await h.rows()).toEqual(before);
+  });
+
+  it("fails an ended run for a resumed job, which opened no turn", async () => {
+    expect(await fail(await h.ended(), O)).toEqual({ kind: "failed" });
+  });
+
   it("keeps its first failure on a retry after its commit", async () => {
     const run = await h.seedRun();
     await fail(run, J);

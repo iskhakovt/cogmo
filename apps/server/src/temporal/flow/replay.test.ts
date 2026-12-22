@@ -83,6 +83,7 @@ const EXPECTED = [
   "pipeline-stage-paused",
   "pipeline-stage-persist-lost",
   "pipeline-stage-resumed",
+  "pipeline-stage-spent",
   "pipeline-stage-truncated",
   "report-stage-failure",
   "report-stage-failure-cancelled",

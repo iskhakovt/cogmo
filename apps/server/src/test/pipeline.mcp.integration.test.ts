@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { conversations, messages } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import { buildInboundArrivedEvent } from "../inngest/events.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { pinOrgProfileToCassetteModel } from "./cassette-model.js";
 import { type FileWorker, startFileWorker } from "./file-worker.js";

@@ -1,12 +1,4 @@
-/**
- * Fixtures for the coding-orchestrator replay tests.
- *
- * The store fake is the interesting piece: its reads observe its own writes.
- * That is what lets these tests see the hazard they exist for — a re-invoked
- * body's `getTask` returns the status the run itself committed one boundary
- * earlier, so a guard built on it self-invalidates. A stateless
- * `mockResolvedValue` would hide that entirely.
- */
+/** Fixtures for the coding task's tests: rows, sandboxes, exec handles and presubmit deps. */
 
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { eq } from "drizzle-orm";

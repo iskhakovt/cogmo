@@ -1,7 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../logger.js";
-import type { DockerFacade } from "./docker-facade.js";
 import {
   boundedDaemonCall,
   type DiscoveredReapOutcome,
@@ -11,6 +10,7 @@ import {
   storeCall,
 } from "./reap-sandbox-object.js";
 import type { NetworkReapedReason, NetworkRow, PassReapedReason } from "./store/index.js";
+import type { ReapDocker } from "./teardown-fence.js";
 
 const log = logger.child({ component: "sandbox" });
 
@@ -115,7 +115,7 @@ type RemoveById = RemoveOutcome | { kind: "absent" };
  * lookup bounded: dockerode's network inspect drops its abort signal.
  */
 export async function removeNetworkById(
-  docker: DockerFacade,
+  docker: ReapDocker,
   dockerId: string,
 ): Promise<Result<RemoveById, ReapObjectError>> {
   const listed = await boundedDaemonCall((abortSignal) =>

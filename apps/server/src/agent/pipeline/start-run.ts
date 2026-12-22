@@ -13,7 +13,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
-import { buildPipelineStageDueEvent } from "../../inngest/events.js";
+import { buildPipelineStageDueEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
