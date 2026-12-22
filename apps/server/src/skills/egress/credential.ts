@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { z } from "zod";
 
 /**
@@ -110,11 +111,10 @@ export function egressMask(credential: string): EgressMask {
   return { text: mask, json: (value) => maskedJson(mask, value) };
 }
 
-/** A container being copied: the entries still to come start at `next`. */
+/** A container being copied `into` another; `entries` has those still to come. */
 interface MaskedCopy {
-  entries: ReadonlyArray<unknown>;
-  put(index: number, masked: unknown): void;
-  next: number;
+  into: object;
+  entries: Iterator<readonly [name: string | number, value: unknown]>;
 }
 
 /**
@@ -122,48 +122,41 @@ interface MaskedCopy {
  * and how wide it goes, so it keeps a stack of its own, with one place per level.
  */
 function maskedJson(mask: (text: string) => string, value: unknown): unknown {
-  const whole: unknown[] = [];
-  const open: MaskedCopy[] = [copyInto(whole, [value])];
+  const whole: { value?: unknown } = {};
+  const open: MaskedCopy[] = [{ into: whole, entries: Object.entries({ value }).values() }];
   for (let level = open.at(-1); level !== undefined; level = open.at(-1)) {
-    const index = level.next;
-    if (index === level.entries.length) {
+    const next = level.entries.next();
+    if (next.done) {
       open.pop();
       continue;
     }
-    level.next += 1;
-    const entry = level.entries[index];
+    const [name, entry] = next.value;
     if (typeof entry === "string") {
-      level.put(index, mask(entry));
+      put(level.into, name, mask(entry));
     } else if (Array.isArray(entry)) {
-      const masked: unknown[] = [];
-      level.put(index, masked);
-      open.push(copyInto(masked, entry));
+      const into: unknown[] = [];
+      put(level.into, name, into);
+      open.push({ into, entries: entry.entries() });
     } else if (typeof entry === "object" && entry !== null) {
-      const masked = {};
-      level.put(index, masked);
+      const into = {};
+      put(level.into, name, into);
       const names = maskedNames(mask, Object.keys(entry));
-      open.push({
-        entries: Object.values(entry),
-        // Defined, not assigned, so that `__proto__` is a key like any other.
-        put: (at, maskedEntry) => {
-          Object.defineProperty(masked, names[at] ?? "", {
-            value: maskedEntry,
-            configurable: true,
-            enumerable: true,
-            writable: true,
-          });
-        },
-        next: 0,
-      });
+      open.push({ into, entries: R.zip(names, Object.values(entry)).values() });
     } else {
-      level.put(index, entry);
+      put(level.into, name, entry);
     }
   }
-  return whole[0];
+  return whole.value;
 }
 
-function copyInto(target: unknown[], entries: ReadonlyArray<unknown>): MaskedCopy {
-  return { entries, put: (_index, masked) => target.push(masked), next: 0 };
+/** Defines the entry, not assigns it, so that `__proto__` is a key like any other. */
+function put(into: object, name: string | number, value: unknown): void {
+  Object.defineProperty(into, name, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
 }
 
 /** Each of an object's keys masked, no two the same. */

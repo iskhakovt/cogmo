@@ -2,10 +2,13 @@ import { EventEmitter, getEventListeners, on } from "node:events";
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { captureLogLines } from "../test/log-lines.js";
 import {
+  type CtxFailure,
   type CtxHandler,
   Dispatcher,
   type DispatcherOptions,
+  parseWorkerFrame,
   unreportedTaskKind,
   type WorkerTransport,
 } from "./dispatcher.js";
@@ -397,6 +400,58 @@ describe("Dispatcher", () => {
     ch.emit(result(1));
     ch.emit({ type: "task_exited", id: "task-1" });
     expect(await outcome).toEqual(completed(result(1)));
+  });
+
+  it("logs a late ctx reply without the id its task chose", async () => {
+    const lines = captureLogLines("debug");
+    const ch = channel();
+    const d = await leased(ch);
+    const answer = Promise.withResolvers<Result<unknown, CtxFailure>>();
+    const outcome = d.invoke(INVOKE, {
+      ctxHandler: { handle: () => answer.promise },
+      deadline: NEVER,
+    });
+    const chosen = "run.the-credential";
+    ch.emit({ type: "ctx_call", taskId: "task-1", id: chosen, method: "now", args: {} });
+    ch.emit(result(1));
+    ch.emit({ type: "task_exited", id: "task-1" });
+    await outcome;
+    answer.resolve(ok(null));
+
+    await vi.waitFor(() =>
+      expect(lines()).toContainEqual(
+        expect.objectContaining({
+          msg: "dropping ctx_result for a task that is no longer running",
+          taskId: "task-1",
+        }),
+      ),
+    );
+    expect(JSON.stringify(lines())).not.toContain(chosen);
+  });
+
+  it.each([
+    ["a type", (chosen: string) => ({ type: chosen })],
+    ["a key", (chosen: string) => ({ type: "task_exited", [chosen]: 1 })],
+    ["an id of the wrong type", (chosen: string) => ({ type: "task_exited", id: [chosen] })],
+    [
+      "an error kind",
+      (chosen: string) => ({
+        type: "task_result",
+        id: "task-1",
+        ok: false,
+        errorKind: chosen,
+        error: chosen,
+      }),
+    ],
+    [
+      "a call with no method",
+      (chosen: string) => ({ type: "ctx_call", taskId: chosen, id: chosen, method: "" }),
+    ],
+  ])("names nothing the worker wrote in a malformed frame's issues: %s", (_name, frame) => {
+    const chosen = "run.the-credential";
+    const parsed = parseWorkerFrame(frame(chosen));
+    expect(parsed.type).toBe("malformed");
+    expect(JSON.stringify(parsed)).not.toContain(chosen);
   });
 
   it("ignores a task_result that arrives with no task in flight", async () => {
