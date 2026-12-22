@@ -525,7 +525,7 @@ The same user words count in one turn: a superseded turn is skipped ([Late repli
 
 **Progress.** A fire made progress when it moved at least one row into `extracted`, `applied`, `held`, `held_extracted`, `skipped` or `failed`, or released a held one.
 
-**Event.** `request-follow-up` sends `observer/backlog { conversationId, chain }` with event id `observer-follow-up:<runId>`. One run sends at most one follow-up: a repeated send has the same id, which starts nothing while Temporal retains the run it started. Every new run has a new id, so a fire that planned the same turns as the last one is never deduplicated away.
+**Event.** For an immediate follow-up, `request-follow-up` sends `observer/backlog { conversationId, chain }` with event id `observer-follow-up:<runId>`. One run sends at most one follow-up: a repeated send has the same id, which starts nothing while Temporal retains the run it started. Every new run has a new id, so a fire that planned the same turns as the last one is never deduplicated away.
 
 | Fire ends with | Follow-up |
 |-|-|
@@ -533,7 +533,7 @@ The same user words count in one turn: a superseded turn is skipped ([Late repli
 | A phase stopped on `retryLater`, `paused` or a thrown step | Delayed by `FOLLOW_UP_DELAY` (30 min). `daily_budget` delays until the oldest counted audit row leaves the 24-hour window. |
 | Neither | None. The next idle fire resumes. |
 
-**Delay.** An event carries no delivery time, so a function of its own holds the delay, as `cooldown-lapse-wake` does for a cooldown (`src/agent/cooldown-lapse-wake.workflow.ts`). For a delayed follow-up, `request-follow-up` sends `observer/backlog-delayed { conversationId, chain, delaySeconds }` with event id `observer-follow-up-delay:<runId>`. The function `observer-backlog-delay` sleeps `delaySeconds` on a server timer, then sends `observer/backlog` with event id `observer-follow-up:<runId>`. It takes no lane, so a sleeping follow-up holds up no other fire of the conversation. The delay travels in the event, so a run keeps the one it started with. A run terminated in its sleep sends nothing, and the next idle fire resumes the backlog.
+**Delay.** An event carries no delivery time, so a function of its own holds the delay, as `cooldown-lapse-wake` does for a cooldown (`src/agent/cooldown-lapse-wake.workflow.ts`). For a delayed follow-up, `request-follow-up` sends `observer/backlog-delayed { conversationId, chain, delaySeconds }` with event id `observer-follow-up-delay:<runId>`. The function `observer-backlog-delay` sleeps `delaySeconds` on a server timer, then sends `observer/backlog` with event id `observer-follow-up:<runId>`. It takes no lane, so a sleeping follow-up holds up no other fire of the conversation. The delay travels in the event, so a run keeps the one it started with. A run terminated in its sleep sends nothing, and the backlog waits as **Dormant conversations** below says.
 
 **Chain budget.** `conversation/idle` and `/reflect` start a chain at 0. A follow-up carries `chain + 1`, and none is sent at `MAX_FOLLOW_UP_CHAIN` (20, about 200 turns per phase). An idle fire starts a new chain, so an active conversation keeps draining.
 
@@ -569,6 +569,7 @@ The same user words count in one turn: a superseded turn is skipped ([Late repli
 | 22 | Between `discoverTurns`, `releaseHeldTurns` and the plan read, which commit separately | Rows inserted or released, no plan recorded | Each is idempotent: the step's retry re-runs all three, finds the rows, and plans from them |
 | 23 | As 18, then the covering turn fails for good, and a third turn re-batches only the inbounds above the late reply | The late-reply turn `pending`; the covering turn `skipped` (`unanswered`) | Neither is superseded by an unanswered turn, so the late-reply turn observes its words and the third turn the covering turn's. While the covering turn is unanswered and last, the late-reply turn is not discovered. Residual: a dormant conversation leaves it undiscovered until the next turn. |
 | 24 | A turn already discovered gains a covering answered turn: discovery ran between its late reply and the covering turn's user row, or a covering `unanswered` skip reopens with a reply | The earlier turn keeps its disposition | Residual: its words count in both turns. The first takes a fire inside the PR 0 window, which the idle debounce makes unlikely; the second takes a later non-pipeline turn row, which covers the unanswered turn, so PR 0 refuses its reply and only pre-PR 0 history reaches it; a pipeline stage turn doesn't end the deferral. |
+| 25 | `observer-backlog-delay` is terminated in its sleep, or its send is repeated | Unchanged | Terminated, it sends no follow-up: the next turn's idle fire or a `/reflect` resumes. A repeated send has the same event id and starts nothing while Temporal retains the run it started; after that, the extra fire only moves rows still open. |
 
 ## Failure Classes Excluded `[proposed]`
 

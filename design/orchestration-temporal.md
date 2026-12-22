@@ -380,7 +380,7 @@ How the functions moved from Inngest to Temporal, on the release train. Other do
 | Slice | What moved |
 |-|-|
 | 1 | No function: `src/temporal/` with the client, the worker `serve` starts, the flow layer and the publisher; the container factory, the deployment docs and the Temporal rules. |
-| 2 | The leaves: crons, tickers, reapers and sweepers; `idle-timer`; the boundary waiter and janitor, with the transport's channel action port ([transport/adapters.md](transport/adapters.md) → Channel actions); the coding leaf functions; the model-catalog refresh; `scheduled-task-fire`. Telegram's per-channel functions became actions of that port, each with the slice that moved its trigger. Last, the cutover runner with the idle re-arm. |
+| 2 | The leaves: crons, tickers, reapers and sweepers; `idle-timer`; the boundary waiter and janitor, with the transport's channel action port ([transport/adapters.md](transport/adapters.md) → Channel actions); the coding leaf functions; the model-catalog refresh; `scheduled-task-fire`. Telegram's per-channel functions became actions of that port, each with the slice that moved its trigger. The cutover runner, with the idle re-arm. |
 | 3 | The debounce router, with the inbound re-arm. |
 | 4 | The Observer, with a keyed cooldown write; the skills cron fire; the pipeline gate resolver and gate waiter, with the gate re-arm. |
 | 5 | The coding orchestrators and Telegram's coding progress ([coding-delegation.md → Orchestration on Temporal](coding-delegation.md#orchestration-on-temporal-confirmed)). The lane's report replaced the reconciler's `inngest/function.failed` trigger, and their events are owed ([owed-events.md → Rollout](owed-events.md#rollout)). |

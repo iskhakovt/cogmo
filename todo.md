@@ -173,7 +173,6 @@
 
 ### Agent loop, context & conversations
 
-- [ ] `p3` Remove `findUserMessageByInbound` and the `stage_prompt` arm of `TurnRowRef` (`agent/conversation/load-turn-history.ts`), which have no production caller. `design/observation.md` names the first as the turn row's lookup; reword it there.
 - [ ] `p2` Fail a stream that ends without the provider's terminal event. Both adapters start the stop reason at `end_turn` and yield `done` when the body ends, so a dropped connection persists half a reply as complete. Also map an unknown OpenAI-compatible finish reason to an error rather than `end_turn`, and read its `refusal` field ([design/providers.md](design/providers.md)). (deep review 2026-10-27, M4)
 - [ ] `p2` Mark what design/prompt-caching.md describes ahead of the code as pending: the `assertEpochOpening` / `assertThinkingNeverReturns` harness helpers (step 10). (deep review 2026-10-27, D2)
 - [ ] `p2` A voice message that arrives with no STT provider configured blocks its conversation. `prepareTurn` fails as `auth`, so the turn pauses for up to 24 hours while later messages wait; when it then fails, its inbounds return to `pending` and the next turn pauses on the same voice message. Transcribe it to a placeholder (`[voice message — transcription unavailable]`) so the turn proceeds, and tell the user voice isn't configured.
@@ -210,6 +209,7 @@
 - [ ] `p3` Implement or remove the `llm` auto-recall mode; it behaves as `always` while the pgEnum accepts it. (deep review 2026-10-27, L2)
 - [ ] `p3` Redact a tool's error message before it reaches the model's `is_error` result and its stored row, as logs and spans already do. (deep review 2026-10-27, L9)
 - [ ] `p3` Lower the summarization fork's `clear_at_least`. It follows the turn's rule, a tenth of the budget, which protects a cache the one-shot fork doesn't have: a prefix past the window whose clearable results free less than that goes uncleared, so summarization fails where clearing them would have fit. Check the smallest value Anthropic accepts first ([design/context-management.md](design/context-management.md) → Strategy 2 → Cleared results in the fork).
+- [ ] `p3` Remove `findUserMessageByInbound` and the `stage_prompt` arm of `TurnRowRef` (`agent/conversation/load-turn-history.ts`), which have no production caller. `design/observation.md` names the first as the turn row's lookup; reword it there.
 
 ### Skills autonomy (design/skills.md → Authoring pipeline, Wasm-tier boundary, Egress proxy)
 
@@ -257,9 +257,6 @@ One PR per slice. S5 to S8 and S14 in order. The draft's slices (design/skills.m
 
 ### Skills, voice & transport
 
-- [ ] `p3` Stop the running chat turn on `/new` and `/end`, through the interrupt, when the closed conversation has no other active session ([design/transport/sessions.md](design/transport/sessions.md) → `/end` Command). The interrupt is requested only by a newer message's wake, so this needs a request and a closing copy of its own.
-- [ ] `p3` Remove the `status` stream event: nothing emits it. It is in the `StreamEvent` union (`llm/types.ts`, `packages/contracts/src/stream.ts`) and in the Telegram and web adapters' rendering.
-- [ ] `p3` Drop `none` from `channel_session_receive`, or honour it everywhere. Nothing writes it; `getSourceSessions` skips such a session, but `getActiveSessionsForConversation` returns it, so gate prompts, coding progress and scheduled fires would reach a muted session.
 - [ ] `p2` Make `boundary.append` report a missing hold. The append updates no row when the hold resolved after `findActive`, so the inbound is lost; return the miss so the caller emits it as a normal inbound. (deep review 2026-10-27, M12)
 - [ ] `p2` Close the web UI's login and lifecycle gaps: an operator way to rotate or revoke the login token, and an event stream that returns to login on 401, 403 and 404 instead of reconnecting forever. (deep review 2026-10-27, M25)
 - [ ] `p2` Web chat shows nothing while a stored message waits for the publisher. The chat POST answers 202 once the inbound commits, so during a publisher outage the tab shows the turn running, with no error, until the relay publishes `inbound/arrived` ([design/transport/sessions.md](design/transport/sessions.md)). Not designed yet: decide the signal (the owed row's age over the event stream, or the `events:owed` check) and what the tab shows, then build it.
@@ -307,6 +304,9 @@ One PR per slice. S5 to S8 and S14 in order. The draft's slices (design/skills.m
 - [ ] `p3` Record why a skills worker died as an enum, not a free string (`skills/worker-state.ts`). (deep review 2026-10-27, S7)
 - [ ] `p3` Let approve accept the lockfile it reviewed. Approve recompiles with `verifyFresh`, so a reviewed sha becomes unapprovable once a transitive dependency publishes a release. (deep review 2026-10-27, L12)
 - [ ] `p3` Close any active Telegram `channel_sessions` at a negative `platform_address` in prod. Before the private-chat gate (#725), the owner's message in a group opened a session at the group's id on a conversation marked private, and broadcast and receive-all delivery still reach it. Check once after deploy and close what it finds; delete this entry if it finds none.
+- [ ] `p3` Stop the running chat turn on `/new` and `/end`, through the interrupt, when the closed conversation has no other active session ([design/transport/sessions.md](design/transport/sessions.md) → `/end` Command). The interrupt is requested only by a newer message's wake, so this needs a request and a closing copy of its own.
+- [ ] `p3` Remove the `status` stream event: nothing emits it. It is in the `StreamEvent` union (`llm/types.ts`, `packages/contracts/src/stream.ts`), in Telegram's rendering, in the web adapter, which forwards it to a browser that ignores it, and in the matches of `transport/reply-content.ts`, `transport/stream-fence.ts` and `agent/handle-message/llm-iteration.ts`.
+- [ ] `p3` Drop `none` from `channel_session_receive`, or honour it everywhere. Nothing writes it; `getSourceSessions` skips such a session, but `getActiveSessionsForConversation` returns it, so gate prompts, coding progress and scheduled fires would reach a muted session.
 
 ### Setup, secrets & config
 

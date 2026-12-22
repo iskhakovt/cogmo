@@ -32,8 +32,8 @@ type StreamEvent =
 ```
 
 Not every member comes from a provider stream — the union is the
-orchestrator→adapter presentation channel. Nothing emits `status`; its removal is
-in `todo.md`. `retract` comes from the degraded off-ramp: it names the streamed
+orchestrator→adapter presentation channel. Nothing emits `status`.
+`retract` comes from the degraded off-ramp: it names the streamed
 output the turn will not persist — the degrade-triggering iteration's text (the
 tail of what streamed) and its tool-call ids — so what the user is left reading
 is what history holds (see `design/agent-resilience.md` → Degraded reply).

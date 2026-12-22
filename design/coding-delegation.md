@@ -410,7 +410,7 @@ Teardown policy keyed on worktree state:
 |-|-|
 | Clean, branch pushed, PR open | remove the clone — remote is authoritative |
 | Dirty (uncommitted edits or unpushed commits) | Stage all, commit as `wip: <task-id>` on the task branch, push as `refs/cogmo-wip/<task-id>`, then remove — in salvage containers, see [Worktree teardown](#worktree-teardown-proposed) |
-| Failed before first commit with no remote yet (new repo bootstrap) | Fall back: tar under `~/.cogmo/archives/<task-id>.tar.zst` with 14-day TTL; only case that keeps a local dump |
+| Failed before first commit with no remote yet (new repo bootstrap) | `[proposed]` Fall back: tar under `~/.cogmo/archives/<task-id>.tar.zst` with 14-day TTL; only case that keeps a local dump |
 
 Resume after full teardown replays this in reverse: re-materialize the clone on `<branch>` (or fetch the `refs/cogmo-wip/<id>` ref), cache volumes rewarm automatically, `--resume <session_id>` rehydrates the CLI. Costs a few extra seconds vs resume-within-TTL, which keeps the worktree live.
 
@@ -1433,7 +1433,7 @@ Diffs are not rendered in Telegram. Link to GitHub for review. GitHub Mobile (si
 
 ### Progress stream `[confirmed]`
 
-The orchestrators publish progress into `CodingStreamingRegistry` (`src/agent/coding/streaming-registry.ts`), an in-process fan-out: text deltas arrive at chat cadence, too often for events, whose payloads would also put model text into workflow history, and the orchestrators and the Telegram adapter share one process. The plan run writes through `planStream(taskId)` and the execute run through `executeStream(taskId)` (`progress-stream.ts`), and each activity that has something to show takes the handle itself. A run that ends in failure posts its last notice through `notifyCodingStream`, built from the row. On `coding/task/start`, the Telegram adapter subscribes one renderer per task whose conversation has a session on it (`progress-subscriber.ts`). The message ends at execute: verify publishes nothing, and its outcome isn't rendered.
+The orchestrators publish progress into `CodingStreamingRegistry` (`src/agent/coding/streaming-registry.ts`), an in-process fan-out: text deltas arrive at chat cadence, too often for events, whose payloads would also put model text into workflow history, and the orchestrators and the Telegram adapter share one process. The plan run writes through `planStream(taskId)` and the execute run through `executeStream(taskId)` (`progress-stream.ts`), and each activity that has something to show takes the handle itself. A run that ends in failure posts its last notice through `notifyCodingStream`, built from the row. On `coding/task/start`, the Telegram adapter subscribes one renderer per task and chat with an active session on the task's conversation (`progress-subscriber.ts`). The message ends at execute: verify publishes nothing, and its outcome isn't rendered.
 
 The registry holds a task only while something is subscribed to it, and the task's status in the database is the backstop that releases it:
 

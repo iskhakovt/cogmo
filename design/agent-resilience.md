@@ -120,7 +120,7 @@ Rules:
 - **`/repair` command.** Explicit user-initiated clear. Unique among the clear triggers in supporting non-current conversations: `/repair <alias|uuid>` targets a named conversation, `/repair` (no args) targets the current session. The other clear triggers are scoped to the current session.
 - **Future `/secrets rotate` command** (when shipped). Provider credentials refreshed — the most likely cause of Class B auth failures.
 
-`/repair` means "this conversation is stuck — let it try again". It is idempotent: on a conversation with no cooldown it succeeds and says there was nothing to clear.
+`/repair` means "this conversation is stuck — let it try again". It clears the cooldown, and asks a paused turn to resume at once. It is idempotent: a conversation with neither gets a reply that there is nothing to repair.
 
 **`/model` and `/profile` clear `cooldown_state` as a side effect of the switch**, on the rationale that the user has signaled "external state changed, try again with this new context." The `clearCooldown` call runs in the switch's transaction so a partial commit can't leave the conversation in a "switched profile but still cooling down" state.
 
@@ -205,7 +205,7 @@ The repair runs inside `llmIteration`, and its verdict is stored with the iterat
 
 **The ordering premise is adapter-dependent.** `anthropic.ts` reconstructs blocks in stream order, so the trailing block really is the one the cap interrupted. `openai-compat.ts` buffers tool calls and appends them after the text, and the Chat Completions format carries no ordering between `content` and `tool_calls` in the first place — so there a capped turn ending in prose after complete calls reads as ending in a cut-off call: that call is refused rather than run, costing an iteration, and the `ok` row above is unreachable whenever the turn carries tool calls. It is the safe direction — the alternative runs a call whose arguments may be truncated — but it is a guess, not a fact, on that path. A trailing Anthropic block the adapter doesn't model (`redacted_thinking`, `server_tool_use`, dropped by `fromAnthropicBlock`) has the same effect for the same reason.
 
-**Scope of the refusal subtype (v1):** detection requires an explicit signal from the SDK adapter — `stop_reason: "refusal"` (Anthropic-direct) or `finish_reason: "content_filter"` plus 400-with-content-policy class (OpenAI-direct). `openai-compat.ts` covering OpenAI-compatible providers (OpenRouter, Venice, xAI, generic OpenAI-compat shims) does **not** participate in v1: refusal signals on that surface arrive in too many non-standard shapes (provider-specific 400 bodies, `error.code` inside a 200, empty `choices`, refusal text in a normal `end_turn` reply) for a reliable decoder. LiteLLM does string-pattern matching on error messages and explicitly notes the heuristic is Azure-shaped; that's the prior art and it's brittle. Refusals on OpenAI-compat surfaces degrade through the empty-content path instead: one continuation-prompt budget entry wasted, then degrade. Acceptable cost for v1. Follow-up: per-adapter `decodeRefusal(response): boolean` hook with a permissive regex default for `openai-compat.ts` — wire it when telemetry shows the wasted-budget cost matters.
+**Scope of the refusal subtype (v1):** detection requires an explicit signal: `stop_reason: "refusal"` (Anthropic), or `finish_reason: "content_filter"` or a 400 with a content-policy code (OpenAI). `openai-compat.ts` serves OpenAI and the compatible providers alike (OpenRouter, Venice, xAI, generic shims), so a compatible provider's refusal is detected when it takes one of the OpenAI shapes. Many don't: a provider-specific 400 body, an `error.code` inside a 200, empty `choices`, refusal text in a normal `end_turn` reply. LiteLLM matches strings in error messages and notes that its heuristic is Azure-shaped, which is brittle. A refusal with empty content degrades through the empty-content path instead: one continuation-prompt budget entry wasted, then degrade. Acceptable cost for v1. Follow-up: a per-adapter `decodeRefusal(response): boolean` hook with a permissive regex default for `openai-compat.ts`, wired when telemetry shows the wasted-budget cost matters.
 
 **Refusal-as-normal-text is not detected.** Older / non-current Anthropic model versions surface refusals as `stop_reason: "end_turn"` with refusal-shaped text. Without a model-side signal, "refusal-shaped text" is heuristic on the content itself — and the false-positive cost (mis-labeling a legitimate text-only reply like "I disagree with that approach because…" as refusal and showing the refusal-degrade message) is worse than the false-negative cost (a refusal slips through as a normal text turn that the user can read and respond to). The post-stream classifier deliberately does NOT detect refusal from text content. Recall on the refusal subtype is best-effort, gated on explicit `stop_reason: "refusal"` or `finish_reason: "content_filter"`.
 
@@ -414,7 +414,7 @@ If the model ignores the nudge and emits another `tool_use` for `T`, the args ar
 #### Telemetry
 
 ```typescript
-{ event: "agent.repair", subtype: "volume_cluster", tool: T, batchCount, callCount, blocksInBatch, budget, outcomeMix }
+{ event: "agent.repair", subtype: "volume_cluster", batchCount, callCount, blocksInBatch, budget, outcomeMix }
 ```
 
 `batchCount` is the across-iteration counter the budget compared against; `callCount` is the total `tool_use` block count this turn (what the nudge text shows the model); `blocksInBatch` distinguishes a one-block iteration that intercepts (`blocksInBatch: 1`) from a parallel batch that intercepts as a unit (`blocksInBatch: N`). One emission per intercepted batch — not per blocked block.
@@ -430,7 +430,8 @@ No separate degrade event — the cluster trigger is a repair. The follow-on deg
 Every repair attempt and every degrade decision emits a structured log line (Pino `logger.warn`, **not** a published event, so it needs no `id`):
 
 ```typescript
-{ event: "agent.repair", subtype, instructions: { kind: "continuation_prompt" | "stream_replay" } }
+{ event: "agent.repair", subtype, instructions: { kind: "continuation_prompt" | "stream_replay" | "tool_args_cut_off" } }
+{ event: "agent.repair", subtype: "volume_cluster", batchCount, callCount, blocksInBatch, budget, outcomeMix }  // Class D, no instructions
 { event: "agent.degrade", reason, subtype? }
 { event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
 ```
@@ -476,7 +477,7 @@ Decisions taken with their follow-up trigger. Not blockers — listed so the rat
 1. **Per-conversation repair budget.** Current design budgets per-turn. Per-conversation would catch "this conversation keeps repairing" without an extra signal but risks one bad model burning budget across many turns. Wire if telemetry shows the same conversation repairing on most turns.
 2. **`repair_attempts` column on `messages`.** Today the design persists only the final degraded reply plus successful intermediate iterations. A JSONB column would let the failure-reflector query historically by SQL. In the interim the `agent.repair` / `agent.degrade` structured logs (see [Telemetry](#telemetry-confirmed)) carry the same forensic data — the reflector can join logs to events by `conversationId` without an extra column. Wire when SQL access becomes necessary.
 3. **Per-provider Class C rate counter with paging threshold.** A per-provider counter (`agent.classC.rate{provider}`) with a threshold ("rate > 10% over 1h → page") would surface a degraded provider before the bill. Wire when there's a metrics sink to attach to.
-4. **Per-adapter `decodeRefusal` hook for OpenAI-compat.** OpenAI-compat refusals degrade through the empty-content path in v1 (see [Class C](#class-c-model-misbehavior-confirmed)). Wire a permissive regex-default hook when telemetry shows the wasted continuation-prompt budget is a real cost driver.
+4. **Per-adapter `decodeRefusal` hook for OpenAI-compat.** OpenAI-compat refusals that don't take an OpenAI shape are not detected in v1, and an empty one degrades through the empty-content path (see [Class C](#class-c-model-misbehavior-confirmed)). Wire a permissive regex-default hook when telemetry shows the wasted continuation-prompt budget is a real cost driver.
 5. **Telemetry-driven degraded → cooldown escalation.** Today repeated `degraded` events on the same conversation surface in telemetry but never escalate. A threshold ("5 degrades within 10 minutes → enter cooldown") would treat chronic in-loop failure as equivalent to a Class B failure for circuit-breaker purposes. Wire when telemetry shows real conversations stuck in repeat-degrade loops.
 6. **An `invariant` cause class.** Fail derives `causeClass` from the failure kind ([turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds)): `A` for `provider_unavailable` and `timed_out`, `B` for `bad_request`, `auth` and `billing`, `bug` for `internal`. A history-invariant violation fails as `internal`, so `invariant` is never sent. Wire a kind for it when the failure-reflector wants it separated from `bug`.
 
