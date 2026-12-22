@@ -13,7 +13,7 @@ TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/s
 | Type check | tsc --noEmit | Separate from build — run in CI and as watch process |
 | HTTP | `node:http` + oRPC + sirv | No framework: the UI server routes on raw `node:http`, serves the admin API through oRPC's node handler and the SPA through sirv — see [web-ui.md](web-ui.md) |
 | Connector RPC | connect-es (`@connectrpc/connect-node`) speaking gRPC over h2c; buf | The connector contract is two `.proto` files in `packages/connector-proto`, following [protobuf.md](../.agents/rules/protobuf.md); `buf generate` writes their protobuf-es types — see [connectors.md](connectors.md) |
-| Egress interception `[confirmed]` for `ctx.http` | mockttp | HTTPS-intercepting forward proxy for skill egress, in a child process of `cogmo serve`; the policy is Cogmo's — see [skills.md](skills.md#egress-proxy-proposed) |
+| Egress interception `[confirmed]` for `ctx.http` and container-tier workers | mockttp | HTTPS-intercepting forward proxy for skill egress, in a child process of `cogmo serve`; the policy is Cogmo's — see [skills.md](skills.md#egress-proxy-proposed) |
 | Validation | Zod v4 | 14x faster than v3, 78+ integrating libraries, ecosystem standard |
 | ORM | Drizzle | SQL-like query chains, TS-native schema, tiny (5KB) |
 | Migrations | drizzle-kit | Schema diffs → SQL files, comes with Drizzle |

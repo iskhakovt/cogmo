@@ -1,6 +1,6 @@
 /// <reference path="../../test/vitest.d.ts" />
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:https";
@@ -35,14 +35,16 @@ import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { hashLockfileContents } from "./deps.js";
+import { reapSkillVenvs } from "./deps-reaper.js";
 import { createContainerEgress } from "./egress/container-egress.js";
+import type { EgressSubject } from "./egress/credential.js";
 import { startEgressProxy } from "./egress/proxy.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl } from "./runner.js";
 import type { SkillEgressStore } from "./store/egress.js";
 import { DrizzleSkillStore } from "./store/index.js";
 import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
-import { runOnContainer } from "./worker-container/host.js";
+import { type RunOnContainerParams, runOnContainer } from "./worker-container/host.js";
 import { makeSandboxSchemaImporter } from "./worker-container/schema-import.js";
 
 function stubSecrets(): SecretsStore {
@@ -74,7 +76,9 @@ const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
  *   - A task runs under a uid of its own, writes only the paths the
  *     supervisor empties after it, and leaves the next task none of it. A
  *     worker whose wipe fails is discarded.
- *   - A worker behind the egress proxy has no way out but through it.
+ *   - A worker behind the egress proxy has no way out but through it, for its
+ *     install as for its task.
+ *   - The deps reaper can remove what a worker installed.
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
  * its rootless daemon; the main integration job leaves it unset, so this file
@@ -559,6 +563,25 @@ async def run(inputs, ctx):
     except OSError:
         return {"replaced": False}
     return {"replaced": True}
+`;
+
+/** `okpkg` 1.0, an empty pure-Python wheel, zipped with no compression. */
+const OKPKG_WHEEL = Buffer.from(
+  "UEsDBBQAAAAAAAAAIQAAAAAAAAAAAAAAAAARAAAAb2twa2cvX19pbml0X18ucHlQSwMEFAAAAAAAAAAhAOTDk/0vAAAALwAAABwAAABva3BrZy0xLjAuZGlzdC1pbmZvL01FVEFEQVRBTWV0YWRhdGEtVmVyc2lvbjogMi4xCk5hbWU6IG9rcGtnClZlcnNpb246IDEuMApQSwMEFAAAAAAAAAAhAHuDv8E7AAAAOwAAABkAAABva3BrZy0xLjAuZGlzdC1pbmZvL1dIRUVMV2hlZWwtVmVyc2lvbjogMS4wClJvb3QtSXMtUHVyZWxpYjogdHJ1ZQpUYWc6IHB5My1ub25lLWFueQpQSwMEFAAAAAAAAAAhAD6Uc9wHAQAABwEAABoAAABva3BrZy0xLjAuZGlzdC1pbmZvL1JFQ09SRG9rcGtnL19faW5pdF9fLnB5LHNoYTI1Nj00N0RFUXBqOEhCU2EtX1RJbVctNUpDZXVRZVJrbTVOTXBKV1pHM2hTdUZVLDAKb2twa2ctMS4wLmRpc3QtaW5mby9NRVRBREFUQSxzaGEyNTY9aU5EaGl1d1lRRDNreDZRbHlVazMtMEhabGVEbGZ2SXdQa3AxbFkweVhfWSw0Nwpva3BrZy0xLjAuZGlzdC1pbmZvL1dIRUVMLHNoYTI1Nj1KQ1ZYOXo4Vi1qczJhVjVxbVFSMkUzZmlDcy1ZdTN2UE85MWNDQm1PMUpNLDU5Cm9rcGtnLTEuMC5kaXN0LWluZm8vUkVDT1JELCwKUEsBAhQDFAAAAAAAAAAhAAAAAAAAAAAAAAAAABEAAAAAAAAAAAAAAIABAAAAAG9rcGtnL19faW5pdF9fLnB5UEsBAhQDFAAAAAAAAAAhAOTDk/0vAAAALwAAABwAAAAAAAAAAAAAAIABLwAAAG9rcGtnLTEuMC5kaXN0LWluZm8vTUVUQURBVEFQSwECFAMUAAAAAAAAACEAe4O/wTsAAAA7AAAAGQAAAAAAAAAAAAAAgAGYAAAAb2twa2ctMS4wLmRpc3QtaW5mby9XSEVFTFBLAQIUAxQAAAAAAAAAIQA+lHPcBwEAAAcBAAAaAAAAAAAAAAAAAACAAQoBAABva3BrZy0xLjAuZGlzdC1pbmZvL1JFQ09SRFBLBQYAAAAABAAEABgBAABJAgAAAAA=",
+  "base64",
+);
+/** What an upstream serves as a package index, by path. */
+const PACKAGE_INDEX: ReadonlyMap<string, string | Buffer> = new Map<string, string | Buffer>([
+  ["/simple/okpkg/", '<a href="/okpkg-1.0-py3-none-any.whl">okpkg-1.0-py3-none-any.whl</a>'],
+  ["/okpkg-1.0-py3-none-any.whl", OKPKG_WHEEL],
+]);
+
+const IMPORT_OKPKG_BODY = `
+import importlib.metadata as md
+import okpkg
+
+async def run(inputs, ctx):
+    return {"version": md.version("okpkg")}
 `;
 
 const IDNA_HOST_BODY = `
@@ -1181,6 +1204,51 @@ class Input(BaseModel):
     }
   }, 180_000);
 
+  it("the reaper removes a venv a worker installed", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    const lockfile = { hash: hashLockfileContents(IDNA_LOCKFILE), contents: IDNA_LOCKFILE };
+    const run = randomUUID();
+    try {
+      const installed = await runOnContainer({
+        taskId: run,
+        run: { id: run, key: run },
+        skillName: "idna-host",
+        body: IDNA_HOST_BODY,
+        inputs: {},
+        deps: { lockfileHash: lockfile.hash, lockfileContents: lockfile.contents },
+        networked: false,
+        wallClockS: 60,
+        image: SKILLS_IMAGE,
+        sandbox,
+        depsCacheVolumeName,
+        ctxHandler: { handle: async () => ok(null) },
+        dispatch: async () => ({ kind: "send" }),
+      });
+      expect(installed).toMatchObject({ ok: true, output: { version: "3.10" } });
+
+      const reap = (reachableHashes: ReadonlySet<string>) =>
+        // `-mtime +-1` holds for any age, so the grace window hides nothing.
+        reapSkillVenvs({
+          sandbox,
+          image: SKILLS_IMAGE,
+          depsCacheVolumeName,
+          reachableHashes,
+          graceDays: -1,
+        });
+      expect((await reap(new Set([lockfile.hash])))._unsafeUnwrap().reapedHashes).toEqual([]);
+      expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([
+        expect.stringMatching(new RegExp(`^${lockfile.hash}-py3\\.\\d+$`)),
+      ]);
+      // Gone, not only listed.
+      expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([]);
+    } finally {
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
+    }
+  }, 180_000);
+
   it("a worker behind the egress proxy has it as its one way out", async () => {
     // Not under `tmpdir()`: a socket's path has to fit a Unix address.
     const dir = await mkdtemp("/tmp/cogmo-eg-");
@@ -1190,8 +1258,10 @@ class Input(BaseModel):
         generateCACertificate({ subject: { commonName: "egress test" } }),
         generateCACertificate({ subject: { commonName: "upstream.test" } }),
       ]);
-      const upstream = createServer({ key: served.key, cert: served.cert }, (_request, response) =>
-        response.end("hello"),
+      const upstream = createServer({ key: served.key, cert: served.cert }, (request, response) =>
+        response
+          .setHeader("content-type", "text/html")
+          .end(PACKAGE_INDEX.get(request.url ?? "") ?? "hello"),
       );
       upstream.listen(0, "127.0.0.1");
       await once(upstream, "listening");
@@ -1201,6 +1271,7 @@ class Input(BaseModel):
       const origin = `upstream.test:${address.port}`;
 
       const credentialKey = new Uint8Array(32).fill(7);
+      const admitted: EgressSubject[] = [];
       const socketPath = join(dir, "proxy.sock");
       const egressProxy = await startEgressProxy({
         socketPath,
@@ -1213,13 +1284,16 @@ class Input(BaseModel):
           refused: async () => undefined,
           shadowed: async () => undefined,
         },
-        admit: async (subject) => ({
-          kind: "admitted",
-          subject,
-          allow: [origin],
-          limits: "container_run",
-          shadow: false,
-        }),
+        admit: async (subject) => {
+          admitted.push(subject);
+          return {
+            kind: "admitted",
+            subject,
+            allow: [origin],
+            limits: "container_run",
+            shadow: false,
+          };
+        },
         gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
         tunnel: {
           limits: everyLimits({ responseBytes: 1024 * 1024, connectionMs: 30_000 }),
@@ -1252,28 +1326,43 @@ class Input(BaseModel):
       const secretsStore = stubSecrets();
       vi.mocked(secretsStore.getSecret).mockResolvedValue(JSON.stringify(ca));
       const run = randomUUID();
-
-      const outcome = await runOnContainer({
+      const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+      closers.push(async () => {
+        await docker
+          .getVolume(depsCacheVolumeName)
+          .remove()
+          .catch(() => {});
+      });
+      const lockfileContents = [
+        `--index-url https://${origin}/simple/`,
+        `okpkg==1.0 --hash=sha256:${createHash("sha256").update(OKPKG_WHEEL).digest("hex")}`,
+        "",
+      ].join("\n");
+      const egress = createContainerEgress({
+        socketPath,
+        credentialKey,
+        store,
+        bundle: { runInTx: tx, secretsStore, dir: join(socketDir, "egress-ca") },
+      });
+      const params: RunOnContainerParams = {
         taskId: run,
         run: { id: run, key: run },
         skillName: "ways-out",
         body: WAYS_OUT_BODY,
         inputs: { origin },
+        deps: { lockfileHash: hashLockfileContents(lockfileContents), lockfileContents },
+        depsCacheVolumeName,
         networked: true,
         wallClockS: 60,
         image: SKILLS_IMAGE,
         sandbox: client,
-        egress: createContainerEgress({
-          socketPath,
-          credentialKey,
-          store,
-          bundle: { runInTx: tx, secretsStore, dir: join(socketDir, "egress-ca") },
-        }),
+        egress,
         ctxHandler: { handle: async () => ok(null) },
         dispatch: async () => ({ kind: "send" }),
-      });
+      };
 
-      expect(outcome).toMatchObject({
+      const outcome = await runOnContainer(params);
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({
         ok: true,
         output: {
           interfaces: ["lo"],
@@ -1284,6 +1373,22 @@ class Input(BaseModel):
           uncredentialed: [407, "credential_missing"],
           proxied: [200, "hello"],
         },
+      });
+      // The install's requests came under its own credential, then the task's.
+      expect(new Set(admitted.map((subject) => subject.class))).toEqual(
+        new Set(["populate", "run"]),
+      );
+
+      // Installed already, it needs no proxy, and another worker finds it so.
+      const offline = await runOnContainer({
+        ...params,
+        body: IMPORT_OKPKG_BODY,
+        networked: false,
+        egress: { ...egress, healthy: async () => false },
+      });
+      expect(offline, JSON.stringify(offline)).toMatchObject({
+        ok: true,
+        output: { version: "1.0" },
       });
     } finally {
       for (const close of closers.reverse()) await close();

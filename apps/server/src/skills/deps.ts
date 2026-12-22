@@ -11,7 +11,7 @@ import {
 } from "../sandbox/index.js";
 import { abortable } from "../util/abortable.js";
 import { loggableError } from "../util/loggable-error.js";
-import { redactEgressCredentials } from "./egress/credential.js";
+import type { EgressGrant } from "./egress/container-egress.js";
 import { readSkillFile, type SkillsRepo } from "./skill-files.js";
 
 const log = logger.child({ component: "skills.deps" });
@@ -465,11 +465,8 @@ export interface EnsureVenvPopulatedOptions {
   timeoutMs?: number;
   /** Aborting it disposes the populate's exec. */
   signal?: AbortSignal;
-  /**
-   * The install's proxy variables, in the exec's own environment. Without
-   * them, it needs the session's network.
-   */
-  proxyEnv?: Readonly<Record<string, string>>;
+  /** The install's way out, in the exec's own environment. Without it, it needs the session's network. */
+  egress?: EgressGrant;
 }
 
 /**
@@ -481,10 +478,17 @@ const PROXIED_UV_ENV = { UV_CONCURRENT_DOWNLOADS: "8" } as const;
 /** Exits 0 when the venv the populate script would make is published already. */
 const VENV_READY_SCRIPT = `PY_ABI=$(${PYTHON_ABI_TAG_COMMAND}) && [ -f "${DEPS_CACHE_VOLUME_TARGET}/$1-$PY_ABI/.ready" ]`;
 
-/** Whether the lockfile's venv is there, so that a populate would install nothing. */
-export async function isVenvReady(session: SandboxSession, lockfileHash: string): Promise<boolean> {
-  const { exitCode } = await session.exec(
-    ["sh", "-c", VENV_READY_SCRIPT, "venv-ready", lockfileHash],
+/**
+ * Whether the lockfile's venv is there, so that a populate would install
+ * nothing. Asked with the populate's own `wrapArgv`: another uid may be
+ * refused a directory the volume's owner can read.
+ */
+export async function isVenvReady(
+  opts: Pick<EnsureVenvPopulatedOptions, "session" | "lockfileHash" | "wrapArgv">,
+): Promise<boolean> {
+  const argv = ["sh", "-c", VENV_READY_SCRIPT, "venv-ready", opts.lockfileHash];
+  const { exitCode } = await opts.session.exec(
+    opts.wrapArgv === undefined ? argv : opts.wrapArgv(argv),
     DEPENDENCY_EXEC_OPTIONS,
   );
   return exitCode === 0;
@@ -530,7 +534,7 @@ export async function ensureVenvPopulated(
         ...DEPENDENCY_EXEC_OPTIONS,
         env: {
           ...DEPENDENCY_EXEC_OPTIONS.env,
-          ...(opts.proxyEnv && { ...PROXIED_UV_ENV, ...opts.proxyEnv }),
+          ...(opts.egress && { ...PROXIED_UV_ENV, ...opts.egress.proxyEnv }),
         },
         attachStdin: true,
         timeoutMs,
@@ -587,10 +591,10 @@ export async function ensureVenvPopulated(
     return err({ kind: "transport_failed", message: `stream error: ${streamError.message}` });
   }
   if (exitCode !== 0) {
+    const stderr = stderrChunks.join("").trim();
     return err({
       kind: "populate_failed",
-      message:
-        redactEgressCredentials(stderrChunks.join("").trim()) || `uv pip sync exited ${exitCode}`,
+      message: (opts.egress?.mask.text(stderr) ?? stderr) || `uv pip sync exited ${exitCode}`,
     });
   }
   return ok(undefined);

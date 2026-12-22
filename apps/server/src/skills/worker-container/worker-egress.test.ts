@@ -1,5 +1,5 @@
 import { PassThrough } from "node:stream";
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
@@ -8,9 +8,15 @@ import { fakeExecHandle } from "../../test/coding-fixtures.js";
 import { sendingGate } from "../../test/factories.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
-import { mintEgressCredential, proxyAuthorization, proxyUrl } from "../egress/credential.js";
+import {
+  egressMask,
+  mintEgressCredential,
+  proxyAuthorization,
+  proxyUrl,
+} from "../egress/credential.js";
 import type { TaskResult } from "../protocol.js";
 import { SUPERVISOR_PROTOCOL_VERSION, TaskInvokeSchema } from "../protocol.js";
+import { asTaskUser } from "./task-isolation.js";
 import { ContainerSkillWorker, type InvokeParams } from "./worker.js";
 
 /** A worker behind the egress proxy (design/skills.md → Egress proxy → One path). */
@@ -30,11 +36,13 @@ const envOf = (subjectClass: "run" | "populate") => ({
   HTTPS_PROXY: proxyUrl(credentialOf(subjectClass), 3128),
 });
 /** Every way a process can write the credential down. */
-const FORMS = (["run", "populate"] as const).flatMap((subjectClass) => {
-  const url = new URL(proxyUrl(credentialOf(subjectClass), 3128));
-  const basic = proxyAuthorization(credentialOf(subjectClass)).replace("Basic ", "");
-  return [credentialOf(subjectClass), url.password, basic];
-});
+const FORMS = [
+  credentialOf("run"),
+  new URL(proxyUrl(credentialOf("run"), 3128)).password,
+  proxyAuthorization(credentialOf("run")).replace("Basic ", ""),
+];
+
+const INSTALL_PASSWORD = new URL(proxyUrl(credentialOf("populate"), 3128)).password;
 
 let sandbox: ReturnType<typeof mock<SandboxClient>>;
 let session: ReturnType<typeof mock<SandboxSession>>;
@@ -80,9 +88,14 @@ beforeEach(() => {
   sandbox = mock<SandboxClient>();
   sandbox.create.mockResolvedValue(session);
   egress = mock<ContainerEgress>();
-  egress.session.mockResolvedValue({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 });
+  egress.session.mockResolvedValue(
+    ok({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 }),
+  );
   egress.healthy.mockResolvedValue(true);
-  egress.proxyEnv.mockImplementation((subject) => envOf(subject.class));
+  egress.grant.mockImplementation((subject) => ({
+    proxyEnv: envOf(subject.class),
+    mask: egressMask(credentialOf(subject.class)),
+  }));
 });
 
 async function leased(
@@ -144,9 +157,9 @@ describe("a worker's session", () => {
   });
 
   it("is not created when it cannot have a way out", async () => {
-    egress.session.mockRejectedValue(new Error("no CA yet"));
+    egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
 
-    await expect(leased()).rejects.toThrow("no CA yet");
+    await expect(leased()).rejects.toThrow("no way out: no_active_ca");
     expect(sandbox.create).not.toHaveBeenCalled();
   });
 
@@ -184,10 +197,20 @@ describe("a task's credentials", () => {
       UV_CONCURRENT_DOWNLOADS: "8",
       ...envOf("populate"),
     });
-    expect(egress.proxyEnv.mock.calls.map(([subject]) => subject)).toEqual([
+    expect(egress.grant.mock.calls.map(([subject]) => subject)).toEqual([
       { class: "populate", runId: RUN },
       { class: "run", runId: RUN },
     ]);
+  });
+
+  it("reach an install that runs as the volume's owner, behind its wrapper", async () => {
+    const worker = await leased();
+    await worker.invoke(params({ deps: DEPS }));
+
+    const [cmd, opts] = expectDefined(populates()[0], "the install");
+    expect(cmd).toEqual(asTaskUser(cmd.slice(cmd.indexOf("sh"))));
+    expect(opts).not.toHaveProperty("user");
+    expect(opts?.env).toMatchObject(envOf("populate"));
   });
 
   it("are in no container environment and no command line", async () => {
@@ -225,7 +248,8 @@ describe("a task's credentials", () => {
     "are masked in the log of its stderr, cut between two reads (%#)",
     async (form) => {
       const lines = captureLogLines("debug");
-      await leased();
+      const worker = await leased();
+      await worker.invoke(params());
 
       stderr.write(`proxy is ${form.slice(0, 50)}`);
       stderr.write(`${form.slice(50)}, sorry\n`);
@@ -235,14 +259,97 @@ describe("a task's credentials", () => {
     },
   );
 
+  it("are masked in the last lines of the task before", async () => {
+    const lines = captureLogLines("debug");
+    const late = "run.late";
+    egress.grant.mockReturnValueOnce({ proxyEnv: {}, mask: egressMask(late) });
+    const worker = await leased();
+    await worker.invoke(params());
+    await worker.invoke(params());
+
+    stderr.write(`${late} then ${FORMS[0]}\n`);
+    await vi.waitFor(() =>
+      expect(lines().map(({ msg }) => msg)).toContain(
+        "[egress credential] then [egress credential]",
+      ),
+    );
+  });
+
   it("are masked in a failed install's message", async () => {
-    populate = { exitCode: 1, stderr: `error: proxy ${FORMS[4]} refused` };
+    populate = { exitCode: 1, stderr: `error: proxy ${INSTALL_PASSWORD} refused` };
     const worker = await leased();
 
     expect(await worker.invoke(params({ deps: DEPS }))).toMatchObject({
       errorKind: "dependency_unavailable",
       error: "skill_venv_populate_failed: error: proxy [egress credential] refused",
     });
+  });
+});
+
+describe("with the proxy off", () => {
+  const [form = ""] = FORMS;
+
+  it("nothing a task reports or an install prints is masked", async () => {
+    const worker = await leased({});
+    result = { ok: true, output: { [form]: form } };
+    expect(await worker.invoke(params())).toMatchObject({ output: { [form]: form } });
+    result = { ok: false, errorKind: "skill_raised", error: form };
+    expect(await worker.invoke(params())).toMatchObject({ error: form });
+
+    populate = { exitCode: 1, stderr: form };
+    expect(await worker.invoke(params({ deps: DEPS }))).toMatchObject({
+      errorKind: "dependency_unavailable",
+      error: `skill_venv_populate_failed: ${form}`,
+    });
+  });
+
+  it("its stderr is logged as it is read, whatever its length", async () => {
+    const lines = captureLogLines("debug");
+    await leased({});
+    const text = `${form}\n${"x".repeat(70_000)}`;
+
+    stderr.write(`${text}\n`);
+
+    await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain(text));
+  });
+});
+
+describe("the worker's stderr behind the proxy", () => {
+  it.each([
+    ["with its end in one read", (line: string) => [`${line}\n`]],
+    ["over several reads", (line: string) => [line.slice(0, 60_000), line.slice(60_000), "\n"]],
+  ])("drops a line over 64 Ki characters %s, and logs the next", async (_name, reads) => {
+    const lines = captureLogLines("debug");
+    await leased();
+    const longest = "y".repeat(64 * 1024);
+
+    for (const read of reads("x".repeat(64 * 1024 + 1))) stderr.write(read);
+    stderr.write(`${longest}\nnext\n`);
+
+    await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain("next"));
+    const logged = lines().map(({ msg }) => String(msg));
+    expect(logged.filter((msg) => msg.includes("x".repeat(100)))).toEqual([]);
+    expect(logged).toContain(longest);
+  });
+});
+
+describe("an install the proxy dies under", () => {
+  it("ends as egress_unavailable, with what the install said", async () => {
+    egress.healthy.mockResolvedValueOnce(true).mockResolvedValue(false);
+    populate = { exitCode: 1, stderr: `connection refused by ${INSTALL_PASSWORD}` };
+    const worker = await leased();
+    const dispatch = sendingGate();
+
+    expect(await worker.invoke(params({ networked: false, deps: DEPS, dispatch }))).toEqual({
+      ok: false,
+      errorKind: "egress_unavailable",
+      error:
+        "the egress proxy is not answering; the install ended with: " +
+        "skill_venv_populate_failed: connection refused by [egress credential]",
+      workerReusable: false,
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
   });
 });
 
@@ -280,6 +387,15 @@ describe("a task while the proxy is not answering", () => {
     const worker = await leased();
 
     expect((await worker.invoke(params(needs))).ok).toBe(true);
+  });
+
+  it("looks for its dependencies as the install would, as the volume's owner", async () => {
+    venvReady(true);
+    const worker = await leased();
+    await worker.invoke(params({ networked: false, deps: DEPS }));
+
+    const [cmd] = expectDefined(session.exec.mock.calls[0], "the check");
+    expect(cmd).toEqual(asTaskUser(cmd.slice(cmd.indexOf("sh"))));
   });
 
   it("is not dispatched when the installed dependencies cannot be checked", async () => {
