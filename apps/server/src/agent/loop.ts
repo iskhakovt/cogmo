@@ -481,7 +481,12 @@ async function runOne(
         const runHandler = (): Promise<ToolOutcome> => {
           const callCtx: ToolCallContext | undefined =
             turnKey !== undefined && spec.durable === true
-              ? { idempotencyKey: toolCallKey(turnKey, stepKey, spec, block), signal, turnId }
+              ? {
+                  idempotencyKey: toolCallKey(turnKey, stepKey, spec, block),
+                  signal,
+                  turnId,
+                  attempt: null,
+                }
               : undefined;
           return spec.handler(block.input as Record<string, unknown>, service, callCtx);
         };

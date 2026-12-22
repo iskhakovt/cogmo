@@ -573,12 +573,18 @@ export interface SweepTurnRowsArgs {
 /**
  * What a sweep deleted: the terminal turns whose child rows went, the
  * `reply_deliveries` rows it deleted on either path, and how many of those
- * were still `owed`, each a reply lost to its session.
+ * were still `owed`, each a reply lost to its session. The object counts are
+ * absent from a result recorded without them: the stray generated objects
+ * deleted, the turns kept because a read, a listing or a delete failed or ran
+ * out of time, and the turns kept because the run's time for objects was spent.
  */
 export interface TurnRetentionSweep {
   turns: number;
   deliveries: number;
   lostDeliveries: number;
+  objects?: number;
+  objectTurnsFailed?: number;
+  objectTurnsWaiting?: number;
 }
 
 /** The retention sweep's one activity (design/turn-workflow.md → Retention). */

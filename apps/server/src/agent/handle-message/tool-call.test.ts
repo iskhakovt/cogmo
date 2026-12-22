@@ -169,7 +169,7 @@ describe("toolCall", () => {
     expect(offered).toEqual([offers]);
   });
 
-  it("runs the handler with the call's key, signal and turn, and settles it under its lease", async () => {
+  it("runs the handler with the call's key, signal, turn and attempt, and settles it under its lease", async () => {
     const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
     const controller = new AbortController();
 
@@ -178,7 +178,11 @@ describe("toolCall", () => {
     const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
     const ctx = expectDefined(run.mock.calls[0]?.[1], "context");
     expect(ctx.idempotencyKey).toMatch(new RegExp(`^${turn.inboundIds[0]}:i1:p0:[0-9a-f]{16}$`));
-    expect(ctx).toMatchObject({ signal: controller.signal, turnId });
+    expect(ctx).toMatchObject({
+      signal: controller.signal,
+      turnId,
+      attempt: { iteration: 1, position: 0, lease: 11 },
+    });
     expect(await row(turnId)).toMatchObject({
       status: "settled",
       lease: 11,
