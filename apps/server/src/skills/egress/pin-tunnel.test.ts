@@ -248,6 +248,21 @@ describe("the pin tunnel", () => {
     }
   });
 
+  it("stops opening a connection whose ticket is settled", async () => {
+    const { port, seen } = await upstream((socket) => socket.end("ok"));
+    const answer = Promise.withResolvers<string[]>();
+    const resolve = vi.fn(() => answer.promise);
+    const t = await tunnel({ resolve });
+    const ticket = t.issue("run");
+    const got = connectVia(ticket.proxyUrl, `api.test:${port}`);
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalled());
+    ticket.settle();
+    answer.resolve([LOCAL]);
+
+    expect((await got).text).toBe("");
+    expect(seen).toEqual([]);
+  });
+
   it("resets a connection that passes the byte cap", async () => {
     const { port } = await upstream((socket) => socket.write(Buffer.alloc(1_001, "x")));
     const t = await tunnel();

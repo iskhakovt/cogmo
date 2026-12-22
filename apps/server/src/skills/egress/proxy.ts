@@ -1,5 +1,5 @@
 import type { CompletedRequest } from "mockttp";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
@@ -70,6 +70,14 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   const inFlight = new Map<string, InFlight>();
   let gate: Gate | null = null;
 
+  const complete = async (rowId: string, completion: EgressCompletion) => {
+    try {
+      await options.audit.complete(rowId, completion);
+    } catch (e) {
+      log.error({ err: loggableError(e) }, "completing an egress audit row failed");
+    }
+  };
+
   /** Completes a request's row, once, from the tunnel's record of its connection. */
   const settle = (
     id: string,
@@ -79,11 +87,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     if (flight === undefined) return null;
     inFlight.delete(id);
     const { end, responseBytes } = flight.ticket.settle();
-    options.audit
-      .complete(flight.rowId, { ...completion(end), responseBytes })
-      .catch((e: unknown) => {
-        log.error({ err: loggableError(e) }, "completing an egress audit row failed");
-      });
+    void complete(flight.rowId, { ...completion(end), responseBytes });
     return end;
   };
 
@@ -113,7 +117,15 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
             } as const)),
           status,
         }));
-        return ended?.kind === "refused" ? ended.reason : "upstream_error";
+        return match(ended)
+          .returnType<EgressRefusalReason>()
+          .with({ kind: "refused" }, ({ reason }) => reason)
+          .with(
+            null,
+            { kind: P.union("open", "closed", "timeout", "too_large") },
+            () => "upstream_error",
+          )
+          .exhaustive();
       },
     });
     await server
@@ -200,7 +212,7 @@ async function judge(
         exchange.ticket = options.tunnel.issue(known.class);
         options.inFlight.set(request.id, { rowId, ticket: exchange.ticket });
         const headers = { ...request.headers };
-        delete headers["keep-alive"];
+        for (const name of ["keep-alive", "proxy-authorization"]) delete headers[name];
         return { url, headers: { ...headers, connection: "close" } };
       })
       .exhaustive();

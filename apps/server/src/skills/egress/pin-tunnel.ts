@@ -54,7 +54,7 @@ export interface TunnelRecord {
 export interface TunnelTicket {
   /** The proxy URL that spends it. */
   readonly proxyUrl: string;
-  /** Voids it if unspent, and tells what became of its connection. */
+  /** Voids it, or stops its connection if still being opened; tells what became of it. */
   settle(): TunnelRecord;
 }
 
@@ -66,6 +66,8 @@ export interface PinTunnel {
 /** An unspent or open ticket's side of the tunnel. */
 interface Passage extends TunnelRecord {
   class: EgressClass;
+  /** Aborted once nobody waits for the connection to open. */
+  opening: AbortController;
 }
 
 export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunnel> {
@@ -106,12 +108,12 @@ export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunn
     port: number;
   }): Promise<void> {
     const { passage, client, head, host, port } = args;
+    const { opening } = passage;
     const limits = options.limits[passage.class];
     const life: { upstream: Socket | null } = { upstream: null };
-    const over = new AbortController();
     const cut = (end: TunnelEnd) => {
       if (passage.end.kind === "open") passage.end = end;
-      over.abort();
+      opening.abort();
       if (life.upstream !== null) reset(life.upstream);
       reset(client);
     };
@@ -119,7 +121,7 @@ export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunn
     client.once("close", () => {
       clearTimeout(timer);
       if (passage.end.kind === "open") passage.end = { kind: "closed" };
-      over.abort();
+      opening.abort();
       life.upstream?.destroy();
     });
 
@@ -133,13 +135,13 @@ export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunn
       client.end(rawRefusal(reason));
     };
     const addresses = await checkedAddresses(host);
-    if (client.destroyed) return;
+    if (opening.signal.aborted) return void client.destroy();
     if (addresses.isErr()) return refuse(addresses.error);
     const upstream = await connectToFirst(
       addresses.value,
       port,
       options.connectTimeoutMs,
-      over.signal,
+      opening.signal,
     );
     if (upstream === null) return client.destroyed ? undefined : refuse("upstream_error");
     if (client.destroyed) {
@@ -173,12 +175,18 @@ export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunn
   return {
     issue: (subjectClass) => {
       const ticket = randomBytes(32).toString("base64url");
-      const passage: Passage = { class: subjectClass, responseBytes: 0, end: { kind: "open" } };
+      const passage: Passage = {
+        class: subjectClass,
+        opening: new AbortController(),
+        responseBytes: 0,
+        end: { kind: "open" },
+      };
       unspent.set(ticket, passage);
       return {
         proxyUrl: `http://egress:${ticket}@127.0.0.1:${port}`,
         settle: () => {
           unspent.delete(ticket);
+          passage.opening.abort();
           return { responseBytes: passage.responseBytes, end: passage.end };
         },
       };

@@ -91,9 +91,14 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
   http2.on("connection", (socket: Duplex) => socket.destroy());
 
   const { credentialKey, limits } = options;
-  /** The TCP connection under a socket mockttp layered on it. */
+  // Node hides the header lines past its count from the policy and still obeys
+  // them; their size stays bounded.
+  Reflect.set(http, "maxHeadersCount", 0);
+
   const open = new Set<Socket>();
-  const tunnels = new WeakSet<Duplex>();
+  /** The subject each open tunnel's `CONNECT` was admitted for, by its connection. */
+  const tunnels = new WeakMap<Socket, EgressSubject>();
+  const used = new WeakSet<Duplex>();
   const holders = new Map<string, Set<Socket>>();
   const deadlines = new WeakMap<Socket, NodeJS.Timeout>();
 
@@ -153,6 +158,33 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
       return { kind: "refuse", reason: "upstream_error", subject: null };
     });
 
+  /** Inside a tunnel its `CONNECT` was judged, and a second credential is one too many. */
+  const judgedRequest = async (request: IncomingMessage): Promise<Verdict> => {
+    const subject = tunnelOf(request.socket);
+    if (subject === undefined) return judged(request, null);
+    return headerValues(request, "proxy-authorization").length === 0
+      ? { kind: "pass", subject }
+      : { kind: "refuse", reason: "credential_missing", subject: null };
+  };
+
+  const tunnelOf = (socket: Duplex): EgressSubject | undefined => {
+    const connection = connectionUnder(socket);
+    return connection === null ? undefined : tunnels.get(connection);
+  };
+
+  /**
+   * Whether `socket` carries its first request. A connection has one: a reply
+   * to a pipelined second could land inside the first one's.
+   */
+  const isFirst = (socket: Duplex): boolean => {
+    if (used.has(socket)) {
+      socket.destroy();
+      return false;
+    }
+    used.add(socket);
+    return true;
+  };
+
   const refuse = async (
     socket: Duplex,
     { reason, subject }: Pick<Extract<Verdict, { kind: "refuse" }>, "reason" | "subject">,
@@ -161,9 +193,11 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     if (subject === null || reason === "credential_missing") {
       log.debug("egress request refused: no valid credential");
     } else {
-      await options.refused({ subject, target, reason }).catch((e: unknown) => {
+      try {
+        await options.refused({ subject, target, reason });
+      } catch (e) {
         log.error({ err: loggableError(e) }, "recording a refused egress request failed");
-      });
+      }
     }
     socket.end(rawRefusal(reason));
   };
@@ -173,14 +207,19 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     const authority = request.url ?? "";
     const host = hostOfAuthority(authority);
     socket.on("error", () => socket.destroy());
+    if (used.has(socket) || tunnelOf(socket) !== undefined) {
+      socket.destroy();
+      return;
+    }
     void judged(request, host ?? "").then((verdict) =>
       match(verdict)
         .with({ kind: "refuse" }, (refusal) =>
           refuse(socket, refusal, { method: "CONNECT", origin: host ?? "", path: "" }),
         )
-        .with({ kind: "pass" }, () => {
-          if (socket.destroyed) return;
-          tunnels.add(socket);
+        .with({ kind: "pass" }, ({ subject }) => {
+          const connection = connectionUnder(socket);
+          if (connection === null || connection.destroyed) return;
+          tunnels.set(connection, subject);
           inner(...args);
         })
         .exhaustive(),
@@ -189,17 +228,12 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
 
   for (const event of ["request", "checkContinue", "checkExpectation"]) {
     replaceListeners<[IncomingMessage, ServerResponse]>(http, event, (inner, request, response) => {
+      const { socket } = request;
+      if (!isFirst(socket)) return;
       const exchange: EgressExchange = { ticket: null };
       guardResponse(request, response, exchange, options.failed);
       const handle = () => currentExchange.run(exchange, () => inner(request, response));
-      // Inside a tunnel the `CONNECT` was judged, and the policy judges each request.
-      const socket = request.socket;
-      const inTunnel = socket instanceof TLSSocket || tunnels.has(socket);
-      if (inTunnel && headerValues(request, "proxy-authorization").length === 0) {
-        handle();
-        return;
-      }
-      void judged(request, null).then((verdict) =>
+      void judgedRequest(request).then((verdict) =>
         match(verdict)
           // Before mockttp reads the body, so an unauthenticated one is never held.
           .with({ kind: "refuse" }, (refusal) => refuse(socket, refusal, targetOf(request)))
@@ -214,7 +248,8 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     "upgrade",
     (_inner, request, socket) => {
       socket.on("error", () => socket.destroy());
-      void judged(request, null).then((verdict) =>
+      if (!isFirst(socket)) return;
+      void judgedRequest(request).then((verdict) =>
         refuse(
           socket,
           match(verdict)
@@ -321,7 +356,8 @@ function connectionUnder(socket: Duplex): Socket | null {
  * with a plain close, which reads as the end of a close-delimited body, so the
  * connection is reset instead. With nothing sent yet it answers a bare status
  * and the error's text, so the refusal's own reply goes out in their place.
- * An upstream's response loses the reason header, which is the proxy's to give.
+ * An upstream's response loses the reason header, which is the proxy's to give,
+ * and closes its connection, which carries one request.
  */
 function guardResponse(
   request: IncomingMessage,
@@ -346,7 +382,7 @@ function guardResponse(
     // Only mockttp's own failures come with a status message and no header list.
     const [, message, headers] = args;
     if (typeof message !== "string" || headers !== undefined) {
-      const sent = exchange.ticket === null ? args : args.map(withoutReason);
+      const sent = exchange.ticket === null ? args : args.map(asClosing);
       return Reflect.apply(writeHead, response, sent);
     }
     const reply = refusalReply(fail());
@@ -355,9 +391,11 @@ function guardResponse(
   };
 }
 
-/** `arg` without the reason header, when it is a flat header list. */
-function withoutReason(arg: unknown): unknown {
+const DROPPED_HEADERS = new Set([EGRESS_REASON_HEADER, "connection", "keep-alive"]);
+
+/** `arg` with the headers a forwarded response goes out with, when it is a flat header list. */
+function asClosing(arg: unknown): unknown {
   if (!Array.isArray(arg)) return arg;
-  const isReason = (at: number) => String(arg[at]).toLowerCase() === EGRESS_REASON_HEADER;
-  return arg.filter((_value, at) => !isReason(at - (at % 2)));
+  const isDropped = (at: number) => DROPPED_HEADERS.has(String(arg[at]).toLowerCase());
+  return [...arg.filter((_value, at) => !isDropped(at - (at % 2))), "Connection", "close"];
 }

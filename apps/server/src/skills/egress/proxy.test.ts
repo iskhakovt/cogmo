@@ -122,7 +122,11 @@ function answer(request: IncomingMessage, response: import("node:http").ServerRe
       response.writeHead(302, { location: "http://private.test/" }).end();
     } else if (path === "/forged") {
       response
-        .writeHead(200, { "X-Cogmo-Egress": "blocked_address", "x-real": "kept" })
+        .writeHead(200, {
+          "X-Cogmo-Egress": "blocked_address",
+          "x-real": "kept",
+          connection: "keep-alive",
+        })
         .end("real");
     } else if (path === "/stream") {
       // Close-delimited: no length and no chunking, so only a reset marks a cut.
@@ -371,6 +375,13 @@ describe("forwarding", () => {
     expect(got).toContain("hello");
   });
 
+  it("closes a forwarded response's connection, whatever its upstream says", async () => {
+    const got = await send(`http://upstream.test:${plainPort}/forged`);
+
+    expect(got.headers.connection).toBe("close");
+    expect(got.headers["keep-alive"]).toBeUndefined();
+  });
+
   it("opens one upstream connection per request", async () => {
     const { Agent } = await import("node:http");
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
@@ -470,6 +481,17 @@ describe("the credential", () => {
     expect(plain.text).toContain("407");
     expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("407") });
     expect(resolved).toEqual([]);
+  });
+
+  it("refuses a credential repeated inside a tunnel, so no upstream is sent it", async () => {
+    const tls = await tlsOver(await openTunnel(`upstream.test:${tlsPort}`), "upstream.test");
+    const got = await exchange(
+      tls,
+      `GET / HTTP/1.1\r\nhost: upstream.test:${tlsPort}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
+    );
+
+    expect(got).toContain("x-cogmo-egress: credential_missing");
+    expect(seen.requests).toEqual([]);
   });
 
   it("refuses a run that is no longer in flight, and records it", async () => {
@@ -617,6 +639,17 @@ describe("limits", () => {
     expect(seen.requests).toEqual([]);
   });
 
+  it("refuses a body over the cap whose length follows thousands of headers", async () => {
+    const filler = Array.from({ length: 2_500 }, () => "a:\r\n").join("");
+    const head = `POST http://upstream.test:${plainPort}/ HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\nproxy-authorization: ${AUTH}\r\n${filler}content-length: ${EGRESS_REQUEST_CAP_BYTES + 1}\r\n\r\n`;
+    const got = await raw(
+      Buffer.concat([Buffer.from(head), Buffer.alloc(EGRESS_REQUEST_CAP_BYTES + 1, "b")]),
+    );
+
+    expect(got.text).toContain("x-cogmo-egress: too_large");
+    expect(seen.requests).toEqual([]);
+  });
+
   it("resets a close-delimited response that passes the cap", async () => {
     const got = await raw(
       `GET http://upstream.test:${plainPort}/stream HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
@@ -756,6 +789,39 @@ describe("protocols", () => {
     expect(rows).toEqual([]);
   });
 
+  it("refuses an upgrade inside a tunnel for the tunnel's run", async () => {
+    const tls = await tlsOver(await openTunnel(`upstream.test:${tlsPort}`), "upstream.test");
+    const got = await exchange(
+      tls,
+      `GET /ws HTTP/1.1\r\nhost: upstream.test:${tlsPort}\r\nconnection: upgrade\r\nupgrade: websocket\r\n\r\n`,
+    );
+
+    expect(got).toContain("x-cogmo-egress: not_http");
+    expect(rows).toEqual([expect.objectContaining({ refused: "not_http" })]);
+  });
+
+  it("drops a connection that pipelines, so no reply lands inside another", async () => {
+    const head = `host: upstream.test:${plainPort}\r\n`;
+    const first = `GET http://upstream.test:${plainPort}/hang HTTP/1.1\r\n${head}proxy-authorization: ${AUTH}\r\n\r\n`;
+    for (const second of [
+      `GET http://upstream.test:${plainPort}/ HTTP/1.1\r\n${head}\r\n`,
+      `CONNECT upstream.test:${tlsPort} HTTP/1.1\r\n${head}\r\n`,
+      `GET http://upstream.test:${plainPort}/ HTTP/1.1\r\n${head}connection: upgrade\r\nupgrade: websocket\r\n\r\n`,
+    ]) {
+      expect((await raw(first + second)).text).toBe("");
+    }
+  });
+
+  it("drops a tunnel inside a tunnel", async () => {
+    const tls = await tlsOver(await openTunnel(`upstream.test:${tlsPort}`), "upstream.test");
+    const got = await exchange(
+      tls,
+      `CONNECT upstream.test:${tlsPort} HTTP/1.1\r\nhost: x\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
+    );
+
+    expect(got).toBe("");
+  });
+
   it("refuses a direct request, which names no destination of its own", async () => {
     const got = await raw("GET / HTTP/1.1\r\nhost: upstream.test\r\n\r\n");
 
@@ -836,6 +902,29 @@ describe("failing closed", () => {
     const [first, ...more] = addresses.filter((address) => address !== null);
     expect(first).toMatchObject({ address: "127.0.0.1" });
     for (const address of more) expect(address).toMatchObject({ address: "127.0.0.1" });
+  });
+
+  it("leaves nothing listening when it cannot start", async () => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    const taken = startEgressProxy({
+      port: proxy.port,
+      ca,
+      credentialKey: KEY,
+      audit,
+      admit,
+      gate: { connections: 4, connectionsPerCredential: 4, unauthenticatedMs: 400 },
+      tunnel: {
+        limits: { run: { responseBytes: 1, connectionMs: 1 } },
+        dnsTimeoutMs: 1,
+        connectTimeoutMs: 1,
+      },
+    });
+    await expect(taken).rejects.toMatchObject({ code: "EADDRINUSE" });
+    const opened = listen.mock.contexts.filter((server) => server instanceof Server);
+    listen.mockRestore();
+
+    expect(opened.length).toBeGreaterThan(1);
+    expect(opened.filter((server) => server.listening)).toEqual([]);
   });
 
   it("refuses connections once closed", async () => {
