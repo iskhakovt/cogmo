@@ -383,7 +383,7 @@ There is no further grace: five failures in a row are the server's threshold, an
 | b | Visibility lags | A stall or a recovery late | Later by the lag. Residual: a store that answers but has stopped indexing reads as no stall. |
 | c | No worker polls the task queue | Nothing: a task never started neither fails nor times out | Not this check's: `serve` exits when its worker fails. |
 | d | A workflow task that hangs or outruns its timeout | `category=WorkflowTaskTimedOut` | Counted after five in a row. |
-| e | A second workflow stalls while the first warns | Both, in the count | The log line is written at a verdict change only. Residual: the second is named once the entry passes and warns again; the query above lists every one. |
+| e | A second workflow stalls while the first warns, or the first's listing failed | Both, in the count | The log line is written at a verdict change only. Residual: a workflow it didn't name is named once the entry passes and warns again; the query above lists every one. |
 | f | A workflow is terminated or times out while its attribute is set | Nothing: the closed run isn't running | — |
 | g | A restart of cogmo | Nothing until the first read | `pass` until then, and a stall still present warns on the next tick. |
 

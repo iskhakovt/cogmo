@@ -22,8 +22,7 @@ export type StalledWorkflows =
   | {
       readonly kind: "reported";
       readonly count: number;
-      /** A few of them, for the verdict's log line. */
-      /** Null when the workflows were counted but could not be listed. */
+      /** A few of them, for the verdict's log line; null when they could not be listed. */
       readonly sample: ReadonlyArray<StalledWorkflow> | null;
     }
   /** The server doesn't report failing workflow tasks, so a count would be 0 whatever stalls. */
