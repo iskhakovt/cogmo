@@ -6,6 +6,7 @@ import { createEgressAudit } from "./audit-store.js";
 import { mintEgressCredential } from "./credential.js";
 import { IssuedSecrets } from "./issued-secrets.js";
 
+const KEY = new Uint8Array(32).fill(1);
 const subject = { class: "run", runId: "r1" } as const;
 const target = { method: "POST", origin: "https://api.test", path: "/key/send" };
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
@@ -16,7 +17,11 @@ function setup(inTx: Transactor = runInTx) {
   const issued = new IssuedSecrets();
   issued.open("r1");
   issued.issue("r1", "key");
-  return { store, issued, audit: createEgressAudit({ runInTx: inTx, store, issued }) };
+  return {
+    store,
+    issued,
+    audit: createEgressAudit({ runInTx: inTx, store, issued, credentialKey: KEY }),
+  };
 }
 
 const row = (requestBytes: number) => ({
@@ -34,6 +39,27 @@ describe("createEgressAudit", () => {
 
     expect(await audit.begin({ subject, target, requestBytes: 4 })).toBe("row");
     expect(store.beginEgress).toHaveBeenCalledWith(expect.anything(), row(4));
+  });
+
+  it("masks the run's credential in its path, and the secret beside it", async () => {
+    const { store, audit } = setup();
+    const credential = mintEgressCredential(KEY, subject);
+    // Begins as an encoded credential does, and is not one.
+    const lookalike = Buffer.from(`{"tags":["run.report.${"a".repeat(70)}"]}`).toString(
+      "base64url",
+    );
+
+    await audit.refused({
+      subject,
+      target: { ...target, path: `/${credential}-key/${lookalike}-key` },
+      reason: "host_not_allowed",
+    });
+
+    expect(store.insertEndedEgress).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ path: `/[egress credential]-{{raw}}/${lookalike}-{{raw}}` }),
+      expect.anything(),
+    );
   });
 
   it("redacts by what the run holds at the call, though its transaction starts after it ended", async () => {
@@ -62,7 +88,7 @@ describe("createEgressAudit", () => {
     const { store, audit } = setup();
     const registerSessionId = "0190a5f0-0000-7000-8000-000000000001";
     const register = { class: "verify_code", registerSessionId } as const;
-    const credential = mintEgressCredential(new Uint8Array(32), register);
+    const credential = mintEgressCredential(KEY, register);
 
     await audit.shadowed({
       subject: register,

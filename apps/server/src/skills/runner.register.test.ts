@@ -4609,8 +4609,8 @@ async def run(inputs, ctx):
     it("creates no session that lacks its egress socket", async () => {
       const h = sessionHarness();
       const { runner, containers } = await proxiedRunner(h);
-      const { egressSocket: _none, ...session } = await containers.session();
-      containers.session.mockResolvedValue(session as WorkerEgressSession);
+      const { egressSocket: _none, ...session } = (await containers.session())._unsafeUnwrap();
+      containers.session.mockResolvedValue(ok(session as WorkerEgressSession));
       await pushTested();
 
       const result = await runner.register({ branch: "skill/echo", origin: OWNER });

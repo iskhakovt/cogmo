@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   credentialOfAuthorization,
   credentialOfTags,
+  egressMask,
   mintEgressCredential,
   proxyAuthorization,
   proxyUrl,
-  redactEgressCredentials,
   verifyEgressCredential,
 } from "./credential.js";
 
@@ -13,8 +13,6 @@ const KEY = new Uint8Array(32).fill(1);
 const RUN = "0190a5f0-0000-7000-8000-000000000001";
 const OTHER = "0190a5f0-0000-7000-8000-000000000002";
 const minted = mintEgressCredential(KEY, { class: "run", runId: RUN });
-const REGISTER_CODE = { class: "verify_code", registerSessionId: RUN } as const;
-const registerCode = mintEgressCredential(KEY, REGISTER_CODE);
 const mac = minted.slice(minted.lastIndexOf(".") + 1);
 
 const basic = (text: string) => `Basic ${Buffer.from(text).toString("base64")}`;
@@ -124,26 +122,125 @@ describe("proxyUrl", () => {
   });
 });
 
-describe("redactEgressCredentials", () => {
+const mask = egressMask(minted);
+
+describe("egressMask, on text", () => {
   it.each([
     ["the credential", minted],
-    ["an install's", mintEgressCredential(KEY, { class: "populate", runId: RUN })],
-    [
-      "a register's",
-      mintEgressCredential(KEY, { class: "verify_install", registerSessionId: RUN }),
-    ],
-    ["a register's, for code", registerCode],
-    ["a register's in a proxy URL", new URL(proxyUrl(registerCode, 3128)).password],
     ["a proxy URL's password", new URL(proxyUrl(minted, 3128)).password],
     ["an authorization's payload", proxyAuthorization(minted).slice("Basic ".length)],
   ])("masks %s wherever it is", (_name, form) => {
-    expect(redactEgressCredentials(`a ${form}, "${form}"`)).toBe(
-      'a [egress credential], "[egress credential]"',
+    expect(mask.text(`a ${form}, "${form}"`)).toBe('a [egress credential], "[egress credential]"');
+  });
+
+  it.each(["verify_install", "verify_code"] as const)("masks a register's, of %s", (own) => {
+    const credential = mintEgressCredential(KEY, { class: own, registerSessionId: RUN });
+    const url = proxyUrl(credential, 3128);
+
+    expect(egressMask(credential).text(`${credential} ${url}`)).toBe(
+      "[egress credential] http://metadata:[egress credential]@127.0.0.1:3128",
     );
+  });
+
+  const forms = [
+    minted,
+    new URL(proxyUrl(minted, 3128)).password,
+    proxyAuthorization(minted).slice("Basic ".length),
+  ];
+  const everyCharacter = (text: string) => text.replace(/./g, (c) => escaped(c));
+  const escaped = (c: string) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`;
+
+  it.each([
+    ["its reserved characters", encodeURIComponent],
+    ["its punctuation", (text: string) => text.replace(/[^a-z0-9]/gi, escaped)],
+    ["every character", everyCharacter],
+    ["every character, in capitals", (text: string) => everyCharacter(text).toUpperCase()],
+    ["every character twice", (text: string) => encodeURIComponent(everyCharacter(text))],
+    ["its first character", (text: string) => escaped(text.charAt(0)) + text.slice(1)],
+  ])("masks each form with %s percent-encoded", (_name, encode) => {
+    for (const form of forms) {
+      expect(mask.text(`/v1/${encode(form)}/x`)).toBe("/v1/[egress credential]/x");
+    }
+  });
+
+  it.each([
+    ["base64url JSON", Buffer.from('{"tags":["news","sport"]}').toString("base64url")],
+    ["a tag that begins like a class", Buffer.from('{"tags":["runner"]}').toString("base64url")],
+    ["a tag that begins as one", Buffer.from('{"tags":["run.report"]}').toString("base64url")],
+    [
+      "a tag as long as one",
+      Buffer.from(`{"tags":["run.report.${"a".repeat(73)}"]}`).toString("base64url"),
+    ],
+    ["another run's", mintEgressCredential(KEY, { class: "run", runId: OTHER })],
+    ["a user called metadata", Buffer.from("metadata:a-password").toString("base64")],
+  ])("leaves %s, and masks the one behind it", (_name, text) => {
+    expect(mask.text(`${text}-${minted}`)).toBe(`${text}-[egress credential]`);
+  });
+
+  it("masks two in a row, and leaves what follows one", () => {
+    for (const form of forms) {
+      expect(mask.text(`${form}-${form}-key.x`)).toBe(
+        "[egress credential]-[egress credential]-key.x",
+      );
+    }
   });
 
   it("leaves other text alone", () => {
     const text = `run.${RUN} metadata: {"tags":["run"]} ${Buffer.from("metal").toString("base64")}`;
-    expect(redactEgressCredentials(text)).toBe(text);
+    expect(mask.text(text)).toBe(text);
+  });
+});
+
+describe("egressMask, on JSON", () => {
+  it("masks every string and key, and keeps the rest as it was", () => {
+    const value = { a: [`x ${minted}`, 1, null, true, { [minted]: "b" }], c: "\\r\n\u2028" };
+
+    expect(mask.json(value)).toEqual({
+      a: ["x [egress credential]", 1, null, true, { "[egress credential]": "b" }],
+      c: "\\r\n\u2028",
+    });
+  });
+
+  it("keeps a control character whose JSON escape ends as a credential begins", () => {
+    const text = `\run.${RUN}.${mac}`;
+
+    expect(mask.json({ text })).toEqual({ text });
+  });
+
+  it("masks at any depth, with keys in order and `__proto__` a key", () => {
+    const deep = JSON.parse(`${"[".repeat(100_000)}"${minted}"${"]".repeat(100_000)}`);
+    let inner = mask.json(deep);
+    while (Array.isArray(inner)) inner = inner[0];
+    expect(inner).toBe("[egress credential]");
+
+    const text = `{"b":1,"__proto__":{"x":"y"},"a":2}`;
+    expect(JSON.stringify(mask.json(JSON.parse(text)))).toBe(text);
+  });
+
+  it("keeps every entry whose key it masks to a name already there", () => {
+    const value = {
+      "[egress credential]": 0,
+      [minted]: 1,
+      "[egress credential] (2)": 3,
+    };
+
+    expect(mask.json(value)).toEqual({
+      "[egress credential]": 0,
+      "[egress credential] (2)": 1,
+      "[egress credential] (2) (2)": 3,
+    });
+  });
+
+  it("puts every entry back in its place, containers between them", () => {
+    const value = [1, { a: [minted, [], {}], b: 2 }, "x", [[minted], 3], minted];
+    const masked = "[egress credential]";
+
+    expect(mask.json(value)).toEqual([
+      1,
+      { a: [masked, [], {}], b: 2 },
+      "x",
+      [[masked], 3],
+      masked,
+    ]);
   });
 });

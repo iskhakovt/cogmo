@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
-import { EGRESS_SESSION, proxyEnvOf, stubContainerEgress } from "../../test/container-egress.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
   BRIDGE_LISTENS,
   type ExecScript,
@@ -20,7 +20,7 @@ const FILES = {
 };
 /** The runtime interpreter, which `deps.test.ts` pins against the skills image. */
 const TEST_RUNNER = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.skill_tests"];
-const CODE_ENV = proxyEnvOf({
+const CODE_GRANT = grantOf({
   class: "verify_code",
   registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
 });
@@ -234,7 +234,7 @@ describe("makeSandboxSkillTests", () => {
   });
 
   it("runs behind the egress proxy with the code's credential, masked in what it quotes", async () => {
-    const url = CODE_ENV.HTTPS_PROXY ?? "";
+    const url = CODE_GRANT.proxyEnv.HTTPS_PROXY ?? "";
     const h = sessionHarness(
       BRIDGE_LISTENS,
       reply({
@@ -254,12 +254,12 @@ describe("makeSandboxSkillTests", () => {
       files: FILES,
       lockfile: null,
       resourceLimits: {},
-      proxyEnv: CODE_ENV,
+      grant: CODE_GRANT,
       signal: undefined,
     });
 
     expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
-    expect(h.envs).toEqual([undefined, CODE_ENV]);
+    expect(h.envs).toEqual([undefined, CODE_GRANT.proxyEnv]);
     expect(ran._unsafeUnwrapErr()).toEqual({
       kind: "failed",
       findings: [

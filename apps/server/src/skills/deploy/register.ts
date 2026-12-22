@@ -45,7 +45,7 @@ import {
 import { registerSchemas } from "./schemas.js";
 import {
   type RegisterEgress,
-  type RegisterProxyEnv,
+  type RegisterGrant,
   withRegisterEgress,
 } from "./with-register-egress.js";
 
@@ -329,7 +329,7 @@ async function checkInSessions(
   const { name, sha, manifest, body, testBody } = tip;
   const lockfileResult = await readManifestLockfile(deps.lockfileCompiler, repo, sha, manifest, {
     verifyFresh: true,
-    proxyEnv: egress.installEnv,
+    grant: egress.installGrant,
     ...(signal && { signal }),
   });
   if (lockfileResult.isErr()) return err(lockfileRejection(lockfileResult.error));
@@ -353,15 +353,15 @@ async function checkInSessions(
   const cpython = await checkRegisterCpython(
     deps.cpythonChecks,
     { name, gitSha: sha, manifest, body, testBody, lockfile },
-    { releaseVersion: deps.releaseVersion, proxyEnv: egress.installEnv, signal },
+    { releaseVersion: deps.releaseVersion, grant: egress.installGrant, signal },
   );
   if (cpython.isErr()) return err(cpythonRejection(cpython.error));
 
   const code = await egress.startCode();
   if (code.isErr()) return err(egressRejection(code.error));
-  const proxyEnv = code.value;
+  const grant = code.value;
 
-  const schemas = await resolveSchemas(deps, { manifest, body, lockfile, proxyEnv, signal });
+  const schemas = await resolveSchemas(deps, { manifest, body, lockfile, grant, signal });
   if (schemas.isErr()) return err({ ...schemas.error, name: manifest.name });
 
   // Compile the JSON Schemas BEFORE any filesystem / DB write. Without this,
@@ -386,7 +386,7 @@ async function checkInSessions(
         testBody === null ? null : await testFiles(repo, sha, { name, body, testBody, lockfile }),
       atMain: tip.atMain,
     },
-    { testRunner: cpython.value.testRunner, proxyEnv, signal },
+    { testRunner: cpython.value.testRunner, grant, signal },
   );
   if (tests.isErr()) return err(testsRejection(tests.error));
 
@@ -527,7 +527,7 @@ async function resolveSchemas(
     manifest: SkillManifest;
     body: string;
     lockfile: LockfileSnapshot | null;
-    proxyEnv: RegisterProxyEnv;
+    grant: RegisterGrant;
     signal: AbortSignal | undefined;
   },
 ): Promise<Result<SkillSchemas, Refused | Paused>> {
@@ -545,7 +545,7 @@ async function resolveSchemas(
           body: args.body,
           lockfile: args.lockfile,
           resources: manifest.resources,
-          proxyEnv: args.proxyEnv,
+          grant: args.grant,
         },
         args.signal,
       );

@@ -49,19 +49,22 @@ function runsOnPool(manifest: SkillManifest): boolean {
 
 /**
  * Where a run executes: the wasm isolate with the packages its child
- * installs, the warm pool, or a one-shot container.
+ * installs, the warm pool, or a one-shot container; `no_egress_ca` for a
+ * container run nothing can execute, since the egress proxy, its worker's one
+ * way out, has never started and so has no CA for the worker to trust.
  */
 export type SkillRuntime =
   | { kind: "wasm"; packages: WasmPackages }
   | { kind: "pool"; pool: ContainerWorkerPool }
-  | { kind: "one_shot"; sandbox: SessionSandbox };
+  | { kind: "one_shot"; sandbox: SessionSandbox }
+  | { kind: "no_egress_ca" };
 
 /**
  * A {@link SkillRuntime} before the wasm packages are resolved and the warm
  * pool is started.
  */
 export type RuntimePlan =
-  | Exclude<SkillRuntime, { kind: "wasm" } | { kind: "pool" }>
+  | Exclude<SkillRuntime, { kind: "wasm" } | { kind: "pool" } | { kind: "no_egress_ca" }>
   | { kind: "wasm" }
   | { kind: "pool"; sandbox: SessionSandbox };
 
@@ -145,6 +148,14 @@ export async function dispatchToRuntime(
       childrenDir: config.wasmChildrenDir,
       memoryMb: cached.manifest.resources?.memory_mb ?? DEFAULT_WASM_MEMORY_MB,
     });
+  }
+  if (runtime.kind === "no_egress_ca") {
+    return {
+      ok: false,
+      errorKind: "egress_unavailable",
+      error: "the egress proxy has no CA yet: cogmo serve mints it when it starts the proxy",
+      workerReusable: false,
+    };
   }
   const isolation = cached.manifest.isolation;
   // Invariant: skill.lockfileHash != null ⇒ cached.lockfile set.

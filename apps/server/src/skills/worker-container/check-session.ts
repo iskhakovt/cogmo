@@ -9,6 +9,7 @@ import {
   isLockfileContentRefusal,
   type LockfileSnapshot,
 } from "../deps.js";
+import type { EgressGrant } from "../egress/container-egress.js";
 import { CheckReplySchema, type CheckRequest, RUNTIME_PYTHON } from "../protocol.js";
 import { execForReply, type SkillsSessionHost, withOneShotSession } from "./one-shot-session.js";
 
@@ -38,7 +39,7 @@ export interface SandboxCpythonChecksOptions extends SkillsSessionHost {
  */
 export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): CpythonChecks {
   return {
-    async check({ body, testBody, dependencies, lockfile, proxyEnv, signal }) {
+    async check({ body, testBody, dependencies, lockfile, grant, signal }) {
       const depsCacheVolume: DepsCacheVolumeSpec | undefined =
         lockfile !== null && opts.depsCacheVolumeName !== undefined
           ? { volumeName: opts.depsCacheVolumeName }
@@ -56,7 +57,7 @@ export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): Cpy
           signal,
           unavailable,
           (session, { taskId, signal: running }) =>
-            populate(session, lockfile, { workerId: taskId, proxyEnv, signal: running }),
+            populate(session, lockfile, { workerId: taskId, grant, signal: running }),
         );
         if (installed.isErr()) return err(installed.error);
       }
@@ -82,7 +83,7 @@ export function makeSandboxCpythonChecks(opts: SandboxCpythonChecksOptions): Cpy
           if (populating !== null) {
             const populated = await populate(session, populating, {
               workerId: taskId,
-              proxyEnv,
+              grant,
               signal: running,
             });
             if (populated.isErr()) return err(populated.error);
@@ -107,18 +108,18 @@ async function populate(
   lockfile: LockfileSnapshot,
   opts: {
     workerId: string;
-    proxyEnv: Readonly<Record<string, string>> | undefined;
+    grant: EgressGrant | undefined;
     signal: AbortSignal | undefined;
   },
 ): Promise<Result<void, CpythonCheckError>> {
-  const { workerId, proxyEnv, signal } = opts;
+  const { workerId, grant, signal } = opts;
   const populated = await ensureVenvPopulated({
     session,
     lockfileHash: lockfile.hash,
     lockfileContents: lockfile.contents,
     workerId,
     timeoutMs: INSTALL_TIMEOUT_MS,
-    ...(proxyEnv && { proxyEnv }),
+    ...(grant && { egress: grant }),
     ...(signal && { signal }),
   });
   return populated.mapErr((e) =>

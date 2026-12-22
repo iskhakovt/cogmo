@@ -9,6 +9,7 @@ import {
   getMainSha,
   gitShow,
   isAncestor,
+  isGitDir,
   RefMovedError,
   revParse,
   updateRef,
@@ -117,6 +118,18 @@ describe("git-ops", () => {
         kind: "ref_not_found",
         ref: "refs/heads/missing",
       });
+    });
+  });
+
+  describe("isGitDir", () => {
+    it("accepts a git directory, and nothing merely inside or around one", async () => {
+      const { bare, work } = await makeRepos();
+      const inside = join(work, "nested");
+      await mkdir(inside);
+      expect(await isGitDir(bare)).toBe(true);
+      expect(await isGitDir(inside)).toBe(false);
+      expect(await isGitDir(join(work, "absent"))).toBe(false);
+      await rm(join(bare, ".."), { recursive: true, force: true });
     });
   });
 

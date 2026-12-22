@@ -13,7 +13,7 @@ import { mirrorMain } from "./mirror.js";
 import { deployRunAs, type SkillDeployOrigin } from "./origin.js";
 import { type RegisterResult, rejectedResult, targetSourceRejection } from "./register-result.js";
 import { frontmatterSchemas } from "./schemas.js";
-import { type RegisterProxyEnv, withRegisterEgress } from "./with-register-egress.js";
+import { type RegisterGrant, withRegisterEgress } from "./with-register-egress.js";
 
 /**
  * How long an approve waits on its lockfile compile: the compile's exec cap
@@ -50,11 +50,11 @@ function readLockfileByDeadline(
     }, APPROVE_COMPILE_TIMEOUT_MS);
   });
   const read = (
-    proxyEnv: RegisterProxyEnv,
+    grant: RegisterGrant,
   ): Promise<Result<LockfileSnapshot | null, ApproveLockfileError>> =>
     readManifestLockfile(deps.lockfileCompiler, repo, gitSha, manifest, {
       verifyFresh: true,
-      proxyEnv,
+      grant,
       signal: controller.signal,
     });
   // Without dependencies there is no compile, so nothing to give a way out.
@@ -65,7 +65,7 @@ function readLockfileByDeadline(
           deps.egress,
           { skillName: manifest.name, tipSha: gitSha },
           (message) => ({ kind: "egress_unavailable", message }),
-          ({ installEnv }) => read(installEnv),
+          ({ installGrant }) => read(installGrant),
         );
   return Promise.race([checked, timedOut]).finally(() => clearTimeout(timer));
 }

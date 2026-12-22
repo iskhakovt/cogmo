@@ -2,6 +2,7 @@ import { err, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { ResourceLimits } from "../../sandbox/index.js";
 import { DEFAULT_DEPENDENCY_SESSION_LIMITS, type LockfileSnapshot } from "../deps.js";
+import type { EgressGrant } from "../egress/container-egress.js";
 import { SchemaImportReplySchema } from "../protocol.js";
 import {
   type ImportedSchemas,
@@ -25,8 +26,8 @@ export interface ContainerSchemaImporter {
     resourceLimits: Partial<ResourceLimits>;
     /** The import's budget: the run's wall clock. */
     timeoutMs: number;
-    /** The import's proxy variables, in its exec's own environment. */
-    proxyEnv?: Readonly<Record<string, string>>;
+    /** The import's way out, in its exec's own environment. */
+    grant?: EgressGrant;
     signal?: AbortSignal;
   }): Promise<Result<ImportedSchemas, SchemaImportError>>;
 }
@@ -79,7 +80,7 @@ export function makeSandboxSchemaImporter(
             stdin: params.body,
             schema: SchemaImportReplySchema,
             timeoutMs: params.timeoutMs,
-            env: params.proxyEnv,
+            grant: params.grant,
             signal: running,
             label: "the import",
           });

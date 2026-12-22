@@ -485,7 +485,7 @@ export class SkillRunnerImpl implements SkillRunner {
                 lockfile: source.lockfile,
                 resourceLimits: mapManifestResourceLimits(source.resources),
                 timeoutMs: wallClockSOf("container", source.resources) * 1000,
-                ...(source.proxyEnv && { proxyEnv: source.proxyEnv }),
+                ...(source.grant && { grant: source.grant }),
                 ...(signal && { signal }),
               }),
           };

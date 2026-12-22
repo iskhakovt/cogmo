@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
-import { EGRESS_SESSION, proxyEnvOf, stubContainerEgress } from "../../test/container-egress.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
   BRIDGE_LISTENS,
   type ExecScript,
@@ -37,12 +37,12 @@ function checks(h: SessionHarness, depsCacheVolumeName: string | undefined) {
   });
 }
 
-const INSTALL_ENV = proxyEnvOf({
+const INSTALL_GRANT = grantOf({
   class: "verify_install",
   registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
 });
 /** An exec's, that runs uv through the proxy. */
-const PROXIED_UV = { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...INSTALL_ENV };
+const PROXIED_UV = { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...INSTALL_GRANT.proxyEnv };
 const BRIDGE = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"];
 
 /** How long past its creation each recorded session expires. */
@@ -427,7 +427,7 @@ describe("makeSandboxCpythonChecks", () => {
         testBody: null,
         dependencies: ["idna==3.10"],
         lockfile: LOCKFILE,
-        proxyEnv: INSTALL_ENV,
+        grant: INSTALL_GRANT,
         signal: undefined,
       });
 

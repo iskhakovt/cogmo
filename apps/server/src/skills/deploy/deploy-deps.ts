@@ -12,7 +12,7 @@ import type { SkillSourceCache } from "../source-cache.js";
 import type { SkillRunIdentity, SkillStore } from "../store/index.js";
 import type { SkillManifest } from "../types.js";
 import type { FillBuiltins, SkillSchemaImportError, WasmProbe } from "../worker-wasm/wasm.js";
-import type { RegisterProxyEnv } from "./with-register-egress.js";
+import type { RegisterGrant } from "./with-register-egress.js";
 
 /** What the deploy use cases (register, approve, rollback, enable) share. */
 export interface DeployDeps {
@@ -71,7 +71,7 @@ export interface DeployDeps {
             body: string;
             lockfile: LockfileSnapshot | null;
             resources: SkillManifest["resources"];
-            proxyEnv: RegisterProxyEnv;
+            grant: RegisterGrant;
           },
           signal?: AbortSignal,
         ): Promise<Result<ImportedSchemas, SchemaImportError>>;

@@ -157,7 +157,7 @@ export async function createSkillEgress(
             socketPath,
             ca,
             credentialKey,
-            audit: createEgressAudit({ runInTx, store, issued }),
+            audit: createEgressAudit({ runInTx, store, issued, credentialKey }),
             admit: (subject) => admitEgress({ runInTx, store, loadPolicy }, subject),
             timing: CHILD_TIMING,
             signal,

@@ -4,9 +4,10 @@ import type { EgressEnd, EgressRequestRow, SkillEgressStore } from "../store/egr
 import type { EgressAudit, EgressCompletion } from "./audit.js";
 import {
   type EgressSubject,
+  egressMask,
+  mintEgressCredential,
   REGISTER_EGRESS_CLASSES,
   RUN_EGRESS_CLASSES,
-  redactEgressCredentials,
 } from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
 import type { EgressTarget } from "./policy.js";
@@ -16,10 +17,22 @@ export interface EgressAuditDeps {
   runInTx: Transactor;
   store: Pick<SkillEgressStore, "beginEgress" | "completeEgress" | "insertEndedEgress">;
   issued: Pick<IssuedSecrets, "redact">;
+  credentialKey: Uint8Array;
 }
 
-/** The audit as `skill_egress` rows. */
-export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): EgressAudit {
+/**
+ * The audit as `skill_egress` rows. A container-tier skill chooses the path of
+ * its own requests and holds its session's credential, which the row then has
+ * masked: a method is one HTTP names, and a host's case is folded.
+ */
+export function createEgressAudit({
+  runInTx,
+  store,
+  issued,
+  credentialKey,
+}: EgressAuditDeps): EgressAudit {
+  const maskOf = (subject: EgressSubject) =>
+    egressMask(mintEgressCredential(credentialKey, subject));
   const rowOf = (
     subject: EgressSubject,
     { method, origin, path }: EgressTarget,
@@ -32,7 +45,7 @@ export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): 
         runId,
         method,
         origin,
-        path: issued.redact(runId, path),
+        path: issued.redact(runId, maskOf(subject).text(path)),
         requestBytes,
       }))
       // A register issues no secret to its sessions but their credential.
@@ -43,7 +56,7 @@ export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): 
           registerSessionId,
           method,
           origin,
-          path: redactEgressCredentials(path),
+          path: maskOf(subject).text(path),
           requestBytes,
         }),
       )

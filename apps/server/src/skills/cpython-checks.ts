@@ -1,5 +1,6 @@
 import type { Result } from "neverthrow";
 import type { LockfileSnapshot } from "./deps.js";
+import type { EgressGrant } from "./egress/container-egress.js";
 import type { CheckFinding } from "./protocol.js";
 import type { SkillSuppression } from "./types.js";
 
@@ -37,8 +38,8 @@ export interface CpythonChecks {
     dependencies: readonly string[];
     /** The lockfile those dependencies install from; null without dependencies. */
     lockfile: LockfileSnapshot | null;
-    /** The install's proxy variables; undefined where the deployment has no egress proxy. */
-    proxyEnv?: Readonly<Record<string, string>> | undefined;
+    /** The install's way out; undefined where the deployment has no egress proxy. */
+    grant?: EgressGrant | undefined;
     signal: AbortSignal | undefined;
   }): Promise<Result<CpythonCheckOutcome, CpythonCheckError>>;
 }

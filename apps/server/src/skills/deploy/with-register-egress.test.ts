@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
+import { grantOf } from "../../test/container-egress.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import type { RegisterEgressDeps } from "../egress/register-egress-down.js";
 import type { SkillEgressStore } from "../store/egress.js";
@@ -9,6 +10,8 @@ import { type RegisterEgress, withRegisterEgress } from "./with-register-egress.
 
 const ID = "0190a5f0-0000-7000-8000-000000000001";
 const TIP = { skillName: "echo", tipSha: "a".repeat(40) };
+const INSTALL_GRANT = grantOf({ class: "verify_install", registerSessionId: ID });
+const CODE_GRANT = grantOf({ class: "verify_code", registerSessionId: ID });
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 
 let store: MockProxy<SkillEgressStore>;
@@ -24,7 +27,9 @@ beforeEach(() => {
   containers = mock<ContainerEgress>();
   containers.activeCaGeneration.mockResolvedValue(1);
   containers.healthy.mockResolvedValue(true);
-  containers.proxyEnv.mockImplementation((subject) => ({ HTTPS_PROXY: subject.class }));
+  containers.grant.mockImplementation((subject) =>
+    subject.class === "verify_install" ? INSTALL_GRANT : CODE_GRANT,
+  );
   deps = { runInTx, store, containers };
 });
 
@@ -35,8 +40,8 @@ describe("withRegisterEgress", () => {
   it("gives each phase its own credential, and ends the session once the checks have", async () => {
     const seen: unknown[] = [];
 
-    const ran = await run(async ({ installEnv, startCode }) => {
-      seen.push(installEnv);
+    const ran = await run(async ({ installGrant, startCode }) => {
+      seen.push(installGrant);
       expect(store.startRegisterCode).not.toHaveBeenCalled();
       seen.push((await startCode())._unsafeUnwrap());
       expect(store.endRegisterSession).not.toHaveBeenCalled();
@@ -44,7 +49,7 @@ describe("withRegisterEgress", () => {
     });
 
     expect(ran._unsafeUnwrap()).toBe("passed");
-    expect(seen).toEqual([{ HTTPS_PROXY: "verify_install" }, { HTTPS_PROXY: "verify_code" }]);
+    expect(seen).toEqual([INSTALL_GRANT, CODE_GRANT]);
     expect(store.insertRegisterSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), TIP);
     expect(store.startRegisterCode).toHaveBeenCalledExactlyOnceWith(expect.anything(), ID);
     expect(store.endRegisterSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), ID);
@@ -117,7 +122,8 @@ describe("withRegisterEgress", () => {
       undefined,
       TIP,
       (detail) => detail,
-      async ({ installEnv, startCode }) => ok([installEnv, (await startCode())._unsafeUnwrap()]),
+      async ({ installGrant, startCode }) =>
+        ok([installGrant, (await startCode())._unsafeUnwrap()]),
     );
 
     expect(ran._unsafeUnwrap()).toEqual([undefined, undefined]);

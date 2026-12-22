@@ -173,13 +173,20 @@ export async function invokeSkill(
  * The runtime a run executes on: the wasm packages the skill needs (its
  * lockfile's, and the runtime's pydantic when it imports it), resolved by
  * the host, or the started warm pool. A lockfile whose packages
- * are unavailable rejects the invocation; a pool that can't start throws.
+ * are unavailable rejects the invocation; a pool that can't start throws. A
+ * container run no worker could be created for, because the egress proxy has no
+ * CA, goes on to its run row and fails there.
  */
 async function prepareRuntime(
   deps: Pick<InvokeDeps, "runtime" | "warmPool">,
   args: { name: string; plan: RuntimePlan; cached: SkillSourceCacheEntry },
 ): Promise<Result<SkillRuntime, SkillInvokeRejection>> {
   const { name, plan, cached } = args;
+  const egress = plan.kind === "wasm" ? undefined : deps.runtime.containerEgress;
+  // A CA once minted stays, so a worker created after this has one to trust.
+  if (egress !== undefined && (await egress.activeCaGeneration()) === null) {
+    return ok({ kind: "no_egress_ca" });
+  }
   return match(plan)
     .returnType<Promise<Result<SkillRuntime, SkillInvokeRejection>>>()
     .with({ kind: "wasm" }, async () =>

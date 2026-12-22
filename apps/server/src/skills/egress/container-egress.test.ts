@@ -37,7 +37,7 @@ describe("createContainerEgress", () => {
   it("gives a session the proxy's socket, the bundle and the variables that name it", async () => {
     store.listTrustedCas.mockResolvedValue([{ generation: 4, secretName: "s", status: "active" }]);
 
-    const session = await egress.session();
+    const session = (await egress.session())._unsafeUnwrap();
 
     expect(session).toEqual({
       egressSocket: {
@@ -54,7 +54,7 @@ describe("createContainerEgress", () => {
   });
 
   it("gives a session nothing before a proxy minted a CA", async () => {
-    await expect(egress.session()).rejects.toThrow("the egress proxy has no CA yet");
+    expect((await egress.session())._unsafeUnwrapErr()).toEqual({ kind: "no_active_ca" });
     expect(await egress.activeCaGeneration()).toBeNull();
   });
 
@@ -69,7 +69,7 @@ describe("createContainerEgress", () => {
     const subject = { class: "populate", runId: RUN } as const;
     const url = proxyUrl(mintEgressCredential(KEY, subject), 3128);
 
-    expect(egress.proxyEnv(subject)).toEqual({
+    expect(egress.grant(subject).proxyEnv).toEqual({
       HTTPS_PROXY: url,
       https_proxy: url,
       HTTP_PROXY: url,

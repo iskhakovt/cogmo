@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
-import { EGRESS_SESSION, proxyEnvOf, stubContainerEgress } from "../../test/container-egress.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
   BRIDGE_LISTENS,
   type ExecScript,
@@ -12,7 +12,7 @@ import { makeSandboxSchemaImporter } from "./schema-import.js";
 
 const VOLUME = "cogmo-skills-venvs";
 const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\n" };
-const CODE_ENV = proxyEnvOf({
+const CODE_GRANT = grantOf({
   class: "verify_code",
   registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
 });
@@ -196,7 +196,7 @@ describe("makeSandboxSchemaImporter", () => {
     const h = sessionHarness(BRIDGE_LISTENS, {
       stdout: `${JSON.stringify({
         type: "schemas",
-        inputs: { type: "object", properties: { p: { default: CODE_ENV.HTTPS_PROXY } } },
+        inputs: { type: "object", properties: { p: { default: CODE_GRANT.proxyEnv.HTTPS_PROXY } } },
         outputs: null,
       })}\n`,
       exitCode: 0,
@@ -213,11 +213,11 @@ describe("makeSandboxSchemaImporter", () => {
       lockfile: null,
       resourceLimits: {},
       timeoutMs: 60_000,
-      proxyEnv: CODE_ENV,
+      grant: CODE_GRANT,
     });
 
     expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
-    expect(h.envs).toEqual([undefined, CODE_ENV]);
+    expect(h.envs).toEqual([undefined, CODE_GRANT.proxyEnv]);
     expect(imported._unsafeUnwrap().inputs).toEqual({
       type: "object",
       properties: { p: { default: "http://metadata:[egress credential]@127.0.0.1:3128" } },

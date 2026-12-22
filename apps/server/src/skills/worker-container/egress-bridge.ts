@@ -1,4 +1,5 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
+import { match } from "ts-pattern";
 import type { SandboxSession, SessionSpec } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
@@ -18,14 +19,22 @@ const READY_BYTE = 1;
 /** The interpreter's start and a bind: well under a second on an idle host. */
 const LISTEN_TIMEOUT_MS = 10_000;
 
-/** Behind the egress proxy, loopback and the session's socket; without it, `unproxied`. */
+/**
+ * Behind the egress proxy, loopback and the session's socket; without it,
+ * `unproxied`. Errs with why a session behind the proxy has no way out.
+ */
 export async function sessionNetwork(
   egress: ContainerEgress | undefined,
   unproxied: SessionSpec["network"],
-): Promise<Pick<SessionSpec, "network" | "egressSocket" | "env">> {
-  if (egress === undefined) return { network: unproxied };
-  const { egressSocket, env } = await egress.session();
-  return { network: "none", egressSocket, env };
+): Promise<Result<Pick<SessionSpec, "network" | "egressSocket" | "env">, string>> {
+  if (egress === undefined) return ok({ network: unproxied });
+  return (await egress.session())
+    .map(({ egressSocket, env }) => ({ network: "none" as const, egressSocket, env }))
+    .mapErr((error) =>
+      match(error)
+        .with({ kind: "no_active_ca" }, () => "the egress proxy has no CA yet")
+        .exhaustive(),
+    );
 }
 
 /**

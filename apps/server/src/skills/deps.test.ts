@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { expectDefined } from "../test/assertions.js";
-import { EGRESS_SESSION, proxyEnvOf, stubContainerEgress } from "../test/container-egress.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../test/container-egress.js";
 import { failedStatement } from "../test/database-error.js";
 import { captureLogLines } from "../test/log-lines.js";
 import { repoRoot } from "../test/repo-root.js";
@@ -562,7 +562,7 @@ describe("makeSandboxLockfileCompiler", () => {
 });
 
 describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
-  const proxyEnv = proxyEnvOf({
+  const grant = grantOf({
     class: "verify_install",
     registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
   });
@@ -571,7 +571,7 @@ describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
       sandbox: h.sandbox,
       image: "cogmo-skills:test",
       egress: stubContainerEgress(),
-    }).compile(["idna==3.10"], { proxyEnv });
+    }).compile(["idna==3.10"], { grant });
 
   it("compiles in a session with no network, the credential in uv's environment alone", async () => {
     const h = sessionHarness(BRIDGE_LISTENS, { stdout: "idna==3.10\n", exitCode: 0 });
@@ -581,14 +581,14 @@ describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
     expect(h.execs[0]?.cmd).toEqual([RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"]);
     expect(h.envs).toEqual([
       undefined,
-      { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...proxyEnv },
+      { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...grant.proxyEnv },
     ]);
     expect(h.deleted).toBe(1);
   });
 
   it("masks the credential in what uv wrote", async () => {
     const h = sessionHarness(BRIDGE_LISTENS, {
-      stderr: `error: proxy ${proxyEnv.HTTPS_PROXY} refused\n`,
+      stderr: `error: proxy ${grant.proxyEnv.HTTPS_PROXY} refused\n`,
       exitCode: 2,
     });
 

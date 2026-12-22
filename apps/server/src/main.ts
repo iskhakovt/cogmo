@@ -9,7 +9,7 @@ import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js"
 import type { ModelCliDeps } from "./cli/model.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
 import type { SchedulesCliDeps } from "./cli/schedules.js";
-import type { SkillsCliDeps } from "./cli/skills.js";
+import type { EgressCheckCliDeps, SkillsCliDeps } from "./cli/skills.js";
 import type { TemporalCliDeps } from "./cli/temporal.js";
 import type { TurnControlCliDeps } from "./cli/turn.js";
 import { sendLogsTo } from "./logger.js";
@@ -79,7 +79,8 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
     (await import("./cli/image-provider.js")).imageProviderCli(CONSOLE_IO, loadCore),
   "image-model": async () =>
     (await import("./cli/image-model.js")).imageModelCli(CONSOLE_IO, loadCore),
-  skills: async () => (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps),
+  skills: async () =>
+    (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps, loadEgressCheckDeps),
   coding: async () => (await import("./cli/coding.js")).codingCli(CONSOLE_IO, loadCore),
   events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
   turn: async () =>
@@ -264,6 +265,21 @@ async function loadSkillsDeps(): Promise<SkillsCliDeps> {
     rotateEgressCa: () => rotateEgressCa(egressCaDeps(core)),
     close: cliSandbox.close,
   };
+}
+
+/**
+ * The database and the skills repo as they are: `bootstrapCore` would migrate
+ * the one and initialise the other, and this command writes nothing.
+ */
+async function loadEgressCheckDeps(): Promise<EgressCheckCliDeps> {
+  const { db, transactor } = await import("./db/index.js");
+  const { env } = await import("./env.js");
+  const { checkSkillsEgress } = await import("./skills/egress/check-skills-egress.js");
+  const { DrizzleSkillStore } = await import("./skills/store/index.js");
+  const runInTx = transactor(db);
+  const store = new DrizzleSkillStore();
+  const repoPath = env.COGMO_SKILLS_PATH;
+  return { checkEgress: () => checkSkillsEgress({ runInTx, store, repoPath }) };
 }
 
 async function loadMigrationDeps(): Promise<MigrationCliDeps> {

@@ -1,4 +1,4 @@
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { SandboxSession } from "../../sandbox/index.js";
@@ -23,15 +23,18 @@ afterEach(() => {
 
 describe("sessionNetwork", () => {
   it("is the egress socket alone behind the proxy, and the caller's network without one", async () => {
-    expect(await sessionNetwork(stubContainerEgress(), "bridge")).toEqual(EGRESS_SESSION);
-    expect(await sessionNetwork(undefined, "bridge")).toEqual({ network: "bridge" });
+    const proxied = await sessionNetwork(stubContainerEgress(), "bridge");
+    const unproxied = await sessionNetwork(undefined, "bridge");
+
+    expect(proxied._unsafeUnwrap()).toEqual(EGRESS_SESSION);
+    expect(unproxied._unsafeUnwrap()).toEqual({ network: "bridge" });
   });
 
-  it("rejects, rather than fall back, when the session could be given no way out", async () => {
+  it("errs, rather than fall back, when the session could be given no way out", async () => {
     const egress = stubContainerEgress();
-    egress.session.mockRejectedValue(new Error("no CA yet"));
+    egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
 
-    await expect(sessionNetwork(egress, "bridge")).rejects.toThrow("no CA yet");
+    expect((await sessionNetwork(egress, "bridge"))._unsafeUnwrapErr()).toContain("no CA yet");
   });
 });
 

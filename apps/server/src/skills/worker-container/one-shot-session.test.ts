@@ -8,7 +8,8 @@ import { failedStatement } from "../../test/database-error.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import { type ExecScript, fakeExec, sessionHarness } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
-import { mintEgressCredential, proxyUrl } from "../egress/credential.js";
+import type { EgressGrant } from "../egress/container-egress.js";
+import { egressMask, mintEgressCredential, proxyUrl } from "../egress/credential.js";
 import { execForReply, type OneShotSessionSpec, withOneShotSession } from "./one-shot-session.js";
 
 const SPEC: OneShotSessionSpec = {
@@ -39,17 +40,13 @@ function sessionPlaying(script: ExecScript) {
   return { session, sent };
 }
 
-function reply(
-  session: SandboxSession,
-  signal?: AbortSignal,
-  env?: Readonly<Record<string, string>>,
-) {
+function reply(session: SandboxSession, signal?: AbortSignal, grant?: EgressGrant) {
   return execForReply(session, {
     argv: ["python3", "-I", "-m", "cogmo_skills_runtime.check"],
     stdin: "the request",
     schema: ReplySchema,
     timeoutMs: 120_000,
-    env,
+    grant,
     signal,
     label: "the check runner",
   });
@@ -339,7 +336,10 @@ describe("execForReply", () => {
     const { session } = sessionPlaying({ stderr, exitCode: 1 });
 
     const { message } = (
-      await reply(session, undefined, { HTTPS_PROXY: proxyUrl(credential, 3128) })
+      await reply(session, undefined, {
+        proxyEnv: { HTTPS_PROXY: proxyUrl(credential, 3128) },
+        mask: egressMask(credential),
+      })
     )._unsafeUnwrapErr();
 
     expect(message).toContain("[egress credential]");

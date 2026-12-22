@@ -87,6 +87,7 @@ export async function executeRun(
         }),
       }),
     secretIssued: (value) => egress?.secretIssued(value),
+    egressMask: egress?.mask,
   });
 
   // What the runtime's gate answered, which decides the transition that

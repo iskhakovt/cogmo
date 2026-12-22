@@ -40,7 +40,7 @@ export function makeSandboxSkillTests(opts: SandboxSkillTestsOptions): SkillTest
   const volumeName = opts.depsCacheVolumeName;
   return {
     sharedVenv: volumeName !== undefined,
-    async run({ files, lockfile, resourceLimits, proxyEnv, signal }) {
+    async run({ files, lockfile, resourceLimits, grant, signal }) {
       if (lockfile !== null && volumeName === undefined) {
         throw new Error("skill tests: a lockfile needs the shared venv volume");
       }
@@ -64,7 +64,7 @@ export function makeSandboxSkillTests(opts: SandboxSkillTestsOptions): SkillTest
             stdin: JSON.stringify(request),
             schema: SkillTestsReplySchema,
             timeoutMs: TEST_TIMEOUT_MS,
-            env: proxyEnv,
+            grant,
             signal: running,
             label: "the test runner",
           });

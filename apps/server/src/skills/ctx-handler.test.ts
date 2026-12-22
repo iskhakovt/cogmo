@@ -12,7 +12,12 @@ import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
 import { DefaultCtxHandler } from "./ctx-handler.js";
 import { type CtxHttp, type DirectCtxHttpOptions, directCtxHttp } from "./ctx-http.js";
 import type { CtxFailure } from "./dispatcher.js";
-import { mintEgressCredential, proxyAuthorization } from "./egress/credential.js";
+import {
+  type EgressMask,
+  egressMask,
+  mintEgressCredential,
+  proxyAuthorization,
+} from "./egress/credential.js";
 import { parseManifest } from "./manifest.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -73,6 +78,7 @@ interface Deps {
   files: Service["files"];
   recordContextCall: DefaultCtxHandlerOptions["recordContextCall"];
   secretIssued: DefaultCtxHandlerOptions["secretIssued"];
+  egressMask: EgressMask | undefined;
 }
 
 function deps(overrides?: Partial<Deps>): Deps {
@@ -84,6 +90,7 @@ function deps(overrides?: Partial<Deps>): Deps {
     files: mockFilesService(),
     recordContextCall: vi.fn().mockResolvedValue(undefined),
     secretIssued: vi.fn(),
+    egressMask: undefined,
     ...overrides,
   };
 }
@@ -117,6 +124,7 @@ function handlerOver(m: SkillManifest, d: Deps, http: CtxHttp): DefaultCtxHandle
     runInTx: fakeRunInTx,
     service: { memory: d.memory, files: d.files },
     recordContextCall: d.recordContextCall,
+    egressMask: d.egressMask,
     now: () => "2026-01-01T00:00:00.000Z",
   });
 }
@@ -176,6 +184,49 @@ describe("DefaultCtxHandler", () => {
           target: "https://api.example.com/v1",
         }),
       );
+    });
+  });
+
+  describe("a call that names the run's egress credential", () => {
+    const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
+      class: "run",
+      runId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    const calls = async (d: Deps) => {
+      const h = makeHandler(manifest(), d);
+      await refusal(h.handle({ method: "files.read", args: { path: `/${credential}` } }));
+      await refusal(h.handle({ method: credential, args: {} }));
+    };
+    const rows = (d: Deps) =>
+      vi.mocked(d.recordContextCall).mock.calls.map(([{ method, target }]) => ({ method, target }));
+
+    it("has it masked in its audit row", async () => {
+      const d = deps({ egressMask: egressMask(credential) });
+      await calls(d);
+      expect(rows(d)).toEqual([
+        { method: "files.read", target: "/[egress credential]" },
+        { method: "[egress credential]", target: null },
+      ]);
+    });
+
+    it("has it masked in the log when the row cannot be written", async () => {
+      const warnings = captureLogLines("warn");
+      const recordContextCall = vi.fn().mockRejectedValue(new Error("down"));
+      await calls(deps({ egressMask: egressMask(credential), recordContextCall }));
+      expect(warnings().map(({ method }) => method)).toEqual(["files.read", "[egress credential]"]);
+    });
+
+    it("is recorded and logged as it is where the proxy is off", async () => {
+      const d = deps();
+      await calls(d);
+      expect(rows(d)).toEqual([
+        { method: "files.read", target: `/${credential}` },
+        { method: credential, target: null },
+      ]);
+      const infos = captureLogLines("info");
+      const args = { message: credential };
+      await served(makeHandler(manifest(), d).handle({ method: "log.info", args }));
+      expect(infos()).toEqual([expect.objectContaining({ msg: credential })]);
     });
   });
 
@@ -1498,7 +1549,7 @@ describe("DefaultCtxHandler", () => {
         runId: "0190a5f0-0000-7000-8000-000000000001",
       });
       const header = proxyAuthorization(credential);
-      const h = makeHandler(manifest(), deps());
+      const h = makeHandler(manifest(), deps({ egressMask: egressMask(credential) }));
       const infos = captureLogLines("info");
       await served(
         h.handle({

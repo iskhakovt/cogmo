@@ -375,8 +375,9 @@ export const env = createEnv({
     COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-deps-cache"),
     /**
      * Directory of the skills egress proxy's Unix socket, which only Cogmo's
-     * user may enter. Unset, there is no proxy and `ctx.http` sends its
-     * requests itself; set, it sends them through the proxy and nowhere else.
+     * user may enter. Unset, there is no proxy: `ctx.http` sends its requests
+     * itself, and container-tier workers have the bridge network. Set, the
+     * proxy is the one way out of both.
      * The same for `cogmo serve` and any `cogmo skills` command beside it
      * (design/skills.md → Egress proxy).
      */

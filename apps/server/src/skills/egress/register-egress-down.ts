@@ -13,7 +13,7 @@ export interface RegisterEgressDeps {
     | "endRegisterSession"
     | "getEgressRegisterSession"
   >;
-  containers: Pick<ContainerEgress, "activeCaGeneration" | "healthy" | "proxyEnv">;
+  containers: Pick<ContainerEgress, "activeCaGeneration" | "healthy" | "grant">;
 }
 
 /** What a register's credential speaks for. */

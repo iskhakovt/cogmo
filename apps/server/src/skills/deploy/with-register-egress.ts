@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import type { EgressGrant } from "../egress/container-egress.js";
 import { endRegisterSession } from "../egress/end-register-session.js";
 import {
   type RegisterEgressDeps,
@@ -8,18 +9,18 @@ import {
 import { startRegisterCode } from "../egress/start-register-code.js";
 import { startRegisterSession } from "../egress/start-register-session.js";
 
-/** Proxy variables for one exec in a session; undefined where the deployment has no egress proxy. */
-export type RegisterProxyEnv = Readonly<Record<string, string>> | undefined;
+/** One exec's way out of a session; undefined where the deployment has no egress proxy. */
+export type RegisterGrant = EgressGrant | undefined;
 
 /** The credentials of one register, each admitted in its own phase. */
 export interface RegisterEgress {
   /** The lockfile compile's and the install's. */
-  installEnv: RegisterProxyEnv;
+  installGrant: RegisterGrant;
   /**
    * Refuses the install's from here on, and resolves to the one of the
    * sessions that run the skill's code. Errs with why it could not.
    */
-  startCode(): Promise<Result<RegisterProxyEnv, string>>;
+  startCode(): Promise<Result<RegisterGrant, string>>;
 }
 
 /**
@@ -36,7 +37,7 @@ export async function withRegisterEgress<T, E>(
   checks: (egress: RegisterEgress) => Promise<Result<T, E>>,
 ): Promise<Result<T, E>> {
   if (deps === undefined) {
-    return checks({ installEnv: undefined, startCode: async () => ok(undefined) });
+    return checks({ installGrant: undefined, startCode: async () => ok(undefined) });
   }
   const started = await startRegisterSession(deps, tip);
   if (started.isErr()) return err(unavailable(started.error));
@@ -44,12 +45,12 @@ export async function withRegisterEgress<T, E>(
   let subject: RegisterEgressSubject = { class: "verify_install", registerSessionId };
   try {
     const checked = await checks({
-      installEnv: deps.containers.proxyEnv(subject),
+      installGrant: deps.containers.grant(subject),
       startCode: async () => {
         const moved = await startRegisterCode(deps, registerSessionId);
         return moved.map(() => {
           subject = { class: "verify_code", registerSessionId };
-          return deps.containers.proxyEnv(subject);
+          return deps.containers.grant(subject);
         });
       },
     });

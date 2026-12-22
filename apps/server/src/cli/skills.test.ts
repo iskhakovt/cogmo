@@ -5,7 +5,7 @@ import type { SkillRunAs, SkillRunServices } from "../skills/run-as.js";
 import type { SkillRunner } from "../skills/runner.js";
 import { captureIo, mockFilesService } from "../test/factories.js";
 import { type CliIo, runCli } from "./run.js";
-import { type SkillsCliDeps, skillsCli } from "./skills.js";
+import { type EgressCheckCliDeps, type SkillsCliDeps, skillsCli } from "./skills.js";
 
 function makeRunner(overrides: Partial<SkillRunner> = {}): SkillRunner {
   return mock<SkillRunner>({ listAll: vi.fn().mockResolvedValue([]), ...overrides });
@@ -27,9 +27,14 @@ function depsFor(runner: SkillRunner) {
   };
 }
 
+/** For the commands that must not load `egress-check`'s dependencies. */
+async function noEgressCheck(): Promise<EgressCheckCliDeps> {
+  throw new Error("egress-check's dependencies loaded");
+}
+
 function run(argv: readonly string[], deps: SkillsCliDeps, io: CliIo): Promise<number> {
   return runCli(
-    skillsCli(io, async () => deps),
+    skillsCli(io, async () => deps, noEgressCheck),
     argv,
     io,
   );
@@ -48,7 +53,7 @@ describe("skillsCli", () => {
     async (...argv) => {
       const { io, out, err } = captureIo();
       const loadDeps = vi.fn(async () => depsFor(makeRunner()));
-      const code = await runCli(skillsCli(io, loadDeps), argv, io);
+      const code = await runCli(skillsCli(io, loadDeps, noEgressCheck), argv, io);
       expect(code).toBe(0);
       expect(out.join("\n")).toMatch(/skills/);
       expect(err).toEqual([]);
@@ -112,7 +117,11 @@ describe("skillsCli", () => {
   it("rejects `run` with non-JSON inputs before loading dependencies", async () => {
     const { io, err } = captureIo();
     const loadDeps = vi.fn(async () => depsFor(makeRunner()));
-    const code = await runCli(skillsCli(io, loadDeps), ["run", "echo", "{not json"], io);
+    const code = await runCli(
+      skillsCli(io, loadDeps, noEgressCheck),
+      ["run", "echo", "{not json"],
+      io,
+    );
     expect(code).toBe(2);
     expect(err.join("\n")).toMatch(/invalid JSON inputs/);
     expect(loadDeps).not.toHaveBeenCalled();
@@ -515,5 +524,65 @@ describe("skillsCli", () => {
 
     expect(await run(["rotate-egress-ca"], deps, io)).toBe(1);
     expect(errors.join("\n")).toMatch(why);
+  });
+
+  describe("`egress-check`", () => {
+    /** Run it over `checked`; loading the runner's dependencies, with their sandbox, fails the test. */
+    async function check(checked: Awaited<ReturnType<EgressCheckCliDeps["checkEgress"]>>) {
+      const { io, out, err: errors } = captureIo();
+      const loadDeps = async () => {
+        throw new Error("the runner's dependencies loaded");
+      };
+      const cli = skillsCli(io, loadDeps, async () => ({ checkEgress: async () => checked }));
+      const code = await runCli(cli, ["egress-check"], io);
+      return { code, out: out.join("\n"), errors: errors.join("\n") };
+    }
+
+    it("exits 0 on findings, naming the skills that have some and what it cannot see", async () => {
+      const { code, out, errors } = await check(
+        ok([
+          { name: "offline", findings: ok([{ kind: "no_network_block" }]) },
+          { name: "quiet", findings: ok([]) },
+        ]),
+      );
+      expect(code).toBe(0);
+      expect(out).toMatch(/^offline\n {2}SKILL\.md: no `network:` block/);
+      expect(out).not.toContain("quiet");
+      expect(out).toContain("2 checked, 1 with findings, 0 unreadable");
+      expect(out).toMatch(/hosts built at run time and what a dependency does are not seen/);
+      expect(out).toMatch(
+        /Where COGMO_SKILLS_EGRESS_DIR is set, the egress proxy is the only way out/,
+      );
+      expect(errors).toBe("");
+    });
+
+    it.each([
+      [{ kind: "commit_not_found" }, /mail: not checked: its deployed commit is not in/],
+      [{ kind: "missing_file", file: "skill.py" }, /mail: not checked: .* has no skill\.py/],
+      [
+        { kind: "read_failed", detail: "git show failed:\nfatal: bad object" },
+        /mail: not checked: git show failed: fatal: bad object$/m,
+      ],
+      [{ kind: "invalid_manifest", issues: ["tier: bad"] }, /invalid SKILL\.md: tier: bad/],
+    ] as const)("exits 1 on a skill it could not read: %j", async (error, why) => {
+      const { code, out, errors } = await check(
+        ok([
+          { name: "mail", findings: err(error) },
+          { name: "offline", findings: ok([{ kind: "no_network_block" }]) },
+        ]),
+      );
+      expect(code).toBe(1);
+      expect(errors).toMatch(why);
+      expect(out).toContain("1 checked, 1 with findings, 1 unreadable");
+    });
+
+    it.each([
+      [{ kind: "repo_not_found", path: "/srv/skills" }, "no skills repo at /srv/skills"],
+      [{ kind: "layout_not_recorded" }, "the skills repo is not set up; start `cogmo serve` once"],
+    ] as const)("exits 1 when it cannot run: %j", async (error, why) => {
+      const { code, errors } = await check(err(error));
+      expect(code).toBe(1);
+      expect(errors).toBe(`egress-check failed: ${why}`);
+    });
   });
 });

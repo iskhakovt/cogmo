@@ -1258,18 +1258,12 @@ def main(inputs, ctx):
 `;
 
 describe("SkillRunnerImpl with the egress proxy", () => {
-  it.each([
-    ["the pool", ""],
-    ["a one-shot worker", "resources:\n  memory_mb: 1024\n"],
-  ])("gives %s's container no network", async (_name, resources) => {
-    const sandbox = mock<SandboxClient>();
-    sandbox.create.mockRejectedValue(new Error("no containers here"));
-    const containers = mock<ContainerEgress>();
-    containers.session.mockResolvedValue({
-      egressSocket: { targetPath: "/egress/proxy.sock", caBundlePath: "/ca.pem" },
-      env: {},
-      caGeneration: 1,
-    });
+  /** A runner behind the proxy, with a container skill `container-test` registered. */
+  async function containerRunner(
+    sandbox: SandboxClient,
+    containers: ContainerEgress,
+    resources: string,
+  ) {
     const egress = mock<RunEgress>({ containers });
     egress.open.mockReturnValue(mock<RunEgressSession>());
     const runner = await SkillRunnerImpl.create({
@@ -1288,6 +1282,47 @@ describe("SkillRunnerImpl with the egress proxy", () => {
       manifestSource: CONTAINER_MANIFEST.replace("inputs:", `${resources}inputs:`),
       body: CONTAINER_BODY,
     });
+    return runner;
+  }
+
+  const CONTAINERS = [
+    ["the pool", ""],
+    ["a one-shot worker", "resources:\n  memory_mb: 1024\n"],
+  ] as const;
+
+  it.each(CONTAINERS)(
+    "ends a run for %s before dispatch while there is no CA",
+    async (_name, resources) => {
+      const sandbox = mock<SandboxClient>();
+      const containers = mock<ContainerEgress>();
+      containers.activeCaGeneration.mockResolvedValue(null);
+      containers.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+      const runner = await containerRunner(sandbox, containers, resources);
+
+      const result = (
+        await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() })
+      )._unsafeUnwrap();
+
+      const run = expectDefined(await tx((trx) => store.getRun(trx, result.runId)), "run");
+      expect(run).toMatchObject({ status: "error", errorKind: "egress_unavailable" });
+      expect(run.error).toMatch(/no CA yet.*\(no skill code ran\)/);
+      expect(sandbox.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(CONTAINERS)("gives %s's container no network", async (_name, resources) => {
+    const sandbox = mock<SandboxClient>();
+    sandbox.create.mockRejectedValue(new Error("no containers here"));
+    const containers = mock<ContainerEgress>();
+    containers.activeCaGeneration.mockResolvedValue(1);
+    containers.session.mockResolvedValue(
+      ok({
+        egressSocket: { targetPath: "/egress/proxy.sock", caBundlePath: "/ca.pem" },
+        env: {},
+        caGeneration: 1,
+      }),
+    );
+    const runner = await containerRunner(sandbox, containers, resources);
 
     await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }).catch(() => {});
 

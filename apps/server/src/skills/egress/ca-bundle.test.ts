@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { rootCertificates } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { Database } from "../../db/index.js";
-import { DrizzleSecretsStore } from "../../secrets/store/index.js";
+import { DrizzleSecretsStore, type SecretsStore } from "../../secrets/store/index.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleSkillEgressStore } from "../store/egress.js";
 import type { EgressCaDeps } from "./ca.js";
@@ -105,6 +106,17 @@ describe("writeCaBundle", () => {
     await chmod(deps.dir, 0o755);
 
     await expect(writeCaBundle(deps)).rejects.toThrow("has mode 755, not 700");
+  });
+
+  it("throws when a generation's secret is missing", async () => {
+    await takeUpEgressCa(ca);
+    const secretsStore = mock<SecretsStore>();
+    secretsStore.getSecret.mockResolvedValue(undefined);
+
+    await expect(writeCaBundle({ ...deps, secretsStore })).rejects.toThrow(
+      /^the secret .+ is missing$/,
+    );
+    await expect(readdir(deps.dir)).rejects.toThrow("ENOENT");
   });
 
   it("has no bundle before a proxy minted a CA", async () => {
