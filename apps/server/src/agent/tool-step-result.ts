@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ToolOutcome } from "./tools.js";
 
 /**
- * What a durable tool's `tool-iter<N>-<P>` step memoizes. A rejection is a
+ * What a tool call's `tool-iter<N>-<P>` step memoizes. A rejection is a
  * successful step result carrying `ok: false`, so it replays like any other
  * value; only a bug fails the step.
  *

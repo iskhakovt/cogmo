@@ -38,11 +38,7 @@ const PROVIDER_FAILURES = {
   bad_request: "non_retryable",
 } as const;
 
-/**
- * The stage workflow's activities, by the names `StageActivities` fixes.
- *
- * @public `pipelineStageWorkflow`'s registration binds them at boot.
- */
+/** The stage workflow's activities, by the names `StageActivities` fixes. */
 export function createStageActivities(deps: StageActivityDeps): StageActivities {
   return {
     loadStageRun: (args) => loadStageRun(deps, args),

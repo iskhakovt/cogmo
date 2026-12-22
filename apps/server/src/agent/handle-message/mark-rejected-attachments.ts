@@ -7,8 +7,14 @@ import { llmIterStepId } from "../loop.js";
 import type { TranscriptStore } from "../store/index.js";
 import type { TurnStore } from "../store/turns.js";
 import { refOriginals } from "../stored-content.js";
-import type { ProviderRefusal } from "../turn-step-runner.js";
 import { countTokensStepId } from "./compact-turn.js";
+
+/** A provider's refusal of a request: its HTTP status, and which of the turn's requests it was. */
+export interface ProviderRefusal {
+  status: number;
+  /** The step id of the count or the iteration that sent it. */
+  step: string;
+}
 
 interface MarkTurnOriginalsDeps {
   agentStore: Pick<TranscriptStore, "getLastAssistantMessage" | "listUserRowsAfter"> &
@@ -29,11 +35,9 @@ function isFirstRequest(step: string): boolean {
  * What a refusal says about the turn's attachments: a 413 is a request over
  * the size cap, which attachments reach, and a 400 a request the provider
  * can't read. Null when it marks nothing: another status, a request after
- * one the provider accepted, or no refusal from a chat turn's step.
+ * one the provider accepted, or no refusal.
  */
-export function rejectionOf(
-  refusal: Pick<ProviderRefusal, "status" | "step"> | null,
-): AttachmentRejection | null {
+export function rejectionOf(refusal: ProviderRefusal | null): AttachmentRejection | null {
   if (refusal === null || !isFirstRequest(refusal.step)) return null;
   return match(refusal.status)
     .returnType<AttachmentRejection | null>()

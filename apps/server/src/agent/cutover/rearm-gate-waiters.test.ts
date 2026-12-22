@@ -125,7 +125,7 @@ describe("rearmGateWaiters", () => {
 
   it("leaves a run a resume has already moved to that waiter", async () => {
     const run = await (await runOpener()).parked();
-    await resumePipelineRun(deps(), { runId: run.id });
+    await resumePipelineRun(deps(), { runId: run.id, resumeId: "resume-1" });
 
     expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
     expect((await owed()).map((row) => row.eventId)).toEqual([pendingId(run.id, 1)]);

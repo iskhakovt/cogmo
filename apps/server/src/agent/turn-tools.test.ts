@@ -20,7 +20,6 @@ const generateImage = defineTool({
   name: "generate_image",
   description: "Generate an image",
   schema: z.object({ prompt: z.string(), model: z.string().optional() }),
-  durable: true,
   parallelSafe: true,
   sideEffectful: true,
   invocationBudget: 2,
@@ -32,7 +31,6 @@ const echo: ToolSpec = {
   retry: "once",
   description: "echo a number",
   inputSchema: { type: "object", properties: { n: { type: "number" } } },
-  durable: true,
   handler: async (input) => ok(`echoed ${JSON.stringify(input)}`),
 };
 
@@ -45,7 +43,6 @@ describe("freezeToolTable", () => {
         name: "generate_image",
         description: "Generate an image",
         inputSchema: generateImage.inputSchema,
-        durable: true,
         parallelSafe: true,
         sideEffectful: true,
         invocationBudget: 2,
@@ -55,7 +52,6 @@ describe("freezeToolTable", () => {
         name: "echo",
         description: "echo a number",
         inputSchema: echo.inputSchema,
-        durable: true,
         retry: "once",
       },
     ]);
@@ -108,6 +104,19 @@ describe("bindFrozenTools", () => {
     expect(bound.get("extra")).toBeUndefined();
   });
 
+  it("binds a table that carries a key this build has none for", () => {
+    const rows = z.array(z.looseObject({})).parse(JSON.parse(freezeToolTable(registryOf(echo))));
+    const frozen = JSON.stringify(rows.map((row) => ({ ...row, durable: true })));
+
+    const bound = expectDefined(
+      bindFrozenTools(frozen, registryOf(echo)).get("echo"),
+      "bound echo",
+    );
+
+    expect(bound.retry).toBe("once");
+    expect(bound).not.toHaveProperty("durable");
+  });
+
   it("dispatches to the live handler and its input normalizer", async () => {
     const frozen = freezeToolTable(registryOf(generateImage));
 
@@ -129,10 +138,8 @@ describe("bindFrozenTools", () => {
     const bound = bindFrozenTools(frozen, registryOf({ ...generateImage, handler: liveHandler }));
 
     const missing = expectDefined(bound.get("echo"), "bound echo");
-    // Still offered, and still durable, so a call whose step already ran
-    // replays its result instead of reaching the handler.
+    // Still offered, so the request's tool list stays the frozen one.
     expect(bound.definitions().map((d) => d.name)).toEqual(["generate_image", "echo"]);
-    expect(missing.durable).toBe(true);
     expect((await missing.handler({ n: 1 }, service))._unsafeUnwrapErr().message).toBe(
       "the echo tool could not be loaded, so it did not run",
     );

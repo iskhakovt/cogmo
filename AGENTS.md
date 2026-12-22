@@ -36,7 +36,7 @@ Read `design/` for the full picture. Key docs:
 | [stage-workflow.md](design/stage-workflow.md) | The pipeline stage on Temporal — the stage turn as a `turns` row on the turn lane, the stage phase and checkpoint, run ownership, the origin wait, gates by index and waiter generations, the stage's activities, failure modes and PR series |
 | [owed-events.md](design/owed-events.md) | Owed events (transactional outbox) — recording an event in the committing transaction, the relay, and the rule for choosing it over the `emit` activity, a reconcile or catch-and-log |
 | [agents.md](design/agents.md) | Agentic loop, sub-agents, crash recovery |
-| [crash-recovery.md](design/crash-recovery.md) | Durability map of a pipeline stage's turn on Inngest, what re-executes on retry, test contract |
+| [crash-recovery.md](design/crash-recovery.md) | Where a turn's durability is described, its frozen inputs, truncation fallback and per-tool idempotency |
 | [context-management.md](design/context-management.md) | Token counting, compaction pipeline, model registry |
 | [prompt-caching.md](design/prompt-caching.md) | Byte-stable prompt prefix, per-turn context on the user message, provider-neutral cache intent, usage accounting |
 | [turn-batching.md](design/turn-batching.md) | Which inbounds a chat turn consumes — per-inbound batching status, the `turns` execution record, admission, one open turn per conversation, the settlement wake |
@@ -93,7 +93,7 @@ Other tracking docs:
 - **Language:** TypeScript on Node.js
 - **Framework:** None — raw Anthropic SDK + OpenAI SDK (for OpenAI-compatible providers); Vercel AI SDK for image generation only ([design/image-generation.md](design/image-generation.md))
 - **Memory:** Hindsight (self-hosted server + HTTP client) — PostgreSQL + pgvector managed by Hindsight
-- **Orchestration:** Temporal (self-hosted) — durable workflows, lanes, Schedules; the chat turn runs on it. Inngest (self-hosted) runs `pipeline-stage-runner` ([design/orchestration-temporal.md](design/orchestration-temporal.md))
+- **Orchestration:** Temporal (self-hosted) — durable workflows, lanes, Schedules; every function runs on it. Inngest (self-hosted) still receives the events and runs none ([design/orchestration-temporal.md](design/orchestration-temporal.md))
 - **Interface:** Telegram (primary) and a browser web UI, adapter pattern for others
 - **Storage:** PostgreSQL via Drizzle; S3-compatible object storage for files and attachments
 - **Deployment:** one Docker image running a single Node.js process ([deploy.md](deploy.md))
@@ -124,7 +124,7 @@ Other tracking docs:
 | `src/web/` | Web UI server — promoted health router, oRPC admin API over `Transport`, fail-closed session auth (`web_sessions`), static SPA serving | Transport edge — a thin HTTP/RPC adapter that calls `Transport`/use-cases, no domain logic |
 | `src/util/` | Cross-cutting pure helpers (retry, etc.) | Stateless utilities only — no I/O ownership, no domain logic. If a helper needs DI, it belongs in a domain module instead. |
 
-**Infrastructure modules (`db/`, `inngest/`, `temporal/`, `llm/`, `memory/`) contain only core setup and abstractions.** Business logic that uses them lives in domain modules (`agent/`, `transport/`, `skills/`, `sandbox/`, `mcp/`, …). Example: the Inngest event definitions live in `src/inngest/events.ts`, but the `pipeline-stage-runner` function that uses them lives in `src/agent/pipeline/`. Every Inngest function lives in the domain module that owns its work, never in `src/inngest/`.
+**Infrastructure modules (`db/`, `inngest/`, `temporal/`, `llm/`, `memory/`) contain only core setup and abstractions.** Business logic that uses them lives in domain modules (`agent/`, `transport/`, `skills/`, `sandbox/`, `mcp/`, …). Example: the event definitions live in `src/inngest/events.ts`, but the `pipeline-stage-runner` function that uses them lives in `src/agent/pipeline/`. Every function and workflow lives in the domain module that owns its work, never in `src/inngest/` or `src/temporal/`.
 
 ## Store Pattern
 
@@ -193,7 +193,7 @@ Anything with a lifecycle is an explicit state machine: a durable unit, a `pgEnu
 
 ## Inngest
 
-Replay model (per-boundary re-invocation on success), what belongs in a step, step-id determinism, tool durability policy. See [.agents/rules/inngest.md](.agents/rules/inngest.md).
+Replay model (per-boundary re-invocation on success), what belongs in a step, step-id determinism, keyed inserts. See [.agents/rules/inngest.md](.agents/rules/inngest.md).
 
 ## Temporal
 

@@ -102,15 +102,8 @@ describe("Transport.pipelines.resolveGate", () => {
       });
       expect(send).toHaveBeenCalledTimes(1);
       const sent = expectDefined(send.mock.calls[0], "send call")[0];
-      expect(sent).toMatchObject({
-        name: "pipeline/gate.resolved",
-        data: {
-          runId: RUN_ID,
-          gateKey: `${RUN_ID}:1:0`,
-          conversationId: "conv-1",
-          decision,
-        },
-      });
+      expect(sent).toMatchObject({ name: "pipeline/gate.resolved" });
+      expect(sent).toHaveProperty("data", { runId: RUN_ID, gateKey: `${RUN_ID}:1:0`, decision });
       // Keyed on the gate and the decision: a tap racing the gate's timeout,
       // or the other button, is a different event and still reaches the
       // resolver, whose conditional transition picks the winner.

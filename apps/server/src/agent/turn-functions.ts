@@ -18,11 +18,14 @@ const HANDLE_MESSAGE = "handle-message";
  * One agent turn at a time per conversation: the lane every function that
  * runs a turn on the conversation shares, keyed by its conversation.
  */
-const conversationTurnLane = {
+export const conversationTurnLane = {
   scope: "conversation-turn",
   key: (data: { conversationId: string }) => data.conversationId,
   limit: 1,
 };
+
+/** One report at a time per conversation: the lane the reports of its turn lane's jobs share. */
+export const TURN_REPORT_LANE = { scope: "turn-report", limit: 1 };
 
 /** The six functions, registered with the worker's others at boot. */
 export function turnFunctions(): RegisteredFunction[] {
@@ -47,13 +50,12 @@ export function turnFunctions(): RegisteredFunction[] {
       // One report at a time per conversation; a report of a job whose event
       // names none queues alone.
       concurrency: {
-        scope: "turn-report",
+        ...TURN_REPORT_LANE,
         key: (data) =>
           match(data.event)
             .with({ name: "turn/wake" }, ({ data: wake }) => wake.conversationId)
             .with({ name: P.not("turn/wake") }, () => data.jobId)
             .exhaustive(),
-        limit: 1,
       },
     }),
     defineFunction({

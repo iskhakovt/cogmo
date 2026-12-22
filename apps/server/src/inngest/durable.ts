@@ -2,14 +2,11 @@
  * The durable-execution port the domain plans its work through, and the one
  * adapter that maps Inngest's `step` onto it.
  *
- * Orchestration is Inngest (design/architecture.md → Orchestration Coupling):
- * functions are defined with `inngest.createFunction` in the domain module
- * that owns them, as thin controllers. A controller calls
- * `fromStepTools(step, publisher)` once and hands the resulting `Durable` to
- * its use cases, which see only the four primitives they use, typed against
- * the events this project defines in `events.ts`. Replay semantics are
- * Inngest's and are not abstracted: `.agents/rules/inngest.md` applies to
- * every call through this port.
+ * No function runs on Inngest (design/architecture.md → Orchestration
+ * Coupling). The port types the step runners the agent loop and a turn's
+ * preparation take, which run each body inline, and the events this project
+ * defines in `events.ts`. Over Inngest's `step`, replay semantics are
+ * Inngest's (`.agents/rules/inngest.md`).
  */
 
 import type { EventType, GetStepTools, StandardSchemaV1 } from "inngest";
@@ -88,8 +85,7 @@ type JsonSafeValue<T> = T extends Unserializable
  * for it), fails `run` at the call site. A result that is only `undefined` or
  * `void` passes: nothing reads it. What it can't see passes too: `unknown`
  * and `any` (including an explicit `run<unknown>`), `undefined` inside an
- * array (it comes back `null`), and a class instance's prototype;
- * design/crash-recovery.md → State serialization owns the rule for those.
+ * array (it comes back `null`), and a class instance's prototype.
  */
 type JsonSafe<T> = [T] extends [undefined] ? T : T extends undefined ? never : JsonSafeValue<T>;
 

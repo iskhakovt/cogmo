@@ -64,7 +64,7 @@ src/mcp/
 | `secrets` ([src/secrets/store/schema.ts](../../src/secrets/store/schema.ts)) | Per-server credentials stored as rows; resolved at spawn / request. |
 | Sandbox ([sandbox.md](../sandbox.md)) | Reused for untrusted stdio servers. No new runtime. |
 | LLM tool format ([src/llm/types.ts](../../src/llm/types.ts)) | JSON Schema is already the lingua franca. MCP tool schemas pass through unchanged. |
-| Inngest durability | MCP tool calls set `durable: true`, wrapped in `step.run()` for retry safety. |
+| Durability | Each MCP call is an activity that settles its `turn_tool_results` row, under the adapted spec's `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)). |
 
 ## Data model
 
@@ -224,7 +224,7 @@ On first call to a server's tool:
 - On timeout: the SDK sends `notifications/cancelled` and stops waiting, as the MCP spec directs; the connection stays open and the handler rejects the call, so the model gets an `is_error` tool_result.
 - A JSON-RPC error answering the call with `InvalidParams` or `MethodNotFound` is the server refusing it, and rejects the same way. Any other `McpError` (a closed connection, a server-internal error) throws.
 - On transport close, the in-flight call fails with a tool error and the next call reconnects; two failed connects in a row mark the server unhealthy.
-- All MCP tool calls set `durable: true` on the adapted `ToolSpec` → wrapped in Inngest `step.run()`. Step memoization is correct because the MCP server is non-deterministic; retry of `handle-message` reuses the recorded tool result.
+- A settled MCP call is never run again: the server is non-deterministic, and the turn reads the stored result back. One whose result was lost follows its `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)).
 
 ### Hot reload
 

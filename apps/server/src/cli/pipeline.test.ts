@@ -16,6 +16,7 @@ import { seedConversation } from "../test/agent-store-fixtures.js";
 import { captureIo } from "../test/factories.js";
 import { losingFirstRace } from "../test/lost-race.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { stageRunHarness } from "../test/stage-runs.js";
 import { pipelineCli } from "./pipeline.js";
 import { runCli } from "./run.js";
 
@@ -91,13 +92,42 @@ describe("cogmo pipeline resume", () => {
     expect(owed).toEqual([`pipeline-gate-pending-${runId}:1:0:w1`]);
   });
 
-  it("refuses a run that isn't parked at a checkpoint as not_resumable", async () => {
+  it("owes a running run's stage a job of its own per invocation", async () => {
     const runId = await runAt(GATHER, false);
+
+    const { code, out } = await cli("resume", runId);
+    expect(code).toBe(0);
+    expect(out).toContain(`Resumed run ${runId} at stage 0`);
+
+    const { owed } = await cli("resume", runId);
+    expect(owed).toHaveLength(2);
+    expect(new Set(owed).size).toBe(2);
+    for (const id of owed) expect(id).toContain(`${runId}-0-0:resume-`);
+  });
+
+  it("names the turn's own commands for a run whose stage's turn is held", async () => {
+    const {
+      cursor: { runId },
+      conversationId,
+    } = await stageRunHarness(db, tx).seedState("turn of J");
 
     const { code, err, owed } = await cli("resume", runId);
 
     expect(code).toBe(1);
-    expect(err).toContain(`not_resumable: run ${runId} is running`);
+    expect(err).toContain("turn_held");
+    expect(err).toContain(`cogmo turn resume ${conversationId}`);
+    expect(err).toContain(`cogmo turn abandon ${conversationId}`);
+    expect(owed).toEqual([]);
+  });
+
+  it("refuses a run that is over as not_resumable", async () => {
+    const { cursor } = await stageRunHarness(db, tx).seedState("failed in none");
+    const { runId } = cursor;
+
+    const { code, err, owed } = await cli("resume", runId);
+
+    expect(code).toBe(1);
+    expect(err).toContain(`not_resumable: run ${runId} is failed`);
     expect(owed).toEqual([]);
   });
 

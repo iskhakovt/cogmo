@@ -223,7 +223,7 @@ describe("PipelinesService.start", () => {
         idempotencyKey: "k1",
       }),
     });
-    const send = vi.fn().mockResolvedValue({ ids: [] });
+    const record = vi.fn().mockResolvedValue([]);
     return {
       deps: {
         runInTx: fakeRunInTx,
@@ -231,12 +231,13 @@ describe("PipelinesService.start", () => {
         runStore,
         agentStore,
         transportStore,
-        inngest: { send },
+        owedEvents: { record },
+        relay: { wake: async () => undefined },
         gateChannelTypes: new Set(["telegram"]),
       },
       pipelineStore,
       runStore,
-      send,
+      record,
     };
   }
 
@@ -265,7 +266,7 @@ describe("PipelinesService.start", () => {
       "user-1",
       "issue-to-pr",
     );
-    expect(run.send).toHaveBeenCalledTimes(1);
+    expect(run.record).toHaveBeenCalledTimes(1);
   });
 
   it("logs a started run's ids, never its pipeline's name", async () => {

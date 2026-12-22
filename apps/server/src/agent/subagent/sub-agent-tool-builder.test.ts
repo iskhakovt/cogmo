@@ -41,7 +41,6 @@ describe("buildSubAgentTools", () => {
     expect(spec.parallelSafe).toBe(true);
     expect(spec.sideEffectful).toBe(false);
     expect(spec.invocationBudget).toBe(3);
-    expect(spec.durable).toBe(true);
     expect(spec.retry).toBe("safe");
   });
 

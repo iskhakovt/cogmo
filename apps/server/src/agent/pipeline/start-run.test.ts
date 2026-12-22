@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
+import { OwedEventSchema } from "../../temporal/owed/events.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { type StartPipelineRunDeps, startPipelineRun } from "./start-run.js";
@@ -51,7 +53,13 @@ function makeDeps() {
   const runStore = mock<PipelineRunStore>();
   const agentStore = mock<AgentStore>();
   const transportStore = mock<TransportStore>();
-  const send = vi.fn().mockResolvedValue({ ids: ["evt"] });
+  const record = vi.fn<OwedEventStore["record"]>().mockImplementation(async (_tx, events) =>
+    events.map(({ id, name, data }) => ({
+      kind: "owed" as const,
+      row: { id: `row-${id}`, eventId: id, event: OwedEventSchema.parse({ name, data }) },
+    })),
+  );
+  const wake = vi.fn(async () => undefined);
 
   pipelineStore.getActiveDefinition.mockResolvedValue(definitionRow());
   runStore.getRunByIdempotencyKey.mockResolvedValue(undefined);
@@ -79,15 +87,16 @@ function makeDeps() {
     runStore,
     agentStore,
     transportStore,
-    inngest: { send },
+    owedEvents: { record },
+    relay: { wake },
     gateChannelTypes: new Set(["telegram"]),
   };
-  return { deps, pipelineStore, runStore, agentStore, transportStore, send };
+  return { deps, pipelineStore, runStore, agentStore, transportStore, record, wake };
 }
 
 describe("startPipelineRun", () => {
-  it("opens the run on a fresh conversation, routes sessions to it, and schedules stage one", async () => {
-    const { deps, runStore, agentStore, transportStore, send } = makeDeps();
+  it("opens the run on a fresh conversation, routes sessions to it, and owes stage one in its transaction", async () => {
+    const { deps, runStore, agentStore, transportStore, record, wake } = makeDeps();
 
     const result = await startPipelineRun(deps, ARGS);
 
@@ -115,7 +124,7 @@ describe("startPipelineRun", () => {
       originTurnId: "turn-1",
       idempotencyKey: "k1",
     });
-    expect(send).toHaveBeenCalledWith(
+    expect(record).toHaveBeenCalledExactlyOnceWith(FAKE_TX, [
       expect.objectContaining({
         name: "pipeline/stage.due",
         data: {
@@ -126,11 +135,12 @@ describe("startPipelineRun", () => {
         },
         id: "pipeline-stage-due-run-1-0-0",
       }),
-    );
+    ]);
+    expect(wake).toHaveBeenCalledOnce();
   });
 
   it("opens an unkeyed run for a call with no key, looking up none", async () => {
-    const { deps, runStore } = makeDeps();
+    const { deps, runStore, record } = makeDeps();
     runStore.createRun.mockResolvedValue(runRow());
     const { idempotencyKey: _key, ...unkeyed } = ARGS;
 
@@ -145,10 +155,11 @@ describe("startPipelineRun", () => {
       stage: GATHER,
       originTurnId: "turn-1",
     });
+    expect(record).toHaveBeenCalledOnce();
   });
 
-  it("recovers a retried call without creating a second conversation, and re-sends the stage", async () => {
-    const { deps, runStore, agentStore, transportStore, send } = makeDeps();
+  it("recovers a retried call without creating a second conversation, its stage owed by the first commit", async () => {
+    const { deps, runStore, agentStore, transportStore, record } = makeDeps();
     const existing = runRow({
       conversationId: "conv-original",
       currentStage: "plan-gate",
@@ -168,15 +179,11 @@ describe("startPipelineRun", () => {
     expect(agentStore.createConversation).not.toHaveBeenCalled();
     expect(transportStore.swapSession).not.toHaveBeenCalled();
     expect(runStore.insertOrRecoverRun).not.toHaveBeenCalled();
-    // Same dedup id as the first attempt's send — a no-op at the bus if it
-    // already landed, and the stage runner skips it if the run moved on.
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "pipeline-stage-due-run-1-0-0" }),
-    );
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("recovers against the run's pinned definition even after the active version changed", async () => {
-    const { deps, pipelineStore, runStore, send } = makeDeps();
+    const { deps, pipelineStore, runStore } = makeDeps();
     // The pinned v1 starts at "gather-context"; the pipeline has since been
     // deactivated, so the active-version lookup finds nothing.
     pipelineStore.getActiveDefinition.mockResolvedValue(undefined);
@@ -192,13 +199,10 @@ describe("startPipelineRun", () => {
       firstStage: "gather-context",
       recovered: true,
     });
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "pipeline-stage-due-run-1-0-0" }),
-    );
   });
 
   it("refuses a gated pipeline when no reachable channel can show a checkpoint", async () => {
-    const { deps, transportStore, agentStore, send } = makeDeps();
+    const { deps, transportStore, agentStore, record } = makeDeps();
     transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
       { channelId: "web-1", channelType: "web", platformAddress: "tab-1", receive: "all" },
     ]);
@@ -207,21 +211,21 @@ describe("startPipelineRun", () => {
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "no_gate_channel" });
     expect(agentStore.createConversation).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("refuses a pipeline with no active version", async () => {
-    const { deps, pipelineStore, send } = makeDeps();
+    const { deps, pipelineStore, record } = makeDeps();
     pipelineStore.getActiveDefinition.mockResolvedValue(undefined);
 
     const result = await startPipelineRun(deps, ARGS);
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "not_active", name: "issue-to-pr" });
-    expect(send).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("refuses a definition using features the engine can't run yet, before touching sessions", async () => {
-    const { deps, pipelineStore, agentStore, send } = makeDeps();
+    const { deps, pipelineStore, agentStore, record } = makeDeps();
     pipelineStore.getActiveDefinition.mockResolvedValue(definitionRow(validPipelineDefinition()));
 
     const result = await startPipelineRun(deps, ARGS);
@@ -232,24 +236,25 @@ describe("startPipelineRun", () => {
       features: ['loop on stage "implement"'],
     });
     expect(agentStore.createConversation).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("refuses when the user has no channel the run could reach them on", async () => {
-    const { deps, transportStore, agentStore, send } = makeDeps();
+    const { deps, transportStore, agentStore, record } = makeDeps();
     transportStore.findReachableChannelsForUserProfile.mockResolvedValue([]);
 
     const result = await startPipelineRun(deps, ARGS);
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "no_reachable_channel" });
     expect(agentStore.createConversation).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
   });
 
-  it("propagates a failed send so the durable tool step retries into recovery", async () => {
-    const { deps, send } = makeDeps();
-    send.mockRejectedValue(new Error("bus down"));
+  it("owes nothing for a run another attempt opened between its lookup and its insert", async () => {
+    const { deps, runStore, record } = makeDeps();
+    runStore.insertOrRecoverRun.mockResolvedValue({ kind: "recovered", row: runRow() });
 
-    await expect(startPipelineRun(deps, ARGS)).rejects.toThrow("bus down");
+    expect((await startPipelineRun(deps, ARGS))._unsafeUnwrap()).toMatchObject({ recovered: true });
+    expect(record).not.toHaveBeenCalled();
   });
 });

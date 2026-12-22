@@ -6,6 +6,8 @@ import type { ToolDefinition } from "../../llm/types.js";
 import type { MemoryProvider } from "../../memory/provider.js";
 import type { SkillRunner } from "../../skills/runner.js";
 import { createSkillsService } from "../../skills/skills-service.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { CodingService } from "../coding/service.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
@@ -21,8 +23,11 @@ import { buildTurnService, type RetainWriter } from "../turn-service.js";
 
 export interface ChatTurnServiceDeps {
   runInTx: Transactor;
-  /** What the turn's skills and pipeline services emit through. */
+  /** What the turn's skills service emits through. */
   publisher: EventPublisher;
+  /** Where a run `start_pipeline` opens owes its first stage. */
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
   agentStore: AgentStore;
   transportStore: TransportStore;
   memory: MemoryProvider;
@@ -114,7 +119,8 @@ export async function buildChatTurnService(
               runStore: deps.pipelineRunStore,
               agentStore: deps.agentStore,
               transportStore: deps.transportStore,
-              inngest: deps.publisher,
+              owedEvents: deps.owedEvents,
+              relay: deps.relay,
               gateChannelTypes: deps.pipelineGateChannelTypes ?? new Set<string>(),
             },
             profileId,

@@ -24,7 +24,7 @@ export const TEST_TURN_LIMITS: TurnLimits = {
 };
 
 /** History events past which the continue-as-new test turn continues as new. */
-const TEST_TURN_HISTORY_LIMIT = 25;
+export const TEST_TURN_HISTORY_LIMIT = 25;
 
 export async function turnPauseTestWorkflow(
   event: FlowEventOf<"turn/wake">,
