@@ -1,0 +1,1 @@
+Through the skills egress proxy, a host on a skill's `network.allow` is reachable on ports 80 and 443 only. An entry may name a port instead, `feeds.example.com:8443`, which admits that port alone, and a request must name one host and port in its URL, its tunnel and its `Host` header. Without the proxy, `ctx.http` still reaches every port of a host listed without one.
