@@ -78,6 +78,7 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
     { UndiciInstrumentation },
     { PinoInstrumentation },
     { incomingSpanAttributes, RedactingSpanExporter },
+    { isUntraced },
   ] = await Promise.all([
     import("@opentelemetry/sdk-node"),
     import("@opentelemetry/exporter-trace-otlp-proto"),
@@ -87,6 +88,7 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
     import("@opentelemetry/instrumentation-undici"),
     import("@opentelemetry/instrumentation-pino"),
     import("./otel-redaction.js"),
+    import("./util/untraced.js"),
   ]);
 
   const sdk = new NodeSDK({
@@ -102,7 +104,12 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
       }),
     ],
     instrumentations: [
-      new HttpInstrumentation({ startIncomingSpanHook: incomingSpanAttributes }),
+      new HttpInstrumentation({
+        startIncomingSpanHook: incomingSpanAttributes,
+        // What the skills egress proxy sends on: its path can hold a secret,
+        // and a `traceparent` would reach the upstream.
+        ignoreOutgoingRequestHook: isUntraced,
+      }),
       new UndiciInstrumentation(),
       // With no logs exporter, a record goes nowhere: pino isn't handed the
       // stream that parses each line into one.

@@ -1,15 +1,11 @@
-import type { LookupAddress } from "node:dns";
-import { lookup } from "node:dns/promises";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { describeFileError } from "../agent/files.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
-import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
 import { loggableError } from "../util/loggable-error.js";
-import { type CappedBody, readCapped } from "../util/read-capped.js";
 import {
   CTX_CONTRACT,
   type CtxErrorKind,
@@ -18,8 +14,10 @@ import {
   type CtxUser,
   isCtxMethod,
 } from "./ctx-contract.js";
+import type { CtxHttp } from "./ctx-http.js";
 import type { CtxFailure, CtxHandler } from "./dispatcher.js";
-import { hostAllowed, parseHttpUrl } from "./http-destination.js";
+import { isEgressCaSecret } from "./egress/ca.js";
+import { parseHttpUrl } from "./http-destination.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
 import { wallClockSOf } from "./wall-clock.js";
@@ -56,31 +54,17 @@ export interface DefaultCtxHandlerOptions {
   }) => Promise<void>;
   /** Pluggable clock for deterministic tests. Returns ISO-8601 UTC timestamp. */
   now?: () => string;
-  /**
-   * Resolves a hostname for the `http.request` destination check.
-   * Injected so tests can pin an address without a real DNS round-trip,
-   * the same reason `now` is pluggable.
-   */
-  resolveHost?: ResolveHost;
-  /**
-   * Sends the `http.request` once the destination has passed the allowlist
-   * and address checks. Injected so a test can answer a skill's request
-   * without the public internet. Defaults to the global `fetch`, looked up
-   * per call.
-   */
-  fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  /** What `ctx.http` sends through. */
+  http: CtxHttp;
+  /** Told each raw value `ctx.secrets.get` is about to give the skill. */
+  secretIssued: (value: string) => void;
 }
 
 /**
- * Caps on a single `http.request`. The response is decoded into the WASM
- * heap, so an unbounded read is an OOM the skill cannot catch; the byte
- * cap is enforced while streaming rather than after, so an oversized body
- * is abandoned mid-flight instead of buffered first. The timeout is held
- * under the skill's own `wall_clock_s`, less a margin: the wall clock
- * kills the whole task, where a hung request should fail as a catchable
- * error and leave the skill free to continue.
+ * The timeout is held under the skill's own `wall_clock_s`, less a margin:
+ * the wall clock kills the whole task, where a hung request should fail as a
+ * catchable error and leave the skill free to continue.
  */
-const MAX_HTTP_RESPONSE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 /**
  * Headroom between a request timing out and the worker being terminated.
@@ -91,34 +75,13 @@ const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 const HTTP_TIMEOUT_WALL_CLOCK_MARGIN_MS = 5_000;
 
 /**
- * Bound a promise that has no abort signal of its own. `dns.lookup` takes
- * no `AbortSignal`, so without this a resolver that never answers holds
- * the call open regardless of what the caller asked for. The underlying
- * work is not cancelled — nothing here can cancel it — but the skill
- * stops waiting on it.
+ * A served call: its value, and the target its audit row names. `recorded`
+ * when the egress proxy wrote the call's row already.
  */
-async function withDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          const e = new Error(`timed out after ${ms}ms ${what}`);
-          e.name = "TimeoutError";
-          reject(e);
-        }, ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-/** A served call: its value, and the target its audit row names. */
 interface Served {
   value: unknown;
   target: string | null;
+  recorded?: boolean;
 }
 
 /**
@@ -131,6 +94,7 @@ interface Refusal {
   message: string;
   target: string | null;
   auditAs?: string;
+  recorded?: boolean;
 }
 
 type Outcome = Result<Served, Refusal>;
@@ -153,11 +117,6 @@ function refused(
   return err({ kind, message, target, ...(auditAs !== undefined && { auditAs }) });
 }
 
-/** A thrown fetch or resolver error, as the kind the skill sees. */
-function transportKind(e: unknown): "timeout" | "network_error" {
-  return e instanceof Error && e.name === "TimeoutError" ? "timeout" : "network_error";
-}
-
 /**
  * Resolves `ctx.*` RPCs from a worker against host services. Every call:
  * (1) validates the args against a per-method schema, (2) enforces
@@ -177,10 +136,9 @@ export class DefaultCtxHandler implements CtxHandler {
   #files: SkillRunServices["files"];
   #recordContextCall: DefaultCtxHandlerOptions["recordContextCall"];
   #now: () => string;
-  #resolveHost: NonNullable<DefaultCtxHandlerOptions["resolveHost"]>;
-  #fetch: NonNullable<DefaultCtxHandlerOptions["fetch"]>;
+  #http: CtxHttp;
+  #secretIssued: DefaultCtxHandlerOptions["secretIssued"];
   #declaredSecrets: ReadonlySet<string>;
-  #allowedHosts: ReadonlyArray<string>;
 
   constructor(opts: DefaultCtxHandlerOptions) {
     this.#manifest = opts.manifest;
@@ -192,22 +150,22 @@ export class DefaultCtxHandler implements CtxHandler {
     this.#files = opts.service.files;
     this.#recordContextCall = opts.recordContextCall;
     this.#now = opts.now ?? (() => new Date().toISOString());
-    this.#resolveHost = opts.resolveHost ?? ((hostname) => lookup(hostname, { all: true }));
-    this.#fetch = opts.fetch ?? ((input, init) => fetch(input, init));
+    this.#http = opts.http;
+    this.#secretIssued = opts.secretIssued;
     this.#declaredSecrets = new Set(
       opts.manifest.secrets.map((s) => (typeof s === "string" ? s : s.name)),
     );
-    this.#allowedHosts = opts.manifest.network?.allow ?? [];
   }
 
   async handle(call: { method: string; args: unknown }): Promise<Result<unknown, CtxFailure>> {
     const outcome = isCtxMethod(call.method)
       ? await this.#dispatch(call.method, call.args)
       : refused("unknown_method", `unknown ctx method: ${call.method}`, null);
-    await outcome.match(
-      ({ target }) => this.#audit(call.method, target, null),
-      ({ target, kind, auditAs }) => this.#audit(call.method, target, auditAs ?? kind),
+    const row = outcome.match(
+      ({ target, recorded }) => ({ target, recorded, error: null }),
+      ({ target, recorded, kind, auditAs }) => ({ target, recorded, error: auditAs ?? kind }),
     );
+    if (row.recorded !== true) await this.#audit(call.method, row.target, row.error);
     return outcome.map(({ value }) => value).mapErr(({ kind, message }) => ({ kind, message }));
   }
 
@@ -261,10 +219,15 @@ export class DefaultCtxHandler implements CtxHandler {
         name,
       );
     }
+    // Whatever the manifest declares: the key would sign for any host a worker trusts.
+    if (isEgressCaSecret(name)) {
+      return refused("not_in_allowlist", `secret '${name}' is Cogmo's own`, name);
+    }
     const value = await this.#runInTx((tx) => this.#secretsStore.getSecret(tx, name));
     if (value === undefined) {
       return refused("secret_not_found", `secret '${name}' is declared but not configured`, name);
     }
+    this.#secretIssued(value);
     return served("secrets.get", value, name);
   }
 
@@ -415,8 +378,8 @@ export class DefaultCtxHandler implements CtxHandler {
    * the WASM sandbox at all. Routing through the host is what gives the wasm tier
    * a network path, and it puts every request at a point the skill cannot
    * reach around: the destination is matched against the manifest's
-   * `network.allow` list here, judged again by resolved address, and
-   * audited. Container skills also have real sockets, so a container body can
+   * `network.allow` list, judged again by resolved address, and audited, by
+   * the host itself or by the egress proxy it sends through. Container skills also have real sockets, so a container body can
    * still reach the network without passing through this method — what
    * the allowlist bounds absolutely is where a *bound* credential can
    * travel, since substitution happens on this path alone.
@@ -450,123 +413,17 @@ export class DefaultCtxHandler implements CtxHandler {
         )
         .exhaustive();
     }
-    const parsedUrl = destination.value;
-    // Query strings routinely carry API keys, so the audit records origin
-    // and path only — enough to see where a skill reached, without
-    // persisting the credential that got it there.
-    const target = `${parsedUrl.origin}${parsedUrl.pathname}`;
-    // Ahead of resolution: a host the manifest never declared should not even
-    // produce a DNS query, and this is the check that bounds where a secret
-    // the skill is holding can travel. The address guard below answers a
-    // different question — whether a permitted name points somewhere internal.
-    if (!hostAllowed(parsedUrl.hostname, this.#allowedHosts)) {
-      return refused(
-        "blocked_destination",
-        this.#allowedHosts.length === 0
-          ? `http.request refused ${target}: this skill declares no 'network:' block, so it has no network access`
-          : `http.request refused ${target}: '${parsedUrl.hostname}' is not in this skill's network.allow list`,
-        target,
-        "not_in_allowlist",
-      );
-    }
-    // One budget spans resolution and the request. Starting the clock at
-    // the fetch would let a slow resolver add unbounded time in front of
-    // it, so a caller asking for 5s could wait far longer.
-    const timeoutBudgetMs = this.#httpTimeoutMs(timeoutMs);
-    const budgetStartedMs = Date.now();
-
-    // An IPv6 literal reaches `URL.hostname` wrapped in brackets, which no
-    // allowlist entry can match, so anything arriving here is a name or an
-    // IPv4 literal — either of which the resolver takes as written.
-    const hostname = parsedUrl.hostname;
-    let resolved: ReadonlyArray<LookupAddress>;
-    try {
-      resolved = await withDeadline(
-        this.#resolveHost(hostname),
-        timeoutBudgetMs,
-        `resolving ${hostname}`,
-      );
-    } catch (e) {
-      // A resolver deadline is a timeout like any other — classifying it
-      // as a transport failure would tell a caller not to retry something
-      // that is worth retrying.
-      return refused(
-        transportKind(e),
-        `http.request could not resolve ${target}: ${describeError(e)}`,
-        target,
-      );
-    }
-    // Judged on resolved addresses because the targets worth reaching are
-    // names (`hindsight`, `localhost`), not dotted quads. Why, and the
-    // DNS-rebinding residual: design/skills.md → `ctx.http.request`.
-    const blocked = resolved.find((r) => isBlockedAddress(r.address, r.family));
-    if (blocked) {
-      return refused(
-        "blocked_destination",
-        `http.request refused ${target}: ${hostname} resolves to ${blocked.address}, ` +
-          `which is on the host's own network rather than the public internet`,
-        target,
-      );
-    }
-
-    let response: Response;
-    try {
-      response = await this.#fetch(url, {
-        method,
-        ...(headers && { headers }),
-        ...(body !== undefined && { body }),
-        // Not followed: a redirect is a second destination, and following
-        // it here would skip the resolve check above — the standard way
-        // around an SSRF guard. The 3xx and its `location` come back to
-        // the skill, which reaches the next hop with another call that
-        // gets checked like any other.
-        redirect: "manual",
-        // What survived resolution. Reusing the whole budget here would
-        // let a call asking for 10s run for nearly 20.
-        signal: AbortSignal.timeout(Math.max(1, timeoutBudgetMs - (Date.now() - budgetStartedMs))),
-      });
-    } catch (e) {
-      return refused(
-        transportKind(e),
-        `http.request to ${target} failed: ${describeError(e)}`,
-        target,
-      );
-    }
-
-    let received: CappedBody;
-    try {
-      received = await readCapped(response, MAX_HTTP_RESPONSE_BYTES);
-    } catch (e) {
-      // The same signal covers the body, so a stall here aborts too —
-      // and reads as a timeout rather than a generic transport failure.
-      return refused(
-        transportKind(e),
-        `http.request to ${target} failed mid-body: ${describeError(e)}`,
-        target,
-      );
-    }
-    // Refused rather than truncated past the cap: the body lands on a WASM
-    // heap, and a cut JSON or CSV body would parse as something else.
-    return match(received)
-      .with({ kind: "truncated" }, () =>
-        refused(
-          "response_too_large",
-          `http.request response exceeded ${MAX_HTTP_RESPONSE_BYTES} bytes`,
-          target,
-        ),
-      )
-      .with({ kind: "whole" }, ({ text }) =>
-        served(
-          "http.request",
-          {
-            status: response.status,
-            headers: Object.fromEntries(response.headers),
-            body: text,
-          },
-          target,
-        ),
-      )
-      .exhaustive();
+    const { result, target, recorded } = await this.#http.send({
+      method,
+      url: destination.value,
+      headers: headers ?? {},
+      body: body ?? null,
+      timeoutMs: this.#httpTimeoutMs(timeoutMs),
+    });
+    return result.match(
+      (value) => ok({ value, target, recorded }),
+      (refusal) => err({ ...refusal, target, recorded }),
+    );
   }
 
   #logInfo(args: unknown): Outcome {

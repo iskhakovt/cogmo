@@ -27,6 +27,7 @@ export const CtxErrorKindSchema = z
     "blocked_destination",
     "timeout",
     "network_error",
+    "request_too_large",
     "response_too_large",
     // The dispatcher's answer when the handler throws.
     "internal",

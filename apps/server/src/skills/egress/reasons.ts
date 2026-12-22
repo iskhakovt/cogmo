@@ -1,3 +1,5 @@
+import * as R from "remeda";
+
 /**
  * What the egress proxy answers in place of an upstream (design/skills.md →
  * Egress proxy → Per request). Every synthesised reply names its reason in
@@ -16,9 +18,20 @@ export const EGRESS_REFUSAL_STATUS = {
   too_large: 413,
   over_limit: 429,
   upstream_error: 502,
+  /** The proxy could not judge the request, or could not record it. */
+  unavailable: 503,
 } as const;
 
 export type EgressRefusalReason = keyof typeof EGRESS_REFUSAL_STATUS;
+
+/** The refusals that leave no audit row: no subject to name, or no way to write one. */
+const UNRECORDED = ["credential_missing", "unavailable"] as const;
+
+export type RecordedRefusalReason = Exclude<EgressRefusalReason, (typeof UNRECORDED)[number]>;
+
+export function isRecordedRefusal(reason: EgressRefusalReason): reason is RecordedRefusalReason {
+  return !R.isIncludedIn(reason, UNRECORDED);
+}
 
 export interface EgressReply {
   statusCode: number;

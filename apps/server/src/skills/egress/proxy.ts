@@ -217,7 +217,7 @@ async function judge(
   } catch (e) {
     // No decision or no audit row: refused, never forwarded.
     log.error({ err: loggableError(e) }, "egress request refused: it could not be judged");
-    return refuse("upstream_error");
+    return refuse("unavailable");
   }
 }
 

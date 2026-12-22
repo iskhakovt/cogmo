@@ -37,7 +37,10 @@ describe("bootstrap", () => {
     vi.mocked(connectOrchestration).mockResolvedValue(connection);
     vi.mocked(createOrchestration).mockReturnValue(orchestration);
     vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
-    vi.mocked(bootstrapSkillRunner).mockResolvedValue(mock<SkillRunnerHandle>());
+    vi.mocked(bootstrapSkillRunner).mockResolvedValue({
+      skillRunner: mock<SkillRunnerHandle["skillRunner"]>(),
+      egress: null,
+    });
     vi.mocked(bootstrapRuntime).mockResolvedValue(mock<RuntimeDeps>());
 
     const booted = await bootstrap();
@@ -67,6 +70,40 @@ describe("bootstrap", () => {
     await expect(bootstrap()).rejects.toBe(failure);
 
     expect(connection.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops the egress listener when the runtime fails to start", async () => {
+    const connection = mock<TemporalConnection>();
+    connection.close.mockResolvedValue();
+    const listener = { state: vi.fn(), stop: vi.fn(async () => {}) };
+    const failure = new Error("catalog down");
+    vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
+    vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
+      for (const check of checks) await check(context);
+    });
+    vi.mocked(connectOrchestration).mockResolvedValue(connection);
+    vi.mocked(createOrchestration).mockReturnValue(mock<Orchestration>());
+    vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
+    vi.mocked(bootstrapSkillRunner).mockResolvedValue({
+      skillRunner: mock<SkillRunnerHandle["skillRunner"]>(),
+      egress: { run: { open: vi.fn(), healthy: vi.fn() }, listen: () => listener },
+    });
+    vi.mocked(bootstrapRuntime).mockRejectedValueOnce(failure);
+
+    await expect(bootstrap()).rejects.toBe(failure);
+
+    expect(listener.stop).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    try {
+      listener.stop.mockImplementation(() => new Promise<void>(() => {}));
+      vi.mocked(bootstrapRuntime).mockRejectedValueOnce(failure);
+      const failed = expect(bootstrap()).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closes the Temporal connection when a stage after the boot checks fails", async () => {

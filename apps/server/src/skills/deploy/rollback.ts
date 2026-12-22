@@ -97,7 +97,7 @@ export async function rollbackSkill(
   // No register-time gate or test runs: a gate added since must not put a
   // version that worked out of reach. The classifier rejects an undeclared
   // effect only when a row other than a ctx row detected it.
-  const classified = await classifyManifest(manifest, body, deps.capabilities);
+  const classified = await classifyManifest(manifest, body, await deps.readCapabilities());
   if (classified.validation_errors.length > 0) {
     return rejectedResult(targetSha, classified.validation_errors.join("; "));
   }

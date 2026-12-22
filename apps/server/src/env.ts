@@ -361,6 +361,13 @@ export const env = createEnv({
      * `design/skills.md` -> Security posture.
      */
     COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-deps-cache"),
+    /**
+     * Port on 127.0.0.1 of the skills egress proxy. Unset, there is no proxy
+     * and `ctx.http` sends its requests itself; set, it sends them through
+     * the proxy and nowhere else. The same for `cogmo serve` and any
+     * `cogmo skills` command beside it (design/skills.md → Egress proxy).
+     */
+    COGMO_SKILLS_EGRESS_PORT: z.coerce.number().int().min(1).max(65_535).optional(),
     /** Host root for git clones registered via `/repo add`. */
     COGMO_REPOS_DIR: z.string().default("/var/lib/cogmo/repos"),
     /** Host root for per-task git worktrees. */
