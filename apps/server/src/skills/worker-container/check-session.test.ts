@@ -463,6 +463,18 @@ describe("makeSandboxCpythonChecks", () => {
       expect(h.envs).toEqual([undefined, PROXIED_UV, undefined]);
     });
 
+    it("masks the credential in what a failed install wrote", async () => {
+      const h = sessionHarness(BRIDGE_LISTENS, {
+        stderr: `error: proxy ${INSTALL_GRANT.proxyEnv.HTTPS_PROXY} refused`,
+        exitCode: 2,
+      });
+
+      expect((await proxied(h, VOLUME))._unsafeUnwrapErr()).toEqual({
+        kind: "unavailable",
+        detail: expect.stringContaining("http://metadata:[egress credential]@127.0.0.1:3128"),
+      });
+    });
+
     it("runs nothing in a session whose bridge does not listen", async () => {
       const h = sessionHarness({ bridge: { says: "", dies: Promise.resolve() } });
 

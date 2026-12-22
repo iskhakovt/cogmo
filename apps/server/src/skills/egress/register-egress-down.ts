@@ -1,3 +1,4 @@
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { SkillEgressStore } from "../store/egress.js";
 import type { ContainerEgress } from "./container-egress.js";
@@ -39,5 +40,10 @@ export async function registerEgressDown(
       registerSessionId,
     }),
   );
-  return session.kind === "admitted" ? null : "the register's egress credential ran out";
+  return match(session)
+    .with({ kind: "admitted" }, () => null)
+    .with({ kind: "missing" }, { kind: "not_admitted" }, () => {
+      return "the register's egress credential ran out";
+    })
+    .exhaustive();
 }
