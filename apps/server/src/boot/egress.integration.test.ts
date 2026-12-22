@@ -6,19 +6,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { asc, eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { profiles } from "../agent/store/schema.js";
 import { bootstrapLock } from "../db/bootstrap-lock.js";
 import { db, transactor } from "../db/index.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import { DrizzleServeStore } from "../serve/store/index.js";
 import type { EgressListener } from "../skills/egress/listener.js";
+import { EGRESS_PROXY_LOCK_KEY } from "../skills/egress/proxy-lock.js";
 import { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import { skillEgress, skillRuns, skills } from "../skills/store/schema.js";
 import { expectDefined } from "../test/assertions.js";
 import { fileDefaultUserId } from "../test/integration-file.js";
 import { skillsRepoAt } from "../test/skills-repo.js";
 import { createSkillEgress, type SkillEgress } from "./egress.js";
+
+/** Named before the imports above build the pool, as `cogmo serve` does. */
+await vi.hoisted(async () => {
+  const { nameConnections, SERVE_CONNECTIONS } = await import("../db/connection-name.js");
+  nameConnections(SERVE_CONNECTIONS);
+});
 
 /**
  * The proxy as a deployment runs it: the listener under its lock in the
@@ -115,6 +122,14 @@ afterAll(async () => {
   await rm(repoPath, { recursive: true, force: true });
 });
 
+/** The names `cogmo temporal rebuild` would find the lock's connection by. */
+const lockHolders = async () => [
+  ...(await db.execute(sql`
+    SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+    WHERE l.locktype = 'advisory' AND l.granted AND a.datname = current_database()
+      AND (l.classid::bigint << 32 | l.objid::bigint) = ${EGRESS_PROXY_LOCK_KEY}`)),
+];
+
 const live = () => runInTx((tx) => serveStore.getLiveListener(tx));
 
 describe("the skills egress proxy in a deployment", () => {
@@ -138,6 +153,7 @@ describe("the skills egress proxy in a deployment", () => {
     listener = egress.listen(await runInTx((tx) => serveStore.insertInstance(tx)));
     await expect.poll(() => listener.state(), { timeout: 20_000 }).toEqual({ kind: "listening" });
     expect(await egress.run.healthy()).toBe(true);
+    expect(await lockHolders()).toEqual([{ application_name: "cogmo serve" }]);
     expect(await live()).not.toBeNull();
 
     expect(await get("https://upstream.invalid/bot/tok%20en?q=1")).toMatchObject({
