@@ -689,7 +689,7 @@ describe("isLockfileContentRefusal", () => {
     "error: Request failed after 3 retries in 26.6s",
     "populate_failed: rename /skill-venvs/x.tmp.1 → /skill-venvs/x failed and /skill-venvs/x is not ready: No space left on device",
     "error: No solution found when resolving dependencies\n  cause: Because there is no version of idna==99.99 and you require idna==99.99, we can conclude that your requirements are unsatisfiable.",
-    "uv pip sync exited 1",
+    "the populate script exited 1",
   ])("leaves any other failure to a retry: %s", (message) => {
     expect(isLockfileContentRefusal(message)).toBe(false);
   });
@@ -806,7 +806,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
       signal,
     });
     await new Promise((r) => setImmediate(r));
@@ -819,6 +819,33 @@ describe("ensureVenvPopulated", () => {
     );
   });
 
+  it("stops the exec before it returns, though its wait was given up", async () => {
+    const exec = makeFakeExec();
+    const stopped = Promise.withResolvers<void>();
+    const dispose = vi.spyOn(exec.handle, "dispose").mockReturnValue(stopped.promise);
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockResolvedValue(exec.handle);
+    const settled = vi.fn();
+
+    const promise = ensureVenvPopulated({
+      session,
+      lockfileHash: "abc123",
+      lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
+      sessionId: "session-1",
+    }).then((result) => {
+      settled();
+      return result;
+    });
+    await new Promise((r) => setImmediate(r));
+    exec.waitReject(new Error("aborted"));
+    await new Promise((r) => setImmediate(r));
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+
+    stopped.resolve();
+    expect((await promise)._unsafeUnwrapErr()).toMatchObject({ kind: "transport_failed" });
+  });
+
   it("succeeds when uv pip sync exits 0 (path computed by supervisor; host returns void)", async () => {
     const exec = makeFakeExec();
     const session = mock<SandboxSession>();
@@ -828,7 +855,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -840,7 +867,7 @@ describe("ensureVenvPopulated", () => {
     // Lockfile body was written to stdin.
     expect(exec.stdinSink.read()?.toString("utf-8")).toBe("httpx==0.27.0 --hash=sha256:0\n");
 
-    // Argv shape: `sh -c <SCRIPT> populate <hash> <workerId>`. The
+    // Argv shape: `sh -c <SCRIPT> populate <hash> <sessionId>`. The
     // script's POPULATE_SCRIPT body is the third argv; we don't pin
     // its full contents here (lives in the module), but the
     // positional args matter for the populate behaviour.
@@ -852,7 +879,7 @@ describe("ensureVenvPopulated", () => {
     expect(argv[1]).toBe("-c");
     expect(argv[3]).toBe("populate");
     expect(argv[4]).toBe("abc123");
-    expect(argv[5]).toBe("worker-1");
+    expect(argv[5]).toBe("session-1");
     expect(call[1]?.attachStdin).toBe(true);
   });
 
@@ -870,7 +897,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
     await new Promise((r) => setImmediate(r));
     exec.waitResolve(0);
@@ -895,7 +922,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
     await new Promise((r) => setImmediate(r));
     exec.waitResolve(0);
@@ -914,7 +941,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -960,7 +987,7 @@ describe("ensureVenvPopulated", () => {
         session,
         lockfileHash: "abc123",
         lockfileContents: "httpx==0.27.0\n",
-        workerId: "worker-1",
+        sessionId: "session-1",
         egress: { proxyEnv: {}, mask: egressMask(credential) },
       });
 
@@ -979,7 +1006,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -1004,7 +1031,7 @@ describe("ensureVenvPopulated", () => {
         session,
         lockfileHash: "abc123",
         lockfileContents: "httpx==0.27.0\n",
-        workerId: "worker-1",
+        sessionId: "session-1",
       });
 
       await new Promise((r) => setImmediate(r));
@@ -1035,7 +1062,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -1057,7 +1084,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     expect(result.isErr()).toBe(true);
@@ -1080,7 +1107,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     expect(result.isErr()).toBe(true);
@@ -1104,7 +1131,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     };
     const r1 = await ensureVenvPopulated(opts);
     const r2 = await ensureVenvPopulated(opts);
