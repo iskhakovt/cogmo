@@ -28,10 +28,12 @@ function activities(failTurn: Parameters<typeof createTurnReconcileActivities>[0
 
 describe("createTurnReconcileActivities", () => {
   it("returns the abandon's verdict, and a deleted conversation as an outcome", async () => {
-    const failed = activities(vi.fn().mockResolvedValue(ok({ kind: "failed", turnId: "turn-1" })));
+    const failed = activities(
+      vi.fn().mockResolvedValue(ok({ kind: "failed", turnId: "turn-1", stageRun: null })),
+    );
     expect(await failed.abandonTurn(STRANDED)).toEqual({
       ok: true,
-      value: { kind: "failed", turnId: "turn-1" },
+      value: { kind: "failed", turnId: "turn-1", stageRun: null },
     });
     const gone = activities(vi.fn().mockResolvedValue(err({ kind: "conversation_not_found" })));
     expect(await gone.abandonTurn(STRANDED)).toEqual({

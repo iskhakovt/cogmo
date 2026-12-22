@@ -27,6 +27,7 @@ import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { interruptTurn } from "../handle-message/interrupt-turn.js";
 import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
+import { DrizzleStageRunStore } from "../pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
@@ -170,6 +171,7 @@ function complete(runInTx: Transactor, conv: Seeded, turnId: string, cursor: str
       transcriptStore: agentStore,
       deliveryStore: new DrizzleTransportStore(),
       owedEvents: new DrizzleOwedEventStore(),
+      stageRuns: new DrizzleStageRunStore(),
       relay: { wake: async () => undefined },
     },
     {
@@ -196,6 +198,7 @@ function fail(runInTx: Transactor, conv: Seeded, runId: string) {
       turnStore: agentStore,
       conversationStore: agentStore,
       owedEvents: new DrizzleOwedEventStore(),
+      stageRuns: new DrizzleStageRunStore(),
       relay: { wake: async () => undefined },
     },
     {
@@ -451,6 +454,7 @@ describe("a re-driven settlement wake", () => {
         turnStore: agentStore,
         conversationStore: agentStore,
         owedEvents: new DrizzleOwedEventStore(),
+        stageRuns: new DrizzleStageRunStore(),
         relay: { wake: async () => undefined },
       },
       {

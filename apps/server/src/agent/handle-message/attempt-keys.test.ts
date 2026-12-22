@@ -28,6 +28,7 @@ describe("turnAttemptKeys", () => {
     ["notifyPaused", { conversationId: CONVERSATION_ID, turnId: TURN_ID }],
     ["notifyTurnFailure", { conversationId: CONVERSATION_ID, turnId: TURN_ID }],
     ["prepareTurn", { turnId: TURN_ID }],
+    ["prepareStageTurn", { turnId: TURN_ID, generation: 2 }],
     ["llmIteration", { turnId: TURN_ID, iteration: 3, generation: 2, lease: 21 }],
     ["toolCall", { turnId: TURN_ID, iteration: 3, position: 1, generation: 2, lease: 21 }],
     ["completeIteration", { turnId: TURN_ID, iteration: 3, generation: 2, lease: 21 }],

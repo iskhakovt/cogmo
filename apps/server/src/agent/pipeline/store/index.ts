@@ -246,8 +246,8 @@ export class DrizzlePipelineStore implements PipelineStore {
 // hand-maintained union to drift from the DB type (architecture-rules: pgEnum
 // → TypeScript union).
 export type PipelineRunStatus = (typeof pipelineRunStatus.enumValues)[number];
-type PipelineRunFailureReason = (typeof pipelineRunFailureReason.enumValues)[number];
-type StagePhase = (typeof stagePhase.enumValues)[number];
+export type PipelineRunFailureReason = (typeof pipelineRunFailureReason.enumValues)[number];
+export type StagePhase = (typeof stagePhase.enumValues)[number];
 
 const TERMINAL_RUN_STATUSES: ReadonlyArray<PipelineRunStatus> = [
   "completed",
@@ -409,8 +409,9 @@ export interface PipelineRunStore {
 
   /**
    * Park the run on the gate stage at `cursor`: `running` → `waiting_gate`,
-   * phase `gate` at waiter 0. Conditional on `running` at `cursor`, so a
-   * duplicate delivery, or one the run has moved past, is a no-op `stale`.
+   * phase `gate` at waiter 0. Conditional on `running` at `cursor` in phase
+   * `none`, so a duplicate delivery, or one the run has moved past, is a no-op
+   * `stale`.
    */
   parkAtGate(tx: Transaction, cursor: StageCursor): Promise<RunTransition>;
 
@@ -509,7 +510,7 @@ function cursorOf({ status, stageIndex, iteration }: RunCursor): RunCursor {
   return { status, stageIndex, iteration };
 }
 
-function isAt(
+export function isAt(
   row: Pick<RunCursor, "stageIndex" | "iteration">,
   cursor: Pick<StageCursor, "stageIndex" | "iteration">,
 ): boolean {
@@ -592,7 +593,7 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
   async parkAtGate(tx: Transaction, cursor: StageCursor): Promise<RunTransition> {
     const row = await this.#lockCursor(tx, cursor.runId);
     if (!row) return { kind: "not_found" as const };
-    if (row.status !== "running" || !isAt(row, cursor)) {
+    if (row.status !== "running" || row.stagePhase !== "none" || !isAt(row, cursor)) {
       return { kind: "stale" as const, ...cursorOf(row) };
     }
     await tx
@@ -644,6 +645,7 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
         status: pipelineRuns.status,
         stageIndex: pipelineRuns.stageIndex,
         iteration: pipelineRuns.iteration,
+        stagePhase: pipelineRuns.stagePhase,
         stageCheckpoint: pipelineRuns.stageCheckpoint,
       })
       .from(pipelineRuns)

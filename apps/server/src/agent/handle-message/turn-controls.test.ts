@@ -56,7 +56,7 @@ describe("abandonAnswer", () => {
         causeClass: "B",
       },
     ],
-    [{ kind: "failed", turnId: "t" }],
+    [{ kind: "failed", turnId: "t", stageRun: null }],
     [{ kind: "no_turn" }],
     [{ kind: "superseded" }],
     [{ kind: "conversation_not_found" }],

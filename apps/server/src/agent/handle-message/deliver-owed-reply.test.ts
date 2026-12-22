@@ -78,6 +78,7 @@ async function completed(
     },
     attachmentReader: ended.prep.deps.attachmentReader,
     owedEvents: mock<PersistTurnRowsDeps["owedEvents"]>(),
+    stageRuns: mock<PersistTurnRowsDeps["stageRuns"]>(),
     relay: mock<PersistTurnRowsDeps["relay"]>(),
   };
   const persisted = await persistTurnRows(persistDeps, {

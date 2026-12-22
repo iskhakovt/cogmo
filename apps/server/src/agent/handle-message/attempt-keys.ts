@@ -38,6 +38,7 @@ const TURN_ACTIVITY_KEYS = new Map<string, ReadonlySet<ArgumentKey>>(
     notifyPaused: ["conversationId", "turnId"],
     notifyTurnFailure: ["conversationId", "turnId"],
     prepareTurn: ["turnId"],
+    prepareStageTurn: ["turnId", "generation"],
     llmIteration: ["turnId", "iteration", "generation"],
     toolCall: ["turnId", "iteration", "position", "generation"],
     completeIteration: ["turnId", "iteration", "generation"],

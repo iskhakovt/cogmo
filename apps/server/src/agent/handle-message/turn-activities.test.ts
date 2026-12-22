@@ -32,7 +32,11 @@ describe("the turn activities' kinds", () => {
   it("name the failed turn in Fail's verdict wherever a turn holds the key", () => {
     type Arm<K extends FailTurnVerdict["kind"]> = Extract<FailTurnVerdict, { kind: K }>;
     expectTypeOf<Arm<"armed">["turnId"]>().toEqualTypeOf<string>();
-    expectTypeOf<Arm<"failed">>().toEqualTypeOf<{ kind: "failed"; turnId: string }>();
+    expectTypeOf<Arm<"failed">>().toEqualTypeOf<{
+      kind: "failed";
+      turnId: string;
+      stageRun: { kind: "failed"; runId: string } | { kind: "left" } | null;
+    }>();
     expectTypeOf<Arm<"settled">>().toEqualTypeOf<{
       kind: "settled";
       turnId: string;

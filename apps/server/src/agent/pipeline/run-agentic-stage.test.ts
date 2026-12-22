@@ -47,8 +47,8 @@ import {
   type AgenticStageArgs,
   type AgenticStageDeps,
   runAgenticStage,
-  stageInboundKey,
 } from "./run-agentic-stage.js";
+import { stageInboundKey } from "./stage-prompt.js";
 import type { PipelineDefinition, Stage } from "./types.js";
 
 const log = logger.child({ component: "test" });

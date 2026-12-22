@@ -12,6 +12,9 @@
 
 import { z } from "zod";
 
+/** A `json` artifact's object. Zod's record drops a `__proto__` key. */
+export const JsonArtifactValueSchema = z.record(z.string(), z.unknown());
+
 /**
  * A value an agentic stage produced, keyed by the same `kind` discriminant
  * as the definition's `StageOutput`. Stored on the run so later stages can
@@ -21,7 +24,7 @@ import { z } from "zod";
  */
 export const StageArtifactSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), text: z.string() }).strict(),
-  z.object({ kind: z.literal("json"), value: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ kind: z.literal("json"), value: JsonArtifactValueSchema }).strict(),
 ]);
 
 export type StageArtifact = z.infer<typeof StageArtifactSchema>;
@@ -47,24 +50,33 @@ export const GateResolutionSchema = z
 
 export type GateResolution = z.infer<typeof GateResolutionSchema>;
 
+const stageCursorShape = {
+  stageIndex: z.number().int().nonnegative(),
+  iteration: z.number().int().nonnegative(),
+};
+
 /**
  * What the run's `stage_phase` carries, discriminated on `kind`, which equals
  * the phase (design/stage-workflow.md → Storage). Every variant repeats the
  * cursor it was written at; `chk_pipeline_runs_stage_phase` holds the pairing
  * with the row's columns.
  *
- * `gate`: the run is parked, and `waiter` is its current gate waiter's
- * generation. The CHECK takes nine digits at most.
+ * - `gate`: the run is parked, and `waiter` is its current gate waiter's
+ *   generation. The CHECK takes nine digits at most.
+ * - `turn`: the stage's turn `turnId`. A `failed` run keeps the phase, whatever
+ *   the turn came to.
+ * - `ended`: that turn completed with a reply, and the run is owed its artifact.
  */
 export const StageCheckpointSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("gate"),
-      stageIndex: z.number().int().nonnegative(),
-      iteration: z.number().int().nonnegative(),
+      ...stageCursorShape,
       waiter: z.number().int().nonnegative().max(999_999_999),
     })
     .strict(),
+  z.object({ kind: z.literal("turn"), ...stageCursorShape, turnId: z.uuid() }).strict(),
+  z.object({ kind: z.literal("ended"), ...stageCursorShape, turnId: z.uuid() }).strict(),
 ]);
 
 export type StageCheckpoint = z.infer<typeof StageCheckpointSchema>;

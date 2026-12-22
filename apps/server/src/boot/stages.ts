@@ -15,6 +15,7 @@ import type {
   DrizzlePipelineRunStore,
   DrizzlePipelineStore,
 } from "../agent/pipeline/store/index.js";
+import type { DrizzleStageRunStore } from "../agent/pipeline/store/stage-runs.js";
 import type { DrizzleAgentStore } from "../agent/store/index.js";
 import type { DrizzleConnectorStore } from "../connector/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
@@ -162,6 +163,7 @@ export interface CoreDeps {
   modelCatalogStore: DrizzleModelCatalogStore;
   pipelineStore: DrizzlePipelineStore;
   pipelineRunStore: DrizzlePipelineRunStore;
+  stageRunStore: DrizzleStageRunStore;
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
   secretsStore: DrizzleSecretsStore;

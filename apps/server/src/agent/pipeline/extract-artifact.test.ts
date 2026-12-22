@@ -3,6 +3,7 @@ import { anthropicAttachmentLimits } from "../../llm/attachment-limits.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { expectDefined } from "../../test/assertions.js";
 import { extractStageArtifact } from "./extract-artifact.js";
+import { pipelineRuns } from "./store/schema.js";
 
 const SCHEMA = {
   type: "object",
@@ -126,6 +127,109 @@ describe("extractStageArtifact", () => {
       detail: "/hours must be number",
     });
     expect(provider.chat).toHaveBeenCalledTimes(2);
+  });
+
+  const nested = `{"title":"a","hours":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
+  const unstorable = [
+    {
+      name: "a null character",
+      reply: String.raw`{"title":"a\u0000b","hours":3}`,
+      detail: "the JSON holds a null character",
+    },
+    {
+      name: "a null character in a nested key",
+      reply: String.raw`{"title":"a","hours":3,"more":[{"\u0000":1}]}`,
+      detail: "the JSON holds a null character",
+    },
+    {
+      name: "JSON nested too deeply",
+      reply: nested,
+      detail: "the JSON nests more than 1000 levels deep",
+    },
+  ];
+
+  it.each(unstorable)("refuses $name after one correction", async ({ reply, detail }) => {
+    const provider = providerReplying(reply, reply);
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: SCHEMA },
+      provider,
+    });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "artifact_invalid", detail });
+    expect(provider.chat).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(unstorable)("takes the correction of $name", async ({ reply }) => {
+    const provider = providerReplying(reply, '{"title":"Fix login","hours":3}');
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: SCHEMA },
+      provider,
+    });
+    expect(result._unsafeUnwrap()).toEqual({
+      kind: "json",
+      value: { title: "Fix login", hours: 3 },
+    });
+  });
+
+  it("validates and returns an unpaired surrogate as the column stores it", async () => {
+    const schema = { type: "object", properties: { "\ufffd": { type: "number" } } };
+    const provider = providerReplying(
+      String.raw`{"\ufffd":3,"\ud800":"wrong"}`,
+      String.raw`{"\ufffd":3,"title":"\ud83d"}`,
+    );
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema },
+      provider,
+    });
+    expect(result._unsafeUnwrap()).toEqual({
+      kind: "json",
+      value: { "\ufffd": 3, title: "\ufffd" },
+    });
+    expect(provider.chat).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: "a __proto__ key", reply: '{"__proto__":1,"title":"a"}' },
+    { name: "keys that merge once repaired", reply: String.raw`{"\ud800":1,"\ufffd":"a"}` },
+    { name: "nested __proto__ and surrogates", reply: String.raw`{"a":{"__proto__":["\ud83d"]}}` },
+    { name: "an overflowing number and a negative zero", reply: '{"a":1e999,"b":-0}' },
+  ])("returns $name as the column reads it back", async ({ reply }) => {
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: { type: "object" } },
+      provider: providerReplying(reply),
+    });
+    const artifact = expectDefined(result._unsafeUnwrap(), "artifact");
+    const column = pipelineRuns.stageOutputs;
+    const stored = column.mapFromDriverValue(
+      JSON.parse(String(column.mapToDriverValue({ gather: artifact }))),
+    );
+    expect(JSON.stringify({ gather: artifact })).toBe(JSON.stringify(stored));
+  });
+
+  it("counts a schema's properties without the __proto__ key the column drops", async () => {
+    const provider = providerReplying('{"__proto__":1,"a":2}', '{"a":1,"b":2}');
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: { type: "object", minProperties: 2 } },
+      provider,
+    });
+    expect(result._unsafeUnwrap()).toEqual({ kind: "json", value: { a: 1, b: 2 } });
+  });
+
+  it("keeps a null character's escape spelled out as text", async () => {
+    const provider = providerReplying(String.raw`{"title":"\\u0000","hours":3}`);
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: SCHEMA },
+      provider,
+    });
+    expect(result._unsafeUnwrap()).toEqual({
+      kind: "json",
+      value: { title: String.raw`\u0000`, hours: 3 },
+    });
   });
 
   it("reports a schema that can't be compiled instead of throwing", async () => {

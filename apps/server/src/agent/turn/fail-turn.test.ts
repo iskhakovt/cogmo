@@ -13,6 +13,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
+import { DrizzleStageRunStore } from "../pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, turnFailureKind, turnIterations, turns } from "../store/schema.js";
 import { admitWake, type Wake } from "./admit-wake.js";
@@ -46,6 +47,7 @@ function deps(): FailTurnDeps {
     turnStore: agentStore,
     conversationStore: agentStore,
     owedEvents: owedEventStore,
+    stageRuns: new DrizzleStageRunStore(),
     relay,
   };
 }
@@ -199,6 +201,7 @@ describe("failTurn", () => {
       expect((await fail(conv, executionKey, kind))._unsafeUnwrap()).toEqual({
         kind: "failed",
         turnId,
+        stageRun: null,
       });
       expect(await cooldown(conv)).toBeNull();
       expect(await turnRow(turnId)).toMatchObject({ failureKind: kind, settlementWake: "none" });
@@ -213,6 +216,7 @@ describe("failTurn", () => {
     expect((await fail(conv, executionKey, "abandoned"))._unsafeUnwrap()).toEqual({
       kind: "failed",
       turnId,
+      stageRun: null,
     });
     expect(await cooldown(conv)).toBeNull();
     expect(await turnRow(turnId)).toMatchObject({ settlementWake: "owed" });
@@ -254,7 +258,8 @@ describe("failTurn", () => {
     async (kind) => {
       const conv = await seedConversation(tx);
       const turn = await openPipelineTurn(db, tx, conv.conversationId);
-      const verdict = { kind: "failed", turnId: turn.id };
+      // No run names the turn.
+      const verdict = { kind: "failed", turnId: turn.id, stageRun: { kind: "left" } };
 
       expect((await fail(conv, turn.executionKey, kind))._unsafeUnwrap()).toEqual(verdict);
       expect((await fail(conv, turn.executionKey, kind))._unsafeUnwrap()).toEqual(verdict);
@@ -281,6 +286,7 @@ describe("failTurn", () => {
     expect((await fail(conv, turn.executionKey, "internal"))._unsafeUnwrap()).toEqual({
       kind: "failed",
       turnId: turn.id,
+      stageRun: { kind: "left" },
     });
 
     expect(await cooldown(conv)).toEqual(lapsed);
@@ -394,6 +400,7 @@ describe("failTurn", () => {
     expect((await fail(conv, executionKey, "operator"))._unsafeUnwrap()).toEqual({
       kind: "failed",
       turnId,
+      stageRun: null,
     });
 
     expect(await cooldown(conv)).toBeNull();
@@ -453,6 +460,7 @@ describe("failTurn", () => {
     expect((await fail(conv, executionKey, "abandoned"))._unsafeUnwrap()).toEqual({
       kind: "failed",
       turnId,
+      stageRun: null,
     });
     expect(await owed()).toHaveLength(1);
   });
@@ -588,6 +596,7 @@ describe("failTurn", () => {
           turnStore,
           conversationStore,
           owedEvents: owedEventsStore,
+          stageRuns: mock<FailTurnDeps["stageRuns"]>(),
           relay: wakeRelay,
         },
         {

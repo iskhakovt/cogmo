@@ -7,6 +7,7 @@
 import { DrizzleCodingStore } from "../agent/coding/store/index.js";
 import { DrizzleModelCatalogStore } from "../agent/model-catalog/store/index.js";
 import { DrizzlePipelineRunStore, DrizzlePipelineStore } from "../agent/pipeline/store/index.js";
+import { DrizzleStageRunStore } from "../agent/pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import { DrizzleConnectorStore } from "../connector/store/index.js";
 import { DrizzleMcpStore } from "../mcp/store/index.js";
@@ -24,6 +25,7 @@ export interface Stores {
   modelCatalogStore: DrizzleModelCatalogStore;
   pipelineStore: DrizzlePipelineStore;
   pipelineRunStore: DrizzlePipelineRunStore;
+  stageRunStore: DrizzleStageRunStore;
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
   webSessionStore: DrizzleWebSessionStore;
@@ -40,6 +42,7 @@ export function createStores(): Stores {
     modelCatalogStore: new DrizzleModelCatalogStore(),
     pipelineStore: new DrizzlePipelineStore(),
     pipelineRunStore: new DrizzlePipelineRunStore(),
+    stageRunStore: new DrizzleStageRunStore(),
     mcpStore: new DrizzleMcpStore(),
     skillStore: new DrizzleSkillStore(),
     webSessionStore: new DrizzleWebSessionStore(),

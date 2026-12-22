@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { StageArtifactSchema, StageOutputsSchema } from "./run-types.js";
+import { StageArtifactSchema, StageCheckpointSchema, StageOutputsSchema } from "./run-types.js";
 
 describe("StageArtifactSchema", () => {
   it("accepts a text artifact", () => {
@@ -42,5 +42,28 @@ describe("StageOutputsSchema", () => {
 
   it("rejects a malformed artifact under a key", () => {
     expect(() => StageOutputsSchema.parse({ s1: { kind: "text" } })).toThrow();
+  });
+});
+
+describe("StageCheckpointSchema", () => {
+  const cursor = { stageIndex: 1, iteration: 0 };
+  const held = { ...cursor, turnId: "0190d5a0-0000-7000-8000-000000000000" };
+
+  it.each([
+    { kind: "gate", ...cursor, waiter: 0 },
+    { kind: "turn", ...held },
+    { kind: "ended", ...held },
+  ])("accepts $kind with everything its phase holds", (checkpoint) => {
+    expect(StageCheckpointSchema.parse(checkpoint)).toEqual(checkpoint);
+  });
+
+  it.each([
+    ["a turn with no turn id", { kind: "turn", ...cursor }],
+    ["a turn id that is no uuid", { kind: "turn", ...cursor, turnId: "t" }],
+    ["an ended turn with no turn id", { kind: "ended", ...cursor }],
+    ["a field its phase has none of", { kind: "ended", ...held, waiter: 0 }],
+    ["an unknown phase", { kind: "parked", ...held }],
+  ])("refuses %s", (_, checkpoint) => {
+    expect(StageCheckpointSchema.safeParse(checkpoint).success).toBe(false);
   });
 });

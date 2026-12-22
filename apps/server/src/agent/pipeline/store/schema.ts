@@ -89,10 +89,10 @@ export const pipelineRunFailureReason = pgEnum("pipeline_run_failure_reason", [
 /**
  * The status of the stage execution at the run's cursor
  * (design/stage-workflow.md → States). `none` has no checkpoint; `gate` is a
- * run parked at `waiting_gate`. `turn`, `ended` and `extracted` are an
- * agentic stage's turn; no code writes them.
+ * run parked at `waiting_gate`. `turn` is an agentic stage's turn, `ended` its
+ * completed one, whose artifact the run is owed.
  */
-export const stagePhase = pgEnum("stage_phase", ["none", "gate", "turn", "ended", "extracted"]);
+export const stagePhase = pgEnum("stage_phase", ["none", "gate", "turn", "ended"]);
 
 /**
  * One pipeline run — the source of truth for an in-flight execution. The
@@ -165,14 +165,13 @@ export const pipelineRuns = pgTable(
     check("chk_pipeline_runs_stage_index", sql`${t.stageIndex} >= 0`),
     // The phase and its checkpoint, by status. `IS TRUE` makes a missing field
     // a violation, and nothing casts the JSON, so a malformed value is refused
-    // rather than raised on. What is inside `ending` and `artifact`, and the
-    // strings' format, are `StageCheckpointSchema`'s.
+    // rather than raised on. The turn id's format is `StageCheckpointSchema`'s.
     check(
       "chk_pipeline_runs_stage_phase",
       sql`(${t.stagePhase} = 'none') = (${t.stageCheckpoint} IS NULL)
   AND (${t.status} <> 'waiting_gate' OR ${t.stagePhase} = 'gate')
   AND (${t.stagePhase} <> 'gate' OR ${t.status} IN ('waiting_gate', 'failed', 'cancelled'))
-  AND (${t.stagePhase} NOT IN ('turn', 'ended', 'extracted') OR ${t.status} IN ('running', 'completed', 'failed', 'cancelled'))
+  AND (${t.stagePhase} NOT IN ('turn', 'ended') OR ${t.status} IN ('running', 'completed', 'failed', 'cancelled'))
   AND (${t.stageCheckpoint} IS NULL OR (${t.stageCheckpoint}->>'kind' = ${t.stagePhase}::text
     AND jsonb_typeof(${t.stageCheckpoint}->'stageIndex') = 'number'
     AND ${t.stageCheckpoint}->>'stageIndex' = ${t.stageIndex}::text
@@ -180,10 +179,7 @@ export const pipelineRuns = pgTable(
     AND ${t.stageCheckpoint}->>'iteration' = ${t.iteration}::text) IS TRUE)
   AND (${t.stagePhase} <> 'gate' OR (jsonb_typeof(${t.stageCheckpoint}->'waiter') = 'number'
     AND ${t.stageCheckpoint}->>'waiter' ~ '^(0|[1-9][0-9]{0,8})$') IS TRUE)
-  AND (${t.stagePhase} IN ('none', 'gate') OR (jsonb_typeof(${t.stageCheckpoint}->'owner') = 'string'
-    AND jsonb_typeof(${t.stageCheckpoint}->'turnId') = 'string') IS TRUE)
-  AND (${t.stagePhase} <> 'ended' OR (jsonb_typeof(${t.stageCheckpoint}->'ending') = 'object') IS TRUE)
-  AND (${t.stagePhase} <> 'extracted' OR (jsonb_typeof(${t.stageCheckpoint}->'artifact') IN ('object', 'null')) IS TRUE)`,
+  AND (${t.stagePhase} NOT IN ('turn', 'ended') OR (jsonb_typeof(${t.stageCheckpoint}->'turnId') = 'string') IS TRUE)`,
     ),
   ],
 );

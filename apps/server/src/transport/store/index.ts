@@ -290,6 +290,20 @@ export interface TransportStore
     },
   ): Promise<{ id: string; inserted: boolean }>;
 
+  /**
+   * {@link insertKeyedUserInbound} for a pipeline stage's prompt: `exempt`,
+   * since no chat turn batches it.
+   */
+  insertKeyedPipelineInbound(
+    tx: Transaction,
+    params: {
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }>;
+
   /** Get a session by ID. */
   getSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
@@ -914,14 +928,33 @@ export class DrizzleTransportStore implements TransportStore {
       idempotencyKey: string;
     },
   ): Promise<{ id: string; inserted: boolean }> {
+    return this.#insertKeyedInbound(tx, { ...params, source: "user", batchStatus: "pending" });
+  }
+
+  async insertKeyedPipelineInbound(
+    tx: Transaction,
+    params: {
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }> {
+    return this.#insertKeyedInbound(tx, { ...params, source: "pipeline", batchStatus: "exempt" });
+  }
+
+  async #insertKeyedInbound(
+    tx: Transaction,
+    row: typeof inboundMessages.$inferInsert & { idempotencyKey: string },
+  ): Promise<{ id: string; inserted: boolean }> {
     return single(
       await tx
         .insert(inboundMessages)
-        .values({ ...params, source: "user", batchStatus: "pending" })
+        .values(row)
         .onConflictDoUpdate({
           target: inboundMessages.idempotencyKey,
           targetWhere: sql`idempotency_key IS NOT NULL`,
-          set: { idempotencyKey: params.idempotencyKey },
+          set: { idempotencyKey: row.idempotencyKey },
         })
         .returning({ id: inboundMessages.id, inserted: sql<boolean>`(xmax = 0)` }),
     );

@@ -8,7 +8,8 @@
  * - for an arming kind on a chat turn, the keyed cooldown write, and for a
  *   streak's first failure the owed `conversation/cooldown/lapse-armed`;
  * - the owed settlement `inbound/ready` whenever the store set the turn's
- *   `settlement_wake` `owed`: rows were deferred to it, or it was abandoned.
+ *   `settlement_wake` `owed`: rows were deferred to it, or it was abandoned;
+ * - for a pipeline turn, its stage's run `failed` (`failStageTurn`).
  *
  * The transaction opens with `lock_timeout` and `statement_timeout`, so an
  * attempt waiting on the conversation row's lock ends and retries. Every
@@ -22,7 +23,7 @@
  * - No turn holds the execution key: nothing is written (`no_turn`).
  * - The key's turn is terminal: nothing is written (`settled`), except that a
  *   turn failed with this write's kind, which arms nothing, is this write's
- *   own commit replayed (`failed`).
+ *   own commit replayed (`failed`, its `stageRun` read back from the run).
  * - The key's turn is open: it fails, `armed` or `failed` by the kind; a
  *   pipeline turn, whatever the kind, `failed`.
  *
@@ -53,6 +54,12 @@ import type {
   FailTurnAndArmArgs,
   FailTurnVerdict,
 } from "../handle-message/turn-activities.js";
+import {
+  failStageTurn,
+  readStageTurnFailed,
+  type StageRunFailed,
+} from "../pipeline/fail-stage-turn.js";
+import type { StageRunStore } from "../pipeline/store/stage-runs.js";
 import type { ConversationStore } from "../store/index.js";
 import type { CooldownState, TurnFailureKindValue } from "../store/schema.js";
 import type { TurnIterationStore } from "../store/turn-iterations.js";
@@ -68,6 +75,7 @@ export interface FailTurnDeps {
   > &
     Pick<TurnIterationStore, "closeFailedTurnRows">;
   conversationStore: Pick<ConversationStore, "writeCooldownState">;
+  stageRuns: Pick<StageRunStore, "findRunNamingTurn" | "lockStageRun" | "failStageRun">;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
 }
@@ -157,11 +165,15 @@ export async function failTurn(
       .with({ status: P.union("completed", "interrupted") }, async ({ id, status }) =>
         nothing({ kind: "settled", turnId: id, status }),
       )
-      .with({ status: "failed" }, async ({ id, failureKind }) =>
+      .with({ status: "failed" }, async (failed) =>
         nothing(
-          !cooldown.arms && failureKind === args.kind
-            ? { kind: "failed", turnId: id }
-            : { kind: "settled", turnId: id, status: "failed" },
+          !cooldown.arms && failed.failureKind === args.kind
+            ? {
+                kind: "failed",
+                turnId: failed.id,
+                stageRun: await stageRunOf(failed, (ref) => readStageTurnFailed(tx, deps, ref)),
+              }
+            : { kind: "settled", turnId: failed.id, status: "failed" },
         ),
       )
       .with({ status: P.union("open", "paused") }, async (open) => {
@@ -186,8 +198,9 @@ export async function failTurn(
           : null;
         const events = [...settlement, ...(arming?.events ?? [])];
         const outcomes = events.length > 0 ? await deps.owedEvents.record(tx, events) : [];
+        const stageRun = await stageRunOf(open, (ref) => failStageTurn(tx, deps, ref, args.kind));
         return ok({
-          verdict: arming?.verdict ?? { kind: "failed", turnId: open.id },
+          verdict: arming?.verdict ?? { kind: "failed", turnId: open.id, stageRun },
           recorded: events.length,
           refused: refusedOf(outcomes),
         });
@@ -202,6 +215,18 @@ export async function failTurn(
     if (recorded > 0) void deps.relay.wake();
     return verdict;
   });
+}
+
+/** `arm` on a pipeline turn's run; null for a chat turn, which has none. */
+async function stageRunOf(
+  turn: Turn,
+  arm: (ref: { turnId: string; conversationId: string }) => Promise<StageRunFailed>,
+): Promise<StageRunFailed | null> {
+  return match(turn.batchSource)
+    .returnType<Promise<StageRunFailed | null>>()
+    .with("user", "scheduled", async () => null)
+    .with("pipeline", () => arm({ turnId: turn.id, conversationId: turn.conversationId }))
+    .exhaustive();
 }
 
 /** The settlement wake, when the store set the turn's `settlement_wake` `owed`. */

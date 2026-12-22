@@ -1,5 +1,5 @@
 {
-  "id": "f5ef2c92-769d-4552-a9da-af51b34d8b4a",
+  "id": "d1e248c9-3782-48dd-af92-f2f770f7c328",
   "prevId": "cd49bb5c-27f9-4d2a-99a9-4969dac4a14b",
   "version": "7",
   "dialect": "postgresql",
@@ -657,7 +657,7 @@
         },
         "chk_pipeline_runs_stage_phase": {
           "name": "chk_pipeline_runs_stage_phase",
-          "value": "(\"pipeline_runs\".\"stage_phase\" = 'none') = (\"pipeline_runs\".\"stage_checkpoint\" IS NULL)\n  AND (\"pipeline_runs\".\"status\" <> 'waiting_gate' OR \"pipeline_runs\".\"stage_phase\" = 'gate')\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'gate' OR \"pipeline_runs\".\"status\" IN ('waiting_gate', 'failed', 'cancelled'))\n  AND (\"pipeline_runs\".\"stage_phase\" NOT IN ('turn', 'ended', 'extracted') OR \"pipeline_runs\".\"status\" IN ('running', 'completed', 'failed', 'cancelled'))\n  AND (\"pipeline_runs\".\"stage_checkpoint\" IS NULL OR (\"pipeline_runs\".\"stage_checkpoint\"->>'kind' = \"pipeline_runs\".\"stage_phase\"::text\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'stageIndex') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'stageIndex' = \"pipeline_runs\".\"stage_index\"::text\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'iteration') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'iteration' = \"pipeline_runs\".\"iteration\"::text) IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'gate' OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'waiter') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'waiter' ~ '^(0|[1-9][0-9]{0,8})$') IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" IN ('none', 'gate') OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'owner') = 'string'\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'turnId') = 'string') IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'ended' OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'ending') = 'object') IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'extracted' OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'artifact') IN ('object', 'null')) IS TRUE)"
+          "value": "(\"pipeline_runs\".\"stage_phase\" = 'none') = (\"pipeline_runs\".\"stage_checkpoint\" IS NULL)\n  AND (\"pipeline_runs\".\"status\" <> 'waiting_gate' OR \"pipeline_runs\".\"stage_phase\" = 'gate')\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'gate' OR \"pipeline_runs\".\"status\" IN ('waiting_gate', 'failed', 'cancelled'))\n  AND (\"pipeline_runs\".\"stage_phase\" NOT IN ('turn', 'ended') OR \"pipeline_runs\".\"status\" IN ('running', 'completed', 'failed', 'cancelled'))\n  AND (\"pipeline_runs\".\"stage_checkpoint\" IS NULL OR (\"pipeline_runs\".\"stage_checkpoint\"->>'kind' = \"pipeline_runs\".\"stage_phase\"::text\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'stageIndex') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'stageIndex' = \"pipeline_runs\".\"stage_index\"::text\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'iteration') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'iteration' = \"pipeline_runs\".\"iteration\"::text) IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'gate' OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'waiter') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'waiter' ~ '^(0|[1-9][0-9]{0,8})$') IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" NOT IN ('turn', 'ended') OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'turnId') = 'string') IS TRUE)"
         }
       },
       "isRLSEnabled": false
@@ -6630,7 +6630,7 @@
     "public.stage_phase": {
       "name": "stage_phase",
       "schema": "public",
-      "values": ["none", "gate", "turn", "ended", "extracted"]
+      "values": ["none", "gate", "turn", "ended"]
     },
     "public.cutover_kind": {
       "name": "cutover_kind",

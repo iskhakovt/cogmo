@@ -182,6 +182,7 @@ export class DrizzleAgentStore implements AgentStore {
   );
   readonly findUserMessage = this.#transcript.findUserMessage.bind(this.#transcript);
   readonly getMessageStamp = this.#transcript.getMessageStamp.bind(this.#transcript);
+  readonly getMessage = this.#transcript.getMessage.bind(this.#transcript);
   readonly insertMessages = this.#transcript.insertMessages.bind(this.#transcript);
   readonly getLastAssistantMessage = this.#transcript.getLastAssistantMessage.bind(
     this.#transcript,
@@ -411,6 +412,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly listNewestWaitingInbound = this.#turns.listNewestWaitingInbound.bind(this.#turns);
   readonly listInboundRows = this.#turns.listInboundRows.bind(this.#turns);
   readonly admitTurn = this.#turns.admitTurn.bind(this.#turns);
+  readonly insertOrRecoverPipelineTurn = this.#turns.insertOrRecoverPipelineTurn.bind(this.#turns);
   readonly deferToTurn = this.#turns.deferToTurn.bind(this.#turns);
   readonly pauseTurn = this.#turns.pauseTurn.bind(this.#turns);
   readonly resumeTurn = this.#turns.resumeTurn.bind(this.#turns);

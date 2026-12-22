@@ -1,4 +1,17 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { single } from "../../db/helpers.js";
@@ -153,6 +166,13 @@ export interface NewTurn {
   probedCooldownEpoch: string | null;
 }
 
+/** What a stage's open writes, on the locked conversation. */
+export interface NewPipelineTurn {
+  executionKey: string;
+  /** The stage's prompt, an `exempt` row no turn claims. */
+  promptInboundId: string;
+}
+
 /**
  * The `turns` rows and the batching of chat inbounds (design/turn-batching.md):
  * each transition writes the turn and its rows together. Admit, Defer,
@@ -245,6 +265,17 @@ export interface TurnStore {
    * → The conversation write); a conflict on either is an invariant violation.
    */
   admitTurn(tx: Transaction, locked: LockedConversation, turn: NewTurn): Promise<Turn>;
+
+  /**
+   * A pipeline stage's `open` turn over its prompt, at no pause and probing no
+   * cooldown. Keyed on `execution_key` with a no-op SET: `inserted` is false
+   * when the key's turn already existed, which is returned instead.
+   */
+  insertOrRecoverPipelineTurn(
+    tx: Transaction,
+    locked: LockedConversation,
+    turn: NewPipelineTurn,
+  ): Promise<{ turn: Turn; inserted: boolean }>;
 
   /**
    * Defer: a held turn (`open` or `paused`) keeps its status, appending the
@@ -639,6 +670,34 @@ export class DrizzleTurnStore implements TurnStore {
       .returning({ id: inboundMessages.id });
     assertRowCount(claimed.length, inboundIds.length, `admit turn ${row.id}`);
     return rowToTurn(row);
+  }
+
+  async insertOrRecoverPipelineTurn(
+    tx: Transaction,
+    locked: LockedConversation,
+    turn: NewPipelineTurn,
+  ): Promise<{ turn: Turn; inserted: boolean }> {
+    const { inserted, ...row } = single(
+      await tx
+        .insert(turns)
+        .values({
+          executionKey: turn.executionKey,
+          conversationId: locked.conversationId,
+          status: "open",
+          batchSource: "pipeline",
+          inboundIds: [turn.promptInboundId],
+          deferredIds: [],
+          settlementWake: "none",
+          probedCooldownEpoch: null,
+          pauses: 0,
+        })
+        .onConflictDoUpdate({
+          target: turns.executionKey,
+          set: { executionKey: turn.executionKey },
+        })
+        .returning({ ...getTableColumns(turns), inserted: sql<boolean>`(xmax = 0)` }),
+    );
+    return { turn: rowToTurn(row), inserted };
   }
 
   async deferToTurn(

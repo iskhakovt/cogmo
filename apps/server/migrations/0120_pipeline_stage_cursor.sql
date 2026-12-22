@@ -1,4 +1,4 @@
-CREATE TYPE "public"."stage_phase" AS ENUM('none', 'gate', 'turn', 'ended', 'extracted');--> statement-breakpoint
+CREATE TYPE "public"."stage_phase" AS ENUM('none', 'gate', 'turn', 'ended');--> statement-breakpoint
 ALTER TABLE "pipeline_runs" DROP CONSTRAINT "chk_pipeline_runs_parked_gate_unclaimed";--> statement-breakpoint
 -- A claim only lets the resolver that wrote it recognise its own commit on a retry, and no
 -- resolver outlives the release that wrote the slug-form key. Kept, a claim of an earlier gate
@@ -35,7 +35,7 @@ ALTER TABLE "pipeline_runs" ADD CONSTRAINT "chk_pipeline_runs_stage_index" CHECK
 ALTER TABLE "pipeline_runs" ADD CONSTRAINT "chk_pipeline_runs_stage_phase" CHECK (("pipeline_runs"."stage_phase" = 'none') = ("pipeline_runs"."stage_checkpoint" IS NULL)
   AND ("pipeline_runs"."status" <> 'waiting_gate' OR "pipeline_runs"."stage_phase" = 'gate')
   AND ("pipeline_runs"."stage_phase" <> 'gate' OR "pipeline_runs"."status" IN ('waiting_gate', 'failed', 'cancelled'))
-  AND ("pipeline_runs"."stage_phase" NOT IN ('turn', 'ended', 'extracted') OR "pipeline_runs"."status" IN ('running', 'completed', 'failed', 'cancelled'))
+  AND ("pipeline_runs"."stage_phase" NOT IN ('turn', 'ended') OR "pipeline_runs"."status" IN ('running', 'completed', 'failed', 'cancelled'))
   AND ("pipeline_runs"."stage_checkpoint" IS NULL OR ("pipeline_runs"."stage_checkpoint"->>'kind' = "pipeline_runs"."stage_phase"::text
     AND jsonb_typeof("pipeline_runs"."stage_checkpoint"->'stageIndex') = 'number'
     AND "pipeline_runs"."stage_checkpoint"->>'stageIndex' = "pipeline_runs"."stage_index"::text
@@ -43,8 +43,5 @@ ALTER TABLE "pipeline_runs" ADD CONSTRAINT "chk_pipeline_runs_stage_phase" CHECK
     AND "pipeline_runs"."stage_checkpoint"->>'iteration' = "pipeline_runs"."iteration"::text) IS TRUE)
   AND ("pipeline_runs"."stage_phase" <> 'gate' OR (jsonb_typeof("pipeline_runs"."stage_checkpoint"->'waiter') = 'number'
     AND "pipeline_runs"."stage_checkpoint"->>'waiter' ~ '^(0|[1-9][0-9]{0,8})$') IS TRUE)
-  AND ("pipeline_runs"."stage_phase" IN ('none', 'gate') OR (jsonb_typeof("pipeline_runs"."stage_checkpoint"->'owner') = 'string'
-    AND jsonb_typeof("pipeline_runs"."stage_checkpoint"->'turnId') = 'string') IS TRUE)
-  AND ("pipeline_runs"."stage_phase" <> 'ended' OR (jsonb_typeof("pipeline_runs"."stage_checkpoint"->'ending') = 'object') IS TRUE)
-  AND ("pipeline_runs"."stage_phase" <> 'extracted' OR (jsonb_typeof("pipeline_runs"."stage_checkpoint"->'artifact') IN ('object', 'null')) IS TRUE));--> statement-breakpoint
+  AND ("pipeline_runs"."stage_phase" NOT IN ('turn', 'ended') OR (jsonb_typeof("pipeline_runs"."stage_checkpoint"->'turnId') = 'string') IS TRUE));--> statement-breakpoint
 ALTER TABLE "pipeline_runs" ADD CONSTRAINT "chk_pipeline_runs_parked_gate_unclaimed" CHECK ("pipeline_runs"."status" <> 'waiting_gate' OR "pipeline_runs"."gate_resolution" IS NULL OR ("pipeline_runs"."gate_resolution" ->> 'gateKey') <> ("pipeline_runs"."id"::text || ':' || "pipeline_runs"."stage_index"::text || ':' || "pipeline_runs"."iteration"::text));

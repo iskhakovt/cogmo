@@ -1562,3 +1562,36 @@ describe("DrizzleTurnStore", () => {
     });
   });
 });
+
+describe("insertOrRecoverPipelineTurn", () => {
+  it("opens a pipeline turn over its prompt, and returns it to a repeat of the key", async () => {
+    const conv = await seedConversation(tx);
+    const promptInboundId = await inbound(conv, "pipeline");
+    const open = () =>
+      tx(async (trx) =>
+        store.insertOrRecoverPipelineTurn(
+          trx,
+          expectDefined(await store.lockConversationForTurn(trx, conv.conversationId), "lock"),
+          { executionKey: "pipeline-stage-runner:event-1", promptInboundId },
+        ),
+      );
+
+    const first = await open();
+    const again = await open();
+
+    expect(first).toMatchObject({
+      inserted: true,
+      turn: {
+        status: "open",
+        batchSource: "pipeline",
+        executionKey: "pipeline-stage-runner:event-1",
+        inboundIds: [promptInboundId],
+        deferredIds: [],
+        pauses: 0,
+      },
+    });
+    expect(again).toEqual({ inserted: false, turn: first.turn });
+    // The prompt is claimed by no turn, as a chat turn's rows are.
+    expect(await batchStatuses([promptInboundId])).toEqual([{ status: "exempt", turnId: null }]);
+  });
+});

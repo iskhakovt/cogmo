@@ -4,7 +4,7 @@
 
 ### Orchestration (design/orchestration-temporal.md)
 
-- [ ] `p1` Move orchestration from Inngest to Temporal on the `next-major` release train: slices 1–7 of [design/orchestration-temporal.md](design/orchestration-temporal.md) → Migration plan, each moving its functions wholesale with their boot re-arm. Slice 6 (`handle-message`) follows [design/turn-workflow.md](design/turn-workflow.md) → Build order; slice 6b (`pipeline-stage-runner`) follows [design/stage-workflow.md](design/stage-workflow.md) → Build order.
+- [ ] `p1` Move orchestration from Inngest to Temporal on the `next-major` release train: slices 1–7 of [design/orchestration-temporal.md](design/orchestration-temporal.md) → Migration plan, each moving its functions wholesale with their boot re-arm. Slice 6 (`handle-message`) follows [design/turn-workflow.md](design/turn-workflow.md) → Build order; slice 6b (`pipeline-stage-runner`) follows [design/stage-workflow.md](design/stage-workflow.md) → Build order, where the stage move (4) is next.
 - [ ] `p1` Restore `pipeline-run.integration.test.ts`'s assertion that a chat turn waits for a pipeline stage (`chatStart > draftEnd`), which is suspended while the turn runs on Temporal and the stage on Inngest. Slice 6b's last step restores it on the shared lane; the major does not ship without it ([design/turn-workflow.md](design/turn-workflow.md) → Build order).
 - [ ] `p2` Have `cogmo pipeline resume` post a new gate keyboard, its taps keyed by waiter: a tap whose resolution runs out of attempts has cleared its buttons, and the same decision keeps its event id, so the gate can only wait for its timeout ([design/stage-workflow.md](design/stage-workflow.md) → Failure modes).
 - [ ] `p2` Extend `turn-reconcile`'s delivery scan to a pipeline stage's reply rows when the stage series lands; it reads only a turn's (`agent/store/turn-reconcile.ts`).
@@ -34,6 +34,8 @@
 - [ ] `p3` Give a register check that could not run a closed reason (session not started, timed out, no reply), so its log line says more than the tip's sha.
 - [ ] `p3` Open a `tool.execute` span around a chat turn's tool call (`agent/handle-message/tool-call.ts`). Only the pipeline stage's loop opens one, so a turn's tools show as `RunActivity:toolCall` with no tool name.
 - [ ] `p3` `prepareTurn`: an attempt that skips its summarization call because another attempt stored the summary logs compaction's "empty summary" line. Tell the skip apart from an empty summary.
+- [ ] `p3` `prepareTurn` and `prepareStageTurn` take no cancellation signal, so an attempt past its timeout keeps counting tokens or summarizing beside its retry, and both can bill a summary. Pass the attempt's signal through `settleTurnInputs` to the provider calls.
+- [ ] `p3` The skill catalogue logs a skill whose source can't be read by name, with the error's text (`skills/listing.ts`). Log the skill's id and the error's name and code, as the turn and stage activities do.
 - [ ] `p3` `prepareTurn`: a database error in the read that checks for another attempt's summary or inputs (`shouldSummarize`) lands in compaction's catch, so the turn truncates. Let it throw, so the activity retries.
 - [ ] `p3` `TurnRowMissingError` (`agent/conversation/load-turn-history.ts`) is an `Error` subclass told apart with `instanceof`; make it a tagged value (code-style.md → Error handling).
 - [ ] `p3` The comment in `live-tool-catalog.ts` says an empty `toolSetGlobs` offers every tool; it offers none. Correct it.

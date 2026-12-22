@@ -111,7 +111,9 @@ describe("rearmGateWaiters", () => {
     expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
 
     expect((await owed()).map((row) => row.eventId)).toEqual([pendingId(run.id, 1)]);
-    expect((await tx((trx) => runStore.getRun(trx, run.id)))?.stageCheckpoint?.waiter).toBe(1);
+    expect(await tx((trx) => runStore.getRun(trx, run.id))).toMatchObject({
+      stageCheckpoint: { waiter: 1 },
+    });
   });
 
   it("leaves a run created after the cutover row alone", async () => {

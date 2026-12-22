@@ -41,6 +41,7 @@ import {
   type TurnFailKind,
   turnFailedWriteKey,
 } from "../handle-message/turn-activities.js";
+import { DrizzleStageRunStore } from "../pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, type TurnIterationOutcomeValue, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
@@ -70,6 +71,7 @@ function failDeps(runInTx: Transactor): FailTurnDeps {
     turnStore: agentStore,
     conversationStore: agentStore,
     owedEvents: owedEventStore,
+    stageRuns: new DrizzleStageRunStore(),
     relay: { wake: async () => undefined },
   };
 }

@@ -32,6 +32,26 @@ afterAll(async () => {
 
 describe("DrizzleTranscriptStore", () => {
   describe("messages", () => {
+    it("reads one message's content and model by its id", async () => {
+      const { conversationId, stamp } = await seedConversation(tx);
+      const { id } = await tx((trx) =>
+        store.insertMessage(trx, {
+          conversationId,
+          role: "assistant",
+          content: [{ type: "text", text: "Hi" }],
+          lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
+          firstInboundMessageId: null,
+          ...stamp,
+        }),
+      );
+      expect(await tx((trx) => store.getMessage(trx, id))).toEqual({
+        content: [{ type: "text", text: "Hi" }],
+        model: stamp.model,
+      });
+      const missing = "0190d5a0-0000-7000-8000-000000000000";
+      expect(await tx((trx) => store.getMessage(trx, missing))).toBeUndefined();
+    });
+
     it("inserts and retrieves messages in order", async () => {
       const { conversationId, stamp } = await seedConversation(tx);
       const inboundId = "019d0000-0000-7000-8000-000000000001";
