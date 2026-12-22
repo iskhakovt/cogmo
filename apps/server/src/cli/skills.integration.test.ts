@@ -189,6 +189,15 @@ describe("cogmo skills CLI (integration)", { timeout: 60_000 }, () => {
     expect(r.stdout).toContain(name);
   });
 
+  it("`skills egress-check` reads the live skills with no owner's key or runner", async () => {
+    const name = skillName("unread");
+    await seedSkill(name, echoManifest(name).replace("tier: wasm", "tier: container"), ECHO_BODY);
+    const r = await runCli(["egress-check"], { COGMO_MASTER_KEY: "" });
+    // `__registerForTests` commits nothing, so the seeded skill has no deployed commit.
+    expect(r.stderr).toContain(`${name}: not checked: its deployed commit is not in`);
+    expect(r.code).toBe(1);
+  });
+
   it("`skills run` against a registered skill fails with 'no source' across processes", async () => {
     // P3.1 limitation: __registerForTests caches the skill body in-memory on
     // the seed-process runner. The CLI subprocess instantiates a fresh
