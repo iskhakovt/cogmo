@@ -7,7 +7,7 @@ import {
   MAX_FRAMES,
 } from "../../util/loggable-error.js";
 import type { EgressCompletion } from "./audit.js";
-import { EGRESS_CLASSES, type EgressSubject } from "./credential.js";
+import { type EgressSubject, REGISTER_EGRESS_CLASSES, RUN_EGRESS_CLASSES } from "./credential.js";
 import { EGRESS_LIMITS_KEYS } from "./pin-tunnel.js";
 import type { EgressTarget } from "./policy.js";
 import { isEgressRefusal, isRecordedRefusal, type RecordedRefusalReason } from "./reasons.js";
@@ -22,10 +22,10 @@ const PositiveInt = z.number().int().positive();
 const Count = z.number().int().nonnegative();
 const CallId = Count;
 
-const SubjectSchema = z.object({
-  class: z.enum(EGRESS_CLASSES),
-  runId: z.uuid(),
-}) satisfies z.ZodType<EgressSubject>;
+const SubjectSchema = z.discriminatedUnion("class", [
+  z.object({ class: z.enum(RUN_EGRESS_CLASSES), runId: z.uuid() }),
+  z.object({ class: z.enum(REGISTER_EGRESS_CLASSES), registerSessionId: z.uuid() }),
+]) satisfies z.ZodType<EgressSubject>;
 
 const TargetSchema = z.object({
   method: z.string(),
@@ -89,6 +89,7 @@ export const AdmitAnswerSchema = z.discriminatedUnion("kind", [
     limits: z.enum(EGRESS_LIMITS_KEYS),
     shadow: z.boolean(),
   }),
+  z.object({ kind: z.literal("shadow_only"), allow: z.array(z.string()).readonly() }),
 ]);
 export type AdmitAnswer = z.infer<typeof AdmitAnswerSchema>;
 /** The answer to `begin`: the row's id. */

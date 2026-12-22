@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { expectDefined } from "../../test/assertions.js";
+import type { SkillEgressStore } from "../store/egress.js";
 import type { ContainerEgress } from "./container-egress.js";
 import { IssuedSecrets } from "./issued-secrets.js";
 import { probeEgressProxy } from "./probe.js";
@@ -26,6 +27,8 @@ describe("createRunEgress", () => {
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
+      registerSessions: mock<SkillEgressStore>(),
+      listenerId: async () => null,
       issued,
     });
     const session = egress.open(RUN);
@@ -50,6 +53,8 @@ describe("createRunEgress", () => {
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
+      registerSessions: mock<SkillEgressStore>(),
+      listenerId: async () => null,
       issued: new IssuedSecrets(),
     }).open(RUN);
     const [options] = expectDefined(vi.mocked(proxiedCtxHttp).mock.lastCall, "its client");
@@ -64,6 +69,8 @@ describe("createRunEgress", () => {
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
+      registerSessions: mock<SkillEgressStore>(),
+      listenerId: async () => null,
       issued: new IssuedSecrets(),
     });
 

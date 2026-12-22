@@ -420,10 +420,9 @@ export class DefaultCtxHandler implements CtxHandler {
    * a network path, and it puts every request at a point the skill cannot
    * reach around: the destination is matched against the manifest's
    * `network.allow` list, judged again by resolved address, and audited, by
-   * the host itself or by the egress proxy it sends through. Container skills also have real sockets, so a container body can
-   * still reach the network without passing through this method — what
-   * the allowlist bounds absolutely is where a *bound* credential can
-   * travel, since substitution happens on this path alone.
+   * the host itself or by the egress proxy it sends through.
+   * A container skill's own sockets don't pass through here: the egress proxy
+   * holds them to the same list where it is on, and nothing does where it is off.
    *
    * A 4xx/5xx is a response the skill gets to inspect, not a refusal; only
    * a failure to *obtain* a response refuses.

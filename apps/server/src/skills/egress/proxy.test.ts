@@ -25,6 +25,9 @@ const SHADOW = "0190a5f0-0000-7000-8000-000000000003";
 const ENDED = "0190a5f0-0000-7000-8000-000000000002";
 const CREDENTIAL = mintEgressCredential(KEY, { class: "run", runId: RUN });
 const AUTH = proxyAuthorization(CREDENTIAL);
+const VERIFY_CODE = proxyAuthorization(
+  mintEgressCredential(KEY, { class: "verify_code", registerSessionId: RUN }),
+);
 
 const RESPONSE_CAP = 200_000;
 const CONNECTION_MS = 1_500;
@@ -86,6 +89,7 @@ let allow: string[] = [];
 const admit = async (subject: EgressSubject): Promise<EgressAdmission> => {
   await waits.admit;
   if (admission.fails) throw new Error("database down");
+  if ("registerSessionId" in subject) return { kind: "shadow_only", subject, allow };
   return subject.runId === ENDED
     ? { kind: "revoked", subject }
     : { kind: "admitted", subject, allow, limits: subject.class, shadow: subject.runId === SHADOW };
@@ -503,6 +507,34 @@ describe("forwarding", () => {
     expect(got).toMatchObject({ status: 202, reason: "shadowed", body: '{"shadowed":true}' });
     expect(seen.requests).toEqual([]);
     expect(rows).toEqual([expect.objectContaining({ path: "shadowed" })]);
+  });
+
+  it("answers a register's read of an allowed host without resolving or sending it", async () => {
+    const plain = await send(`http://upstream.test:${plainPort}/`, { auth: VERIFY_CODE });
+    const tunnel = await tunnelTo(`upstream.test:${tlsPort}`, [VERIFY_CODE]);
+    if (tunnel.kind === "refused") throw new Error(tunnel.head);
+    const tls = await tlsOver(tunnel.socket, "upstream.test");
+    const inside = await exchange(
+      tls,
+      `GET / HTTP/1.1\r\nhost: upstream.test:${tlsPort}\r\nconnection: close\r\n\r\n`,
+    );
+
+    expect(plain).toMatchObject({ status: 202, reason: "shadowed", body: '{"shadowed":true}' });
+    expect(inside).toContain("HTTP/1.1 202");
+    expect(resolved).toEqual([]);
+    expect(seen.connections).toBe(0);
+    expect(rows.map(({ path }) => path)).toEqual(["shadowed", "shadowed"]);
+  });
+
+  it("refuses a register's request to a host its manifest leaves out", async () => {
+    const plain = await send("http://elsewhere.test/", { auth: VERIFY_CODE });
+
+    expect(plain).toMatchObject({ status: 403, reason: "host_not_allowed" });
+    expect(await tunnelTo("elsewhere.test:443", [VERIFY_CODE])).toMatchObject({
+      kind: "refused",
+      head: expect.stringContaining("host_not_allowed"),
+    });
+    expect(resolved).toEqual([]);
   });
 
   it("delivers a body of exactly the cap", async () => {

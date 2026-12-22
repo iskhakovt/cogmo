@@ -4,10 +4,13 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { SandboxSession } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import { failedStatement } from "../../test/database-error.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import { type ExecScript, fakeExec, sessionHarness } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
+import type { EgressGrant } from "../egress/container-egress.js";
+import { egressMask, mintEgressCredential, proxyUrl } from "../egress/credential.js";
 import { execForReply, type OneShotSessionSpec, withOneShotSession } from "./one-shot-session.js";
 
 const SPEC: OneShotSessionSpec = {
@@ -38,12 +41,13 @@ function sessionPlaying(script: ExecScript) {
   return { session, sent };
 }
 
-function reply(session: SandboxSession, signal?: AbortSignal) {
+function reply(session: SandboxSession, signal?: AbortSignal, grant?: EgressGrant) {
   return execForReply(session, {
     argv: ["python3", "-I", "-m", "cogmo_skills_runtime.check"],
     stdin: "the request",
     schema: ReplySchema,
     timeoutMs: 120_000,
+    grant,
     signal,
     label: "the check runner",
   });
@@ -63,7 +67,7 @@ describe("withOneShotSession", () => {
       SPEC,
       undefined,
       unavailable,
-      async (_session, taskId) => ok(taskId),
+      async (_session, { taskId }) => ok(taskId),
     );
 
     const [spec] = h.specs;
@@ -321,6 +325,99 @@ describe("execForReply", () => {
       kind: "failed",
       message: "the check runner's exec has no stdin",
     });
+  });
+
+  it("masks an egress credential in the stderr it quotes, one its tail would cut included", async () => {
+    const credential = mintEgressCredential(new Uint8Array(32), {
+      class: "verify_code",
+      registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    // The last 4096 characters open 50 before the first one ends.
+    const stderr = `${credential} ${"x".repeat(4096 - credential.length - 52)} ${credential}`;
+    const { session } = sessionPlaying({ stderr, exitCode: 1 });
+
+    const { message } = (
+      await reply(session, undefined, {
+        proxyEnv: { HTTPS_PROXY: proxyUrl(credential, 3128) },
+        mask: egressMask(credential),
+      })
+    )._unsafeUnwrapErr();
+
+    expect(message).toContain("[egress credential]");
+    expect(message).not.toContain(credential.slice(-20));
+  });
+
+  describe("behind the egress proxy", () => {
+    const grant = grantOf({
+      class: "verify_code",
+      registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    const quoted = `env ${grant.proxyEnv.HTTPS_PROXY}`;
+    const playing = (script: ExecScript) => () => sessionPlaying(script).session;
+
+    it("creates no session while the proxy has no CA", async () => {
+      const h = sessionHarness();
+      const egress = stubContainerEgress();
+      egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+      const use = vi.fn(async () => ok("used"));
+
+      const ran = await withOneShotSession(
+        { sandbox: h.sandbox, image: "cogmo-skills:test", egress },
+        SPEC,
+        undefined,
+        unavailable,
+        use,
+      );
+
+      expect(ran._unsafeUnwrapErr().message).toMatch(/^check session did not start: .*no CA yet/);
+      expect(h.specs).toEqual([]);
+      expect(use).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, () => SandboxSession]>([
+      [
+        "the exec does not start",
+        () => {
+          const session = mock<SandboxSession>();
+          session.execStreaming.mockRejectedValue(new Error(quoted));
+          return session;
+        },
+      ],
+      [
+        "the exec fails",
+        playing({ failure: { kind: "transport_failed", error: new Error(quoted) } }),
+      ],
+      ["no exit code comes", playing({ failure: { kind: "no_exit_code", reason: quoted } })],
+      [
+        "it times out",
+        playing({
+          stderr: quoted,
+          failure: { kind: "timed_out", deadline: "total", timeoutMs: 1 },
+        }),
+      ],
+      ["a stream fails", playing({ streamError: quoted, exitCode: 0 })],
+    ])("masks its credential in the message when %s", async (_name, session) => {
+      const { kind, message } = (await reply(session(), undefined, grant))._unsafeUnwrapErr();
+
+      expect(kind).toBe("failed");
+      expect(message).toContain("env http://metadata:[egress credential]@127.0.0.1:3128");
+    });
+  });
+
+  it("logs a dispose that fails without its message", async () => {
+    const lines = captureLogLines("warn");
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockImplementationOnce(async () => ({
+      ...fakeExec({ stdout: REPLY, exitCode: 0 }, undefined, () => {}),
+      dispose: async () => {
+        throw new Error("the daemon quotes the exec");
+      },
+    }));
+
+    await reply(session);
+
+    expect(JSON.stringify(lines())).toContain("exec.dispose failed");
+    expect(JSON.stringify(lines())).not.toContain("the daemon quotes the exec");
   });
 
   it("returns the reply when disposing the exec fails", async () => {

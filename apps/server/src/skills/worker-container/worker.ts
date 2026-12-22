@@ -6,8 +6,8 @@ import { logger } from "../../logger.js";
 import type {
   ExecStreamingHandle,
   ResourceLimits,
-  SandboxClient,
   SandboxSession,
+  SessionSandbox,
 } from "../../sandbox/index.js";
 import { loggableError } from "../../util/loggable-error.js";
 import { ensureVenvPopulated, isVenvReady } from "../deps.js";
@@ -70,7 +70,7 @@ export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";
 export interface ContainerSkillWorkerOptions {
   /** Stable identifier — also doubles as the sandbox `taskId` for label/lineage. */
   workerId: string;
-  sandbox: SandboxClient;
+  sandbox: SessionSandbox;
   image: string;
   /** Optional per-skill overrides; merged on top of `DEFAULT_RESOURCE_LIMITS`. */
   resourceLimits?: Partial<ResourceLimits>;
@@ -307,7 +307,7 @@ export class ContainerSkillWorker {
   #egress: ContainerEgress | undefined;
   /** To call with a task's mask before the task is sent. */
   #maskStderr: (mask: EgressMask) => void;
-  #sandbox: SandboxClient;
+  #sandbox: SessionSandbox;
   #session: SandboxSession;
   #exec: ExecStreamingHandle;
   #dispatcher: Dispatcher;
@@ -318,7 +318,7 @@ export class ContainerSkillWorker {
 
   private constructor(opts: {
     workerId: string;
-    sandbox: SandboxClient;
+    sandbox: SessionSandbox;
     session: SandboxSession;
     exec: ExecStreamingHandle;
     dispatcher: Dispatcher;

@@ -4,6 +4,7 @@ import { type EgressMask, egressMask, mintEgressCredential } from "./credential.
 import type { IssuedSecrets } from "./issued-secrets.js";
 import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "./probe.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
+import type { RegisterEgressDeps } from "./register-egress-down.js";
 
 /** What the runner needs of the egress proxy, set where a deployment turns it on. */
 export interface RunEgress {
@@ -13,6 +14,10 @@ export interface RunEgress {
   healthy(): Promise<boolean>;
   /** The container tier's way out, which its workers have wherever `ctx.http` has this one. */
   containers: ContainerEgress;
+  /** Where a register's sessions are kept, which its credentials name. */
+  registerSessions: RegisterEgressDeps["store"];
+  /** Which process serves the proxy. */
+  listenerId: RegisterEgressDeps["listenerId"];
 }
 
 export interface RunEgressSession {
@@ -29,8 +34,10 @@ export function createRunEgress(deps: {
   credentialKey: Uint8Array;
   issued: IssuedSecrets;
   containers: ContainerEgress;
+  registerSessions: RegisterEgressDeps["store"];
+  listenerId: RegisterEgressDeps["listenerId"];
 }): RunEgress {
-  const { socketPath, credentialKey, issued, containers } = deps;
+  const { socketPath, credentialKey, issued, containers, registerSessions, listenerId } = deps;
   return {
     open: (runId) => {
       const ended = new AbortController();
@@ -52,5 +59,7 @@ export function createRunEgress(deps: {
     },
     healthy: () => probeEgressProxy(socketPath, EGRESS_PROBE_TIMEOUT_MS),
     containers,
+    registerSessions,
+    listenerId,
   };
 }
