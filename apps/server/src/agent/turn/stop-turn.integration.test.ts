@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { findPgErrorByCode } from "../../db/pg-errors.js";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
+import type { ContentBlock } from "../../llm/types.js";
 import { resultActivity } from "../../temporal/activity.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
@@ -40,7 +41,7 @@ import { INTERRUPT_NOTICE_BLOCK } from "../handle-message/replay-interrupted-tur
 import { type InterruptTurnArgs, turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { messages, profiles, type TurnIterationOutcomeValue, turns } from "../store/schema.js";
-import type { PartialOutcome } from "../store/turn-iterations.js";
+import type { IterationVerdict, PartialOutcome } from "../store/turn-iterations.js";
 import { failTurn } from "./fail-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 import { routeWake } from "./route-wake.js";
@@ -629,6 +630,64 @@ describe("the exit racing the turn's late writes", () => {
         status: "interrupted",
         replyMessageId: closing?.id,
       });
+    },
+  );
+
+  it.each<{ name: string; verdict: IterationVerdict; closing: ContentBlock[] }>([
+    {
+      name: "a reply, kept with the closing copy as its last block",
+      verdict: { status: "completed", outcome: DRAINED_REPLY },
+      closing: [{ type: "text", text: "The whole answer." }, INTERRUPT_NOTICE_BLOCK],
+    },
+    {
+      name: "a degrade, none of its output kept and the closing row alone",
+      verdict: {
+        status: "degraded",
+        reason: "refusal",
+        outcome: { kind: "partial", emitted: { text: "I won't", toolUseIds: [] } },
+      },
+      closing: [INTERRUPT_NOTICE_BLOCK],
+    },
+  ])(
+    "an outcome committed before a pause, then a request: the exit stops the paused turn over $name",
+    async ({ verdict, closing }) => {
+      const turn = await stopping("prepared", async (turnId) => {
+        await claimFirst(turnId);
+        const stored = await observer((tx) =>
+          agentStore.recordIterationOutcome(tx, { turnId, iteration: 1, lease: 1, verdict }),
+        );
+        assertKind(stored, "transitioned");
+        // The attempt's worker died before reporting: the activity timed out and the turn paused.
+        await observer(async (tx) => {
+          const locked = expectDefined(
+            await agentStore.lockConversationForTurn(tx, (await turnRow(turnId)).conversationId),
+            "the conversation",
+          );
+          assertKind(
+            await agentStore.pauseTurn(tx, locked, turnId, { reason: "timed_out", generation: 1 }),
+            "paused",
+          );
+        });
+      });
+      expect((await turnRow(turn.turnId)).status).toBe("paused");
+
+      expect(await activity()({ ...turn.args, generation: 1 })).toEqual({
+        ok: true,
+        value: { kind: "interrupted" },
+      });
+
+      expect((await firstIteration(turn)).status).toBe(verdict.status);
+      const [user, reply, ...more] = await turnMessages(turn);
+      expect(more).toEqual([]);
+      expect(reply?.content).toEqual(closing);
+      expect(await turnRow(turn.turnId)).toMatchObject({
+        status: "interrupted",
+        userMessageId: user?.id,
+        replyMessageId: reply?.id,
+        pauseReason: null,
+      });
+      expect(await settlementWakes(turn.turnId)).toBe(1);
+      expect(await batchStatuses(turn)).toEqual(["answered", "pending"]);
     },
   );
 

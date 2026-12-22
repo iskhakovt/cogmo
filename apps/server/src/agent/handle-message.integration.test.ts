@@ -35,6 +35,7 @@ import { match } from "ts-pattern";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resultActivity } from "../temporal/activity.js";
 import { FLOW_CAPS, flowWorkflowId } from "../temporal/flow/dispatcher.js";
+import { laneStateQuery } from "../temporal/flow/messages.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
 import {
   type FlowHarness,
@@ -45,6 +46,7 @@ import {
 import { TEST_CONTROL_LIMITS, TEST_TURN_LIMITS } from "../temporal/test/turn.workflow.js";
 import { expectDefined } from "../test/assertions.js";
 import { cooldownClearedEventId } from "./cooldown.js";
+import { TURN_ACTIVITY_OPTIONS } from "./handle-message/activity-options.js";
 import type { CompleteIterationVerdict } from "./handle-message/complete-iteration.js";
 import type { IterationCall, LlmIterationVerdict } from "./handle-message/llm-iteration.js";
 import type { PreparedTurn } from "./handle-message/prepare-turn.js";
@@ -116,7 +118,9 @@ interface Failing {
  * and throwing the cancellation, or returns `value` when that is set, as an
  * outcome that committed first. `commit_then_cancel`: heartbeats until its
  * cancel, then stores `verdict` and throws the cancellation, as an attempt
- * whose outcome committed before its check of the signal.
+ * whose outcome committed before its check of the signal. `commit_then_die`:
+ * every attempt goes silent until the server times it out, the last storing
+ * `verdict` first, as a worker that died after its outcome committed.
  */
 type LlmStep =
   | LlmIterationVerdict
@@ -130,7 +134,8 @@ type LlmStep =
       value: LlmIterationVerdict | null;
       endAfterMs: number | null;
     }
-  | { kind: "commit_then_cancel"; verdict: LlmIterationVerdict };
+  | { kind: "commit_then_cancel"; verdict: LlmIterationVerdict }
+  | { kind: "commit_then_die"; verdict: LlmIterationVerdict };
 
 /** How a stream close ends: it closes, `throws` on every attempt, or `blocks` past a cancel. */
 type StreamClose = "closes" | "throws" | "blocks";
@@ -409,7 +414,9 @@ const fakeLlmIteration = resultActivity(
         : ok(step.then ?? { kind: "final" });
     }
     return match(step)
-      .returnType<Promise<Result<LlmIterationVerdict, { kind: "stale" }>>>()
+      .returnType<
+        Promise<Result<LlmIterationVerdict, { kind: ProviderFailureKind } | { kind: "stale" }>>
+      >()
       .with({ kind: "stale" }, async () => err({ kind: "stale" }))
       .with({ kind: "block" }, () => untilCancelled())
       .with({ kind: "late" }, async ({ ms }) => {
@@ -421,6 +428,15 @@ const fakeLlmIteration = resultActivity(
         const cancelled = await untilCancelled().catch((reason: unknown) => reason);
         storedIterations.set(`${conversationId}:${args.iteration}`, verdict);
         throw cancelled;
+      })
+      .with({ kind: "commit_then_die" }, async ({ verdict }) => {
+        if (
+          Context.current().info.attempt ===
+          TURN_ACTIVITY_OPTIONS.llmIteration.retry.maximumAttempts
+        ) {
+          storedIterations.set(`${conversationId}:${args.iteration}`, verdict);
+        }
+        return failWith("timed_out");
       })
       .otherwise(async (verdict) => ok(verdict));
   },
@@ -2545,6 +2561,70 @@ describe("turnWorkflow: the interrupt", () => {
     const ran = { calls: started.calls() };
     expect(namesFrom(ran, "resumeTurn")).toEqual(["resumeTurn", "finishStream", "interruptTurn"]);
     expect(generations(ran, "prepareTurn")).toEqual([0]);
+  });
+
+  it("takes an abandon accepted while resumeTurn ran and found a request: Fail with operator, no stop", async () => {
+    const started = await startScripted(
+      script({
+        prepare: { fail: "auth", pauses: 1 },
+        requestOn: { activity: "resumeTurn", signal: false },
+        resumeDelayMs: 1_500,
+      }),
+      "turnControlTestWorkflow",
+    );
+    await untilPhase(started, "paused");
+    const resumed = control(started, resumeNow(1), randomUUID());
+    await until(() => ranSoFar(started.conversationId, "resumeTurn") > 0, 15_000);
+    // The request is recorded; `resumeTurn` is still running and the phase still `paused`.
+    expect(await accepted(started, abandon)).toEqual({ kind: "abandoned" });
+    expect(await resumed).toEqual(answered({ kind: "superseded", by: "abandon" }));
+    expect((await started.ended).result).toEqual({ status: "failed", kind: "operator" });
+    const ran = { calls: started.calls() };
+    expect(names(ran)).not.toContain("interruptTurn");
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["operator"]);
+  });
+
+  it("stops a turn whose reply committed before its last attempt's worker died, once the timeout paused it, and frees the lane", {
+    timeout: 120_000,
+  }, async () => {
+    const conversationId = randomUUID();
+    const s = script({ iterations: [{ kind: "commit_then_die", verdict: { kind: "final" } }] });
+    scripts.set(conversationId, s);
+    const event = wakeEvent(conversationId);
+    expect((await flow.dispatcher.emit([event])).isOk()).toBe(true);
+    const handle = flow.temporal.client.workflow.getHandle(
+      flowWorkflowId("handle-message", event.id),
+    );
+    await until(async () => {
+      const phase = await handle.query(turnStateQuery).catch(() => null);
+      return phase?.kind === "paused";
+    }, 90_000);
+    // Routing records the request on the paused turn and signals it.
+    requests.add(conversationId);
+    await handle.signal(turnInterruptSignal);
+
+    expect(await handle.result()).toEqual({
+      status: "interrupted",
+      turnId: typeof s.admit === "object" && s.admit.kind === "admitted" ? s.admit.turnId : "",
+      stop: "interrupted",
+    });
+    const ran = { calls: calls.get(conversationId) ?? [] };
+    expect(generations(ran, "llmIteration")).toEqual([0, 0, 0]);
+    expect(callsOf(ran, "pauseTurn").map((c) => c.args.reason)).toEqual(["timed_out"]);
+    // The wait reads the turn once or twice, as the request lands before or after its first read.
+    expect(namesFrom(ran, "pauseTurn").filter((name) => name !== "loadTurnFlags")).toEqual([
+      "pauseTurn",
+      "notifyPaused",
+      "finishStream",
+      "interruptTurn",
+    ]);
+    expect(generations(ran, "interruptTurn")).toEqual([1]);
+    expect(callsOf(ran, "finishStream").map((c) => c.args.ending)).toEqual(["stopped"]);
+    const lane = flow.temporal.client.workflow.getHandle(
+      flowWorkflowId("lane:conversation-turn", conversationId),
+    );
+    await until(async () => (await lane.query(laneStateQuery)).running.length === 0, 15_000);
+    expect(await lane.query(laneStateQuery)).toMatchObject({ queued: [], running: [], ran: 1 });
   });
 
   it("takes an abandon over an interrupt at one paused decision: Fail with operator, no stop", async () => {

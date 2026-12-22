@@ -7,10 +7,11 @@
  *   the rows (`closeFailedTurnRows`); the turn's rows go back to `pending`,
  *   and the settlement wake, always owed, admits them with the newer rows.
  * - **User row:** the iterations closed (`closeInterruptedTurnRows`) under
- *   the lease `10 × turns.pauses + 9`, the kept transcript and its closing
- *   row inserted, each assistant row with its head, then `interrupted` with
- *   the closing row as its reply (`interruptTurn`), the settlement wake owed
- *   when rows were deferred to the turn.
+ *   the lease `10 × turns.pauses + 9`, the kept transcript
+ *   (`replayInterruptedTurn`) inserted, each assistant row with its head,
+ *   then `interrupted` with the row holding the closing copy as its reply
+ *   (`interruptTurn`), the settlement wake owed when rows were deferred to
+ *   the turn.
  *
  * Neither arm reads or writes the cooldown. A turn already `interrupted`, or
  * failed `released`, is this write's own commit replayed and returns its

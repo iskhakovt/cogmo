@@ -957,21 +957,35 @@ async function pause(
 type PausedPhase = Extract<TurnPhase, { kind: "paused" }>;
 
 /**
- * A paused turn's wake: `loadTurnFlags`, then `decidePaused`. A terminal
- * turn ends the run superseded; the deadline fails it with the reason,
+ * A paused turn's wake: `loadTurnFlags`, then {@link actPaused} on what it
+ * read.
+ */
+async function waitPaused(run: Run, paused: PausedPhase): Promise<PauseEnd> {
+  run.interrupts.seen = run.interrupts.signalled;
+  const flags = await loadTurnFlags({ turnId: paused.turnId });
+  return actPaused(run, paused, flags);
+}
+
+/**
+ * `decidePaused` on the turn as read, then its decision. A terminal turn
+ * ends the run superseded; the deadline fails it with the reason,
  * superseding the pending controls; an abandon fails it `operator`,
  * superseding a pending `resume_now`; a recorded interrupt stops it,
  * superseding a pending `resume_now`; a pending `resume_now` or a due timer
  * resumes it, answering the `resume_now` `resumed`, unless `resumeTurn`
- * finds a request recorded since the read, which stops it; otherwise the run
- * sleeps to the timer or the deadline, or until a control or a
- * `turnInterrupt` signal no read has answered arrives, and wakes again.
+ * finds a request recorded since the read, when the decision is taken again
+ * with the request, so a deadline or an abandon accepted meanwhile still
+ * comes first; otherwise the run sleeps to the timer or the deadline, or
+ * until a control or a `turnInterrupt` signal no read has answered arrives,
+ * and wakes again.
  */
-async function waitPaused(run: Run, paused: PausedPhase): Promise<PauseEnd> {
+async function actPaused(
+  run: Run,
+  paused: PausedPhase,
+  flags: { status: TurnStatusValue; interruptRequested: boolean; generation: number },
+): Promise<PauseEnd> {
   const { conversationId } = run;
   const { turnId, generation, reason, resumeAt, deadline } = paused;
-  run.interrupts.seen = run.interrupts.signalled;
-  const flags = await loadTurnFlags({ turnId });
   const decision = decidePaused({
     status: flags.status,
     now: Date.now(),
@@ -1021,18 +1035,18 @@ async function waitPaused(run: Run, paused: PausedPhase): Promise<PauseEnd> {
       const resumed = await resumeTurn({ conversationId, turnId, generation });
       return (
         match(resumed)
-          .returnType<PauseEnd>()
-          .with({ kind: "resumed" }, () => {
+          .returnType<Promise<PauseEnd>>()
+          .with({ kind: "resumed" }, async () => {
             log.info("turn: resumed", { conversationId, turnId, generation, by });
             answer(run, "resumeNow", { kind: "resumed" });
             return { kind: "resumed", generation };
           })
-          // A request committed after this wake's read: the turn stays paused, and stops.
-          .with({ kind: "interrupt_requested" }, () => ({
-            kind: "ended",
-            ended: takeInterrupt(run, turnId, generation),
-          }))
-          .with({ kind: "stale" }, (stale) => ({
+          // A request committed after this wake's read: the turn stays paused at this generation.
+          // With the request, the decision takes no resume and no sleep.
+          .with({ kind: "interrupt_requested" }, () =>
+            actPaused(run, paused, { status: "paused", interruptRequested: true, generation }),
+          )
+          .with({ kind: "stale" }, async (stale) => ({
             kind: "ended",
             ended: staleTransition(run, turnId, "resumeTurn", stale),
           }))

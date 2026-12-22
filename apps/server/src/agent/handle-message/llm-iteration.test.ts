@@ -41,6 +41,7 @@ import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { runStreamingAgentLoop } from "../loop.js";
 import type { Service } from "../service.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import type { TurnIterationOutcomeValue } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
 import { PrefixViolationError } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
@@ -1448,6 +1449,52 @@ describe("llmIteration under an interrupt", () => {
     expect(expectOk(result)).toEqual({ kind: "interrupted" });
     expect(chatStream).not.toHaveBeenCalled();
     expect(await tx((trx) => store.getTurnIteration(trx, turnId, 1))).toBeUndefined();
+  });
+
+  it("returns the verdict an earlier attempt stored before the request its claim finds, with no provider call", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const reply: Extract<TurnIterationOutcomeValue, { kind: "drained" }> = {
+      kind: "drained",
+      content: [{ type: "text", text: "the whole answer" }],
+      stopReason: "end_turn",
+      model: "model-1",
+      usage: USAGE,
+      repaired: null,
+      emitted: { text: "the whole answer", toolUseIds: [] },
+      head: { length: 2, digest: "a".repeat(64) },
+      verdict: { kind: "ok" },
+      syntheticMessages: [],
+    };
+    const claim = store.claimIteration.bind(store);
+    vi.spyOn(store, "claimIteration").mockImplementationOnce(async (trx, args) => {
+      // After this attempt's first read: the earlier attempt's outcome commits, then the request.
+      assertKind(await claim(trx, { ...args, lease: 1 }), "claimed");
+      assertKind(
+        await store.recordIterationOutcome(trx, {
+          ...args,
+          lease: 1,
+          verdict: { status: "completed", outcome: reply },
+        }),
+        "transitioned",
+      );
+      await trx.execute(
+        sql`UPDATE turns SET batch_source = 'user', interrupt_wake_id = ${`inbound-ready-${turnId}`} WHERE id = ${turnId}`,
+      );
+      return claim(trx, args);
+    });
+    const { provider, chatStream } = scripted(says("hi"));
+
+    const result = await run(
+      { ...deps(prep, provider, streams().router), agentStore: store },
+      turnId,
+      1,
+      11,
+    );
+
+    expect(expectOk(result)).toEqual({ kind: "final" });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(await iterationRow(turnId, 1)).toMatchObject({ status: "completed", lease: 1 });
   });
 
   it("keeps a drained response's text as the fragment and returns interrupted when the request commits before its outcome", async () => {

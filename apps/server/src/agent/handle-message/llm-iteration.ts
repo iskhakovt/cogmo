@@ -193,7 +193,7 @@ async function runIteration(
     .with({ kind: "claimed" }, () => runClaimed(deps, args, loaded, tools))
     .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
     .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
-    .with({ kind: "interrupt_requested" }, async () => ok({ kind: "interrupted" }))
+    .with({ kind: "interrupt_requested" }, () => refusedClaim(deps, args, tools))
     .with({ kind: "out_of_order" }, ({ previous }) => {
       throw new Error(`llmIteration: iteration ${iteration} claimed after a ${previous} one`);
     })
@@ -201,6 +201,21 @@ async function runIteration(
       throw new Error(`llmIteration: no turn ${turnId}`);
     })
     .exhaustive();
+}
+
+/**
+ * A claim the turn's request refused, with no provider call: the verdict an
+ * earlier attempt's outcome stored, committed before the request and after
+ * this attempt's first read, else `interrupted`.
+ */
+async function refusedClaim(
+  deps: LlmIterationDeps,
+  args: LlmIterationArgs,
+  tools: ToolRegistry,
+): Promise<IterationOutcome> {
+  const rows = await deps.runInTx((tx) => deps.agentStore.listTurnIterations(tx, args.turnId));
+  const row = rows.find((stored) => stored.iteration.iteration === args.iteration);
+  return ok((row === undefined ? null : storedVerdict(row, tools)) ?? { kind: "interrupted" });
 }
 
 interface LoadedTurn {
@@ -336,7 +351,11 @@ async function streamClaimed(
       .with({ type: "tool_start" }, ({ id }) => {
         streamed.emitted.toolUseIds.push(id);
       })
-      .otherwise(() => undefined);
+      .with(
+        { type: P.union("thinking_delta", "tool_result", "status", "retract") },
+        () => undefined,
+      )
+      .exhaustive();
     // A push that fails is recorded on its handle, which then gets final delivery.
     await stream.value.push(event);
   };

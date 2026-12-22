@@ -311,8 +311,10 @@ export interface TurnIterationStore {
    * `interrupted` with an empty fragment, or `awaiting_tools` → `completed`,
    * each `started` position `settled` `unknown` and each position with no row
    * `synthetic` `not_started` under `lease` with `notStartedContent`. A stored
-   * fragment and a `completed` iteration are left as they are; a `degraded`
-   * or `failed` one, or an earlier iteration not `completed`, is a bug.
+   * fragment, a `completed` iteration and a `degraded` one are left as they
+   * are. A `failed` one, which only Fail's close writes on a turn it makes
+   * terminal, or an earlier iteration not `completed`, which a claim refuses,
+   * is a bug.
    */
   closeInterruptedTurnRows(
     tx: Transaction,
@@ -962,14 +964,15 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
           });
           return { kind: "closed", iterations: 1, toolCalls: toolRows };
         })
-        .with({ status: "completed" }, { status: "interrupted" }, async () => ({
+        // An ending or a degrade committed before the request: the transcript replay decides what stays.
+        .with({ status: P.union("completed", "interrupted", "degraded") }, async () => ({
           kind: "closed",
           iterations: 0,
           toolCalls: 0,
         }))
-        // No safe point follows a degrade, and Fail's close leaves the turn terminal.
-        .with({ status: "degraded" }, { status: "failed" }, ({ status }) => {
-          throw new Error(`${at}: ${status} on a held turn`);
+        // Only Fail's close writes `failed`, in the transaction that makes the turn terminal.
+        .with({ status: "failed" }, () => {
+          throw new Error(`${at}: failed on a held turn`);
         })
         .exhaustive()
     );

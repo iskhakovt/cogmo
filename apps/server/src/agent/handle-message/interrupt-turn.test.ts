@@ -22,6 +22,7 @@ import {
   type FrozenTurnInputsValue,
   type MessageRole,
   messages,
+  systemPromptSnapshots,
   turnInputs,
   turnIterations,
   turns,
@@ -31,6 +32,7 @@ import type { StoredContent } from "../stored-content.js";
 import { rowHeads } from "../transcript-head.js";
 import { recordTurnUserMessage } from "../turn/record-turn-user-message.js";
 import { type InterruptTurnDeps, interruptTurn } from "./interrupt-turn.js";
+import { prepareTurn } from "./prepare-turn.js";
 import { rebuildTurnViewAt } from "./rebuild-turn-view.js";
 import { INTERRUPT_NOTICE_BLOCK, replayInterruptedTurn } from "./replay-interrupted-turn.js";
 import { frozenTools } from "./replay-turn-ending.js";
@@ -212,6 +214,16 @@ async function rowsAfter(conversationId: string, userMessageId: string) {
     .from(messages)
     .where(and(eq(messages.conversationId, conversationId), gt(messages.id, userMessageId)))
     .orderBy(asc(messages.id));
+}
+
+/** The conversation's epochs' reasons, oldest first. */
+async function epochReasons(conversationId: string) {
+  const rows = await db
+    .select({ reason: systemPromptSnapshots.reason })
+    .from(systemPromptSnapshots)
+    .where(eq(systemPromptSnapshots.conversationId, conversationId))
+    .orderBy(asc(systemPromptSnapshots.id));
+  return rows.map((row) => row.reason);
 }
 
 async function readTurn(turnId: string) {
@@ -403,6 +415,68 @@ describe("interruptTurn", () => {
       expect.objectContaining({ toolUseId: "t2", content: UNKNOWN_TOOL_RESULT }),
       expect.objectContaining({ toolUseId: "t3" }),
     ]);
+  });
+
+  it("keeps a reply committed before the request with its head, the closing copy its last block, and the next turn's head check holds it", async () => {
+    const turn = await preparedTurn(2);
+
+    expect(expectOk(await interruptTurn(turn.deps, turn.args))).toEqual({ kind: "interrupted" });
+
+    const [round, results, reply] = turn.result.newMessages;
+    const kept: Message[] = [
+      expectDefined(round, "round"),
+      expectDefined(results, "results"),
+      { role: "assistant", content: [{ type: "text", text: "Done." }, INTERRUPT_NOTICE_BLOCK] },
+    ];
+    expect(expectDefined(reply, "reply").content).toEqual([{ type: "text", text: "Done." }]);
+    const heads = rowHeads(turn.result.requests, kept, {
+      historyStart: turn.view.historyStart,
+      compacted: false,
+    });
+    const rows = await rowsAfter(turn.args.conversationId, turn.userMessageId);
+    expect(rows.map((r) => r.content)).toEqual(kept.map((m) => m.content));
+    expect(rows.map((r) => r.transcriptHead)).toEqual(heads);
+    expect(heads[2]).toMatchObject({ length: turn.result.requests.historyLength + 3 });
+    expect(await readTurn(turn.turnId)).toMatchObject({
+      status: "interrupted",
+      replyMessageId: expectDefined(rows[2], "reply row").id,
+    });
+
+    // The next turn's check compares its history with the reply row's head, under `throw`.
+    const next = await admitScheduledTurn(db, tx, turn.args.conversationId, "question 3");
+    expectOk(await prepareTurn(turn.prep.deps, { turnId: next, generation: 0 }));
+    expect(await epochReasons(turn.args.conversationId)).toEqual(["first_turn"]);
+  });
+
+  it("keeps the iterations before a degrade committed before the request and none of its output, the closing row alone", async () => {
+    const turn = await preparedTurn(1, {
+      beforeRequest: async (turnId) => {
+        const at = { turnId, ...SECOND };
+        await tx(async (trx) => {
+          await store.claimIteration(trx, at);
+          await store.recordIterationOutcome(trx, {
+            ...at,
+            verdict: {
+              status: "degraded",
+              reason: "refusal",
+              outcome: { kind: "partial", emitted: { text: "I won't", toolUseIds: [] } },
+            },
+          });
+        });
+      },
+    });
+
+    expect(expectOk(await interruptTurn(turn.deps, turn.args))).toEqual({ kind: "interrupted" });
+
+    const rows = await rowsAfter(turn.args.conversationId, turn.userMessageId);
+    expect(rows.map((r) => r.role)).toEqual(["assistant", "user", "assistant"]);
+    expect(rows.at(-1)?.content).toEqual([INTERRUPT_NOTICE_BLOCK]);
+    expect(JSON.stringify(rows)).not.toContain("I won't");
+    expect(await tx((trx) => store.getTurnIteration(trx, turn.turnId, 2))).toMatchObject({
+      status: "degraded",
+      apology: null,
+    });
+    expect(await readTurn(turn.turnId)).toMatchObject({ status: "interrupted" });
   });
 
   it("returns interrupted on a replay, writing no second closing row", async () => {

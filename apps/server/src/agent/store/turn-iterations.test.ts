@@ -957,6 +957,52 @@ describe("DrizzleTurnIterationStore", () => {
       });
     });
 
+    it.each<{ name: string; verdict: IterationVerdict }>([
+      { name: "a committed reply", verdict: { status: "completed", outcome: drained([]) } },
+      {
+        name: "a committed degrade",
+        verdict: { status: "degraded", reason: "refusal", outcome: EMPTY },
+      },
+    ])("closeInterruptedTurnRows leaves $name on a paused turn as it is", async ({ verdict }) => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      assertKind(await record(turn.id, 1, 1, verdict), "transitioned");
+      await tx(async (trx) => {
+        const locked = expectDefined(
+          await turnStore.lockConversationForTurn(trx, conv.conversationId),
+          "the conversation",
+        );
+        assertKind(
+          await turnStore.pauseTurn(trx, locked, turn.id, { reason: "timed_out", generation: 1 }),
+          "paused",
+        );
+      });
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await closeInterrupted(turn.id, 19)).toEqual({
+        kind: "closed",
+        iterations: 0,
+        toolCalls: 0,
+      });
+      const [listed] = await tx((trx) => store.listTurnIterations(trx, turn.id));
+      expect(expectDefined(listed).iteration).toMatchObject({
+        status: verdict.status,
+        outcome: verdict.outcome,
+      });
+    });
+
+    it("closeInterruptedTurnRows throws for a failed iteration under a held turn, which only Fail's close writes", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+      // Past the store: no store write leaves a failed iteration under a held turn.
+      await db.execute(
+        sql`UPDATE turn_iterations SET status = 'failed' WHERE turn_id = ${turn.id} AND iteration = 1`,
+      );
+
+      await expect(closeInterrupted(turn.id, 9)).rejects.toThrow("failed on a held turn");
+    });
+
     it("closeFailedTurnRows fails an interrupted iteration, keeping its fragment", async () => {
       const { conv, turn } = await userTurn();
       assertKind(await claim(turn.id, 1, 1), "claimed");

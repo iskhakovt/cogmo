@@ -1,9 +1,11 @@
 import { ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
-import type { ContentBlock } from "../../llm/types.js";
+import type { ContentBlock, Message } from "../../llm/types.js";
 import { UNKNOWN_TOOL_RESULT } from "../loop/control.js";
+import { truncationNotice } from "../repair.js";
 import type { TurnIterationOutcomeValue } from "../store/schema.js";
 import type {
+  PartialOutcome,
   TurnIteration,
   TurnIterationWithResults,
   TurnToolResult,
@@ -81,6 +83,26 @@ function closedToolRound(iteration: number): TurnIterationWithResults {
     toolResults,
   };
 }
+
+function completedAt(iteration: number, outcome: DrainedOutcome): TurnIterationWithResults {
+  return { iteration: { ...FIELDS, iteration, status: "completed", outcome }, toolResults: [] };
+}
+
+function degradedAt(
+  iteration: number,
+  degradeReason: "refusal" | "context_overflow" | "iteration_cap",
+  outcome: PartialOutcome,
+): TurnIterationWithResults {
+  return {
+    iteration: { ...FIELDS, iteration, status: "degraded", degradeReason, outcome, apology: null },
+    toolResults: [],
+  };
+}
+
+const CONTINUATION: Message = {
+  role: "user",
+  content: [{ type: "text", text: "Go on.", harness: "continuation" }],
+};
 
 function fragment(
   iteration: number,
@@ -165,17 +187,124 @@ describe("replayInterruptedTurn", () => {
     expect(replayed.sent).toEqual([head(3)]);
   });
 
-  it("throws for a last iteration that ended the loop", () => {
-    const reply: TurnIterationWithResults = {
-      iteration: {
-        ...FIELDS,
-        iteration: 1,
-        status: "completed",
-        outcome: drained([{ type: "text", text: "Done." }], 3),
-      },
-      toolResults: [],
+  it("keeps a reply committed before the request with its head, the closing copy its last block", () => {
+    const replayed = replayInterruptedTurn(
+      [closedToolRound(1), completedAt(2, drained([{ type: "text", text: "Done." }], 5))],
+      tools(),
+    );
+    expect(replayed.kept).toHaveLength(3);
+    expect(replayed.kept.at(-1)).toEqual({
+      role: "assistant",
+      content: [{ type: "text", text: "Done." }, INTERRUPT_NOTICE_BLOCK],
+    });
+    expect(replayed.sent).toEqual([head(3), head(5)]);
+    expect(replayed.outputTokens).toBe(10);
+  });
+
+  it("keeps a truncated reply with its truncation notice, then the closing copy", () => {
+    const cut = {
+      ...drained([{ type: "text", text: "Half" }], 3),
+      verdict: { kind: "truncated" as const },
     };
-    expect(() => replayInterruptedTurn([reply], tools())).toThrow("iteration 1 ended the loop");
+    const replayed = replayInterruptedTurn([completedAt(1, cut)], tools());
+    expect(replayed.kept).toEqual([
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Half" },
+          { type: "text", text: truncationNotice("Half"), harness: "truncation_notice" },
+          INTERRUPT_NOTICE_BLOCK,
+        ],
+      },
+    ]);
+    expect(replayed.sent).toEqual([head(3)]);
+  });
+
+  it("puts the closing row after a continuation prompt, the row the loop asked for next", () => {
+    const continued: DrainedOutcome = {
+      ...drained([], 3),
+      verdict: {
+        kind: "repair",
+        subtype: "empty_end_turn",
+        instructions: { kind: "continuation_prompt", text: "Go on." },
+      },
+      syntheticMessages: [CONTINUATION],
+    };
+    const replayed = replayInterruptedTurn([completedAt(1, continued)], tools());
+    expect(replayed.kept).toEqual([CONTINUATION, CLOSING]);
+  });
+
+  it("keeps the iterations before a post-stream degrade and none of its output, the closing row alone", () => {
+    const replayed = replayInterruptedTurn(
+      [
+        closedToolRound(1),
+        degradedAt(2, "refusal", {
+          kind: "partial",
+          emitted: { text: "I won't", toolUseIds: [] },
+          head: head(5),
+        }),
+      ],
+      tools(),
+    );
+    expect(replayed.kept).toHaveLength(3);
+    expect(replayed.kept.at(-1)).toEqual(CLOSING);
+    expect(JSON.stringify(replayed.kept)).not.toContain("I won't");
+    expect(replayed.sent).toEqual([head(3), head(5)]);
+    expect(replayed.outputTokens).toBe(5);
+  });
+
+  it("keeps the iterations before a stuck loop's degrade, its pair left out, the closing row alone", () => {
+    const round = closedToolRound(2);
+    const replayed = replayInterruptedTurn(
+      [
+        closedToolRound(1),
+        {
+          iteration: {
+            ...FIELDS,
+            iteration: 2,
+            status: "degraded",
+            degradeReason: "stuck_loop",
+            outcome: { ...drained([call("c0"), call("c1"), call("c2")], 5) },
+            apology: null,
+          },
+          toolResults: round.toolResults,
+        },
+      ],
+      tools(),
+    );
+    expect(replayed.kept).toHaveLength(3);
+    expect(replayed.kept.at(-1)).toEqual(CLOSING);
+    expect(replayed.sent).toEqual([head(3), head(5)]);
+    expect(replayed.outputTokens).toBe(10);
+  });
+
+  it("keeps the iterations before the cap's row, the closing row alone", () => {
+    const replayed = replayInterruptedTurn(
+      [
+        closedToolRound(1),
+        degradedAt(2, "iteration_cap", {
+          kind: "partial",
+          emitted: { text: "", toolUseIds: [] },
+        }),
+      ],
+      tools(),
+    );
+    expect(replayed.kept).toHaveLength(3);
+    expect(replayed.kept.at(-1)).toEqual(CLOSING);
+    expect(replayed.sent).toEqual([head(3)]);
+  });
+
+  it("keeps the closing row alone for a degrade at the first iteration", () => {
+    const replayed = replayInterruptedTurn(
+      [
+        degradedAt(1, "context_overflow", {
+          kind: "partial",
+          emitted: { text: "", toolUseIds: [] },
+        }),
+      ],
+      tools(),
+    );
+    expect(replayed).toEqual({ kept: [CLOSING], sent: [], diverged: false, outputTokens: 0 });
   });
 
   it.each<TurnIteration>([
