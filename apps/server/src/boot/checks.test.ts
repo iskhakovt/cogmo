@@ -683,6 +683,12 @@ describe("boot check cancellation", () => {
 
     await expect(waiting).rejects.toThrow();
   });
+
+  it("accepts a fractional timeout, as time left on its own clock is", async () => {
+    const signal = systemBootClock.timeout(0.5);
+
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
+  });
 });
 
 describe("loadHindsightCompat", () => {

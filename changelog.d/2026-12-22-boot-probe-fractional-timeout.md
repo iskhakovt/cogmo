@@ -1,0 +1,1 @@
+A boot check that can't reach a dependency before its deadline fails with the check's own message, which names the dependency. Its last attempt could throw a `RangeError` about a timeout's `delay` instead.
