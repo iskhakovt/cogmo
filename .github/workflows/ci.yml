@@ -476,7 +476,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Start recording CPU
-        run: vmstat -n -t 5 > "$RUNNER_TEMP/vmstat.log" &
+        run: vmstat -n -t 5 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
       # Same coverage rationale as the unit job — main-push only.
       - name: Integration tests (with coverage)
         if: github.event_name == 'push'
@@ -489,6 +489,7 @@ jobs:
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
       # `id` is the idle share: whether the runner has room for the workers.
+      # The first row is the average since boot.
       - name: CPU during the tests
         if: always()
         run: cat "$RUNNER_TEMP/vmstat.log"

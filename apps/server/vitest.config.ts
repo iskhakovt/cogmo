@@ -100,7 +100,8 @@ export default defineConfig({
   test: {
     reporters: ["default", "junit"],
     outputFile: { junit: "test-results/junit.xml" },
-    sequence: { sequencer: SlowFilesFirst },
+    // On CI only: a set sequencer overrides `--sequence.shuffle.files`.
+    ...(process.env.CI && { sequence: { sequencer: SlowFilesFirst } }),
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov", "json-summary"],
