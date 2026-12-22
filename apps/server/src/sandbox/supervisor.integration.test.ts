@@ -13,6 +13,7 @@ import { expectDefined } from "../test/assertions.js";
 import { daemonSocketPath } from "../test/daemon-socket.js";
 import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { createTestDatabase } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { sessionNetwork } from "../test/session-network.js";
 import { CogmoSocketProxy, LocalDockerSandboxClient } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./labels.js";
@@ -113,7 +114,7 @@ afterAll(async () => {
 
 async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; instanceId: string }> {
   const inst = await tx((trx) =>
-    store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+    insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
   );
   testFileInstanceIds.push(inst.id);
   const sandbox = await LocalDockerSandboxClient.create({
@@ -514,7 +515,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
   async function proxiedSession(taskId: string) {
     const socketDir = mkdtempSync(join(tmpdir(), "cogmo-sandbox-proxy-it-"));
     const instance = await tx((trx) =>
-      store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+      insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
     );
     testFileInstanceIds.push(instance.id);
     const proxy = await CogmoSocketProxy.create({

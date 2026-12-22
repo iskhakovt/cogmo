@@ -15,6 +15,7 @@ import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import { handoverWork } from "../../test/handover-work.js";
 import { handoverAfter } from "../../test/handovers.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import type { CodingStore } from "../coding/store/index.js";
 import { orchestrationCutovers } from "../store/schema.js";
 import { behindHandoverFence } from "./handover-fence.js";
@@ -74,7 +75,7 @@ function daemon(labels: Record<string, string>, after: (effect: Effect) => Promi
 /** A parked task's re-arm behind the fence, the handover `done` once the daemon has run `last`. */
 async function rearmUntil(last: Effect | null) {
   const store = new DrizzleSandboxStore();
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const labels = {
     [LABEL_MANAGED]: "true",
     [LABEL_INSTANCE]: instance.id,

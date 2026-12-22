@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../db/index.js";
 import { expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import { storeContainerRows } from "./store-container-rows.js";
 
@@ -47,7 +48,7 @@ async function insert(row: {
 
 describe("storeContainerRows", () => {
   it("lists the task's rows in every state but reaped, with their lineage and status", async () => {
-    const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const instanceId = instance.id;
     const base = { instanceId, rootTaskId: TASK_ID };
     const task = await insert({ ...base, dockerId: "task-container", parentId: null });

@@ -8,6 +8,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { fakeCodingSandbox } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import type { CodingBackend, CodingEvent } from "./backend.js";
 import { runPlanSession } from "./plan-session.js";
 import { NULL_PLAN_STREAM, type PlanStreamHandle } from "./progress-stream.js";
@@ -95,7 +96,7 @@ function deps(b: CodingBackend, planStream: PlanStreamHandle = NULL_PLAN_STREAM)
 
 /** A container row for the task, the FK target its `container_id` names. */
 async function containerRow(taskId: string): Promise<string> {
-  const instance = await tx((trx) => sandboxStore.insertInstance(trx, { host: "test", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "test", pid: 1 }));
   const row = await tx((trx) =>
     sandboxStore.insertContainer(trx, {
       dockerId: "docker-new",
@@ -205,7 +206,7 @@ describe("runPlanSession", () => {
         worktreeAssignment: { type: "host-path", branch: "cogmo/t", worktreePath: "/wt/t" },
       }),
     );
-    const instance = await tx((trx) => sandboxStore.insertInstance(trx, { host: "test", pid: 1 }));
+    const instance = await tx((trx) => insertSandboxInstance(trx, { host: "test", pid: 1 }));
     const container = await tx((trx) =>
       sandboxStore.insertContainer(trx, {
         dockerId: "docker-new",

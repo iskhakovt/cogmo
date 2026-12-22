@@ -51,8 +51,11 @@ const LIMITS: Pick<EgressProxyOptions, "gate" | "tunnel"> = {
 export interface SkillEgress {
   /** The runner's side. */
   run: RunEgress;
-  /** Runs the listener, for `cogmo serve` alone; resolves nothing and never waits. */
-  listen(): EgressListener;
+  /**
+   * Runs the listener, for `cogmo serve` alone, publishing its state under the
+   * process's `serve_instances` id; resolves nothing and never waits.
+   */
+  listen(serveInstanceId: string): EgressListener;
 }
 
 type EgressCore = Pick<
@@ -87,7 +90,7 @@ export async function createSkillEgress(
   const issued = new IssuedSecrets();
   return {
     run: createRunEgress({ socketPath, credentialKey, issued }),
-    listen: () => {
+    listen: (serveInstanceId) => {
       const loadAllow = skillAllowLoader(repo);
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.
@@ -101,6 +104,7 @@ export async function createSkillEgress(
         ),
         runInTx,
         serve: core.serveStore,
+        instanceId: serveInstanceId,
         egress: store,
         takeUpCa: (holderTx) => takeUpEgressCa({ ...egressCaDeps(core), runInTx: holderTx }),
         start: (ca) =>

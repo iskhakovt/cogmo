@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
 import type { ChildRecord, TaskContainerRow } from "./proxy/index.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -59,7 +60,7 @@ const ROW: TaskContainerRow = {
 };
 
 async function startingChild(): Promise<{ row: TaskContainerRow; child: ChildRecord }> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const child: ChildRecord = {
     dockerId: "child-container",
     parentId: "019d0000-0000-7000-8000-00000000bbbb",
