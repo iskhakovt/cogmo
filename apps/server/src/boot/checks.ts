@@ -62,7 +62,8 @@ export const systemBootClock: BootClock = {
   // Monotonic, so a clock step at boot doesn't move the deadline.
   now: () => performance.now(),
   sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
-  timeout: (ms) => AbortSignal.timeout(ms),
+  // `now` is fractional, and `AbortSignal.timeout` throws on a fraction.
+  timeout: (ms) => AbortSignal.timeout(Math.ceil(ms)),
 };
 
 /** The clock, and a signal that aborts once a check run alongside has failed boot. */

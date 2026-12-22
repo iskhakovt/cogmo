@@ -684,6 +684,12 @@ describe("boot check cancellation", () => {
 
     await expect(waiting).rejects.toThrow();
   });
+
+  it("times out after a fraction of a millisecond, which a deadline on its own clock leaves", async () => {
+    const signal = systemBootClock.timeout(0.5);
+
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
+  });
 });
 
 describe("checkInngestAuth", () => {
