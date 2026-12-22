@@ -7,7 +7,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DrizzleCutoverStore } from "../agent/store/cutovers.js";
 import {
   appliedMigrations,
@@ -20,17 +20,18 @@ import { transactor } from "./transactor.js";
 
 const BEFORE = migrationIndex("0125_cutover_namespace");
 
-let base: PGlite;
+let migrated: Awaited<ReturnType<PGlite["dumpDataDir"]>>;
 let client: PGlite;
 let db: Database;
 
 beforeAll(async () => {
-  base = new PGlite();
+  const base = new PGlite();
   await applyFirstMigrations(base, BEFORE);
+  migrated = await base.dumpDataDir("none");
+  await base.close();
 }, 60_000);
-afterAll(() => base.close());
 beforeEach(async () => {
-  client = new PGlite({ loadDataDir: await base.dumpDataDir() });
+  client = new PGlite({ loadDataDir: migrated });
   db = drizzle({ client, schema });
 });
 afterEach(() => client.close());

@@ -281,6 +281,19 @@ async function runOf(database: Database, runId: string) {
 const runIs = (database: Database, runId: string, status: string) => async () =>
   (await runOf(database, runId)).status === status;
 
+/** Whether every one of the workflows has closed, however it ended. */
+const closed = (namespace: string, workflowIds: string[]) => async () => {
+  const temporal = await connectNamespace(namespace);
+  try {
+    const described = await Promise.all(
+      workflowIds.map((id) => temporal.client.workflow.getHandle(id).describe()),
+    );
+    return described.every(({ status }) => status.name !== "RUNNING");
+  } finally {
+    await temporal.close();
+  }
+};
+
 async function fireStatus(database: Database, taskId: string): Promise<string> {
   const [row] = await database
     .select()
@@ -534,6 +547,13 @@ describe("a restored database", { timeout: 600_000 }, () => {
     const ahead = await serving(C);
     await until(runIs(db, runId, "completed"), WAIT);
     await until(async () => (await replies(db, fireSeat)) > 0, WAIT);
+    // The first stage's re-arm has an id of the handover's; the second's recurs.
+    const recurring = [
+      flowWorkflowId("pipeline-stage-runner", stageDue(runId, stageSeat, 1).id),
+      flowWorkflowId("scheduled-task-fire", fire.id),
+    ];
+    // Each workflow has steps left once its row is final.
+    await until(closed(C, recurring), WAIT);
     await ahead.kill();
 
     expect((await rebuild(D, copyUrl)).code).toBe(0);
@@ -550,11 +570,7 @@ describe("a restored database", { timeout: 600_000 }, () => {
       await sql.end();
     }
 
-    // The first stage's re-arm has an id of the handover's; the second's recurs.
-    const recurring = [
-      flowWorkflowId("pipeline-stage-runner", stageDue(runId, stageSeat, 1).id),
-      flowWorkflowId("scheduled-task-fire", fire.id),
-    ];
+    await until(closed(D, recurring), WAIT);
     for (const namespace of [C, D]) {
       const temporal = await connectNamespace(namespace);
       try {
