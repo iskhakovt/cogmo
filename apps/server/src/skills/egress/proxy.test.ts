@@ -185,6 +185,8 @@ beforeAll(async () => {
     `mixed.test:${plainPort}`,
     "unresolvable.test",
     "bare.test",
+    "tls-only.test:443",
+    "plain-only.test:80",
   ];
   proxy = await startEgressProxy({
     port: 0,
@@ -565,6 +567,36 @@ describe("the destination", () => {
       (await openTunnel(authority)).destroy();
     }
     expect(rows).toEqual([]);
+  });
+
+  it("reads a tunnel without a port as one to 443", async () => {
+    (await openTunnel("tls-only.test")).destroy();
+
+    expect(await tunnelTo("plain-only.test")).toMatchObject({
+      kind: "refused",
+      head: expect.stringContaining("x-cogmo-egress: host_not_allowed"),
+    });
+  });
+
+  it("denies a tunnel whose target does not parse", async () => {
+    for (const authority of ["bare.test:0", "bare.test:99999", "user@bare.test:443"]) {
+      expect(await tunnelTo(authority)).toMatchObject({
+        kind: "refused",
+        head: expect.stringContaining("x-cogmo-egress: host_not_allowed"),
+      });
+    }
+    expect(resolved).toEqual([]);
+  });
+
+  it("forwards an absolute url inside a tunnel to the admitted destination it names", async () => {
+    const tls = await tlsOver(await openTunnel("bare.test:443"), "bare.test");
+    const got = await exchange(
+      tls,
+      `GET http://upstream.test:${plainPort}/ HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\n\r\n`,
+    );
+
+    expect(got).toContain("HTTP/1.1 200");
+    expect(resolved).toEqual(["upstream.test"]);
   });
 
   it("denies a plain request to a port no entry admits, without resolving it", async () => {

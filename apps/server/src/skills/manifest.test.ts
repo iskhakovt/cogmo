@@ -322,6 +322,18 @@ network:
       expect(parseManifest(frontmatter(yaml)).isOk()).toBe(true);
     });
 
+    it("bounds the host at 253 characters, whatever port follows", () => {
+      const label = "a".repeat(63);
+      const parses = (host: string) =>
+        parseManifest(frontmatter(`${MIN_FIELDS}\nnetwork:\n  allow:\n    - "${host}"`)).isOk();
+      const longest = `${label}.${label}.${label}.${"a".repeat(61)}`;
+
+      expect(parses(longest)).toBe(true);
+      expect(parses(`${longest}:65535`)).toBe(true);
+      expect(parses(`${longest}a`)).toBe(false);
+      expect(parses(`${longest}a:443`)).toBe(false);
+    });
+
     it.each([
       ["bare wildcard", "*"],
       ["wildcard without a dot", "*example.com"],

@@ -135,14 +135,14 @@ const SkillSecretSchema = z.union([
 const SkillNetworkHostSchema = z
   .string()
   .min(1)
-  .max(253)
   .regex(
-    // Each label is bounded at 63 octets per RFC 1035; a longer one parses
+    // The host is bounded at 253 characters, whatever port follows. Each label is bounded at 63 octets per RFC 1035; a longer one parses
     // as a hostname but cannot resolve, so accepting it would defer a
     // manifest error to a request failure. A port is 1 to 65535, with no
-    // leading zero.
-    /^(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5]))?$/i,
-    "must be a hostname with labels of 63 characters or fewer, optionally prefixed '*.' and followed by ':' and a port from 1 to 65535 — no scheme or path",
+    // leading zero. Both cases are spelled out, since the generated JSON
+    // Schema has no case-insensitive flag.
+    /^(?=[^:]{1,253}(?::|$))(\*\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5]))?$/,
+    "must be a hostname of 253 characters or fewer, with labels of 63 or fewer, optionally prefixed '*.' and followed by ':' and a port from 1 to 65535 — no scheme or path",
   );
 
 export const SkillNetworkSchema = z.object({

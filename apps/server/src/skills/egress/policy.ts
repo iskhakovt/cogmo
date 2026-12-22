@@ -35,7 +35,7 @@ export interface EgressRequest {
   method: string;
   /** Absolute, as the wire layer read it. */
   url: string;
-  /** Where the wire layer would connect: a tunnel's destination, else the URL's. */
+  /** Where the wire layer would connect: an absolute URL's destination, else the tunnel's. */
   destination: Destination;
   headers: ReadonlyArray<readonly [name: string, value: string]>;
   /** Body bytes held; zero when the body passed the cap and was dropped. */
