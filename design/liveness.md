@@ -21,6 +21,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 | Owed-event relay | Yes: a stopped loop or an engine down leaves recorded events unpublished, and a refused event waits for an operator | `events:owed`, one entry ([owed-events.md](owed-events.md#liveness-confirmed)) |
 | Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
 | Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-confirmed)) |
+| Temporal workflows | Yes: the server retries a failing workflow task indefinitely, and every job behind the workflow waits | `workflows:stalled`, one entry ([Stalled workflows](#stalled-workflows-confirmed)) |
 | Inngest connect worker | Yes, but a per-minute ticker goes overdue whatever stopped it | none; `connection.state` could name the cause `[research]` |
 | Direct and web adapters | No loop: both are routes on the server that answers `/health`; direct writes its replies to a feed, web to the SSE registry | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
@@ -351,6 +352,41 @@ There is no `fail`: the [Surface](#surface-confirmed) has `pass` and `warn` only
 | l | A turn settles with rows it names still `pending`: Complete with `deferred_ids`, and from slice 6 every exit that records the settlement wake, Fail and Interrupt with `deferred_ids` whatever the kind, and an `abandoned` or `released` Fail with its own rows, neither of which arms a cooldown | The rows, from their `created_at` | A row whose wait, from the later of its arrival and the cooldown's end, has reached 15 min warns `stale` until a turn opens, usually within a tick; the open turn holds the signal off while it runs. A settlement wake claims one source class, so a row of the other class stays `pending` and can warn again at the next turn's settlement. An `internal` Fail arms a cooldown, whose end the wait counts from. Residual: a brief warning between turns; the grace needs a settlement time on `turns` and an index to find the turn naming a row. |
 | m | From slice 6, an `operator`, `cancelled` or `terminated` Fail | Its own rows, `pending` with no wake owed, until the next arrival | They warn `stale` 15 min after their arrival: the failure notice asked the user to write again, and the operator who abandoned the turn expects it. Residual: a warning on a deliberate state. |
 
+## Stalled workflows `[confirmed]`
+
+One entry, `workflows:stalled` / `temporal`, for the workflow-task failures of [orchestration-temporal.md](orchestration-temporal.md#lane): a bug or a non-determinism error after a deploy leaves a workflow `open`, retried by the server forever.
+
+**Signal.** The server sets the search attribute `TemporalReportedProblems` on a workflow after 5 consecutive workflow-task failures or timeouts (`system.numConsecutiveWorkflowTaskProblemsToTriggerSearchAttribute`), and removes it when a task completes. It is a keyword list, `category=WorkflowTaskFailed` or `category=WorkflowTaskTimedOut` with a `cause=…`. Each tick starts one read under `CachedRead`'s rules, `readStalledWorkflows` (`src/temporal/stalled-workflows.ts`), its requests sharing a 10 s deadline:
+
+1. The namespace's `reportedProblemsSearchAttribute` capability. Servers before 1.30 have neither it nor the attribute, and a threshold of 0 turns both off; a count would then fail, or succeed with 0 whatever stalls.
+2. The count of `ExecutionStatus = "Running" AND TemporalReportedProblems IN ("category=WorkflowTaskFailed", "category=WorkflowTaskTimedOut")`. A workflow terminated while failing keeps the attribute, hence the status.
+3. When it isn't 0, up to three of those workflows' types and ids. If this request fails, the entry still warns and its log line says `sample=unread`.
+
+The read covers the whole namespace, which is one deployment's. It doesn't filter by task queue: that would miss a workflow left on a queue the deployment used before.
+
+**Verdict.** The first matching row decides:
+
+| Condition | Status | `reason` | `output` |
+|-|-|-|-|
+| No read has succeeded for longer than 5 min | warn | `stale` | `stale: stalled workflows could not be read for too long` |
+| The namespace lacks the capability | warn | `unsupported` | `unsupported: the Temporal server does not report failing workflow tasks` |
+| The count isn't 0 | warn | `wedged` | `wedged: a workflow's tasks keep failing` |
+| Otherwise | pass | — | — |
+
+There is no further grace: five failures in a row are the server's threshold, and healthy work doesn't reach it. With the default 10 s workflow-task timeout, the attribute appears about 55 s after the first failure, so the entry warns after about a minute. `observedValue` is the seconds without a read under `stale`, else `null`: the server doesn't say when a stall began. `detail`, for the verdict log line only, is `count=<n> <type>=<workflow id> …`: ids, never a failure's message.
+
+**Operator action:** the worker's `Failing workflow task` log lines carry the cause. Deploy a fix, or terminate the workflow, which loses what it holds. Retries back off to one in about 10 minutes, so the entry can stay `wedged` that long after the fix.
+
+| # | Crash, race or event | Reads | Why it is safe, or the residual |
+|-|-|-|-|
+| a | The server or its visibility store is unreachable, or a read passes its deadline | The last read | One log line per failed streak; `stale` after 5 min. |
+| b | Visibility lags | A stall or a recovery late | Later by the lag. Residual: a store that answers but has stopped indexing reads as no stall. |
+| c | No worker polls the task queue | Nothing: a task never started neither fails nor times out | Not this check's: `serve` exits when its worker fails. |
+| d | A workflow task that hangs or outruns its timeout | `category=WorkflowTaskTimedOut` | Counted after five in a row. |
+| e | A second workflow stalls while the first warns, or the first's listing failed | Both, in the count | The log line is written at a verdict change only. Residual: a workflow it didn't name is named once the entry passes and warns again; the query above lists every one. |
+| f | A workflow is terminated or times out while its attribute is set | Nothing: the closed run isn't running | — |
+| g | A restart of cogmo | Nothing until the first read | `pass` until then, and a stall still present warns on the next tick. |
+
 ## Under Temporal `[proposed]`
 
 On the move in design/orchestration-temporal.md:
@@ -426,4 +462,5 @@ Messaging the owner when the loop warns works only for a 409 or a wedged handler
 - The overdue rule: just inside and past each cutoff, from `last_tick` and from `created_at`: the second tick plus 5 minutes per-minute and six-hourly, the next tick plus 30 minutes daily and weekly; one failed daily run warns; `unrecorded`.
 - The read path: first verdicts from the baseline, evaluation continuing while a read hangs, one warn per failed streak, one recovered line.
 - Open turns, on PGlite: the oldest open turn's age; an open turn past `openAfter` beside an older paused turn (`wedged`), a resumed turn aged from its resume, a waiting row past `waitingAfter` beside a paused turn (`stale`), and a paused turn beside an older open turn under `openAfter` and a row under `waitingAfter` (`retrying`); a waiting row before and after the cutover, in cooldown and after it, with an open turn, and with a later stage reply counted from the row; `legacy`, `exempt` and `answered` rows not read. The verdict: each row at its threshold, precedence, and `detail` carrying ids and an age only.
+- Stalled workflows: each verdict over a fake reader, precedence and the read deadline; the read's query, sample and missing capability over a fake connection; and on the dev server, in a namespace of the test's own, a workflow whose tasks really fail warning `wedged`, then passing once it recovers or is terminated.
 - `createCronFunction`: the event's `scheduledAt` on every return path, nothing on a throw, the same tick from a late or retried step, `no_tick`, nothing on `model-catalog/refresh.requested`, one write under `@inngest/test` replay; and an invariant test that every cron-triggered function is one `CronHeartbeats` recorded.
