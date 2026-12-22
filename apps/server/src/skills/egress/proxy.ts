@@ -92,12 +92,15 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   };
 
   const close = async () => {
-    await gate?.close();
-    await server.stop().catch((e: unknown) => {
-      // The gate closed mockttp's listening socket, which its own stop finds gone.
-      if (!(e instanceof Error && "code" in e && e.code === "ERR_SERVER_NOT_RUNNING")) throw e;
-    });
-    await tunnel.close();
+    try {
+      await gate?.close();
+      await server.stop().catch((e: unknown) => {
+        // The gate closed mockttp's listening socket, which its own stop finds gone.
+        if (!(e instanceof Error && "code" in e && e.code === "ERR_SERVER_NOT_RUNNING")) throw e;
+      });
+    } finally {
+      await tunnel.close();
+    }
   };
 
   try {
