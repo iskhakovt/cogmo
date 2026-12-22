@@ -37,7 +37,7 @@ export interface TerminalPathSweep {
   turns: number;
   deliveries: number;
   objects: number;
-  /** Turns kept because a listing or a delete failed. */
+  /** Turns kept because a read, a listing or a delete failed or ran out of time. */
   objectTurnsFailed: number;
   /** Turns kept because `objectsDeadline` passed first. */
   objectTurnsWaiting: number;

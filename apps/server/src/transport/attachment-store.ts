@@ -17,11 +17,12 @@ import { err, ok, type Result } from "neverthrow";
 export type AttachmentUnreadable = { kind: "missing" } | { kind: "undecryptable"; bytes: number };
 
 /**
- * Why a listing has no answer: the bucket failed a request, or said more
- * objects follow without saying where. A retry may read it.
+ * Why a listing has no answer: the bucket failed a request, said more objects
+ * follow without saying where, or returned a key as URL-encoded that doesn't
+ * decode.
  */
 export type AttachmentListFailure =
-  { kind: "request_failed"; cause: unknown } | { kind: "cut_short" };
+  { kind: "request_failed"; cause: unknown } | { kind: "cut_short" } | { kind: "undecodable_key" };
 
 /**
  * Binary attachment storage — system-facing, not exposed to agent tools.
@@ -74,8 +75,8 @@ export interface AttachmentStore {
   delete(path: string, opts?: { signal?: AbortSignal }): Promise<void>;
   /**
    * Every path that starts with `prefix`, read to the listing's end, or why
-   * a page of it failed, `signal` aborting the request included. End the prefix in `/`: `a/1` also matches
-   * `a/10`.
+   * a page of it failed, `signal` aborting the request included. End the
+   * prefix in `/`: `a/1` also matches `a/10`.
    */
   list(
     prefix: string,
@@ -97,9 +98,16 @@ export function mediaTypeToExt(mediaType: string): string {
   return MIME_EXT[mediaType] ?? mediaType.split("/")[1]?.split("+")[0] ?? "bin";
 }
 
-/** A key as `EncodingType: "url"` returns it: percent-encoded, a space as `+`. */
-function decodeKey(key: string): string {
-  return decodeURIComponent(key.replaceAll("+", " "));
+/** Keys as `EncodingType: "url"` returns them: percent-encoded, a space as `+`. */
+function decodeKeys(
+  keys: ReadonlyArray<string>,
+): Result<ReadonlyArray<string>, AttachmentListFailure> {
+  try {
+    return ok(keys.map((key) => decodeURIComponent(key.replaceAll("+", " "))));
+  } catch (error) {
+    if (error instanceof URIError) return err({ kind: "undecodable_key" });
+    throw error;
+  }
 }
 
 /**
@@ -192,7 +200,9 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
         if (listed.isErr()) return err(listed.error);
         const page = listed.value;
         const keys = (page.Contents ?? []).map(({ Key }) => Key).filter((key) => key !== undefined);
-        paths.push(...(page.EncodingType === "url" ? keys.map(decodeKey) : keys));
+        const decoded = page.EncodingType === "url" ? decodeKeys(keys) : ok(keys);
+        if (decoded.isErr()) return err(decoded.error);
+        paths.push(...decoded.value);
         token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
         if (page.IsTruncated === true && !token) return err({ kind: "cut_short" });
       } while (token !== undefined);

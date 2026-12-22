@@ -84,6 +84,7 @@ describe("sweepTurnObjects", () => {
   it.each([
     [{ kind: "request_failed", cause: new TypeError("socket hang up") } as const, "TypeError"],
     [{ kind: "cut_short" } as const, "cut_short"],
+    [{ kind: "undecodable_key" } as const, "undecodable_key"],
   ])("fails and deletes nothing on a listing's %o", async (failure, errorClass) => {
     const { attachments, sweep } = setup();
     attachments.list.mockResolvedValue(err(failure));

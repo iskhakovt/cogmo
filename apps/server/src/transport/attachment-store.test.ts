@@ -369,10 +369,10 @@ describe("createAttachmentStore().list", () => {
     expect(await store.list("generated/t/")).toEqual(err({ kind: "request_failed", cause }));
   });
 
-  it("throws on a key it can't decode, which is no failed request", async () => {
+  it("answers a key it can't decode as a failure of its own", async () => {
     const { store } = listing([{ EncodingType: "url", Contents: [{ Key: "generated/t/%" }] }]);
 
-    await expect(store.list("generated/t/")).rejects.toThrow(URIError);
+    expect(await store.list("generated/t/")).toEqual(err({ kind: "undecodable_key" }));
   });
 });
 

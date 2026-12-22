@@ -9,7 +9,7 @@
  * Rows deleted before it make the turn `gone`, and no object is touched.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../../db/index.js";
 import { logger } from "../../../logger.js";
 import type { AttachmentStore } from "../../../transport/attachment-store.js";
@@ -82,7 +82,7 @@ export async function sweepTurnObjects(
       "list",
       match(listed.error)
         .with({ kind: "request_failed" }, ({ cause }) => errorName(cause))
-        .with({ kind: "cut_short" }, ({ kind }) => kind)
+        .with({ kind: P.union("cut_short", "undecodable_key") }, ({ kind }) => kind)
         .exhaustive(),
     );
   }
