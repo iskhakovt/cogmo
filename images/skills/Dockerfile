@@ -123,7 +123,7 @@ RUN useradd -m -u 1000 -s /bin/bash cogmo
 
 # Copy just the venv from the builder, root-owned so `cogmo` can only read it.
 # A task runs as `cogmo`, and the venv's `bin/` is first on PATH for the
-# populate and reap scripts the host runs on a warm worker: a task able to
+# supervisor and the scripts the host runs on a warm worker: a task able to
 # write it could swap `python3` for code the next script runs. Nothing writes
 # here at runtime; UV_COMPILE_BYTECODE precompiled the bytecode, and skill
 # venvs live on /skill-venvs.
@@ -141,8 +141,8 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 ENV UV_PYTHON_DOWNLOADS=0
 
 # Pre-create /skill-venvs owned by `cogmo`. A fresh Docker named volume
-# inherits this ownership on first mount, so the non-root supervisor
-# can write into it without a CAP_CHOWN dance at runtime.
+# inherits this ownership on first mount, so the scripts that install and
+# reap venvs under this uid can write it with no capability.
 RUN mkdir -p /skill-venvs && chown cogmo:cogmo /skill-venvs
 
 # The tools venv and the toolchain register's CPython checks read, root-owned
@@ -158,9 +158,10 @@ ARG VERSION
 RUN printf '%s\n' "${VERSION}" > /opt/cogmo-skills/VERSION
 
 # Cogmo's host (`src/skills/worker-container/worker.ts`) overrides the
-# Entrypoint/Cmd at create-container time; the default below is for
-# `docker run` smoke tests. WORKDIR is the user's home so any temp
-# files the skill writes land somewhere writable.
+# Entrypoint/Cmd at create-container time, and the user of a skills worker:
+# its supervisor needs container root and a read-only root, and refuses to
+# serve without them, as under a plain `docker run`. WORKDIR is the user's
+# home so any temp files the skill writes land somewhere writable.
 USER cogmo
 WORKDIR /home/cogmo
 CMD ["python3", "-I", "-u", "-m", "cogmo_skills_runtime"]

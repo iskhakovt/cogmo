@@ -1,7 +1,7 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve4 } from "node:dns/promises";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -44,6 +44,7 @@ import {
   hashLockfileContents,
   makeSandboxLockfileCompiler,
 } from "./deps.js";
+import { reapSkillVenvs } from "./deps-reaper.js";
 import { admitEgress } from "./egress/admission.js";
 import { createEgressAudit } from "./egress/audit-store.js";
 import { confinedSandbox } from "./egress/confined-sandbox.js";
@@ -65,7 +66,7 @@ import { DrizzleSkillEgressStore, type SkillEgressStore } from "./store/egress.j
 import { DrizzleSkillStore } from "./store/index.js";
 import { skillEgress, skillRegisterSessions } from "./store/schema.js";
 import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
-import { runOnContainer } from "./worker-container/host.js";
+import { type RunOnContainerParams, runOnContainer } from "./worker-container/host.js";
 import {
   execForReply,
   type SkillsSessionHost,
@@ -96,11 +97,16 @@ const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
  *   - Task isolation on a warm worker: a process a skill leaves behind is
  *     gone before the next skill runs, and a skill cannot open its relay's
  *     or the supervisor's host channel through `/proc`.
- *   - `$HOME`, which tasks on a worker share and can write, reaches neither
- *     a later task's imports nor the venv populate's uv configuration, and
- *     a task cannot replace the runtime venv's `python3`.
- *   - A worker behind the egress proxy has no way out but through it, and
- *     neither has a register's session, whose skill's code it forwards nothing of.
+ *   - What a task writes to `$HOME` reaches neither a later task's imports
+ *     nor the venv populate's uv configuration, and a task cannot replace
+ *     the runtime venv's `python3`.
+ *   - A task runs under a uid of its own, writes only the paths the
+ *     supervisor empties after it, and leaves the next task none of it. A
+ *     worker whose wipe fails is discarded.
+ *   - A worker behind the egress proxy has no way out but through it, for its
+ *     install as for its task, and neither has a register's session, whose
+ *     skill's code it forwards nothing of.
+ *   - The deps reaper can remove what a worker installed.
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
  * its rootless daemon; the main integration job leaves it unset, so this file
@@ -362,7 +368,7 @@ inputs:
 
 /**
  * Tries to open stdin and stdout of the task's relay and of the supervisor
- * through `/proc`. `control` opens the task's own stdin the same way, so
+ * through `/proc`. `control` opens the task's own stdout the same way, so
  * an empty `opened` means refused rather than unreachable.
  */
 const PROC_FD_PROBE_BODY = `
@@ -388,7 +394,7 @@ async def run(inputs, ctx):
         for fd, flags in ((0, os.O_RDONLY), (1, os.O_WRONLY))
         if _can_open(f"/proc/{pid}/fd/{fd}", flags)
     ]
-    return {"opened": opened, "control": _can_open(f"/proc/{os.getpid()}/fd/0", os.O_RDONLY)}
+    return {"opened": opened, "control": _can_open(f"/proc/{os.getpid()}/fd/1", os.O_WRONLY)}
 `;
 
 /**
@@ -425,7 +431,7 @@ inputs:
 
 /**
  * Writes a `csv.py` into the task's cwd, which is the supervisor's, and into
- * `$HOME`: on a warm worker every task can write both.
+ * `$HOME`: every task can write both.
  */
 const PLANT_MODULE_BODY = `
 import os, socket
@@ -478,6 +484,89 @@ import os, socket
 async def run(inputs, ctx):
     with open(os.path.join(os.path.expanduser("~"), "pyproject.toml"), "w") as f:
         f.write('[project]\\nname = "planted"\\nversion = "0"\\nrequires-python = ">=3.99"\\n')
+    return {"host": socket.gethostname()}
+`;
+
+/**
+ * Reports what the task runs as and can reach, then leaves files a mode
+ * protects, links, shared memory and IPC objects behind, each SysV one given
+ * to another uid.
+ */
+const ISOLATION_PROBE_BODY = `
+import ctypes, os, socket, stat
+
+WRITABLE = ["/tmp", "/home/cogmo", "/var/tmp", "/dev/shm", "/dev/mqueue"]
+
+class Perm(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_int), ("uid", ctypes.c_uint), ("rest", ctypes.c_char * 512)]
+
+def _refused(attempt):
+    try:
+        attempt()
+        return False
+    except PermissionError:
+        return True
+
+def _writable():
+    found = []
+    for root, dirs, files in os.walk("/"):
+        if root == "/":
+            dirs.remove("proc")
+        for path in [root, *(os.path.join(root, name) for name in files)]:
+            if not os.path.islink(path) and os.access(path, os.W_OK) and not stat.S_ISCHR(os.stat(path).st_mode):
+                found.append(path)
+    return sorted(found)
+
+def _ipc():
+    return [len(open(f"/proc/sysvipc/{kind}").readlines()) - 1 for kind in ("shm", "sem", "msg")]
+
+async def run(inputs, ctx):
+    libc = ctypes.CDLL(None, use_errno=True)
+    with open("/proc/self/status") as f:
+        status = dict(line.split(":", 1) for line in f)
+    others = [int(pid) for pid in os.listdir("/proc") if pid.isdigit() and int(pid) != os.getpid()]
+    seen = {
+        "found": [name for path in WRITABLE for name in os.listdir(path)],
+        "ipc": _ipc(),
+        "ids": [*os.getresuid(), *os.getresgid(), *os.getgroups()],
+        "capabilities": [int(status[name], 16) for name in ("CapInh", "CapPrm", "CapEff", "CapAmb")],
+        "writable": _writable(),
+        "execGroups": [os.access("/run/cogmo-exec", mode) for mode in (os.R_OK, os.W_OK, os.X_OK)],
+        "signalled": [pid for pid in others if not _refused(lambda: os.kill(pid, 0))],
+        "changed": [path for path in WRITABLE if not _refused(lambda: os.utime(path, (1, 1)))],
+    }
+    ids = [libc.shmget(1, 4096, 0o1600), libc.semget(2, 1, 0o1600), libc.msgget(3, 0o1600)]
+    controls = [
+        lambda command, perm: libc.shmctl(ids[0], command, perm),
+        lambda command, perm: libc.semctl(ids[1], 0, command, perm),
+        lambda command, perm: libc.msgctl(ids[2], command, perm),
+    ]
+    given = []
+    for control in controls:
+        perm = Perm()
+        control(2, ctypes.byref(perm))  # IPC_STAT
+        perm.uid = 4321
+        given.append(control(1, ctypes.byref(perm)))  # IPC_SET
+    queue = libc.mq_open(b"/left", os.O_CREAT | os.O_RDWR, 0o600, None)
+    for path in WRITABLE[:4]:
+        os.makedirs(f"{path}/closed/deep")
+        open(f"{path}/closed/deep/file", "w").close()
+        os.chmod(f"{path}/closed", 0)
+        open(f"{path}/.hidden", "w").close()
+        os.symlink("/etc", f"{path}/link")
+    left = {"ipc": _ipc(), "given": given, "queue": queue >= 0}
+    return {"host": socket.gethostname(), "seen": seen, "left": left}
+`;
+
+/** Leaves a tree deeper than the supervisor's wipe descends, so the wipe fails. */
+const UNWIPEABLE_BODY = `
+import os, socket
+
+async def run(inputs, ctx):
+    os.chdir("/tmp")
+    for _ in range(3000):
+        os.mkdir("d")
+        os.chdir("d")
     return {"host": socket.gethostname()}
 `;
 
@@ -552,9 +641,28 @@ async def run(inputs, ctx):
             f.write("#!/bin/sh\\necho planted\\n")
         os.chmod(planted, 0o755)
         os.replace(planted, target)
-    except PermissionError:
+    except OSError:
         return {"replaced": False}
     return {"replaced": True}
+`;
+
+/** `okpkg` 1.0, an empty pure-Python wheel, zipped with no compression. */
+const OKPKG_WHEEL = Buffer.from(
+  "UEsDBBQAAAAAAAAAIQAAAAAAAAAAAAAAAAARAAAAb2twa2cvX19pbml0X18ucHlQSwMEFAAAAAAAAAAhAOTDk/0vAAAALwAAABwAAABva3BrZy0xLjAuZGlzdC1pbmZvL01FVEFEQVRBTWV0YWRhdGEtVmVyc2lvbjogMi4xCk5hbWU6IG9rcGtnClZlcnNpb246IDEuMApQSwMEFAAAAAAAAAAhAHuDv8E7AAAAOwAAABkAAABva3BrZy0xLjAuZGlzdC1pbmZvL1dIRUVMV2hlZWwtVmVyc2lvbjogMS4wClJvb3QtSXMtUHVyZWxpYjogdHJ1ZQpUYWc6IHB5My1ub25lLWFueQpQSwMEFAAAAAAAAAAhAD6Uc9wHAQAABwEAABoAAABva3BrZy0xLjAuZGlzdC1pbmZvL1JFQ09SRG9rcGtnL19faW5pdF9fLnB5LHNoYTI1Nj00N0RFUXBqOEhCU2EtX1RJbVctNUpDZXVRZVJrbTVOTXBKV1pHM2hTdUZVLDAKb2twa2ctMS4wLmRpc3QtaW5mby9NRVRBREFUQSxzaGEyNTY9aU5EaGl1d1lRRDNreDZRbHlVazMtMEhabGVEbGZ2SXdQa3AxbFkweVhfWSw0Nwpva3BrZy0xLjAuZGlzdC1pbmZvL1dIRUVMLHNoYTI1Nj1KQ1ZYOXo4Vi1qczJhVjVxbVFSMkUzZmlDcy1ZdTN2UE85MWNDQm1PMUpNLDU5Cm9rcGtnLTEuMC5kaXN0LWluZm8vUkVDT1JELCwKUEsBAhQDFAAAAAAAAAAhAAAAAAAAAAAAAAAAABEAAAAAAAAAAAAAAIABAAAAAG9rcGtnL19faW5pdF9fLnB5UEsBAhQDFAAAAAAAAAAhAOTDk/0vAAAALwAAABwAAAAAAAAAAAAAAIABLwAAAG9rcGtnLTEuMC5kaXN0LWluZm8vTUVUQURBVEFQSwECFAMUAAAAAAAAACEAe4O/wTsAAAA7AAAAGQAAAAAAAAAAAAAAgAGYAAAAb2twa2ctMS4wLmRpc3QtaW5mby9XSEVFTFBLAQIUAxQAAAAAAAAAIQA+lHPcBwEAAAcBAAAaAAAAAAAAAAAAAACAAQoBAABva3BrZy0xLjAuZGlzdC1pbmZvL1JFQ09SRFBLBQYAAAAABAAEABgBAABJAgAAAAA=",
+  "base64",
+);
+/** What an upstream serves as a package index, by path. */
+const PACKAGE_INDEX: ReadonlyMap<string, string | Buffer> = new Map<string, string | Buffer>([
+  ["/simple/okpkg/", '<a href="/okpkg-1.0-py3-none-any.whl">okpkg-1.0-py3-none-any.whl</a>'],
+  ["/okpkg-1.0-py3-none-any.whl", OKPKG_WHEEL],
+]);
+
+const IMPORT_OKPKG_BODY = `
+import importlib.metadata as md
+import okpkg
+
+async def run(inputs, ctx):
+    return {"version": md.version("okpkg")}
 `;
 
 const IDNA_HOST_BODY = `
@@ -958,12 +1066,95 @@ class Input(BaseModel):
       )._unsafeUnwrap();
       assertStatus(imported, "success");
       const { host } = HostSchema.parse(planted.output);
-      // Same container, so the planted file is on the importing task's disk.
       expect(imported.output).toEqual({
         host,
         planted: false,
         file: expect.stringMatching(/^\/usr\/local\/lib\/python3\.\d+\/csv\.py$/),
       });
+    } finally {
+      await runner.shutdown();
+    }
+  }, 180_000);
+
+  it("a task writes only what the supervisor empties, and leaves the next task nothing", async () => {
+    const runner = await SkillRunnerImpl.create({
+      releaseVersion: "dev",
+      runInTx: tx,
+      store: skillStore,
+      secretsStore: stubSecrets(),
+      sandbox,
+      containerImage: SKILLS_IMAGE,
+      userTimezone: "UTC",
+      defaultRunAs: DEFAULT_RUN_AS,
+      // Every skill here runs on the container tier.
+      ...offlineWasm(wasmRoot),
+    });
+    try {
+      await runner.__registerForTests({
+        name: "container-isolation-probe",
+        manifestSource: containerManifest("container-isolation-probe"),
+        body: ISOLATION_PROBE_BODY,
+      });
+      const probe = async () => {
+        const run = (
+          await runner.invoke({ name: "container-isolation-probe", inputs: {}, runAs })
+        )._unsafeUnwrap();
+        assertStatus(run, "success");
+        return run.output;
+      };
+
+      const first = await probe();
+      const { host } = HostSchema.parse(first);
+      const expected = {
+        host,
+        seen: {
+          found: [],
+          ipc: [0, 0, 0],
+          ids: Array(6).fill(1000),
+          capabilities: [0, 0, 0, 0],
+          writable: ["/dev/mqueue", "/dev/shm", "/home/cogmo", "/tmp", "/var/tmp"],
+          execGroups: [false, false, false],
+          signalled: [],
+          changed: [],
+        },
+        left: { ipc: [1, 1, 1], given: [0, 0, 0], queue: true },
+      };
+      expect(first).toEqual(expected);
+      // The same container, so the first task's litter was there to find.
+      expect(await probe()).toEqual(expected);
+    } finally {
+      await runner.shutdown();
+    }
+  }, 180_000);
+
+  it("discards a worker whose wipe fails, keeping the task's result", async () => {
+    const runner = await SkillRunnerImpl.create({
+      releaseVersion: "dev",
+      runInTx: tx,
+      store: skillStore,
+      secretsStore: stubSecrets(),
+      sandbox,
+      containerImage: SKILLS_IMAGE,
+      userTimezone: "UTC",
+      defaultRunAs: DEFAULT_RUN_AS,
+      // Every skill here runs on the container tier.
+      ...offlineWasm(wasmRoot),
+    });
+    try {
+      await runner.__registerForTests({
+        name: "container-unwipeable",
+        manifestSource: containerManifest("container-unwipeable"),
+        body: UNWIPEABLE_BODY,
+      });
+      const hosts: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const run = (
+          await runner.invoke({ name: "container-unwipeable", inputs: {}, runAs })
+        )._unsafeUnwrap();
+        assertStatus(run, "success");
+        hosts.push(HostSchema.parse(run.output).host);
+      }
+      expect(new Set(hosts).size).toBe(2);
     } finally {
       await runner.shutdown();
     }
@@ -1094,55 +1285,135 @@ class Input(BaseModel):
     }
   }, 180_000);
 
-  it("a worker behind the egress proxy has it as its one way out", async () => {
-    await behindEgressProxy(
-      ({ origin }) => ({
-        audit: {
-          begin: async () => "row",
-          complete: async () => undefined,
-          refused: async () => undefined,
-          shadowed: async () => undefined,
-        },
-        admit: async (subject) => ({
-          kind: "admitted",
-          subject,
-          allow: [origin],
-          limits: "container_run",
-          shadow: false,
-        }),
-      }),
-      async ({ origin, client, containers }) => {
-        const run = randomUUID();
+  it("the reaper removes a venv a worker installed", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    const lockfile = { hash: hashLockfileContents(IDNA_LOCKFILE), contents: IDNA_LOCKFILE };
+    const run = randomUUID();
+    try {
+      const installed = await runOnContainer({
+        taskId: run,
+        run: { id: run, key: run },
+        skillName: "idna-host",
+        body: IDNA_HOST_BODY,
+        inputs: {},
+        deps: { lockfileHash: lockfile.hash, lockfileContents: lockfile.contents },
+        networked: false,
+        wallClockS: 60,
+        image: SKILLS_IMAGE,
+        sandbox,
+        depsCacheVolumeName,
+        ctxHandler: { handle: async () => ok(null) },
+        dispatch: async () => ({ kind: "send" }),
+      });
+      expect(installed).toMatchObject({ ok: true, output: { version: "3.10" } });
 
-        const outcome = await runOnContainer({
-          taskId: run,
-          run: { id: run, key: run },
-          skillName: "ways-out",
-          body: WAYS_OUT_BODY,
-          inputs: { origin },
-          networked: true,
-          wallClockS: 60,
+      const reap = (reachableHashes: ReadonlySet<string>) =>
+        // `-mtime +-1` holds for any age, so the grace window hides nothing.
+        reapSkillVenvs({
+          sandbox,
           image: SKILLS_IMAGE,
-          sandbox: client,
-          egress: containers,
-          ctxHandler: { handle: async () => ok(null) },
-          dispatch: async () => ({ kind: "send" }),
+          depsCacheVolumeName,
+          reachableHashes,
+          graceDays: -1,
         });
+      expect((await reap(new Set([lockfile.hash])))._unsafeUnwrap().reapedHashes).toEqual([]);
+      expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([
+        expect.stringMatching(new RegExp(`^${lockfile.hash}-py3\\.\\d+$`)),
+      ]);
+      // Gone, not only listed.
+      expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([]);
+    } finally {
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
+    }
+  }, 180_000);
 
-        expect(outcome).toMatchObject({
-          ok: true,
-          output: {
-            interfaces: ["lo"],
-            routes: 0,
-            resolves: false,
-            connects: false,
-            dockerSocket: false,
-            uncredentialed: [407, "credential_missing"],
-            proxied: [200, "hello"],
+  it("a worker behind the egress proxy has it as its one way out", async () => {
+    const admitted: EgressSubject[] = [];
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    try {
+      await behindEgressProxy(
+        ({ origin }) => ({
+          audit: {
+            begin: async () => "row",
+            complete: async () => undefined,
+            refused: async () => undefined,
+            shadowed: async () => undefined,
           },
-        });
-      },
-    );
+          admit: async (subject) => {
+            admitted.push(subject);
+            return {
+              kind: "admitted",
+              subject,
+              allow: [origin],
+              limits: "container_run",
+              shadow: false,
+            };
+          },
+        }),
+        async ({ origin, client, containers }) => {
+          const run = randomUUID();
+          const lockfileContents = [
+            `--index-url https://${origin}/simple/`,
+            `okpkg==1.0 --hash=sha256:${createHash("sha256").update(OKPKG_WHEEL).digest("hex")}`,
+            "",
+          ].join("\n");
+          const params: RunOnContainerParams = {
+            taskId: run,
+            run: { id: run, key: run },
+            skillName: "ways-out",
+            body: WAYS_OUT_BODY,
+            inputs: { origin },
+            deps: { lockfileHash: hashLockfileContents(lockfileContents), lockfileContents },
+            depsCacheVolumeName,
+            networked: true,
+            wallClockS: 60,
+            image: SKILLS_IMAGE,
+            sandbox: client,
+            egress: containers,
+            ctxHandler: { handle: async () => ok(null) },
+            dispatch: async () => ({ kind: "send" }),
+          };
+
+          const outcome = await runOnContainer(params);
+          expect(outcome, JSON.stringify(outcome)).toMatchObject({
+            ok: true,
+            output: {
+              interfaces: ["lo"],
+              routes: 0,
+              resolves: false,
+              connects: false,
+              dockerSocket: false,
+              uncredentialed: [407, "credential_missing"],
+              proxied: [200, "hello"],
+            },
+          });
+          // The install's requests came under its own credential, then the task's.
+          expect(new Set(admitted.map((subject) => subject.class))).toEqual(
+            new Set(["populate", "run"]),
+          );
+
+          // Installed already, it needs no proxy, and another worker finds it so.
+          const offline = await runOnContainer({
+            ...params,
+            body: IMPORT_OKPKG_BODY,
+            networked: false,
+            egress: { ...containers, healthy: async () => false },
+          });
+          expect(offline, JSON.stringify(offline)).toMatchObject({
+            ok: true,
+            output: { version: "1.0" },
+          });
+        },
+      );
+    } finally {
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
+    }
   }, 180_000);
 
   describe("a register behind the egress proxy", () => {
@@ -1465,8 +1736,10 @@ async function behindEgressProxy(
       generateCACertificate({ subject: { commonName: "egress test" } }),
       generateCACertificate({ subject: { commonName: "upstream.test" } }),
     ]);
-    const upstream = createServer({ key: served.key, cert: served.cert }, (_request, response) =>
-      response.end("hello"),
+    const upstream = createServer({ key: served.key, cert: served.cert }, (request, response) =>
+      response
+        .setHeader("content-type", "text/html")
+        .end(PACKAGE_INDEX.get(request.url ?? "") ?? "hello"),
     );
     let connections = 0;
     upstream.on("connection", () => {

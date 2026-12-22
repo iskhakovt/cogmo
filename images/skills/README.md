@@ -9,8 +9,11 @@ Owns the supervisor + runner for container-tier skills — see `design/skills.md
   task it forks a relay, which forks the task process behind private
   stdin/stdout pipes, relays that task's frames to and from the host
   and enforces the wall clock. Once the relay exits, the supervisor
-  kills and reaps every process the task left and sends `task_exited`.
-  EOF on stdin = clean shutdown.
+  kills and reaps every process the task left, empties what it could
+  write and sends `task_exited`. EOF on stdin = clean shutdown. It runs
+  as container root and drops each task process to `cogmo`, uid 1000,
+  and serves only in the session the host creates for it: a read-only
+  root with a tmpfs at each writable path.
 - `src/cogmo_skills_runtime/runner.py` — per-task runner. Compiles the
   skill body, runs `async def run(inputs, ctx)`, services `ctx.*`
   RPCs over its stdin/stdout, emits one `task_result`.

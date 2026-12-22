@@ -69,6 +69,41 @@ export interface EgressSocketSpec {
   caBundlePath: string;
 }
 
+/** Where a session with a read-only root keeps its exec wrappers' group files. */
+export const EXEC_GROUPS_TARGET = "/run/cogmo-exec";
+
+/** A tmpfs mount, writable, `nosuid` and `nodev`. */
+export interface TmpfsSpec {
+  path: string;
+  sizeBytes: number;
+  uid: number;
+  mode: number;
+}
+
+/** A read-only root filesystem, and what the session can write beside it. */
+export interface ReadOnlyRootSpec {
+  tmpfs: ReadonlyArray<TmpfsSpec>;
+  /**
+   * The tmpfs where the backend's exec wrappers record their process groups.
+   * Required, so no session with a read-only root starts without it. It is
+   * the uid's alone, so an exec of another `user` records no group and
+   * can't be stopped.
+   */
+  execGroups: { path: typeof EXEC_GROUPS_TARGET; sizeBytes: number; uid: number; mode: 0o700 };
+  shmSizeBytes: number;
+}
+
+/** Who a session's processes run as, in place of the image's user. */
+export interface SessionUser {
+  uid: number;
+  gid: number;
+  /**
+   * What the session's processes keep of the capabilities every session
+   * drops. Only root holds them: they are cleared for any other uid.
+   */
+  capabilities: ReadonlyArray<"SETUID" | "SETGID" | "KILL">;
+}
+
 /** Logical specification for a brand-new sandbox session. */
 export interface SessionSpec {
   /** Logical task id — propagates to backend lineage tracking and labels. */
@@ -130,6 +165,13 @@ export interface SessionSpec {
    * torn down if the socket stops accepting while it lives.
    */
   egressSocket?: EgressSocketSpec;
+  /**
+   * Creates the container with a read-only root, these tmpfs mounts and an
+   * IPC namespace of its own. A backend that can't, rejects the create.
+   */
+  readOnlyRoot?: ReadOnlyRootSpec;
+  /** Absent, the image's user with no capability. */
+  user?: SessionUser;
 }
 
 /**
