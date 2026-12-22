@@ -15,9 +15,9 @@ export interface EgressAuditDeps {
 }
 
 /**
- * The audit as `skill_egress` rows. A container-tier skill chooses the path of
+ * The audit as `skill_egress` rows. A container-tier skill chooses the target of
  * its own requests and holds its run's credential, which the row then has
- * masked: a method is one HTTP names, and a host's case is folded.
+ * masked. A method is one HTTP names.
  */
 export function createEgressAudit({
   runInTx,
@@ -31,14 +31,17 @@ export function createEgressAudit({
     subject: EgressSubject,
     target: EgressTarget,
     requestBytes: number,
-  ): EgressRequestRow => ({
-    runId: subject.runId,
-    credentialClass: subject.class,
-    method: target.method,
-    origin: target.origin,
-    path: issued.redact(subject.runId, maskOf(subject).text(target.path)),
-    requestBytes,
-  });
+  ): EgressRequestRow => {
+    const mask = maskOf(subject);
+    return {
+      runId: subject.runId,
+      credentialClass: subject.class,
+      method: target.method,
+      origin: mask.text(target.origin),
+      path: issued.redact(subject.runId, mask.text(target.path)),
+      requestBytes,
+    };
+  };
   // Each row is built before its transaction, which may start after the run ended.
   return {
     begin: ({ subject, target, requestBytes }) => {
