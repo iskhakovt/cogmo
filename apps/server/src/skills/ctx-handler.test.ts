@@ -7,8 +7,10 @@ import type { SecretsStore } from "../secrets/store/index.js";
 import { failedStatement } from "../test/database-error.js";
 import { mockFilesService } from "../test/factories.js";
 import { captureLogLines } from "../test/log-lines.js";
+import type { ResolveHost } from "../util/blocked-address.js";
 import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
 import { DefaultCtxHandler } from "./ctx-handler.js";
+import { type CtxHttp, type DirectCtxHttpOptions, directCtxHttp } from "./ctx-http.js";
 import type { CtxFailure } from "./dispatcher.js";
 import { parseManifest } from "./manifest.js";
 import type { SkillRunServices } from "./run-as.js";
@@ -69,6 +71,7 @@ interface Deps {
   memory: MockProxy<SkillRunServices["memory"]>;
   files: Service["files"];
   recordContextCall: DefaultCtxHandlerOptions["recordContextCall"];
+  secretIssued: DefaultCtxHandlerOptions["secretIssued"];
 }
 
 function deps(overrides?: Partial<Deps>): Deps {
@@ -79,21 +82,33 @@ function deps(overrides?: Partial<Deps>): Deps {
     memory,
     files: mockFilesService(),
     recordContextCall: vi.fn().mockResolvedValue(undefined),
+    secretIssued: vi.fn(),
     ...overrides,
   };
 }
+
+type Fetch = NonNullable<DirectCtxHttpOptions["fetch"]>;
 
 const PUBLIC_ADDRESS = [{ address: "104.18.32.7", family: 4 }];
 
 function makeHandler(
   m: SkillManifest,
   d: Deps,
-  resolveHost: DefaultCtxHandlerOptions["resolveHost"] = async () => PUBLIC_ADDRESS,
-  fetchImpl?: DefaultCtxHandlerOptions["fetch"],
+  resolveHost: ResolveHost = async () => PUBLIC_ADDRESS,
+  fetchImpl?: Fetch,
 ): DefaultCtxHandler {
+  const allow = m.network?.allow ?? [];
+  return handlerOver(
+    m,
+    d,
+    directCtxHttp({ allow, resolveHost, ...(fetchImpl && { fetch: fetchImpl }) }),
+  );
+}
+
+function handlerOver(m: SkillManifest, d: Deps, http: CtxHttp): DefaultCtxHandler {
   return new DefaultCtxHandler({
-    resolveHost,
-    ...(fetchImpl && { fetch: fetchImpl }),
+    http,
+    secretIssued: d.secretIssued,
     manifest: m,
     runId: "run-1",
     user: { id: "user-1", timezone: "UTC" },
@@ -106,6 +121,77 @@ function makeHandler(
 }
 
 describe("DefaultCtxHandler", () => {
+  describe("over a client that records its own calls", () => {
+    const REQUEST = {
+      method: "http.request",
+      args: { method: "GET", url: "https://api.example.com/v1?key=k", headers: { a: "b" } },
+    };
+
+    it("hands it the request, and leaves the row to it, whatever it answers", async () => {
+      const d = deps();
+      const send = vi
+        .fn<CtxHttp["send"]>()
+        .mockResolvedValueOnce({
+          result: ok({ status: 200, headers: {}, body: "hi" }),
+          recorded: true,
+        })
+        .mockResolvedValueOnce({
+          result: err({ kind: "network_error", message: "down" }),
+          recorded: true,
+        });
+      const h = handlerOver(httpManifest(), d, { send });
+
+      expect(await served(h.handle(REQUEST))).toEqual({ status: 200, headers: {}, body: "hi" });
+      expect(await refusal(h.handle(REQUEST))).toEqual({ kind: "network_error", message: "down" });
+      expect(send).toHaveBeenCalledWith({
+        method: "GET",
+        url: new URL("https://api.example.com/v1?key=k"),
+        headers: { a: "b" },
+        body: null,
+        timeoutMs: 10_000,
+      });
+      expect(d.recordContextCall).not.toHaveBeenCalled();
+    });
+
+    it("records a call that never reached it, and one it did not record", async () => {
+      const d = deps();
+      const send = vi.fn<CtxHttp["send"]>().mockResolvedValue({
+        result: err({ kind: "network_error", message: "down" }),
+        recorded: false,
+      });
+      const h = handlerOver(httpManifest(), d, { send });
+      await refusal(h.handle({ method: "http.request", args: { method: "GET", url: "ftp://a" } }));
+      expect(send).not.toHaveBeenCalled();
+      await refusal(h.handle(REQUEST));
+
+      expect(d.recordContextCall).toHaveBeenCalledTimes(2);
+      expect(d.recordContextCall).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: false,
+          error: "network_error",
+          target: "https://api.example.com/v1",
+        }),
+      );
+    });
+  });
+
+  it("tells of each secret it gives out, and never gives out the egress proxy's CA", async () => {
+    const d = deps();
+    d.secretsStore.getSecret.mockResolvedValue("the-value");
+    const m = manifest();
+    // A manifest cannot name it; the handler does not rely on that.
+    const h = makeHandler({ ...m, secrets: [{ name: "weather_key" }, { name: "egress-ca/1" }] }, d);
+
+    await served(h.handle({ method: "secrets.get", args: { name: "weather_key" } }));
+    const refused = await refusal(
+      h.handle({ method: "secrets.get", args: { name: "egress-ca/1" } }),
+    );
+
+    expect(refused.kind).toBe("not_in_allowlist");
+    expect(d.secretIssued).toHaveBeenCalledExactlyOnceWith("the-value");
+    expect(d.secretsStore.getSecret).toHaveBeenCalledTimes(1);
+  });
+
   it("logs a failed audit write without the statement's text, and still answers", async () => {
     const warnings = captureLogLines("warn");
     const d = deps({
@@ -241,9 +327,7 @@ describe("DefaultCtxHandler", () => {
         .spyOn(globalThis, "fetch")
         .mockRejectedValue(new Error("reached the live network"));
       try {
-        const injected = vi
-          .fn<NonNullable<DefaultCtxHandlerOptions["fetch"]>>()
-          .mockResolvedValue(okResponse('{"stub":1}'));
+        const injected = vi.fn<Fetch>().mockResolvedValue(okResponse('{"stub":1}'));
         const h = makeHandler(httpManifest(), deps(), undefined, injected);
         const out = await served(
           h.handle({
@@ -267,7 +351,7 @@ describe("DefaultCtxHandler", () => {
       // allowlist and address checks run ahead of it on every path.
       const globalFetch = vi.spyOn(globalThis, "fetch");
       try {
-        const injected = vi.fn<NonNullable<DefaultCtxHandlerOptions["fetch"]>>();
+        const injected = vi.fn<Fetch>();
         const d = deps();
         const h = makeHandler(
           httpManifest(),

@@ -40,6 +40,7 @@ function resources(steps: Partial<ServeResources> = {}): ServeResources {
     mcpRegistry: { stop: vi.fn(async () => {}) },
     skills: { shutdown: vi.fn(async () => {}) },
     sandbox: { shutdown: vi.fn(async () => {}) },
+    egress: { stop: vi.fn(async () => {}) },
     closeInstance: vi.fn(async () => {}),
     ...steps,
   };
@@ -402,6 +403,7 @@ describe("serveResources", () => {
       codingStreams: { close: vi.fn() },
       mcpRegistry: mock<McpRegistryImpl>(),
       skillRunner: mock<SkillRunnerImpl>(),
+      egressListener: { stop: vi.fn(async () => {}) },
       owedRelay: mock<OwedEventRelay>(),
       orchestration: { temporal: { close: vi.fn(async () => {}) } },
     };
@@ -439,6 +441,7 @@ describe("serveResources", () => {
       mcpRegistry: deps.mcpRegistry,
       skills: deps.skillRunner,
       sandbox,
+      egress: deps.egressListener,
     });
   });
 
