@@ -39,10 +39,10 @@ variable "VERSION" {
 // declare these ARGs without defaults. Base-image FROM digests stay literal in
 // each Dockerfile for Dependabot. uv is shared by devbase + skills.
 variable "UV_VERSION" {
-  default = "0.13.12"
+  default = "0.13.15"
 }
 variable "UV_DIGEST" {
-  default = "sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb"
+  default = "sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027"
 }
 // Match package.json packageManager. The digest is ghcr.io/pnpm/pnpm's
 // index for that version.
