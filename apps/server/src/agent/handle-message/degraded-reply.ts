@@ -23,6 +23,7 @@ import {
   streamShowsKept,
   type TurnEnding,
 } from "./replay-turn-ending.js";
+import { requestClass } from "./request-class.js";
 import { type EndingTurn, loadEndingTurn } from "./resolve-reply-targets.js";
 
 export interface DegradedReplyDeps extends Omit<RebuildTurnViewDeps, "agentStore"> {
@@ -211,6 +212,7 @@ async function writeApology(
     reason,
     subtype,
     clearToolResults: inputs.limits.compaction.clearToolResults,
+    site: requestClass(turn.batchSource).forkSite,
     log: turnLogger,
   });
 

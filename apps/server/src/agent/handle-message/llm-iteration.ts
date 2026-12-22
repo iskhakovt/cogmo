@@ -42,7 +42,7 @@ import {
   type PartialOutcome,
   type TurnIterationWithResults,
 } from "../store/turn-iterations.js";
-import type { Turn, TurnBatchSource } from "../store/turns.js";
+import type { Turn } from "../store/turns.js";
 import { ToolRegistry, type ToolRetry } from "../tools.js";
 import type { Transcript } from "../transcript.js";
 import {
@@ -58,6 +58,7 @@ import { markTurnOriginals, rejectionOf } from "./mark-rejected-attachments.js";
 import { classifyProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { type RebuildTurnViewDeps, rebuildTurnView } from "./rebuild-turn-view.js";
 import { firstDivergingIteration } from "./replayed-heads.js";
+import { type RequestClass, requestClass } from "./request-class.js";
 import { frameWithoutNul, type NulRefusal, responseWithoutNul } from "./response-nul.js";
 import { turnStreamContext } from "./turn-stream-context.js";
 
@@ -301,24 +302,6 @@ async function keepCancelledFragment(
       "the cancelled attempt's fragment write failed",
     );
   }
-}
-
-/** How a turn's requests cache, and the site their prefix checks report under. */
-interface RequestClass {
-  cache: "chat" | "stage";
-  site: "iteration" | "stage";
-}
-
-/**
- * By the turn's source: a pipeline stage sends a prefix of its own
- * (design/prompt-caching.md → Retention).
- */
-function requestClass(source: TurnBatchSource): RequestClass {
-  return match(source)
-    .returnType<RequestClass>()
-    .with("user", "scheduled", () => ({ cache: "chat", site: "iteration" }))
-    .with("pipeline", () => ({ cache: "stage", site: "stage" }))
-    .exhaustive();
 }
 
 /** Build the claimed iteration's request, send it under the fence, and store what it decided. */

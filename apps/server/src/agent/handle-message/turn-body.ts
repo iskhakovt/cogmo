@@ -281,18 +281,19 @@ export const TURN_LIMITS: TurnLimits = {
   maxPauses: MAX_PAUSES,
 };
 
-/** One run's identity and phase, as its {@link TurnParts} read them. */
+/** One run's identity and phase, as its {@link TurnParts} read them; a part may set `phase`. */
 export interface TurnRun {
-  conversationId: string;
+  readonly conversationId: string;
   /** The turn workflow's id: the turn's `execution_key`. */
-  executionKey: string;
+  readonly executionKey: string;
   phase: TurnPhase;
   /** The opened turn, once `open` returned it. */
-  turnId: string | null;
+  readonly turnId: string | null;
 }
 
 /** The run and its mutable position, shared by the steps below. */
 interface Run extends TurnRun {
+  turnId: string | null;
   parts: Omit<TurnParts<string>, "open">;
   limits: TurnLimits;
   controls: Controls;
@@ -725,14 +726,17 @@ async function openAndPrepare<Skip extends string>(
   run: Run,
   open: TurnParts<Skip>["open"],
 ): Promise<Ended | { kind: "skipped"; reason: Skip }> {
-  const opening = await open(run);
-  if (opening.kind === "skipped") return opening;
-  const { turnId, admittedAt } = opening;
-  run.turnId = turnId;
-  return prepareAndIterate(run, {
-    turnId,
-    deadline: pauseDeadline(admittedAt, run.limits.pauseCeilingMs),
-  });
+  return match<TurnOpening<Skip>>(await open(run))
+    .returnType<Promise<Ended | { kind: "skipped"; reason: Skip }>>()
+    .with({ kind: "skipped" }, async (skipped) => skipped)
+    .with({ kind: "opened" }, ({ turnId, admittedAt }) => {
+      run.turnId = turnId;
+      return prepareAndIterate(run, {
+        turnId,
+        deadline: pauseDeadline(admittedAt, run.limits.pauseCeilingMs),
+      });
+    })
+    .exhaustive();
 }
 
 /** A continued run: the activity its carry names, after `decide`. */
@@ -1418,7 +1422,7 @@ async function exit(
  * settle, and a conversation gone end it `superseded`. A cancellation of the
  * workflow during the stream close follows the native-cancel rule
  * (`cancelDuringClose`), though a request is recorded; once `interruptTurn`
- * has started, its verdict stands and `runTurn` rethrows the cancellation
+ * has started, its verdict stands and `runTurnBody` rethrows the cancellation
  * after it.
  */
 async function interruptExit(

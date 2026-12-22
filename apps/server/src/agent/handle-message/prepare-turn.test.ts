@@ -1,9 +1,11 @@
+import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import * as R from "remeda";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
+import { promptServerMismatches } from "../../metrics.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockVoiceBundle, mockVoiceResolver } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -20,7 +22,7 @@ import {
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { profiles } from "../store/schema.js";
+import { profiles, turns } from "../store/schema.js";
 import { buildTurnInputs, prepareTurn } from "./prepare-turn.js";
 import { rebuildTurnView } from "./rebuild-turn-view.js";
 
@@ -519,6 +521,35 @@ describe("prepareTurn's compaction", () => {
       turnInputs: 0,
     });
   });
+
+  it.each([
+    { batchSource: "scheduled", site: "fork" },
+    { batchSource: "pipeline", site: "stage" },
+  ] as const)(
+    "counts the mismatches of a $batchSource turn's summarization under $site",
+    async ({ batchSource, site }) => {
+      const mismatch = { type: "thinking_dropped", reason: "prefix_binding_mismatch" } as const;
+      const prep = await turnPreparation(tx);
+      await seedRows(tx, prep, HISTORY);
+      prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
+      prep.chat.mockResolvedValueOnce({
+        ...summaryResponse("the earlier discussion", "end_turn"),
+        inputTransformations: [{ ...mismatch, path: "messages[0]" }],
+      });
+      const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+      // The turn's class alone: `prepareTurn` loads a chat row, never a stage's prompt.
+      await db.update(turns).set({ batchSource }).where(eq(turns.id, turnId));
+      const add = vi.spyOn(promptServerMismatches, "add");
+
+      try {
+        expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+
+        expect(add.mock.calls).toEqual([[1, { ...mismatch, site }]]);
+      } finally {
+        add.mockRestore();
+      }
+    },
+  );
 
   it("falls through to truncation when the summarization call itself fails", async () => {
     const prep = await turnPreparation(tx);

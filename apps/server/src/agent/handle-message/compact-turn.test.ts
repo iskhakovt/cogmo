@@ -77,6 +77,7 @@ async function warningsWhenPersistThrows(
       storedMessages: STORED,
       attachmentCutoff: null,
       newContentChars: 1_000_000,
+      forkSite: "fork",
       delivery,
       turnLogger,
     },

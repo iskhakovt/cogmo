@@ -24,6 +24,7 @@ import {
 import type { SubstitutedInbound } from "./inbound-batch.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
 import { renderTurnView, type TurnView } from "./render-turn-view.js";
+import { requestClass } from "./request-class.js";
 import { resolveTurnModel, type TurnModel } from "./resolve-turn-model.js";
 
 export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServiceDeps {
@@ -160,6 +161,7 @@ export async function prepareTurnView(
     newContentChars:
       storedChars(transcript.history.messages[view.turnIndex]?.content ?? "") +
       context.provisionalTurnContext.length,
+    forkSite: requestClass(args.batchSource).forkSite,
     delivery,
     turnLogger,
   });
