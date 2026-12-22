@@ -7,7 +7,8 @@ do to the next task on the same supervisor: get a frame past the relay
 after its result, leave a process running — a detached, re-sessioned
 grandchild included — that reads the next task's input or forges its
 result, or open the supervisor's host channel through `/proc`.
-`TestSupervisorProtocol` pins the frames, failure reporting and
+`TestEgressBridge` pins what the supervisor and a task can do with the
+bridge. `TestSupervisorProtocol` pins the frames, failure reporting and
 teardown around that.
 """
 
@@ -15,6 +16,8 @@ import json
 import math
 import os
 import queue
+import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -24,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from .egress_upstream import Upstream, free_port
 
 pytestmark = pytest.mark.skipif(
     not hasattr(os, "pidfd_open"),
@@ -73,6 +78,11 @@ class _Supervisor:
             if isinstance(frame, dict):
                 self._frames.put(frame)
         self._frames.put(None)
+
+    def channel_closes(self, timeout: float) -> bool:
+        """Whether every holder of its stdout is gone within `timeout`."""
+        self._reader.join(timeout)
+        return not self._reader.is_alive()
 
     def send(self, frame: Mapping[str, object], *, conforming: bool = True) -> None:
         """Send a host frame, checked against the protocol unless the test means it not to conform."""
@@ -373,9 +383,179 @@ def _descendant_pids(root: int) -> list[int]:
     return found
 
 
+def _await_descendants(root: int, count: int) -> list[int]:
+    """The processes below `root`, once there are `count`: an idle supervisor's
+    relay and task process, and its bridge if it has one."""
+    deadline = time.monotonic() + 5
+    while len(pids := _descendant_pids(root)) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(pids) == count, pids
+    return pids
+
+
+# Connects to the bridge and says who it is. With `leave`, a detached process
+# holds the connection after the task's result.
+_CONNECT = """
+import os, socket, time
+
+async def run(inputs, ctx):
+    connection = socket.create_connection(("127.0.0.1", inputs["port"]), timeout=5)
+    connection.sendall(b"hello")
+    reply = connection.recv(5).decode()
+    pid = None
+    if inputs["leave"]:
+        pid = os.fork()
+        if pid == 0:
+            os.setsid()
+            time.sleep(300)
+    return {"reply": reply, "left": pid}
+"""
+
+_SIGNAL = """
+import os
+
+async def run(inputs, ctx):
+    os.kill(inputs["pid"], inputs["signal"])
+"""
+
+
+class _Bridged:
+    """A supervisor whose session has an egress socket, with `upstream` behind it."""
+
+    def __init__(self, *, cwd: Path, protocol: ProtocolCheck, upstream: Upstream) -> None:
+        self.upstream = upstream
+        self.port = free_port()
+        patch = (
+            f"supervisor.egress_bridge.EGRESS_SOCKET = {upstream.path!r}\n"
+            f"supervisor.egress_bridge.EGRESS_BRIDGE_PORT = {self.port}"
+        )
+        self.sup = _Supervisor(cwd=cwd, protocol=protocol, patch=patch)
+
+    def ready(self) -> int:
+        """Wait for the handshake; the bridge's pid, the supervisor's first child."""
+        frame = self.sup.next_frame(10)
+        assert frame is not None and frame["type"] == "supervisor_ready"
+        with open(f"/proc/{self.sup.proc.pid}/task/{self.sup.proc.pid}/children") as f:
+            return int(f.read().split()[0])
+
+    def connect_from_a_task(self, task_id: str, *, leave: bool) -> tuple[socket.socket, dict[str, Any]]:
+        """Run a task that talks through the bridge; the proxy's end, still open, and its result."""
+        self.sup.send_task(task_id, _CONNECT, {"port": self.port, "leave": leave})
+        proxy = self.upstream.accept()
+        assert proxy.recv(5) == b"hello"
+        proxy.sendall(b"world")
+        result = self.sup.next_frame(5)
+        assert result is not None and result.get("ok") is True, result
+        assert result["output"]["reply"] == "world"
+        return proxy, result["output"]
+
+
+@pytest.fixture
+def bridged(tmp_path: Path, protocol: ProtocolCheck) -> Generator[_Bridged]:
+    with Upstream() as upstream:
+        b = _Bridged(cwd=tmp_path, protocol=protocol, upstream=upstream)
+        yield b
+        b.sup.close()
+
+
+class TestEgressBridge:
+    def test_the_sweep_spares_the_bridge_and_kills_everything_else(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        proxy, output = bridged.connect_from_a_task("t-1", leave=True)
+        proxy.close()
+        assert bridged.sup.await_exit("t-1") is not None
+        assert not _alive(output["left"])
+        assert _alive(bridge)
+        proxy, _ = bridged.connect_from_a_task("t-2", leave=False)
+        proxy.close()
+        assert bridged.sup.await_exit("t-2") is not None
+
+    def test_a_connection_a_task_left_ends_before_task_exited(self, bridged: _Bridged) -> None:
+        bridged.ready()
+        proxy, _ = bridged.connect_from_a_task("t-leave", leave=True)
+        with proxy:
+            assert bridged.sup.await_exit("t-leave") is not None
+            # The task's death alone reads as a half-close, which would still take a response.
+            with pytest.raises(BrokenPipeError):
+                proxy.sendall(b"late")
+
+    @pytest.mark.parametrize("sent", [signal.SIGKILL, signal.SIGSTOP], ids=["killed", "stopped"])
+    def test_a_task_that_disables_the_bridge_is_the_workers_last(self, bridged: _Bridged, sent: signal.Signals) -> None:
+        bridge = bridged.ready()
+        assert bridged.sup.run_task("t-signal", _SIGNAL, {"pid": bridge, "signal": int(sent)})["ok"] is True
+        assert bridged.sup.frames_until_exit() == []
+        assert bridged.sup.proc.wait(timeout=5) == 1
+        assert not _alive(bridge)
+
+    def test_a_bridge_that_died_between_tasks_ends_the_worker_after_the_next(self, bridged: _Bridged) -> None:
+        os.kill(bridged.ready(), signal.SIGKILL)
+        assert bridged.sup.run_task("t-next", _ECHO, {})["ok"] is True
+        assert bridged.sup.frames_until_exit() == []
+        assert bridged.sup.proc.wait(timeout=5) == 1
+
+    def test_the_bridge_holds_no_end_of_the_host_channel(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        os.kill(bridge, signal.SIGSTOP)
+        try:
+            others = [pid for pid in _await_descendants(bridged.sup.proc.pid, 3) if pid != bridge]
+            bridged.sup.proc.kill()
+            for pid in others:
+                os.kill(pid, signal.SIGKILL)
+            assert bridged.sup.channel_closes(5)
+        finally:
+            os.kill(bridge, signal.SIGCONT)
+        # Its supervisor gone, the bridge ends too.
+        deadline = time.monotonic() + 5
+        while _alive(bridge) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not _alive(bridge)
+
+    def test_ends_when_its_supervisor_is_killed_and_a_relay_lives_on(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        others = [pid for pid in _await_descendants(bridged.sup.proc.pid, 3) if pid != bridge]
+        bridged.sup.proc.kill()
+        try:
+            deadline = time.monotonic() + 5
+            while _alive(bridge) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not _alive(bridge)
+            assert all(_alive(pid) for pid in others)
+        finally:
+            for pid in others:
+                os.kill(pid, signal.SIGKILL)
+
+    def test_ends_with_its_supervisor(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        bridged.sup.close()
+        assert bridged.sup.proc.returncode == 0
+        assert not _alive(bridge)
+
+    def test_a_bridge_that_cannot_listen_fails_the_handshake(
+        self, bridged: _Bridged, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck
+    ) -> None:
+        bridged.ready()
+        patch = (
+            f"supervisor.egress_bridge.EGRESS_SOCKET = {bridged.upstream.path!r}\n"
+            f"supervisor.egress_bridge.EGRESS_BRIDGE_PORT = {bridged.port}"
+        )
+        second = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            assert second.next_frame(10) is None
+            assert second.proc.wait(timeout=5) == 1
+            assert "Address already in use" in capfd.readouterr().err
+        finally:
+            second.close()
+
+    def test_no_bridge_without_the_socket(self, sup: _Supervisor) -> None:
+        assert sup.run_task("t-1", _ECHO, {})["ok"] is True
+        assert sup.await_exit("t-1") is not None
+        # The next task's relay and task process, and nothing else.
+        _await_descendants(sup.proc.pid, 2)
+
+
 class TestSupervisorProtocol:
     def test_announces_its_protocol_version_first(self, sup: _Supervisor) -> None:
-        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 7}
+        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 8}
 
     @pytest.mark.parametrize(
         ("body", "wall_clock_s", "outcome"),
@@ -703,10 +883,7 @@ class TestSupervisorProtocol:
         assert sup.await_exit("t-1") is not None
         # The supervisor forks the next task's relay and task process right
         # after `task_exited`; wait for both.
-        deadline = time.monotonic() + 5
-        while len(idle := _descendant_pids(sup.proc.pid)) < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert len(idle) == 2, idle
+        idle = _await_descendants(sup.proc.pid, 2)
         sup.close()
         assert sup.proc.returncode == 0
         assert [pid for pid in idle if _alive(pid)] == []
