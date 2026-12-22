@@ -500,7 +500,7 @@ The apply transaction runs in this order:
 
 Under REPEATABLE READ, a concurrent apply of the same row blocks on the row lock and then fails with `40001`. The transactor retries it against a snapshot where the row is `applied`, so it writes nothing. A reinforcement is applied exactly once per turn, because the rule writes and the transition commit together.
 
-**The contradiction marker** is `steering_rules.contradicted_in_turn_id UUID REFERENCES turn_observations(id) ON DELETE SET NULL`. It replaces `contradicted_in_conversation_id`, which stays, NULL on every row, until Rollout step 3 drops it.
+**The contradiction marker** is `steering_rules.contradicted_in_turn_id UUID REFERENCES turn_observations(id) ON DELETE SET NULL`.
 
 - The first contradiction of a rule still learning resets the rule and records the corrections row of its turn.
 - A contradiction from any other turn, in this conversation or another, retires the rule.
@@ -644,7 +644,7 @@ Residuals:
 - A memories phase whose retain Hindsight acknowledged before the step failed for good records 0, so its turns are retained again under turn document ids.
 - A whole turn whose rows committed after the fire read rows with larger ids sits under the boundary by id without the fire having read it, and is `backfilled` unobserved. The window is one transaction's commit latency, against the idle debounce.
 
-**`contradicted_in_conversation_id`.** For each non-null value, the corrections backfill sets `contradicted_in_turn_id` to the newest `backfilled` corrections row of that conversation. A conversation with none leaves it NULL, so that rule's next contradiction resets it rather than retiring it. A later migration drops the old column (Rollout).
+**`contradicted_in_conversation_id`.** For each non-null value, the corrections backfill sets `contradicted_in_turn_id` to the newest `backfilled` corrections row of that conversation. A conversation with none leaves it NULL, so that rule's next contradiction resets it rather than retiring it. Migration 0121 drops the old column (Rollout step 3).
 
 ## Hindsight Raw Retain `[proposed]`
 
@@ -762,7 +762,7 @@ A phase that stops as failed is named in `failedPhases`; the turns it applied ke
 
 Every write a turn's corrections make commits with its row's `pending → applied`, so a correction is reinforced once per turn that carries it, however many fires read the conversation. One extraction moves a rule once: a contradiction of a rule wins over a reinforcement of it, and repeats collapse. An item counts only when its `evidence` quotes the turn's user text (case, whitespace and quote marks folded; forwarded text left out), so a correction the model reads in the context turn is dropped, not counted again.
 
-`contradictLearningRule(tx, { id, turnObservationId })` keys the marker on the turn: the first contradiction of a rule still learning resets it and records the turn; one from any other turn, in this conversation or another, retires it; one from the recorded turn changes nothing. A rule contradicted in two turns of one long conversation so retires. `contradicted_in_conversation_id` is kept, NULL after the migration, so a rollback to the previous build finds the column it writes; every write that sets or clears the turn marker clears it too, and the CHECK holds both to learning and retired rows.
+`contradictLearningRule(tx, { id, turnObservationId })` keys the marker on the turn: the first contradiction of a rule still learning resets it and records the turn; one from any other turn, in this conversation or another, retires it; one from the recorded turn changes nothing. A rule contradicted in two turns of one long conversation so retires. The CHECK holds the marker to learning and retired rows.
 
 ### Backfill
 
@@ -1065,7 +1065,7 @@ Each PR is shippable and reviewable on its own. Migration numbers shift if other
    - memory.md's extraction section updated.
 
    Tests: Slice 2a's Failure Modes rows b, c, d, g, h, i, k and m, with (b), (c), (h) and (m) as replay tests; held release to both targets; each CHECK refusal; `nothing_new` planning the same steps on a replay; the migration's backfill; and the learning-loop cassette re-recorded.
-3. **Drop `contradicted_in_conversation_id`.** Generated, after a release contains PR 1a, so a rollback to that release still finds no reader of the column.
+3. **Drop `contradicted_in_conversation_id`** `[confirmed]`: `0121_drop_conversation_contradiction_marker`, generated. Releases have carried 1a since 2.16.0.
 4. **Hindsight raw-retain spike**, optional, as in [Hindsight Raw Retain](#hindsight-raw-retain-proposed).
 
 When 1b merges, this document's sections move to `[confirmed]`; [Slice 1a](#slice-1a) and [Slice 2a](#slice-2a) already are.

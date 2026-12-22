@@ -72,6 +72,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
+  await db.execute(sql`
+    ALTER TABLE steering_rules ADD COLUMN IF NOT EXISTS contradicted_in_conversation_id uuid
+      REFERENCES conversations(id) ON DELETE SET NULL
+  `);
   await db.execute(
     sql`ALTER TABLE steering_rules DROP CONSTRAINT IF EXISTS chk_steering_rules_lifecycle`,
   );
