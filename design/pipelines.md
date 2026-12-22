@@ -59,7 +59,7 @@ interface Stage {
   tools?: string[];                   // allowlist globs resolved against the tool registry (envelope, not prose)
   output?: StageOutput;               // typed handoff to later stages
   gate?: {                            // kind: "gate" — human checkpoint on Telegram
-    timeout: string;                  // ms-style duration, grammar ^\d+(\.\d+)?(m|h|d|w)$ — Zod-enforced. `parseDurationMs` turns it into whole milliseconds with a tiny unit-multiplier table (no `ms` dep); the gate waiter sleeps `${timeoutMs}ms`. No months/years: excludes the M-ambiguity and engine waits cap at ~1y anyway.
+    timeout: string;                  // ms-style duration, grammar ^\d+(\.\d+)?(m|h|d|w)$ — Zod-enforced. `parseDurationMs` turns it into whole milliseconds with a tiny unit-multiplier table (no `ms` dep); the gate waiter sleeps `timeoutMs`. No months/years: excludes the M-ambiguity, and a park is capped at ~1 year anyway (below).
     onTimeout: TimeoutAction;
   };
   wait?: {                            // kind: "wait" — external event, e.g. PR review submitted
@@ -116,9 +116,9 @@ Compiler hardening (n8n's lesson): the LLM never emits the definition as freefor
 
 | Why not one big function with waits | |
 |-|-|
-| Mid-flight code/definition drift | A deploy replays every open workflow on the new code, so a run sleeping a week inside one workflow would need every change in between behind `patched()`. Stage boundaries as event seams keep the open histories short. |
+| Mid-flight code/definition drift | A deploy replays every open workflow on the new code, so a run sleeping a week inside one workflow would need every change to its commands in between behind `patched()`. Stage boundaries as event seams keep the open histories short. |
 | Unbounded review loops | Each loop iteration would grow a single workflow's history toward its limit; event-chained stages give every stage its own. |
-| Observability & admin | `pipeline_runs.current_stage` is queryable for `/status` and the web UI without going through the engine's API. |
+| Observability & admin | `pipeline_runs.current_stage` is queryable for `/status` and the web UI without going through Temporal's API. |
 | Fit | Matches the event-decoupling philosophy and the immutable-rows rule. |
 
 Shape:
@@ -287,7 +287,7 @@ pipeline_runs (
 )
 ```
 
-`[proposed]` Wait stages (slice 3) add `wait_key TEXT` (correlation key, with a partial index `WHERE status = 'waiting_event'` for event-resume lookups) and `wait_deadline TIMESTAMPTZ` (the ticker applies `onTimeout` once it passes). A gate's deadline lives in its waiter's `step.sleep`, so gates need neither column.
+`[proposed]` Wait stages (slice 3) add `wait_key TEXT` (correlation key, with a partial index `WHERE status = 'waiting_event'` for event-resume lookups) and `wait_deadline TIMESTAMPTZ` (the ticker applies `onTimeout` once it passes). A gate's deadline lives in its waiter workflow's `sleep`, so gates need neither column.
 
 No `user_id` on `pipeline_runs`, deliberately. Every run load also fetches the pinned definition (the stages live in its `compiled` blob), and that row carries `user_id`. The run lookups (by id, and by `idempotency_key` on a retried start) are not user-keyed, and the proposed wait-stage lookups and admission quotas aren't either. Denormalize only if a user-keyed hot path materializes.
 
@@ -305,7 +305,7 @@ Owned by the `agent/pipeline/` domain folder (pipelines are agent work items, li
 
 ## Implementation Plan `[confirmed]`
 
-Phased as **progress.md → Phase 8**, four slices mirroring coding delegation's thin-slice precedent: (1) definitions spine — compile → preview → activate, no execution, plus the compile-quality eval set; (2) run engine MVP — command trigger, linear `agentic`/`gate` stages; (3) loops, DB-parked waits, cron triggers, admission control; (4) integration breadth — coding delegation as a stage, first external event source. The only new runtime dependency is `@marcbachmann/cel-js`, deferred to slice 3. Durations use the ms-style grammar above (decision: legibility in previews beat ISO-8601's standardness; the Zod regex removes ms-style's ambiguity, and `parseDurationMs` converts to milliseconds for `step.sleep`).
+Phased as **progress.md → Phase 8**, four slices mirroring coding delegation's thin-slice precedent: (1) definitions spine — compile → preview → activate, no execution, plus the compile-quality eval set; (2) run engine MVP — command trigger, linear `agentic`/`gate` stages; (3) loops, DB-parked waits, cron triggers, admission control; (4) integration breadth — coding delegation as a stage, first external event source. The only new runtime dependency is `@marcbachmann/cel-js`, deferred to slice 3. Durations use the ms-style grammar above (decision: legibility in previews beat ISO-8601's standardness; the Zod regex removes ms-style's ambiguity, and `parseDurationMs` converts to milliseconds for the waiter's `sleep`).
 
 ## Open Questions
 

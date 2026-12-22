@@ -24,7 +24,7 @@ Voice slots into the existing pipeline at four points, each consistent with how 
 | **User preference** | profile default + per-conversation override | `profiles.voice_mode`, nullable `conversations.voice_mode` |
 | **Per-turn resolution** | pure helper called at turn-start | `resolveVoiceMode(...)` |
 
-The agent loop stays modality-agnostic in terms of state; the turn's context states the reply modality, and a standing system-prompt section says how to write for voice. Voice mode is decided **once at turn-start** (durable step) and consumed in two places: (a) the turn context, (b) delivery-time TTS branching.
+The agent loop stays modality-agnostic in terms of state; the turn's context states the reply modality, and a standing system-prompt section says how to write for voice. Voice mode is decided **once at turn-start** (frozen in `turn_inputs`) and consumed in two places: (a) the turn context, (b) delivery-time TTS branching.
 
 ### Provider interfaces `[confirmed]`
 
@@ -207,7 +207,7 @@ handle-message orchestrator (per-turn):
          bytes = attachments.download(ref.path)
          { text } = sttProvider.stt({ audio: bytes, mediaType: ref.mediaType })
   ↓ the transcripts are stored with the turn's user row
-  ↓ feeds Message[] to runStreamingAgentLoop as normal user text
+  ↓ feeds Message[] to the turn's model calls as normal user text
 ```
 
 **Why orchestrator-side STT, not adapter-side:**
@@ -220,23 +220,23 @@ handle-message orchestrator (per-turn):
 **Voice plus transcript** — text streams normally to the Telegram message edit-loop, then the voice clip arrives as a follow-up. Mirrors the image-generation pattern (text + photo). Trade: mildly noisy (user gets both modalities), but TTS failures don't strand the user — text is already delivered.
 
 ```
-TelegramStreamHandle.finish()  // existing flow finishes the streamed text message
-  ↓ if voiceModeForTurn:
-      if result.text.length > channel.voice_max_reply_chars:
+TelegramStreamHandle.finish()  // finishes the streamed text message
+  ↓ if voiceMode: the session's `voice` row in reply_deliveries (deliverToSession)
+      if reply.text.length > the smallest voice_max_reply_chars of the conversation's channels:
         // Above cap → text-only fallback with one-line note
-        bot.api.sendMessage(chatId, "(too long for voice — text reply above)")
+        "(text reply too long for voice — see above)"
       else:
-        ttsProvider.tts({ text: result.text, voice, model, format: "ogg" })
+        ttsProvider.tts({ text: reply.text, voice, model, format: "ogg" })
         ↓ bot.api.sendVoice(chatId, new InputFile(audio, "voice.ogg"))
 ```
 
 The cap is a UX/cost fail-safe — the voice guidance should keep replies short already; the cap catches cases where the model ignores it. **No chunked-voice-plus-text-remainder mode** — simpler failure mode, fewer edge cases. 700 chars ≈ 60s of speech at conversational pace.
 
-For batch delivery (Direct CLI, future channels): same code path inside `deliverBatch`, gated by `adapterSupportsVoice`.
+For batch delivery (Direct CLI, future channels): the same `voice` row and code path, for each session whose adapter supports voice.
 
 ### Prompt injection `[confirmed]`
 
-The turn's voice decision (`voiceModeForTurn`, frozen in the turn's `turn_inputs`) is data in the turn's context block: `Reply modality: voice` or `Reply modality: text`, on the turn's user message and stored with it. The style guidance is a standing section of every system prompt (`# Turn context`, `TURN_CONTEXT_GUIDANCE` in `src/agent/turn-context.ts`) that applies when a turn says `voice`:
+The turn's voice decision (`voiceMode`, frozen in the turn's `turn_inputs`) is data in the turn's context block: `Reply modality: voice` or `Reply modality: text`, on the turn's user message and stored with it. The style guidance is a standing section of every system prompt (`# Turn context`, `TURN_CONTEXT_GUIDANCE` in `src/agent/turn-context.ts`) that applies when a turn says `voice`:
 
 ```
 When it says "Reply modality: voice", your reply will be spoken aloud. Keep it short and natural — one or two sentences when possible. Skip routine acknowledgments ("saved", "noted", "I'll remember") unless the acknowledgment IS the entire answer. Don't narrate background work (memory saves, file writes, web searches) — the user assumes those happened. Avoid markdown, lists, code fences, and tables — they don't translate to speech.
@@ -260,7 +260,7 @@ New `TransportError` code: `voice_unsupported` — adapter doesn't support voice
 
 ## Edge cases & policies `[confirmed]`
 
-- **Long replies.** See above. Cap = `channels.voice_max_reply_chars` (default 700, ~60s of speech). Above cap → text reply already streamed, plus a "(too long for voice)" note. No splitting.
+- **Long replies.** See above. Cap = `channels.voice_max_reply_chars` (default 700, ~60s of speech). Above cap → text reply already streamed, plus the note above. No splitting.
 - **Generated artifact + voice.** Agent calls `send_document` while in voice mode. Document goes through the existing `sendDocument` path; voice plays only the `result.text` preamble. No special case needed.
 - **Mixed turn (voice in, image out).** Generated image + assistant text. Image goes through `sendPhoto`; text goes to TTS as voice. Three Telegram messages: streamed text, voice clip, photo. Same shape as today's image-in-stream pattern.
 - **Voice in on a `never` profile.** STT still runs (we need the text); reply is text. No special "you sent voice but voice replies are off" hint — adds noise; the user's setting is the user's setting.
@@ -289,7 +289,7 @@ For STT: `gpt-4o-mini-transcribe` is sub-second on Telegram-sized voice clips (t
 | `contentToBlocks` voice branch | voice block → voice_ref; modality detection by content-block presence |
 | `transcribeVoice` | voice_ref resolves to text; STT mock; a turn whose user row is stored transcribes nothing |
 | Telegram inbound voice handler | Successful upload → emit voice block; missing file_path / non-OK fetch → no upload (existing helper) |
-| Telegram outbound voice path | `voiceModeForTurn=true` → sendVoice with OGG; cap exceeded → text-only fallback note; `false` → existing text path |
+| Telegram outbound voice path | `voiceMode=true` → sendVoice with OGG; cap exceeded → text-only fallback note; `false` → existing text path |
 | `/voice` command | All five flag values + bare; identity check; bare `/voice` shows mode |
 | Transport `setVoiceMode` | Identity check; valid + invalid modes; null clears override; voice_unsupported error path |
 

@@ -2,9 +2,9 @@
 
 ## The Agentic Loop `[confirmed]`
 
-No framework. Raw SDK while loop + tool dispatch. Implemented in `src/agent/loop.ts`.
+No framework: raw SDK calls and a loop of our own, run as a Temporal workflow ([turn-workflow.md](turn-workflow.md)). `runTurnBody` (`src/agent/handle-message/turn-body.ts`) loops over three activities; `src/agent/loop.ts` holds one iteration's LLM call and `src/agent/loop/control.ts` the loop's decisions.
 
-The loop takes a system prompt, message history, tools, and an LLM provider. It calls the LLM, executes any tool calls, appends results, and repeats until the LLM stops without calling a tool. In `runStreamingAgentLoop` — the variant every production caller uses — a reply that stops at `max_tokens` is marked as cut off, and the call the cap interrupted is answered rather than run; see [agent-resilience.md](agent-resilience.md) → Class C. The non-streaming `runAgentLoop` has no production caller and no Class C classifier: it gates on content alone, so it runs every tool call it receives, capped or not. Returns the final text, full message history (defensive copy), `newMessages` (only the messages produced this invocation — intermediate tool_use/tool_result turns + final assistant), and usage stats. The orchestrator persists all `newMessages` with full `ContentBlock[]` content — tool invocations are available in the conversation history for replay, compaction, and Stage 1 correction extraction.
+`llmIteration` calls the LLM and stores its response, `toolCall` runs one tool call, and `completeIteration` closes the iteration over its results. The loop repeats until the LLM stops without calling a tool, or reaches the iteration cap. A reply that stops at `max_tokens` is marked as cut off, and the call the cap interrupted is answered rather than run; see [agent-resilience.md](agent-resilience.md) → Class C. `persistTurn` rebuilds the messages the turn keeps (tool_use/tool_result turns and the final assistant message) from its stored iterations and persists them with full `ContentBlock[]` content — tool invocations are available in the conversation history for replay, compaction, and Stage 1 correction extraction.
 
 Provider-agnostic — depends on the `LlmProvider` interface, not the Anthropic SDK directly. See `src/llm/provider.ts`.
 
@@ -51,7 +51,7 @@ This is the ACL boundary — the orchestrator decides which capabilities to expo
 
 **Why capabilities, not service injection:** Most agent frameworks (OpenAI Agents SDK, Vercel AI SDK, Mastra) pass rich context objects with direct service references. This works when tools are trusted first-party code. We design for the plugin model from day 1 — the capability interface is the same contract whether tools run in-process or across a WASM boundary. For WASM plugins (future), a bridge implements `Service` by routing method calls through a single dispatch function across the boundary. Tools always see the same typed interface regardless of execution environment.
 
-**Scoping:** Capabilities are pre-scoped by the orchestrator per conversation turn — userId, profile access rules baked in, reused across all tool calls in that turn. `capabilities.memory.recall(query)` already targets the right user's bank with the right access filters — the tool doesn't choose whose data to access.
+**Scoping:** Capabilities are pre-scoped by the orchestrator per conversation turn — userId, profile access rules baked in, the same for every tool call in that turn. `capabilities.memory.recall(query)` already targets the right user's bank with the right access filters — the tool doesn't choose whose data to access.
 
 ### Input Validation
 
@@ -109,7 +109,7 @@ The `ToolRegistry` holds `ToolSpec` entries. The agentic loop uses it to:
 3. Validate input against schema
 4. Execute handler with scoped capabilities
 
-The orchestrator constructs scoped `Service` once per conversation turn and passes it to the agentic loop. The loop threads it through `executeToolCalls` to each handler.
+Each `toolCall` activity builds the turn's scoped `Service` (`buildTurnService`) and passes it to the handler.
 
 ### Concurrent Tool Execution `[confirmed]`
 
@@ -117,13 +117,13 @@ Claude (and most modern tool-use protocols) can emit multiple `tool_use` blocks 
 
 **Opt-in safety.** Each `ToolSpec` carries an optional `parallelSafe: boolean` (default `false`). `true` declares the handler has no observable ordering dependency on sibling tool calls — independent provider calls, read-only HTTP, pure compute. `false` is required for any handler that writes shared state where a concurrent sibling write or read could race (`core_memory_update`, `write_file`, `delegate_coding`, `register_skill`).
 
-**Consecutive coalescing.** `executeToolCalls` walks the LLM's emission order, folds each maximal run of parallelSafe entries into one `Promise.all`, and leaves every unsafe entry as its own singleton group. A mix like `[image, image, image, core_memory_update, web_search]` yields three groups — `{img, img, img}` → `{update}` → `{search}` — fanned out within each, sequenced between.
+**Consecutive coalescing.** `planCallGroups` walks the LLM's emission order, folds each maximal run of parallelSafe entries into one group, at most 50 calls each, and leaves every unsafe entry as its own singleton group. A mix like `[image, image, image, core_memory_update, web_search]` yields three groups — `{img, img, img}` → `{update}` → `{search}` — fanned out within each, sequenced between.
 
 **Why consecutive coalescing rather than group-by-safety:** the LLM's emission order is treated as load-bearing for unsafe writes. If the model emits `[read_file, write_file, read_file]`, the second read should observe the write. Reordering by safety would let safe reads run concurrently with — or before — the write. Two adjacent unsafe entries also stay split into singletons, so `[write_file(p), write_file(p)]` still runs serially.
 
-**Unknown tools** short-circuit to an error `tool_result` with no side effects and coalesce with safe runs.
+**Unknown tools** are answered with an error `tool_result` in `llmIteration`, before any group is planned, so they join none.
 
-Reference: `executeToolCalls` in `src/agent/loop.ts`. See `design/decisions.md` for the tradeoff that drove this shape.
+Reference: `planCallGroups` in `src/agent/handle-message/turn-plan.ts`; `runCalls` in `turn-body.ts` runs each group's `toolCall` activities together. See `design/decisions.md` for the tradeoff that drove this shape.
 
 ### Turn Authority `[confirmed]`
 
@@ -229,7 +229,7 @@ A **sub-agent** is a specialist model the orchestrator can delegate a subtask to
 
 This satisfies **Security: Orchestrator Holds Secrets** trivially — the specialist never receives a `Service` or a key; the orchestrator's process makes the call.
 
-**Deferred.** Nested `runAgentLoop()` sub-agents with their own toolset (re-opens secrets/ACL + nested durability) and richer CRUD surfaces (wizard step, web UI, Telegram `/subagent`).
+**Deferred.** Sub-agents that run a loop of their own, with their own toolset (re-opens secrets/ACL + nested durability) and richer CRUD surfaces (wizard step, web UI, Telegram `/subagent`).
 
 ## Security: Orchestrator Holds Secrets `[confirmed]`
 

@@ -2,7 +2,7 @@
 
 ## Decision: Temporal (Self-Hosted) `[confirmed]`
 
-Background work and every turn run on Temporal, in one namespace on a self-hosted server. A flow layer cogmo owns (`src/temporal/flow/`) adds declarative triggers, per-key concurrency, debounce, cancellation and cron on top. This doc covers when work runs and how agents schedule their own. The engine choice, the flow layer and the step model are in [orchestration-temporal.md](orchestration-temporal.md); what a crash costs a turn is in [crash-recovery.md](crash-recovery.md).
+Every turn, event-driven function and cron runs on Temporal, in one namespace on a self-hosted server. The process dials out to that server, so orchestration needs no inbound port. A flow layer cogmo owns (`src/temporal/flow/`) adds declarative triggers, per-key concurrency, debounce, cancellation and cron on top. This doc covers when work runs and how agents schedule their own. The engine choice, the flow layer and the step model are in [orchestration-temporal.md](orchestration-temporal.md); what a crash costs a turn is in [crash-recovery.md](crash-recovery.md).
 
 ## Patterns `[confirmed]`
 
@@ -10,20 +10,21 @@ A function is a `defineFunction` declaration in the module that owns its work, a
 
 | Work | Shape | Example |
 |-|-|-|
-| React to an event | `trigger`; the run's id derives from the event's, so a redelivery starts nothing | `skill-deploy-outcome` |
+| React to an event | `trigger`; the run's id derives from the event's id or a declared `idempotency` key, so a redelivery starts nothing while the namespace retains the run | `skill-deploy-outcome` |
 | One at a time per key, in order | `concurrency: { key, limit: 1 }`, a lane; functions that share one name a `scope` | `handle-message` and `pipeline-stage-runner`, on `conversation-turn` |
-| Act once a burst settles | `debounce` with a period and a ceiling | `debounce-router`; `idle-timer`, cancelled by `inbound/arrived` |
-| Wait for a person | A workflow that sleeps until the deadline, with `cancelOn` the answer's event; the answer itself is a row | `pipeline-gate-waiter`, `boundary-waiter` |
+| Act once a burst settles | `debounce` with a period and an optional ceiling | `debounce-router`; `idle-timer`, cancelled by `inbound/arrived` |
+| Wait for a person, up to a deadline | A workflow that sleeps until the deadline and then checks the row; the answer is written to the row, and the event it owes ends the wait early through `cancelOn` | `pipeline-gate-waiter`, `boundary-waiter` |
+| Wait for a person, with no deadline | No wait: the function ends with the row parked, and the answer's event starts the next function | `coding-task-start` parks the plan; `coding/task/plan-approved` starts `coding-task-execute` |
 | Run on a clock | `cron`, a Temporal Schedule with overlap `SKIP` | `sandbox-reaper`, `skill-runs-sweeper` |
 | React to a run that failed | `trigger: "flow/function.failed"` with a `where` naming the functions it concerns | `report-turn-failure` |
 
 ### Fan-out cron (per-item retry lanes) `[confirmed]`
 
-A cron that touches N independent items emits one event per item instead of looping: each item's run has its own retry budget, and one item's failure doesn't block the others. An event a database write owes is recorded in that write's transaction and published by the relay ([owed-events.md](owed-events.md)). The scheduled-task ticker ([Agent Self-Scheduling](#agent-self-scheduling-proposed)) owes one `agent/scheduled-task.fire` per due task, id `${taskId}:${scheduledFor}`, and each fire runs on a lane of one per task, so a failed admission retries alone.
+A cron that touches N independent items emits one event per item instead of looping: each item's run has its own retry budget, and one item's failure doesn't block the others. A lane with a `key` per item caps that item's runs; one with no `key` caps the function's runs across every item. An event a database write owes is recorded in that write's transaction and published by the relay ([owed-events.md](owed-events.md)). The scheduled-task ticker ([Agent Self-Scheduling](#agent-self-scheduling-proposed)) owes one `agent/scheduled-task.fire` per due task, id `${taskId}:${scheduledFor}`, and each fire runs on a lane of one per task, so a failed admission retries alone.
 
 ### No secrets in activity results `[confirmed]`
 
-Temporal records activity arguments and results in workflow history in the clear, so neither carries a secret. An activity takes ids, resolves the credential inside its body, uses it and returns a verdict: `src/agent/coding/auto-register-skill.ts` and verify's activities (`loadRepoIdentity`, `src/agent/coding/repo-identity.ts`) take the task's id and resolve the identity themselves.
+Temporal records activity arguments and results in workflow history in the clear, so neither carries a secret. An activity takes ids, resolves the credential inside its body, uses it and returns a verdict: `src/agent/coding/auto-register-skill.ts` and verify's activities take the task's id and resolve the identity themselves, through `loadRepoIdentity` (`src/agent/coding/repo-identity.ts`).
 
 ## Agent Self-Scheduling `[proposed]`
 
@@ -31,7 +32,7 @@ One primitive — `scheduled_tasks` — covers both agent-authored reminders ("r
 
 ### Why not a Temporal Schedule per task
 
-A Schedule can be created at runtime, but it would hold the task's state outside Postgres: the task list, its cap, the fire's lateness and its supersession would each need a second system kept in step with the row. Boot also deletes every `cron:` Schedule that no function declares ([orchestration-temporal.md → Surface](orchestration-temporal.md#surface)). So tasks are rows, and one static Schedule runs the ticker that dispatches them.
+A Schedule can be created at runtime, but it would hold the task's state outside Postgres: the task list, its cap, the fire's lateness and its supersession would each need a second system kept in step with the row. So tasks are rows, and one static Schedule runs the ticker that dispatches them.
 
 ### Pattern: DB-backed registry + 1-min ticker + fan-out
 
@@ -78,7 +79,7 @@ export async function scheduledTaskTickerWorkflow(_args: CronArgs) {
 ```
 
 ```typescript
-// Fire function (Fires → On Temporal): a lane of one per task, whose one
+// Fire function (Fires → The fire function): a lane of one per task, whose one
 // activity runs the fire's admission (Fires → Admission). The admission
 // commits the synthetic inbound with its owed `inbound/arrived`; the turn
 // re-enters the agent loop from there. The inbound states the slot so the
@@ -243,9 +244,9 @@ Neither command touches `owed_events`. A refused trigger keeps `events:owed` war
 
 **`fires:unresolved`** is one check in the registry ([liveness.md](liveness.md#surface-confirmed)), component id `scheduled-task-fires`, from a store read of the oldest `owed` fire's age, under the read rules of `events:owed` ([owed-events.md](owed-events.md#liveness-confirmed)): a 10 s deadline, one read in flight, the last result aged. It warns `stale` when no read has succeeded for over 5 minutes, `observedValue` the seconds since the last success (or the check's start), as `events:owed` does, or when the oldest `owed` fire is over 15 minutes old, `observedValue` its age in seconds; it passes otherwise.
 
-An automatic re-drive is deferred. It needs an exhaustion signal the outbox cannot give, since a settled owed event says the publisher accepted it, not that a handler ran: either the engine's durable failure report for the fire's run, or a cutoff accepted as abandoning work still queued.
+An automatic re-drive is deferred. It needs an exhaustion signal the outbox cannot give, since a settled owed event says the publisher accepted it, not that a handler ran: either the lane's durable failure report (`flow/function.failed`) for the fire's run, or a cutoff accepted as abandoning work still queued.
 
-#### On Temporal
+#### The fire function
 
 `scheduled-task-fire` is a `defineFunction` on `agent/scheduled-task.fire` with a lane of one per `taskId`, which spares lock waits; the rows carry correctness. It declares no idempotency key, so its job id is the event id and a slot is one job. Its one activity is the admission: `startToCloseTimeout` 1 minute, three attempts, the admission's union returned as the result, a thrown error retried. It has no `emit`. An attempt retried on a newer build, or a redelivery past the namespace's retention, reads the fire as any delivery does.
 
@@ -256,8 +257,8 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 | The advance transaction rolls back | No fire, no event, the task still due | The next tick fires the slot its `now` yields. |
 | Crash after the advance commits | `owed`, its event `pending`; or `skipped: expired`, born past its deadline, with no event | The relay publishes an owed fire's event ([owed-events.md](owed-events.md)); a fire born expired owes nothing and needs nothing. |
 | A full batch of short-period tasks behind a long outage | The advance holds the batch's task locks while it counts missed slots | **Bounded cost:** counting is about 1,000 `nextRun` calls a task at the cap, about 3 s for a batch of 100 minutely tasks, inside the advance's transaction. An admission of one of those tasks, an operator's `fires retry` included, waits on the task lock until the advance commits. |
-| The publisher or the engine is down for hours | `owed`, one fire per slot ticked | On recovery each is admitted: expired past its deadline, `superseded` at or below a dispatched slot. Fires with no deadline run in the order delivered, so the first admitted supersedes the older ones. |
-| The trigger is refused, the engine drops the event, or the function exhausts its attempts | `owed` | `fires:unresolved` warns after 15 minutes; a fire with a deadline is expired by the sweep and listed with its reason. |
+| The publisher or Temporal is down for hours | `owed`, one fire per slot ticked | On recovery each is admitted: expired past its deadline, `superseded` at or below a dispatched slot. Fires with no deadline run in the order delivered, so the first admitted supersedes the older ones. |
+| The trigger is refused, its run is lost, or the function exhausts its attempts | `owed` | `fires:unresolved` warns after 15 minutes; a fire with a deadline is expired by the sweep and listed with its reason. |
 | Crash after the claim statement, before the commit | `owed` | The transaction rolls back whole: no inbound, no arrival, no rotation, no `last_dispatched_for`. |
 | The admission commits and its result is lost | `dispatched`, the arrival owed | The retry returns the verdict; the relay publishes the arrival. |
 | Two admissions of one task at once, same fire or not | One decides after the other | The task lock, and `40001` for the one whose snapshot is stale. |
