@@ -455,6 +455,10 @@ jobs:
     permissions:
       contents: read
       checks: write
+    env:
+      # One more than the runner's 4 cores: the slow files mostly wait, on
+      # retry delays, timeouts and containers.
+      INTEGRATION_MAX_WORKERS: "5"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -471,6 +475,8 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start recording CPU
+        run: vmstat -n -t 5 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
       # Same coverage rationale as the unit job — main-push only.
       - name: Integration tests (with coverage)
         if: github.event_name == 'push'
@@ -482,6 +488,11 @@ jobs:
         run: pnpm test:integration
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
+      # `id` is the idle share: whether the runner has room for the workers.
+      # The first row is the average since boot.
+      - name: CPU during the tests
+        if: always()
+        run: cat "$RUNNER_TEMP/vmstat.log"
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: always() && github.event_name == 'push'
         with:
