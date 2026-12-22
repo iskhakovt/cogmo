@@ -27,11 +27,8 @@ import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx, turnFixture } from "../../test/factories.js";
 import type { LlmIterationVerdict } from "../handle-message/llm-iteration.js";
 import type { TurnActivities } from "../handle-message/turn-activities.js";
-import {
-  type TurnPhase,
-  type TurnWorkflowResult,
-  turnStateQuery,
-} from "../handle-message.workflow.js";
+import { type TurnPhase, turnStateQuery } from "../handle-message/turn-body.js";
+import type { TurnWorkflowResult } from "../handle-message.workflow.js";
 import type { ResumePausedTurnResult } from "../resume-paused-turn.workflow.js";
 import type { TurnStatusValue } from "../store/schema.js";
 import type { TurnStore } from "../store/turns.js";

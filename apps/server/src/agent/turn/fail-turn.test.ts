@@ -10,11 +10,12 @@ import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { conversations, turnIterations, turns } from "../store/schema.js";
-import { admitWake } from "./admit-wake.js";
+import { conversations, turnFailureKind, turnIterations, turns } from "../store/schema.js";
+import { admitWake, type Wake } from "./admit-wake.js";
 import { type FailTurnDeps, failTurn } from "./fail-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 
@@ -64,8 +65,13 @@ async function scheduledInbound(conv: Seeded): Promise<string> {
   return expectDefined(row, "inbound row").id;
 }
 
-/** A window wake's admission under a fresh execution key. */
-async function wake(conv: Seeded) {
+/** The settlement wake of `turnId`, admitted. */
+async function settle(conv: Seeded, turnId: string) {
+  return (await wake(conv, { origin: "settlement", turnId })).admission;
+}
+
+/** A wake's admission under a fresh execution key: a window's unless given. */
+async function wake(conv: Seeded, origin: Wake = { origin: "window", triggerInboundId: null }) {
   const executionKey = `handle-message:${randomUUID()}`;
   const admission = (
     await admitWake(
@@ -78,7 +84,7 @@ async function wake(conv: Seeded) {
       {
         conversationId: conv.conversationId,
         executionKey,
-        wake: { origin: "window", triggerInboundId: null },
+        wake: origin,
       },
     )
   )._unsafeUnwrap();
@@ -240,6 +246,68 @@ describe("failTurn", () => {
       `cooldown-lapse-armed-${turnFailedWriteKey(executionKey)}`,
       `turn-settled-${turnId}`,
     ]);
+  });
+
+  // Every kind Fail takes: `released` is the interrupt's and `rows_deleted` admission's.
+  it.each(turnFailureKind.enumValues.filter((k) => k !== "released" && k !== "rows_deleted"))(
+    "%s fails a pipeline turn as failed, its replay too, touching no cooldown and no own row",
+    async (kind) => {
+      const conv = await seedConversation(tx);
+      const turn = await openPipelineTurn(db, tx, conv.conversationId);
+      const verdict = { kind: "failed", turnId: turn.id };
+
+      expect((await fail(conv, turn.executionKey, kind))._unsafeUnwrap()).toEqual(verdict);
+      expect((await fail(conv, turn.executionKey, kind))._unsafeUnwrap()).toEqual(verdict);
+
+      expect(await cooldown(conv)).toBeNull();
+      const [prompt] = await db.select().from(inboundMessages);
+      expect(prompt).toMatchObject({ batchStatus: "exempt", turnId: null });
+      expect((await owed()).map((event) => event.id)).toEqual(
+        kind === "abandoned" ? [`turn-settled-${turn.id}`] : [],
+      );
+    },
+  );
+
+  it("keeps a chat turn's cooldown as a pipeline turn fails", async () => {
+    const conv = await seedConversation(tx);
+    const { executionKey } = await openTurn(conv);
+    assertKind((await fail(conv, executionKey, "internal"))._unsafeUnwrap(), "armed");
+    const armed = await cooldown(conv);
+    await lapse(conv);
+    const lapsed = await cooldown(conv);
+    expect(lapsed).not.toEqual(armed);
+    const turn = await openPipelineTurn(db, tx, conv.conversationId);
+
+    expect((await fail(conv, turn.executionKey, "internal"))._unsafeUnwrap()).toEqual({
+      kind: "failed",
+      turnId: turn.id,
+    });
+
+    expect(await cooldown(conv)).toEqual(lapsed);
+  });
+
+  it("wakes the rows deferred to a failed pipeline turn, which a settlement wake admits", async () => {
+    const conv = await seedConversation(tx);
+    const turn = await openPipelineTurn(db, tx, conv.conversationId);
+    const deferred = await scheduledInbound(conv);
+    assertKind((await wake(conv)).admission, "deferred");
+
+    (await fail(conv, turn.executionKey, "internal"))._unsafeUnwrap();
+
+    expect((await owed()).map((event) => event.id)).toEqual([`turn-settled-${turn.id}`]);
+    const admission = await settle(conv, turn.id);
+    assertKind(admission, "admitted");
+    expect(admission.turn.rows.map((row) => row.id)).toEqual([deferred]);
+  });
+
+  it("owes an abandoned pipeline turn's settlement wake, which admits nothing", async () => {
+    const conv = await seedConversation(tx);
+    const turn = await openPipelineTurn(db, tx, conv.conversationId);
+
+    (await fail(conv, turn.executionKey, "abandoned"))._unsafeUnwrap();
+
+    expect(await settle(conv, turn.id)).toEqual({ kind: "none" });
+    expect(await turnRow(turn.id)).toMatchObject({ settlementWake: "consumed" });
   });
 
   it("closes the turn's open iteration in the same transaction", async () => {

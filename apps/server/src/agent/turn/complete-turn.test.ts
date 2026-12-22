@@ -6,6 +6,7 @@ import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation, seedSession } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages, replyDeliveries } from "../../transport/store/schema.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -148,6 +149,33 @@ describe("completeTurn", () => {
     expect(conversation?.cooldownState).toBeNull();
     expect(await db.select().from(owedEvents)).toEqual([]);
     expect(relay.wake).not.toHaveBeenCalled();
+  });
+
+  it("completes a pipeline turn, keeping the conversation's cooldown", async () => {
+    const conv = await seedConversation(tx);
+    const epoch = new Date(Date.now() - 600_000).toISOString();
+    await coolDown(conv, epoch);
+    const { id: turnId, inboundIds } = await openPipelineTurn(db, tx, conv.conversationId);
+    const cursor = expectDefined(inboundIds[0], "the prompt row");
+    await recordTurnUserMessage(
+      { runInTx: tx, turnStore: agentStore, transcriptStore: agentStore },
+      {
+        conversationId: conv.conversationId,
+        turnId,
+        generation: 0,
+        row: { ...conv.stamp, content: "stage prompt", lastInboundMessageId: cursor },
+      },
+    );
+
+    const outcome = (
+      await completeTurn(deps().deps, args(conv, turnId, cursor, []))
+    )._unsafeUnwrap();
+
+    assertKind(outcome, "completed");
+    expect(outcome.clearedCooldownEpoch).toBeNull();
+    const [conversation] = await db.select().from(conversations);
+    expect(conversation?.cooldownState?.lastErroredAt).toBe(epoch);
+    expect(await db.select().from(owedEvents)).toEqual([]);
   });
 
   it("keeps a newer cooldown epoch", async () => {

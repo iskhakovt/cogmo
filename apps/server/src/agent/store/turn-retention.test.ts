@@ -104,7 +104,7 @@ function frozenInputs(): FrozenTurnInputsValue {
     pins: {
       compactionCutoff: null,
       attachmentCutoff: null,
-      systemPromptSnapshotId: randomUUID(),
+      prompt: { kind: "epoch", snapshotId: randomUUID() },
       viewRewrite: null,
     },
   };

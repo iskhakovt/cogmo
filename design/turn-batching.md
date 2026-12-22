@@ -48,14 +48,14 @@ INDEX idx_inbound_pending (conversation_id, id) WHERE batch_status = 'pending'
 -- agent/store/
 turn_status       AS ENUM ('open', 'completed', 'failed');
 turn_failure_kind AS ENUM ('internal', 'abandoned', 'rows_deleted');
-turn_batch_source AS ENUM ('user', 'scheduled');
+turn_batch_source AS ENUM ('user', 'scheduled', 'pipeline'); -- pipeline: a stage's turn, which admission never opens
 turn_settlement_wake AS ENUM ('none', 'owed', 'consumed');
 turns (
   id, created_at,
   execution_key          TEXT NOT NULL UNIQUE,
   conversation_id        UUID FK NOT NULL,
   status                 turn_status NOT NULL,
-  batch_source           turn_batch_source NOT NULL, -- the class of every admitted row; never updated
+  batch_source           turn_batch_source NOT NULL, -- the class of every own row; never updated
   failure_kind           turn_failure_kind,       -- set exactly in failed (CHECK)
   inbound_ids            UUID[] NOT NULL,         -- cardinality > 0 (CHECK); never updated
   deferred_ids           UUID[] NOT NULL,         -- rows other wakes authorised while this turn was open; may be empty
@@ -148,7 +148,7 @@ What happens to a chat inbound that commits while a turn holds its conversation.
 | `queue` (default) | Answered by the next turn once the open one settles: its wake runs behind the turn (the concurrency key), or Defers to it and the settlement wakes it; from slice 6 a window wake that finds a turn held Defers to it before the lane ([turn-workflow.md → Routing a wake](turn-workflow.md#routing-a-wake)) | First build |
 | `interrupt` | Asks the open turn to stop at its next safe point; the next turn answers it, with the stopped turn's progress in its history ([Interrupt](#interrupt-slice-6-confirmed)) | Slice 6; boot refuses it until then |
 
-The policy governs `user` rows over a `user` turn. Everything else queues: a `scheduled` row, because a fire is not the user changing their mind; a `user` row behind a `scheduled` turn, because a batch is one class and a briefing is not superseded by chat; any row behind a pipeline stage, which holds the lane and, until slice 6b makes it a `pipeline` turn ([stage-workflow.md](stage-workflow.md)), is no turn.
+The policy governs `user` rows over a `user` turn. Everything else queues: a `scheduled` row, because a fire is not the user changing their mind; a `user` row behind a `scheduled` turn, because a batch is one class and a briefing is not superseded by chat; any row behind a pipeline stage, whose turn is a `pipeline` one ([stage-workflow.md](stage-workflow.md)); the Inngest stage runner, which opens no turn, holds the lane.
 
 It replaces debounce's resume policy. The major removes `DEBOUNCE_RESUME_POLICY`, and boot refuses it when set to a value (an empty one is unset, as for every setting), naming the outcome for each old value: `debounce` and `flush`, nothing to set (`flush`'s early re-admission is what the queued wake and the settlement wake do for every row whose window fired during the turn); `await_input`, no longer supported, and messages sent during a turn are answered after it. Of the common double-texting strategies, `queue` is enqueue and `interrupt` is interrupt; reject (refuse the message) and rollback (discard the running turn and its input) have no place here, since a chat message can't be refused and the first message must not be lost.
 
@@ -273,7 +273,7 @@ The wake knows its epoch by the write that armed it, not by `lastErroredAt`, whi
 | Failure notice (`report-turn-failure`) | No "try again" for a turn already `completed` |
 | Idle check, cutover re-arm | Waiting rows |
 | `newestTrigger` (`src/agent/debounce/newest-trigger.ts`) | Unchanged. Its id is the wake's trigger, which the cooldown notice reads. |
-| Observer | Completed turns, and from slice 6 interrupted ones, whose reply is the closing row. A failed turn's row is no unit: its words are observed in the completed turn that later holds its rows. The range-based Covered test applies only to rows that predate `turns`. |
+| Observer | Completed turns, and from slice 6 interrupted ones, whose reply is the closing row. A failed chat turn's row is no unit: its words are observed in the completed turn that later holds its rows. A failed `pipeline` turn's row starts a turn, since nothing re-answers a stage's prompt. The range-based Covered test applies only to rows that predate `turns`. |
 
 Nothing writes or reads `messages.first_inbound_message_id` for a turn with a `turns` row.
 

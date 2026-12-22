@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
@@ -29,7 +30,7 @@ export interface RebuildTurnViewArgs {
 
 /**
  * The transcript a turn's requests open from, rebuilt from its frozen inputs
- * and committed rows: the epoch's system prompt and the frozen tools, then
+ * and committed rows: the pinned system prompt and the frozen tools, then
  * the rows through the turn's own under the pinned summary, rendered under
  * the pinned attachment cutoff, with the recorded rewrite, the thinking strip
  * and the stored turn context. The bytes `prepareTurn` built, so the heads an
@@ -53,12 +54,7 @@ export async function rebuildTurnViewAt(
   args: RebuildTurnViewArgs,
 ): Promise<{ transcript: Transcript; historyStart: string }> {
   const { pins, toolTable } = args.inputs;
-  const epoch = await deps.runInTx((tx) =>
-    deps.agentStore.getSystemPromptSnapshot(tx, pins.systemPromptSnapshotId),
-  );
-  if (epoch === undefined) {
-    throw new Error(`no system prompt snapshot ${pins.systemPromptSnapshotId}`);
-  }
+  const prompt = await loadPrompt(deps, pins.prompt);
   const { history } = await loadTurnHistoryUnder(deps, {
     conversationId: args.conversationId,
     turnRow: { kind: "message", id: args.userMessageId },
@@ -78,28 +74,60 @@ export async function rebuildTurnViewAt(
     pins.attachmentCutoff,
   );
 
-  const opened = epoch.openedBy === args.userMessageId;
-  if (!opened && pins.viewRewrite !== null) {
-    throw new Error("a rewritten view under a continued epoch");
-  }
-  // An opening turn strips every thinking block before its own row; a
-  // continuing one those before the epoch's opening row, or before its own
-  // when the opener is not in view.
-  const openerIndex = messageIds.indexOf(epoch.openedBy);
   const view = applyViewRewrite(rendered, messageIds, pins.viewRewrite);
-  const messages = stripThinkingBefore(
-    view,
-    opened || openerIndex === -1 ? view.length - 1 : openerIndex,
-  );
+  const ownIndex = view.length - 1;
+  const { epoch, stripBefore } = match(prompt)
+    .returnType<{ epoch: "opened" | "continued"; stripBefore: number }>()
+    .with({ kind: "epoch", openedBy: args.userMessageId }, () => ({
+      epoch: "opened",
+      stripBefore: ownIndex,
+    }))
+    .with({ kind: "epoch" }, ({ openedBy }) => {
+      if (pins.viewRewrite !== null) throw new Error("a rewritten view under a continued epoch");
+      // Before the epoch's opening row, or its own when the opener is not in view.
+      const openerIndex = messageIds.indexOf(openedBy);
+      return { epoch: "continued", stripBefore: openerIndex === -1 ? ownIndex : openerIndex };
+    })
+    // A prefix of the turn's own. Its cutoff is fixed from none, so a set one
+    // advanced, and takes the thinking before the turn's row with it
+    // (design/prompt-caching.md → source (d) → Stage turns).
+    .with({ kind: "own" }, () => ({
+      epoch: "opened",
+      stripBefore: pins.attachmentCutoff === null ? 0 : ownIndex,
+    }))
+    .exhaustive();
+  const messages = stripThinkingBefore(view, stripBefore);
 
   const transcript = openTranscript(
     {
-      system: epoch.rendered,
+      system: prompt.rendered,
       tools: bindFrozenTools(toolTable, new ToolRegistry()).definitions(),
-      epoch: opened ? "opened" : "continued",
+      epoch,
     },
     { kind: pins.viewRewrite === null ? "unchanged" : "rewritten", messages },
     args.log,
   );
   return { transcript, historyStart: historyStart(messageIds, null) };
+}
+
+type PromptPin = FrozenTurnInputsValue["pins"]["prompt"];
+
+/** The pinned system prompt: its epoch's snapshot row with the row that opened it, or the turn's own text. */
+async function loadPrompt(
+  deps: Pick<RebuildTurnViewDeps, "runInTx" | "agentStore">,
+  pin: PromptPin,
+): Promise<
+  { kind: "epoch"; rendered: string; openedBy: string } | { kind: "own"; rendered: string }
+> {
+  return match(pin)
+    .returnType<ReturnType<typeof loadPrompt>>()
+    .with({ kind: "epoch" }, async ({ snapshotId }) => {
+      const epoch = await deps.runInTx((tx) =>
+        deps.agentStore.getSystemPromptSnapshot(tx, snapshotId),
+      );
+      if (epoch === undefined) throw new Error(`no system prompt snapshot ${snapshotId}`);
+      return { kind: "epoch", rendered: epoch.rendered, openedBy: epoch.openedBy };
+    })
+    .with({ kind: "own" }, async ({ rendered }) => ({ kind: "own", rendered }))
+    .exhaustive();
 }

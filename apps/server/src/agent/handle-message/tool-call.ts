@@ -118,6 +118,7 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     held.push(write);
   };
   const service = await buildChatTurnService(deps, {
+    batchSource: turn.batchSource,
     conversationId: turn.conversationId,
     userId: loaded.userId,
     profileId,

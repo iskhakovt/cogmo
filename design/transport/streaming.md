@@ -445,4 +445,4 @@ The per-channel `createRespond()` Inngest functions are eliminated.
 | `StreamingAdapter`, `StreamHandle` | `src/transport/types.ts` | `StreamEvent` |
 | `DeliveryRouter`, `DeliveryHandle` | `src/transport/` | `StreamingAdapter`, `Adapter`, routing logic |
 | `chatStream()` on `LlmProvider` | `src/llm/provider.ts` | `ChatStreamFrame` |
-| Orchestrator changes | `src/agent/handle-message.workflow.ts` and its activities | `DeliveryRouter` |
+| Orchestrator changes | `src/agent/handle-message.workflow.ts`, the turn's body `src/agent/handle-message/turn-body.ts` and its activities | `DeliveryRouter` |

@@ -3,10 +3,10 @@
  * execution key's open turn `failed` with its kind, in one transaction
  * behind the conversation write, which also writes everything the exit owes:
  *
- * - the turn's rows back to `pending`, its open iterations `failed` and its
- *   `started` tool calls `settled` `unknown` (`closeFailedTurnRows`);
- * - for an arming kind, the keyed cooldown write, and for a streak's first
- *   failure the owed `conversation/cooldown/lapse-armed`;
+ * - a chat turn's rows back to `pending`, the turn's open iterations `failed`
+ *   and its `started` tool calls `settled` `unknown` (`closeFailedTurnRows`);
+ * - for an arming kind on a chat turn, the keyed cooldown write, and for a
+ *   streak's first failure the owed `conversation/cooldown/lapse-armed`;
  * - the owed settlement `inbound/ready` whenever the store set the turn's
  *   `settlement_wake` `owed`: rows were deferred to it, or it was abandoned.
  *
@@ -23,7 +23,8 @@
  * - The key's turn is terminal: nothing is written (`settled`), except that a
  *   turn failed with this write's kind, which arms nothing, is this write's
  *   own commit replayed (`failed`).
- * - The key's turn is open: it fails, `armed` or `failed` by the kind.
+ * - The key's turn is open: it fails, `armed` or `failed` by the kind; a
+ *   pipeline turn, whatever the kind, `failed`.
  *
  * Two Fails at once (the workflow's and a lane report's, or a timed-out
  * attempt beside its retry) serialise on the conversation write: the later
@@ -92,6 +93,19 @@ function kindCooldown(kind: TurnFailureKindValue): KindCooldown {
     .exhaustive();
 }
 
+/**
+ * What failing `turn` with `kind` does to the cooldown. A pipeline turn arms
+ * none: the cooldown throttles a conversation's chat turns, and no arrival
+ * retries a stage (design/stage-workflow.md → Decision).
+ */
+function turnCooldown(turn: Turn, kind: TurnFailureKindValue): KindCooldown {
+  return match(turn.batchSource)
+    .returnType<KindCooldown>()
+    .with("user", "scheduled", () => kindCooldown(kind))
+    .with("pipeline", () => ({ arms: false }))
+    .exhaustive();
+}
+
 /** How many superseded write keys a cooldown blob keeps. */
 const PRIOR_WRITE_KEYS_CAP = 3;
 
@@ -107,7 +121,6 @@ export async function failTurn(
   args: FailTurnArgs,
 ): Promise<Result<FailTurnVerdict, ConversationNotFound>> {
   const { turnStore } = deps;
-  const cooldown = kindCooldown(args.kind);
   const written = await deps.runInTx(async (tx): Promise<Result<Written, ConversationNotFound>> => {
     await turnStore.boundExitWrite(tx);
     const locked = await turnStore.lockConversationForTurn(tx, args.conversationId);
@@ -137,6 +150,7 @@ export async function failTurn(
     }
     if (recorded?.priorWriteKeys?.includes(args.writeKey)) return nothing({ kind: "superseded" });
     if (turn === undefined) return nothing({ kind: "no_turn" });
+    const cooldown = turnCooldown(turn, args.kind);
 
     return match(turn)
       .returnType<Promise<Result<Written, ConversationNotFound>>>()

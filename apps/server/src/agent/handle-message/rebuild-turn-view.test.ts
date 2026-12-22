@@ -239,7 +239,7 @@ describe("rebuildTurnView", () => {
 
     expect(inputs.pins).toMatchObject({
       compactionCutoff: opening.inputs.pins.compactionCutoff,
-      systemPromptSnapshotId: opening.inputs.pins.systemPromptSnapshotId,
+      prompt: opening.inputs.pins.prompt,
       viewRewrite: null,
     });
     // The epoch's own thinking survives: the opener's reply keeps its block.
@@ -274,6 +274,49 @@ describe("rebuildTurnView", () => {
   });
 });
 
+describe("rebuildTurnView under a prompt of the turn's own", () => {
+  const PROMPT = { kind: "own", rendered: "a stage's prompt" } as const;
+
+  /** A prepared turn after {@link FOUR_EXCHANGES}, its pins changed by `over`, rebuilt. */
+  async function underOwnPrompt(
+    over: (ids: ReadonlyArray<string>) => Partial<FrozenTurnInputsValue["pins"]>,
+  ) {
+    const prep = await turnPreparation(tx);
+    const ids = await seedRows(tx, prep, FOUR_EXCHANGES);
+    const turnId = await admitScheduledTurn(db, tx, prep.conversationId, "question 5");
+    const { inputs, userMessageId } = await liveAndRebuilt(prep, turnId);
+    const pins = { ...inputs.pins, prompt: PROMPT, ...over(ids) };
+    return (await rebuild(prep, userMessageId, { ...inputs, pins })).request();
+  }
+
+  it("sends that text, keeping the history's thinking", async () => {
+    const request = await underOwnPrompt(() => ({}));
+
+    expect(request.system).toBe(PROMPT.rendered);
+    expect(JSON.stringify(request.messages)).toContain("thought 4");
+  });
+
+  it("strips the thinking before the turn's row under an attachment cutoff", async () => {
+    const request = await underOwnPrompt((ids) => ({
+      attachmentCutoff: expectDefined(ids[1], "a row"),
+    }));
+
+    expect(JSON.stringify(request.messages)).not.toContain("thought");
+    expect(JSON.stringify(request.messages)).toContain("answer 4");
+  });
+
+  it("opens on a view its compaction rewrote", async () => {
+    const request = await underOwnPrompt((ids) => ({
+      viewRewrite: { summary: "the gist", keptFromMessageId: expectDefined(ids[6], "a row") },
+    }));
+
+    const sentMessages = JSON.stringify(request.messages);
+    expect(sentMessages).toContain("the gist");
+    expect(sentMessages).toContain("question 4");
+    expect(sentMessages).not.toContain("question 3");
+  });
+});
+
 describe("rebuildTurnView's invariants", () => {
   it("throws for a snapshot the pins name and no row holds", async () => {
     const prep = await turnPreparation(tx);
@@ -284,7 +327,7 @@ describe("rebuildTurnView's invariants", () => {
     await expect(
       rebuild(prep, userMessageId, {
         ...inputs,
-        pins: { ...inputs.pins, systemPromptSnapshotId: missing },
+        pins: { ...inputs.pins, prompt: { kind: "epoch", snapshotId: missing } },
       }),
     ).rejects.toThrow(`no system prompt snapshot ${missing}`);
   });

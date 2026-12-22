@@ -8,12 +8,11 @@
  */
 
 import {
-  runTurn,
   TURN_LIMITS,
   type TurnCarry,
   type TurnLimits,
-  type TurnWorkflowResult,
-} from "../../agent/handle-message.workflow.js";
+} from "../../agent/handle-message/turn-body.js";
+import { runTurn, type TurnWorkflowResult } from "../../agent/handle-message.workflow.js";
 import type { FlowEventOf } from "../flow/types.js";
 
 /** The test turn's pause limits. */

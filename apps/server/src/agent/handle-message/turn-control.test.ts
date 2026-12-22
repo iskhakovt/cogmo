@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { TurnPhase } from "../handle-message.workflow.js";
+import type { TurnPhase } from "./turn-body.js";
 import {
   isTurnControlUpdateId,
   parseTurnControlArgs,

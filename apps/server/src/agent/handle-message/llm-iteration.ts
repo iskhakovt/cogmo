@@ -42,8 +42,9 @@ import {
   type PartialOutcome,
   type TurnIterationWithResults,
 } from "../store/turn-iterations.js";
-import type { Turn } from "../store/turns.js";
+import type { Turn, TurnBatchSource } from "../store/turns.js";
 import { ToolRegistry, type ToolRetry } from "../tools.js";
+import type { Transcript } from "../transcript.js";
 import {
   PrefixViolationError,
   type PrefixViolationPolicy,
@@ -302,6 +303,24 @@ async function keepCancelledFragment(
   }
 }
 
+/** How a turn's requests cache, and the site their prefix checks report under. */
+interface RequestClass {
+  cache: "chat" | "stage";
+  site: "iteration" | "stage";
+}
+
+/**
+ * By the turn's source: a pipeline stage sends a prefix of its own
+ * (design/prompt-caching.md → Retention).
+ */
+function requestClass(source: TurnBatchSource): RequestClass {
+  return match(source)
+    .returnType<RequestClass>()
+    .with("user", "scheduled", () => ({ cache: "chat", site: "iteration" }))
+    .with("pipeline", () => ({ cache: "stage", site: "stage" }))
+    .exhaustive();
+}
+
 /** Build the claimed iteration's request, send it under the fence, and store what it decided. */
 async function streamClaimed(
   deps: LlmIterationDeps,
@@ -322,14 +341,19 @@ async function streamClaimed(
     log: turnLogger,
   });
   for (const message of replay.messages) transcript.append(message);
-  checkStoredHeads(transcript.base, transcript.messages, prior, deps.prefixViolation, turnLogger);
+  const requests = requestClass(turn.batchSource);
+  checkStoredHeads(transcript, prior, {
+    policy: deps.prefixViolation,
+    site: requests.site,
+    turnLogger,
+  });
   const request = transcript.request();
   const chatParams: ChatParams = {
     model: inputs.snapshot.model,
     system: request.system,
     messages: [...request.messages],
     maxTokens: inputs.limits.maxOutputTokens,
-    cache: turnCacheIntent(turn.conversationId, "chat"),
+    cache: turnCacheIntent(turn.conversationId, requests.cache),
     clearToolResults: inputs.limits.compaction.clearToolResults,
     ...(request.tools.length > 0 && { tools: [...request.tools] }),
   };
@@ -386,7 +410,7 @@ async function streamClaimed(
     if (!attempt.threw(error)) throw error;
     return failed(deps, args, turn, tools, classifyProviderFailure(error), turnLogger);
   }
-  countServerMismatches(reportedTransformations(sent), "iteration");
+  countServerMismatches(reportedTransformations(sent), requests.site);
 
   const decided = decide(sent, replay, request.head, tools, turnLogger);
   const written = await writeUnlessCancelled(deps.runInTx, signal, (tx) =>
@@ -710,12 +734,11 @@ async function failed(
  * persist counts it.
  */
 function checkStoredHeads(
-  base: string,
-  messages: Parameters<typeof firstDivergingIteration>[1],
+  transcript: Pick<Transcript, "base" | "messages">,
   prior: ReadonlyArray<TurnIterationWithResults>,
-  policy: PrefixViolationPolicy,
-  turnLogger: Logger,
+  check: { policy: PrefixViolationPolicy; site: RequestClass["site"]; turnLogger: Logger },
 ): void {
+  const { policy, site, turnLogger } = check;
   const heads = prior.map(({ iteration }) =>
     match(iteration)
       .returnType<RequestHead>()
@@ -730,12 +753,12 @@ function checkStoredHeads(
       )
       .exhaustive(),
   );
-  const diverged = firstDivergingIteration(base, messages, heads);
+  const diverged = firstDivergingIteration(transcript.base, transcript.messages, heads);
   if (diverged === null) return;
   match(policy)
     .with("reopen", () =>
       turnLogger.warn(
-        { site: "iteration", diverged },
+        { site, diverged },
         "the rebuilt transcript lacks a stored iteration's request head",
       ),
     )
