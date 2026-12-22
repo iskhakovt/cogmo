@@ -14,10 +14,12 @@ const SKILLS_REPO_CONVENTION = [
   "# Skills repo convention",
   "- This is the skills library. One feature branch = exactly one skill.",
   "- Each skill lives in `skills/<name>/`, `<name>` being its manifest's name: SKILL.md",
-  "  (the manifest), skill.py (the implementation), and (if the skill imports any",
-  "  third-party package) requirements.lock. Change only those files of the one skill:",
-  "  registration refuses skill files at the repo root, any other path, and a branch",
-  "  that changes more than one skill.",
+  "  (the manifest), skill.py (the implementation) and test_skill.py (its tests). Write",
+  "  only those files of the one skill: registration refuses skill files at the repo",
+  "  root, any other path, and a branch that changes more than one skill.",
+  "- To delete a file you should not have written, or restore one to `main`'s version,",
+  "  leave it empty: before the checks Cogmo restores an emptied file `main` has and",
+  "  deletes any other. It also formats skill.py and test_skill.py.",
   `- skill.py's entrypoint, which register checks: ${ENTRYPOINT_RULE}`,
   `  With pydantic models: \`${ENTRYPOINT_SIGNATURE}\`, \`Ctx\` imported from \`cogmo_ctx\`.`,
   "",
@@ -68,14 +70,9 @@ const SKILLS_REPO_CONVENTION = [
   "  keep the allowlist to what the skill uses.",
   "",
   "",
-  "Lockfile contract — if dependencies is non-empty:",
-  "- Generate requirements.lock in the skill's directory with `uv pip compile --no-header",
-  "  --generate-hashes -o skills/<name>/requirements.lock -` reading specs from stdin, e.g.:",
-  "    `printf 'httpx==0.27.2\\n' | uv pip compile --no-header --generate-hashes",
-  "    -o skills/example-skill/requirements.lock -`",
-  "  uv is on PATH in the sandbox. The lockfile resolves transitive deps with",
-  "  hashes — register byte-compares against a fresh re-resolve, so `--no-header`",
-  "  is required (the header is non-deterministic).",
+  "Lockfile: Cogmo writes requirements.lock from `dependencies` before the checks, with",
+  "  each transitive dependency pinned by hash. Never write or edit it. Only wheels are",
+  "  installed, so a dependency must have one for the image's Python.",
   "",
   "Minimal valid skills/example-skill/SKILL.md (no deps):",
   "```",
@@ -120,6 +117,26 @@ function repoConvention(repo: CodingRepoRow): string {
 }
 
 /**
+ * What a session of a repo whose author runs no code is told in place of the
+ * verify command (design/coding-delegation.md → A repo whose author runs no
+ * code). It loads no `CLAUDE.md` of its own.
+ */
+const NO_SHELL = [
+  "# How this repo is worked on",
+  "- You have no shell and no network. You read, search, edit and write files under",
+  "  /workspace, and run nothing: no tests, no formatter, no git.",
+  "- Read /workspace/CLAUDE.md first. It holds the repo's conventions and the checks the",
+  "  work must pass, and is not loaded for you.",
+  "- Cogmo commits your changes and runs those checks. When one fails, a new session gets",
+  "  the output and fixes it, twice at most, so check your work by reading it.",
+].join("\n");
+
+/** How the work is checked: the verify command for an author with a shell, else what replaces it. */
+function verification(repo: CodingRepoRow, heading: string): string[] {
+  return repo.authorRunsCode ? [heading, repo.verifyCommand] : [NO_SHELL];
+}
+
+/**
  * Slice-1 plan-phase prompt. Hardcoded template; slice 4+ wires this through
  * `DefaultPromptSource` so coding-scoped steering rules layer on top.
  *
@@ -144,8 +161,7 @@ export function buildPlanPrompt(task: CodingTaskRow, repo: CodingRepoRow): strin
     "- Git credentials are NOT available in plan mode — you cannot push or pull.",
     "- Do NOT make any edits. Plan only.",
     repoConvention(repo),
-    "# Verify command (for context — runs after execution, not during plan)",
-    repo.verifyCommand,
+    ...verification(repo, "# Verify command (for context — runs after execution, not during plan)"),
     "",
     "# Budget",
     `Aim to keep the task within ~${repo.taskTokenBudget} tokens of execution. ` +
@@ -173,16 +189,19 @@ export function buildExecutePrompt(repo: CodingRepoRow): string {
     "- Stay on the current branch and inside /workspace.",
     "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
     "  Cogmo handles push and PR opening after verifying your work.",
-    "- When you believe the task is done, run the verify command and report",
-    "  the result. If it fails, iterate.",
+    ...(repo.authorRunsCode
+      ? [
+          "- When you believe the task is done, run the verify command and report",
+          "  the result. If it fails, iterate.",
+        ]
+      : []),
     repoConvention(repo),
-    "# Verify command",
-    repo.verifyCommand,
+    ...verification(repo, "# Verify command"),
   ].join("\n");
 }
 
 /** The prompt's account of the failure, and the rules on fixing it. */
-function whatFailed(cause: FixCause, branch: string): string[] {
+function whatFailed(cause: FixCause, repo: CodingRepoRow, branch: string): string[] {
   const held = `The branch ${branch} already holds the work for this plan, and is`;
   return match(cause)
     .with({ kind: "refused" }, ({ findings }) => [
@@ -192,18 +211,32 @@ function whatFailed(cause: FixCause, branch: string): string[] {
       ...fenced(findings),
       "",
       "# What to do",
-      "- Change only what the findings name. A finding about a file outside the skill's directory is fixed by restoring it to `main`'s version, or deleting it if `main` has none.",
+      `- Change only what the findings name. A finding about a file outside the skill's directory is fixed by ${
+        repo.authorRunsCode
+          ? "restoring it to `main`'s version, or deleting it if `main` has none"
+          : "leaving it empty"
+      }.`,
       "- Where the task asks for something the findings refuse, the findings win.",
     ])
     .with({ kind: P.union("verify_failed", "verify_timed_out") }, ({ kind, output }) => [
       "# The verify command failed",
       held,
-      "checked out in /workspace. Cogmo ran the verify command below on it, in a fresh checkout and",
+      `checked out in /workspace. Cogmo ran ${repo.authorRunsCode ? "the verify command below" : "the repo's checks"} on it, in a fresh checkout and`,
       `container without your home directory, and it ${kind === "verify_failed" ? "failed" : "outlived its time limit"}. Its exit code and the end of its output:`,
       ...fenced([output]),
       "",
       "# What to do",
       "- Fix the cause. Do not weaken or skip a test to make the command pass.",
+    ])
+    .with({ kind: "install_failed" }, ({ output }) => [
+      "# Preparing the branch failed",
+      held,
+      "checked out in /workspace. Before the checks Cogmo ran the repo's install command on it,",
+      "which failed. Its exit code and the end of its output:",
+      ...fenced([output]),
+      "",
+      "# What to do",
+      "- Fix what the output names in the files this task writes.",
     ])
     .exhaustive();
 }
@@ -225,13 +258,16 @@ export function buildFixPrompt(task: CodingTaskRow, repo: CodingRepoRow, fix: Fi
     "# Approved plan",
     task.plan,
     "",
-    ...whatFailed(fix.cause, task.worktreeAssignment.branch),
-    "- Commit on top of the branch. Do not amend, rebase or reset the commits already on it.",
-    "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
-    "- Run the verify command and iterate until it passes.",
+    ...whatFailed(fix.cause, repo, task.worktreeAssignment.branch),
+    ...(repo.authorRunsCode
+      ? [
+          "- Commit on top of the branch. Do not amend, rebase or reset the commits already on it.",
+          "- Git credentials are NOT available — do not `git push` or `gh pr create`.",
+          "- Run the verify command and iterate until it passes.",
+        ]
+      : []),
     repoConvention(repo),
-    "# Verify command",
-    repo.verifyCommand,
+    ...verification(repo, "# Verify command"),
     "",
     "# Budget",
     fix.tokenBudgetLeft > 0

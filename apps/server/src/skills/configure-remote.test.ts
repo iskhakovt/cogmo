@@ -177,6 +177,8 @@ function rowFromParams(params: InsertRepoParams): CodingRepoRow {
     devcontainer: params.devcontainer,
     allowedBackends: [...params.allowedBackends],
     verifyCommand: params.verifyCommand,
+    authorRunsCode: true,
+    verifyInstallCommand: null,
     verifyTimeoutSeconds: params.verifyTimeoutSeconds ?? 600,
     taskTokenBudget: params.taskTokenBudget,
     taskWallTimeSeconds: params.taskWallTimeSeconds,

@@ -15,6 +15,7 @@ import type {
 } from "./backend.js";
 import { readJsonl } from "./jsonl.js";
 import { buildExecutePrompt, buildFixPrompt, buildPlanPrompt } from "./prompt.js";
+import type { CodingRepoRow } from "./store/index.js";
 
 const log = logger.child({ component: "coding.claude" });
 
@@ -135,6 +136,38 @@ const EXECUTE_FLAGS: readonly string[] = [
 ];
 
 /**
+ * What every session of a repo whose author runs no code adds
+ * (design/coding-delegation.md → A repo whose author runs no code): file tools
+ * alone, held to the working directory, and nothing from the worktree or the
+ * home loaded as a hook, a setting or an MCP server.
+ */
+const RESTRICTED_FLAGS: readonly string[] = [
+  "--restricted",
+  "--tools",
+  "Read,Edit,Write,Grep,Glob",
+  "--strict-mcp-config",
+];
+// `acceptEdits` with no prompt channel refuses a write to `.git` or `.claude`, which
+// `bypassPermissions` allows, so no git config is planted for a later command to run.
+const RESTRICTED_EXECUTE_FLAGS: readonly string[] = [
+  ...COMMON_FLAGS,
+  "--permission-mode",
+  "acceptEdits",
+  ...RESTRICTED_FLAGS,
+];
+
+function planFlags(repo: CodingRepoRow): readonly string[] {
+  return repo.authorRunsCode ? PLAN_FLAGS : [...PLAN_FLAGS, ...RESTRICTED_FLAGS];
+}
+
+function executeFlags(repo: CodingRepoRow): readonly string[] {
+  return repo.authorRunsCode ? EXECUTE_FLAGS : RESTRICTED_EXECUTE_FLAGS;
+}
+
+/** A restricted session's extra env: the CLI's own `git status` at startup off, which reads the worktree's config. */
+const RESTRICTED_ENV = { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } as const;
+
+/**
  * Per-call exec timeouts for `claude -p`. See design/coding-delegation.md →
  * Per-callsite exec timeouts. 30-minute total cap is the absolute upper bound
  * on a single CLI invocation against current models; 5-minute idle cap
@@ -181,7 +214,7 @@ export class ClaudeCodeBackend implements CodingBackend {
 
   plan(ctx: BackendCallContext): AsyncIterable<CodingEvent> {
     const prompt = buildPlanPrompt(ctx.task, ctx.repo);
-    return runClaudeSession(this.#cli, ctx, PLAN_FLAGS, prompt, "plan");
+    return runClaudeSession(this.#cli, ctx, planFlags(ctx.repo), prompt, "plan");
   }
 
   execute(ctx: BackendCallContext, sessionId: string): AsyncIterable<CodingEvent> {
@@ -191,13 +224,13 @@ export class ClaudeCodeBackend implements CodingBackend {
       );
     }
     const prompt = buildExecutePrompt(ctx.repo);
-    const flags = [...EXECUTE_FLAGS, "--resume", sessionId];
+    const flags = [...executeFlags(ctx.repo), "--resume", sessionId];
     return runClaudeSession(this.#cli, ctx, flags, prompt, "execute");
   }
 
   fix(ctx: BackendCallContext, fix: FixContext): AsyncIterable<CodingEvent> {
     const prompt = buildFixPrompt(ctx.task, ctx.repo, fix);
-    return runClaudeSession(this.#cli, ctx, EXECUTE_FLAGS, prompt, "execute");
+    return runClaudeSession(this.#cli, ctx, executeFlags(ctx.repo), prompt, "execute");
   }
 }
 
@@ -216,13 +249,14 @@ export class ClaudeCodeBackend implements CodingBackend {
  */
 async function* runClaudeSession(
   cli: ClaudeCli,
-  ctx: Pick<BackendCallContext, "container" | "signal">,
+  ctx: Pick<BackendCallContext, "container" | "signal" | "repo">,
   flags: readonly string[],
   prompt: string,
   mode: "plan" | "execute",
 ): AsyncIterable<CodingEvent> {
-  const { container, signal } = ctx;
-  const started = await startClaude(container, cli, flags, signal);
+  const { container, signal, repo } = ctx;
+  const env = repo.authorRunsCode ? cli.env : { ...cli.env, ...RESTRICTED_ENV };
+  const started = await startClaude(container, { ...cli, env }, flags, signal);
   if (started.isErr()) {
     yield started.error;
     return;

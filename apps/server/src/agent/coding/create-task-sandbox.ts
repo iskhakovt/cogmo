@@ -156,6 +156,7 @@ async function createVerifySession(
   if (assignment === null) throw new Error(`coding task ${task.id} has no worktree to verify`);
   const spec = verifySessionSpec({
     task,
+    repo,
     assignment,
     session: sessionFor(buildWorktreeSpec(assignment).hostPath),
     image: taskImage(repo, deps.devbaseImage),

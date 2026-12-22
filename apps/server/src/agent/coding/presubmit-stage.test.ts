@@ -103,6 +103,8 @@ async function seed(status: CodingTaskStatus, name: string): Promise<{ taskId: s
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: "true",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 100_000,
         taskWallTimeSeconds: 60,
         maxConcurrentTasks: 1,

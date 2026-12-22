@@ -72,7 +72,7 @@ import {
 import { type RecordRunFailureArgs, recordRunFailure } from "./record-run-failure.js";
 import { recordingActivity } from "./recording-activity.js";
 import { RUN_EXIT_DISPOSITIONS, type RunExit } from "./run-exit.js";
-import { type StageTreeArgs, stageTree } from "./stage-tree.js";
+import { type StageDecision, type StageTreeArgs, stageTree } from "./stage-tree.js";
 import type { CodingStore } from "./store/index.js";
 import { releaseTaskSandbox, tryResumeTaskSandbox } from "./task-sandbox.js";
 import { TASK_WATCH_INTERVAL_MS } from "./task-watch.js";
@@ -145,7 +145,7 @@ export interface CodingTaskActivities {
   readHandOff(args: HandOffToVerifyArgs): Promise<HandOffDisposition>;
   readVerifyHandOff(args: ReadVerifyHandOffArgs): Promise<HandOffDisposition>;
   readVerifyTimeout(args: { taskId: string }): Promise<number>;
-  stageTree(args: StageTreeArgs): Promise<ActivityOutcome<{ sha: string }, RunExit>>;
+  stageTree(args: StageTreeArgs): Promise<ActivityOutcome<StageDecision, RunExit>>;
   runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<VerifyDecision, RunExit>>;
   publishTree(args: PublishTreeArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
   /** It only refuses; the success is what a run opened under the order before recorded. */

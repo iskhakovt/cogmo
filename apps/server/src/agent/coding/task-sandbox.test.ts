@@ -99,9 +99,10 @@ describe("verifySessionSpec", () => {
   const scratch = { tree: `${WORKTREE}.verify/tree`, cache: `${WORKTREE}.verify/cache` };
   const askpass = { hostDir: "/srv/cogmo/askpass/t", containerDir: "/tmp/cogmo-askpass" };
 
-  function specFor(session: VerifySession) {
+  function specFor(session: VerifySession, verifyInstallCommand: string | null = null) {
     return verifySessionSpec({
       task: { id: TASK_ID },
+      repo: { verifyInstallCommand },
       assignment: {
         type: "host-path",
         branch: "cogmo/abc12345",
@@ -145,6 +146,16 @@ describe("verifySessionSpec", () => {
       COGMO_VERIFY_CACHE: "/cogmo-verify/cache",
       TESTCONTAINERS_RYUK_DISABLED: "true",
     });
+  });
+
+  it("cuts the suite of a repo with an install command from the network and the Docker socket", () => {
+    const spec = specFor({ phase: "suite", scratch }, "./install");
+
+    expect(spec).toMatchObject({ network: "none", dockerSocket: false });
+    // The install itself downloads, and the push reaches the remote.
+    expect(specFor({ phase: "stage", scratch }, "./install").network).toBe("bridge");
+    expect(specFor({ phase: "publish", askpass }, "./install").network).toBe("bridge");
+    expect(specFor({ phase: "suite", scratch }).network).toBe("bridge");
   });
 
   it("publishes from a read-only worktree with the askpass dir and no Docker socket", () => {

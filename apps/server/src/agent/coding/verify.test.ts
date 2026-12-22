@@ -109,7 +109,7 @@ describe("runVerifyStreaming", () => {
     });
     const result = await verified({
       container,
-      verifyCommand: "true",
+      command: "true",
       timeoutSeconds: 60,
     });
     expect(result.ok).toBe(true);
@@ -131,7 +131,7 @@ describe("runVerifyStreaming", () => {
     });
     const result = await verified({
       container,
-      verifyCommand: "false",
+      command: "false",
       timeoutSeconds: 60,
     });
     expect(result.ok).toBe(false);
@@ -142,7 +142,7 @@ describe("runVerifyStreaming", () => {
     const container = fakeContainer({ exitCode: 0 });
     await runVerifyStreaming({
       container,
-      verifyCommand: "pnpm test && pnpm lint",
+      command: "pnpm test && pnpm lint",
       timeoutSeconds: 60,
     });
     expect(container.execStreaming).toHaveBeenCalledWith(
@@ -156,7 +156,7 @@ describe("runVerifyStreaming", () => {
     (
       await verified({
         container: fakeContainer({ stdoutChunks, exitCode: 1 }),
-        verifyCommand: "t",
+        command: "t",
         timeoutSeconds: 60,
       })
     ).output;
@@ -217,14 +217,14 @@ describe("runVerifyStreaming", () => {
     const start = Date.now();
     const result = await verified({
       container,
-      verifyCommand: "sleep infinity",
+      command: "sleep infinity",
       timeoutSeconds: 0.05, // 50ms
     });
     const elapsed = Date.now() - start;
     expect(result.timedOut).toBe(true);
     expect(result.ok).toBe(false);
     expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE);
-    expect(result.output).toMatch(/verify timed out after 0\.05s/);
+    expect(result.output).toMatch(/timed out after 0\.05s/);
     // Should not have waited a full second despite the streams being open.
     expect(elapsed).toBeLessThan(1500);
     // Nothing is left running inside the container.
@@ -242,7 +242,7 @@ describe("runVerifyStreaming", () => {
       const transportError = new Error("hijacked socket reset");
       const container = fakeContainer({ stdoutChunks: ["partial\n"], transportError });
       await expect(
-        runVerifyStreaming({ container, verifyCommand: "pnpm test", timeoutSeconds: 600 }),
+        runVerifyStreaming({ container, command: "pnpm test", timeoutSeconds: 600 }),
       ).rejects.toBe(transportError);
       const timers = vi.getTimerCount();
       vi.useRealTimers();
@@ -266,7 +266,7 @@ describe("runVerifyStreaming", () => {
             throw timeout;
           },
         },
-        verifyCommand: "pnpm test",
+        command: "pnpm test",
         timeoutSeconds: 60,
       }),
     ).rejects.toBe(timeout);
@@ -280,7 +280,7 @@ describe("runVerifyStreaming", () => {
     });
     const result = await verified({
       container,
-      verifyCommand: "echo one; echo two; echo three",
+      command: "echo one; echo two; echo three",
       timeoutSeconds: 60,
     });
     expect(result.output).toBe("one\ntwo\nthree\n");
@@ -302,7 +302,7 @@ describe("runVerifyStreaming", () => {
 
       const result = await runVerifyStreaming({
         container,
-        verifyCommand: "pnpm test",
+        command: "pnpm test",
         timeoutSeconds: 1,
         signal: controller.signal,
       });
@@ -317,7 +317,7 @@ describe("runVerifyStreaming", () => {
     it("a signal aborted before the suite starts returns aborted", async () => {
       const result = await runVerifyStreaming({
         container: hangingSuite(),
-        verifyCommand: "pnpm test",
+        command: "pnpm test",
         timeoutSeconds: 1,
         signal: AbortSignal.abort(),
       });
@@ -328,7 +328,7 @@ describe("runVerifyStreaming", () => {
       const signal = new AbortController().signal;
       const passed = await runVerifyStreaming({
         container: fakeContainer({ stdoutChunks: ["ok\n"], exitCode: 0 }),
-        verifyCommand: "true",
+        command: "true",
         timeoutSeconds: 60,
         signal,
       });
@@ -336,7 +336,7 @@ describe("runVerifyStreaming", () => {
 
       const timedOut = await runVerifyStreaming({
         container: hangingSuite(),
-        verifyCommand: "sleep infinity",
+        command: "sleep infinity",
         timeoutSeconds: 0.05,
         signal,
       });
@@ -346,7 +346,7 @@ describe("runVerifyStreaming", () => {
       await expect(
         runVerifyStreaming({
           container: fakeContainer({ transportError }),
-          verifyCommand: "true",
+          command: "true",
           timeoutSeconds: 60,
           signal,
         }),
@@ -370,7 +370,7 @@ describe("runVerifyStreaming", () => {
         const controller = new AbortController();
         const run = runVerifyStreaming({
           container: settledThenAborted(failure, controller),
-          verifyCommand: "pnpm test",
+          command: "pnpm test",
           timeoutSeconds: 60,
           signal: controller.signal,
         });
@@ -397,7 +397,7 @@ describe("runVerifyStreaming", () => {
               throw unreachable;
             },
           },
-          verifyCommand: "pnpm test",
+          command: "pnpm test",
           timeoutSeconds: 60,
           signal: controller.signal,
         });

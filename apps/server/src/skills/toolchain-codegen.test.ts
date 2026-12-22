@@ -171,16 +171,16 @@ describe("renderToolchainClaudeMd", () => {
     );
   });
 
-  it("names the check that must pass, the base it reads, and its checks in verify's order", () => {
+  it("names the checks that must pass, in verify's order", () => {
     expect(rendered).toContain(
-      "## Checks\n\n`uv run --locked --group dev .cogmo/verify` checks each skill changed since `COGMO_VERIFY_BASE`, the commit the branch was cut from, in this order: the suppression rule below, ruff, `ruff format --check`, pyrefly and pytest. It must pass before the work is done.\n",
+      "## Checks\n\nCogmo runs `uv run --locked --group dev .cogmo/verify` on the finished branch, with no network. It checks each skill changed since the commit the branch was cut from, in this order: the suppression rule below, ruff, `ruff format --check`, pyrefly and pytest. All must pass.\n",
     );
   });
 
-  it("names the formatter's command, whose layout register accepts", () => {
-    expect(rendered).toContain(
-      "The layout is the formatter's: `uv run ruff format skills/<name>` writes it.",
-    );
+  it("tells an author with no shell what Cogmo does before the checks", () => {
+    expect(rendered).toContain("Cogmo formats `skill.py` and `test_skill.py`");
+    expect(rendered).toContain("To delete or restore a file, empty it.");
+    expect(rendered).toContain("Cogmo writes `requirements.lock` from that list");
   });
 
   it("states the suppression rule, with the cap the toolchain's rule applies", () => {
@@ -219,7 +219,7 @@ describe("renderToolchainClaudeMd", () => {
     expect(cap).toBeDefined();
 
     expect(rendered).toContain(
-      `## test_skill.py\n\nRegister checks \`test_skill.py\` as it checks \`skill.py\`: at most 1000 lines and 120000 characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${runtime.join(", ")} and the modules a declared dependency installs, it may import ${tests.slice(0, -1).join(", ")} and ${tests.at(-1)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. For a container-tier skill, register also runs the suite with no network and within ${cap} s: a test that reaches a real host, or a suite that runs longer, passes \`.cogmo/verify\` and is refused.\n`,
+      `## test_skill.py\n\nRegister checks \`test_skill.py\` as it checks \`skill.py\`: at most 1000 lines and 120000 characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${runtime.join(", ")} and the modules a declared dependency installs, it may import ${tests.slice(0, -1).join(", ")} and ${tests.at(-1)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. No suite has a network, so a test that reaches a real host fails. For a container-tier skill, register also runs the suite within ${cap} s: one that runs longer passes \`.cogmo/verify\` and is refused.\n`,
     );
   });
 
@@ -247,13 +247,13 @@ describe("renderToolchainClaudeMd", () => {
     expect(rendered).toContain("- `effects`: a list of effects; default `[]`.");
   });
 
-  it("states SkillError, the idempotency key, the read-only entries and no uv add or uv lock", () => {
+  it("states SkillError, the idempotency key, the read-only entries and whose packages pyproject.toml holds", () => {
     expect(rendered).toContain("`SkillError(kind, message)`");
     expect(rendered).toContain('`ctx.run()["key"]` as its `Idempotency-Key` header');
     expect(rendered).toContain(
       "Cogmo owns `pyproject.toml`, `uv.lock`, `CLAUDE.md`, `.gitignore` and `.cogmo/`",
     );
-    expect(rendered).toContain("Do not run `uv add` or `uv lock`");
+    expect(rendered).toContain("Do not add a dependency to `pyproject.toml`");
   });
 });
 

@@ -435,6 +435,7 @@ const codingTaskFailureReasons = [
   "branch_conflict",
   "auth_failed",
   "stage_failed",
+  "install_failed",
   "verify_failed",
   "verify_timed_out",
   "presubmit_refused",

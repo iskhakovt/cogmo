@@ -16,7 +16,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { CodingRepoRow, CodingStore } from "../agent/coding/store/index.js";
+import type {
+  CodingRepoRow,
+  CodingStore,
+  RepoVerifySettings,
+} from "../agent/coding/store/index.js";
 import type { Transactor } from "../db/index.js";
 import {
   bootstrapSkillsRepo,
@@ -24,6 +28,7 @@ import {
   PRE_RECEIVE_HOOK_CONTENT,
   SKILLS_CODING_REPO_NAME,
 } from "./repo.js";
+import { SKILLS_INSTALL_COMMAND, SKILLS_VERIFY_COMMAND } from "./toolchain.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -326,13 +331,23 @@ describe("bootstrapSkillsRepo", () => {
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
-/** The skills repo's `verify_command`, which Cogmo writes at each boot. */
-const VERIFY_COMMAND = "uv run --locked --group dev .cogmo/verify";
+/** The skills repo's verify settings, which Cogmo writes at each boot. */
+const VERIFY_SETTINGS: RepoVerifySettings = {
+  verifyCommand: SKILLS_VERIFY_COMMAND,
+  verifyInstallCommand: SKILLS_INSTALL_COMMAND,
+  authorRunsCode: false,
+};
+/** The row of a release that wrote `verify_command` alone. */
+const EARLIER_SETTINGS: RepoVerifySettings = {
+  verifyCommand: "uv run --locked --group dev .cogmo/verify",
+  verifyInstallCommand: null,
+  authorRunsCode: false,
+};
 
 function storedSkillsRow(
   repoPath: string,
   remoteUrl: string,
-  verifyCommand: string,
+  settings: RepoVerifySettings,
 ): CodingRepoRow {
   return {
     id: "00000000-0000-0000-0000-000000000001",
@@ -342,7 +357,7 @@ function storedSkillsRow(
     remoteUrl,
     devcontainer: null,
     allowedBackends: ["claude"],
-    verifyCommand,
+    ...settings,
     verifyTimeoutSeconds: 600,
     taskTokenBudget: 200_000,
     taskWallTimeSeconds: 1800,
@@ -380,7 +395,7 @@ describe("ensureSkillsCodingRepo", () => {
     }
     expect(codingStore.insertOrRecoverRepo).not.toHaveBeenCalled();
     expect(codingStore.updateRepoRemoteUrl).not.toHaveBeenCalled();
-    expect(codingStore.updateRepoVerifyCommand).not.toHaveBeenCalled();
+    expect(codingStore.updateRepoVerifySettings).not.toHaveBeenCalled();
   });
 
   it("writes Cogmo's verify_command to an existing row even when origin is gone", async () => {
@@ -388,7 +403,7 @@ describe("ensureSkillsCodingRepo", () => {
     await bootstrapSkillsRepo({ path: repoPath });
     const codingStore = mock<CodingStore>();
     codingStore.getRepoByName.mockResolvedValue(
-      storedSkillsRow(repoPath, "git@github.com:user/skills.git", "true"),
+      storedSkillsRow(repoPath, "git@github.com:user/skills.git", EARLIER_SETTINGS),
     );
 
     const result = await ensureSkillsCodingRepo(
@@ -397,10 +412,10 @@ describe("ensureSkillsCodingRepo", () => {
     );
 
     expect(result.kind).toBe("skipped_no_origin");
-    expect(codingStore.updateRepoVerifyCommand).toHaveBeenCalledWith(
+    expect(codingStore.updateRepoVerifySettings).toHaveBeenCalledWith(
       expect.anything(),
       "00000000-0000-0000-0000-000000000001",
-      VERIFY_COMMAND,
+      VERIFY_SETTINGS,
     );
     expect(codingStore.updateRepoRemoteUrl).not.toHaveBeenCalled();
   });
@@ -411,7 +426,7 @@ describe("ensureSkillsCodingRepo", () => {
     codingStore.getRepoByName.mockResolvedValue(undefined);
     codingStore.insertOrRecoverRepo.mockImplementation(async (_tx, params) => ({
       kind: "new",
-      row: storedSkillsRow(params.localPath, params.remoteUrl, params.verifyCommand),
+      row: storedSkillsRow(params.localPath, params.remoteUrl, params),
     }));
 
     const result = await ensureSkillsCodingRepo(
@@ -433,19 +448,19 @@ describe("ensureSkillsCodingRepo", () => {
         defaultBranch: "main",
         remoteUrl: "git@github.com:operator/cogmo-skills.git",
         allowedBackends: ["claude"],
-        verifyCommand: VERIFY_COMMAND,
+        ...VERIFY_SETTINGS,
         maxConcurrentTasks: 1,
       }),
     );
     expect(codingStore.updateRepoRemoteUrl).not.toHaveBeenCalled();
-    expect(codingStore.updateRepoVerifyCommand).not.toHaveBeenCalled();
+    expect(codingStore.updateRepoVerifySettings).not.toHaveBeenCalled();
   });
 
   it("returns unchanged without writing when the row matches bare repo origin", async () => {
     const repoPath = await skillsRepoWithOrigin("git@github.com:user/skills.git");
     const codingStore = mock<CodingStore>();
     codingStore.getRepoByName.mockResolvedValue(
-      storedSkillsRow(repoPath, "git@github.com:user/skills.git", VERIFY_COMMAND),
+      storedSkillsRow(repoPath, "git@github.com:user/skills.git", VERIFY_SETTINGS),
     );
 
     const result = await ensureSkillsCodingRepo(
@@ -459,14 +474,14 @@ describe("ensureSkillsCodingRepo", () => {
     }
     expect(codingStore.insertOrRecoverRepo).not.toHaveBeenCalled();
     expect(codingStore.updateRepoRemoteUrl).not.toHaveBeenCalled();
-    expect(codingStore.updateRepoVerifyCommand).not.toHaveBeenCalled();
+    expect(codingStore.updateRepoVerifySettings).not.toHaveBeenCalled();
   });
 
-  it("writes Cogmo's verify_command over an existing row's", async () => {
+  it("writes Cogmo's verify settings over an existing row's", async () => {
     const repoPath = await skillsRepoWithOrigin("git@github.com:user/skills.git");
     const codingStore = mock<CodingStore>();
     codingStore.getRepoByName.mockResolvedValue(
-      storedSkillsRow(repoPath, "git@github.com:user/skills.git", "true"),
+      storedSkillsRow(repoPath, "git@github.com:user/skills.git", EARLIER_SETTINGS),
     );
 
     const result = await ensureSkillsCodingRepo(
@@ -475,10 +490,10 @@ describe("ensureSkillsCodingRepo", () => {
     );
 
     expect(result.kind).toBe("unchanged");
-    expect(codingStore.updateRepoVerifyCommand).toHaveBeenCalledWith(
+    expect(codingStore.updateRepoVerifySettings).toHaveBeenCalledWith(
       expect.anything(),
       "00000000-0000-0000-0000-000000000001",
-      VERIFY_COMMAND,
+      VERIFY_SETTINGS,
     );
     expect(codingStore.updateRepoRemoteUrl).not.toHaveBeenCalled();
   });
@@ -487,7 +502,7 @@ describe("ensureSkillsCodingRepo", () => {
     const repoPath = await skillsRepoWithOrigin("git@github.com:user/new-skills.git");
     const codingStore = mock<CodingStore>();
     codingStore.getRepoByName.mockResolvedValue(
-      storedSkillsRow(repoPath, "git@github.com:user/old-skills.git", "true"),
+      storedSkillsRow(repoPath, "git@github.com:user/old-skills.git", EARLIER_SETTINGS),
     );
 
     const result = await ensureSkillsCodingRepo(
@@ -514,7 +529,7 @@ describe("ensureSkillsCodingRepo", () => {
     codingStore.getRepoByName.mockResolvedValue(undefined);
     codingStore.insertOrRecoverRepo.mockResolvedValue({
       kind: "recovered",
-      row: storedSkillsRow(repoPath, "git@github.com:user/old-skills.git", "true"),
+      row: storedSkillsRow(repoPath, "git@github.com:user/old-skills.git", EARLIER_SETTINGS),
     });
 
     const result = await ensureSkillsCodingRepo(
@@ -532,10 +547,10 @@ describe("ensureSkillsCodingRepo", () => {
       "00000000-0000-0000-0000-000000000001",
       "git@github.com:user/new-skills.git",
     );
-    expect(codingStore.updateRepoVerifyCommand).toHaveBeenCalledWith(
+    expect(codingStore.updateRepoVerifySettings).toHaveBeenCalledWith(
       expect.anything(),
       "00000000-0000-0000-0000-000000000001",
-      VERIFY_COMMAND,
+      VERIFY_SETTINGS,
     );
   });
 
@@ -544,7 +559,7 @@ describe("ensureSkillsCodingRepo", () => {
     const newUrl = "git@github.com:user/new-skills.git";
     const repoPath = await skillsRepoWithOrigin(oldUrl);
     // One `skills` row that reads and writes go through, standing in for the table.
-    let row = storedSkillsRow(repoPath, oldUrl, "true");
+    let row = storedSkillsRow(repoPath, oldUrl, EARLIER_SETTINGS);
     const codingStore = mock<CodingStore>();
     codingStore.getRepoByName.mockImplementation(async () => row);
     codingStore.updateRepoRemoteUrl.mockImplementation(async (_tx, _id, remoteUrl) => {

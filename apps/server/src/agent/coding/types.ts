@@ -102,15 +102,15 @@ export type PublishedCommit = z.infer<typeof PublishedCommitSchema>;
 
 /**
  * Why a verify run handed the task back before it published anything
- * (`coding_tasks.verify_findings`), keyed by the run and pass whose suite
- * failed. `output` is the failure's text: the exit code, then the suite's
- * masked output's last 8 KiB.
+ * (`coding_tasks.verify_findings`), keyed by the run and pass whose install
+ * command or suite failed. `output` is the failure's text: the exit code, then
+ * the command's masked output's last 8 KiB.
  */
 export const VerifyFindingsSchema = z
   .object({
     runId: z.string().min(1),
     fixPass: z.number().int().nonnegative(),
-    reason: z.enum(["verify_failed", "verify_timed_out"]),
+    reason: z.enum(["install_failed", "verify_failed", "verify_timed_out"]),
     output: z.string(),
   })
   .strict();
@@ -278,6 +278,7 @@ export const CODING_TASK_FAILURE_REASONS = [
   "branch_conflict",
   "auth_failed",
   "stage_failed",
+  "install_failed",
   "verify_failed",
   "verify_timed_out",
   "presubmit_refused",

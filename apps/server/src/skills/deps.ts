@@ -170,9 +170,9 @@ export interface SandboxLockfileCompilerOptions {
 
 /**
  * Sandbox-backed LockfileCompiler. Fresh session per compile; ~1-2s
- * spawn-dominated. The session mounts no venv volume: resolving can run a
- * dependency's build backend, so the compile never reaches the venvs tasks
- * activate, and each one fetches the index's metadata afresh.
+ * spawn-dominated. Only wheels resolve, so no dependency's build backend runs.
+ * The session mounts no venv volume, so each compile fetches the index's
+ * metadata afresh.
  */
 export function makeSandboxLockfileCompiler(
   opts: SandboxLockfileCompilerOptions,
@@ -213,7 +213,7 @@ export function makeSandboxLockfileCompiler(
           expiresAt,
           // The compile resolves against the package index.
           network: "bridge",
-          // Build backends run here; no skills session reaches the daemon.
+          // No skills session reaches the daemon.
           dockerSocket: false,
         });
       } catch (e) {
@@ -232,7 +232,18 @@ export function makeSandboxLockfileCompiler(
         // byte-identical resolver output as stale. Authors must use
         // the same flag — documented in `design/skills.md`.
         const handle = await session.execStreaming(
-          ["uv", "pip", "compile", "--generate-hashes", "--no-header", "--quiet", "-"],
+          [
+            "uv",
+            "pip",
+            "compile",
+            "--generate-hashes",
+            "--no-header",
+            "--quiet",
+            // Wheels alone, as `.cogmo/prepare` compiles: resolving runs no package's build code.
+            "--only-binary",
+            ":all:",
+            "-",
+          ],
           { ...DEPENDENCY_EXEC_OPTIONS, attachStdin: true, timeoutMs, ...(signal && { signal }) },
         );
         started = handle;

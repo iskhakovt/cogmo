@@ -1,10 +1,11 @@
 /**
  * The verify run's stage session (design/coding-delegation.md → Tests without
- * credentials): the worktree's changes committed unsigned, and that commit
- * checked out into the scratch tree the suite runs in. The session holds no
- * credential, since the worktree's own config runs its filters here. The
- * checkout carries none of that config, so the suite reads the files the
- * published tree holds, plus the git-ignored files copied beside them.
+ * credentials): the repo's install command, when it has one, then the
+ * worktree's changes committed unsigned, and that commit checked out into the
+ * scratch tree the suite runs in. The session holds no credential, since the
+ * worktree's own config runs its filters here. The checkout carries none of
+ * that config, so the suite reads the files the published tree holds. On a repo
+ * with no install command the git-ignored files are copied beside them.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -22,7 +23,8 @@ import {
   runSignalled,
   runSignalledGit,
 } from "./container-git.js";
-import { failedExit, type OwnedWriteDeps, type RunOwner } from "./fail-owned-task.js";
+import { failedExit, type OwnedWriteDeps, ownedWrite, type RunOwner } from "./fail-owned-task.js";
+import { INSTALL_CANNOT_PASS } from "./install-command.js";
 import type { RunExit } from "./run-exit.js";
 import {
   CONTAINER_NOT_LIVE,
@@ -31,6 +33,11 @@ import {
   WORKTREE_DIR_IN_CONTAINER,
 } from "./task-sandbox.js";
 import { watchedWork } from "./task-watch.js";
+import { PRESUBMIT_FIX_PASSES } from "./types.js";
+import { runVerifyStreaming, type VerifyResult } from "./verify.js";
+
+/** The install command's cap, whose downloads the suite would otherwise make in its own. */
+const INSTALL_TIMEOUT_SECONDS = 10 * 60;
 
 /** The checkout, and separately the copy, of a large repo. */
 const CHECKOUT_TOTAL_MS = 5 * 60 * 1000;
@@ -73,6 +80,8 @@ export interface StageWorktreeParams {
   defaultBranch: string;
   /** The checkout's `origin`, for a suite that reads it. */
   remoteUrl: string;
+  /** Copy the paths git ignores beside the checkout: what the author installed, for a suite that needs it. */
+  copyIgnored: boolean;
   signal: AbortSignal;
 }
 
@@ -118,6 +127,18 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
       { workingDir: treeDir, env: NO_AMBIENT_ENV, timeoutMs, idleTimeoutMs: timeoutMs },
       signal,
     );
+  const copyIgnored = () =>
+    runSignalled(
+      container,
+      ["bash", "-c", COPY_IGNORED, "copy-ignored", treeDir],
+      {
+        workingDir: worktreeDir,
+        env: {},
+        timeoutMs: CHECKOUT_TOTAL_MS,
+        idleTimeoutMs: CHECKOUT_TOTAL_MS,
+      },
+      signal,
+    );
   const steps: ReadonlyArray<() => Promise<Result<ExecCapture, Aborted>>> = [
     // The worktree's filters ran above and could have left git config here,
     // which `init` would keep. The directory is a mount, so only its contents go.
@@ -160,18 +181,7 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
         GIT_LOCAL_TOTAL_MS,
       ),
     () => inTree(["checkout", "--quiet", "-B", params.branch, sha], CHECKOUT_TOTAL_MS),
-    () =>
-      runSignalled(
-        container,
-        ["bash", "-c", COPY_IGNORED, "copy-ignored", treeDir],
-        {
-          workingDir: worktreeDir,
-          env: {},
-          timeoutMs: CHECKOUT_TOTAL_MS,
-          idleTimeoutMs: CHECKOUT_TOTAL_MS,
-        },
-        signal,
-      ),
+    ...(params.copyIgnored ? [copyIgnored] : []),
   ];
   for (const step of steps) {
     const run = await step();
@@ -188,14 +198,29 @@ export interface StageTreeDeps extends OwnedWriteDeps {
 export interface StageTreeArgs extends RunOwner {
   /** The stage session the run created. */
   state: SandboxSessionState;
+  /**
+   * The run's pass, from its trigger. Absent from a run opened before a failed
+   * install command was handed back, whose history has no hand-back: the task fails.
+   */
+  fixPass?: number;
 }
 
-/** The `stageTree` activity: the staged commit's sha, or `stage_failed` with git's output. */
+/** The staged commit, or the task handed back for a fix pass after a failed install command. */
+export type StageDecision = { sha: string } | "hand_back";
+
+type Staging =
+  StageWorktreeResult | { kind: "install_failed"; verdict: VerifyResult } | { kind: "not_live" };
+
+/**
+ * The `stageTree` activity: the staged commit's sha, `stage_failed` with git's
+ * output, or a failed install command recorded for a fix pass. With no pass
+ * left, or on {@link INSTALL_CANNOT_PASS}, that is the task's failure.
+ */
 export async function stageTree(
   deps: StageTreeDeps,
   args: StageTreeArgs,
   bounds: { cancellation: AbortSignal; intervalMs: number },
-): Promise<Result<{ sha: string }, RunExit>> {
+): Promise<Result<StageDecision, RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const assignment = task.worktreeAssignment;
   // The plan run allocated it; the claim's pass reached verify through it.
@@ -204,9 +229,20 @@ export async function stageTree(
     deps,
     { ...args, live: ["verifying"] },
     bounds,
-    async (signal): Promise<StageWorktreeResult | { kind: "not_live" }> => {
+    async (signal): Promise<Staging> => {
       const container = await liveRunContainer(deps.sandbox, args.taskId, args.state);
       if (container === null) return { kind: "not_live" };
+      const installCommand = repo.verifyInstallCommand;
+      if (installCommand !== null) {
+        const installed = await runVerifyStreaming({
+          container,
+          command: installCommand,
+          timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
+          signal,
+        });
+        if (installed.isErr()) return installed.error;
+        if (!installed.value.ok) return { kind: "install_failed", verdict: installed.value };
+      }
       return stageWorktree({
         container,
         worktreeDir: WORKTREE_DIR_IN_CONTAINER,
@@ -215,17 +251,19 @@ export async function stageTree(
         branch: assignment.branch,
         defaultBranch: repo.defaultBranch,
         remoteUrl: repo.remoteUrl,
+        copyIgnored: installCommand === null,
         signal,
       });
     },
   );
   if (watched.isErr()) return err(watched.error);
   return match(watched.value)
-    .returnType<Promise<Result<{ sha: string }, RunExit>>>()
+    .returnType<Promise<Result<StageDecision, RunExit>>>()
     .with({ kind: "staged" }, async ({ sha }) => ok({ sha }))
     .with({ kind: "failed" }, ({ output }) =>
       failedExit(deps, args, { reason: "stage_failed", detail: output }),
     )
+    .with({ kind: "install_failed" }, ({ verdict }) => recordInstallFailure(deps, args, verdict))
     .with({ kind: "not_live" }, () => failedExit(deps, args, CONTAINER_NOT_LIVE))
     .with({ kind: "aborted" }, () => {
       // `watchedWork` returns the watch's exit or throws Temporal's
@@ -233,4 +271,24 @@ export async function stageTree(
       throw new Error("staging aborted with no abort signalled");
     })
     .exhaustive();
+}
+
+async function recordInstallFailure(
+  deps: OwnedWriteDeps,
+  args: StageTreeArgs,
+  verdict: VerifyResult,
+): Promise<Result<StageDecision, RunExit>> {
+  const { taskId, token, fixPass } = args;
+  const reason = "install_failed";
+  const output = `exit ${verdict.exitCode}\n\n${verdict.output}`;
+  const mayPass = verdict.exitCode !== INSTALL_CANNOT_PASS;
+  if (!mayPass || fixPass === undefined || fixPass >= PRESUBMIT_FIX_PASSES) {
+    return failedExit(deps, args, { reason, detail: output });
+  }
+  const written = await deps.runInTx((tx) =>
+    deps.store.setOwnedTaskFields(tx, taskId, token, {
+      verifyFindings: { runId: token, fixPass, reason, output },
+    }),
+  );
+  return ownedWrite(written).map(() => "hand_back" as const);
 }

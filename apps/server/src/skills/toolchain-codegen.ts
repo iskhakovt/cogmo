@@ -8,7 +8,7 @@ import {
   SKILL_BODY_MAX_LINES,
 } from "./ast-rules.js";
 import { RUNTIME_PACKAGES } from "./runtime-packages.js";
-import { SKILLS_VERIFY_COMMAND } from "./toolchain.js";
+import { SKILLS_CHECK_COMMAND } from "./toolchain.js";
 import { SKILL_EFFECTS, SkillManifestSchema } from "./types.js";
 
 /**
@@ -40,6 +40,14 @@ const TOOL_PINS: Readonly<Record<string, string>> = {
   pytest: "9.2.0",
   "pytest-asyncio": "1.5.0",
   ruff: "0.17.7",
+};
+
+/**
+ * What `.cogmo/prepare` imports, pinned as {@link TOOL_PINS} are. A group of
+ * its own, so a skill's checks never see a package the skill did not declare.
+ */
+const PREPARE_PINS: Readonly<Record<string, string>> = {
+  pyyaml: "6.0.4",
 };
 
 /**
@@ -108,14 +116,15 @@ export function readToolchainPins(repoRoot: string): ToolchainPins {
 /**
  * The toolchain's `pyproject.toml`: a virtual project whose dev group is the
  * tools `.cogmo/verify` runs and the runtime's pydantic, uv pinned to the
- * image's, and `[tool.uv.pip]` set so an author's plain `uv pip compile`
- * writes register's lockfile bytes: register's compile runs on the image's
- * interpreter, so the author's resolves for its exact version.
+ * image's, and `[tool.uv.pip]` set so a plain `uv pip compile` here writes
+ * register's lockfile bytes: register's compile runs on the image's
+ * interpreter, so this one resolves for its exact version.
  */
 export function renderToolchainPyproject(pins: ToolchainPins): string {
-  const dev = Object.entries({ ...TOOL_PINS, pydantic: RUNTIME_PACKAGES.pydantic })
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([name, version]) => `    "${name}==${version}",`);
+  const group = (packages: Readonly<Record<string, string>>) =>
+    Object.entries(packages)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, version]) => `    "${name}==${version}",`);
   return [
     `# ${GENERATED_BY}`,
     "",
@@ -127,7 +136,10 @@ export function renderToolchainPyproject(pins: ToolchainPins): string {
     "",
     "[dependency-groups]",
     "dev = [",
-    ...dev,
+    ...group({ ...TOOL_PINS, pydantic: RUNTIME_PACKAGES.pydantic }),
+    "]",
+    "prepare = [",
+    ...group(PREPARE_PINS),
     "]",
     "",
     "[tool.uv]",
@@ -138,6 +150,7 @@ export function renderToolchainPyproject(pins: ToolchainPins): string {
     `python-version = "${pins.pythonVersion}"`,
     "generate-hashes = true",
     "no-header = true",
+    'only-binary = [":all:"]',
     "",
     "[tool.ruff]",
     "line-length = 120",
@@ -277,7 +290,8 @@ function frontmatterFields(): string[] {
 /**
  * The skills repo's `CLAUDE.md`: the authoring convention, its frontmatter
  * fields from `SkillManifestSchema`, its effects from `SKILL_EFFECTS`, and
- * the check that must pass, the repo's `verify_command`.
+ * the checks that must pass. Its reader has no shell, so it names no command
+ * to run.
  */
 export function renderToolchainClaudeMd(): string {
   const owned = TOOLCHAIN_ENTRIES.map((entry) => (entry === ".cogmo" ? ".cogmo/" : entry));
@@ -333,7 +347,7 @@ export function renderToolchainClaudeMd(): string {
     "",
     "## test_skill.py",
     "",
-    `Register checks \`test_skill.py\` as it checks \`skill.py\`: at most ${SKILL_BODY_MAX_LINES} lines and ${SKILL_BODY_MAX_CHARACTERS} characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${listOf(IMPORT_RUNTIME_ROOTS)} and the modules a declared dependency installs, it may import ${inWords(IMPORT_TEST_ROOTS)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. For a container-tier skill, register also runs the suite with no network and within ${SUITE_CAP_S} s: a test that reaches a real host, or a suite that runs longer, passes \`.cogmo/verify\` and is refused.`,
+    `Register checks \`test_skill.py\` as it checks \`skill.py\`: at most ${SKILL_BODY_MAX_LINES} lines and ${SKILL_BODY_MAX_CHARACTERS} characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${listOf(IMPORT_RUNTIME_ROOTS)} and the modules a declared dependency installs, it may import ${inWords(IMPORT_TEST_ROOTS)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. No suite has a network, so a test that reaches a real host fails. For a container-tier skill, register also runs the suite within ${SUITE_CAP_S} s: one that runs longer passes \`.cogmo/verify\` and is refused.`,
     "",
     "## SKILL.md frontmatter",
     "",
@@ -347,19 +361,15 @@ export function renderToolchainClaudeMd(): string {
     "",
     "## Dependencies",
     "",
-    "List each direct dependency as `name==version` under `dependencies`, then write the lockfile from the repo root:",
+    "List each direct dependency as `name==version` under `dependencies`, and nothing else: Cogmo writes `requirements.lock` from that list before it runs the checks, and removes it when the list is empty. Never write or edit the file. Only wheels are installed, so a dependency with none for the image's Python is refused.",
     "",
-    "```sh",
-    "printf '%s\\n' httpx==0.27.0 | uv pip compile - > skills/<name>/requirements.lock",
-    "```",
-    "",
-    `\`pyproject.toml\` supplies \`--generate-hashes\`, \`--no-header\` and the image's Python version, so the output matches register's own compile byte for byte. Skills share the runtime's pydantic: when a dependency needs it, also declare \`pydantic==${RUNTIME_PACKAGES.pydantic}\`. Do not run \`uv add\` or \`uv lock\`: the project's dependencies are Cogmo's tools, not the skill's.`,
+    `Skills share the runtime's pydantic: when a dependency needs it, also declare \`pydantic==${RUNTIME_PACKAGES.pydantic}\`. Do not add a dependency to \`pyproject.toml\`: its packages are Cogmo's tools, not the skill's.`,
     "",
     "## Checks",
     "",
-    `${code(SKILLS_VERIFY_COMMAND)} checks each skill changed since \`COGMO_VERIFY_BASE\`, the commit the branch was cut from, in this order: the suppression rule below, ruff, \`ruff format --check\`, pyrefly and pytest. It must pass before the work is done.`,
+    `Cogmo runs ${code(SKILLS_CHECK_COMMAND)} on the finished branch, with no network. It checks each skill changed since the commit the branch was cut from, in this order: the suppression rule below, ruff, \`ruff format --check\`, pyrefly and pytest. All must pass.`,
     "",
-    "The layout is the formatter's: `uv run ruff format skills/<name>` writes it.",
+    "Before the checks Cogmo formats `skill.py` and `test_skill.py`, so write the code and leave its layout alone. It also undoes the change to a file left empty: one that `main` has returns to `main`'s version, any other is deleted. To delete or restore a file, empty it.",
     "",
     `Fix a finding rather than suppress it. A suppression names its rule and covers one line: \`# noqa: <code>\` or \`# ruff: ignore[<code>]\` for ruff, \`# pyrefly: ignore[<error>]\` for pyrefly; pyrefly ignores \`# type: ignore\`. One that suppresses nothing, or names no rule the tool knows, is itself a finding. Register refuses a pragma that covers more (\`# ruff: noqa\`, \`# ruff: file-ignore\`, \`# ruff: disable\`, \`# pyrefly: ignore-errors\`), one that names no rule (\`# noqa\`, \`# pyrefly: ignore\`), the formatter's (\`# fmt: off\`, \`# fmt: on\`, \`# fmt: skip\`, \`# yapf: disable\`, \`# yapf: enable\`), and more than ${MAX_SUPPRESSIONS} in a file, and records each suppression in \`skill.py\` on the deploy for review.`,
     "",

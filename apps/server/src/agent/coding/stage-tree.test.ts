@@ -26,6 +26,7 @@ import { hostSession } from "../../test/host-session.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { stageTree, stageWorktree } from "./stage-tree.js";
 import { DrizzleCodingStore } from "./store/index.js";
+import { codingRepos } from "./store/schema.js";
 
 const execFileP = promisify(execFile);
 const git = async (...args: string[]): Promise<string> =>
@@ -55,7 +56,7 @@ describe("stageWorktree", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  const stage = (signal = new AbortController().signal) =>
+  const stage = (signal = new AbortController().signal, copyIgnored = true) =>
     stageWorktree({
       container: hostSession({ "/workspace": worktree, "/cogmo-verify/tree": tree }),
       worktreeDir: "/workspace",
@@ -64,6 +65,7 @@ describe("stageWorktree", () => {
       branch: "cogmo/t",
       defaultBranch: "main",
       remoteUrl: REMOTE_URL,
+      copyIgnored,
       signal,
     });
 
@@ -153,6 +155,15 @@ describe("stageWorktree", () => {
 
     await execFileP(join(tree, "node_modules", "a pkg", "bin"));
     expect(readFileSync(join(tree, "sub", "env.local"), "utf8")).toBe("x\n");
+  });
+
+  it("leaves git-ignored files behind when told to", async () => {
+    mkdirSync(join(worktree, "node_modules"));
+    writeFileSync(join(worktree, "node_modules", "dep.js"), "");
+
+    assertKind(await stage(new AbortController().signal, false), "staged");
+
+    expect(existsSync(join(tree, "node_modules"))).toBe(false);
   });
 
   it("checks out the committed bytes, not what a filter the task configured makes of them", async () => {
@@ -268,6 +279,7 @@ describe("stageTree", () => {
   const BOUNDS = { cancellation: new AbortController().signal, intervalMs: 3_600_000 };
   const LIVE_STATE = { taskId: "t", containerRowId: "row-1", dockerId: "docker-1" } as const;
   const SHA = "b".repeat(40);
+  const INSTALL = "./install";
   const store = new DrizzleCodingStore();
   let db: Database;
   let tx: Transactor;
@@ -288,10 +300,11 @@ describe("stageTree", () => {
   }
 
   /** The stage session, whose command holding `failing` exits 1. */
-  function session(failing: string | null) {
+  function session(failing: string | null, install = { stdout: "", exitCode: 0 }) {
     const commands: string[][] = [];
     const fake = fakeCodingSandbox(async (cmd) => {
       commands.push([...cmd]);
+      if (cmd.includes(INSTALL)) return fakeExecHandle(install);
       if (failing !== null && cmd.includes(failing)) {
         return fakeExecHandle({ stderr: "fatal: no space left on device", exitCode: 1 });
       }
@@ -337,6 +350,63 @@ describe("stageTree", () => {
       expect(row.failureDetail).toContain("no space left on device");
     },
   );
+
+  describe("on a repo with an install command", () => {
+    async function installing(exitCode: number, fixPass: number | undefined) {
+      const taskId = await verifyingTask();
+      await tx((trx) =>
+        trx.update(codingRepos).set({ verifyInstallCommand: INSTALL, authorRunsCode: false }),
+      );
+      const s = session(null, { stdout: "no wheel for left-pad", exitCode });
+      const args = { taskId, token: TOKEN, state: LIVE_STATE };
+      const staged = await stageTree(
+        s.deps,
+        fixPass === undefined ? args : { ...args, fixPass },
+        BOUNDS,
+      );
+      const row = expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
+      return { staged, row, commands: s.commands };
+    }
+
+    it("runs it in a login shell ahead of git, and copies no ignored file", async () => {
+      const { staged, commands } = await installing(0, 0);
+
+      expect(expectOk(staged)).toEqual({ sha: SHA });
+      expect(commands[0]).toEqual(["bash", "-lc", INSTALL]);
+      expect(commands.some((cmd) => cmd.includes("copy-ignored"))).toBe(false);
+    });
+
+    it.each([0, 1])(
+      "hands a failure of pass %i back with its output, staging nothing",
+      async (fixPass) => {
+        const { staged, row, commands } = await installing(1, fixPass);
+
+        expect(expectOk(staged)).toBe("hand_back");
+        expect(commands).toHaveLength(1);
+        expect(row).toMatchObject({
+          status: "verifying",
+          verifyFindings: { runId: TOKEN, fixPass, reason: "install_failed" },
+        });
+        expect(row.verifyFindings?.output).toBe("exit 1\n\nno wheel for left-pad");
+      },
+    );
+
+    it.each([
+      { why: "no pass is left", exitCode: 1, fixPass: 2 },
+      { why: "the run names no pass", exitCode: 1, fixPass: undefined },
+      { why: "it exits 78", exitCode: 78, fixPass: 0 },
+    ])("fails the task when $why", async ({ exitCode, fixPass }) => {
+      const { staged, row } = await installing(exitCode, fixPass);
+
+      expect(staged._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "install_failed" });
+      expect(row).toMatchObject({
+        status: "failed",
+        failureReason: "install_failed",
+        failureDetail: `exit ${exitCode}\n\nno wheel for left-pad`,
+        verifyFindings: null,
+      });
+    });
+  });
 
   it("runs nothing in a container this process did not start", async () => {
     const taskId = await verifyingTask();

@@ -1,10 +1,9 @@
 /**
- * The verify suite's runner: `bash -lc <verify_command>` in the suite's
- * container, once, its combined stdout and stderr captured for storage
+ * The runner of a repo's verify and install commands: `bash -lc <command>` in
+ * the session's container, once, its combined stdout and stderr captured for storage
  * (secrets masked, the last `OUTPUT_CAP_BYTES`) with its exit code.
  *
- * Timeout: a single wall-clock cap (`coding_repos.verify_timeout_seconds`),
- * the exec's own `timeoutMs`. When it passes the exec settles at once and
+ * Timeout: a single wall-clock cap, the exec's own `timeoutMs`. When it passes the exec settles at once and
  * its teardown stops the command as far as the backend can (see
  * `ExecStreamingHandle.dispose`); the runner returns `{ ok: false,
  * exitCode: TIMEOUT_EXIT_CODE, timedOut: true }`.
@@ -22,7 +21,7 @@ import {
 import { redactSecretsInText, truncationSafeStart } from "../../util/redact-secrets.js";
 import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
 
-/** Cap for the captured verify output (8 KiB). */
+/** Cap for the captured output (8 KiB). */
 export const OUTPUT_CAP_BYTES = 8 * 1024;
 
 /**
@@ -32,16 +31,16 @@ export const OUTPUT_CAP_BYTES = 8 * 1024;
  */
 const MASK_LOOKBEHIND_BYTES = 1024;
 
-/** Synthetic exit code returned when the verify exceeds its wall-clock budget. */
+/** Synthetic exit code returned when the command exceeds its wall-clock budget. */
 export const TIMEOUT_EXIT_CODE = 124;
 
 export interface VerifyParams {
   container: Pick<SandboxSession, "execStreaming">;
-  /** `coding_repos.verify_command` — passed verbatim to `bash -lc`. */
-  verifyCommand: string;
-  /** `coding_repos.verify_timeout_seconds` — wall-clock cap. */
+  /** The repo's own command, passed verbatim to `bash -lc`. */
+  command: string;
+  /** Wall-clock cap. */
   timeoutSeconds: number;
-  /** Aborting it stops the suite. Omitted = it runs to its exit or its cap. */
+  /** Aborting it stops the command. Omitted = it runs to its exit or its cap. */
   signal?: AbortSignal;
 }
 
@@ -57,18 +56,18 @@ export interface VerifyResult {
 }
 
 /**
- * Run the verify command until it exits or times out: the verdict. A suite
- * `signal`'s abort disposed, before or after its command started, is
+ * Run the command until it exits or times out: the verdict. One that
+ * `signal`'s abort disposed, before or after it started, is
  * `aborted`. Any other failure (the transport broke, the exec was disposed
  * otherwise) throws, once both output streams have been drained.
  */
 export async function runVerifyStreaming(
   params: VerifyParams,
 ): Promise<Result<VerifyResult, Aborted>> {
-  const { container, verifyCommand, timeoutSeconds, signal } = params;
+  const { container, command, timeoutSeconds, signal } = params;
   let handle: ExecStreamingHandle;
   try {
-    handle = await container.execStreaming(["bash", "-lc", verifyCommand], {
+    handle = await container.execStreaming(["bash", "-lc", command], {
       timeoutMs: Math.max(1, timeoutSeconds * 1000),
       ...(signal !== undefined && { signal }),
     });
@@ -126,7 +125,7 @@ async function captureVerify(
     return ok({
       ok: false,
       exitCode: TIMEOUT_EXIT_CODE,
-      output: `${output}\n\n[verify timed out after ${timeoutSeconds}s]`,
+      output: `${output}\n\n[timed out after ${timeoutSeconds}s]`,
       timedOut: true,
     });
   }

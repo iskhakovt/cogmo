@@ -67,8 +67,9 @@ async function insertTask(status: "queued" | "verifying"): Promise<string> {
   const repo = IdRowsSchema.parse(
     await db.execute(sql`
       INSERT INTO coding_repos (name, local_path, default_branch, remote_url, allowed_backends,
-        verify_command, task_token_budget, task_wall_time_seconds, max_concurrent_tasks)
-      VALUES (${`repo-${status}`}, '/r', 'main', 'https://github.com/u/r.git', '{claude}', 'true',
+        verify_command, author_runs_code, task_token_budget, task_wall_time_seconds,
+        max_concurrent_tasks)
+      VALUES (${`repo-${status}`}, '/r', 'main', 'https://github.com/u/r.git', '{claude}', 'true', true,
         1000, 60, 1)
       RETURNING id
     `),

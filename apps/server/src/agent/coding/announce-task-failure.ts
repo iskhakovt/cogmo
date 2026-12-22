@@ -44,6 +44,7 @@ const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
   branch_conflict: false,
   auth_failed: false,
   stage_failed: false,
+  install_failed: false,
   verify_failed: false,
   verify_timed_out: false,
   presubmit_refused: true,

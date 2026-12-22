@@ -76,7 +76,7 @@ export async function runVerify(
       if (container === null) return { kind: "not_live" };
       const verified = await runVerifyStreaming({
         container,
-        verifyCommand: repo.verifyCommand,
+        command: repo.verifyCommand,
         timeoutSeconds: args.timeoutSeconds,
         signal,
       });

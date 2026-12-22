@@ -1,5 +1,6 @@
 import { PassThrough, type Writable } from "node:stream";
 import { err } from "neverthrow";
+import { match } from "ts-pattern";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { logger } from "../../logger.js";
@@ -98,6 +99,8 @@ const repo: CodingRepoRow = {
   devcontainer: null,
   allowedBackends: ["claude"],
   verifyCommand: "pnpm test",
+  authorRunsCode: true,
+  verifyInstallCommand: null,
   taskTokenBudget: 100_000,
   taskWallTimeSeconds: 600,
   maxConcurrentTasks: 1,
@@ -229,6 +232,40 @@ describe("ClaudeCodeBackend.plan", () => {
       idleTimeoutMs: 5 * 60 * 1000,
     });
   });
+
+  it.each(["plan", "execute", "fix"] as const)(
+    "gives a repo whose author runs no code file tools alone in %s",
+    async (mode) => {
+      const { container, execStreaming } = fakeContainer(EXECUTE_FIXTURE);
+      const backend = new ClaudeCodeBackend({ model: "opus" });
+      const ctx = {
+        task: { ...task, plan: "p" },
+        repo: { ...repo, authorRunsCode: false },
+        container,
+      };
+      const session = match(mode)
+        .with("plan", () => backend.plan(ctx))
+        .with("execute", () => backend.execute(ctx, "sid"))
+        .with("fix", () =>
+          backend.fix(ctx, {
+            cause: { kind: "verify_failed", output: "exit 1" },
+            tokenBudgetLeft: 1,
+          }),
+        )
+        .exhaustive();
+      await collect(session);
+
+      const [cmd, opts] = expectDefined(execStreaming.mock.calls[0], "the exec");
+      expect(cmd).toContain("--restricted");
+      expect(cmd).toContain("--strict-mcp-config");
+      expect(cmd[cmd.indexOf("--tools") + 1]).toBe("Read,Edit,Write,Grep,Glob");
+      expect(cmd[cmd.indexOf("--permission-mode") + 1]).toBe(
+        mode === "plan" ? "plan" : "acceptEdits",
+      );
+      expect(cmd).not.toContain("bypassPermissions");
+      expect(opts).toMatchObject({ env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } });
+    },
+  );
 
   it("propagates non-zero exit code with isError=true", async () => {
     const fixture = [

@@ -321,7 +321,7 @@ async function openPr(owner: VerifyOwner, branchSha: string, progress: Progress)
     .exhaustive();
 }
 
-/** The task handed to its next fix pass, after a failed suite or a refusal. */
+/** The task handed to its next fix pass, after a failed install command or suite, or a refusal. */
 async function handBack(owner: VerifyOwner, progress: Progress): Promise<Forward> {
   progress.enter("handing_back");
   const handedBack = await handBackForFix({ ...ownerIds(owner), fixPass: owner.fixPass });
@@ -330,7 +330,7 @@ async function handBack(owner: VerifyOwner, progress: Progress): Promise<Forward
     : { kind: "exit", exit: handedBack.error };
 }
 
-/** The branch published at a tip the suite passed, or a failed suite to hand back. */
+/** The branch published at a tip the suite passed, or a failed install command or suite to hand back. */
 type Published = ActivityOutcome<
   { kind: "published"; branchSha: string } | { kind: "hand_back" },
   RunExit
@@ -347,9 +347,23 @@ async function verifyInSessions(
   const stage = await createTaskSandbox({ ...ids, phase: "stage" });
   if (!stage.ok) return stage;
   progress.running("staging", stage.value);
-  const staged = await stageTree({ ...ids, state: stage.value });
+  const staged = await stageTree({ ...ids, state: stage.value, fixPass: owner.fixPass });
   if (!staged.ok) return staged;
+  return match(staged.value)
+    .returnType<Promise<Published>>()
+    .with("hand_back", async () => ({ ok: true, value: { kind: "hand_back" } }))
+    .with({ sha: P.string }, ({ sha }) => verifyStaged(owner, sha, timeoutSeconds, progress))
+    .exhaustive();
+}
 
+/** The suite over the staged commit, then its publish. */
+async function verifyStaged(
+  owner: VerifyOwner,
+  stagedSha: string,
+  timeoutSeconds: number,
+  progress: Progress,
+): Promise<Published> {
+  const ids = ownerIds(owner);
   progress.enter("creating_sandbox");
   const suite = await createTaskSandbox({ ...ids, phase: "suite" });
   if (!suite.ok) return suite;
@@ -365,7 +379,7 @@ async function verifyInSessions(
   return match(verified.value)
     .returnType<Promise<Published>>()
     .with("hand_back", async () => ({ ok: true, value: { kind: "hand_back" } }))
-    .with("passed", () => publishStaged(ids, staged.value.sha, progress))
+    .with("passed", () => publishStaged(ids, stagedSha, progress))
     .exhaustive();
 }
 

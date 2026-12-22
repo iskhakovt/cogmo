@@ -63,6 +63,8 @@ function fakeCodingStore(overrides: Partial<CodingStore> = {}): CodingStore {
         devcontainer: params.devcontainer,
         allowedBackends: params.allowedBackends,
         verifyCommand: params.verifyCommand,
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: params.taskTokenBudget,
         taskWallTimeSeconds: params.taskWallTimeSeconds,
         maxConcurrentTasks: params.maxConcurrentTasks,

@@ -203,6 +203,8 @@ export function createRepos(deps: {
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: input.verifyCommand ?? "true",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 200_000,
         taskWallTimeSeconds: 1800,
         maxConcurrentTasks: 1,

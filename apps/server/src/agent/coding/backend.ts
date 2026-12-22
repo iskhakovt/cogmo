@@ -49,11 +49,11 @@ export interface BackendCallContext {
   signal?: AbortSignal;
 }
 
-/** What sent the task back: register's findings on its pushed tip, or its suite's failure. */
+/** What sent the task back: register's findings on its pushed tip, or its install command's or suite's failure. */
 export type FixCause =
   | { kind: "refused"; findings: readonly string[] }
   /** `output` opens with the exit code. */
-  | { kind: "verify_failed" | "verify_timed_out"; output: string };
+  | { kind: "install_failed" | "verify_failed" | "verify_timed_out"; output: string };
 
 /** What a fix pass's session is told beyond the task's goal and plan. */
 export interface FixContext {
