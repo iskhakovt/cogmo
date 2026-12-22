@@ -31,6 +31,8 @@ import { createObserverActivities, observerFunction } from "./observer-function.
 interface Scenario {
   corrections: "answer" | "unavailable";
   turnRead: "ok" | "fails";
+  /** Whether the profile's live learned rules are past the consolidation threshold. */
+  rules: "few" | "past the threshold";
   provider: "resolves" | "misconfigured";
   memories: "none" | "a turn and a pending row";
 }
@@ -108,6 +110,7 @@ const store: AgentStore = mockAgentStore({
   listCustomCompartments: vi.fn().mockResolvedValue([COMPARTMENT]),
   getPendingMemories: vi.fn(async () => (scenario.memories === "none" ? [] : [PENDING])),
   getTurnObservation: vi.fn().mockResolvedValue({ status: "pending", attempts: 0 }),
+  countLiveLearnedRules: vi.fn(async () => (scenario.rules === "few" ? 0 : 21)),
   transitionPendingTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
   recordTurnAttempt: vi.fn().mockResolvedValue({ kind: "transitioned" }),
   listTurnMessages: vi.fn().mockImplementation(async () => {
@@ -138,7 +141,13 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
-  scenario = { corrections: "answer", turnRead: "ok", provider: "resolves", memories: "none" };
+  scenario = {
+    corrections: "answer",
+    turnRead: "ok",
+    rules: "few",
+    provider: "resolves",
+    memories: "none",
+  };
   vi.clearAllMocks();
 });
 
@@ -237,6 +246,22 @@ describe("observer", () => {
       failure: { kind: "exhausted", message: "observeCorrectionTurn: internal" },
       giveUp: false,
     });
+  });
+
+  it("consolidates the learned rules once they pass the threshold", {
+    timeout: 30_000,
+  }, async () => {
+    scenario.rules = "past the threshold";
+
+    const { workflowId, result } = await idle();
+
+    expect(await result).toMatchObject({
+      status: "processed",
+      corrections: { consolidationNeeded: true },
+      consolidation: { mergedGroups: 0, rulesRemoved: 0 },
+      failedPhases: [],
+    });
+    await recordHistory(flow, "observer-consolidation", workflowId, null);
   });
 
   it("fails the fire without a retry or a row when the model doesn't resolve", {

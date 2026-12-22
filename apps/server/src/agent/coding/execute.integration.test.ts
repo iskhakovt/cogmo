@@ -438,6 +438,7 @@ describe("codingExecuteWorkflow", () => {
     expect(names(taskId)).toEqual([...RESUMED, "readHandOff", "notifyCodingStream"]);
     expect(argsOf(taskId, "readHandOff")).toEqual({ taskId, token: await token(), fixPass: 0 });
     expect(argsOf(taskId, "notifyCodingStream")).toMatchObject({ notice: "handed_off" });
+    await recordHistory(flow, "coding-task-execute-lost-hand-off", workflowId, null);
   });
 
   it.each([
