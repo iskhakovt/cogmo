@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { CodingStore } from "../../../agent/coding/store/index.js";
+import type { CodingStreamingRegistry } from "../../../agent/coding/streaming-registry.js";
 import {
   type CodingTaskFailureNoticeData,
   codingTaskFailureNotice,
@@ -6,6 +9,7 @@ import {
   skillsDeployOutcome,
 } from "../../../inngest/events.js";
 import { expectDefined } from "../../../test/assertions.js";
+import { codingTaskRow } from "../../../test/coding-fixtures.js";
 import {
   fakeRunInTx,
   mockAttachmentStore,
@@ -33,6 +37,13 @@ describe("telegramFunctions", () => {
             { id: "s-1", channelId: "tg-ch", platformAddress: "42", conversationId: "conv-1" },
           ]),
       });
+      const codingStore = mock<CodingStore>();
+      codingStore.getTask.mockResolvedValue(
+        codingTaskRow({
+          failureDetail: "ruff: E501",
+          worktreeAssignment: { type: "host-path", branch: "cogmo/abc12345", worktreePath: "/w" },
+        }),
+      );
       const ready = setup({
         channelId: "tg-ch",
         credentials: { token: "fake" },
@@ -41,6 +52,11 @@ describe("telegramFunctions", () => {
         inngest,
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
         ...(skillsDeploy && { skillsDeploy: { runInTx: fakeRunInTx, transportStore } }),
+        codingProgress: {
+          runInTx: fakeRunInTx,
+          codingStore,
+          streamingRegistry: mock<CodingStreamingRegistry>(),
+        },
       });
       return { inngest, ready };
     }
@@ -103,8 +119,6 @@ describe("telegramFunctions", () => {
             conversationId: "conv-1",
             taskId: "task-1",
             reason: "presubmit_refused",
-            detail: "ruff: E501",
-            branch: "cogmo/abc12345",
           },
         },
       });
