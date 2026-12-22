@@ -51,7 +51,10 @@ export type EgressListenerState =
 
 export interface EgressListener {
   state(): EgressListenerState;
-  /** Closes the proxy, gives the lock up, then says so. */
+  /**
+   * Closes the proxy, gives the lock up, then says so. The last waits for the
+   * database, so the caller bounds it.
+   */
   stop(): Promise<void>;
 }
 
