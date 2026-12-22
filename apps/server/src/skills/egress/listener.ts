@@ -1,8 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { ResultAsync } from "neverthrow";
+import { err, type Result, ResultAsync } from "neverthrow";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
-import type { ServeStore } from "../../serve/store/index.js";
+import type { EgressListenerFailure, ServeStore } from "../../serve/store/index.js";
+import { abortable } from "../../util/abortable.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { SkillEgressStore } from "../store/egress.js";
 import type { EgressCa, EgressProxy } from "./proxy.js";
@@ -27,10 +29,11 @@ export interface EgressListenerTiming {
 
 export interface EgressListenerDeps {
   lock: EgressProxyLock;
+  /** For the one write a process makes of its own row after it lost the lock. */
   runInTx: Transactor;
   serve: ServeStore;
   egress: Pick<SkillEgressStore, "failLostEgress">;
-  /** The CA to sign with, read once in this process's life. */
+  /** The CA to sign with, read once each time the lock is taken. */
   takeUpCa(): Promise<EgressCa>;
   start(ca: EgressCa): Promise<EgressProxy>;
   probe(port: number): Promise<boolean>;
@@ -43,7 +46,7 @@ export type EgressListenerState =
   | { kind: "waiting" }
   | { kind: "starting" }
   | { kind: "listening" }
-  | { kind: "failed"; failure: string }
+  | { kind: "failed"; failure: EgressListenerFailure }
   | { kind: "stopped" };
 
 export interface EgressListener {
@@ -52,76 +55,96 @@ export interface EgressListener {
   stop(): Promise<void>;
 }
 
+/** Why a listener that was up comes down. */
+type ListenerEnd =
+  | { kind: "stopping" }
+  /** The lock is another's to take, or another holder has marked this row `stopped`. */
+  | { kind: "displaced" }
+  | { kind: "dead" };
+
 /** Probes in a row a listener may miss: one can be lost to a full gate. */
 const PROBE_MISSES = 2;
 
 export function runEgressListener(deps: EgressListenerDeps): EgressListener {
-  const { runInTx, serve, timing } = deps;
+  const { serve, timing } = deps;
   const stopping = new AbortController();
   const { signal } = stopping;
   let state: EgressListenerState = { kind: "waiting" };
   let instance: string | null = null;
-  let ca: EgressCa | null = null;
 
   /** Resolves early when stopping. */
   const pause = (ms: number) => sleep(ms, undefined, { signal }).catch(() => undefined);
-
-  const start = async (): Promise<EgressProxy> => {
-    ca ??= await deps.takeUpCa();
-    return deps.start(ca);
-  };
 
   /** Until the listener has to come down, and why. */
   const watch = async (
     held: HeldProxyLock,
     proxy: EgressProxy,
     id: string,
-  ): Promise<"stopping" | "lock_lost" | "dead"> => {
+  ): Promise<ListenerEnd> => {
     let misses = 0;
+    const beat = async (): Promise<ListenerEnd | null> => {
+      if (!(await held.held())) return { kind: "displaced" };
+      misses = (await deps.probe(proxy.port)) ? 0 : misses + 1;
+      if (misses >= PROBE_MISSES) return { kind: "dead" };
+      // A heartbeat that cannot be written only ages the row, which fails closed.
+      const listening = await ResultAsync.fromPromise(
+        held.runInTx((tx) => serve.heartbeat(tx, id)),
+        loggableError,
+      );
+      if (listening.isErr()) {
+        log.warn({ err: listening.error }, "egress listener heartbeat failed");
+        return null;
+      }
+      return listening.value ? null : { kind: "displaced" };
+    };
     while (true) {
       await pause(timing.heartbeatMs);
-      if (signal.aborted) return "stopping";
-      if (!(await held.held())) return "lock_lost";
-      misses = (await deps.probe(proxy.port)) ? 0 : misses + 1;
-      if (misses >= PROBE_MISSES) return "dead";
-      // A missed heartbeat only ages the row, which fails closed.
-      await runInTx((tx) => serve.heartbeat(tx, id)).catch((e: unknown) => {
-        log.warn({ err: loggableError(e) }, "egress listener heartbeat failed");
+      const end = await abortable(beat(), signal).catch((e: unknown): ListenerEnd => {
+        if (signal.aborted) return { kind: "stopping" };
+        throw e;
       });
+      if (end !== null) return end;
     }
-  };
-
-  const fail = async (id: string, failure: string) => {
-    state = { kind: "failed", failure };
-    log.error({ failure }, "skills egress listener failed; retrying");
-    await runInTx((tx) => serve.listenerFailed(tx, id, failure));
   };
 
   /** Runs the listener for as long as the lock is held and nobody stops it. */
   const holding = async (held: HeldProxyLock) => {
-    const id = instance ?? (await runInTx((tx) => serve.insertInstance(tx)));
+    const id = instance ?? (await held.runInTx((tx) => serve.insertInstance(tx)));
     instance = id;
-    const lost = await runInTx((tx) => deps.egress.failLostEgress(tx));
+    const lost = await held.runInTx((tx) => deps.egress.failLostEgress(tx));
     if (lost > 0) log.warn({ lost }, "egress requests of an earlier process marked lost");
+    let ca: EgressCa | null = null;
     let backoffMs = timing.minBackoffMs;
-    const backOff = async () => {
+    /** Records the failure and waits; false when the row was no longer this holder's. */
+    const failed = async (failure: EgressListenerFailure): Promise<boolean> => {
+      state = { kind: "failed", failure };
+      const recorded = await held.runInTx((tx) => serve.listenerFailed(tx, id, failure));
       await pause(backoffMs);
       backoffMs = Math.min(backoffMs * 2, timing.maxBackoffMs);
+      return recorded;
+    };
+    const start = async (): Promise<Result<EgressProxy, EgressListenerFailure>> => {
+      const signing = await ResultAsync.fromPromise(
+        ca === null ? deps.takeUpCa() : Promise.resolve(ca),
+        (e) => because(e, "ca_unavailable"),
+      );
+      if (signing.isErr()) return err(signing.error);
+      ca = signing.value;
+      return ResultAsync.fromPromise(deps.start(ca), (e) => because(e, "start_failed"));
     };
     try {
-      while (!signal.aborted && (await held.held())) {
+      while (!signal.aborted) {
         state = { kind: "starting" };
-        await runInTx((tx) => serve.startListener(tx, id));
-        const started = await ResultAsync.fromPromise(start(), failureOf);
+        await held.runInTx((tx) => serve.startListener(tx, id));
+        const started = await start();
         if (started.isErr()) {
-          await fail(id, started.error);
-          await backOff();
-          continue;
+          if (await failed(started.error)) continue;
+          return;
         }
         const proxy = started.value;
-        let end: Awaited<ReturnType<typeof watch>>;
+        let end: ListenerEnd;
         try {
-          await runInTx((tx) => serve.listenerListening(tx, id));
+          if (!(await held.runInTx((tx) => serve.listenerListening(tx, id)))) return;
           state = { kind: "listening" };
           backoffMs = timing.minBackoffMs;
           log.info({ port: proxy.port }, "skills egress proxy listening");
@@ -129,18 +152,22 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
         } finally {
           await proxy.close();
         }
-        if (end !== "dead") return;
-        await fail(id, "probe_failed");
-        await backOff();
+        const goOn = await match(end)
+          .with({ kind: P.union("stopping", "displaced") }, async () => false)
+          .with({ kind: "dead" }, () => {
+            log.error("skills egress listener stopped answering; restarting it");
+            return failed("probe_failed");
+          })
+          .exhaustive();
+        if (!goOn) return;
       }
     } finally {
-      await runInTx((tx) => serve.listenerStopped(tx, id));
+      await deps.runInTx((tx) => serve.listenerStopped(tx, id));
     }
   };
 
   const running = (async () => {
     while (!signal.aborted) {
-      state = { kind: "waiting" };
       try {
         const held = await deps.lock.tryTake();
         if (held !== null) {
@@ -153,6 +180,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
       } catch (e) {
         log.error({ err: loggableError(e) }, "skills egress listener interrupted; trying again");
       }
+      state = { kind: "waiting" };
       await pause(timing.lockPollMs);
     }
     state = { kind: "stopped" };
@@ -167,8 +195,8 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
   };
 }
 
-/** What the heartbeat row says of a failed start: a code or a class, never the text. */
-function failureOf(e: unknown): string {
-  if (!(e instanceof Error)) return "unknown";
-  return "code" in e && typeof e.code === "string" ? e.code : e.name;
+/** `failure`, once what caused it is in the log. */
+function because(e: unknown, failure: EgressListenerFailure): EgressListenerFailure {
+  log.error({ err: loggableError(e), failure }, "skills egress listener failed; retrying");
+  return failure;
 }

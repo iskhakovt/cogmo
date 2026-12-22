@@ -1,5 +1,10 @@
+import { and, eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
 import type { Sql } from "postgres";
 import { single } from "../../db/helpers.js";
+import type { Database, Transaction, Transactor } from "../../db/index.js";
+import * as schema from "../../db/schemas.js";
+import { transactor } from "../../db/transactor.js";
 import { abortable } from "../../util/abortable.js";
 
 /**
@@ -9,12 +14,18 @@ import { abortable } from "../../util/abortable.js";
  */
 export const EGRESS_PROXY_LOCK_KEY = 427_070_811_505;
 
-/** Past this, a check of the lock counts as the lock lost. */
-const CHECK_TIMEOUT_MS = 10_000;
+/** Past this, the lock's connection counts as lost. */
+const ANSWER_TIMEOUT_MS = 10_000;
 
 export interface HeldProxyLock {
   /** Whether the lock is still this process's; false when that cannot be told. */
   held(): Promise<boolean>;
+  /**
+   * A transaction only the holder commits: it runs on the lock's own
+   * connection, whose loss frees the lock and aborts it. Throws once the
+   * lock is lost.
+   */
+  runInTx: Transactor;
   release(): Promise<void>;
 }
 
@@ -26,39 +37,60 @@ export interface EgressProxyLock {
 /**
  * The lock on a client of its own, which `connect` opens with one connection
  * that is never recycled: the lock lives and dies with that connection. The
- * client reconnects by itself, so `held` asks for the lock, not for an answer.
+ * client reconnects by itself, so each use asks for the lock, not for an
+ * answer.
  */
 export function egressProxyLock(connect: () => Sql): EgressProxyLock {
   return {
     tryTake: async () => {
       const session = connect();
-      const close = () => session.end({ timeout: 1 });
+      const release = () => session.end({ timeout: 1 });
       try {
         const { taken } = single(
-          await session<{ taken: boolean }[]>`
-            SELECT pg_try_advisory_lock(${EGRESS_PROXY_LOCK_KEY}) AS taken`,
+          await answered(session<{ taken: boolean }[]>`
+            SELECT pg_try_advisory_lock(${EGRESS_PROXY_LOCK_KEY}) AS taken`),
         );
         if (!taken) {
-          await close();
+          await release();
           return null;
         }
       } catch (e) {
-        await close();
+        await release();
         throw e;
       }
+      const db = drizzle({ client: session, schema });
+      const runInTx = transactor(db);
       return {
-        held: () =>
-          abortable(holds(session), AbortSignal.timeout(CHECK_TIMEOUT_MS)).catch(() => false),
-        release: close,
+        held: () => answered(holds(db)).catch(() => false),
+        runInTx: (use) =>
+          answered(
+            runInTx(async (tx) => {
+              if (!(await holds(tx))) throw new Error("the egress proxy lock was lost");
+              return use(tx);
+            }),
+          ),
+        release,
       };
     },
   };
 }
 
-async function holds(session: Sql): Promise<boolean> {
-  const rows = await session`
-    SELECT 1 FROM pg_locks
-    WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid() AND objsubid = 1
-      AND ((classid::bigint << 32) | objid::bigint) = ${EGRESS_PROXY_LOCK_KEY}`;
+function answered<T>(work: Promise<T>): Promise<T> {
+  return abortable(work, AbortSignal.timeout(ANSWER_TIMEOUT_MS));
+}
+
+async function holds(db: Database | Transaction): Promise<boolean> {
+  const rows = await db
+    .select({ pid: sql`pid` })
+    .from(sql`pg_locks`)
+    .where(
+      and(
+        eq(sql`locktype`, "advisory"),
+        sql`granted`,
+        sql`pid = pg_backend_pid()`,
+        eq(sql`objsubid`, 1),
+        eq(sql`((classid::bigint << 32) | objid::bigint)`, EGRESS_PROXY_LOCK_KEY),
+      ),
+    );
   return rows.length > 0;
 }

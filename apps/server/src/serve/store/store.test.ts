@@ -80,7 +80,7 @@ describe("DrizzleServeStore", () => {
 
   it("stops every other instance's listener when one starts", async () => {
     const [crashed, failed] = [await listening(), await listening()];
-    await tx((trx) => store.listenerFailed(trx, failed, "EADDRINUSE"));
+    await tx((trx) => store.listenerFailed(trx, failed, "start_failed"));
     const next = await instance();
     await tx((trx) => store.startListener(trx, next));
 
@@ -93,7 +93,7 @@ describe("DrizzleServeStore", () => {
     const id = await listening();
     expect(await tx((trx) => store.listenerFailed(trx, id, "probe_failed"))).toBe(true);
     expect(await rowOf(id)).toEqual({ state: "failed", failure: "probe_failed" });
-    expect(await tx((trx) => store.listenerFailed(trx, id, "again"))).toBe(false);
+    expect(await tx((trx) => store.listenerFailed(trx, id, "start_failed"))).toBe(false);
 
     await tx((trx) => store.startListener(trx, id));
     expect(await rowOf(id)).toEqual({ state: "starting", failure: null });
@@ -113,7 +113,10 @@ describe("DrizzleServeStore", () => {
 
     expectPgError(
       await rejected(
-        db.update(serveHeartbeats).set({ failure: "x" }).where(eq(serveHeartbeats.instanceId, id)),
+        db
+          .update(serveHeartbeats)
+          .set({ failure: "start_failed" })
+          .where(eq(serveHeartbeats.instanceId, id)),
       ),
       "23514",
       "chk_serve_heartbeats_failure",

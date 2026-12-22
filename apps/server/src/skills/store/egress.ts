@@ -45,6 +45,9 @@ export interface EgressCaGeneration {
   secretName: string;
 }
 
+/** What minting a generation came to. */
+export type CaInsert = ({ kind: "inserted" } & EgressCaGeneration) | { kind: "retiring_exists" };
+
 /** `skill_egress`, `egress_ca_generations`, and the runs the proxy admits. */
 export interface SkillEgressStore {
   /** Whether `runId` is `dispatched` and before its deadline, by the database's clock. */
@@ -68,10 +71,7 @@ export interface SkillEgressStore {
    * Refused while a `retiring` one exists. The caller holds the bootstrap
    * lock, so nobody else reads the same last generation.
    */
-  insertCa(
-    tx: Transaction,
-    secretNameOf: (generation: number) => string,
-  ): Promise<EgressCaGeneration | "retiring_exists">;
+  insertCa(tx: Transaction, secretNameOf: (generation: number) => string): Promise<CaInsert>;
   /** `retiring` → `retired`. */
   retireCa(tx: Transaction): Promise<void>;
 }
@@ -143,15 +143,12 @@ export class DrizzleSkillEgressStore implements SkillEgressStore {
     return row ?? null;
   }
 
-  async insertCa(
-    tx: Transaction,
-    secretNameOf: (generation: number) => string,
-  ): Promise<EgressCaGeneration | "retiring_exists"> {
+  async insertCa(tx: Transaction, secretNameOf: (generation: number) => string): Promise<CaInsert> {
     const retiring = await tx
       .select({ id: egressCaGenerations.id })
       .from(egressCaGenerations)
       .where(eq(egressCaGenerations.status, "retiring"));
-    if (retiring.length > 0) return "retiring_exists";
+    if (retiring.length > 0) return { kind: "retiring_exists" };
     const last = single(
       await tx
         .select({ generation: max(egressCaGenerations.generation) })
@@ -164,7 +161,7 @@ export class DrizzleSkillEgressStore implements SkillEgressStore {
     const generation = (last ?? 0) + 1;
     const inserted = { generation, secretName: secretNameOf(generation) };
     await tx.insert(egressCaGenerations).values({ ...inserted, status: "active" });
-    return inserted;
+    return { kind: "inserted", ...inserted };
   }
 
   async retireCa(tx: Transaction): Promise<void> {

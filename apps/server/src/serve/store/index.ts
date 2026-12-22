@@ -1,7 +1,9 @@
 import { and, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
-import { serveHeartbeats, serveInstances } from "./schema.js";
+import { type egressListenerFailure, serveHeartbeats, serveInstances } from "./schema.js";
+
+export type EgressListenerFailure = (typeof egressListenerFailure.enumValues)[number];
 
 /** Past this without a heartbeat, a `listening` row counts for nothing: three missed. */
 const HEARTBEAT_FRESH = sql.raw("interval '90 seconds'");
@@ -18,11 +20,15 @@ export interface ServeStore {
   /** `starting` → `listening`. Returns whether it moved. */
   listenerListening(tx: Transaction, instanceId: string): Promise<boolean>;
   /** `starting` or `listening` → `failed`. Returns whether it moved. */
-  listenerFailed(tx: Transaction, instanceId: string, failure: string): Promise<boolean>;
+  listenerFailed(
+    tx: Transaction,
+    instanceId: string,
+    failure: EgressListenerFailure,
+  ): Promise<boolean>;
   /** Any → `stopped`. */
   listenerStopped(tx: Transaction, instanceId: string): Promise<void>;
-  /** The same state, still held. */
-  heartbeat(tx: Transaction, instanceId: string): Promise<void>;
+  /** Still `listening`. Returns false when the row says otherwise. */
+  heartbeat(tx: Transaction, instanceId: string): Promise<boolean>;
 
   /** The heartbeat row of a listener that is up, or null when none is. */
   getLiveListener(tx: Transaction): Promise<{ id: string } | null>;
@@ -69,7 +75,11 @@ export class DrizzleServeStore implements ServeStore {
     return moved.length > 0;
   }
 
-  async listenerFailed(tx: Transaction, instanceId: string, failure: string): Promise<boolean> {
+  async listenerFailed(
+    tx: Transaction,
+    instanceId: string,
+    failure: EgressListenerFailure,
+  ): Promise<boolean> {
     const moved = await tx
       .update(serveHeartbeats)
       .set({ egressListener: "failed", failure, heartbeatAt: sql`now()` })
@@ -90,11 +100,18 @@ export class DrizzleServeStore implements ServeStore {
       .where(eq(serveHeartbeats.instanceId, instanceId));
   }
 
-  async heartbeat(tx: Transaction, instanceId: string): Promise<void> {
-    await tx
+  async heartbeat(tx: Transaction, instanceId: string): Promise<boolean> {
+    const beat = await tx
       .update(serveHeartbeats)
       .set({ heartbeatAt: sql`now()` })
-      .where(eq(serveHeartbeats.instanceId, instanceId));
+      .where(
+        and(
+          eq(serveHeartbeats.instanceId, instanceId),
+          eq(serveHeartbeats.egressListener, "listening"),
+        ),
+      )
+      .returning({ id: serveHeartbeats.id });
+    return beat.length > 0;
   }
 
   async getLiveListener(tx: Transaction): Promise<{ id: string } | null> {

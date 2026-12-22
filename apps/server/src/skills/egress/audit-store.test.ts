@@ -9,12 +9,13 @@ const subject = { class: "run", runId: "r1" } as const;
 const target = { method: "POST", origin: "https://api.test", path: "/key/send" };
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 
-function setup() {
+function setup(inTx: Transactor = runInTx) {
   const store = mock<SkillEgressStore>();
   store.beginEgress.mockResolvedValue("row");
   const issued = new IssuedSecrets();
+  issued.open("r1");
   issued.issue("r1", "key");
-  return { store, audit: createEgressAudit({ runInTx, store, issued }) };
+  return { store, issued, audit: createEgressAudit({ runInTx: inTx, store, issued }) };
 }
 
 const row = (requestBytes: number) => ({
@@ -32,6 +33,28 @@ describe("createEgressAudit", () => {
 
     expect(await audit.begin({ subject, target, requestBytes: 4 })).toBe("row");
     expect(store.beginEgress).toHaveBeenCalledWith(expect.anything(), row(4));
+  });
+
+  it("redacts by what the run holds at the call, though its transaction starts after it ended", async () => {
+    const free = Promise.withResolvers<void>();
+    const { store, issued, audit } = setup(async (cb) => {
+      await free.promise;
+      return runInTx(cb);
+    });
+    const writes = [
+      audit.begin({ subject, target, requestBytes: 0 }),
+      audit.refused({ subject, target, reason: "host_not_allowed" }),
+      audit.shadowed({ subject, target }),
+    ];
+    issued.close("r1");
+    free.resolve();
+    await Promise.all(writes);
+
+    expect(store.beginEgress).toHaveBeenCalledWith(expect.anything(), row(0));
+    expect(store.insertEndedEgress.mock.calls.map(([, written]) => written)).toEqual([
+      row(0),
+      row(0),
+    ]);
   });
 
   it("completes a row with how the request ended", async () => {

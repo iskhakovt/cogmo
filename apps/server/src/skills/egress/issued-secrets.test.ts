@@ -3,9 +3,13 @@ import { IssuedSecrets } from "./issued-secrets.js";
 
 function redact(path: string, ...values: string[]): string {
   const issued = new IssuedSecrets();
+  issued.open("run");
   for (const value of values) issued.issue("run", value);
   return issued.redact("run", path);
 }
+
+/** The path a URL gives `value` written into it. */
+const pathOf = (value: string) => new URL(`https://api.test/${value}`).pathname;
 
 describe("IssuedSecrets", () => {
   it.each([
@@ -23,22 +27,46 @@ describe("IssuedSecrets", () => {
     expect(redact("/a/été/b", "été")).toBe("/a/{{raw}}/b");
   });
 
-  it("leaves nothing of a value that contains another", () => {
+  it.each(["abc%41xyz", "41xyz%", "a\\b", "a b", "%", "a%2Fb"])(
+    "redacts %s, which reads like an escape or changes in a URL, written raw and encoded",
+    (value) => {
+      expect(redact(pathOf(value), value)).toBe("/{{raw}}");
+      expect(redact(`/${encodeURIComponent(value)}`, value)).toBe("/{{raw}}");
+    },
+  );
+
+  it("redacts a value that starts inside an escape of the path", () => {
+    expect(redact("/%41xyz", "41xyz")).toBe("/%{{raw}}");
+  });
+
+  it("leaves nothing of a value that contains or overlaps another", () => {
     expect(redact("/abcdef", "abc", "abcdef")).toBe("/{{raw}}");
+    expect(redact("/abcdef", "abcd", "cdef")).toBe("/{{raw}}");
+    expect(redact("/ababa", "aba")).toBe("/{{raw}}");
   });
 
   it("keeps a path with a malformed escape", () => {
     expect(redact("/100%/12:ab", "12:ab")).toBe("/100%/{{raw}}");
   });
 
-  it("redacts only the run's own values, until it is forgotten", () => {
-    const issued = new IssuedSecrets();
-    issued.issue("run", "key");
-    issued.issue("run", "");
+  it("takes time in proportion to the path, however often a value repeats", () => {
+    const started = performance.now();
 
-    expect(issued.redact("other", "/key")).toBe("/key");
-    expect(issued.redact("run", "/key")).toBe("/{{raw}}");
-    issued.forget("run");
+    expect(redact(`/${"k".repeat(60_000)}`, "k")).toBe("/{{raw}}");
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("gives no path for a run that is not open here, before it opens and once it closed", () => {
+    const issued = new IssuedSecrets();
+    expect(issued.redact("run", "/key")).toBe("");
+    expect(() => issued.issue("run", "key")).toThrow("not open");
+
+    issued.open("run");
+    issued.issue("run", "");
     expect(issued.redact("run", "/key")).toBe("/key");
+    issued.issue("run", "key");
+    expect(issued.redact("run", "/key")).toBe("/{{raw}}");
+    issued.close("run");
+    expect(issued.redact("run", "/key")).toBe("");
   });
 });

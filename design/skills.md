@@ -2075,9 +2075,9 @@ One enforcement point for every byte a skill sends off the machine: a token-inje
   |-|-|-|-|
   | insert, or any → `starting` | the proxy holder, after the `pending` sweep, with no listener of its own up | holds the proxy lock | the row for its serve instance id, `heartbeat_at`; every other instance's row not `stopped` marked `stopped`, since the lock admits one holder |
   | `starting` → `listening` | the listener and the pin tunnel both bound | `egress_listener = 'starting'` | `heartbeat_at` |
-  | `starting`, `listening` → `failed` | a bind that fails, or two heartbeats in a row whose probe of the listener goes unanswered; retried after a backoff doubling from 5 s to 5 min | the status read | `failure`, `heartbeat_at`; the owner told on the first |
-    | any → `stopped` | shutdown, or the proxy lock lost | the status read | `heartbeat_at` |
-  | heartbeat (same state) | every 30 s | the row's instance is this process | `heartbeat_at = now()` |
+  | `starting`, `listening` → `failed` | a bind that fails, or a CA that cannot be read, or two heartbeats in a row whose probe of the listener goes unanswered; retried after a backoff doubling from 5 s to 5 min | the status read | `failure` (`egress_listener_failure`: `ca_unavailable`, `start_failed`, `probe_failed`), `heartbeat_at`; the owner told on the first |
+  | any → `stopped` | shutdown, or the proxy lock lost | the row's instance is this process | `heartbeat_at` |
+  | heartbeat (same state) | every 30 s | `egress_listener = 'listening'` on this process's row; finding it otherwise, the holder gives the lock up and takes it again | `heartbeat_at = now()` |
 
   | Failure mode | State left | Why it is safe, or the residual |
   |-|-|-|
@@ -2122,6 +2122,7 @@ created, mounted, in use ──creating process dies──▶ orphaned ──rec
 | Two serves at once | one listener | the second tries until the first releases; between the release and its listener's bind, `egressListener` is false. **Residual:** register in that gap classifies `network:` skills as no listener allows |
 | The holder dies mid-request | the request's row `pending`; the lock released with the connection | the next holder's sweep marks the row `failed: process_lost` before its listener starts |
 | The holder's lock connection drops while the process lives | the lock released at once; the holder learns of it only when it next uses that connection | the holder asks on every 30 s heartbeat whether its connection still holds the lock and, finding it gone or no answer, stops its listener (`stopped`) and takes the lock again before restarting it. **Residual:** for up to one heartbeat interval a waiting serve can take the lock, sweep `pending` rows the old holder is still completing, and run a second listener |
+| A holder that lost the lock writes late | nothing written | every write a holder makes of the proxy's shared state (the sweep, the listener's transitions, the heartbeat) commits on the lock's own connection, after that transaction checked the lock: losing the connection aborts it. Only the row's own `stopped`, which names no other process, is written outside it |
 
 **Per-run identity.** No credential, no egress.
 
@@ -2159,20 +2160,20 @@ Before S10 the verify classes admit only a draftless register's phase row (below
 
 A verify sample call has no run: its recording `ctx` ([Verify stage](#verify-stage)) answers `ctx.secrets.get` with a fixed placeholder, so the placeholder needs no `runId`.
 
-**TLS.** The proxy terminates TLS for `CONNECT` with a Cogmo CA, minted at the listener's first start (`generateCACertificate`), kept in the secrets store under an `egress-ca/` name `ctx.secrets.get` refuses, and hands to mockttp as its `https` key and certificate.
+**TLS.** The proxy terminates TLS for `CONNECT` with a Cogmo CA, minted at the listener's first start (`generateCACertificate`), kept in the secrets store under an `egress-ca/` name `ctx.secrets.get` refuses, and handed to mockttp as its `https` key and certificate.
 
 - The skills image is public, so the CA cannot be baked into it. Each worker gets the system bundle plus the CA as a read-only mount, with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` pointing at it, which httpx and requests both honour.
 - mockttp mints a leaf certificate per host on first use and caches it, in a bounded LRU (One path → The gate).
 - Upstream, the proxy sends the hostname as SNI and verifies the destination's real certificate against that hostname and Node's root store.
 - A client that pins its own CA fails closed, as it should.
 
-**CA rotation** `[proposed]`, S6's. The unit is a CA generation: an `egress_ca_generations` row with an `egress_ca_status` (`active | retiring | retired`; at most one `active` and one `retiring`), and its key and certificate in a secrets row. mockttp signs with the generation that was `active` when the listener started. A worker or session mounts a bundle of the system roots plus every generation not `retired`, written to a new file per set of generations, so earlier mounts keep theirs.
+**CA rotation** `[proposed]`, S6's. The unit is a CA generation: an `egress_ca_generations` row with an `egress_ca_status` (`active | retiring | retired`; at most one `active` and one `retiring`), and its key and certificate in a secrets row. mockttp signs with the generation that was `active` when its holder took the proxy lock. A worker or session mounts a bundle of the system roots plus every generation not `retired`, written to a new file per set of generations, so earlier mounts keep theirs.
 
 | Transition | Guard | Writes |
 |-|-|-|
 | none → `active` | the listener's first start, holding the bootstrap lock ([setup.md → Concurrent runs](setup.md#concurrent-runs)) before its transaction; no generation exists | generation 1 and its secret, in one transaction |
 | `active` → `retiring`, and a new generation → `active` | `cogmo skills rotate-egress-ca`; no `retiring` row | the new generation, its secret and the old row's status, in one transaction |
-| `retiring` → `retired` | the first listener start of a `cogmo serve`, under the same lock | the status |
+| `retiring` → `retired` | a listener's first start after its holder took the proxy lock, under the same lock | the status |
 
 A rotation takes effect at the next `cogmo serve` start, which the command says. Until then the listener signs with the old CA, and a worker started meanwhile trusts both. The restart's shutdown drains the pool and the verify sessions under the serve shutdown bounds, and the new process starts on the new key with an empty leaf cache and only new workers.
 
@@ -2182,6 +2183,7 @@ A rotation takes effect at the next `cogmo serve` start, which the command says.
 | The command fails before its commit | unchanged | one transaction |
 | `cogmo serve` crashes after the commit | new `active`, old `retiring` | the next boot completes the rotation, as a planned restart does |
 | A boot crashes after retiring the old row, before the listener starts | old `retired` | the next boot starts the listener on `active`; nothing still running trusts only the old CA |
+| A serve that waited for the proxy lock takes over after a rotation, or takes the lock again after losing it | the new CA signs, the old one is `retired` | its container workers from before trust only the generations of their own start, so their TLS egress fails closed. S7, which mounts the bundle, recycles a worker whose bundle lacks the active generation |
 | A second rotation before the restart | refused | its guard: a `retiring` row exists |
 | The master key rotates | each generation's secret re-encrypted with the rest | [infrastructure.md → Master-key rotation](infrastructure.md#master-key-rotation-proposed) |
 
@@ -2230,7 +2232,7 @@ The credential rides in mockttp's metadata channel: `Proxy-Authorization: Basic 
 | The write-back fails | the request refused | the new refresh token is lost as above; using the access token without storing its pair would only hide the loss until it expires |
 | The secret is updated mid-run | the next request refreshes from the new value | the cache key includes the row's nonce |
 
-**Audit.** Every proxied request writes one `skill_egress` row: its subject, exactly one of `run_id` (`run` and `populate`), `draft_round_id` (verify and review classes inside a draft) or `register_session_id` (verify classes for a register outside a draft), and `credential_class`; `method`, `origin`, `path` (never the query string; a `path` binding's segment as its template), request and response bytes, `status`, `outcome` (`pending | forwarded | shadowed | denied | failed`), `failure_reason` (`skill_egress_failure_reason`, set iff `denied` or `failed`: `host_not_allowed`, `blocked_address`, `credential_revoked`, `credential_unavailable`, `not_http`, `too_large`, `over_limit`, `timeout`, `upstream_error`, `client_aborted`, `process_lost`), and `bindings` (`EgressBindingsSchema`: each secret name with `substituted` or `misuse`). A forwarded request's row is inserted `pending` before the request is forwarded, and a refused or shadowed one's at its outcome. Completion is `UPDATE … WHERE id = $1 AND outcome = 'pending'`, to `forwarded`, `failed`, or `denied` when the tunnel refuses the address, so a second event for one request matches no row; it reads mockttp's `response` and `abort` events and the gate's view of a broken response: the status from the event, response bytes and a cut connection's reason from the request's ticket; `client_aborted` when the client's connection went first; a request whose insert fails is refused, failing closed as `secrets.get` does. A `ctx.http` call gets its row from the proxy like any other request. Only a request with no valid credential has no subject; it is logged, not stored. Once it holds the proxy lock (Proxy holder, below) and before the listener starts, serve marks every row still `pending` `failed: process_lost`: the lock admits one holder, so those rows belong to a holder that is gone. Observability's totals count only completed rows.
+**Audit.** Every proxied request writes one `skill_egress` row: its subject, exactly one of `run_id` (`run` and `populate`), `draft_round_id` (verify and review classes inside a draft) or `register_session_id` (verify classes for a register outside a draft), and `credential_class`; `method`, `origin`, `path` (never the query string; a `path` binding's segment as its template; `{{raw}}` for a value `ctx.secrets.get` issued to the run; empty when the run is not in flight in the proxy's own process, which then cannot tell what it was issued), request and response bytes, `status`, `outcome` (`pending | forwarded | shadowed | denied | failed`), `failure_reason` (`skill_egress_failure_reason`, set iff `denied` or `failed`: `host_not_allowed`, `blocked_address`, `credential_revoked`, `credential_unavailable`, `not_http`, `too_large`, `over_limit`, `timeout`, `upstream_error`, `client_aborted`, `process_lost`), and `bindings` (`EgressBindingsSchema`: each secret name with `substituted` or `misuse`). A forwarded request's row is inserted `pending` before the request is forwarded, and a refused or shadowed one's at its outcome. Completion is `UPDATE … WHERE id = $1 AND outcome = 'pending'`, to `forwarded`, `failed`, or `denied` when the tunnel refuses the address, so a second event for one request matches no row; it reads mockttp's `response` and `abort` events and the gate's view of a broken response: the status from the event, response bytes and a cut connection's reason from the request's ticket; `client_aborted` when the client's connection went first; a request whose insert fails is refused, failing closed as `secrets.get` does. A `ctx.http` call gets its row from the proxy like any other request. Only a request with no valid credential has no subject; it is logged, not stored. Once it holds the proxy lock (Proxy holder, below) and before the listener starts, serve marks every row still `pending` `failed: process_lost`: the lock admits one holder, so those rows belong to a holder that is gone. Observability's totals count only completed rows.
 
 **Credential lifecycle.** A credential has no state of its own; its liveness is read from durable state on each request (Per-run identity). A `populate` credential is live while its run is at `started`, a `run` credential while it is at `dispatched`. A verify credential inside a draft is live while the draft is in the state, and the attempt in the phase and generation, the credential names. A draftless register's verify credential is live while its phase row is at the credential's phase and before `expires_at`. The proxy holds nothing it can't read again.
 
@@ -2529,6 +2531,7 @@ CREATE TYPE skill_egress_failure_reason AS ENUM ('host_not_allowed', 'blocked_ad
   'credential_unavailable', 'not_http', 'too_large', 'over_limit', 'timeout', 'upstream_error', 'client_aborted', 'process_lost');
 CREATE TYPE skill_register_phase AS ENUM ('register_install', 'register_code', 'done');
 CREATE TYPE egress_listener_status AS ENUM ('starting', 'listening', 'failed', 'stopped');
+CREATE TYPE egress_listener_failure AS ENUM ('ca_unavailable', 'start_failed', 'probe_failed');
 CREATE TYPE egress_ca_status AS ENUM ('active', 'retiring', 'retired');
 CREATE TYPE calibration_run_status AS ENUM ('running', 'passed', 'stale', 'failed');
 CREATE TYPE calibration_failure_reason AS ENUM ('below_floor', 'step_error', 'lost');
@@ -2639,7 +2642,7 @@ serve_heartbeats (
   instance_id     UUID NOT NULL UNIQUE REFERENCES serve_instances(id),  -- the serve instance; cogmo_instances, which exists only on the
                                          -- local-docker backend, references serve_instances too (sandbox.md → Data Model)
   egress_listener egress_listener_status NOT NULL,   -- transitions in Egress proxy → One path → Listener state
-  failure         TEXT,                  -- nullable: the bind or listener error; set iff egress_listener = 'failed' (CHECK)
+  failure         egress_listener_failure,  -- nullable: why it failed; set iff egress_listener = 'failed' (CHECK)
   heartbeat_at    TIMESTAMPTZ NOT NULL,  -- the database's now() at each transition and every 30 s; egressListener needs it within 90 s
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 )

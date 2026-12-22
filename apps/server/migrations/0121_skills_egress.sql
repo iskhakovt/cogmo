@@ -1,3 +1,4 @@
+CREATE TYPE "public"."egress_listener_failure" AS ENUM('ca_unavailable', 'start_failed', 'probe_failed');--> statement-breakpoint
 CREATE TYPE "public"."egress_listener_status" AS ENUM('starting', 'listening', 'failed', 'stopped');--> statement-breakpoint
 CREATE TYPE "public"."egress_ca_status" AS ENUM('active', 'retiring', 'retired');--> statement-breakpoint
 CREATE TYPE "public"."skill_egress_class" AS ENUM('run');--> statement-breakpoint
@@ -7,7 +8,7 @@ CREATE TABLE "serve_heartbeats" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7() NOT NULL,
 	"instance_id" uuid NOT NULL,
 	"egress_listener" "egress_listener_status" NOT NULL,
-	"failure" text,
+	"failure" "egress_listener_failure",
 	"heartbeat_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "serve_heartbeats_instance_id_unique" UNIQUE("instance_id"),

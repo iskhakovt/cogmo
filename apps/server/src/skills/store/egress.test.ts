@@ -215,13 +215,13 @@ describe("egress_ca_generations", () => {
 
   it("numbers generations and keeps one active and one retiring", async () => {
     expect(await tx((trx) => store.getActiveCa(trx))).toBeNull();
-    expect(await insert()).toEqual({ generation: 1, secretName: "ca/1" });
-    expect(await insert()).toEqual({ generation: 2, secretName: "ca/2" });
+    expect(await insert()).toEqual({ kind: "inserted", generation: 1, secretName: "ca/1" });
+    expect(await insert()).toEqual({ kind: "inserted", generation: 2, secretName: "ca/2" });
     expect(await statuses()).toEqual(["1 retiring", "2 active"]);
-    expect(await insert()).toBe("retiring_exists");
+    expect(await insert()).toEqual({ kind: "retiring_exists" });
 
     await tx((trx) => store.retireCa(trx));
-    expect(await insert()).toEqual({ generation: 3, secretName: "ca/3" });
+    expect(await insert()).toEqual({ kind: "inserted", generation: 3, secretName: "ca/3" });
     expect(await statuses()).toEqual(["1 retired", "2 retiring", "3 active"]);
     expect(await tx((trx) => store.getActiveCa(trx))).toEqual({
       generation: 3,

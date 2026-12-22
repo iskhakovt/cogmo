@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, pgEnum, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { check, pgEnum, pgTable, timestamp, uuid } from "drizzle-orm/pg-core";
 import { pk, ts } from "../../db/helpers.js";
 
 /**
@@ -11,6 +11,13 @@ export const egressListenerStatus = pgEnum("egress_listener_status", [
   "listening",
   "failed",
   "stopped",
+]);
+
+/** Why a listener is `failed`. */
+export const egressListenerFailure = pgEnum("egress_listener_failure", [
+  "ca_unavailable",
+  "start_failed",
+  "probe_failed",
 ]);
 
 /**
@@ -32,8 +39,8 @@ export const serveHeartbeats = pgTable(
       .unique()
       .references(() => serveInstances.id),
     egressListener: egressListenerStatus("egress_listener").notNull(),
-    /** Why the listener failed, as an error code; set iff it did. */
-    failure: text("failure"),
+    /** Why the listener failed; set iff it did. */
+    failure: egressListenerFailure("failure"),
     /** The database's clock, at each transition and heartbeat. */
     heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull(),
     createdAt: ts(),

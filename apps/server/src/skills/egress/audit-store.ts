@@ -27,25 +27,31 @@ export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): 
     path: issued.redact(runId, target.path),
     requestBytes,
   });
+  // Each row is built before its transaction, which may start after the run ended.
   return {
-    begin: ({ subject, target, requestBytes }) =>
-      runInTx((tx) => store.beginEgress(tx, rowOf(subject, target, requestBytes))),
+    begin: ({ subject, target, requestBytes }) => {
+      const row = rowOf(subject, target, requestBytes);
+      return runInTx((tx) => store.beginEgress(tx, row));
+    },
     complete: async (rowId, completion) => {
       await runInTx((tx) => store.completeEgress(tx, rowId, endOf(completion)));
     },
-    refused: ({ subject, target, reason }) =>
-      runInTx((tx) =>
-        store.insertEndedEgress(tx, rowOf(subject, target, 0), {
+    refused: ({ subject, target, reason }) => {
+      const row = rowOf(subject, target, 0);
+      return runInTx((tx) =>
+        store.insertEndedEgress(tx, row, {
           outcome: "denied",
           failureReason: reason,
           status: null,
           responseBytes: 0,
         }),
-      ),
+      );
+    },
     shadowed: ({ subject, target }) => {
       const { statusCode, body } = shadowReply();
+      const row = rowOf(subject, target, 0);
       return runInTx((tx) =>
-        store.insertEndedEgress(tx, rowOf(subject, target, 0), {
+        store.insertEndedEgress(tx, row, {
           outcome: "shadowed",
           status: statusCode,
           responseBytes: Buffer.byteLength(body),

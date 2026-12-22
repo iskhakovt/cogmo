@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
+import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { ServeStore } from "../../serve/store/index.js";
 import { type EgressListener, type EgressListenerDeps, runEgressListener } from "./listener.js";
@@ -7,6 +7,8 @@ import type { EgressProxy } from "./proxy.js";
 import type { HeldProxyLock } from "./proxy-lock.js";
 
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
+
+type ServeStoreMock = MockProxy<ServeStore>;
 
 let listener: EgressListener | null = null;
 
@@ -25,7 +27,14 @@ function run(over: Partial<EgressListenerDeps> = {}) {
       return value;
     };
   const world = { held: true, probe: true };
-  const held: HeldProxyLock = { held: async () => world.held, release: say("release", undefined) };
+  const held: HeldProxyLock = {
+    held: async () => world.held,
+    runInTx: async (cb) => {
+      if (!world.held) throw new Error("the egress proxy lock was lost");
+      return runInTx(cb);
+    },
+    release: say("release", undefined),
+  };
   const serve = mock<ServeStore>();
   serve.insertInstance.mockImplementation(say("instance", "me"));
   serve.startListener.mockImplementation(say("starting", undefined));
@@ -35,7 +44,7 @@ function run(over: Partial<EgressListenerDeps> = {}) {
     return true;
   });
   serve.listenerStopped.mockImplementation(say("stopped", undefined));
-  serve.heartbeat.mockResolvedValue(undefined);
+  serve.heartbeat.mockResolvedValue(true);
   const proxy: EgressProxy = { port: 1, close: say("close", undefined) };
   const deps: EgressListenerDeps = {
     lock: { tryTake: vi.fn(async () => held) },
@@ -52,6 +61,9 @@ function run(over: Partial<EgressListenerDeps> = {}) {
   listener = started;
   return { journal, world, deps, serve, listener: started };
 }
+
+/** Never takes the lock a second time. */
+const ONE_HOLD = { lockPollMs: 60_000, heartbeatMs: 5, minBackoffMs: 5, maxBackoffMs: 20 };
 
 const UP = ["instance", "sweep", "starting", "ca", "start", "listening"];
 
@@ -75,7 +87,11 @@ describe("runEgressListener", () => {
 
   it("touches nothing while another process holds the lock, and takes over after", async () => {
     const free = { yet: false };
-    const held: HeldProxyLock = { held: async () => true, release: async () => undefined };
+    const held: HeldProxyLock = {
+      held: async () => true,
+      runInTx,
+      release: async () => undefined,
+    };
     const tryTake = vi.fn(async () => (free.yet ? held : null));
     const { journal, listener: up } = run({ lock: { tryTake } });
     await vi.waitFor(() => expect(tryTake.mock.calls.length).toBeGreaterThan(2));
@@ -97,10 +113,11 @@ describe("runEgressListener", () => {
     world.held = true;
     await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
     expect(deps.start).toHaveBeenCalledTimes(2);
-    expect(deps.takeUpCa).toHaveBeenCalledTimes(1);
+    // Another holder may have retired the generation read before.
+    expect(deps.takeUpCa).toHaveBeenCalledTimes(2);
   });
 
-  it("publishes a failed bind by its code, and retries", async () => {
+  it("publishes a failed start, and retries with the CA it read", async () => {
     const taken = Object.assign(new Error("listen 127.0.0.1:1"), { code: "EADDRINUSE" });
     const start = vi
       .fn<EgressListenerDeps["start"]>()
@@ -114,7 +131,7 @@ describe("runEgressListener", () => {
       "sweep",
       "starting",
       "ca",
-      "failed EADDRINUSE",
+      "failed start_failed",
       "starting",
       "listening",
     ]);
@@ -133,7 +150,7 @@ describe("runEgressListener", () => {
     await vi.waitFor(() => expect(at.length).toBeGreaterThan(4));
     const waits = at.slice(1).map((t, i) => t - (at[i] ?? 0));
 
-    expect(up.state()).toEqual({ kind: "failed", failure: "Error" });
+    expect(up.state()).toEqual({ kind: "failed", failure: "start_failed" });
     // `setTimeout` may fire up to a millisecond early.
     for (const [i, least] of [20, 40, 80, 80].entries()) {
       expect(waits[i]).toBeGreaterThanOrEqual(least - 1);
@@ -171,11 +188,68 @@ describe("runEgressListener", () => {
   it("keeps listening through a heartbeat that cannot be written", async () => {
     const serve = mock<ServeStore>();
     serve.insertInstance.mockResolvedValue("me");
+    serve.startListener.mockResolvedValue();
+    serve.listenerListening.mockResolvedValue(true);
+    serve.listenerStopped.mockResolvedValue();
     serve.heartbeat.mockRejectedValue(new Error("database down"));
     const { deps, listener: up } = run({ serve });
     await vi.waitFor(() => expect(serve.heartbeat.mock.calls.length).toBeGreaterThan(2));
 
     expect(up.state()).toEqual({ kind: "listening" });
     expect(deps.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("publishes a CA it cannot read, and reads it again", async () => {
+    const takeUpCa = vi
+      .fn<EgressListenerDeps["takeUpCa"]>()
+      .mockRejectedValueOnce(new Error("no secret"))
+      .mockResolvedValue({ key: "k", cert: "c" });
+    const { journal, listener: up } = run({ takeUpCa });
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+
+    expect(journal).toContain("failed ca_unavailable");
+    expect(takeUpCa).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["before it is up", (serve: ServeStoreMock) => serve.listenerListening],
+    ["while it is up", (serve: ServeStoreMock) => serve.heartbeat],
+  ])("gives the lock up when its row is another holder's %s", async (_when, moved) => {
+    const { journal, listener: up, serve } = run({ timing: ONE_HOLD });
+    moved(serve).mockResolvedValueOnce(false);
+    await vi.waitFor(() => expect(journal).toContain("release"));
+
+    expect(journal.slice(-3)).toEqual(["close", "stopped", "release"]);
+    await vi.waitFor(() => expect(up.state()).toEqual({ kind: "waiting" }));
+  });
+
+  it("gives the lock up when a failure is recorded on another holder's row", async () => {
+    const start = vi.fn<EgressListenerDeps["start"]>().mockRejectedValue(new Error("no"));
+    const { journal, serve } = run({ start, timing: ONE_HOLD });
+    serve.listenerFailed.mockResolvedValue(false);
+    await vi.waitFor(() => expect(journal).toContain("release"));
+
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes as the holder, but for its own row's end", async () => {
+    const lost: Transactor = async () => {
+      throw new Error("the egress proxy lock was lost");
+    };
+    const release = vi.fn(async () => undefined);
+    const held: HeldProxyLock = { held: async () => true, runInTx: lost, release };
+    const { journal } = run({ lock: { tryTake: async () => held } });
+    await vi.waitFor(() => expect(release).toHaveBeenCalled());
+
+    expect(journal).toEqual([]);
+  });
+
+  it("stops while the database does not answer a heartbeat", async () => {
+    const { journal, listener: up, serve } = run();
+    serve.heartbeat.mockReturnValue(new Promise(() => {}));
+    await vi.waitFor(() => expect(serve.heartbeat).toHaveBeenCalled());
+    await up.stop();
+
+    expect(journal).toEqual([...UP, "close", "stopped", "release"]);
   });
 });

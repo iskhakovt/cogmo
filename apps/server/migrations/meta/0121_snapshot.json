@@ -1,5 +1,5 @@
 {
-  "id": "6f085ab1-7298-426b-b90d-6d475f84d482",
+  "id": "ab1dbde3-5b10-43fc-a08f-c2652d98db67",
   "prevId": "d1e248c9-3782-48dd-af92-f2f770f7c328",
   "version": "7",
   "dialect": "postgresql",
@@ -4523,7 +4523,8 @@
         },
         "failure": {
           "name": "failure",
-          "type": "text",
+          "type": "egress_listener_failure",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": false
         },
@@ -7231,6 +7232,11 @@
       "name": "volume_status",
       "schema": "public",
       "values": ["created", "reaped"]
+    },
+    "public.egress_listener_failure": {
+      "name": "egress_listener_failure",
+      "schema": "public",
+      "values": ["ca_unavailable", "start_failed", "probe_failed"]
     },
     "public.egress_listener_status": {
       "name": "egress_listener_status",

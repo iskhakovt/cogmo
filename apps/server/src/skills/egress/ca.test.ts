@@ -1,18 +1,15 @@
 import { X509Certificate } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import type { BootstrapLock } from "../../db/bootstrap-lock.js";
 import type { Database, Transactor } from "../../db/index.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../../secrets/encryption.js";
-import { DrizzleSecretsStore } from "../../secrets/store/index.js";
+import { DrizzleSecretsStore, type SecretsStore } from "../../secrets/store/index.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleSkillEgressStore } from "../store/egress.js";
-import {
-  type EgressCaDeps,
-  generateEgressCa,
-  isEgressCaSecret,
-  rotateEgressCa,
-  takeUpEgressCa,
-} from "./ca.js";
+import { type EgressCaDeps, generateEgressCa, isEgressCaSecret } from "./ca.js";
+import { rotateEgressCa } from "./rotate-egress-ca.js";
+import { takeUpEgressCa } from "./take-up-egress-ca.js";
 
 let db: Database;
 let close: () => Promise<void>;
@@ -73,11 +70,10 @@ describe("the egress ca", () => {
 
   it("does not start without the active generation's key", async () => {
     await takeUpEgressCa(deps);
-    const secretsStore = { ...deps.secretsStore, getSecret: async () => undefined };
+    const secretsStore = mock<SecretsStore>();
+    secretsStore.getSecret.mockResolvedValue(undefined);
 
-    await expect(takeUpEgressCa({ ...deps, secretsStore } as EgressCaDeps)).rejects.toThrow(
-      "egress-ca/1",
-    );
+    await expect(takeUpEgressCa({ ...deps, secretsStore })).rejects.toThrow("egress-ca/1");
   });
 
   it("keeps its key under names skills are refused", async () => {

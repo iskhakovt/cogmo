@@ -2,6 +2,7 @@
 
 import postgres from "postgres";
 import { afterAll, describe, expect, it } from "vitest";
+import { DrizzleServeStore } from "../../serve/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import { EGRESS_PROXY_LOCK_KEY, egressProxyLock } from "./proxy-lock.js";
@@ -43,5 +44,23 @@ describe("egressProxyLock (real Postgres)", () => {
     expect(await holder.held()).toBe(false);
     expect(await next.held()).toBe(true);
     await Promise.all([holder.release(), next.release()]);
+  });
+
+  it("commits nothing for a process that lost the lock, before or during its transaction", async () => {
+    const store = new DrizzleServeStore();
+    const instances = async () => (await observer`SELECT id FROM serve_instances`).length;
+    const holder = expectDefined(await lock.tryTake(), "the lock");
+    await holder.runInTx((tx) => store.insertInstance(tx));
+    expect(await instances()).toBe(1);
+
+    await expect(
+      holder.runInTx(async (tx) => {
+        await store.insertInstance(tx);
+        await dropHolder();
+      }),
+    ).rejects.toThrow();
+    await expect(holder.runInTx((tx) => store.insertInstance(tx))).rejects.toThrow("lost");
+    expect(await instances()).toBe(1);
+    await holder.release();
   });
 });
