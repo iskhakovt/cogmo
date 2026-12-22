@@ -54,7 +54,7 @@ The **current** row is the one in `rearming` or `done`. N is the namespace the p
 | `rearming` | `rearming` | The boot | The current row names N | The steps again |
 | `rearming` | `done` | The boot, once the steps return | `WHERE id = $1 AND status = 'rearming'` | `status` |
 
-The supersede comes first, for the current-row index. A guard that misses, or an insert that finds a row naming N, throws and rolls both back, and the command reads again and answers. Every transition runs under the bootstrap lock. Any other is illegal; `superseded` is terminal.
+The insert is `ON CONFLICT DO NOTHING` with no target, so each of the three unique indexes stops it. The supersede comes first, for the current-row index. A guard that misses, or an insert that finds a row naming N, throws and rolls both back, and the command reads again and answers. Every transition runs under the bootstrap lock. Any other is illegal; `superseded` is terminal.
 
 **What the boot does**, checked after the core stage (migrations, the skills repo's bootstrap) and before the sandbox stage, and again under the lock before the steps:
 
@@ -65,7 +65,7 @@ The supersede comes first, for the current-row index. A guard that misses, or an
 | Names N, `done` | Starts |
 | Names another namespace | Refuses, with both ids and the two causes: the address or namespace is wrong, or Temporal was created again and needs `cogmo temporal rebuild`. No handover row is written and nothing is sent |
 
-A one-shot command that publishes to Temporal (`withPublisher`) refuses the last case the same way, so it can't start a workflow in a namespace waiting for its rebuild.
+A one-shot command that publishes to Temporal (`withPublisher`) refuses the last case the same way, so it can't start a workflow in a namespace waiting for its rebuild. `cogmo turn resume` and `turn abandon` make no check: they update a workflow by id and start none.
 
 ## The steps
 
@@ -142,7 +142,7 @@ The run and its finished stages stay, and only the current stage starts again:
 | N holds any workflow or Schedule | Refused, with the counts: another deployment's namespace, or one that has taken work | 1 |
 | Otherwise | The row; the steps' item counts; `start serve to re-arm` | 0 |
 
-Ids and counts only, here and in the boot's `cutover re-arm done` line, which gains the kind. There is no `--force`: a re-arm beside live workflows abandons running turns and answers twice.
+The counts are taken in the transaction that writes the row, under each step's name; the settlements leave out those the held turns will owe. Ids and counts only, here and in the boot's `cutover re-arm done` line, which gains the kind. There is no `--force`: a re-arm beside live workflows abandons running turns and answers twice.
 
 - **Emptiness** needs two reads, `countWorkflowExecutions` with no filter and a Schedule list, since a plain count leaves Schedules' own workflows out (`converter.go`, v1.32.2, filters on `TemporalNamespaceDivision`). It is checked only at the insert. Residual: visibility "can briefly return stale results" ([docs](https://docs.temporal.io/visibility)), so a workflow started seconds before goes unseen.
 - **A running `serve`** is found in Postgres, whichever Temporal it polls: it names its connections (`application_name`), and the command looks for one in `pg_stat_activity` on its database, which a role can read for its own sessions ([PostgreSQL](https://www.postgresql.org/docs/18/monitoring-stats.html)). postgres.js lets a name in the URL win over its options, so `serve` drops that parameter from `DATABASE_URL` first. It is a check, not a lock. Residual: a `serve` idle and holding no connection (the relay opens one every 30 s), behind a pooler that hides the name, on the database a restore replaced, or started just after.
@@ -187,7 +187,7 @@ Ids and counts only, here and in the boot's `cutover re-arm done` line, which ga
 | **A skill's registration** after its coding task reached `pr_open` | Until `cogmo skills register <branch>` by hand, whose schedule runs as the install's owner with the default profile, not as the task's user and profile |
 | A failure or skill deploy notice, or a boundary prompt's edit, published and not run | The row says what happened |
 
-`cutover_abandoned` keeps its name; its user-facing text changes from "The upgrade abandoned the run" to one true of both kinds.
+`cutover_abandoned` keeps its name; its user-facing text, "An upgrade or a recovery abandoned the run", is true of both kinds.
 
 ## A restored cogmo database
 
@@ -242,7 +242,7 @@ The wording the build adds to `deploy.md`.
 >    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
 >    - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL;`.
 >    - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
->    - **GitHub, Claude Code, voice and search keys:** `cogmo setup`.
+>    - **GitHub, Claude Code, fal, voice and search keys:** `cogmo setup`.
 > 6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
 > 7. Have each Direct client poll replies from position 0, and ignore approval buttons on messages sent after the backup and before the restore.
 >

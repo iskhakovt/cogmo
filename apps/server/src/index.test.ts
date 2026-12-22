@@ -6,9 +6,14 @@ import { bootstrapRuntime } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { CoreDeps, RuntimeDeps, SandboxDeps, SkillRunnerHandle } from "./boot/stages.js";
-import { connectOrchestration, createOrchestration, type Orchestration } from "./boot/temporal.js";
+import {
+  type CheckedTemporal,
+  connectOrchestration,
+  createOrchestration,
+  type Orchestration,
+  refuseOtherNamespace,
+} from "./boot/temporal.js";
 import { bootstrap } from "./index.js";
-import type { TemporalConnection } from "./temporal/client.js";
 
 vi.mock("./boot/checks.js", () => ({
   checkInngestAuth: vi.fn(),
@@ -22,6 +27,7 @@ vi.mock("./boot/runtime.js", () => ({ bootstrapRuntime: vi.fn(), temporalFunctio
 vi.mock("./boot/temporal.js", () => ({
   connectOrchestration: vi.fn(),
   createOrchestration: vi.fn(),
+  refuseOtherNamespace: vi.fn(),
   temporalTarget: vi.fn(),
 }));
 vi.mock("./boot/sandbox.js", () => ({ bootstrapSandbox: vi.fn() }));
@@ -29,7 +35,7 @@ vi.mock("./boot/skills.js", () => ({ bootstrapSkillRunner: vi.fn() }));
 
 describe("bootstrap", () => {
   it("connects Temporal in the boot checks and hands the runtime the orchestration", async () => {
-    const connection = mock<TemporalConnection>();
+    const connection = mock<CheckedTemporal>();
     const orchestration = mock<Orchestration>();
     vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
     vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
@@ -55,7 +61,7 @@ describe("bootstrap", () => {
   });
 
   it("closes the Temporal connection when another boot check fails after it connected", async () => {
-    const connection = mock<TemporalConnection>();
+    const connection = mock<CheckedTemporal>();
     connection.close.mockResolvedValue();
     const failure = new Error("bucket missing");
     vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
@@ -71,7 +77,7 @@ describe("bootstrap", () => {
   });
 
   it("closes the Temporal connection when a stage after the boot checks fails", async () => {
-    const connection = mock<TemporalConnection>();
+    const connection = mock<CheckedTemporal>();
     connection.close.mockResolvedValue();
     const failure = new Error("sandbox down");
     vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>());
@@ -84,6 +90,29 @@ describe("bootstrap", () => {
 
     await expect(bootstrap()).rejects.toBe(failure);
 
+    expect(connection.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses another namespace before the sandbox stage, and closes the connection", async () => {
+    const connection = mock<CheckedTemporal>();
+    connection.close.mockResolvedValue();
+    const refusal = new Error("other namespace");
+    const core = mock<CoreDeps>();
+    vi.mocked(bootstrapCore).mockResolvedValue(core);
+    vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
+      for (const check of checks) await check(context);
+    });
+    vi.mocked(connectOrchestration).mockResolvedValue(connection);
+    vi.mocked(refuseOtherNamespace).mockRejectedValueOnce(refusal);
+
+    await expect(bootstrap()).rejects.toBe(refusal);
+
+    expect(refuseOtherNamespace).toHaveBeenCalledWith(
+      { runInTx: core.runInTx, store: core.agentStore },
+      connection,
+    );
+    expect(bootstrapSandbox).not.toHaveBeenCalled();
+    expect(bootstrapRuntime).not.toHaveBeenCalled();
     expect(connection.close).toHaveBeenCalledTimes(1);
   });
 });

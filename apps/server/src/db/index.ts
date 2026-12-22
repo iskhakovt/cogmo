@@ -4,6 +4,7 @@ import { env } from "../env.js";
 import { logger } from "../logger.js";
 import { pinoNoticeHandler } from "./helpers.js";
 import * as schema from "./schemas.js";
+import { connectionTarget } from "./serve-connections.js";
 
 // Re-export the env-free type + helper trio. Stores import only the
 // type, and the minimal-env entrypoints (`seed`, `setup/*`) import
@@ -16,7 +17,8 @@ export { transactor } from "./transactor.js";
 // they respect `LOG_LEVEL` instead of unconditionally hitting stdout via
 // the driver's default `console.log`. ERROR-class messages don't go
 // through either hook — postgres-js rejects the query Promise instead.
-const client = postgres(env.DATABASE_URL, { onnotice: pinoNoticeHandler });
+const { url, connection } = connectionTarget(env.DATABASE_URL);
+const client = postgres(url, { connection, onnotice: pinoNoticeHandler });
 
 export const db = drizzle({
   client,

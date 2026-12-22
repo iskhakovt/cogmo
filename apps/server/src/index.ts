@@ -18,7 +18,13 @@ import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps } from "./boot/stages.js";
-import { connectOrchestration, createOrchestration, temporalTarget } from "./boot/temporal.js";
+import {
+  type CheckedTemporal,
+  connectOrchestration,
+  createOrchestration,
+  refuseOtherNamespace,
+  temporalTarget,
+} from "./boot/temporal.js";
 import { env } from "./env.js";
 import { inngest } from "./inngest/index.js";
 import { logger } from "./logger.js";
@@ -36,8 +42,8 @@ export type { BootstrapOptions } from "./boot/stages.js";
  * `bootstrapCore`, so one-shot CLIs neither wait on dependencies they may
  * never touch nor need Inngest keys.
  */
-async function verifyDependencies(core: CoreDeps): Promise<TemporalConnection> {
-  const checked: { temporal: TemporalConnection | null } = { temporal: null };
+async function verifyDependencies(core: CoreDeps): Promise<CheckedTemporal> {
+  const checked: { temporal: CheckedTemporal | null } = { temporal: null };
   await closingOnFailure(checked, () =>
     runBootChecks(independentProbeContext(), [
       (context) =>
@@ -88,11 +94,9 @@ export async function bootstrap(opts: BootstrapOptions = {}) {
   return closingOnFailure(held, () => bootstrapStages(core, held.temporal, opts));
 }
 
-async function bootstrapStages(
-  core: CoreDeps,
-  temporal: TemporalConnection,
-  opts: BootstrapOptions,
-) {
+async function bootstrapStages(core: CoreDeps, temporal: CheckedTemporal, opts: BootstrapOptions) {
+  // Before anything acts on the work, which another namespace may be running.
+  await refuseOtherNamespace({ runInTx: core.runInTx, store: core.agentStore }, temporal);
   const orchestration = createOrchestration(temporal, temporalFunctions());
   const sandbox = await bootstrapSandbox(core, opts);
   const { skillRunner } = await bootstrapSkillRunner(

@@ -1250,6 +1250,7 @@ describe("checkHindsightVersion", () => {
 
 describe("checkTemporal", () => {
   const temporalTarget = { address: "temporal:7233", namespace: "cogmo" };
+  const CHECKED = { connection: "connection", namespaceId: "namespace-1" };
 
   /** A gRPC status error, as the native client raises it. */
   function grpcError(code: number, message: string): Error {
@@ -1261,16 +1262,16 @@ describe("checkTemporal", () => {
       connect: vi.fn<TemporalProbe<string>["connect"]>().mockResolvedValue("connection"),
       describeNamespace: vi
         .fn<TemporalProbe<string>["describeNamespace"]>()
-        .mockResolvedValue(undefined),
+        .mockResolvedValue("namespace-1"),
       close: vi.fn<TemporalProbe<string>["close"]>().mockResolvedValue(undefined),
       ...overrides,
     };
   }
 
-  it("returns the connection once the namespace is described", async () => {
+  it("returns the connection and the namespace's id once it is described", async () => {
     const temporal = probe();
 
-    await expect(checkTemporal(temporal, temporalTarget, context())).resolves.toBe("connection");
+    await expect(checkTemporal(temporal, temporalTarget, context())).resolves.toEqual(CHECKED);
     expect(temporal.describeNamespace).toHaveBeenCalledWith(
       "connection",
       "cogmo",
@@ -1317,9 +1318,7 @@ describe("checkTemporal", () => {
         .mockResolvedValue("connection"),
     });
 
-    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toBe(
-      "connection",
-    );
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toEqual(CHECKED);
     expect(clock.sleeps).toEqual([1_000]);
   });
 
@@ -1329,12 +1328,10 @@ describe("checkTemporal", () => {
       describeNamespace: vi
         .fn<TemporalProbe<string>["describeNamespace"]>()
         .mockRejectedValueOnce(grpcError(14, "unavailable"))
-        .mockResolvedValue(undefined),
+        .mockResolvedValue("namespace-1"),
     });
 
-    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toBe(
-      "connection",
-    );
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toEqual(CHECKED);
     expect(temporal.connect).toHaveBeenCalledTimes(1);
     expect(temporal.describeNamespace).toHaveBeenCalledTimes(2);
   });
@@ -1394,9 +1391,7 @@ describe("checkTemporal", () => {
         .mockResolvedValue("connection"),
     });
 
-    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toBe(
-      "connection",
-    );
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toEqual(CHECKED);
     expect(clock.sleeps).toEqual([1_000]);
   });
 
@@ -1428,7 +1423,7 @@ describe("checkTemporal", () => {
     const checked = checkTemporal(temporal, temporalTarget, context(clock));
     await vi.waitFor(() => expect(temporal.connect).toHaveBeenCalledTimes(1));
     clock.expire();
-    await expect(checked).resolves.toBe("second");
+    await expect(checked).resolves.toEqual({ connection: "second", namespaceId: "namespace-1" });
     connectLate("first");
     await vi.waitFor(() => expect(temporal.close).toHaveBeenCalledWith("first"));
     expect(temporal.close).not.toHaveBeenCalledWith("second");

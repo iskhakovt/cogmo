@@ -7,6 +7,7 @@ import {
 } from "../../agent/conversation/inbound-content.js";
 import { DrizzleAgentStore } from "../../agent/store/index.js";
 import type { Database, Transactor } from "../../db/index.js";
+import { seedConversation as seedStampedConversation } from "../../test/agent-store-fixtures.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { NormalizedImageResult } from "../attachment-original.js";
@@ -14,8 +15,12 @@ import { DrizzleTransportStore } from "./index.js";
 import {
   type AttachmentRejection,
   attachmentOriginals,
+  boundaryPending,
   channelSessions,
+  channels,
   inboundMessages as inboundMessagesTable,
+  replyDeliveries,
+  userIdentities,
 } from "./schema.js";
 
 let db: Database;
@@ -1097,6 +1102,64 @@ describe("DrizzleTransportStore", () => {
       expect(
         await tx((trx) => store.getChatDefaultProfile(trx, channelId, "addr-2")),
       ).toBeUndefined();
+    });
+
+    it("removeChannel takes a channel's sessions, owed deliveries, holds and pending inbounds, and leaves the conversation", async () => {
+      const channelId = await seedChannel("telegram");
+      const { conversationId, userId, stamp } = await seedStampedConversation(tx);
+      const sessionId = await seedSession(channelId, conversationId);
+      await tx((trx) =>
+        store.createIdentity(trx, { userId, channelId, platformHandle: "handle-1" }),
+      );
+      const { id: inboundId } = await tx((trx) =>
+        store.persistInbound(trx, {
+          channelSessionId: sessionId,
+          conversationId,
+          content: "waiting",
+          platformTs: new Date(),
+          source: "user",
+        }),
+      );
+      const { id: replyMessageId } = await tx((trx) =>
+        agentStore.insertMessage(trx, {
+          conversationId,
+          role: "assistant",
+          content: "reply",
+          lastInboundMessageId: inboundId,
+          firstInboundMessageId: null,
+          ...stamp,
+        }),
+      );
+      await db.insert(replyDeliveries).values({
+        replyMessageId,
+        ownerWorkflowId: "handle-message:wake-1",
+        sessionId,
+        part: "text",
+        status: "owed",
+      });
+      await db.insert(boundaryPending).values({
+        channelId,
+        platformAddress: "addr-2",
+        platformUserHandle: "handle-1",
+        priorConversationId: conversationId,
+        promptMessageId: "2",
+        bufferedInbounds: [],
+        expiresAt: new Date(),
+      });
+
+      await tx((trx) => store.removeChannel(trx, channelId));
+
+      for (const table of [
+        channels,
+        channelSessions,
+        userIdentities,
+        inboundMessagesTable,
+        replyDeliveries,
+        boundaryPending,
+      ]) {
+        expect(await db.select().from(table)).toEqual([]);
+      }
+      expect(await tx((trx) => agentStore.getConversation(trx, conversationId))).toBeDefined();
     });
 
     it("agentStore.deleteProfile succeeds when a chat default references the profile", async () => {

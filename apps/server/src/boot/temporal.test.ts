@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mock, mockDeep } from "vitest-mock-extended";
+import type { CheckNamespaceDeps } from "../agent/cutover/check-namespace.js";
 import { turnAttemptKeys } from "../agent/handle-message/attempt-keys.js";
 import type { EventPublisher } from "../inngest/durable.js";
 import { inngest } from "../inngest/index.js";
@@ -11,9 +12,11 @@ import { createRegistry, defineFunction } from "../temporal/flow/define.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { reconcileSchedules } from "../temporal/flow/schedules.js";
 import { createTemporalWorker, type TemporalWorker } from "../temporal/worker.js";
+import { fakeRunInTx } from "../test/factories.js";
 import { BootCheckError, independentProbeContext } from "./checks.js";
 import {
   connectOrchestration,
+  rebuildNamespace,
   startTemporalWorker,
   withPublisher,
   withTemporalClient,
@@ -36,7 +39,31 @@ const REFRESH = {
 function temporalConnection() {
   const temporal = mockDeep<TemporalConnection>();
   temporal.connection.withDeadline.mockImplementation((_deadline, fn) => fn());
+  temporal.connection.workflowService.describeNamespace.mockResolvedValue(
+    mock<DescribeNamespaceResponse>({ namespaceInfo: { id: "namespace-1" } }),
+  );
   return temporal;
+}
+
+type DescribeNamespaceResponse = Awaited<
+  ReturnType<TemporalConnection["connection"]["workflowService"]["describeNamespace"]>
+>;
+
+/** A database whose work is `namespaceId`'s, or that no boot has handed over. */
+function handedTo(namespaceId: string | null): CheckNamespaceDeps {
+  const store = mock<CheckNamespaceDeps["store"]>();
+  store.findCurrentCutover.mockResolvedValue(
+    namespaceId === null
+      ? undefined
+      : {
+          id: "cutover-1",
+          kind: "inngest_to_temporal",
+          status: "done",
+          namespaceId,
+          createdAt: new Date("2026-12-08T12:00:00Z"),
+        },
+  );
+  return { runInTx: fakeRunInTx, store };
 }
 
 beforeEach(() => {
@@ -46,7 +73,9 @@ beforeEach(() => {
 
 describe("withPublisher", () => {
   it("sends to Inngest alone, without connecting to Temporal, when no registered function concerns the events", async () => {
-    await withPublisher([], (publisher) => publisher.send(REFRESH).then(() => undefined));
+    await withPublisher(handedTo("namespace-1"), [], (publisher) =>
+      publisher.send(REFRESH).then(() => undefined),
+    );
 
     expect(connectTemporal).not.toHaveBeenCalled();
     expect(inngest.send).toHaveBeenCalledWith(REFRESH);
@@ -59,7 +88,9 @@ describe("withPublisher", () => {
       defineFunction({ id: "refresh", trigger: REFRESH.name, workflowType: "refreshWorkflow" }),
     ];
 
-    await withPublisher(functions, (publisher) => publisher.send(REFRESH).then(() => undefined));
+    await withPublisher(handedTo("namespace-1"), functions, (publisher) =>
+      publisher.send(REFRESH).then(() => undefined),
+    );
 
     expect(connectTemporal).toHaveBeenCalledTimes(1);
     expect(inngest.send).toHaveBeenCalledWith(REFRESH);
@@ -77,7 +108,7 @@ describe("withPublisher", () => {
       defineFunction({ id: "refresh", trigger: REFRESH.name, workflowType: "refreshWorkflow" }),
     ];
 
-    await withPublisher(functions, async (publisher) => {
+    await withPublisher(handedTo("namespace-1"), functions, async (publisher) => {
       await Promise.all([publisher.send(REFRESH), publisher.send({ ...REFRESH, id: "refresh-2" })]);
     });
 
@@ -94,9 +125,55 @@ describe("withPublisher", () => {
     ];
 
     await expect(
-      withPublisher(functions, (publisher) => publisher.send(REFRESH).then(() => undefined)),
+      withPublisher(handedTo("namespace-1"), functions, (publisher) =>
+        publisher.send(REFRESH).then(() => undefined),
+      ),
     ).rejects.toThrow("inngest down");
     expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("withPublisher on a namespace", () => {
+  const functions = [
+    defineFunction({ id: "refresh", trigger: REFRESH.name, workflowType: "refreshWorkflow" }),
+  ];
+
+  it("refuses one the work wasn't handed to: nothing is sent, and the connection closes", async () => {
+    const temporal = temporalConnection();
+    vi.mocked(connectTemporal).mockResolvedValue(temporal);
+
+    const sent = withPublisher(handedTo("namespace-0"), functions, (publisher) =>
+      publisher.send(REFRESH).then(() => undefined),
+    );
+
+    await expect(sent).rejects.toThrow(BootCheckError);
+    await expect(sent).rejects.toThrow(/namespace-0.*namespace-1.*cogmo temporal rebuild/);
+    expect(inngest.send).not.toHaveBeenCalled();
+    expect(temporal.client.workflow.start).not.toHaveBeenCalled();
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("publishes on a database no boot has handed over", async () => {
+    const temporal = temporalConnection();
+    vi.mocked(connectTemporal).mockResolvedValue(temporal);
+
+    await withPublisher(handedTo(null), functions, (publisher) =>
+      publisher.send(REFRESH).then(() => undefined),
+    );
+
+    expect(temporal.client.workflow.start).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("rebuildNamespace", () => {
+  it("reads as a refusal to run again when the server can't count yet", async () => {
+    const temporal = Object.assign(temporalConnection(), { namespaceId: "namespace-1" });
+    temporal.client.withDeadline.mockRejectedValue(new Error("Namespace cogmo is not found."));
+
+    await expect(rebuildNamespace(temporal).contents()).rejects.toThrow(BootCheckError);
+    await expect(rebuildNamespace(temporal).contents()).rejects.toThrow(
+      /Namespace cogmo is not found.*run `cogmo temporal rebuild` again/,
+    );
   });
 });
 
@@ -106,7 +183,8 @@ describe("withTemporalClient", () => {
     vi.mocked(connectTemporal).mockResolvedValue(temporal);
 
     const result = await withTemporalClient(async (connection) => {
-      expect(connection).toBe(temporal);
+      expect(connection.client).toBe(temporal.client);
+      expect(connection.namespaceId).toBe("namespace-1");
       expect(temporal.close).not.toHaveBeenCalled();
       return "answered";
     });
@@ -187,7 +265,7 @@ describe("startTemporalWorker", () => {
 
     await startTemporalWorker(
       {
-        temporal: temporalConnection(),
+        temporal: Object.assign(temporalConnection(), { namespaceId: "namespace-1" }),
         registry: createRegistry([]),
         dispatcher: mock<Dispatcher>(),
         publisher: mock<EventPublisher>(),

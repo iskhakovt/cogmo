@@ -14,6 +14,7 @@ import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { codingTaskFunctions } from "../agent/coding/task-functions.js";
 import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
+import { describeOtherNamespace } from "../agent/cutover/check-namespace.js";
 import { type HandoverStepsDeps, handoverSteps } from "../agent/cutover/handover-steps.js";
 import type { CodingSandboxAtCutover } from "../agent/cutover/rearm-coding-tasks.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
@@ -49,7 +50,6 @@ import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
 import { activityGroups } from "../temporal/activity-groups.js";
 import { readCronRuns, scheduledFunctions } from "../temporal/cron-runs.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
-import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { readStalledWorkflows } from "../temporal/stalled-workflows.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
@@ -74,6 +74,7 @@ import {
   skillDeployOutcomeFunction,
 } from "../transport/skill-deploy-outcome.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
+import { BootCheckError } from "./checks.js";
 import { codingLeafActivities, createCodingRuntime } from "./coding.js";
 import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
@@ -120,7 +121,7 @@ export function temporalFunctions(): RegisteredFunction[] {
 /** Run the cutover; a cutover error fails the boot. */
 async function cutoverAtBoot(
   core: CoreDeps,
-  dispatcher: Dispatcher,
+  { dispatcher, temporal }: Pick<Orchestration, "dispatcher" | "temporal">,
   idleTimeoutMs: number,
   codingSandbox: CodingSandboxAtCutover,
   octokitFactory: BootstrapOptions["octokitFactory"],
@@ -142,10 +143,11 @@ async function cutoverAtBoot(
   };
   const outcome = await runCutover(
     { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
-    { steps: (fence) => handoverSteps(deps, fence) },
+    { namespaceId: temporal.namespaceId, steps: (fence) => handoverSteps(deps, fence) },
   );
   if (outcome.isErr()) {
     throw match(outcome.error)
+      .with({ kind: "other_namespace" }, (e) => new BootCheckError(describeOtherNamespace(e)))
       .with(
         { kind: "rearm_refused" },
         ({ step, error }) =>
@@ -155,13 +157,15 @@ async function cutoverAtBoot(
         { kind: "completed_elsewhere" },
         ({ status }) =>
           new Error(
-            `another boot moved the cutover to '${status}' during this boot's re-arm, after this boot's bootstrap lock connection was lost; restart this process`,
+            `another boot or \`cogmo temporal rebuild\` moved the cutover to '${status}' during this boot's re-arm, after this boot's bootstrap lock connection was lost; restart this process`,
           ),
       )
       .exhaustive();
   }
   match(outcome.value)
-    .with({ kind: "rearmed" }, ({ rearmed }) => logger.info({ rearmed }, "cutover re-arm done"))
+    .with({ kind: "rearmed" }, ({ cutoverKind, rearmed }) =>
+      logger.info({ kind: cutoverKind, rearmed }, "cutover re-arm done"),
+    )
     .with({ kind: "already_done" }, () => undefined)
     .exhaustive();
 }
@@ -204,7 +208,7 @@ export async function bootstrapRuntime(
   // (design/orchestration-temporal.md → Cutover → Boot).
   await cutoverAtBoot(
     core,
-    orchestration.dispatcher,
+    orchestration,
     timing.idleTimeoutMs,
     sandbox.codingSandbox
       ? {

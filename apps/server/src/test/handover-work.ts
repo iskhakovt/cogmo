@@ -9,7 +9,8 @@ import { ok } from "neverthrow";
 import { mock } from "vitest-mock-extended";
 import { DrizzleCodingStore } from "../agent/coding/store/index.js";
 import type { HandoverStepsDeps } from "../agent/cutover/handover-steps.js";
-import type { CooldownState } from "../agent/store/schema.js";
+import { GATHER, PLAN_GATE, validPipelineDefinition } from "../agent/pipeline/test-fixtures.js";
+import type { CooldownState, CutoverStatusValue } from "../agent/store/schema.js";
 import { conversations, orchestrationCutovers, turns } from "../agent/store/schema.js";
 import type { Database, Transactor } from "../db/index.js";
 import type { SandboxClient } from "../sandbox/index.js";
@@ -18,9 +19,12 @@ import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { owedEvents } from "../temporal/store/schema.js";
 import { inboundMessages } from "../transport/store/schema.js";
 import type { seedConversation } from "./agent-store-fixtures.js";
-import { expectDefined } from "./assertions.js";
-import { stageRunHarness } from "./stage-runs.js";
+import { expectDefined, expectOk } from "./assertions.js";
+import { J, stageRunHarness } from "./stage-runs.js";
 import { admitUserTurn } from "./turn-preparation.js";
+
+/** A fail names no cursor: only its conversation is read. */
+const NO_CURSOR = { runId: "", stageIndex: 0, iteration: 0 };
 
 export type SeededConversation = Awaited<ReturnType<typeof seedConversation>>;
 
@@ -120,11 +124,11 @@ export function handoverWork(db: Database, tx: Transactor) {
     (await db.select().from(conversations).where(eq(conversations.id, conversationId)))[0]
       ?.cooldownState ?? null;
 
-  /** The handover's row, in `status`; its id. */
-  async function handoverRow(status: "rearming" | "done"): Promise<string> {
+  /** The handover's row, in `status`, to a namespace of its own; its id. */
+  async function handoverRow(status: CutoverStatusValue): Promise<string> {
     const [row] = await db
       .insert(orchestrationCutovers)
-      .values({ kind: "inngest_to_temporal", status })
+      .values({ kind: "inngest_to_temporal", status, namespaceId: randomUUID() })
       .returning({ id: orchestrationCutovers.id });
     return expectDefined(row, "handover row").id;
   }
@@ -140,11 +144,65 @@ export function handoverWork(db: Database, tx: Transactor) {
     });
   }
 
+  const codingStore = new DrizzleCodingStore();
+
+  /** One item for every step, each in a conversation of its own. */
+  async function seedEveryKind(conv: SeededConversation): Promise<void> {
+    await heldTurn(conv);
+
+    const failed = await sibling(conv);
+    const { executionKey } = await heldTurn(failed);
+    await h.fail({ ...failed, cursor: NO_CURSOR }, executionKey, "internal");
+    await db.delete(owedEvents);
+
+    const answered = await sibling(conv);
+    await tx((trx) =>
+      agentStore.insertMessage(trx, {
+        conversationId: answered.conversationId,
+        role: "assistant",
+        content: "reply",
+        lastInboundMessageId: "019d0000-0000-7000-8000-000000000001",
+        firstInboundMessageId: null,
+        ...answered.stamp,
+      }),
+    );
+    await owedFire(conv, new Date("2026-12-08T09:00:00Z"));
+
+    const start = async (stage: typeof GATHER) =>
+      h.startRun(await sibling(conv), stage, validPipelineDefinition(), null);
+    const parked = await start(PLAN_GATE);
+    await tx((trx) => h.deps.runStore.parkAtGate(trx, parked.cursor));
+    await h.openTurnOf(await start(GATHER), J);
+
+    const repo = await tx((trx) =>
+      codingStore.insertRepo(trx, {
+        name: "repo",
+        localPath: "/repo",
+        defaultBranch: "main",
+        remoteUrl: "git@github.com:user/repo.git",
+        devcontainer: null,
+        allowedBackends: ["claude"],
+        verifyCommand: "true",
+        taskTokenBudget: 1,
+        taskWallTimeSeconds: 1,
+        maxConcurrentTasks: 1,
+      }),
+    ).then(expectOk);
+    const task = {
+      repoId: repo.id,
+      goal: "g",
+      triggerSource: "user",
+      backend: "claude",
+    } as const;
+    await tx((trx) => codingStore.insertTask(trx, task));
+    const { id } = await tx((trx) => codingStore.insertTask(trx, task));
+    await tx((trx) => codingStore.transitionTaskStatus(trx, id, "queued", "planning"));
+  }
+
   const dispatcher = mock<Pick<Dispatcher, "emit" | "startRun">>();
   dispatcher.emit.mockResolvedValue(ok(undefined));
   dispatcher.startRun.mockResolvedValue(ok(undefined));
   const sandbox = mock<Pick<SandboxClient, "deleteByTaskId">>();
-  const codingStore = new DrizzleCodingStore();
 
   /** What boot gives the steps, over the real stores. */
   const stepsDeps: HandoverStepsDeps = {
@@ -179,5 +237,6 @@ export function handoverWork(db: Database, tx: Transactor) {
     readCooldown,
     handoverRow,
     unparseableRefusal,
+    seedEveryKind,
   };
 }

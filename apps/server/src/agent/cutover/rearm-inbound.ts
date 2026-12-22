@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import { buildInboundArrivedEvent } from "../../inngest/events.js";
 import type { DispatchError, Dispatcher } from "../../temporal/flow/dispatcher.js";
 import type { AgentStore } from "../store/index.js";
@@ -13,6 +13,17 @@ export interface RearmInboundDeps {
   agentStore: Pick<AgentStore, "listNewestWaitingInbound">;
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit">;
+}
+
+/** The newest waiting row of each conversation {@link rearmInbound} re-arms. */
+export async function listWaitingInbounds(
+  tx: Transaction,
+  { agentStore }: Pick<RearmInboundDeps, "agentStore">,
+  handover: Handover,
+): ReturnType<AgentStore["listNewestWaitingInbound"]> {
+  const after = rearmsAfter(handover, INBOUND_REARM_WINDOW_MS);
+  if (after === null) return [];
+  return agentStore.listNewestWaitingInbound(tx, { after, before: handover.createdAt });
 }
 
 /**
@@ -30,11 +41,7 @@ export async function rearmInbound(
   deps: RearmInboundDeps,
   handover: Handover,
 ): Promise<Result<number, DispatchError>> {
-  const after = rearmsAfter(handover, INBOUND_REARM_WINDOW_MS);
-  if (after === null) return ok(0);
-  const rows = await deps.runInTx((tx) =>
-    deps.agentStore.listNewestWaitingInbound(tx, { after, before: handover.createdAt }),
-  );
+  const rows = await deps.runInTx((tx) => listWaitingInbounds(tx, deps, handover));
   for (const row of rows) {
     const emitted = await deps.dispatcher.emit([buildInboundArrivedEvent(row)]);
     if (emitted.isErr()) return err(emitted.error);

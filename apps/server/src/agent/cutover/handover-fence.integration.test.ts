@@ -46,7 +46,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await finishing.runInTx(async (tx) => {
     await tx.delete(owedEvents).where(eq(owedEvents.eventId, EVENT.id));
-    const { id } = await store.insertOrReadCutover(tx, "inngest_to_temporal");
+    const { id } = await store.insertOrReadCutover(tx, "namespace-1");
     await tx
       .update(orchestrationCutovers)
       .set({ status: "rearming" })

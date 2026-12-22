@@ -1,4 +1,6 @@
 import { match } from "ts-pattern";
+import type { Transaction } from "../../db/index.js";
+import type { Cutover, CutoverStore } from "../store/index.js";
 
 /** How far before its handover a re-arm of recent traffic reads. */
 export type HandoverReach =
@@ -17,6 +19,23 @@ export interface Handover {
   id: string;
   createdAt: Date;
   reach: HandoverReach;
+}
+
+/** The handover `cutover` records, its reach the kind's. */
+export async function readHandover(
+  tx: Transaction,
+  store: Pick<CutoverStore, "findCutoverStop">,
+  { id, kind, createdAt }: Cutover,
+): Promise<Handover> {
+  const reach = await match(kind)
+    .returnType<Promise<HandoverReach>>()
+    .with("inngest_to_temporal", async () => ({
+      kind: "before_stop",
+      stop: await store.findCutoverStop(tx, createdAt),
+    }))
+    .with("temporal_rebuild", async () => ({ kind: "last_day" }))
+    .exhaustive();
+  return { id, createdAt, reach };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
