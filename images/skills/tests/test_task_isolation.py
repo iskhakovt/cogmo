@@ -438,7 +438,7 @@ class _Bridged:
         with open(f"/proc/{self.sup.proc.pid}/task/{self.sup.proc.pid}/children") as f:
             return int(f.read().split()[0])
 
-    def connect_from_a_task(self, task_id: str, *, leave: bool = False) -> tuple[socket.socket, dict[str, Any]]:
+    def connect_from_a_task(self, task_id: str, *, leave: bool) -> tuple[socket.socket, dict[str, Any]]:
         """Run a task that talks through the bridge; the proxy's end, still open, and its result."""
         self.sup.send_task(task_id, _CONNECT, {"port": self.port, "leave": leave})
         proxy = self.upstream.accept()
@@ -466,7 +466,7 @@ class TestEgressBridge:
         assert bridged.sup.await_exit("t-1") is not None
         assert not _alive(output["left"])
         assert _alive(bridge)
-        proxy, _ = bridged.connect_from_a_task("t-2")
+        proxy, _ = bridged.connect_from_a_task("t-2", leave=False)
         proxy.close()
         assert bridged.sup.await_exit("t-2") is not None
 
