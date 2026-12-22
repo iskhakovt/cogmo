@@ -1,5 +1,5 @@
 import type { Result } from "neverthrow";
-import type { SandboxClient } from "../../sandbox/index.js";
+import type { SessionSandbox } from "../../sandbox/index.js";
 import type { DefaultCtxHandler } from "../ctx-handler.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import type { DispatchGate, TaskRun } from "../protocol.js";
@@ -56,7 +56,7 @@ function runsOnPool(manifest: SkillManifest): boolean {
 export type SkillRuntime =
   | { kind: "wasm"; packages: WasmPackages }
   | { kind: "pool"; pool: ContainerWorkerPool }
-  | { kind: "one_shot"; sandbox: SandboxClient }
+  | { kind: "one_shot"; sandbox: SessionSandbox }
   | { kind: "no_egress_ca" };
 
 /**
@@ -66,7 +66,7 @@ export type SkillRuntime =
 export type RuntimePlan =
   | Exclude<SkillRuntime, { kind: "wasm" } | { kind: "pool" } | { kind: "no_egress_ca" }>
   | { kind: "wasm" }
-  | { kind: "pool"; sandbox: SandboxClient };
+  | { kind: "pool"; sandbox: SessionSandbox };
 
 /**
  * Where a run of this skill executes, or null for a container skill on a
@@ -75,7 +75,7 @@ export type RuntimePlan =
 export function planRuntime(
   tier: SkillTier,
   manifest: SkillManifest,
-  sandbox: SandboxClient | undefined,
+  sandbox: SessionSandbox | undefined,
 ): RuntimePlan | null {
   if (tier === "wasm") return { kind: "wasm" };
   if (!sandbox) return null;

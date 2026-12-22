@@ -463,6 +463,29 @@ export const skillContextCalls = pgTable(
   (t) => [index("idx_skill_context_calls_run_id").on(t.runId)],
 );
 
+/** Which verify credential of a register the egress proxy admits. */
+export const skillRegisterPhase = pgEnum("skill_register_phase", [
+  "register_install",
+  "register_code",
+  "done",
+]);
+
+/**
+ * One register's, dry run's or approve's checks behind the egress proxy
+ * (design/skills.md → Egress proxy → Draftless register phases): what its
+ * sessions' credentials name.
+ */
+export const skillRegisterSessions = pgTable("skill_register_sessions", {
+  id: pk(),
+  skillName: text("skill_name").notNull(),
+  /** The commit whose manifest `verify_code` reads its hosts from. */
+  tipSha: text("tip_sha").notNull(),
+  phase: skillRegisterPhase("phase").notNull(),
+  /** Nothing is admitted past it. Each phase sets its own. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: ts(),
+});
+
 /** What became of a request through the egress proxy (design/skills.md → Egress proxy → Audit). */
 export const skillEgressOutcome = pgEnum("skill_egress_outcome", [
   "pending",
@@ -473,7 +496,12 @@ export const skillEgressOutcome = pgEnum("skill_egress_outcome", [
 ]);
 
 /** The classes of egress credential a request can carry. */
-export const skillEgressClass = pgEnum("skill_egress_class", ["run", "populate"]);
+export const skillEgressClass = pgEnum("skill_egress_class", [
+  "run",
+  "populate",
+  "verify_install",
+  "verify_code",
+]);
 
 export const skillEgressFailureReason = pgEnum("skill_egress_failure_reason", [
   "host_not_allowed",
@@ -492,7 +520,7 @@ export const skillEgressFailureReason = pgEnum("skill_egress_failure_reason", [
 export const PENDING_EGRESS = sql`outcome = 'pending'`;
 
 /**
- * One row per request a skill sent through the egress proxy. A forwarded
+ * One row per request through the egress proxy, a run's or a register's. A forwarded
  * request's row commits `pending` before the request leaves, and completes
  * once; any other is inserted at its outcome. It holds no query string,
  * header or body.
@@ -501,9 +529,10 @@ export const skillEgress = pgTable(
   "skill_egress",
   {
     id: pk(),
-    runId: uuid("run_id")
-      .notNull()
-      .references(() => skillRuns.id),
+    /** Null for a register's request. */
+    runId: uuid("run_id").references(() => skillRuns.id),
+    /** Null for a run's request. */
+    registerSessionId: uuid("register_session_id").references(() => skillRegisterSessions.id),
     credentialClass: skillEgressClass("credential_class").notNull(),
     method: text("method").notNull(),
     /** Empty when the request named no `http` or `https` URL, as `path` is. */
@@ -525,7 +554,13 @@ export const skillEgress = pgTable(
   },
   (t) => [
     index("idx_skill_egress_run_id").on(t.runId),
+    index("idx_skill_egress_register_session_id").on(t.registerSessionId),
     index("idx_skill_egress_pending").on(t.id).where(PENDING_EGRESS),
+    check("chk_skill_egress_subject", sql`num_nonnulls(${t.runId}, ${t.registerSessionId}) = 1`),
+    check(
+      "chk_skill_egress_class_subject",
+      sql`(${t.credentialClass} IN ('run', 'populate')) = (${t.runId} IS NOT NULL)`,
+    ),
     check(
       "chk_skill_egress_failure_reason",
       sql`(${t.outcome} IN ('denied', 'failed')) = (${t.failureReason} IS NOT NULL)`,

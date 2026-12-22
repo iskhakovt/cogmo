@@ -44,6 +44,19 @@ _OUTPUT_TAIL = 300
 # enough elements that a report code under test pads with tiny ones parses in far less than a session's 512 MiB.
 _REPORT_MAX_BYTES = 4 * 1024 * 1024
 
+# What the suite keeps of the runner's environment: behind the egress proxy, the credential its clients present and the
+# certificates they trust, as a run's do.
+_KEPT_ENV = (
+    "PATH",
+    "HOME",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+)
+
 # How often the runner looks for pytest's exit.
 _POLL_S = 0.05
 
@@ -145,7 +158,7 @@ def _pytest(suite: Suite, directory: str, report: str, output: str, python_path:
         TEST_FILE,
     ]
     env = {
-        **{name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ},
+        **{name: os.environ[name] for name in _KEPT_ENV if name in os.environ},
         "PYTHONPATH": os.pathsep.join(python_path),
         "PYTHONDONTWRITEBYTECODE": "1",
     }

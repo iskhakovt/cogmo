@@ -10,9 +10,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../test/container-egress.js";
 import { failedStatement } from "../test/database-error.js";
 import { captureLogLines } from "../test/log-lines.js";
 import { repoRoot } from "../test/repo-root.js";
+import {
+  BRIDGE_LISTENS,
+  fakeExec,
+  type SessionHarness,
+  sessionHarness,
+} from "../test/session-harness.js";
 import { skillsRepoAt } from "../test/skills-repo.js";
 import {
   ensureVenvPopulated,
@@ -21,9 +28,10 @@ import {
   parseLockfileEntries,
   parseLockfilePackageSpecs,
   REQUIREMENTS_LOCK_FILE,
-  RUNTIME_PYTHON,
   readLockfileAtSha,
 } from "./deps.js";
+import { egressMask } from "./egress/credential.js";
+import { RUNTIME_PYTHON } from "./protocol.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 
 import type { SkillsRepo } from "./skill-files.js";
@@ -559,6 +567,90 @@ describe("makeSandboxLockfileCompiler", () => {
   });
 });
 
+describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
+  const grant = grantOf({
+    class: "verify_install",
+    registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+  });
+  const compile = (h: SessionHarness) =>
+    makeSandboxLockfileCompiler({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      egress: stubContainerEgress(),
+    }).compile(["idna==3.10"], { grant });
+
+  it("compiles in a session with no network, the credential in uv's environment alone", async () => {
+    const h = sessionHarness(BRIDGE_LISTENS, { stdout: "idna==3.10\n", exitCode: 0 });
+
+    expect((await compile(h))._unsafeUnwrap()).toBe("idna==3.10\n");
+    expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
+    expect(h.execs[0]?.cmd).toEqual([RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"]);
+    expect(h.envs).toEqual([
+      undefined,
+      { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...grant.proxyEnv },
+    ]);
+    expect(h.deleted).toBe(1);
+  });
+
+  it("masks the credential in what uv wrote", async () => {
+    const h = sessionHarness(BRIDGE_LISTENS, {
+      stderr: `error: proxy ${grant.proxyEnv.HTTPS_PROXY} refused\n`,
+      exitCode: 2,
+    });
+
+    expect((await compile(h))._unsafeUnwrapErr()).toEqual({
+      kind: "resolver_failed",
+      message: "error: proxy http://metadata:[egress credential]@127.0.0.1:3128 refused",
+    });
+  });
+
+  it.each<[string, (exec: FakeExec, failure: Error) => void]>([
+    [
+      "the exec does not start",
+      (_exec, failure) => {
+        throw failure;
+      },
+    ],
+    [
+      "wait() rejects, as on a timeout",
+      (exec, failure) => setImmediate(() => exec.waitReject(failure)),
+    ],
+    [
+      "a stream fails",
+      (exec, failure) =>
+        setImmediate(() => {
+          exec.stderrSource.emit("error", failure);
+          exec.waitResolve(0);
+        }),
+    ],
+  ])("masks the credential in the message when %s", async (_name, fail) => {
+    const h = sessionHarness();
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockImplementationOnce(async (_cmd, opts) =>
+      fakeExec(BRIDGE_LISTENS, opts?.signal, () => {}),
+    );
+    session.execStreaming.mockImplementationOnce(async () => {
+      const exec = makeFakeExec();
+      fail(exec, new Error(`exec failed: ${grant.proxyEnv.HTTPS_PROXY}`));
+      return exec.handle;
+    });
+    vi.mocked(h.sandbox.create).mockResolvedValue(session);
+
+    const { kind, message } = (await compile(h))._unsafeUnwrapErr();
+
+    expect(kind).toBe("transport_failed");
+    expect(message).toContain("exec failed: http://metadata:[egress credential]@127.0.0.1:3128");
+  });
+
+  it("reads a bridge that does not listen as a compile that could not run", async () => {
+    const h = sessionHarness({ bridge: { says: "", dies: Promise.resolve() } });
+
+    expect((await compile(h))._unsafeUnwrapErr()).toMatchObject({ kind: "transport_failed" });
+    expect(h.execs).toHaveLength(1);
+    expect(h.deleted).toBe(1);
+  });
+});
+
 describe("isLockfileContentRefusal", () => {
   // Each as uv 0.13.6 writes it from `uv pip sync --require-hashes --only-binary=:all:`;
   // deps.container.integration.test.ts reproduces them with the image's uv.
@@ -813,6 +905,48 @@ describe("ensureVenvPopulated", () => {
     if (!result.isErr()) return;
     expect(result.error.kind).toBe("populate_failed");
     expect(result.error.message).toMatch(/hash mismatch/);
+  });
+
+  describe("with a way out", () => {
+    const credential = "populate.the-credential";
+    const failure = new Error(`exec failed: HTTPS_PROXY=${credential}`);
+
+    it.each<[string, (exec: FakeExec) => void]>([
+      [
+        "the exec does not start",
+        () => {
+          throw failure;
+        },
+      ],
+      ["wait() rejects", (exec) => setImmediate(() => exec.waitReject(failure))],
+      [
+        "a stream fails",
+        (exec) =>
+          setImmediate(() => {
+            exec.stderrSource.emit("error", failure);
+            exec.waitResolve(0);
+          }),
+      ],
+    ])("masks its credential in the message when %s", async (_name, fail) => {
+      const exec = makeFakeExec();
+      const session = mock<SandboxSession>();
+      session.execStreaming.mockImplementation(async () => {
+        fail(exec);
+        return exec.handle;
+      });
+
+      const result = await ensureVenvPopulated({
+        session,
+        lockfileHash: "abc123",
+        lockfileContents: "httpx==0.27.0\n",
+        workerId: "worker-1",
+        egress: { proxyEnv: {}, mask: egressMask(credential) },
+      });
+
+      const { kind, message } = result._unsafeUnwrapErr();
+      expect(kind).toBe("transport_failed");
+      expect(message).toContain("exec failed: HTTPS_PROXY=[egress credential]");
+    });
   });
 
   it("returns transport_failed when wait() rejects", async () => {

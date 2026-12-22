@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { expectDefined } from "../../test/assertions.js";
+import type { SkillEgressStore } from "../store/egress.js";
 import type { ContainerEgress } from "./container-egress.js";
 import { IssuedSecrets } from "./issued-secrets.js";
 import { probeEgressProxy } from "./probe.js";
@@ -25,6 +27,7 @@ describe("createRunEgress", () => {
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
+      registerSessions: mock<SkillEgressStore>(),
       issued,
     });
     const session = egress.open(RUN);
@@ -44,12 +47,27 @@ describe("createRunEgress", () => {
     expect(() => session.secretIssued("late")).toThrow("not open");
   });
 
+  it("masks the credential its requests carry", () => {
+    const { mask } = createRunEgress({
+      socketPath: "/run/x/proxy.sock",
+      credentialKey: new Uint8Array(32),
+      containers: mock<ContainerEgress>(),
+      registerSessions: mock<SkillEgressStore>(),
+      issued: new IssuedSecrets(),
+    }).open(RUN);
+    const [options] = expectDefined(vi.mocked(proxiedCtxHttp).mock.lastCall, "its client");
+
+    expect(options.credential).toContain(RUN);
+    expect(mask.text(`as ${options.credential}.`)).toBe("as [egress credential].");
+  });
+
   it("asks the proxy itself whether it is up", async () => {
     vi.mocked(probeEgressProxy).mockResolvedValue(true);
     const egress = createRunEgress({
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
+      registerSessions: mock<SkillEgressStore>(),
       issued: new IssuedSecrets(),
     });
 

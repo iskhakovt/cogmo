@@ -50,6 +50,35 @@ describe("verifyEgressCredential", () => {
     expect(verifyEgressCredential(KEY, credential.replace("populate", "run")).isErr()).toBe(true);
   });
 
+  describe("of a register's session", () => {
+    const install = mintEgressCredential(KEY, { class: "verify_install", registerSessionId: RUN });
+    const installMac = install.slice(install.lastIndexOf(".") + 1);
+
+    it.each([
+      ["verify_install", "register_install"],
+      ["verify_code", "register_code"],
+    ] as const)("spells out %s's subject and its phase", (egressClass, phase) => {
+      const subject = { class: egressClass, registerSessionId: RUN };
+      const credential = mintEgressCredential(KEY, subject);
+
+      expect(credential.slice(0, credential.lastIndexOf("."))).toBe(
+        `${egressClass}.register.${RUN}.${phase}`,
+      );
+      expect(verifyEgressCredential(KEY, credential)._unsafeUnwrap()).toEqual(subject);
+    });
+
+    it.each([
+      ["the other class", `verify_code.register.${RUN}.register_code.${installMac}`],
+      ["another session", `verify_install.register.${OTHER}.register_install.${installMac}`],
+      ["the other class's phase", `verify_install.register.${RUN}.register_code.${installMac}`],
+      ["another kind of subject", `verify_install.draft.${RUN}.register_install.${installMac}`],
+      ["no phase", `verify_install.register.${RUN}.${installMac}`],
+      ["a run's form", `verify_install.${RUN}.${installMac}`],
+    ])("refuses %s under its mac", (_name, credential) => {
+      expect(verifyEgressCredential(KEY, credential).isErr()).toBe(true);
+    });
+  });
+
   it("refuses one minted under another key", () => {
     expect(verifyEgressCredential(new Uint8Array(32).fill(2), minted).isErr()).toBe(true);
   });
@@ -102,6 +131,15 @@ describe("egressMask, on text", () => {
     ["an authorization's payload", proxyAuthorization(minted).slice("Basic ".length)],
   ])("masks %s wherever it is", (_name, form) => {
     expect(mask.text(`a ${form}, "${form}"`)).toBe('a [egress credential], "[egress credential]"');
+  });
+
+  it.each(["verify_install", "verify_code"] as const)("masks a register's, of %s", (own) => {
+    const credential = mintEgressCredential(KEY, { class: own, registerSessionId: RUN });
+    const url = proxyUrl(credential, 3128);
+
+    expect(egressMask(credential).text(`${credential} ${url}`)).toBe(
+      "[egress credential] http://metadata:[egress credential]@127.0.0.1:3128",
+    );
   });
 
   const forms = [

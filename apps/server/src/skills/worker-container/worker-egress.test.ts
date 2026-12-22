@@ -92,10 +92,10 @@ beforeEach(() => {
     ok({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 }),
   );
   egress.healthy.mockResolvedValue(true);
-  egress.grant.mockImplementation((subject) => ({
-    proxyEnv: envOf(subject.class),
-    mask: egressMask(credentialOf(subject.class)),
-  }));
+  egress.grant.mockImplementation((subject) => {
+    if ("registerSessionId" in subject) throw new Error("a worker serves runs");
+    return { proxyEnv: envOf(subject.class), mask: egressMask(credentialOf(subject.class)) };
+  });
 });
 
 async function leased(
@@ -275,6 +275,32 @@ describe("a task's credentials", () => {
     );
   });
 
+  it.each([
+    ["written before the next task was sent", 1],
+    ["arriving after it was", 2],
+  ])("are masked in a line no task ended, %s", async (_name, sentBefore) => {
+    const lines = captureLogLines("debug");
+    for (const credential of ["run.task-a", "run.task-b", "run.task-c"]) {
+      egress.grant.mockReturnValueOnce({ proxyEnv: {}, mask: egressMask(credential) });
+    }
+    const worker = await leased();
+    for (let task = 1; task <= 3; task += 1) {
+      await worker.invoke(params());
+      if (task === sentBefore) {
+        stderr.write("proxy is run.task-a");
+        await new Promise((read) => setImmediate(read));
+      }
+    }
+
+    stderr.write("\nnext\n");
+    await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain("next"));
+
+    const logged = lines().map(({ msg }) => msg);
+    expect(logged).toContain("proxy is [egress credential]");
+    expect(JSON.stringify(logged)).not.toContain("run.task-a");
+    expect(logged).not.toContain("");
+  });
+
   it("are masked in a failed install's message", async () => {
     populate = { exitCode: 1, stderr: `error: proxy ${INSTALL_PASSWORD} refused` };
     const worker = await leased();
@@ -315,6 +341,18 @@ describe("with the proxy off", () => {
 });
 
 describe("the worker's stderr behind the proxy", () => {
+  it("keeps a line of 64 Ki characters whose CRLF is cut between two reads", async () => {
+    const lines = captureLogLines("debug");
+    await leased();
+    const longest = "y".repeat(64 * 1024);
+
+    stderr.write(`${longest}\r`);
+    stderr.write("\nnext\n");
+
+    await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain("next"));
+    expect(lines().map(({ msg }) => msg)).toContain(longest);
+  });
+
   it.each([
     ["with its end in one read", (line: string) => [`${line}\n`]],
     ["over several reads", (line: string) => [line.slice(0, 60_000), line.slice(60_000), "\n"]],
@@ -323,7 +361,10 @@ describe("the worker's stderr behind the proxy", () => {
     await leased();
     const longest = "y".repeat(64 * 1024);
 
-    for (const read of reads("x".repeat(64 * 1024 + 1))) stderr.write(read);
+    // One the splitter passes on, and one it stops buffering.
+    for (const over of [1, 2]) {
+      for (const read of reads("x".repeat(64 * 1024 + over))) stderr.write(read);
+    }
     stderr.write(`${longest}\nnext\n`);
 
     await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain("next"));

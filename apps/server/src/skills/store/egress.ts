@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, max, sql } from "drizzle-orm";
+import { and, asc, eq, gt, max, ne, sql } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -8,25 +8,30 @@ import {
   type egressCaStatus,
   PENDING_EGRESS,
   skillEgress,
-  type skillEgressClass,
   type skillEgressFailureReason,
+  type skillRegisterPhase,
+  skillRegisterSessions,
   skillRuns,
   skills,
 } from "./schema.js";
 
-export type SkillEgressClass = (typeof skillEgressClass.enumValues)[number];
 type EgressCaStatus = (typeof egressCaStatus.enumValues)[number];
 export type SkillEgressFailureReason = (typeof skillEgressFailureReason.enumValues)[number];
 
+export type SkillRegisterPhase = (typeof skillRegisterPhase.enumValues)[number];
+
+/** Whose request it is, as `chk_skill_egress_subject` and `chk_skill_egress_class_subject` pin. */
+export type EgressRowSubject =
+  | { credentialClass: "run" | "populate"; runId: string }
+  | { credentialClass: "verify_install" | "verify_code"; registerSessionId: string };
+
 /** A request, whatever becomes of it. */
-export interface EgressRequestRow {
-  runId: string;
-  credentialClass: SkillEgressClass;
+export type EgressRequestRow = EgressRowSubject & {
   method: string;
   origin: string;
   path: string;
   requestBytes: number;
-}
+};
 
 /** How a request ended, as the columns `chk_skill_egress_*` pin. */
 export type EgressEnd =
@@ -44,6 +49,12 @@ export type EgressRun =
   | { kind: "not_admitted" }
   | { kind: "admitted"; skillName: string; gitSha: string; shadow: boolean };
 
+/** Whether a register's session row is where a credential's class is admitted. */
+export type EgressRegisterSession =
+  | { kind: "missing" }
+  | { kind: "not_admitted" }
+  | { kind: "admitted"; skillName: string; tipSha: string };
+
 export interface EgressCaGeneration {
   generation: number;
   secretName: string;
@@ -57,7 +68,25 @@ export interface TrustedCaGeneration extends EgressCaGeneration {
 /** What minting a generation came to. */
 export type CaInsert = ({ kind: "inserted" } & EgressCaGeneration) | { kind: "retiring_exists" };
 
-/** `skill_egress`, `egress_ca_generations`, and the runs the proxy admits. */
+/** The live phases of a register's sessions. */
+type LiveRegisterPhase = Exclude<SkillRegisterPhase, "done">;
+
+/**
+ * How long a phase admits its credential when nothing ends it, past what its
+ * sessions may take (design/skills.md → Egress proxy → Draftless register
+ * phases).
+ */
+const REGISTER_PHASE_BOUND_MINUTES: Readonly<Record<LiveRegisterPhase, number>> = {
+  register_install: 10,
+  register_code: 15,
+};
+
+/** A phase's end, by the clock admission compares it with. */
+function phaseEnd(phase: LiveRegisterPhase) {
+  return sql`now() + make_interval(mins => ${REGISTER_PHASE_BOUND_MINUTES[phase]})`;
+}
+
+/** `skill_egress`, `egress_ca_generations`, and the runs and register sessions the proxy admits. */
 export interface SkillEgressStore {
   /**
    * The run a credential names, admitted for `run` while it is `dispatched`
@@ -66,8 +95,23 @@ export interface SkillEgressStore {
    */
   getEgressRun(
     tx: Transaction,
-    subject: { class: SkillEgressClass; runId: string },
+    subject: { class: "run" | "populate"; runId: string },
   ): Promise<EgressRun>;
+
+  /** Insert a register's session at `register_install`; returns its id. */
+  insertRegisterSession(
+    tx: Transaction,
+    session: { skillName: string; tipSha: string },
+  ): Promise<string>;
+  /** `register_install` → `register_code`. Returns whether the row was at `register_install`. */
+  startRegisterCode(tx: Transaction, id: string): Promise<boolean>;
+  /** Either live phase → `done`. Returns whether the row was at one. */
+  endRegisterSession(tx: Transaction, id: string): Promise<boolean>;
+  /** The register's session a credential names, admitted at `phase` until it expires. */
+  getEgressRegisterSession(
+    tx: Transaction,
+    subject: { phase: LiveRegisterPhase; registerSessionId: string },
+  ): Promise<EgressRegisterSession>;
 
   /** Insert a request about to be forwarded, `pending`; returns its id. */
   beginEgress(tx: Transaction, request: EgressRequestRow): Promise<string>;
@@ -97,7 +141,7 @@ export interface SkillEgressStore {
 export class DrizzleSkillEgressStore implements SkillEgressStore {
   async getEgressRun(
     tx: Transaction,
-    subject: { class: SkillEgressClass; runId: string },
+    subject: { class: "run" | "populate"; runId: string },
   ): Promise<EgressRun> {
     const admitted = match(subject.class)
       .with("run", () =>
@@ -127,6 +171,56 @@ export class DrizzleSkillEgressStore implements SkillEgressStore {
     const { gitSha, skillName, shadow } = row;
     if (!row.admitted || gitSha === null) return { kind: "not_admitted" };
     return { kind: "admitted", skillName, gitSha, shadow };
+  }
+
+  async insertRegisterSession(
+    tx: Transaction,
+    session: { skillName: string; tipSha: string },
+  ): Promise<string> {
+    return single(
+      await tx
+        .insert(skillRegisterSessions)
+        .values({ ...session, phase: "register_install", expiresAt: phaseEnd("register_install") })
+        .returning({ id: skillRegisterSessions.id }),
+    ).id;
+  }
+
+  async startRegisterCode(tx: Transaction, id: string): Promise<boolean> {
+    const moved = await tx
+      .update(skillRegisterSessions)
+      .set({ phase: "register_code", expiresAt: phaseEnd("register_code") })
+      .where(
+        and(eq(skillRegisterSessions.id, id), eq(skillRegisterSessions.phase, "register_install")),
+      )
+      .returning({ id: skillRegisterSessions.id });
+    return moved.length > 0;
+  }
+
+  async endRegisterSession(tx: Transaction, id: string): Promise<boolean> {
+    const ended = await tx
+      .update(skillRegisterSessions)
+      .set({ phase: "done" })
+      .where(and(eq(skillRegisterSessions.id, id), ne(skillRegisterSessions.phase, "done")))
+      .returning({ id: skillRegisterSessions.id });
+    return ended.length > 0;
+  }
+
+  async getEgressRegisterSession(
+    tx: Transaction,
+    subject: { phase: LiveRegisterPhase; registerSessionId: string },
+  ): Promise<EgressRegisterSession> {
+    const [row] = await tx
+      .select({
+        skillName: skillRegisterSessions.skillName,
+        tipSha: skillRegisterSessions.tipSha,
+        phase: skillRegisterSessions.phase,
+        unexpired: sql<boolean>`${gt(skillRegisterSessions.expiresAt, sql`now()`)}`,
+      })
+      .from(skillRegisterSessions)
+      .where(eq(skillRegisterSessions.id, subject.registerSessionId));
+    if (row === undefined) return { kind: "missing" };
+    if (row.phase !== subject.phase || !row.unexpired) return { kind: "not_admitted" };
+    return { kind: "admitted", skillName: row.skillName, tipSha: row.tipSha };
   }
 
   async beginEgress(tx: Transaction, request: EgressRequestRow): Promise<string> {

@@ -1,5 +1,5 @@
 import { logger } from "../../logger.js";
-import type { ResourceLimits, SandboxClient } from "../../sandbox/index.js";
+import type { ResourceLimits, SessionSandbox } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
 import type { CtxHandler } from "../dispatcher.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
@@ -50,7 +50,7 @@ export interface RunOnContainerParams {
   /** Whether the manifest has a `network:` block (`InvokeParams.networked`). */
   networked: boolean;
   image: string;
-  sandbox: SandboxClient;
+  sandbox: SessionSandbox;
   ctxHandler: CtxHandler;
   /**
    * Manifest's `isolation` declaration. Threaded to the supervisor for

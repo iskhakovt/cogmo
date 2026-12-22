@@ -8,6 +8,7 @@ import { skillDir } from "../skill-files.js";
 import type { SkillFinding } from "../skill-gates.js";
 import { SKILL_BODY_FILE, type SKILL_TEST_FILE } from "../skill-source.js";
 import type { ClassifierLog, SkillManifest } from "../types.js";
+import type { RegisterGrant } from "./with-register-egress.js";
 
 const log = logger.child({ component: "skills.register" });
 
@@ -50,7 +51,7 @@ interface CpythonChecked {
 export async function checkRegisterCpython(
   checks: CpythonChecks | undefined,
   skill: CheckedSkill,
-  opts: { releaseVersion: string; signal: AbortSignal | undefined },
+  opts: { releaseVersion: string; grant?: RegisterGrant; signal: AbortSignal | undefined },
 ): Promise<Result<CpythonChecked, RegisterCpythonRejection>> {
   if (checks === undefined) {
     log.warn(
@@ -64,6 +65,7 @@ export async function checkRegisterCpython(
     testBody: skill.testBody,
     dependencies: skill.manifest.dependencies,
     lockfile: skill.lockfile,
+    grant: opts.grant,
     signal: opts.signal,
   });
   if (checked.isErr()) {

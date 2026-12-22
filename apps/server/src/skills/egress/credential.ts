@@ -1,6 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
+import { match, P } from "ts-pattern";
 import { z } from "zod";
+import type { SkillRegisterPhase } from "../store/egress.js";
 
 /**
  * The egress credential: `<class>.<subject fields>.<mac>`, the MAC over
@@ -9,28 +12,72 @@ import { z } from "zod";
  */
 
 /** `run`: a run's skill. `populate`: the install of its dependencies, before it is dispatched. */
-export const EGRESS_CLASSES = ["run", "populate"] as const;
-type EgressClass = (typeof EGRESS_CLASSES)[number];
+export const RUN_EGRESS_CLASSES = ["run", "populate"] as const;
 
-/** What a credential speaks for. */
-export interface EgressSubject {
-  class: EgressClass;
-  runId: string;
-}
+/**
+ * A register's: `verify_install` its lockfile compile and install,
+ * `verify_code` its sessions that run the skill's code.
+ */
+export const REGISTER_EGRESS_CLASSES = ["verify_install", "verify_code"] as const;
+type RegisterEgressClass = (typeof REGISTER_EGRESS_CLASSES)[number];
+
+/** The phase of a register's session at which each class is admitted, which its credential names. */
+export const REGISTER_PHASE_OF = {
+  verify_install: "register_install",
+  verify_code: "register_code",
+} as const satisfies Readonly<Record<RegisterEgressClass, SkillRegisterPhase>>;
+
+/** What a credential speaks for: a run, or a register's session. */
+export type EgressSubject =
+  | { class: (typeof RUN_EGRESS_CLASSES)[number]; runId: string }
+  | { class: RegisterEgressClass; registerSessionId: string };
 
 /** mockttp's prefix on a tag that came from `Proxy-Authorization`. */
 const METADATA_TAG = "socket-metadata:";
 const METADATA_USER = "metadata";
 
-const ClassSchema = z.enum(EGRESS_CLASSES);
+/** The kind of subject a register's credential names; a draft's attempt is another. */
+const REGISTER_SUBJECT = "register";
+
+const RunFieldsSchema = z.tuple([z.enum(RUN_EGRESS_CLASSES), z.uuid()]);
+const RegisterFieldsSchema = z.tuple([
+  z.enum(REGISTER_EGRESS_CLASSES),
+  z.literal(REGISTER_SUBJECT),
+  z.uuid(),
+  z.string(),
+]);
 const MetadataSchema = z.strictObject({ tags: z.tuple([z.string()]) });
 
 function macOf(key: Uint8Array, claim: string): Buffer {
   return createHmac("sha256", key).update(claim).digest();
 }
 
+/** What the MAC covers: the class and its subject's fields. */
+function claimOf(subject: EgressSubject): string {
+  return match(subject)
+    .with({ class: P.union(...RUN_EGRESS_CLASSES) }, (run) => `${run.class}.${run.runId}`)
+    .with(
+      { class: P.union(...REGISTER_EGRESS_CLASSES) },
+      (register) =>
+        `${register.class}.${REGISTER_SUBJECT}.${register.registerSessionId}.${REGISTER_PHASE_OF[register.class]}`,
+    )
+    .exhaustive();
+}
+
+/** The subject `fields` spell, or null when they spell none. */
+function subjectOf(fields: ReadonlyArray<string>): EgressSubject | null {
+  const run = RunFieldsSchema.safeParse(fields);
+  if (run.success) return { class: run.data[0], runId: run.data[1] };
+  const register = RegisterFieldsSchema.safeParse(fields);
+  if (!register.success) return null;
+  const [registerClass, , registerSessionId, phase] = register.data;
+  return phase === REGISTER_PHASE_OF[registerClass]
+    ? { class: registerClass, registerSessionId }
+    : null;
+}
+
 export function mintEgressCredential(key: Uint8Array, subject: EgressSubject): string {
-  const claim = `${subject.class}.${subject.runId}`;
+  const claim = claimOf(subject);
   return `${claim}.${macOf(key, claim).toString("base64url")}`;
 }
 
@@ -39,20 +86,18 @@ export function verifyEgressCredential(
   key: Uint8Array,
   credential: string,
 ): Result<EgressSubject, "invalid"> {
-  const [claimedClass, runId, mac, ...rest] = credential.split(".");
-  const subjectClass = ClassSchema.safeParse(claimedClass);
-  if (!subjectClass.success || rest.length > 0 || mac === undefined) return err("invalid");
-  if (!z.uuid().safeParse(runId).success || runId === undefined) return err("invalid");
-  const expected = macOf(key, `${subjectClass.data}.${runId}`);
+  const fields = credential.split(".");
+  const mac = fields.pop();
+  const subject = subjectOf(fields);
+  if (subject === null || mac === undefined) return err("invalid");
+  const expected = macOf(key, claimOf(subject));
   const given = Buffer.from(mac, "base64url");
   // Compared re-encoded too: base64url decoding skips characters outside its
   // alphabet, and one subject has one credential.
   if (given.length !== expected.length || given.toString("base64url") !== mac) {
     return err("invalid");
   }
-  return timingSafeEqual(given, expected)
-    ? ok({ class: subjectClass.data, runId })
-    : err("invalid");
+  return timingSafeEqual(given, expected) ? ok(subject) : err("invalid");
 }
 
 function metadataOf(credential: string): string {
@@ -69,6 +114,9 @@ export function proxyAuthorization(credential: string): string {
 export function proxyUrl(credential: string, port: number): string {
   return `http://${METADATA_USER}:${metadataOf(credential)}@127.0.0.1:${port}`;
 }
+
+/** What stands in masked text where the credential was. */
+export const MASKED_CREDENTIAL = "[egress credential]";
 
 /** Hides one credential in text that a holder of it wrote. */
 export interface EgressMask {
@@ -106,15 +154,14 @@ export function egressMask(credential: string): EgressMask {
     [anySpelling(credential), anySpelling(password), anySpelling(unpadded) + padding].join("|"),
     "g",
   );
-  const mask = (text: string): string => text.replace(forms, "[egress credential]");
+  const mask = (text: string): string => text.replace(forms, MASKED_CREDENTIAL);
   return { text: mask, json: (value) => maskedJson(mask, value) };
 }
 
-/** A container being copied: the entries still to come start at `next`. */
+/** A container being copied `into` another; `entries` has those still to come. */
 interface MaskedCopy {
-  entries: ReadonlyArray<unknown>;
-  put(index: number, masked: unknown): void;
-  next: number;
+  into: object;
+  entries: Iterator<readonly [name: string | number, value: unknown]>;
 }
 
 /**
@@ -122,48 +169,41 @@ interface MaskedCopy {
  * and how wide it goes, so it keeps a stack of its own, with one place per level.
  */
 function maskedJson(mask: (text: string) => string, value: unknown): unknown {
-  const whole: unknown[] = [];
-  const open: MaskedCopy[] = [copyInto(whole, [value])];
+  const whole: { value?: unknown } = {};
+  const open: MaskedCopy[] = [{ into: whole, entries: Object.entries({ value }).values() }];
   for (let level = open.at(-1); level !== undefined; level = open.at(-1)) {
-    const index = level.next;
-    if (index === level.entries.length) {
+    const next = level.entries.next();
+    if (next.done) {
       open.pop();
       continue;
     }
-    level.next += 1;
-    const entry = level.entries[index];
+    const [name, entry] = next.value;
     if (typeof entry === "string") {
-      level.put(index, mask(entry));
+      put(level.into, name, mask(entry));
     } else if (Array.isArray(entry)) {
-      const masked: unknown[] = [];
-      level.put(index, masked);
-      open.push(copyInto(masked, entry));
+      const into: unknown[] = [];
+      put(level.into, name, into);
+      open.push({ into, entries: entry.entries() });
     } else if (typeof entry === "object" && entry !== null) {
-      const masked = {};
-      level.put(index, masked);
+      const into = {};
+      put(level.into, name, into);
       const names = maskedNames(mask, Object.keys(entry));
-      open.push({
-        entries: Object.values(entry),
-        // Defined, not assigned, so that `__proto__` is a key like any other.
-        put: (at, maskedEntry) => {
-          Object.defineProperty(masked, names[at] ?? "", {
-            value: maskedEntry,
-            configurable: true,
-            enumerable: true,
-            writable: true,
-          });
-        },
-        next: 0,
-      });
+      open.push({ into, entries: R.zip(names, Object.values(entry)).values() });
     } else {
-      level.put(index, entry);
+      put(level.into, name, entry);
     }
   }
-  return whole[0];
+  return whole.value;
 }
 
-function copyInto(target: unknown[], entries: ReadonlyArray<unknown>): MaskedCopy {
-  return { entries, put: (_index, masked) => target.push(masked), next: 0 };
+/** Defines the entry, not assigns it, so that `__proto__` is a key like any other. */
+function put(into: object, name: string | number, value: unknown): void {
+  Object.defineProperty(into, name, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
 }
 
 /** Each of an object's keys masked, no two the same. */

@@ -11,7 +11,9 @@ supervisor writes one byte; the bridge drops every connection and its
 listener, which also discards connections the kernel still queued, listens
 again and writes `READY`. The supervisor's end closing ends the bridge.
 
-A session without a supervisor runs `python3 -I -m cogmo_skills_runtime.bridge`.
+A session without a supervisor runs `python3 -I -m cogmo_skills_runtime.bridge`
+as its first exec, which writes `READY` to stdout once it listens. The host runs
+nothing else in the session before that byte (`egress-bridge.ts`).
 """
 
 import asyncio
@@ -151,6 +153,7 @@ def run_forked(control_fd: int) -> None:
 def main() -> None:
     prctl(PR_SET_DUMPABLE, 0)
     with _listen() as listener:
+        os.write(1, READY)
         asyncio.run(_accept(listener))
 
 

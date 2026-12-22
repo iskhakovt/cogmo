@@ -6,8 +6,8 @@ import { logger } from "../../logger.js";
 import type {
   ExecStreamingHandle,
   ResourceLimits,
-  SandboxClient,
   SandboxSession,
+  SessionSandbox,
 } from "../../sandbox/index.js";
 import { loggableError } from "../../util/loggable-error.js";
 import { ensureVenvPopulated, isVenvReady } from "../deps.js";
@@ -58,11 +58,12 @@ const log = logger.child({ component: "skills.worker.container" });
  */
 const MAX_STDERR_LINE_CHARS = 64 * 1024;
 /**
- * split2 stops buffering a line past `maxLength`, but passes on one whose end
- * is in the same read, so `drainStderr` checks each line too. Named, since
- * split2's types leave `skipOverflow` out and a literal argument may not add it.
+ * split2 stops buffering a line past `maxLength`, counting a carriage return
+ * whose line feed is still to come, but passes on one whose end is in the same
+ * read, so `drainStderr` checks each line too. Named, since split2's types
+ * leave `skipOverflow` out and a literal argument may not add it.
  */
-const STDERR_LINES = { maxLength: MAX_STDERR_LINE_CHARS, skipOverflow: true };
+const STDERR_LINES = { maxLength: MAX_STDERR_LINE_CHARS + 1, skipOverflow: true };
 
 /** A worker as the pool sees it: its channel's state, or `disposed` once its teardown has started. */
 export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";
@@ -70,7 +71,7 @@ export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";
 export interface ContainerSkillWorkerOptions {
   /** Stable identifier — also doubles as the sandbox `taskId` for label/lineage. */
   workerId: string;
-  sandbox: SandboxClient;
+  sandbox: SessionSandbox;
   image: string;
   /** Optional per-skill overrides; merged on top of `DEFAULT_RESOURCE_LIMITS`. */
   resourceLimits?: Partial<ResourceLimits>;
@@ -184,35 +185,43 @@ function withoutCredential(outcome: TaskOutcome, mask: EgressMask): TaskOutcome 
  * Drain the supervisor's stderr to the host log: its prints, tracebacks, and
  * what tasks write to theirs. Behind the egress proxy that can be a task's
  * environment, so it is logged by line, a credential cut in two not being
- * recognised, with the credentials in `masks` hidden.
+ * recognised, with the credentials of the two latest tasks hidden: the last
+ * lines of one may arrive once the next was sent.
+ *
+ * Returns what to call with a task's mask before the task is sent. It ends the
+ * line still pending, which would otherwise outlive the masks it needs.
  */
 function drainStderr(
   stderr: Readable,
   workerId: string,
-  masks: ReadonlyArray<EgressMask> | undefined,
-): void {
+  behindEgress: boolean,
+): (mask: EgressMask) => void {
   // A failing exec fails stderr along with stdout. Stdout's failure ends
   // the channel and settles any task; stderr's must not go unhandled, or
   // it crashes the process.
   const failed = (e: Error): void =>
     log.warn({ workerId, err: e.message }, "supervisor stderr failed");
-  if (masks === undefined) {
+  if (!behindEgress) {
     stderr.setEncoding("utf-8");
     stderr.on("data", (chunk: string) => log.debug({ workerId }, chunk.trimEnd()));
     stderr.on("error", failed);
-    return;
+    return () => {};
   }
-  const lines = split2(STDERR_LINES);
-  lines.on("data", (line: string) => {
-    if (line.length > MAX_STDERR_LINE_CHARS) return;
-    log.debug(
-      { workerId },
-      masks.reduce((text, mask) => mask.text(text), line.trimEnd()),
-    );
-  });
+  let masks: ReadonlyArray<EgressMask> = [];
+  // Masked as it is split, so under the masks held when the line ended.
+  const masked = (line: string): string | undefined =>
+    line === "" || line.length > MAX_STDERR_LINE_CHARS
+      ? undefined
+      : masks.reduce((text, mask) => mask.text(text), line.trimEnd());
+  const lines = split2(masked, STDERR_LINES);
+  lines.on("data", (line: string) => log.debug({ workerId }, line));
   pipeline(stderr, lines, (e) => {
     if (e) failed(e);
   });
+  return (mask) => {
+    if (lines.writable) lines.write("\n");
+    masks = [mask, ...masks.slice(0, 1)];
+  };
 }
 
 export interface InvokeParams {
@@ -299,9 +308,9 @@ export class ContainerSkillWorker {
   /** The CA generation active when the worker was created; null without an egress proxy. */
   readonly caGeneration: number | null;
   #egress: ContainerEgress | undefined;
-  /** The latest task's and the one's before it, whose last lines may still be on their way. */
-  #taskMasks: EgressMask[];
-  #sandbox: SandboxClient;
+  /** To call with a task's mask before the task is sent. */
+  #maskStderr: (mask: EgressMask) => void;
+  #sandbox: SessionSandbox;
   #session: SandboxSession;
   #exec: ExecStreamingHandle;
   #dispatcher: Dispatcher;
@@ -312,18 +321,18 @@ export class ContainerSkillWorker {
 
   private constructor(opts: {
     workerId: string;
-    sandbox: SandboxClient;
+    sandbox: SessionSandbox;
     session: SandboxSession;
     exec: ExecStreamingHandle;
     dispatcher: Dispatcher;
     egress: ContainerEgress | undefined;
-    taskMasks: EgressMask[];
+    maskStderr: (mask: EgressMask) => void;
     caGeneration: number | null;
   }) {
     this.workerId = opts.workerId;
     this.caGeneration = opts.caGeneration;
     this.#egress = opts.egress;
-    this.#taskMasks = opts.taskMasks;
+    this.#maskStderr = opts.maskStderr;
     this.#sandbox = opts.sandbox;
     this.#session = opts.session;
     this.#exec = opts.exec;
@@ -401,8 +410,7 @@ export class ContainerSkillWorker {
       throw new Error("exec returned without stdin despite attachStdin=true");
     }
 
-    const taskMasks: EgressMask[] = [];
-    drainStderr(exec.stderr, opts.workerId, opts.egress && taskMasks);
+    const maskStderr = drainStderr(exec.stderr, opts.workerId, opts.egress !== undefined);
 
     const opened = await Dispatcher.open({
       transport: createNdjsonTransport(exec.stdin, exec.stdout),
@@ -438,7 +446,7 @@ export class ContainerSkillWorker {
       exec,
       dispatcher: opened.value,
       egress: opts.egress,
-      taskMasks,
+      maskStderr,
       caGeneration: wayOut?.caGeneration ?? null,
     });
   }
@@ -573,10 +581,7 @@ export class ContainerSkillWorker {
   ): Promise<InvokeResult> {
     const { wallClockS, lockfileHash } = task;
     const egress = this.#egress?.grant({ class: "run", runId: params.run.id });
-    if (egress !== undefined) {
-      this.#taskMasks.unshift(egress.mask);
-      this.#taskMasks.splice(2);
-    }
+    if (egress !== undefined) this.#maskStderr(egress.mask);
     const invoke: TaskInvoke = {
       type: "task_invoke",
       id: params.taskId,

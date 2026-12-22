@@ -118,6 +118,7 @@ export async function createSkillEgress(
       socketPath,
       credentialKey,
       issued,
+      registerSessions: store,
       containers: createContainerEgress({
         socketPath,
         credentialKey,

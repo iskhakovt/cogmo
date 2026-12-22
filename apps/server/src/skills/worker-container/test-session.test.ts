@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
+  BRIDGE_LISTENS,
   type ExecScript,
   type SessionHarness,
   sessionHarness,
 } from "../../test/session-harness.js";
-import { DEFAULT_DEPENDENCY_SESSION_LIMITS, RUNTIME_PYTHON } from "../deps.js";
+import { DEFAULT_DEPENDENCY_SESSION_LIMITS } from "../deps.js";
+import { RUNTIME_PYTHON } from "../protocol.js";
 import { makeSandboxSkillTests } from "./test-session.js";
 
 const VOLUME = "cogmo-skills-venvs";
@@ -17,6 +20,10 @@ const FILES = {
 };
 /** The runtime interpreter, which `deps.test.ts` pins against the skills image. */
 const TEST_RUNNER = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.skill_tests"];
+const CODE_GRANT = grantOf({
+  class: "verify_code",
+  registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+});
 const MIB = 1024 * 1024;
 
 function reply(value: object): ExecScript {
@@ -224,5 +231,43 @@ describe("makeSandboxSkillTests", () => {
         signal: undefined,
       }),
     ).rejects.toThrow("a lockfile needs the shared venv volume");
+  });
+
+  it("runs behind the egress proxy with the code's credential, masked in what it quotes", async () => {
+    const url = CODE_GRANT.proxyEnv.HTTPS_PROXY ?? "";
+    const h = sessionHarness(
+      BRIDGE_LISTENS,
+      reply({
+        type: "test_findings",
+        findings: [{ line: 3, message: `test_a: AssertionError: ${url}` }],
+        count: 1,
+      }),
+    );
+    const proxied = makeSandboxSkillTests({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      egress: stubContainerEgress(),
+    });
+
+    const ran = await proxied.run({
+      files: FILES,
+      lockfile: null,
+      resourceLimits: {},
+      grant: CODE_GRANT,
+      signal: undefined,
+    });
+
+    expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
+    expect(h.envs).toEqual([undefined, CODE_GRANT.proxyEnv]);
+    expect(ran._unsafeUnwrapErr()).toEqual({
+      kind: "failed",
+      findings: [
+        {
+          line: 3,
+          message: "test_a: AssertionError: http://metadata:[egress credential]@127.0.0.1:3128",
+        },
+      ],
+    });
   });
 });

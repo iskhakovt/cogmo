@@ -1,4 +1,5 @@
 import type { CtxHttp } from "../ctx-http.js";
+import type { SkillEgressStore } from "../store/egress.js";
 import type { ContainerEgress } from "./container-egress.js";
 import { type EgressMask, egressMask, mintEgressCredential } from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
@@ -13,6 +14,8 @@ export interface RunEgress {
   healthy(): Promise<boolean>;
   /** The container tier's way out, which its workers have wherever `ctx.http` has this one. */
   containers: ContainerEgress;
+  /** Where a register's sessions are kept, which its credentials name. */
+  registerSessions: SkillEgressStore;
 }
 
 export interface RunEgressSession {
@@ -29,8 +32,9 @@ export function createRunEgress(deps: {
   credentialKey: Uint8Array;
   issued: IssuedSecrets;
   containers: ContainerEgress;
+  registerSessions: SkillEgressStore;
 }): RunEgress {
-  const { socketPath, credentialKey, issued, containers } = deps;
+  const { socketPath, credentialKey, issued, containers, registerSessions } = deps;
   return {
     open: (runId) => {
       const ended = new AbortController();
@@ -52,5 +56,6 @@ export function createRunEgress(deps: {
     },
     healthy: () => probeEgressProxy(socketPath, EGRESS_PROBE_TIMEOUT_MS),
     containers,
+    registerSessions,
   };
 }
