@@ -48,7 +48,7 @@ export async function readEgressFindings({
   return [
     ...(manifest.network === undefined ? [{ kind: "no_network_block" } as const] : []),
     ...allow
-      .filter((entry) => isPrivateHost(entry.split(":")[0] ?? ""))
+      .filter((entry) => isPrivateHost(normalizeHost(entry.split(":")[0] ?? "")))
       .map((entry) => ({ kind: "private_allow_entry", entry }) as const),
     ...R.pipe(
       inCode,

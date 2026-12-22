@@ -130,6 +130,12 @@ async def run(inputs, ctx):
     ]);
   });
 
+  it("reads an allowlist entry in any case", async () => {
+    expect(await findings("x = 1\n", { allow: ["printer.LOCALHOST"] })).toEqual([
+      "SKILL.md: network.allow lists 'printer.LOCALHOST', a private address, refused even when listed",
+    ]);
+  });
+
   it.each([
     ["import psycopg", "psycopg has no route"],
     ["from smtplib import SMTP", "smtplib has no route"],
