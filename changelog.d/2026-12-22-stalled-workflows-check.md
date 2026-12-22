@@ -1,0 +1,1 @@
+`/health` and the `cogmo.check.status` gauge report Temporal workflows whose tasks keep failing, as `workflows:stalled`. It warns `wedged` about a minute after the first failure, `unsupported` when the server doesn't report such workflows, and `stale` when they can't be read. The log line names up to three by type and id.
