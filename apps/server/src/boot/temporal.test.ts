@@ -192,7 +192,7 @@ describe("startTemporalWorker", () => {
         dispatcher: mock<Dispatcher>(),
         publisher: mock<EventPublisher>(),
       },
-      {},
+      [],
       1000,
     );
 

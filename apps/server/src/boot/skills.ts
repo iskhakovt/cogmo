@@ -23,6 +23,7 @@ import {
   readStartTime,
   reapOrphanedChildGroups,
 } from "../skills/worker-wasm/process-groups.js";
+import { activityGroups } from "../temporal/activity-groups.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { describeError } from "../util/describe-error.js";
 import type {
@@ -161,13 +162,13 @@ export function createSkillFunctions(
   const skillsMirrorReconcile = createSkillsMirrorReconcileActivities(skillsMirrorDeps(core));
 
   return {
-    activities: {
-      ...skillCronTicker,
-      ...skillCronFire,
-      ...skillDepsReaper,
-      ...skillRunsSweeper,
-      ...skillsMirrorReconcile,
-    },
+    activities: activityGroups(
+      skillCronTicker,
+      skillCronFire,
+      skillDepsReaper,
+      skillRunsSweeper,
+      skillsMirrorReconcile,
+    ),
   };
 }
 

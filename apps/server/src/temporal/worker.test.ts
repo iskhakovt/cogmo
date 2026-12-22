@@ -18,7 +18,12 @@ import type { Dispatcher } from "./flow/dispatcher.js";
 import { createTemporalWorker } from "./worker.js";
 
 describe("createTemporalWorker", () => {
-  it("refuses a domain activity named like one of the flow layer's", async () => {
+  const activity = async (): Promise<void> => undefined;
+
+  it.each([
+    ["one of the flow layer's", [{ emit: activity, lookup: activity }], "emit"],
+    ["another group's", [{ lookup: activity, sweep: activity }, { lookup: activity }], "lookup"],
+  ])("refuses a domain activity named like %s", async (_label, activities, name) => {
     await expect(
       createTemporalWorker({
         connection: mock<NativeConnection>(),
@@ -26,13 +31,13 @@ describe("createTemporalWorker", () => {
         taskQueue: "q",
         dispatcher: mock<Dispatcher>(),
         publisher: mock<EventPublisher>(),
-        activities: { emit: async () => undefined, lookup: async () => undefined },
+        activities,
         workflowBundle: { code: "" },
         shutdownGraceTime: "1s",
         logger,
         sinks: {},
       }),
-    ).rejects.toThrow("activity names taken by the flow layer: emit");
+    ).rejects.toThrow(`activity names defined by two groups: ${name}`);
   });
 
   it("logs each attempt outside the failure scrub, so the end line reads the scrubbed failure", async () => {
@@ -53,7 +58,7 @@ describe("createTemporalWorker", () => {
       taskQueue: "q",
       dispatcher: mock<Dispatcher>(),
       publisher: mock<EventPublisher>(),
-      activities: {},
+      activities: [],
       workflowBundle: { code: "" },
       shutdownGraceTime: "1s",
       logger: captured,
