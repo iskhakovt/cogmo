@@ -3,7 +3,9 @@ import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { truncate } from "../../util/string.js";
-import { DefaultCtxHandler, type DefaultCtxHandlerOptions } from "../ctx-handler.js";
+import { DefaultCtxHandler } from "../ctx-handler.js";
+import { type DirectCtxHttpOptions, directCtxHttp } from "../ctx-http.js";
+import type { RunEgress } from "../egress/run-egress.js";
 import type { DispatchDecision, DispatchGate, TaskOutcome } from "../protocol.js";
 import type { SkillRunAs } from "../run-as.js";
 import type { SkillSourceCacheEntry } from "../source-cache.js";
@@ -32,8 +34,10 @@ export interface ExecuteRunDeps {
   /** IANA timezone: `ctx.user().timezone`. */
   userTimezone: string;
   runtime: RuntimeConfig;
-  /** The network `ctx.http` reaches; unset for real DNS and the global `fetch`. */
-  ctxHttp: Required<Pick<DefaultCtxHandlerOptions, "resolveHost" | "fetch">> | undefined;
+  /** The network `ctx.http` reaches without `egress`; unset for real DNS and the global `fetch`. */
+  ctxHttp: Required<Pick<DirectCtxHttpOptions, "resolveHost" | "fetch">> | undefined;
+  /** The egress proxy, then `ctx.http`'s only way out; unset where it is off. */
+  egress: RunEgress | undefined;
 }
 
 /** Where a run's dispatch gate stands: not asked, or what it answered. */
@@ -62,6 +66,7 @@ export async function executeRun(
   },
 ): Promise<ExecuteRunResult> {
   const { run, skill, cached, runAs } = args;
+  const egress = deps.egress?.open(run.id);
   const ctxHandler = new DefaultCtxHandler({
     manifest: cached.manifest,
     runId: run.id,
@@ -70,13 +75,18 @@ export async function executeRun(
     runInTx: deps.runInTx,
     service: runAs.service,
     recordContextCall: (call) => deps.runInTx((tx) => deps.store.recordContextCall(tx, call)),
-    // Named fields, not a spread: a wider object is assignable to the
-    // option's type, and anything else it carried would override the
-    // handler's manifest or audit binding.
-    ...(deps.ctxHttp && {
-      resolveHost: deps.ctxHttp.resolveHost,
-      fetch: deps.ctxHttp.fetch,
-    }),
+    http:
+      egress?.http ??
+      directCtxHttp({
+        allow: cached.manifest.network?.allow ?? [],
+        // Named fields, not a spread: a wider object is assignable to the
+        // option's type, and an `allow` it carried would override the manifest's.
+        ...(deps.ctxHttp && {
+          resolveHost: deps.ctxHttp.resolveHost,
+          fetch: deps.ctxHttp.fetch,
+        }),
+      }),
+    secretIssued: (value) => egress?.secretIssued(value),
   });
 
   // What the runtime's gate answered, which decides the transition that
@@ -103,7 +113,7 @@ export async function executeRun(
     run: { id: run.id, key: run.key },
     dispatch,
     wallClockS,
-  });
+  }).finally(() => egress?.close());
   const finishedAt = new Date();
   // `wallClockMs` is always derived from the host-side timestamps;
   // `peakMemoryBytes` rides whatever the runtime contributed via
@@ -116,9 +126,14 @@ export async function executeRun(
   const write = { id: run.id, resourceUsage, finishedAt };
   const { outcome, transition } = await match(gate.state)
     .returnType<Promise<{ outcome: ExecutedOutcome; transition: ExecuteRunTransition }>>()
-    .with({ kind: "send" }, () =>
-      recordExecuted(deps, { ...write, outcome: executedOutcomeOfTask(result) }),
-    )
+    .with({ kind: "send" }, async () => {
+      const outcome = executedOutcomeOfTask(result);
+      const networked = cached.manifest.network !== undefined;
+      return recordExecuted(deps, {
+        ...write,
+        outcome: networked ? await blameEgress(deps.egress, outcome) : outcome,
+      });
+    })
     .with({ kind: P.union("not_asked", "withhold") }, () =>
       failBeforeDispatch(deps, { ...write, result }),
     )
@@ -153,6 +168,45 @@ async function recordExecuted(
 ): Promise<{ outcome: ExecutedOutcome; transition: ExecuteRunTransition }> {
   const transition = await deps.runInTx((tx) => deps.store.transitionToExecuted(tx, args));
   return { outcome: args.outcome, transition };
+}
+
+/**
+ * `outcome`, or `egress_unavailable` in its place when it is an error of the
+ * skill's own and the egress proxy is down: a skill sees that only as failed
+ * requests, whatever it raises for them (design/skills.md → Run failures).
+ */
+async function blameEgress(
+  egress: RunEgress | undefined,
+  outcome: ExecutedOutcome,
+): Promise<ExecutedOutcome> {
+  if (egress === undefined || outcome.kind === "output") return outcome;
+  const { kind, message } = outcome.error;
+  const skillsOwn = match(kind)
+    .with("skill_raised", "skill_failed", "skill_retryable", "wall_clock_exceeded", () => true)
+    .with(
+      "output_invalid",
+      "load_failed",
+      "memory_exceeded",
+      "input_invalid",
+      "runtime_unavailable",
+      "dependency_unavailable",
+      "egress_unavailable",
+      "credential_unavailable",
+      "host_lost",
+      "result_lost",
+      "unknown",
+      "fire_skipped",
+      () => false,
+    )
+    .exhaustive();
+  if (!skillsOwn || (await egress.healthy())) return outcome;
+  return {
+    kind: "error",
+    error: {
+      kind: "egress_unavailable",
+      message: `the egress proxy is not answering; the skill ended with: ${message}`,
+    },
+  };
 }
 
 /** A task's outcome as the `executed` row records it. */

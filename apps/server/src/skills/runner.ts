@@ -9,7 +9,7 @@ import { describeError } from "../util/describe-error.js";
 import { importRoots } from "./ast-classifier.js";
 import { BUILD_CAPABILITIES } from "./capabilities.js";
 import type { CpythonChecks } from "./cpython-checks.js";
-import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
+import type { DirectCtxHttpOptions } from "./ctx-http.js";
 import {
   type DeregisterResult,
   deregisterSkill,
@@ -32,6 +32,7 @@ import {
 } from "./deploy/rollback-deploy.js";
 import type { LockfileSnapshot } from "./deps.js";
 import { type LockfileCompiler, makeSandboxLockfileCompiler } from "./deps.js";
+import type { RunEgress } from "./egress/run-egress.js";
 import { type InvokeDeps, invokeSkill } from "./invoke/invoke.js";
 import type { SkillRunResult } from "./invoke/run-result.js";
 import { mapManifestResourceLimits } from "./invoke/runtime.js";
@@ -344,7 +345,14 @@ export interface SkillRunnerOptions {
    * on its own answer while the global `fetch` connects wherever the name
    * really points.
    */
-  ctxHttp?: Required<Pick<DefaultCtxHandlerOptions, "resolveHost" | "fetch">>;
+  ctxHttp?: Required<Pick<DirectCtxHttpOptions, "resolveHost" | "fetch">>;
+  /** The egress proxy as `ctx.http`'s only way out, in place of `ctxHttp`; omitted where it is off. */
+  egress?: RunEgress;
+  /**
+   * Whether some process's egress listener is up, which the classifier
+   * records; omitted, none is.
+   */
+  isEgressListening?: () => Promise<boolean>;
 }
 
 /**
@@ -479,7 +487,10 @@ export class SkillRunnerImpl implements SkillRunner {
       runInTx: opts.runInTx,
       secretsStore: opts.secretsStore,
       defaultRunAs: opts.defaultRunAs,
-      capabilities: BUILD_CAPABILITIES,
+      readCapabilities: async () => ({
+        ...BUILD_CAPABILITIES,
+        egressListener: (await opts.isEgressListening?.()) ?? false,
+      }),
       cpythonChecks,
       releaseVersion: opts.releaseVersion,
       skillTests,
@@ -519,6 +530,7 @@ export class SkillRunnerImpl implements SkillRunner {
         depsCacheVolumeName,
       },
       ctxHttp: opts.ctxHttp,
+      egress: opts.egress,
     };
   }
 

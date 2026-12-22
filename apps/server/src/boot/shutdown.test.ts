@@ -38,6 +38,7 @@ function resources(steps: Partial<ServeResources> = {}): ServeResources {
     mcpRegistry: { stop: vi.fn(async () => {}) },
     skills: { shutdown: vi.fn(async () => {}) },
     sandbox: { shutdown: vi.fn(async () => {}) },
+    egress: { stop: vi.fn(async () => {}) },
     closeInstance: vi.fn(async () => {}),
     ...steps,
   };
@@ -126,6 +127,7 @@ describe("shutdownServe", () => {
         mcpRegistry: { stop: step("mcp") },
         skills: { shutdown: step("skills") },
         sandbox: { shutdown: step("sandbox") },
+        egress: { stop: step("egress") },
         closeInstance: step("instance"),
       }),
       BOUNDS,
@@ -150,6 +152,8 @@ describe("shutdownServe", () => {
       "skills end",
       "sandbox start",
       "sandbox end",
+      "egress start",
+      "egress end",
       "instance start",
       "instance end",
       "connection start",
@@ -188,6 +192,7 @@ describe("shutdownServe", () => {
       { step: "mcp", outcome: "done" },
       { step: "skills pool", outcome: "done" },
       { step: "sandbox", outcome: "done" },
+      { step: "skills egress proxy", outcome: "done" },
       { step: "sandbox instance", outcome: "done" },
       { step: "temporal connection", outcome: "done" },
     ]);
@@ -358,6 +363,7 @@ describe("shutdownServe", () => {
       "coding streams",
       "mcp",
       "skills pool",
+      "skills egress proxy",
       "temporal connection",
     ]);
   });
@@ -378,6 +384,7 @@ describe("serveResources", () => {
       codingStreams: { close: vi.fn() },
       mcpRegistry: mock<McpRegistryImpl>(),
       skillRunner: mock<SkillRunnerImpl>(),
+      egressListener: { stop: vi.fn(async () => {}) },
       owedRelay: mock<OwedEventRelay>(),
       orchestration: { temporal: { close: vi.fn(async () => {}) } },
     };
@@ -412,6 +419,7 @@ describe("serveResources", () => {
       mcpRegistry: deps.mcpRegistry,
       skills: deps.skillRunner,
       sandbox,
+      egress: deps.egressListener,
     });
   });
 

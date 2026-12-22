@@ -22,6 +22,7 @@ function depsFor(runner: SkillRunner) {
   return {
     runner,
     ownerRunAs: vi.fn().mockResolvedValue(OWNER_RUN_AS),
+    rotateEgressCa: vi.fn<SkillsCliDeps["rotateEgressCa"]>(),
     close: vi.fn<SkillsCliDeps["close"]>().mockResolvedValue(),
   };
 }
@@ -492,5 +493,27 @@ describe("skillsCli", () => {
     const code = await run(["deregister"], depsFor(makeRunner()), io);
     expect(code).toBe(2);
     expect(err.join("\n")).toMatch(/No value provided for name/);
+  });
+
+  it("`rotate-egress-ca` says when the new CA is used", async () => {
+    const { io, out } = captureIo();
+    const deps = depsFor(makeRunner());
+    deps.rotateEgressCa.mockResolvedValue(ok({ generation: 2 }));
+
+    expect(await run(["rotate-egress-ca"], deps, io)).toBe(0);
+    expect(out.join("\n")).toMatch(/generation 2 minted; restart `cogmo serve`/);
+    expect(deps.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["no_ca", /no CA yet/],
+    ["rotation_pending", /restart `cogmo serve` first/],
+  ] as const)("`rotate-egress-ca` exits 1 on %s", async (kind, why) => {
+    const { io, err: errors } = captureIo();
+    const deps = depsFor(makeRunner());
+    deps.rotateEgressCa.mockResolvedValue(err({ kind }));
+
+    expect(await run(["rotate-egress-ca"], deps, io)).toBe(1);
+    expect(errors.join("\n")).toMatch(why);
   });
 });
