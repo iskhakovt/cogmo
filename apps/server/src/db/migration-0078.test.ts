@@ -7,11 +7,11 @@
  * retired, makes `status` NOT NULL, rebuilds `uq_steering_rules_instruction`
  * on it, drops `active` and adds the status `chk_steering_rules_lifecycle`.
  * Runs the file's SQL against PGlite over rows in the pre-migration shape
- * (the pushed schema's new columns and enums dropped, `active` put back, the
- * 0067 CHECK and index restored) and asserts where every combination the 0067
- * CHECK allowed lands, that the new CHECK holds each status to its sources and
- * its data, that a hand-edited row the CHECK refuses rolls the whole file
- * back, and that the store reads the rows.
+ * (the pushed schema's new columns and enums dropped, `active` and the
+ * conversation marker put back, the 0067 CHECK and index restored) and asserts
+ * where every combination the 0067 CHECK allowed lands, that the new CHECK
+ * holds each status to its sources and its data, that a hand-edited row the
+ * CHECK refuses rolls the whole file back, and that the store reads the rows.
  */
 
 import { readFile } from "node:fs/promises";
@@ -105,6 +105,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
+  await db.execute(sql`
+    ALTER TABLE steering_rules ADD COLUMN IF NOT EXISTS contradicted_in_conversation_id uuid
+      REFERENCES conversations(id) ON DELETE SET NULL
+  `);
   await db.execute(sql`DROP INDEX IF EXISTS uq_steering_rules_instruction`);
   await db.execute(
     sql`ALTER TABLE steering_rules DROP CONSTRAINT IF EXISTS chk_steering_rules_lifecycle`,

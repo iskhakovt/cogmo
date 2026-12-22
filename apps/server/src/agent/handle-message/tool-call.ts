@@ -11,6 +11,7 @@ import type { ToolCallTransition, TurnToolResult } from "../store/turn-iteration
 import { coercedWithoutNul } from "../tool-input-coercion.js";
 import { reject, runsInSettle, type ToolOutcome, type ToolSpec } from "../tools.js";
 import { errorName } from "../turn/send-turn-control.js";
+import { authorize, refusalMessage, type ToolVerdict, turnAuthorityOf } from "../turn-authority.js";
 import type { RetainWriter } from "../turn-service.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { cancellable, turnRuns, writeUnlessCancelled } from "./attempt-guards.js";
@@ -51,6 +52,9 @@ export type ToolCallVerdict =
  * lease, binds the live handler to the frozen table, runs it outside any
  * transaction with the call's idempotency key, and settles the row under the
  * lease. A `started` row a smaller lease holds runs again with the same key.
+ *
+ * A call the turn's authority refuses (design/agents.md → Turn Authority)
+ * settles `rejected` with its `reason` after the fence, its handler unrun.
  *
  * The claim, a fence just before the handler and the settle each read the
  * turn `open`; a handler past its fence completes, and its settle then reads
@@ -158,22 +162,33 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
     iteration,
     position,
   });
-  const settled = await runHandler(
-    () =>
-      handlerInput(spec, block.input).match(
-        (input) =>
-          // The provider's `input` is unknown JSON; the tool's own schema validates it, as in the loop.
-          spec.handler(input as Record<string, unknown>, service, {
-            idempotencyKey,
-            signal,
-            turnId,
-            attempt: { iteration, position, lease },
-          }),
-        async () => reject(NUL_IN_KEY_REJECTION),
+  const verdict = authorize(turnAuthorityOf(turn), spec);
+  const settled = await match(verdict)
+    .returnType<Promise<HandlerOutcome>>()
+    .with({ kind: "refused" }, async (refusal) => ({
+      kind: "rejected",
+      message: refusalMessage(spec.name, refusal),
+      reason: refusal.reason,
+    }))
+    .with({ kind: "allowed" }, () =>
+      runHandler(
+        () =>
+          handlerInput(spec, block.input).match(
+            (input) =>
+              // The provider's `input` is unknown JSON; the tool's own schema validates it, as in the loop.
+              spec.handler(input as Record<string, unknown>, service, {
+                idempotencyKey,
+                signal,
+                turnId,
+                attempt: { iteration, position, lease },
+              }),
+            async () => reject(NUL_IN_KEY_REJECTION),
+          ),
+        signal,
+        turnLogger,
       ),
-    signal,
-    turnLogger,
-  );
+    )
+    .exhaustive();
   // A cancelled call's outcome is never recorded; the retry runs it again with the same key.
   const written = await writeUnlessCancelled(deps.runInTx, signal, async (tx) => {
     const transition = await deps.agentStore.settleToolCall(tx, {
@@ -194,7 +209,10 @@ async function runToolCall(deps: ToolCallDeps, args: ToolCallArgs): Promise<Tool
   });
   return match(written)
     .returnType<ToolCallVerdict>()
-    .with({ kind: "transitioned" }, () => ({ kind: settled.kind }))
+    .with({ kind: "transitioned" }, () => {
+      logRefusal(verdict, turnLogger);
+      return { kind: settled.kind };
+    })
     .with({ kind: P.union("stale", "iteration_stale", "turn_stale", "not_found") }, (miss) =>
       answerOf(miss, args),
     )
@@ -238,8 +256,24 @@ function handlerInput(spec: ToolSpec, stored: unknown): Result<unknown, { kind: 
     : coercedWithoutNul(stored, spec.inputSchema);
 }
 
+/** Logs a settled refusal by the turn's source, without the tool's name. */
+function logRefusal(verdict: ToolVerdict, turnLogger: Logger): void {
+  match(verdict)
+    .with({ kind: "refused" }, ({ reason, source }) =>
+      turnLogger.info({ event: "agent.tool_refused", reason, source }, "tool call refused"),
+    )
+    .with({ kind: "allowed" }, () => {})
+    .exhaustive();
+}
+
 type HandlerOutcome =
-  { kind: "ok"; content: string } | { kind: "rejected" | "error"; message: string };
+  | { kind: "ok"; content: string }
+  | {
+      kind: "rejected";
+      message: string;
+      reason?: Extract<ToolVerdict, { kind: "refused" }>["reason"];
+    }
+  | { kind: "error"; message: string };
 
 /**
  * The handler's outcome as the row stores it. A throw is a bug in the

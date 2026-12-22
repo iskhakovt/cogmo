@@ -1,5 +1,5 @@
 {
-  "id": "b78ea192-9200-4dcc-86fb-c27ca1a6414d",
+  "id": "3c186726-51d4-4350-846d-1d0582ee9371",
   "prevId": "b0566ec2-ed6b-43e8-bbf2-6dd71a69d7d6",
   "version": "7",
   "dialect": "postgresql",
@@ -2184,12 +2184,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "contradicted_in_conversation_id": {
-          "name": "contradicted_in_conversation_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2229,22 +2223,6 @@
           ],
           "isUnique": true,
           "where": "source = 'instruction' AND status = 'live'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_steering_rules_contradicted_in_conversation": {
-          "name": "idx_steering_rules_contradicted_in_conversation",
-          "columns": [
-            {
-              "expression": "contradicted_in_conversation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "contradicted_in_conversation_id IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2293,15 +2271,6 @@
           "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
-        },
-        "steering_rules_contradicted_in_conversation_id_conversations_id_fk": {
-          "name": "steering_rules_contradicted_in_conversation_id_conversations_id_fk",
-          "tableFrom": "steering_rules",
-          "tableTo": "conversations",
-          "columnsFrom": ["contradicted_in_conversation_id"],
-          "columnsTo": ["id"],
-          "onDelete": "set null",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2310,7 +2279,7 @@
       "checkConstraints": {
         "chk_steering_rules_lifecycle": {
           "name": "chk_steering_rules_lifecycle",
-          "value": "((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retracted_at\" IS NOT NULL))\n        AND ((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retired_reason\" IS NOT NULL))\n        AND (\"steering_rules\".\"contradicted_in_conversation_id\" IS NULL OR \"steering_rules\".\"status\" IN ('learning', 'retired'))\n        AND (\"steering_rules\".\"contradicted_in_turn_id\" IS NULL OR \"steering_rules\".\"status\" IN ('learning', 'retired'))\n        AND (\"steering_rules\".\"status\" <> 'learning' OR \"steering_rules\".\"source\" IN ('correction', 'evolution'))\n        AND (\"steering_rules\".\"status\" <> 'disabled' OR \"steering_rules\".\"source\" IN ('manual', 'seed'))\n        AND ((\"steering_rules\".\"source\" = 'instruction') = (\"steering_rules\".\"user_id\" IS NOT NULL))\n        AND ((\"steering_rules\".\"source\" = 'instruction') = (\"steering_rules\".\"quote\" IS NOT NULL))"
+          "value": "((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retracted_at\" IS NOT NULL))\n        AND ((\"steering_rules\".\"status\" = 'retired') = (\"steering_rules\".\"retired_reason\" IS NOT NULL))\n        AND (\"steering_rules\".\"contradicted_in_turn_id\" IS NULL OR \"steering_rules\".\"status\" IN ('learning', 'retired'))\n        AND (\"steering_rules\".\"status\" <> 'learning' OR \"steering_rules\".\"source\" IN ('correction', 'evolution'))\n        AND (\"steering_rules\".\"status\" <> 'disabled' OR \"steering_rules\".\"source\" IN ('manual', 'seed'))\n        AND ((\"steering_rules\".\"source\" = 'instruction') = (\"steering_rules\".\"user_id\" IS NOT NULL))\n        AND ((\"steering_rules\".\"source\" = 'instruction') = (\"steering_rules\".\"quote\" IS NOT NULL))"
         }
       },
       "isRLSEnabled": false
@@ -4497,197 +4466,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.serve_heartbeats": {
-      "name": "serve_heartbeats",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "egress_listener": {
-          "name": "egress_listener",
-          "type": "egress_listener_status",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "failure": {
-          "name": "failure",
-          "type": "egress_listener_failure",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "heartbeat_at": {
-          "name": "heartbeat_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "serve_heartbeats_instance_id_serve_instances_id_fk": {
-          "name": "serve_heartbeats_instance_id_serve_instances_id_fk",
-          "tableFrom": "serve_heartbeats",
-          "tableTo": "serve_instances",
-          "columnsFrom": ["instance_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "serve_heartbeats_instance_id_unique": {
-          "name": "serve_heartbeats_instance_id_unique",
-          "nullsNotDistinct": false,
-          "columns": ["instance_id"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "chk_serve_heartbeats_failure": {
-          "name": "chk_serve_heartbeats_failure",
-          "value": "(\"serve_heartbeats\".\"egress_listener\" = 'failed') = (\"serve_heartbeats\".\"failure\" IS NOT NULL)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.serve_instances": {
-      "name": "serve_instances",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.egress_ca_generations": {
-      "name": "egress_ca_generations",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "generation": {
-          "name": "generation",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "egress_ca_status",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "secret_name": {
-          "name": "secret_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "uq_egress_ca_generations_active": {
-          "name": "uq_egress_ca_generations_active",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "status = 'active'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "uq_egress_ca_generations_retiring": {
-          "name": "uq_egress_ca_generations_retiring",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "status = 'retiring'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "egress_ca_generations_generation_unique": {
-          "name": "egress_ca_generations_generation_unique",
-          "nullsNotDistinct": false,
-          "columns": ["generation"]
-        },
-        "egress_ca_generations_secret_name_unique": {
-          "name": "egress_ca_generations_secret_name_unique",
-          "nullsNotDistinct": false,
-          "columns": ["secret_name"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.skill_context_calls": {
       "name": "skill_context_calls",
       "schema": "",
@@ -4904,147 +4682,6 @@
         "chk_skill_deploys_approved_by_only_live": {
           "name": "chk_skill_deploys_approved_by_only_live",
           "value": "\"skill_deploys\".\"approved_by\" IS NULL OR \"skill_deploys\".\"status\" = 'live'"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.skill_egress": {
-      "name": "skill_egress",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "run_id": {
-          "name": "run_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "credential_class": {
-          "name": "credential_class",
-          "type": "skill_egress_class",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "method": {
-          "name": "method",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "origin": {
-          "name": "origin",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "path": {
-          "name": "path",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request_bytes": {
-          "name": "request_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "response_bytes": {
-          "name": "response_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status": {
-          "name": "status",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "outcome": {
-          "name": "outcome",
-          "type": "skill_egress_outcome",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "failure_reason": {
-          "name": "failure_reason",
-          "type": "skill_egress_failure_reason",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "idx_skill_egress_run_id": {
-          "name": "idx_skill_egress_run_id",
-          "columns": [
-            {
-              "expression": "run_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_skill_egress_pending": {
-          "name": "idx_skill_egress_pending",
-          "columns": [
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "outcome = 'pending'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "skill_egress_run_id_skill_runs_id_fk": {
-          "name": "skill_egress_run_id_skill_runs_id_fk",
-          "tableFrom": "skill_egress",
-          "tableTo": "skill_runs",
-          "columnsFrom": ["run_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "chk_skill_egress_failure_reason": {
-          "name": "chk_skill_egress_failure_reason",
-          "value": "(\"skill_egress\".\"outcome\" IN ('denied', 'failed')) = (\"skill_egress\".\"failure_reason\" IS NOT NULL)"
-        },
-        "chk_skill_egress_response": {
-          "name": "chk_skill_egress_response",
-          "value": "(\"skill_egress\".\"outcome\" <> 'pending' OR (\"skill_egress\".\"status\" IS NULL AND \"skill_egress\".\"response_bytes\" IS NULL)) AND (\"skill_egress\".\"outcome\" NOT IN ('forwarded', 'shadowed') OR (\"skill_egress\".\"status\" IS NOT NULL AND \"skill_egress\".\"response_bytes\" IS NOT NULL))"
         }
       },
       "isRLSEnabled": false
@@ -7233,21 +6870,6 @@
       "schema": "public",
       "values": ["created", "reaped"]
     },
-    "public.egress_listener_failure": {
-      "name": "egress_listener_failure",
-      "schema": "public",
-      "values": ["ca_unavailable", "start_failed", "probe_failed"]
-    },
-    "public.egress_listener_status": {
-      "name": "egress_listener_status",
-      "schema": "public",
-      "values": ["starting", "listening", "failed", "stopped"]
-    },
-    "public.egress_ca_status": {
-      "name": "egress_ca_status",
-      "schema": "public",
-      "values": ["active", "retiring", "retired"]
-    },
     "public.skill_cron_skip_reason": {
       "name": "skill_cron_skip_reason",
       "schema": "public",
@@ -7266,32 +6888,6 @@
       "name": "skill_deploy_status",
       "schema": "public",
       "values": ["pending_approval", "denied", "live", "rolled_back"]
-    },
-    "public.skill_egress_class": {
-      "name": "skill_egress_class",
-      "schema": "public",
-      "values": ["run"]
-    },
-    "public.skill_egress_failure_reason": {
-      "name": "skill_egress_failure_reason",
-      "schema": "public",
-      "values": [
-        "host_not_allowed",
-        "blocked_address",
-        "credential_revoked",
-        "not_http",
-        "too_large",
-        "over_limit",
-        "timeout",
-        "upstream_error",
-        "client_aborted",
-        "process_lost"
-      ]
-    },
-    "public.skill_egress_outcome": {
-      "name": "skill_egress_outcome",
-      "schema": "public",
-      "values": ["pending", "forwarded", "shadowed", "denied", "failed"]
     },
     "public.skill_risk_tier": {
       "name": "skill_risk_tier",

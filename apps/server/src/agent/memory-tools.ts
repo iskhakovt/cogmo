@@ -13,6 +13,7 @@ export const memoryRecall = defineTool({
     "Prefer this over asking the user something you might already know.",
   // Retry safe: a read, billed.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   // Repeated recall on one turn usually means the model isn't finding what it
@@ -44,6 +45,7 @@ export const memoryRetain = defineTool({
     "files.",
   // Retry in_settle: its only effect is the `pending_memories` row, written in the settle transaction.
   retry: "in_settle",
+  requires: "any_turn",
   schema: z.object({
     content: z.string().describe("The fact or information to remember"),
     context: z.string().optional().describe("Optional context about when/why this was learned"),
@@ -62,6 +64,7 @@ export const memoryReflect = defineTool({
   name: "memory_reflect",
   // Retry safe: a read, billed.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   // Read-only synthesis: no writes to memory or anywhere else. Marked false
   // so Class D's progress gate (identical fingerprint + sideEffectful: false)

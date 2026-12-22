@@ -43,8 +43,9 @@ export type ChannelSessionReceive = (typeof channelSessionReceive.enumValues)[nu
 
 /**
  * `inbound_messages.source` — `user` for platform-delivered messages
- * (originating session FK populated), `scheduled` for synthetic inbounds
- * with no originating session. A check constraint enforces the link.
+ * (originating session FK populated), `scheduled` for a task's fire and
+ * `pipeline` for a stage's prompt, synthetic inbounds with no originating
+ * session. A check constraint enforces the link.
  */
 export const inboundMessageSource = pgEnum("inbound_message_source", [
   "user",

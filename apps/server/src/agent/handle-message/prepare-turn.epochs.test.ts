@@ -99,6 +99,7 @@ function toolA(retry: ToolRetry): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register({
     retry,
+    requires: "any_turn",
     name: "tool_a",
     description: "A test tool.",
     inputSchema: { type: "object", properties: { q: { type: "string" } } },

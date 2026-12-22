@@ -78,6 +78,7 @@ function imageTools(): ToolRegistry {
   const tools = new ToolRegistry();
   tools.register({
     retry: "safe",
+    requires: "any_turn",
     name: "generate_image",
     description: "Generates an image.",
     inputSchema: { type: "object", properties: { n: { type: "number" } } },
