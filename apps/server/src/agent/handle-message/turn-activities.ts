@@ -15,8 +15,8 @@
  */
 
 import { z } from "zod";
-import type { CooldownCauseClass } from "../../inngest/events.js";
 import type { ActivityOutcome } from "../../temporal/activity.js";
+import type { CooldownCauseClass } from "../../temporal/events.js";
 import type { FailureReason } from "../../temporal/flow/types.js";
 import type { StageTurnEnded } from "../pipeline/end-stage-turn.js";
 import type { StageRunFailed } from "../pipeline/fail-stage-turn.js";

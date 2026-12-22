@@ -2,7 +2,7 @@
  * The system prompt snapshot's epoch rules (design/prompt-caching.md → System
  * Prompt Snapshot): what its configuration digest covers, when an epoch
  * continues, what opening one strips, and which core-memory changes a turn
- * announces. Pure functions over durable values, so every re-invocation of a
+ * announces. Pure functions over durable values, so every rebuild of a
  * turn reaches the same verdicts.
  */
 
@@ -20,7 +20,7 @@ import type { SystemPromptSnapshot } from "./store/index.js";
 import { type SystemPromptEpochReason, systemPromptEpochReason } from "./store/schema.js";
 import type { HeadVerdict } from "./transcript-head.js";
 
-/** An epoch's snapshot as a step returns it. */
+/** An epoch's snapshot. */
 export interface EpochSnapshot {
   openedBy: string;
   historyStart: string;

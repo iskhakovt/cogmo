@@ -25,15 +25,15 @@ import { isMatching, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "../../db/index.js";
 import { bootstrap } from "../../index.js";
-import {
-  buildPipelineStageDueEvent,
-  buildPipelineStageResumeEvent,
-  buildTurnResumeRequestedEvent,
-} from "../../inngest/events.js";
 import { anthropicAttachmentLimits } from "../../llm/attachment-limits.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame } from "../../llm/types.js";
 import { type ActivityGroup, mergeActivityGroups } from "../../temporal/activity-groups.js";
+import {
+  buildPipelineStageDueEvent,
+  buildPipelineStageResumeEvent,
+  buildTurnResumeRequestedEvent,
+} from "../../temporal/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import {

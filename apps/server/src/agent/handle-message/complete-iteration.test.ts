@@ -5,6 +5,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import type { StreamEvent } from "../../llm/types.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockDeliveryRouter } from "../../test/factories.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
   makePipelineTurn,
@@ -246,11 +247,20 @@ describe("completeIteration", () => {
     await awaiting(turnId, 3, [search]);
     await start(turnId, 3, 0);
     await settle(turnId, 3, 0, { kind: "ok", content: "found" });
+    const warned = captureLogLines("warn");
 
     expect(await complete(deps().d, turnId, 3, 11, live())).toEqual({
       kind: "degrade",
       reason: "stuck_loop",
     });
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        event: "agent.degrade",
+        reason: "stuck_loop",
+        subtype: "stuck_loop",
+        consecutiveCount: 3,
+      }),
+    ]);
     expect((await toolRows(turnId, 3)).iteration).toMatchObject({
       status: "degraded",
       degradeReason: "stuck_loop",

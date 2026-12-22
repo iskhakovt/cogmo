@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildTurnWakeEvent } from "../inngest/events.js";
+import { buildTurnWakeEvent } from "../temporal/events.js";
 import { FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import {
   begun,
@@ -105,7 +105,7 @@ function notices(conversationId: string): NotifyTurnFailureArgs[] {
 }
 
 function entered(conversationId: string) {
-  return flow.inngestSent.filter(
+  return flow.published.filter(
     (event) =>
       event.name === "conversation/cooldown/entered" &&
       event.data.conversationId === conversationId,
@@ -156,7 +156,7 @@ describe("reportTurnFailureWorkflow", () => {
 
   it("notifies and returns while the entered emit runs out of attempts", async () => {
     const turnId = randomUUID();
-    flow.inngestFaults.remaining = 1_000;
+    flow.publishFaults.remaining = 1_000;
     try {
       const job = await startTurn(
         {
@@ -174,7 +174,7 @@ describe("reportTurnFailureWorkflow", () => {
       expect(notices(job.conversationId)).toEqual([{ conversationId: job.conversationId, turnId }]);
       expect(entered(job.conversationId)).toEqual([]);
     } finally {
-      flow.inngestFaults.remaining = 0;
+      flow.publishFaults.remaining = 0;
     }
   });
 

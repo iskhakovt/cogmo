@@ -13,7 +13,7 @@
 
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
-import { buildPipelineStageResumeEvent } from "../../inngest/events.js";
+import { buildPipelineStageResumeEvent } from "../../temporal/events.js";
 import { oweFreshEvent } from "./owe-event.js";
 import { type StartNextGateWaiterDeps, startNextGateWaiter } from "./start-next-gate-waiter.js";
 import {

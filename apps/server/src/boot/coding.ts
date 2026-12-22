@@ -20,10 +20,10 @@ import {
   createCodingTaskStoreActivities,
 } from "../agent/coding/task-activities.js";
 import { env } from "../env.js";
-import type { EventPublisher } from "../inngest/durable.js";
 import { createSandboxReaperActivities } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { activityGroups } from "../temporal/activity-groups.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { ChannelActions } from "../transport/channel-actions.js";
 import { postSkillRejection } from "../transport/post-skill-rejection.js";

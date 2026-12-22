@@ -119,12 +119,12 @@ interface TurnLoad {
 
 /**
  * The user row's content for `inbound`. A batch without attachments is the
- * joined text it has always been; one with attachments is blocks: each text
+ * joined text; one with attachments is blocks: each text
  * as it was rendered, each image as its label and ref, each document as its
  * ref, and anything that can't be sent as a placeholder.
  *
- * Runs inside `create-user-message`: it uploads, decodes and writes
- * `attachment_originals`, none of which may repeat at a step boundary.
+ * It uploads, decodes and writes `attachment_originals`, so a caller runs it
+ * only for a turn with no user row yet.
  */
 export async function normalizeArrival(
   deps: NormalizeArrivalDeps,

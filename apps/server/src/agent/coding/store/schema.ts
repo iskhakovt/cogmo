@@ -116,8 +116,7 @@ export const codingTasks = pgTable(
     triggerRef: text("trigger_ref"), // pointer into the originating subsystem (evolution proposal id, etc.)
     backend: codingBackend("backend").notNull(),
     // Worktree assignment — branch + host path derived from the task id by the
-    // orchestrator's `allocate-worktree` step (per design/coding-delegation.md
-    // → Inngest step boundaries). Stored as one JSONB blob with a Zod-validated
+    // orchestrator's `allocate-worktree` step. Stored as one JSONB blob with a Zod-validated
     // shape so the two fields are atomic by construction (no "half-allocated"
     // state). Null until allocate-worktree runs — same lifecycle pattern as
     // session_id, container_id, plan, etc. on this table.
@@ -144,16 +143,16 @@ export const codingTasks = pgTable(
     // says everything (a Cancel), and whenever the reason is null.
     failureDetail: text("failure_detail"),
     resourceUsage: jsonbZod("resource_usage", ResourceUsageSchema), // null = no stats poll yet
-    // Caller-supplied deterministic-per-submission token, so a `step.run`
-    // body that crashes after this row commits but before Inngest records the
-    // step result recovers the original task instead of minting a second.
+    // Caller-supplied deterministic-per-submission token, so an activity
+    // that crashes after this row commits but before its result is recorded
+    // recovers the original task instead of minting a second.
     // Null for callers with no retry semantics (CLI, tests) — Postgres's
     // NULL-not-equal unique semantics let those coexist. Same shape as
     // `skill_runs.idempotency_key`.
     idempotencyKey: text("idempotency_key"),
     // The run that most recently claimed this task through a status
-    // transition: a Temporal run's token `<workflowId>@<runId>`, or an
-    // Inngest run id. Every write a Temporal run makes to the row carries it,
+    // transition: a Temporal run's token `<workflowId>@<runId>`, or, on a row claimed
+    // before the major, an Inngest run id. Every write a Temporal run makes to the row carries it,
     // so a write from a run that no longer owns the task matches nothing, and
     // a claim whose result was lost reads its own committed write as owned
     // (design/coding-delegation.md → Ownership).

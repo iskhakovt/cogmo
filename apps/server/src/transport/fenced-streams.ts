@@ -21,13 +21,7 @@ import { match, P } from "ts-pattern";
 import type { StreamEvent } from "../llm/types.js";
 import { logger } from "../logger.js";
 import { describeError } from "../util/describe-error.js";
-import type {
-  AdapterEntry,
-  ReplyRouting,
-  RoutingContext,
-  StreamDeliveryError,
-  StreamFailure,
-} from "./delivery-router.js";
+import type { AdapterEntry, ReplyRouting, RoutingContext } from "./delivery-router.js";
 import { isReplyContent } from "./reply-content.js";
 import type { Session } from "./store/index.js";
 import {
@@ -41,6 +35,17 @@ import {
   shown,
 } from "./stream-fence.js";
 import { isStreamingAdapter, type StreamHandle } from "./types.js";
+
+/** A stream target a push could not reach. */
+interface StreamFailure {
+  sessionId: string;
+  reason: string;
+}
+
+/** The stream targets a push could not reach, each with its reason. */
+export interface StreamDeliveryError {
+  readonly failures: ReadonlyArray<StreamFailure>;
+}
 
 /** A stream fenced to one iteration and lease. */
 export interface IterationStream {

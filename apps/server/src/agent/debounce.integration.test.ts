@@ -83,7 +83,7 @@ async function arrive(conversationId: string, inboundMessageId: string): Promise
 
 /** The `inbound/ready` wakes the runs published for one conversation. */
 function wakes(conversationId: string) {
-  return flow.inngestSent.filter(
+  return flow.published.filter(
     (event) => event.name === "inbound/ready" && event.data.conversationId === conversationId,
   );
 }

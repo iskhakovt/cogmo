@@ -11,7 +11,7 @@ import type { ContentBlock, Message, TextBlock } from "../../llm/types.js";
 import { replayLoopControl } from "../loop/control.js";
 import type { PartialOutcome, TurnIterationWithResults } from "../store/turn-iterations.js";
 import type { ToolRegistry } from "../tools.js";
-import type { SentRequest } from "../transcript-head.js";
+import type { RequestHead } from "../transcript-head.js";
 import { STREAM_STOPPED_COPY } from "./finish-stream.js";
 import { replayTurnEnding } from "./replay-turn-ending.js";
 
@@ -29,7 +29,7 @@ export interface InterruptedTranscript {
   /** The messages after the view, the closing copy in the last. */
   kept: ReadonlyArray<Message>;
   /** The requests the turn sent, the fragment's included once it passed a fence. */
-  sent: ReadonlyArray<SentRequest>;
+  sent: ReadonlyArray<RequestHead>;
   /** Whether a drained response reported a diverging transformation. */
   diverged: boolean;
   /** The drained responses' output tokens, summed. */

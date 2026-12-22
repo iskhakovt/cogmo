@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
-import { buildInboundArrivedEvent } from "../../inngest/events.js";
+import { buildInboundArrivedEvent } from "../../temporal/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 
 /**

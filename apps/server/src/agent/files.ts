@@ -26,7 +26,7 @@ const MAX_READ_LENGTH = 100_000;
 /**
  * The first `length` UTF-16 units of `text`, one fewer when the cut would
  * split a surrogate pair. A lone surrogate doesn't survive a JSON round trip
- * through the step store or the database, so a replay would read other bytes.
+ * through the database, so a rebuilt request would hold other bytes.
  */
 function truncateToCodePoint(text: string, length: number): string {
   const last = text.charCodeAt(length - 1);

@@ -21,7 +21,6 @@ import type { RoutingContext } from "../../transport/delivery-router.js";
 import { createFencedStreams } from "../../transport/fenced-streams.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { DEFAULT_MAX_ITERATIONS } from "../loop.js";
-import { computeRetraction } from "../retraction.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { defineTool, ToolRegistry } from "../tools.js";
 import { type DegradedReplyDeps, degradedReply } from "./degraded-reply.js";
@@ -231,7 +230,7 @@ const capRound = (n: number): ScriptStep => ({
 });
 
 describe("degradedReply", () => {
-  it("synthesizes over the turn's messages as the Inngest turn does, writes the apology once, and takes back what it streamed", async () => {
+  it("synthesizes over the turn's messages, writes the apology once, and takes back what it streamed", async () => {
     const { deps, prep, turnId, result, view, telegram } = await setup([TOOL_ROUND, REFUSAL]);
 
     await degradedReply(deps, { turnId, reason: "refusal", lease: 1 });
@@ -242,13 +241,9 @@ describe("degradedReply", () => {
     expect(request.tools).toEqual(view.transcript.tools);
     expect(request.toolChoice).toBe("none");
     expect(request.messages.slice(0, -1)).toEqual(result.messages);
-    const retraction = expectDefined(
-      computeRetraction(result.streamed, result.newMessages, logger),
-      "retraction",
-    );
     // The stream showed output the turn doesn't keep: it takes that back, and
     // final delivery sends the apology.
-    expect(telegram.pushed()).toEqual([{ type: "retract", ...retraction }]);
+    expect(telegram.pushed()).toEqual([{ type: "retract", text: "I won't", toolUseIds: [] }]);
     expect(telegram.buffer()).toBe("Looking.");
   });
 

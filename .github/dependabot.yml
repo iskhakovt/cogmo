@@ -72,9 +72,6 @@ updates:
       drizzle:
         applies-to: version-updates
         patterns: ["drizzle-orm", "drizzle-kit"]
-      inngest:
-        applies-to: version-updates
-        patterns: ["inngest", "@inngest/*"]
       octokit:
         applies-to: version-updates
         patterns: ["@octokit/*"]

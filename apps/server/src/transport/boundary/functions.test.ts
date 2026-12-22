@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBoundaryPendingEvent, buildBoundaryResolvedEvent } from "../../inngest/events.js";
+import { buildBoundaryPendingEvent, buildBoundaryResolvedEvent } from "../../temporal/events.js";
 import { runId } from "../../temporal/flow/dispatcher.js";
 import { expectDefined } from "../../test/assertions.js";
 import { boundaryFunctions } from "./functions.js";

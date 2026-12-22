@@ -23,13 +23,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
+import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
+import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import {
   buildCodingTaskPlanApprovedEvent,
   buildCodingTaskPresubmitRefusedEvent,
   buildCodingTaskStartEvent,
-} from "../../inngest/events.js";
-import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
-import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
+} from "../../temporal/events.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import { laneStateQuery } from "../../temporal/flow/messages.js";
 import type { FlowEvent } from "../../temporal/flow/types.js";

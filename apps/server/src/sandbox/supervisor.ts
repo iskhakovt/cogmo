@@ -150,8 +150,8 @@ const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
  * Local-Docker backend. Spawns task containers as siblings on the host
  * Docker daemon under {@link OCI_RUNTIME}, the daemon running
  * rootless (design/sandbox.md → Runtime). Slice-3 features (proxy, cgroup
- * parent, askpass) wired in optionally; the reaper runs as a separate
- * Inngest cron, not on this client.
+ * parent, askpass) wired in optionally; the reaper runs as a scheduled
+ * function of its own, not on this client.
  */
 export class LocalDockerSandboxClient implements SandboxClient {
   #docker: DockerFacade;
@@ -501,7 +501,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
         // found it missing. The container this call started goes too — no
         // pass looks at a terminal row again — and there is no session to
         // hand back. `create` is the `SandboxClient` boundary: callers run
-        // it inside an Inngest step, whose failure channel is a rejection.
+        // it inside an activity, whose failure channel is a rejection.
         const removed = await killAndRemoveContainer(this.#docker, container.id);
         removed.match(
           () => undefined,

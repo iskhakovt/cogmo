@@ -11,7 +11,7 @@
 
 import { match } from "ts-pattern";
 import type { Transactor } from "../../../db/index.js";
-import { buildTurnSettledEvent } from "../../../inngest/events.js";
+import { buildTurnSettledEvent } from "../../../temporal/events.js";
 import type { OwedEventRelay } from "../../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../../temporal/store/index.js";
 import type {

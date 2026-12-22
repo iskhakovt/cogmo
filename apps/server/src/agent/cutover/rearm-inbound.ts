@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
-import { buildInboundArrivedEvent } from "../../inngest/events.js";
+import { buildInboundArrivedEvent } from "../../temporal/events.js";
 import type { DispatchError, Dispatcher } from "../../temporal/flow/dispatcher.js";
 import type { AgentStore } from "../store/index.js";
 import { type Handover, rearmsAfter } from "./handover.js";

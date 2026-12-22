@@ -1,10 +1,10 @@
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { MemoryProvider } from "../../memory/provider.js";
 import type { SkillRunner } from "../../skills/runner.js";
 import { createSkillsService } from "../../skills/skills-service.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
@@ -58,8 +58,8 @@ export interface ChatTurnServiceArgs {
 /**
  * The scoped `Service` a turn's tools run against, with every namespace a chat
  * turn exposes; a pipeline stage's turn defines, activates and starts no
- * pipeline (design/pipelines.md → Safety). Bare body, on every invocation: services hold handlers,
- * not state.
+ * pipeline (design/pipelines.md → Safety). Each activity builds its own:
+ * services hold handlers, not state.
  */
 export async function buildChatTurnService(
   deps: ChatTurnServiceDeps,
@@ -70,7 +70,7 @@ export async function buildChatTurnService(
   const skillsService = deps.skillRunner
     ? createSkillsService({
         runner: deps.skillRunner,
-        inngest: deps.publisher,
+        publisher: deps.publisher,
         conversationId,
         origin: { userId, profileId },
       })

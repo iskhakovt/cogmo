@@ -1,6 +1,6 @@
 /** Apart from `cooldown.ts`, which the workflow bundle imports. */
 
-import { conversationCooldownLapseArmed } from "../inngest/events.js";
+import { conversationCooldownLapseArmed } from "../temporal/events.js";
 import { COOLDOWN_LAPSE_CAPS, cooldownLapseArmedEventId } from "./cooldown.js";
 
 /** What arms the lapse wake of the epoch `writeKey` armed: one event per arming write. */

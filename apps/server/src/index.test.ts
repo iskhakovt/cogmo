@@ -11,7 +11,6 @@ import { bootstrap } from "./index.js";
 import type { TemporalConnection } from "./temporal/client.js";
 
 vi.mock("./boot/checks.js", () => ({
-  checkInngestAuth: vi.fn(),
   checkS3Bucket: vi.fn(),
   independentProbeContext: vi.fn(),
   runBootChecks: vi.fn(),
