@@ -1,7 +1,7 @@
 /** One way a credential is written, which no other credential shares. */
 export interface WrittenForm {
   text: string;
-  /** The first character that holds any of the MAC. */
+  /** The first character that depends on the MAC. */
   macAt: number;
   /** How many `=` may follow it. */
   padding: number;
@@ -21,8 +21,9 @@ const MIN_CUT_CHARS = 16;
  * Each character may be percent-encoded, however many times over: `%`, any
  * number of `25`, its two hex digits. Whatever wrote or read the text may have
  * cut it inside a form or an encoded character, so a part left at an edge is
- * found too: at the end once it reaches the MAC, since what comes before is no
- * secret and other text can end in it, and at the start from `MIN_CUT_CHARS` up.
+ * found too: at the end once it reaches the first character that depends on the
+ * MAC, or the first hex digit of that one, since what comes before is no secret
+ * and other text can end in it, and at the start from `MIN_CUT_CHARS` up.
  */
 export function findWrittenForms(source: string, forms: ReadonlyArray<WrittenForm>): Span[] {
   const end = source.endsWith("…") ? source.length - 1 : source.length;
