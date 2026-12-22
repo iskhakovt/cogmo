@@ -54,25 +54,26 @@ export function createCodingFailureNoticeActivities(
         throw new Error(`coding task ${taskId} has no row or no branch to announce`);
       }
       const { branch } = task.worktreeAssignment;
-      const posts: CodingFailurePost[] = [];
-      for (const { channelId, platformAddress } of sessions) {
-        const result = await deps.channelActions.perform(channelId, {
-          kind: "post_coding_failure",
-          platformAddress,
-          taskId,
-          reason,
-          detail: task.failureDetail,
-          branch,
-        });
-        match(result)
-          .with({ kind: "performed" }, () => undefined)
-          .with({ kind: "unsupported" }, { kind: "no_channel" }, ({ kind }) =>
-            logger.info({ taskId, channelId, result: kind }, "coding failure notice not posted"),
-          )
-          .exhaustive();
-        posts.push({ channelId, result });
-      }
-      return posts;
+      // At once, so a send that hangs holds up no other chat.
+      return Promise.all(
+        sessions.map(async ({ channelId, platformAddress }) => {
+          const result = await deps.channelActions.perform(channelId, {
+            kind: "post_coding_failure",
+            platformAddress,
+            taskId,
+            reason,
+            detail: task.failureDetail,
+            branch,
+          });
+          match(result)
+            .with({ kind: "performed" }, () => undefined)
+            .with({ kind: "unsupported" }, { kind: "no_channel" }, ({ kind }) =>
+              logger.info({ taskId, channelId, result: kind }, "coding failure notice not posted"),
+            )
+            .exhaustive();
+          return { channelId, result };
+        }),
+      );
     },
   };
 }

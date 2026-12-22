@@ -126,6 +126,29 @@ describe("postCodingFailureNotice", () => {
     expect(lines.join("")).not.toContain("cogmo/abc12345");
   });
 
+  it("posts to the other chats while one channel's send hangs", async () => {
+    const { activities, channelActions } = setup(
+      [
+        { channelId: "stuck", platformAddress: "42" },
+        { channelId: "tg", platformAddress: "43" },
+      ],
+      ROW,
+    );
+    const stuck = Promise.withResolvers<typeof POSTED>();
+    channelActions.perform.mockReturnValueOnce(stuck.promise);
+
+    const posts = activities.postCodingFailureNotice(NOTICE);
+
+    await vi.waitFor(() =>
+      expect(channelActions.perform.mock.calls.map(([channelId]) => channelId)).toEqual([
+        "stuck",
+        "tg",
+      ]),
+    );
+    stuck.resolve(POSTED);
+    await posts;
+  });
+
   it("posts nothing when the conversation has no active session", async () => {
     const { activities, channelActions } = setup([], ROW);
 
