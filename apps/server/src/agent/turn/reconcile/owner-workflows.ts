@@ -18,7 +18,8 @@ export type OwnerStatus =
 export interface OwnerWorkflows {
   /**
    * The latest run of the workflow with this id; past `deadline` the call
-   * fails with gRPC's `DEADLINE_EXCEEDED`.
+   * fails with gRPC's `DEADLINE_EXCEEDED` from the server or `CANCELLED` from
+   * the client's timer, whichever comes first.
    */
   status(workflowId: string, deadline?: Date): Promise<OwnerStatus>;
   /** The namespace's workflow-execution retention, in milliseconds. */

@@ -10,7 +10,7 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { isGrpcDeadlineError } from "@temporalio/client";
+import { isGrpcCancelledError, isGrpcDeadlineError } from "@temporalio/client";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -288,7 +288,8 @@ describe("turn-retention", () => {
       (error: unknown) => error,
     );
 
-    expect(isGrpcDeadlineError(late)).toBe(true);
+    // The server's refusal and the client's own timer race: either ends the call.
+    expect(isGrpcDeadlineError(late) || isGrpcCancelledError(late)).toBe(true);
     expect(await owners.status(id, new Date(Date.now() + 60_000))).toEqual({ kind: "running" });
   });
 });

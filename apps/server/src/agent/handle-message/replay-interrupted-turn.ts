@@ -48,8 +48,8 @@ export interface InterruptedTranscript {
  *   the copy after it.
  * - **A fragment**'s text and the copy are one row, with the fragment's head
  *   once it passed a fence; an empty fragment keeps no text.
- * - **A degrade** keeps the iterations before it, as `persistTurn` replays a
- *   degraded ending, and none of its output; the copy is a row of its own.
+ * - **A degrade** keeps the iterations before it, a trailing continuation
+ *   prompt included, and none of its output; the copy is a row of its own.
  * - **No iteration**: the copy alone.
  *
  * An `open` or `awaiting_tools` last iteration, which the close moves on, or
