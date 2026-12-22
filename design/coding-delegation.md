@@ -81,7 +81,7 @@ type CodingEvent =
   | { kind: "complete"; exitCode: number; usage?: BackendUsage; isError: boolean };
 ```
 
-Two concrete impls: `ClaudeCodeBackend` (slices 1+2), `CodexBackend` (later). Selection per-task via `coding_tasks.backend`. Both `plan(ctx)` and `execute(ctx, sessionId)` return `AsyncIterable<CodingEvent>` directly — there is no bidirectional control-channel handle. `execute` resumes a prior session via `claude --resume <sid>`; session id is captured during the plan phase. `fix` starts a fresh execute-mode session with no `--resume`, for a fix pass: the backend builds the `fix` prompt from the task's goal and approved plan and what failed, a refused pre-submit's findings ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed) → The fix pass) or a failed suite's output ([Tests without credentials](#tests-without-credentials-proposed)). Neither runner passes `--permission-prompt-tool stdio`, so the CLI resolves every tool decision locally and emits no `control_request` frames. Both runners write the prompt as a single stream-json `user` frame and immediately close stdin — the CLI treats stdin EOF as the graceful-shutdown signal under `--input-format stream-json`. See [Sandbox isolation](#sandbox-isolation-confirmed) for the security-boundary rationale.
+Two concrete impls: `ClaudeCodeBackend` (slices 1+2), `CodexBackend` (later). Selection per-task via `coding_tasks.backend`. Both `plan(ctx)` and `execute(ctx, sessionId)` return `AsyncIterable<CodingEvent>` directly — there is no bidirectional control-channel handle. `execute` resumes a prior session via `claude --resume <sid>`; session id is captured during the plan phase. `fix` starts a fresh execute-mode session with no `--resume`, for a fix pass: the backend builds the `fix` prompt from the task's goal and approved plan and what failed, a refused pre-submit's findings ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed) → The fix pass) or a failed suite's output ([Tests without credentials](#tests-without-credentials-confirmed)). Neither runner passes `--permission-prompt-tool stdio`, so the CLI resolves every tool decision locally and emits no `control_request` frames. Both runners write the prompt as a single stream-json `user` frame and immediately close stdin — the CLI treats stdin EOF as the graceful-shutdown signal under `--input-format stream-json`. See [Sandbox isolation](#sandbox-isolation-confirmed) for the security-boundary rationale.
 
 A repo with a `connector_id` runs its tasks on a connector instead of the sandbox: the stages that touch the execution environment dispatch jobs. The statuses and transitions are unchanged; `coding_task_failure_reason` gains four connector reasons. See [connectors.md](connectors.md) `[proposed]`.
 
@@ -116,6 +116,8 @@ Produce a short summary under the heading "## Summary" describing what changed a
 You may commit incrementally as you work. Do NOT push.
 ```
 
+On a repo whose author runs no code ([Tests without credentials](#tests-without-credentials-confirmed)) the verify block instead says that the session has no shell, that the verify command runs after it, and to read the repo's `CLAUDE.md`.
+
 `plan` differs only in the final block: emit a `## Plan` section, no edits, await approval. `resume` injects the approved plan text and drops the `# Task` block (session already has it from the earlier turn). `fix` starts a fresh execute session after a failed suite, or a register refusal on the skills repo. It carries the `# Task` block, the approved plan and the suite's output or register's findings verbatim, says the branch already holds the work, and asks for the change committed on top of the branch, with the verify command rerun. After a failed suite it asks to fix the cause and not to weaken or skip a test. After a refusal it asks to change only what the findings name: a file outside the skill's directory that a finding names is restored to `main`'s version, or deleted if `main` has none, and the findings win over the task where they conflict. It also names the token budget left ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed)).
 
 Repo conventions are **not** inlined in the prompt — Claude Code's native memory system loads them (see *Injected context* below), which is tier-aware and handles size/precedence correctly without us re-implementing those concerns.
@@ -128,9 +130,9 @@ This is the retry policy — resolved, was previously an open question.
 
 Instead, three things replace the retry loop:
 
-1. **The self-verify clause above** — tells the CLI to run the verify command itself and iterate until passing or stuck.
+1. **The self-verify clause above** — tells the CLI to run the verify command itself and iterate until passing or stuck. An author with no shell has only 2 and 3.
 2. **Budget caps on `coding_repos`** (see schema update) — `task_token_budget` and `task_wall_time_seconds`. Cogmo kills the task subprocess if either is exceeded. Backstop against infinite loops. **Enforcement boundary:** Cogmo aggregates input+output tokens from each `turn.completed` event as the JSONL stream flows back; after each turn, if the running total is over budget, Cogmo sends `SIGTERM` between turns (never mid-turn — we never cut off a partial response that the CLI would retry in a loop). `task_wall_time_seconds` is enforced the same way by the streaming loop's wall-clock check on each event batch.
-3. **Post-hoc verify** — after the CLI declares done, Cogmo runs the verify command *once more* from outside the session. Trust but verify. If it passes, push and open the PR. If it fails, hand the output to a fresh execute session, at most twice per task, then mark the task failed ([Tests without credentials](#tests-without-credentials-proposed)).
+3. **Post-hoc verify** — after the CLI declares done, Cogmo runs the verify command *once more* from outside the session. Trust but verify. If it passes, push and open the PR. If it fails, hand the output to a fresh execute session, at most twice per task, then mark the task failed ([Tests without credentials](#tests-without-credentials-confirmed)).
 
 Flakiness is not handled specially. A flaky test that fails only on the post-hoc run spends a fix pass, whose own verify reruns it.
 
@@ -260,6 +262,8 @@ coding_repos (
   devcontainer            JSONB,                                  -- DevcontainerSpecSchema (subset of the upstream devcontainer.json schema we actually parse); null = use cogmo/devbase
   allowed_backends        coding_backend[] NOT NULL,              -- which CLIs can work on this repo
   verify_command          TEXT NOT NULL,                          -- shell command run via `bash -lc` inside the container — e.g. 'pnpm typecheck && pnpm lint && pnpm test'
+  verify_install_command  TEXT,                                   -- run in verify's stage session; null: the suite keeps its network. See Tests without credentials
+  author_runs_code        BOOLEAN NOT NULL,                       -- false: the author has no shell. See Tests without credentials
   task_token_budget       INT NOT NULL,                           -- per-task token ceiling; see Prompt Construction → Self-verify clause for enforcement boundary
   task_wall_time_seconds  INT NOT NULL,                           -- per-task wall-time ceiling
   max_concurrent_tasks    INT NOT NULL,                           -- hard cap on active tasks per repo; default 1 (serial)
@@ -303,7 +307,7 @@ verifying → pending_fix → executing, a fix pass after a failed suite (Tests 
 | `pending_verify → verifying` | verify run, `claimCodingTask` | conditional on `pending_verify` and the pass; stamps the run token in `claimed_by_run_id` |
 | `verifying → pushed` | verify run, `markPushed` | conditional on `verifying` and the run's token |
 | `pushed → pr_open` | verify run, `recordPrOpened` | conditional on `pushed` and the run's token; `attachTaskPr` in the same transaction, and `pr-opened-<taskId>` owed |
-| `verifying → pending_fix`, `pending_fix → executing`, `verifying → failed` on a refusal, and the pass-keyed claims `[confirmed]` | verify and execute | a failed suite on any repo, and the skills repo's pre-submit: [Skills-repo pre-submit → State machine](#state-machine) and [Tests without credentials](#tests-without-credentials-proposed) → State machine |
+| `verifying → pending_fix`, `pending_fix → executing`, `verifying → failed` on a refusal, and the pass-keyed claims `[confirmed]` | verify and execute | a failed suite on any repo, and the skills repo's pre-submit: [Skills-repo pre-submit → State machine](#state-machine) and [Tests without credentials](#tests-without-credentials-confirmed) → State machine |
 | a run's live status, or its trigger's pending state, → `failed` `[confirmed]` | the runs and the lane's report | conditional on the run's token or the exact pending state: [Transitions the move changes](#transitions-the-move-changes) |
 | non-terminal → `cancelled` | the plan keyboard's Cancel / Revise and `cogmo coding cancel`, `cancelCodingTask` → `cancelTaskIfActive` | conditional on non-terminal; writes `user_cancelled` / `user_requested_revisions`, `failure_detail` null `[confirmed]` |
 
@@ -342,8 +346,8 @@ The per-state data stays in columns rather than one JSONB blob per state: the re
 | `pr_auth_failed`, `pr_validation_failed`, `pr_open_failed` | `openPullRequest`, from `runOpenPr`'s kind (401/403, 422, anything else), once no open PR from the task's branch can be adopted | GitHub's message |
 | `pr_open_failed` `[confirmed]` | `recordPrOpened` ([Orchestration on Temporal](#activities)), on a PR it cannot read, a PR head other than the published sha, or `attachTaskPr`'s `conflict` | fixed text naming the shas, or both PR numbers |
 | `credentials_unavailable` | each run's credentials gate, `checkTaskCredentials`: a missing Claude OAuth token (the plan run always, execute on the create path, verify); for verify also an unparsable remote URL or a missing or malformed GitHub identity. A later activity of verify's that finds the identity gone records it too | the operator-actionable message |
-| `stage_failed` `[confirmed]` | `stageTree`, when staging, the checkout or the copy fails ([Tests without credentials](#tests-without-credentials-proposed)) | git's output |
-| `install_failed` `[proposed]` | `stageTree`: the install command failed with no fix pass left, or exited 78 ([Tests without credentials](#tests-without-credentials-proposed)) | the output's last 8 KiB |
+| `stage_failed` `[confirmed]` | `stageTree`, when staging, the checkout or the copy fails ([Tests without credentials](#tests-without-credentials-confirmed)) | git's output |
+| `install_failed` `[confirmed]` | `stageTree`: the install command failed with no fix pass left, or exited 78 ([Tests without credentials](#tests-without-credentials-confirmed)) | the output's last 8 KiB |
 | `run_terminated` `[confirmed]` | `recordRunFailure`, for a lost activity or the workflow's own cancellation; `reconcileCodingRun`, on the lane's report ([Orchestration on Temporal](#the-lanes-report)) | fixed text naming the activity; or the function, job, reason and phase |
 | `cutover_abandoned` `[confirmed]` | the coding re-arm, for a task a run held at the cutover, and for a `queued` task when no coding sandbox is configured ([Cutover re-arm](#cutover-re-arm)) | null |
 | `sandbox_not_released` `[confirmed]` | `runPlanSession` and `createTaskSandbox`, when `deleteByTaskId` refuses or can't confirm the removal of the task's previous containers; `createTaskSandbox` for a verify run opened before the three sessions; `runExecuteSession`, `stageTree`, `runVerify` and `publishTree`, when the run's container is gone or another process instance started it | fixed text |
@@ -371,7 +375,7 @@ Each orchestrator is a sequence of named stages, one module per stage:
 |-|-|
 | `coding-task-start` (`plan.workflow.ts` → `codingPlanWorkflow`) | `claimCodingTask` → `checkTaskCredentials` → `allocateTaskWorktree` → `ensureTaskImage` → `createTaskSandbox` → `runPlanSession` → `parkPlan` → `notifyPlanFinalized` ([The workflows](#the-workflows)) |
 | `coding-task-execute`, `coding-task-execute-fix` (`execute.workflow.ts` → `codingExecuteWorkflow`) | `claimCodingTask` → `checkExecutable` → `tryResumeTaskSandbox`, or on a miss and on a fix pass `checkTaskCredentials` → `ensureTaskImage` → `createTaskSandbox` → `runExecuteSession` → `handOffToVerify` ([The workflows](#the-workflows)) |
-| `coding-task-verify` (`verify.workflow.ts` → `codingVerifyWorkflow`) | `claimCodingTask` → `readVerifyTimeout` → `checkTaskCredentials` → `ensureTaskImage` → `createTaskSandbox` (`stage`) → `stageTree` → `createTaskSandbox` (`suite`) → `runVerify` → `createTaskSandbox` (`publish`) → `publishTree` → `releaseVerifySandbox` → `runPresubmit`, or from a failed suite with a fix pass left straight to `releaseVerifySandbox` → `handBackForFix`; then `failPresubmit`, `handBackForFix`, or `markPushed` → `openPullRequest` → `recordPrOpened` ([The workflows](#the-workflows)) |
+| `coding-task-verify` (`verify.workflow.ts` → `codingVerifyWorkflow`) | `claimCodingTask` → `readVerifyTimeout` → `checkTaskCredentials` → `ensureTaskImage` → `createTaskSandbox` (`stage`) → `stageTree` → `createTaskSandbox` (`suite`) → `runVerify` → `createTaskSandbox` (`publish`) → `publishTree` → `releaseVerifySandbox` → `runPresubmit`, or from a failed install command or suite with a fix pass left straight to `releaseVerifySandbox` → `handBackForFix`; then `failPresubmit`, `handBackForFix`, or `markPushed` → `openPullRequest` → `recordPrOpened` ([The workflows](#the-workflows)) |
 
 Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.ts` (the owned failure write and the exits it maps to), `task-failure.ts` (masking and labels), `task-watch.ts` (the ownership watch), `run-workflow.ts` (the exit's shared steps) and `task-sandbox.ts` (session spec, the live-container check, the release).
 
@@ -699,7 +703,7 @@ The heartbeat column gives the activity's `heartbeatTimeout`; `—` sets none. `
 | `allocateTaskWorktree` | `allocate-task-worktree.ts` | `{ taskId, token }` → `allocated` \| `RunExit` | 15 min / 1 min | The persisted assignment and `baseSha`; the [adopt check](#worktree-teardown-proposed). A cancel kills the clone and checkout | — | 1 |
 | `ensureTaskImage` | `ensure-task-image.ts` | `{ taskId }` → — | 30 min / 1 min | Pulls if absent; a cancel aborts the pull | — | 1 |
 | `tryResumeTaskSandbox` | `task-sandbox.ts` | `{ taskId }` → `SandboxSessionState \| null` | 1 min / — | Read; only a container this process started | — | 3 |
-| `createTaskSandbox` | `create-task-sandbox.ts` | `{ taskId, token, phase }` → `SandboxSessionState` \| `RunExit` | 5 min / — | Once the run reads itself the owner (`confirmOwned`), removes the task's containers (`deleteByTaskId`) and creates one only once they are confirmed gone; a run that lost the task removes nothing. Labelled with the task. Writes `container_id` (plan, execute) and the usage block (execute) under the token in the same activity. Verify's `stage` creates the scratch directory anew; its `publish` removes it, writes the askpass dir after the removal, which wipes it, and mounts it by task id ([Tests without credentials](#tests-without-credentials-proposed)). `verify`, scheduled only by a run opened before the three sessions, creates nothing and fails the task. The askpass write and the create are fenced ([Late attempts](#late-attempts)) | `sandbox_not_released` when the removal is refused or unconfirmed, and for `verify`; for `publish`, `credentials_unavailable` when the GitHub identity is gone | 1 |
+| `createTaskSandbox` | `create-task-sandbox.ts` | `{ taskId, token, phase }` → `SandboxSessionState` \| `RunExit` | 5 min / — | Once the run reads itself the owner (`confirmOwned`), removes the task's containers (`deleteByTaskId`) and creates one only once they are confirmed gone; a run that lost the task removes nothing. Labelled with the task. Writes `container_id` (plan, execute) and the usage block (execute) under the token in the same activity. Verify's `stage` creates the scratch directory anew; its `publish` removes it, writes the askpass dir after the removal, which wipes it, and mounts it by task id ([Tests without credentials](#tests-without-credentials-confirmed)). `verify`, scheduled only by a run opened before the three sessions, creates nothing and fails the task. The askpass write and the create are fenced ([Late attempts](#late-attempts)) | `sandbox_not_released` when the removal is refused or unconfirmed, and for `verify`; for `publish`, `credentials_unavailable` when the GitHub identity is gone | 1 |
 | `runPlanSession` | `plan-session.ts` | `{ taskId, token }` → `completed` \| `RunExit` | 35 min / 1 min | Attaches to the task's live container if this process started it (`tryResumeByTaskId`); otherwise removes the task's containers (`deleteByTaskId`) and creates one as `createTaskSandbox` does. Writes `session_id`, then `plan`, under the token | `cli_exit_error`, `no_plan_produced`; `sandbox_not_released` when the removal is refused or unconfirmed | 1 |
 | `parkPlan` | `plan-gate-stage.ts` | `{ taskId, token }` → `parked` \| `RunExit` | 30 s / — | Reads the profile's mode, then the plan hand-off's transaction; `approvedAt` minted in it, or an existing stamp's reused (`planGateEmission`). `awaiting_approval` under its own token, or a later status under a successor's, is its own earlier commit, kept whatever the profile's mode reads by then; it wakes the relay again | — | 5 |
 | `notifyPlanFinalized` | `plan-gate-stage.ts` | `{ taskId }` → — | 30 s / — | Reads the plan and its approval stamp from the row: a stamped plan shows no keyboard; after the hand-off, logged | — | 1 |
@@ -957,7 +961,7 @@ stateDiagram-v2
 | Unit | `task-watch.test.ts` | Losing ownership aborts the exec within one poll; a failed read changes nothing; Temporal's abort throws a `CancelledFailure`, the watch's returns `left`. |
 | Unit | `rearm-coding-tasks.test.ts` | The action per status, cleanup before a parked trigger; a second run lands on the same ids and fails nothing twice. |
 | Unit | `bundle.test.ts`, `define.test.ts`, `task-functions.test.ts` | The workflow files bundle with no forbidden import; the execute functions share one scope and limit (`task-functions.test.ts`); `where` keeps a non-coding report from starting `coding-task-run-failed`; `CodingRunReportSchema` refuses a failure other than `coding_run_failed`; the lane's report carries the child's run id and its id. |
-| Unit, replay | `temporal/flow/replay.test.ts` | Histories `coding-task-start`, `coding-task-start-cancelled`, `coding-task-start-shutdown`, `coding-task-start-left`, `coding-task-start-kept-worktree`, `coding-task-start-lost-hand-off`, `coding-task-execute`, `coding-task-execute-fix`, `coding-task-execute-shutdown`, `coding-task-execute-lost-hand-off`, `coding-task-verify`, `coding-task-verify-hand-back`, `coding-task-verify-presubmit-failed`, `coding-task-verify-pr-failed`, `coding-task-verify-lost-push-mark`, `coding-task-verify-unrecorded-failure`, `coding-task-verify-sessions`, `coding-task-verify-publish-failed`, `coding-task-verify-suite-hand-back`, `coding-task-run-failed`, `coding-progress`, recorded with `RECORD=1` by the integration files below. |
+| Unit, replay | `temporal/flow/replay.test.ts` | Histories `coding-task-start`, `coding-task-start-cancelled`, `coding-task-start-shutdown`, `coding-task-start-left`, `coding-task-start-kept-worktree`, `coding-task-start-lost-hand-off`, `coding-task-execute`, `coding-task-execute-fix`, `coding-task-execute-shutdown`, `coding-task-execute-lost-hand-off`, `coding-task-verify`, `coding-task-verify-hand-back`, `coding-task-verify-presubmit-failed`, `coding-task-verify-pr-failed`, `coding-task-verify-lost-push-mark`, `coding-task-verify-unrecorded-failure`, `coding-task-verify-sessions`, `coding-task-verify-publish-failed`, `coding-task-verify-suite-hand-back`, `coding-task-verify-install-hand-back`, `coding-task-run-failed`, `coding-progress`, recorded with `RECORD=1` by the integration files below. |
 | Integration | `plan.integration.test.ts`, `execute.integration.test.ts`, `verify.integration.test.ts` | With stubbed activities on the file's task queue: a lost claim; each `RunExit`; `left` moved touches nothing; an exhausted exit activity fails the run with one exit; a cancel during the exit or answered by a mapped failure ends it cancelled; the workflow's own cancel waits for the activity, runs `recordRunFailure` and the exit in `nonCancellable` and rethrows. |
 | Integration | `verify-orchestrator.integration.test.ts` | The real verify activities through the flow harness, from `pending_verify`, against Gitea and a sandbox that runs the suite and git on the host: a passing suite ends `pr_open` with the branch pushed; a failing one with a fix pass left ends `pending_fix` with its output in `verify_findings` and nothing pushed; one with none left ends `failed: verify_failed`, pushes the WIP ref and removes the tree; a Cancel mid-suite stops it within the poll. Run with their peers ([testing.md](../.agents/rules/testing.md)). The Local-Docker flow from start to `pr_open` is a manual check. |
 | Integration | `plan-no-sandbox.integration.test.ts` | On a worker registered as boot registers it with no coding sandbox, a plan run fails its task at its first sandbox activity and its exit still sends the notice. |
@@ -1013,7 +1017,7 @@ The lockfile compile is not among them. The toolchain pins `python-version`, `ge
 
 The pre-submit runs register's own checks as a dry run on the task's pushed tip, before the PR opens, and hands a refusal to a fresh execute session for a fix pass, at most twice per task. The checks are register's code, run on the commit register will read, so they match register by construction. Nothing is delivered into the sandbox: the CLI receives the findings as prompt text.
 
-It applies to the repo named `skills`, which runs on the built-in sandbox. Once `coding_repos.connector_id` lands ([connectors.md](connectors.md)), `chk_coding_repos_skills_on_sandbox` (`name <> 'skills' OR connector_id IS NULL`) keeps that row off a connector, and its tasks copy the null. No other repo's verify run changes (`[proposed]`: [Tests without credentials](#tests-without-credentials-proposed) changes every repo's).
+It applies to the repo named `skills`, which runs on the built-in sandbox. Once `coding_repos.connector_id` lands ([connectors.md](connectors.md)), `chk_coding_repos_skills_on_sandbox` (`name <> 'skills' OR connector_id IS NULL`) keeps that row off a connector, and its tasks copy the null. No other repo's verify run changes (`[proposed]`: [Tests without credentials](#tests-without-credentials-confirmed) changes every repo's).
 
 **Alternatives.** A copy of register's checks shipped into the sandbox drifts from register: every check register adds must ship again, and the server-side checks need the server's code; a trial copy kept missing checks register makes (its path rules, a deleted skill, a stale lockfile). An endpoint the CLI calls from inside its loop needs a route from the sandbox to Cogmo, and a credential for it in a session that runs the repo's code. Resuming the same CLI session ties the fix to the session file on the task's home volume. A fresh execute session, seeded with the goal, the approved plan and the findings, needs none of that: the branch carries the work, and the size gate keeps a skill small enough for a fresh session to read.
 
@@ -1158,7 +1162,7 @@ Every run reaps its own sandbox: execute at its hand-off, verify in `releaseVeri
 | A fix pass breaks the suite | `pending_fix` again, or `failed: verify_failed`, announced | the suite's failure takes the next pass, under the shared cap ([Tests without credentials → State machine](#state-machine-1)) |
 | A fix pass leaves more or other findings, edits outside the skill (`owned_paths`), or deletes it (`nothing_to_register`) | `pending_fix` again, or `failed: presubmit_refused` with the last findings | each is a finding of the next dry run, and the cap ends the loop |
 | A fix pass changes nothing | `failed: presubmit_refused` | the refused verdict an earlier pass stored has the same tip sha and release, so `runPresubmit` decides `fail` from it, writes nothing, and no pass repeats it. Under a new release the tip gets a fresh dry run |
-| A fix pass amends or rebases commits already pushed | `failed: branch_conflict`, announced | no push forces; the `fix` prompt says to commit on top (`[proposed]`: published on the last pushed commit whatever the worktree's history, [Tests without credentials](#tests-without-credentials-proposed)) |
+| A fix pass amends or rebases commits already pushed | `failed: branch_conflict`, announced | no push forces; the `fix` prompt says to commit on top (`[proposed]`: published on the last pushed commit whatever the worktree's history, [Tests without credentials](#tests-without-credentials-confirmed)) |
 | A fix session ends in error, or a fix-pass activity throws | `failed: cli_exit_error` or `unexpected_error`, announced | as for execute |
 | Cancel during the dry run or during a fix pass | `cancelled` | as a Cancel during the suite or during `runExecuteSession`: the watch stops the work within its poll, the next transition reads `left`, and the Cancel's run reclaims |
 | Cancel at `pending_fix`, when no run holds the task | `cancelled` | the next claim skips it. `releaseVerifySandbox` removed the sandbox before the hand-back; one whose removal failed waits for the reaper. **Residual:** as at `pending_verify`, a bind-mount worktree stays |
@@ -1212,15 +1216,15 @@ A skill draft authors each attempt through a coding task of its own ([skills.md 
 | `baseRef` on the task | An attempt starts from the previous attempt's tip with local `main` merged in on the host and pushed with the task, in a fresh session seeded with the findings |
 | `closeTaskPr(taskId)`, idempotent | The draft closes the PR of an attempt it superseded |
 | The auto-register and the failure announcer skip a `skill_draft` task | The draft registers and reports its own attempts |
-| [Tests without credentials](#tests-without-credentials-proposed), a prerequisite | A draft's code is written from a spec nobody reads as code, so it must never run beside a credential |
+| [Tests without credentials](#tests-without-credentials-confirmed), a prerequisite | A draft's code is written from a spec nobody reads as code, so it must never run beside a credential |
 
 Not added: draft ids in `coding/task/*` events, since the draft reads the row and a Cancel emits none; and a per-source quota, failure backoff or priority ([Admission & Rate Limiting](#admission--rate-limiting-proposed)), since a draft starts from a user turn and its rounds and attempts bound it.
 
 A draft's Abandon cancels its task through `cancelTaskIfActive` in the Abandon's transaction, and a task not terminal 8 h after its insert is cancelled the same way by the draft.
 
-## Tests without credentials `[proposed]`
+## Tests without credentials `[confirmed]`
 
-A coding task's tests are code the task just wrote, and for a skill draft nobody reads that code before it runs. In one verify container the suite would hold what the push needs: the git identity's PAT and the signing key (the askpass mount), the Claude token (container environment) and the task's Docker socket. Skill drafting is not enabled until this section is built (todo.md → Skills autonomy).
+A coding task's tests are code the task just wrote, and for a skill draft nobody reads that code before it runs. In one verify container the suite would hold what the push needs: the git identity's PAT and the signing key (the askpass mount), the Claude token (container environment) and the task's Docker socket.
 
 **The rule.** Verify runs code a task wrote only in a session that holds no credential and cannot write what a later session with one will read, and the session that holds the push identity runs no code from the worktree. On a repo whose author runs no code, the skills repo, no session holding the Claude token runs any either. On every other repo the author keeps its shell, so what it runs there runs beside the Claude token: a residual.
 
@@ -1234,8 +1238,6 @@ A coding task's tests are code the task just wrote, and for a skill draft nobody
 Stage, suite and publish have no home volume: their home is the container's own layer and goes with it. A suite with the Docker socket reaches neither the worktree nor the task's home through it, since the proxy refuses host binds and volumes the task does not own ([sandbox.md → Proxy design](sandbox.md#proxy-design)).
 
 ### The three sessions `[confirmed]`
-
-The install command is `[proposed]` ([Slices](#slices-1)).
 
 ```text
 verify:  claim → timeout → credentials → image
@@ -1251,7 +1253,7 @@ stageTree, runVerify ──failed, a pass left──▶ release → hand back fo
 
 **`SessionSpec`** gains a read-only flag on the worktree and the scratch mounts; `network: "none"` and `dockerSocket: false` exist.
 
-**`stageTree`** `{ taskId, token, state }` → `staged { sha }` \| `RunExit`; `[proposed]` with `fixPass`, and `hand_back` when the install command fails:
+**`stageTree`** `{ taskId, token, state, fixPass }` → `{ sha }` \| `hand_back`, when the install command fails with a pass left \| `RunExit`:
 
 1. Run the install command, if the repo has one, as `bash -lc` in `/workspace` with `COGMO_VERIFY_BASE` and `COGMO_VERIFY_CACHE=/cogmo-verify/cache`.
 2. `git add -A` and, on a dirty tree, an unsigned commit with a fixed author and hooks and fsmonitor off, as `runWipCommit` makes; a clean tree keeps its HEAD. The sha is HEAD's.
@@ -1287,7 +1289,7 @@ A session gets `tree` and `cache` as two binds, never their parent. A mount root
 
 A removal at `stage` that fails throws, since the suite would otherwise run in a stale tree. `runVerify` has one attempt, so a checkout is used once. The creates and `releaseVerifySandbox` touch the directory behind the fence ([Late attempts](#late-attempts)); the exit's removal, on a task that has ended, rests on the containers' confirmed removal. **Residual:** a create that stalls between its fence and the `mkdir` can leave an empty directory after the exit.
 
-### A repo whose author runs no code
+### A repo whose author runs no code `[confirmed]`
 
 Two `coding_repos` columns, both set for the skills repo and written by `ensureSkillsCodingRepo` at every boot, as `verify_command` is:
 
@@ -1305,7 +1307,7 @@ What the flags do, checked by running CLI 2.1.355, the pinned version, against a
 
 The author learns a test's result from a fix pass. It has no way to delete a file or read `main`'s version of one, so the prompts, the fix prompt's restore rule included, tell it to empty the file instead: the install command resets an emptied path.
 
-**The skills repo's install command** is a launcher kept on the repo's row, so no branch can change it: it extracts `.cogmo/`, `pyproject.toml` and `uv.lock` from the commit `COGMO_VERIFY_BASE` names into a directory outside the worktree, and runs that copy of `.cogmo/prepare`, never the worktree's, with that project, that lock and an isolated interpreter (`python -I`). `uv` and `ruff` are given that configuration by path and discover none, so nothing the author wrote in the worktree configures or is imported by the step. It refuses a skill path that is a symlink. Then it:
+**The skills repo's install command** is a launcher kept on the repo's row, so no branch can change it: it extracts `.cogmo/`, `pyproject.toml` and `uv.lock` from the commit `COGMO_VERIFY_BASE` names into a directory outside the worktree, and runs that copy of `.cogmo/prepare`, never the worktree's, with that project, that lock and an isolated interpreter (`python -I`). The project's `prepare` group adds PyYAML, which reads the frontmatter; `.cogmo/verify` runs without that group, so no skill comes to rely on it. `.cogmo/changed.py` holds what the two scripts share: the base and the changed skills. `uv` and `ruff` are given that configuration by path and discover none, so nothing the author wrote in the worktree configures or is imported by the step. It refuses a skill path that is a symlink. Then it:
 
 1. resets each changed path the author left empty: to the base's version, or deleted when the base has none;
 2. for each skill the branch changes, writes `requirements.lock` with register's compile command, or removes it when the skill declares no dependency;
@@ -1320,22 +1322,22 @@ Compile and fetch take wheels only (`--only-binary :all:`), so no package's buil
 
 ### State machine
 
-The unit, its passes and its statuses are the [Skills-repo pre-submit's](#state-machine); a failed suite joins a pre-submit refusal as a cause of `pending_fix`, on every repo `[confirmed]`. What names the install command is `[proposed]`. `presubmit_fix_passes` counts both, and its cap of two is shared.
+The unit, its passes and its statuses are the [Skills-repo pre-submit's](#state-machine); a failed suite joins a pre-submit refusal as a cause of `pending_fix`, on every repo `[confirmed]`. `presubmit_fix_passes` counts both, and its cap of two is shared.
 
 | Transition | Writer (activity) | Guard | Writes |
 |-|-|-|-|
 | `verifying`, no status change `[confirmed]` | verify, `runVerify` when the suite fails | `verifying` under the run's token, `fixPass < 2` | `verify_findings`, keyed by the run and the pass, and `verify_output` |
-| `verifying`, no status change `[proposed]` | verify, `stageTree` when the install command fails | `verifying` under the run's token, `fixPass < 2`, and no exit 78 from the install command | `verify_findings`, keyed by the run and the pass |
+| `verifying`, no status change `[confirmed]` | verify, `stageTree` when the install command fails | `verifying` under the run's token, `fixPass < 2`, and no exit 78 from the install command | `verify_findings`, keyed by the run and the pass |
 | `verifying`, no status change `[confirmed]` | verify, `publishTree` | `verifying` under the run's token | `published_commit` |
 | `verifying → pending_fix` `[confirmed]` | verify, `handBackForFix` | as the pre-submit's, on either a `refused` verdict or `verify_findings` keyed to this run at pass `$n` | `presubmit_fix_passes = $n + 1`, `verify_output` cleared; `coding/task/presubmit-refused` owed, under its per-pass id |
 | `verifying → failed` `[confirmed]` | verify, `runVerify` | `verifying` under the run's token, `fixPass = 2` | `verify_failed` or `verify_timed_out`, with the output's tail |
-| `verifying → failed` `[proposed]` | verify, `stageTree` | `verifying` under the run's token, and either `fixPass = 2` or an exit 78 from the install command | `install_failed`, with the output's tail |
+| `verifying → failed` `[confirmed]` | verify, `stageTree` | `verifying` under the run's token, and either `fixPass = 2` or an exit 78 from the install command | `install_failed`, with the output's tail |
 | `verifying → failed` `[confirmed]` | verify, `stageTree` | `verifying` under the run's token | `stage_failed`, git's output |
 | `verifying → failed` `[confirmed]` | verify, `publishTree` | `verifying` under the run's token | `branch_conflict`, `auth_failed` or `push_failed`, git's output |
 
 | Column | Shape | Written |
 |-|-|-|
-| `verify_findings` `[confirmed]`, `install_failed` `[proposed]` | `JSONB`, `VerifyFindingsSchema`: `{ runId, fixPass, reason: "install_failed" \| "verify_failed" \| "verify_timed_out", output }`, the output the exit code, then what the command printed, masked, its last 8 KiB | by the pass whose install command or suite failed; kept until a later one overwrites it |
+| `verify_findings` `[confirmed]` | `JSONB`, `VerifyFindingsSchema`: `{ runId, fixPass, reason: "install_failed" \| "verify_failed" \| "verify_timed_out", output }`, the output the exit code, then what the command printed, masked, its last 8 KiB | by the pass whose install command or suite failed; kept until a later one overwrites it |
 | `published_commit` `[confirmed]` | `JSONB`, `PublishedCommitSchema`: `{ commitSha, treeSha }` | by each `publishTree`, after its push |
 
 - `chk_coding_tasks_fix_owed`: `status <> 'pending_fix' OR (presubmit_fix_passes >= 1 AND (COALESCE(presubmit_verdict->>'kind' = 'refused' AND (presubmit_verdict->>'fixPass')::int = presubmit_fix_passes - 1, false) OR COALESCE((verify_findings->>'fixPass')::int = presubmit_fix_passes - 1, false)))`. Every row at `pending_fix` before the migration satisfies the keyed refusal arm, since that hand-back matched the verdict to its pass.
@@ -1366,7 +1368,7 @@ The worktree's HEAD is never the pushed commit, so `rev-list HEAD --not --remote
 
 ### Versioning and backfill
 
-The new order of activities sits behind `patched("coding-verify-three-sessions")`, called immediately before the first create. An open run that had not reached it takes the new order. One that had keeps the old order for its replay, and no suite of it runs beside a credential after the deploy: `runVerify` refuses a container the previous process started, and `createTaskSandbox` at phase `verify` and `commitAndPush` run nothing, each failing the task `sandbox_not_released`. All stay registered until no open run predates the patch. `runVerify`'s `fixPass` is optional, and absent it fails the task on a failed suite, so an open run never meets a result its history cannot handle.
+The new order of activities sits behind `patched("coding-verify-three-sessions")`, called immediately before the first create. An open run that had not reached it takes the new order. One that had keeps the old order for its replay, and no suite of it runs beside a credential after the deploy: `runVerify` refuses a container the previous process started, and `createTaskSandbox` at phase `verify` and `commitAndPush` run nothing, each failing the task `sandbox_not_released`. All stay registered until no open run predates the patch. `stageTree`'s and `runVerify`'s `fixPass` are optional, and absent either fails the task on a failed command, so an open run never meets a result its history cannot handle.
 
 Each slice's migration adds its own columns ([Slices](#slices-1)). `author_runs_code` is added nullable, backfilled `name <> 'skills'`, then `SET NOT NULL`; `verify_install_command`, `verify_findings` and `published_commit` start null. `/repo add` writes `true` and null.
 
@@ -1420,7 +1422,7 @@ Each slice's migration adds its own columns ([Slices](#slices-1)). `author_runs_
 | Integration (sandbox), in Container E2E | A marker token in the author's environment, and marker files in the askpass directory and the task's home volume. A task's test file, run by `runVerify`, searches its environment, `/proc` and its mounts and finds none, on a repo of either setting; on a repo with an install command it reaches no network and no Docker socket. A second task's suite plants a settings file and a hook in its checkout and its home and tries the worktree's path, which it does not have; the fix pass that follows runs neither |
 | Integration (Gitea) | The three sessions from `pending_verify` to `pr_open`; a failed suite to `pending_fix`, a second verify, and a pushed commit descending from the first after the worktree's history was rewritten |
 | Unit | The install command over a worktree with a changed `.cogmo/prepare` and a planted `pyproject.toml`, `uv.toml`, `ruff.toml` and symlinked skill paths; the author's flags per setting; each session's spec; each outcome arm of `stageTree`, `runVerify` and `publishTree`; the CHECKs and `transitionTaskPendingFix`'s guard on PGlite; teardown of a published tree |
-| Replay | The old order's histories, unchanged, and new ones for the three sessions, a hand-back after a failed suite and a failed publish |
+| Replay | The old order's histories, unchanged, and new ones for the three sessions, a hand-back after a failed suite, one after a failed install command, and a failed publish |
 
 ### Slices
 
@@ -1428,7 +1430,7 @@ Each slice's migration adds its own columns ([Slices](#slices-1)). `author_runs_
 |-|-|
 | 1 `[confirmed]` | The three sessions, the scratch directory, `published_commit` and its CHECK, teardown's rule, `stage_failed`, the patch |
 | 2 `[confirmed]` | `verify_findings`, the hand-back after a failed suite, `chk_coding_tasks_fix_owed`, the fix prompt |
-| 3 | `author_runs_code`, `verify_install_command`, `install_failed`, the restricted author, `.cogmo/prepare`, the networkless suite, `--only-binary` at register |
+| 3 `[confirmed]` | `author_runs_code`, `verify_install_command`, `install_failed`, the restricted author, `.cogmo/prepare`, the networkless suite, `--only-binary` at register |
 
 ## Autonomy Gates `[proposed]`
 
@@ -1644,7 +1646,7 @@ A task awaiting approval keeps its stream, so the execute phase edits the messag
 | Plan LLM output unparseable | Retry once with clarification; if still failing, post raw output to Telegram and fail task |
 | Subscription rate-limited | Detect from CLI error; mark task `failed` with informative reason; the failure counts toward the source's backoff window (see *Admission & Rate Limiting → Failure backoff*). User can retry manually once the subscription window resets. |
 | Tool approval denied | Feed the denial back into the session so the CLI can try a different approach; if it keeps trying denied tools, fail task |
-| Tests fail in post-hoc verify | Hand the output to a fix pass, two per task at most ([Tests without credentials](#tests-without-credentials-proposed)); with none left, mark task `failed` with the verify output. User sees the failing output and decides whether to resume, file a fix as a new task, or merge as-is. |
+| Tests fail in post-hoc verify | Hand the output to a fix pass, two per task at most ([Tests without credentials](#tests-without-credentials-confirmed)); with none left, mark task `failed` with the verify output. User sees the failing output and decides whether to resume, file a fix as a new task, or merge as-is. |
 | Register would refuse a skills-repo tip `[confirmed]` | The pre-submit's dry run finds it before the PR opens and hands the findings to a fresh execute session, at most twice; then the task fails `presubmit_refused` ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed)) |
 | Git push rejected (non-ff, protected) | Report error, do not force — user decides how to reconcile |
 | Task container crash | Mark task `failed`; sandbox reaper cleans up orphans; `session_id` preserved so the user can explicitly resume |
