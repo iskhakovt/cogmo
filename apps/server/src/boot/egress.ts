@@ -56,6 +56,9 @@ const LIMITS: Pick<EgressChildOptions, "gate" | "tunnel"> = {
   },
 };
 
+/** Of the proxy's calls answered at once: a few for each connection it may hold. */
+const MAX_CALLS = 400;
+
 export interface SkillEgress {
   /** The runner's side. */
   run: RunEgress;
@@ -100,6 +103,7 @@ export async function createSkillEgress(
     run: createRunEgress({ socketPath, credentialKey, issued }),
     listen: (serveInstanceId) => {
       const loadAllow = skillAllowLoader(repo);
+      const calls = { underWay: 0, max: MAX_CALLS };
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.
         lock: egressProxyLock(() =>
@@ -118,6 +122,7 @@ export async function createSkillEgress(
         start: (ca, signal) =>
           startEgressChild({
             ...LIMITS,
+            calls,
             socketPath,
             ca,
             credentialKey,

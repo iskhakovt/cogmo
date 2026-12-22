@@ -1,7 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { once } from "node:events";
 import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { match } from "ts-pattern";
@@ -42,6 +41,13 @@ export interface EgressChildTiming {
   stopMs: number;
 }
 
+/** The proxy's calls being answered. */
+export interface EgressCalls {
+  underWay: number;
+  /** At which further ones fail. */
+  readonly max: number;
+}
+
 export interface EgressChildOptions {
   /** The Unix socket it listens on. */
   socketPath: string;
@@ -51,6 +57,11 @@ export interface EgressChildOptions {
   tunnel: EgressStart["tunnel"];
   audit: EgressAudit;
   admit(subject: EgressSubject): Promise<EgressAdmission>;
+  /**
+   * Shared by every process this one starts: a call outlives the proxy that
+   * made it while the database is stuck.
+   */
+  calls: EgressCalls;
   timing: EgressChildTiming;
   /** Gives up on a start under way. */
   signal: AbortSignal;
@@ -108,6 +119,8 @@ export async function runOnEgressChild(
   const { timing, signal, socketPath } = options;
   const listening = Promise.withResolvers<void>();
   let stopping = false;
+  let backlogged = false;
+  let malformed = false;
 
   const ended = new Promise<EgressProxyEnd>((done) => {
     child.once("exit", (code, killedBy) =>
@@ -120,8 +133,12 @@ export async function runOnEgressChild(
     await ended;
   };
   const send = (message: ToEgressChild) => {
-    // A process that is gone shows as its exit.
-    if (child.connected) child.send(message, () => undefined);
+    // A process that is gone shows as its exit, and one that does not read what
+    // it is sent gets no more until it does: its deadline refuses the request.
+    if (!child.connected || backlogged) return;
+    backlogged = !child.send(message, () => {
+      backlogged = false;
+    });
   };
 
   child.on("error", (e) => {
@@ -136,6 +153,8 @@ export async function runOnEgressChild(
     const message = FromEgressChildSchema.safeParse(raw);
     if (!message.success) {
       // Its deadline refuses the request.
+      if (malformed) return;
+      malformed = true;
       log.error("skills egress proxy's process sent a malformed message");
       return;
     }
@@ -181,10 +200,13 @@ export async function runOnEgressChild(
 
 /** The reply to a call: its answer, or that it failed, which the proxy takes as a refusal. */
 async function answered(
-  deps: Pick<EgressChildOptions, "admit" | "audit">,
+  deps: Pick<EgressChildOptions, "admit" | "audit" | "calls">,
   id: number,
   call: EgressCall,
 ): Promise<ToEgressChild> {
+  const { calls } = deps;
+  if (calls.underWay >= calls.max) return { type: "failed", id };
+  calls.underWay += 1;
   try {
     return { type: "answer", id, value: await answer(deps, call) };
   } catch (e) {
@@ -193,6 +215,8 @@ async function answered(
       "a call from the skills egress proxy failed",
     );
     return { type: "failed", id };
+  } finally {
+    calls.underWay -= 1;
   }
 }
 
@@ -224,6 +248,9 @@ function answer(
 /** How often what the process printed is counted into the log. */
 const WITHHELD_LOG_MS = 60_000;
 
+/** The longest line of its logger that is read; one with every field is a fraction of it. */
+const MAX_LINE_BYTES = 16 * 1024;
+
 /**
  * Logs the lines of the process's own logger, which writes stdout, field by
  * known field. Anything else it prints is mockttp's or Node's, may quote a
@@ -243,14 +270,49 @@ function relayOutput(child: ChildProcess): void {
     timer ??= setTimeout(report, WITHHELD_LOG_MS).unref();
   };
   const stdout = streamOf(child.stdout);
-  createInterface({ input: stdout }).on("line", (line) => {
-    const logged = EgressChildLogSchema.safeParse(parsedJson(line));
-    if (!logged.success) return withhold(Buffer.byteLength(line));
+  readLines(stdout, withhold, (line) => {
+    const logged = EgressChildLogSchema.safeParse(parsedJson(line.toString()));
+    if (!logged.success) return withhold(line.length);
     const { level, msg, component: _component, ...fields } = logged.data;
     log[LEVELS[level]](fields, msg);
   });
   streamOf(child.stderr).on("data", (chunk: Buffer) => withhold(chunk.length));
   child.once("close", report);
+}
+
+/** Hands on each line of `stream`, holding no more than `MAX_LINE_BYTES`; a longer one only as sizes. */
+function readLines(
+  stream: Readable,
+  overlong: (bytes: number) => void,
+  read: (line: Buffer) => void,
+): void {
+  let held: Buffer = Buffer.alloc(0);
+  let dropping = false;
+  const take = (part: Buffer) => {
+    if (dropping) return overlong(part.length);
+    if (held.length + part.length <= MAX_LINE_BYTES) {
+      held = Buffer.concat([held, part]);
+      return;
+    }
+    overlong(held.length + part.length);
+    held = Buffer.alloc(0);
+    dropping = true;
+  };
+  const end = () => {
+    if (held.length > 0) read(held);
+    held = Buffer.alloc(0);
+    dropping = false;
+  };
+  stream.on("data", (chunk: Buffer) => {
+    let from = 0;
+    for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, from)) {
+      take(chunk.subarray(from, at));
+      end();
+      from = at + 1;
+    }
+    take(chunk.subarray(from));
+  });
+  stream.once("end", end);
 }
 
 /** pino's numbers for its levels. */

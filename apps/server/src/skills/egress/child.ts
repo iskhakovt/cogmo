@@ -1,4 +1,5 @@
 import { Console } from "node:console";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { match } from "ts-pattern";
 import type { z } from "zod";
 import { logger } from "../../logger.js";
@@ -109,8 +110,12 @@ function createCalls() {
   return {
     ask,
     get: (id: number) => pending.get(id),
+    /** Resolves once no call is pending, those that an answer leads to included. */
     idle: async () => {
-      await Promise.allSettled([...pending.values()].map(({ settled }) => settled));
+      while (pending.size > 0) {
+        await Promise.allSettled([...pending.values()].map(({ settled }) => settled));
+        await nextTurn();
+      }
     },
   };
 }

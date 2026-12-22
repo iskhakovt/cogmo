@@ -143,6 +143,7 @@ describe("tsup build", () => {
         },
         audit: mock<EgressAudit>(),
         admit: async () => ({ kind: "missing" }),
+        calls: { underWay: 0, max: 10 },
         timing: { startMs: 30_000, callMs: 1_000, stopMs: 10_000 },
         signal: new AbortController().signal,
       });
