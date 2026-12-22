@@ -99,6 +99,8 @@ const ClaudeEventSchema = z.discriminatedUnion("type", [
       subtype: z.string().optional(),
       is_error: z.boolean().optional(),
       result: z.string().optional(),
+      // Why the run failed, on an `error_*` subtype, which carries no `result`.
+      errors: z.array(z.string()).optional(),
       total_cost_usd: z.number().optional(),
       usage: z
         .object({
@@ -146,7 +148,7 @@ const CLAUDE_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
  * Claude settings outranks. See design/coding-delegation.md → CLI invocation
  * contract.
  */
-function claudeEnv(model: string): Record<string, string> {
+function claudeEnv(model: string): Readonly<Record<string, string>> {
   return { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", ANTHROPIC_DEFAULT_MODEL: model };
 }
 
@@ -160,7 +162,7 @@ interface ClaudeCodeBackendOptions {
 /** The binary and exec env all of a backend's sessions share. */
 interface ClaudeCli {
   binary: string;
-  env: Record<string, string>;
+  env: Readonly<Record<string, string>>;
 }
 
 export class ClaudeCodeBackend implements CodingBackend {
@@ -359,7 +361,7 @@ async function* parseClaudeStream(
 
     if (event.type === "result") {
       resultIsError = event.is_error === true;
-      errorText = resultIsError ? event.result : undefined;
+      errorText = resultIsError ? (event.result ?? event.errors?.join("; ")) : undefined;
       usage = {
         ...(event.usage?.input_tokens != null && { inputTokens: event.usage.input_tokens }),
         ...(event.usage?.output_tokens != null && { outputTokens: event.usage.output_tokens }),

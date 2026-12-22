@@ -1,6 +1,7 @@
 import { PassThrough, type Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { logger } from "../../logger.js";
 import type {
   ExecOptions,
   ExecStreamingHandle,
@@ -12,6 +13,13 @@ import { fakeExecHandle } from "../../test/coding-fixtures.js";
 import type { CodingEvent } from "./backend.js";
 import { ClaudeCodeBackend } from "./claude.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
+
+// The backend logs through a child made at import; hand it the root logger, which a test can spy on.
+vi.mock("../../logger.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logger.js")>();
+  Object.assign(actual.logger, { child: () => actual.logger });
+  return actual;
+});
 
 const StdinFrameSchema = z.object({
   type: z.literal("user"),
@@ -228,7 +236,8 @@ describe("ClaudeCodeBackend.plan", () => {
     expect(events.find((e) => e.kind === "plan_ready")).toBeUndefined();
   });
 
-  it("carries the CLI's own error text when the account can't use the model", async () => {
+  it("carries the CLI's own error text and logs its fallback when the account can't use the model", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => logger);
     const text = "There's an issue with the selected model (claude-opus-5).";
     const fixture = [
       '{"type":"system","subtype":"init","session_id":"sess-m","model":"claude-opus-5-6"}',
@@ -246,6 +255,24 @@ describe("ClaudeCodeBackend.plan", () => {
       isError: true,
       errorText: text,
     });
+    expect(warn).toHaveBeenCalledWith(
+      { mode: "plan", notice: "Switched to Opus 5 because Opus 5.6 is not available" },
+      "claude switched models",
+    );
+    warn.mockRestore();
+  });
+
+  it("carries the errors of a session that failed before its first turn", async () => {
+    const text = "No conversation found with session ID: sess-gone";
+    const fixture = `${JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, errors: [text] })}\n`;
+    const { container } = fakeContainer(fixture, 1);
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).execute(
+        { task: { ...task, sessionId: "sess-gone" }, repo, container },
+        "sess-gone",
+      ),
+    );
+    expect(events.at(-1)).toMatchObject({ kind: "complete", exitCode: 1, errorText: text });
   });
 
   it("leaves a successful session's closing text out of the error text", async () => {

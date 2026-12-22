@@ -478,6 +478,8 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
         );
         const started = planned.find((e) => e.kind === "session_started");
         assertKind(started, "session_started");
+        expect(planned.some((e) => e.kind === "plan_ready")).toBe(true);
+        expect(planned.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
 
         const executed = await collect(
           new ClaudeCodeBackend({ model: "opus" }).execute(
