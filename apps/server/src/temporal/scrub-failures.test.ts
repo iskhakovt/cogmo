@@ -163,20 +163,28 @@ describe("scrubActivityFailures", () => {
     expect(linesOf(logged.mock.calls)).not.toContain(MARKER);
   });
 
-  it("fails a throw whose accessors throw generically, without their text", async () => {
-    vi.spyOn(logger, "error").mockImplementation(() => undefined);
-    const hostile = Object.defineProperty(new Error("x"), "constructor", {
-      get: () => {
-        throw new Error(`params: ${MARKER}`);
-      },
-    });
+  it.each(["constructor", "name"])(
+    "fails a throw whose %s accessor throws generically, and logs it without text",
+    async (accessor) => {
+      const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      const hostile = Object.defineProperty(new Error("x"), accessor, {
+        get: () => {
+          throw new Error(`params: ${MARKER}`);
+        },
+      });
 
-    const thrown = await thrownBy(hostile, live);
+      const thrown = await thrownBy(hostile, AbortSignal.abort());
 
-    expect(thrown).toBeInstanceOf(ApplicationFailure);
-    expect(thrown).toMatchObject({ type: "Error", nonRetryable: false });
-    expect(String(thrown)).not.toContain(MARKER);
-  });
+      expect(thrown).toBeInstanceOf(ApplicationFailure);
+      expect(thrown).toMatchObject({ type: "Error", nonRetryable: false });
+      expect(String(thrown)).not.toContain(MARKER);
+      expect(logged).toHaveBeenLastCalledWith(
+        expect.objectContaining(IDS),
+        "activity failed with an error that can't be read",
+      );
+      expect(linesOf(logged.mock.calls)).not.toContain(MARKER);
+    },
+  );
 
   it("passes an async completion unchanged", async () => {
     const error = new CompleteAsyncError();

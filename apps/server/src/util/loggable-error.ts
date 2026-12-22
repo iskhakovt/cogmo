@@ -5,6 +5,8 @@
  * sending. The message, the cause's message and every other field stay out.
  */
 
+import { ApplicationFailure } from "@temporalio/common";
+
 /** How far down the `cause` chain a code, status or constraint is looked for. */
 const MAX_CAUSE_DEPTH = 4;
 const MAX_FRAMES = 12;
@@ -13,11 +15,48 @@ const MAX_FRAMES = 12;
 const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
 /** A SQLSTATE: five characters, a digit among them. */
 const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
-/** A Node, undici or postgres-js code: `ECONNRESET`, `ERR_INVALID_URL`, `UND_ERR_SOCKET`, `CONNECT_TIMEOUT`. */
-const SYSTEM_CODE = /^(E[A-Z0-9]{2,}|(ERR|UND_ERR|CONNECT|CONNECTION)_[A-Z0-9_]{1,56})$/;
-/** V8's frame: `at name (location:line:column)` or `at location:line:column`, the location a file or a Node module. */
+/** A Node, undici or postgres-js code: `ERR_INVALID_URL`, `UND_ERR_SOCKET`, `CONNECT_TIMEOUT`. */
+const PREFIXED_CODE = /^(ERR|UND_ERR|CONNECT|CONNECTION)_[A-Z0-9_]{1,56}$/;
+/** The errno and resolver codes a socket, a lookup or a file call ends in. Any other `E…` word may be text. */
+const ERRNO: ReadonlySet<unknown> = new Set([
+  "EACCES",
+  "EADDRINUSE",
+  "EADDRNOTAVAIL",
+  "EAI_AGAIN",
+  "EBUSY",
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EEXIST",
+  "EHOSTUNREACH",
+  "EINVAL",
+  "EIO",
+  "EISDIR",
+  "EMFILE",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "ENFILE",
+  "ENOENT",
+  "ENOMEM",
+  "ENOSPC",
+  "ENOTCONN",
+  "ENOTDIR",
+  "ENOTEMPTY",
+  "ENOTFOUND",
+  "EPERM",
+  "EPIPE",
+  "EPROTO",
+  "EROFS",
+  "ETIMEDOUT",
+]);
+/** An error class as code names one. An own `name` of any other shape may be a response's. */
+const ERROR_CLASS = /^[A-Za-z_$][\w$]{0,56}(Error|Exception|Failure)$/;
+/**
+ * V8's frame: `at name (location:line:column)` or `at location:line:column`,
+ * the location a script file or a Node module.
+ */
 const FRAME =
-  /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/|node:|\/)[^\s()]+:\d+:\d+\)?$/;
+  /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:node:[\w/]+|(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s):\d+:\d+\)?$/;
 
 export interface LoggableError {
   /** The error's class. */
@@ -43,11 +82,17 @@ export function loggableError(error: unknown): LoggableError {
   try {
     const chain = causeChain(error);
     const type = first(
-      chain.filter((link) => "name" in link && link.name === "ApplicationFailure"),
+      chain.filter((link) => link instanceof ApplicationFailure),
       ["type"],
       identifier,
     );
-    const code = first(chain, ["code", "error_code"], (v) => integer(v) ?? knownCode(v));
+    // An SDK's API error copies `code` from the response body beside its `status`.
+    const code =
+      first(
+        chain.filter((link) => !("status" in link || "statusCode" in link)),
+        ["code"],
+        knownCode,
+      ) ?? first(chain, ["code", "error_code"], integer);
     const status = first(chain, ["status", "statusCode"], integer);
     const constraint = first(
       chain.filter((link) => "code" in link && matches(SQLSTATE, link.code)),
@@ -103,7 +148,11 @@ function identifier(value: unknown): string | undefined {
 }
 
 function knownCode(value: unknown): string | undefined {
-  return matches(SQLSTATE, value) || matches(SYSTEM_CODE, value) ? value : undefined;
+  return matches(SQLSTATE, value) ||
+    matches(PREFIXED_CODE, value) ||
+    (typeof value === "string" && ERRNO.has(value))
+    ? value
+    : undefined;
 }
 
 function integer(value: unknown): number | undefined {
@@ -113,16 +162,17 @@ function integer(value: unknown): number | undefined {
 /** The error's own `name` where it sets one, else its class: most subclasses leave `name` as `Error`. */
 function nameOf(error: unknown): string {
   if (typeof error !== "object" || error === null) return typeof error;
-  const own = "name" in error ? identifier(error.name) : undefined;
-  if (own !== undefined && own !== "Error") return own;
+  if ("name" in error && error.name !== "Error" && matches(ERROR_CLASS, error.name)) {
+    return error.name;
+  }
   return identifier(error.constructor?.name) ?? "Error";
 }
 
 /**
  * The stack's frames below its message. A message can span lines, and the
  * stack may quote one the error no longer has, so a line counts only as a
- * whole V8 frame with a code location, and a stack that doesn't quote the
- * current message yields none.
+ * whole V8 frame in a script, and a stack that doesn't quote the current
+ * message yields none.
  */
 function framesOf(error: Error): ReadonlyArray<string> {
   const { stack, message } = error;

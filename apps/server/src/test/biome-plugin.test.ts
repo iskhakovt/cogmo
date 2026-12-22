@@ -318,6 +318,11 @@ describe("biome plugin: no-raw-logged-error", () => {
       'export const f = (error: unknown) => logger.warn({ error, id: 1 }, "failed");\n',
     ],
     [
+      "an `error` field of a call on a passed logger",
+      "src/agent/turn/l.ts",
+      'export const f = (args: Args, error: unknown) => args.turnLogger.warn({ error }, "failed");\n',
+    ],
+    [
       "a renamed `error` field of a log call",
       "src/temporal/j.ts",
       'export const f = (e: unknown) => log.error("failed", { error: e });\n',

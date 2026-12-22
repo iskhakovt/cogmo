@@ -9,7 +9,6 @@ import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { toolCallContext } from "../test/factories.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
-import { loggableError } from "../util/loggable-error.js";
 import type { RetryOptions } from "../util/with-retry.js";
 import { loadSharp } from "./attachments/image-runtime.js";
 import { ImageGenerationFailedError, SUSPICIOUS_SIZE_THRESHOLD_BYTES } from "./image-failure.js";
@@ -1174,10 +1173,10 @@ describe("createImageTools", () => {
         expect.objectContaining({ kind: "provider_error", provider: "fal" }),
         "image generation failed",
       );
-      // The SDK error carries the request and the response body, so the log
-      // records its reduced form.
+      // The SDK error carries the request URL, status and response body;
+      // the classified failure keeps only its message.
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ err: loggableError(apiError), provider: "fal" }),
+        expect.objectContaining({ err: apiError, provider: "fal" }),
         "image provider rejected the request",
       );
     } finally {

@@ -9,7 +9,6 @@ import { logger } from "../logger.js";
 import { abortable } from "../util/abortable.js";
 import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
-import { loggableError } from "../util/loggable-error.js";
 import { type CappedBody, readCapped } from "../util/read-capped.js";
 import { AbortError, withRetry } from "../util/with-retry.js";
 import { defineTool, reject, type ToolRejection, type ToolSpec } from "./tools.js";
@@ -660,7 +659,7 @@ function upstreamFailure(
   signal: AbortSignal | undefined,
 ): Err<never, string> {
   signal?.throwIfAborted();
-  logger.warn({ err: loggableError(e), tool }, "web tool upstream request failed");
+  logger.warn({ err: e, tool }, "web tool upstream request failed");
   return err(e instanceof Error ? e.message : String(e));
 }
 

@@ -6,7 +6,6 @@ import type { ImageModelWithProvider } from "../agent/store/index.js";
 import { type ImageProvider, openAiCompatibleOptionsKey } from "../llm/image-providers.js";
 import { logger } from "../logger.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
-import { loggableError } from "../util/loggable-error.js";
 import { withRetry } from "../util/with-retry.js";
 import { type ProbeFailure, probeImage } from "./attachments/normalize-image.js";
 import {
@@ -305,12 +304,9 @@ async function generateViaAiSdk(args: {
     // safety-system text) are tagged `kind: "moderation_blocked"`
     // so the LLM sees the same shape it would from venice or fal.
     if (APICallError.isInstance(e) && e.isRetryable === false) {
-      // The SDK's error holds the request, prompt included, so the log takes
-      // its status and frames only.
-      logger.warn(
-        { err: loggableError(e), provider: args.provider.kind },
-        "image provider rejected the request",
-      );
+      // The failure keeps only the message; the request URL, status and
+      // response body an operator needs live on the SDK error.
+      logger.warn({ err: e, provider: args.provider.kind }, "image provider rejected the request");
       return err({
         kind: looksLikeModerationBlock(e) ? "moderation_blocked" : "provider_error",
         provider: args.provider.kind,

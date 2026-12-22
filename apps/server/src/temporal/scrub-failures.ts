@@ -49,8 +49,23 @@ function scrubbedOrGeneric(error: unknown, ctx: Context, logger: Logger): unknow
   try {
     return scrubbed(error, ctx, logger);
   } catch {
+    logger.error(
+      { err: loggableError(error), ...idsOf(ctx) },
+      "activity failed with an error that can't be read",
+    );
     return untypedFailure("Error");
   }
+}
+
+function idsOf(ctx: Context) {
+  const { activityId, activityType, attempt, workflowExecution } = ctx.info;
+  return {
+    workflowId: workflowExecution?.workflowId,
+    runId: workflowExecution?.runId,
+    activityId,
+    activityType,
+    attempt,
+  };
 }
 
 function untypedFailure(type: string): Error {
@@ -61,14 +76,8 @@ function untypedFailure(type: string): Error {
 
 function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
   if (error instanceof CompleteAsyncError) return error;
-  const { activityId, activityType, attempt, workflowExecution } = ctx.info;
-  const ids = {
-    workflowId: workflowExecution?.workflowId,
-    runId: workflowExecution?.runId,
-    activityId,
-    activityType,
-    attempt,
-  };
+  const { activityType } = ctx.info;
+  const ids = idsOf(ctx);
   // Once cancelled, the worker keys its verdict on the class of the throw
   // (`Activity.run`, @temporalio/worker): a `CancelledFailure` becomes the
   // cancellation, a pause or a reset by the cancellation's details; an abort

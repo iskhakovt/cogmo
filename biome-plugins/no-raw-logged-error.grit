@@ -8,7 +8,7 @@
 //
 // Flags an object member named `err` whose value isn't a `loggableError(...)`
 // call, the shorthand `{ err }` included, and one named `error` inside a call
-// of `log` or `logger`. The plugin sees no types, so it goes by the key: `err`
+// of `log` or a `…logger`. The plugin sees no types, so it goes by the key: `err`
 // is used for log fields only, `error` for results too. An error under another
 // key, spread, or logged by a helper in another directory passes. `biome.json`
 // scopes it to the directories whose errors reach the worker's log.
@@ -26,18 +26,12 @@ or {
   },
   JsShorthandPropertyObjectMember(name=$name) as $member where {
     $name <: `error`,
-    $member <: within or {
-      `log.$_($...)`,
-      `logger.$_($...)`
-    }
+    $member <: within `$target.$_($...)` where { $target <: r"(?:.*\.)?(?:log|\w*[lL]ogger)" }
   },
   JsPropertyObjectMember(name=$name, value=$value) as $member where {
     $name <: `error`,
     $value <: not `loggableError($_)`,
-    $member <: within or {
-      `log.$_($...)`,
-      `logger.$_($...)`
-    }
+    $member <: within `$target.$_($...)` where { $target <: r"(?:.*\.)?(?:log|\w*[lL]ogger)" }
   }
 } where {
   register_diagnostic(span=$member, message="Log `err: loggableError(error)`: a thrown error can carry message content, and this reaches the worker's log.")

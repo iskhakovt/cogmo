@@ -76,13 +76,32 @@ describe("loggableError", () => {
   it.each(["first", ""])(
     "drops a stale message's frame-like line when the message is now %j",
     (message) => {
-      const error = new Error(`first\n    at ${MARKER}`);
+      const error = new Error(`first\n    at ${MARKER}\n    at /private/Berlin:12:34`);
       expect(error.stack).toContain(MARKER);
       error.message = message;
 
-      expect(JSON.stringify(loggableError(error))).not.toContain(MARKER);
+      expect(JSON.stringify(loggableError(error))).not.toContain("Berlin");
     },
   );
+
+  it.each([
+    ["an errno-shaped word", { code: "ELIZABETH" }],
+    ["a code beside a response's status", { status: undefined, code: "ERR_BERLIN" }],
+    ["a name no error class has", { name: "Berlin" }],
+    [
+      "a type on an error that only names itself a failure",
+      { name: "ApplicationFailure", type: "Berlin" },
+    ],
+  ])("drops %s", (_label, fields) => {
+    const {
+      frames: _frames,
+      name,
+      ...reduced
+    } = loggableError(Object.assign(new Error("x"), fields));
+
+    expect(reduced).toEqual({});
+    expect(name).toMatch(/^(Error|ApplicationFailure)$/);
+  });
 
   it.each([
     "23505",
