@@ -476,7 +476,7 @@ mkdir -p "${DEPS_CACHE_VOLUME_TARGET}" "$UV_CACHE_DIR"
 find "${DEPS_CACHE_VOLUME_TARGET}" -maxdepth 1 -name '*.tmp.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
 rm -rf "$TMP"
 uv venv --quiet "$TMP"
-uv pip sync --quiet --python "$TMP/bin/python" --require-hashes --only-binary=:all: /dev/stdin
+uv pip sync --quiet --python "$TMP/bin/python" --require-hashes --only-binary=:all: -
 touch "$TMP/.ready"
 # -T (no-target-directory) makes mv fail rather than nest TMP inside
 # an existing VENV. Capture stderr so disk-full / permission failures
@@ -516,6 +516,11 @@ export interface EnsureVenvPopulatedOptions {
    * winner's published dir and exits success).
    */
   workerId: string;
+  /**
+   * Runs the install as the uid that owns the volume, where the session's own
+   * user is another. Absent, it runs as the session's user.
+   */
+  wrapArgv?: (argv: readonly string[]) => readonly string[];
   timeoutMs?: number;
   /** Aborting it disposes the populate's exec. */
   signal?: AbortSignal;
@@ -526,10 +531,17 @@ export interface EnsureVenvPopulatedOptions {
 /** Exits 0 when the venv the populate script would make is published already. */
 const VENV_READY_SCRIPT = `PY_ABI=$(${PYTHON_ABI_TAG_COMMAND}) && [ -f "${DEPS_CACHE_VOLUME_TARGET}/$1-$PY_ABI/.ready" ]`;
 
-/** Whether the lockfile's venv is there, so that a populate would install nothing. */
-export async function isVenvReady(session: SandboxSession, lockfileHash: string): Promise<boolean> {
-  const { exitCode } = await session.exec(
-    ["sh", "-c", VENV_READY_SCRIPT, "venv-ready", lockfileHash],
+/**
+ * Whether the lockfile's venv is there, so that a populate would install
+ * nothing. Asked with the populate's own `wrapArgv`: another uid may be
+ * refused a directory the volume's owner can read.
+ */
+export async function isVenvReady(
+  opts: Pick<EnsureVenvPopulatedOptions, "session" | "lockfileHash" | "wrapArgv">,
+): Promise<boolean> {
+  const argv = ["sh", "-c", VENV_READY_SCRIPT, "venv-ready", opts.lockfileHash];
+  const { exitCode } = await opts.session.exec(
+    opts.wrapArgv === undefined ? argv : opts.wrapArgv(argv),
     DEPENDENCY_EXEC_OPTIONS,
   );
   return exitCode === 0;
@@ -569,12 +581,14 @@ export async function ensureVenvPopulated(
 
   // `sh -c <script> <argv0> <args...>` runs the script with the
   // trailing values bound to $0/$1/$2. Lockfile body goes through
-  // stdin (uv pip sync reads /dev/stdin). Buffered exec doesn't
-  // expose stdin, so this has to be streaming.
+  // stdin (uv pip sync reads `-`, not `/dev/stdin`, which another uid than the
+  // exec's could not open). Buffered exec doesn't expose stdin, so this has to
+  // be streaming.
+  const argv = ["sh", "-c", POPULATE_SCRIPT, "populate", opts.lockfileHash, opts.workerId];
   let handle: Awaited<ReturnType<SandboxSession["execStreaming"]>>;
   try {
     handle = await opts.session.execStreaming(
-      ["sh", "-c", POPULATE_SCRIPT, "populate", opts.lockfileHash, opts.workerId],
+      opts.wrapArgv === undefined ? argv : opts.wrapArgv(argv),
       {
         ...DEPENDENCY_EXEC_OPTIONS,
         env: uvExecEnv(opts.egress),

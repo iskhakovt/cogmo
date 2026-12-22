@@ -28,17 +28,25 @@ Architecture (see design/skills.md "Warm pool"):
     is empty does the supervisor send `task_exited`, which is what
     releases the worker host-side. A subtree it cannot empty makes the
     supervisor exit, which the host treats as a dead worker.
-  - The supervisor and relay are non-dumpable (`PR_SET_DUMPABLE` 0), so
-    a task running as the same uid cannot open their host fds through
-    `/proc/<pid>/fd` or ptrace them. Task processes start a new session
-    (so `kill(0, …)` stays inside the task) with `PR_SET_NO_NEW_PRIVS`.
-    Their stderr is the supervisor's: a write-only log pipe the host never
-    parses for frames.
+  - The supervisor, relay and bridge run as container root; the task
+    process drops to `TASK_UID` before it reads its task, so a task can
+    signal, trace or open the files of no process but its own. The relay
+    takes no task until the drop is confirmed. The session grants the
+    supervisor SETUID, SETGID and KILL, and nothing else.
+  - After the sweep the supervisor empties every directory the task uid
+    can write (`WIPED_DIRS`) and removes every IPC object. A wipe that
+    fails or leaves an entry makes it exit, as a failed sweep does. It
+    refuses to start in a session laid out otherwise (`_isolation_gap`).
+  - The supervisor and relay are also non-dumpable (`PR_SET_DUMPABLE` 0).
+    Task processes start a new session (so `kill(0, …)` stays inside the
+    task) with `PR_SET_NO_NEW_PRIVS`.
+    A task process's stderr is the supervisor's pipe, opened anew: a
+    write-only log pipe the host never parses for frames.
   - Where the session's egress socket is mounted, the supervisor forks the
     egress bridge (`bridge.py`) before the first relay, and the sweep spares
-    it. After each sweep the bridge drops the task's connections and
-    confirms. One that has exited, or doesn't confirm (stopped by the task,
-    say), makes the supervisor exit instead of sending `task_exited`.
+    it. After each wipe the bridge drops the task's connections and
+    confirms. One that has exited, or doesn't confirm, makes the supervisor
+    exit instead of sending `task_exited`.
 
 Why hand-rolled (vs `multiprocessing` / `pebble`):
 `multiprocessing.process.BaseProcess._bootstrap()` unconditionally
@@ -50,7 +58,9 @@ is hand-rolled, no production adopters). Revisit at 3.16+.
 """
 
 import asyncio
+import ctypes
 import errno
+import fcntl
 import gc
 import json
 import os
@@ -59,10 +69,11 @@ import select
 import selectors
 import signal
 import socket
+import stat
 import sys
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 from cogmo_ctx import RunInfo
@@ -80,7 +91,7 @@ from cogmo_skills_runtime.runner import _main as _run_main
 # a supervisor announcing any other version (`SUPERVISOR_PROTOCOL_VERSION`
 # in `src/skills/protocol.ts`), so it also marks what else the host runs
 # in this image.
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 
 DEFAULT_WALL_CLOCK_S = 60
 # Ceiling on a task's wall clock: far above any budget a manifest declares,
@@ -98,6 +109,19 @@ SWEEP_DEADLINE_S = 2.0
 # 30 s handshake, and to drop a task's connections after its sweep.
 BRIDGE_START_DEADLINE_S = 10.0
 BRIDGE_RESET_DEADLINE_S = 2.0
+# How long emptying what a task could write may take before the supervisor
+# gives up on the worker.
+WIPE_DEADLINE_S = 2.0
+
+# The image's `cogmo` user, which nothing but a task process runs as while a
+# task runs. `SKILLS_TASK_UID` in
+# `apps/server/src/skills/worker-container/task-isolation.ts`.
+TASK_UID = 1000
+TASK_HOME = "/home/cogmo"
+# Everywhere the task uid can write. The session mounts each one, owned by
+# container root with the sticky bit, so a task owns none of them: it can't
+# leave a mode, a timestamp or an attribute on the directory itself.
+WIPED_DIRS = ("/tmp", TASK_HOME, "/var/tmp", "/dev/shm", "/dev/mqueue")
 
 # Matches the runner's frame cap: a `ctx.http` body travels in both
 # directions, up to the host's 5 MiB cap plus JSON escaping.
@@ -110,6 +134,7 @@ _HOST_OUT = 1
 # Relay exit codes, read by the supervisor.
 _RELAY_DONE = 0
 _RELAY_HOST_CLOSED = 3
+_RELAY_NO_TASK_PROCESS = 4
 
 
 class FrameTooLargeError(Exception):
@@ -201,9 +226,9 @@ def _wait_with_timeout(pid: int, timeout_s: float) -> int:
 
 
 def _kill_and_reap(pid: int) -> None:
-    """SIGKILL the child and wait for it. Bounded by `SIGKILL_GRACE_S`
-    in case the kernel is slow to deliver — we don't want the supervisor
-    parked forever on a kill that already happened.
+    """SIGKILL the child and wait up to `SIGKILL_GRACE_S` for it. A process
+    stuck in the kernel can outlast that, and is left: a caller that needs it
+    gone fails on its own check, the sweep after a task or the wipe's verdict.
     """
     try:
         os.kill(pid, signal.SIGKILL)
@@ -218,11 +243,6 @@ def _kill_and_reap(pid: int) -> None:
         if done_pid != 0:
             return
         time.sleep(0.01)
-    # Last-ditch blocking reap — kernel almost certainly delivered by now.
-    try:
-        os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
 
 
 def _exit_detail(status: int) -> str:
@@ -356,6 +376,130 @@ def _sweep_descendants(deadline_s: float, bridge: _Bridge | None) -> bool:
         time.sleep(0.001)
 
 
+def _become_task_user() -> None:
+    """Drop the calling process to the task uid for good. Raises unless it holds nothing more."""
+    os.setgroups([])
+    os.setresgid(TASK_UID, TASK_UID, TASK_UID)
+    os.setresuid(TASK_UID, TASK_UID, TASK_UID)
+    with open("/proc/self/status") as f:
+        status = dict(line.rstrip("\n").split(":\t", 1) for line in f if ":\t" in line)
+    kept = [name for name in ("CapInh", "CapPrm", "CapEff", "CapAmb") if int(status[name], 16) != 0]
+    if kept or os.getgroups() or os.getresuid() != (TASK_UID,) * 3 or os.getresgid() != (TASK_UID,) * 3:
+        raise RuntimeError(f"the drop to uid {TASK_UID} left privileges behind: {kept}")
+    os.environ["HOME"] = TASK_HOME
+
+
+def _run_as_task_user(body: Callable[[], None], deadline_s: float) -> bool:
+    """Run `body` in a process under the task uid. False if it fails or outlasts the deadline."""
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            _become_task_user()
+            body()
+            code = 0
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            os._exit(code)
+    try:
+        return _wait_with_timeout(pid, deadline_s) == 0
+    except TimeoutError:
+        _kill_and_reap(pid)
+        return False
+
+
+# The IPC_RMID calls, by the name of the kind's table under /proc/sysvipc.
+_IPC_RMID = 0
+_IPC_REMOVERS: Mapping[str, Callable[[ctypes.CDLL, int], int]] = {
+    "shm": lambda libc, ipc_id: libc.shmctl(ipc_id, _IPC_RMID, None),
+    "sem": lambda libc, ipc_id: libc.semctl(ipc_id, 0, _IPC_RMID),
+    "msg": lambda libc, ipc_id: libc.msgctl(ipc_id, _IPC_RMID, None),
+}
+
+
+def _ipc_objects() -> list[tuple[str, int]]:
+    """Every SysV object in the session's IPC namespace, whoever owns it: its kind and its id."""
+    found: list[tuple[str, int]] = []
+    for kind in _IPC_REMOVERS:
+        with open(f"/proc/sysvipc/{kind}") as f:
+            found.extend((kind, int(line.split()[1])) for line in f.readlines()[1:])
+    return found
+
+
+def _empty_dir(directory: int) -> None:
+    """Remove everything below the open `directory`, following no link."""
+    for name in os.listdir(directory):
+        if stat.S_ISDIR(os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode):
+            # Any mode the task left is its own to change back. The entry can't
+            # turn into a link in between: no task process is left.
+            os.chmod(name, 0o700, dir_fd=directory)
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                _empty_dir(child)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=directory)
+        else:
+            os.unlink(name, dir_fd=directory)
+
+
+def _empty_writable() -> None:
+    for path in WIPED_DIRS:
+        directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            _empty_dir(directory)
+        finally:
+            os.close(directory)
+    libc = ctypes.CDLL(None, use_errno=True)
+    for kind, ipc_id in _ipc_objects():
+        if _IPC_REMOVERS[kind](libc, ipc_id) != 0:
+            raise OSError(ctypes.get_errno(), f"IPC_RMID of a {kind} object")
+
+
+def _leftovers() -> int:
+    """How many entries the writable directories and the IPC namespace hold."""
+    return sum(len(os.listdir(path)) for path in WIPED_DIRS) + len(_ipc_objects())
+
+
+def _wipe() -> bool:
+    """Empty what the last task could write, once its processes are gone.
+    False if it fails or leaves anything behind.
+
+    The removal runs as the task uid, which owns all a task can create and,
+    as an IPC object's creator, may remove one it gave away. So the supervisor
+    needs no capability over another uid's files or IPC objects.
+    """
+    if _leftovers() == 0:
+        return True
+    if not _run_as_task_user(_empty_writable, WIPE_DEADLINE_S):
+        sys.stderr.write("supervisor: the wipe failed\n")
+        return False
+    if left := _leftovers():
+        sys.stderr.write(f"supervisor: the wipe left {left} entries behind\n")
+        return False
+    return True
+
+
+def _isolation_gap() -> str | None:
+    """Why this session can't keep tasks apart, or None. Never serves a task otherwise:
+    on a machine of its own, the wipe would empty that machine's directories. It can't
+    tell a mount or an IPC namespace shared with another container; Cogmo shares none."""
+    if os.geteuid() != 0:
+        return "it does not run as container root"
+    if not os.statvfs("/").f_flag & os.ST_RDONLY:
+        return "its root filesystem is writable"
+    for path in WIPED_DIRS:
+        if not os.path.ismount(path):
+            return f"{path} is not a mount of its own"
+        status = os.stat(path)
+        if status.st_uid != 0 or stat.S_IMODE(status.st_mode) != 0o1777:
+            return f"{path} is not container root's with mode 1777"
+    if not _run_as_task_user(lambda: None, WIPE_DEADLINE_S):
+        return f"it cannot run a process as uid {TASK_UID}"
+    return None
+
+
 # In-container root for the deps-cache volume mount. Mirrors
 # `DEPS_CACHE_VOLUME_TARGET` on the TS side (`src/sandbox/index.ts`);
 # the populator and supervisor must agree on this path. Module-level
@@ -470,12 +614,47 @@ def _write_task_failure(task_id: str, error_kind: str, error: str) -> None:
         pass
 
 
-def _task_process(to_task_r: int, from_task_w: int) -> None:
-    """Body of the task process: private stdio, then one task."""
+def _open_own_stderr() -> None:
+    """Reopen the stderr pipe. An inherited fd shares its flags and its `flock`
+    with the supervisor's, so what a task set there would reach every later task."""
+    if stat.S_ISFIFO(os.fstat(2).st_mode):
+        own = os.open("/proc/self/fd/2", os.O_WRONLY)
+        os.dup2(own, 2)
+        os.close(own)
+
+
+def _stderr_pipe_size() -> int | None:
+    """What the stderr pipe holds, or None where stderr is no pipe."""
+    return fcntl.fcntl(2, fcntl.F_GETPIPE_SZ) if stat.S_ISFIFO(os.fstat(2).st_mode) else None
+
+
+def _restore_stderr_pipe(size: int | None) -> bool:
+    """Undo a task's change to the size of the stderr pipe, which is the pipe's
+    own and so shared by every fd open on it. False if the kernel refuses."""
+    if size is None or _stderr_pipe_size() == size:
+        return True
+    try:
+        fcntl.fcntl(2, fcntl.F_SETPIPE_SZ, size)
+    except OSError as e:
+        sys.stderr.write(f"supervisor: cannot restore the stderr pipe: {e}\n")
+        return False
+    return True
+
+
+def _task_process(to_task_r: int, from_task_w: int, dropped_w: int) -> None:
+    """Body of the task process: private stdio and the task uid, then one task."""
     os.setsid()
     prctl(PR_SET_NO_NEW_PRIVS, 1)
     os.dup2(to_task_r, 0)
     os.dup2(from_task_w, 1)
+    # A pipe opened by path (`/dev/stderr`) is checked against its inode, which
+    # belongs to the uid that made it. Write alone, as the inherited fds allow.
+    for fd in (1, 2):
+        if stat.S_ISFIFO(os.fstat(fd).st_mode):
+            os.fchmod(fd, 0o622)
+    _open_own_stderr()
+    _become_task_user()
+    os.write(dropped_w, b"\x01")
     # Drop every other inherited fd: the relay's pipe ends and the
     # supervisor's status pipe. The host channel is gone once 0/1 are
     # replaced. CPython closes the range with close_range(2), so a large
@@ -627,12 +806,13 @@ def _relay(status_w: int) -> int:
     """Body of the relay process. Returns its exit code."""
     to_task_r, to_task_w = os.pipe()
     from_task_r, from_task_w = os.pipe()
+    dropped_r, dropped_w = os.pipe()
     # Fork the task process before reading anything from the host, so it
     # inherits no host data.
     task_pid = os.fork()
     if task_pid == 0:
         try:
-            _task_process(to_task_r, from_task_w)
+            _task_process(to_task_r, from_task_w, dropped_w)
         except BaseException:
             traceback.print_exc()
         finally:
@@ -641,6 +821,11 @@ def _relay(status_w: int) -> int:
             os._exit(0)
     os.close(to_task_r)
     os.close(from_task_w)
+    os.close(dropped_w)
+    if not os.read(dropped_r, 1):
+        # Still privileged, so it takes no task: the supervisor exits.
+        return _RELAY_NO_TASK_PROCESS
+    os.close(dropped_r)
 
     host = _LineReader(_HOST_IN)
     try:
@@ -675,7 +860,7 @@ def _read_all(fd: int) -> bytes:
     return b"".join(chunks)
 
 
-def _serve_one_task(bridge: _Bridge | None) -> bool:
+def _serve_one_task(bridge: _Bridge | None, stderr_pipe_size: int | None) -> bool:
     """Fork a relay, wait for it to serve one task, then clear the task's
     processes and confirm with `task_exited`. False once the host closed
     the channel.
@@ -733,6 +918,8 @@ def _serve_one_task(bridge: _Bridge | None) -> bool:
         raise SystemExit(1)
     if host_closed:
         return False
+    if not _wipe() or not _restore_stderr_pipe(stderr_pipe_size):
+        raise SystemExit(1)
     if bridge is not None and not _reset_bridge(bridge):
         # A later task would have no egress, or this one's open connections.
         sys.stderr.write("supervisor: the egress bridge is gone or does not answer\n")
@@ -746,12 +933,16 @@ def main() -> None:
     tasks until the host closes stdin. Never reads the host channel itself —
     each task's relay does.
     """
+    if gap := _isolation_gap():
+        sys.stderr.write(f"supervisor: refusing to serve tasks in this session: {gap}\n")
+        raise SystemExit(1)
     prctl(PR_SET_CHILD_SUBREAPER, 1)
     prctl(PR_SET_DUMPABLE, 0)
     bridge = _start_bridge()
+    stderr_pipe_size = _stderr_pipe_size()
     try:
         _send({"type": "supervisor_ready", "protocolVersion": PROTOCOL_VERSION})
-        while _serve_one_task(bridge):
+        while _serve_one_task(bridge, stderr_pipe_size):
             pass
     finally:
         if bridge is not None:

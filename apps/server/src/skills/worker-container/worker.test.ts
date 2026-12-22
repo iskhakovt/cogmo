@@ -3,6 +3,7 @@ import { ok } from "neverthrow";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../../sandbox/index.js";
+import { expectDefined } from "../../test/assertions.js";
 import { fakeExecHandle } from "../../test/coding-fixtures.js";
 import { failedStatement } from "../../test/database-error.js";
 import { sendingGate } from "../../test/factories.js";
@@ -16,7 +17,7 @@ import {
 } from "../protocol.js";
 import { ContainerSkillWorker, type InvokeParams } from "./worker.js";
 
-const SUPERVISOR_READY = JSON.stringify({ type: "supervisor_ready", protocolVersion: 9 });
+const SUPERVISOR_READY = JSON.stringify({ type: "supervisor_ready", protocolVersion: 10 });
 
 /** sha256-shaped, as `task_invoke.lockfileHash` requires. */
 const LOCKFILE_HASH = "ab".repeat(32);
@@ -217,6 +218,32 @@ describe("ContainerSkillWorker", () => {
     expect(sandbox.create).toHaveBeenCalledWith(expect.objectContaining({ dockerSocket: false }));
   });
 
+  it("creates the worker as container root on a read-only root, whose writable mounts leave memory over", async () => {
+    const { sandbox } = buildFakeSandbox();
+    const memory = 256 * 1024 * 1024;
+    await ContainerSkillWorker.create({
+      workerId: "w-isolated",
+      sandbox,
+      image: "cogmo-skills:test",
+      resourceLimits: { memory_bytes: memory },
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const { user, readOnlyRoot } = expectDefined(
+      vi.mocked(sandbox.create).mock.calls[0],
+      "create",
+    )[0];
+    expect(user).toEqual({ uid: 0, gid: 0, capabilities: ["SETUID", "SETGID", "KILL"] });
+    const { tmpfs, execGroups, shmSizeBytes } = expectDefined(readOnlyRoot, "readOnlyRoot");
+    // The supervisor's `WIPED_DIRS`, the two the daemon mounts aside.
+    expect(tmpfs.map(({ path }) => path)).toEqual(["/tmp", "/home/cogmo", "/var/tmp"]);
+    // A task that owned one could leave a mode or a timestamp on it.
+    for (const mount of tmpfs) expect(mount).toMatchObject({ uid: 0, mode: 0o1777 });
+    expect(execGroups).toMatchObject({ path: "/run/cogmo-exec", uid: 0, mode: 0o700 });
+    const mounted = tmpfs.reduce((sum, { sizeBytes }) => sum + sizeBytes, shmSizeBytes);
+    expect(mounted).toBeLessThanOrEqual((memory * 5) / 8);
+  });
+
   it("passes depsCacheVolumeName through to sandbox.create as depsCacheVolume", async () => {
     const { sandbox } = buildFakeSandbox();
     await ContainerSkillWorker.create({
@@ -345,7 +372,7 @@ describe("ContainerSkillWorker", () => {
       bundle.stdout.write(`${JSON.stringify({ type: "supervisor_ready", protocolVersion: 2 })}\n`);
 
       await expect(create(bundle)).rejects.toThrow(
-        /supervisor speaks protocol v2; this Cogmo requires v9 — use the skills image matching this Cogmo version/,
+        /supervisor speaks protocol v2; this Cogmo requires v10 — use the skills image matching this Cogmo version/,
       );
       expect(bundle.execDisposeCalls.count).toBe(1);
       expect(bundle.sandbox.delete).toHaveBeenCalledWith(bundle.session);
@@ -358,7 +385,7 @@ describe("ContainerSkillWorker", () => {
         silentSupervisor(bundle);
         const created = create(bundle);
         const outcome = expect(created).rejects.toThrow(
-          /did not announce protocol v9 within 30s; a skills image without the handshake never does/,
+          /did not announce protocol v10 within 30s; a skills image without the handshake never does/,
         );
         await vi.advanceTimersByTimeAsync(30_000);
         await outcome;
@@ -613,13 +640,12 @@ describe("ContainerSkillWorker", () => {
     it("with deps: populates venv and threads skill_venv into task_invoke", async () => {
       // Two distinct execs in this scenario: the supervisor (long-lived,
       // started at create) and the per-task populate (short-lived `sh -c`).
-      // Discriminate via the literal "populate" argv0 sentinel set at
-      // argv[3] — the call site put it there for exactly this purpose.
+      // The populate's argv carries "populate", its script's `$0`.
       const bundle = buildFakeSandbox();
       const populateStderr = new PassThrough();
       vi.mocked(bundle.session.execStreaming).mockImplementation(async (cmd) => {
         bundle.calls.push(`exec:${cmd[0]}`);
-        if (cmd[3] === "populate") {
+        if (cmd.includes("populate")) {
           // Populate exec — wait resolves immediately to exit 0.
           return {
             stdin: new PassThrough(),
@@ -671,8 +697,21 @@ describe("ContainerSkillWorker", () => {
 
       assert(r.ok);
       expect(r.workerReusable).toBe(true);
-      // Populate exec ran (sh + supervisor python3, in some order).
-      expect(bundle.calls).toContain("exec:sh");
+      // The populate ran as the uid that owns the volume, under the session's.
+      const populate = vi
+        .mocked(bundle.session.execStreaming)
+        .mock.calls.find(([cmd]) => cmd.includes("populate"));
+      const [argv, options] = expectDefined(populate, "the populate's exec");
+      expect(argv.slice(0, 7)).toEqual([
+        "env",
+        "HOME=/home/cogmo",
+        "setpriv",
+        "--reuid=1000",
+        "--regid=1000",
+        "--clear-groups",
+        "--",
+      ]);
+      expect(options?.user).toBeUndefined();
       // Task invoke carried the venv path and the task's run.
       expect(taskInvokes[0]?.lockfileHash).toBe(LOCKFILE_HASH);
       expect(taskInvokes[0]?.run).toEqual({ id: "t-deps", key: "key-t-deps" });
@@ -681,7 +720,7 @@ describe("ContainerSkillWorker", () => {
     it("with deps: populate_failed retires the worker, no task is invoked", async () => {
       const bundle = buildFakeSandbox();
       vi.mocked(bundle.session.execStreaming).mockImplementation(async (cmd) => {
-        if (cmd[3] === "populate") {
+        if (cmd.includes("populate")) {
           // Populate exec — emit a hash-mismatch stderr and exit 1. The
           // stderr listener attaches once the handle is returned; the exit
           // waits a macrotask, so the listener has the bytes by then.
@@ -769,7 +808,7 @@ describe("ContainerSkillWorker", () => {
     it("fails the task as a value when the supervisor dies during its venv populate", async () => {
       const bundle = buildFakeSandbox();
       vi.mocked(bundle.session.execStreaming).mockImplementation(async (cmd) => {
-        if (cmd[3] === "populate") {
+        if (cmd.includes("populate")) {
           // The supervisor dies while uv pip sync runs.
           bundle.stdout.end();
           return fakeExecHandle({
@@ -916,7 +955,7 @@ describe("ContainerSkillWorker", () => {
         const pending = w.invoke({ ...invokeParams("t-hung-after"), wallClockS: 1 });
         await vi.advanceTimersByTimeAsync(0);
         bundle.stdout.write(taskResultLine("t-hung-after", 1));
-        await vi.advanceTimersByTimeAsync(11_000);
+        await vi.advanceTimersByTimeAsync(15_000);
         await expect(pending).resolves.toEqual({ ok: true, output: 1, workerReusable: false });
       } finally {
         vi.useRealTimers();
@@ -974,7 +1013,7 @@ describe("ContainerSkillWorker", () => {
 
     it("host watchdog fires when supervisor never replies (the worker dies)", async () => {
       // Supervisor stub never writes a task_result. The host-side watchdog
-      // (= wallClockS + 10s grace) fires; worker reports
+      // (= wallClockS + 14s grace) fires; worker reports
       // `supervisor_unresponsive` and dies.
       const bundle = buildFakeSandbox();
       // No autoRespond — stub stays silent.
@@ -988,7 +1027,7 @@ describe("ContainerSkillWorker", () => {
       vi.useFakeTimers();
       try {
         const pending = w.invoke({ ...invokeParams("t-hung"), wallClockS: 1 });
-        await vi.advanceTimersByTimeAsync(10_999);
+        await vi.advanceTimersByTimeAsync(14_999);
         let settled = false;
         void pending.then(() => {
           settled = true;

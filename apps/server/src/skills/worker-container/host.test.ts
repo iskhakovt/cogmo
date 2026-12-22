@@ -51,7 +51,7 @@ function buildFakeSandbox(): FakeSandboxBundle {
     exec: vi.fn(),
     execStreaming: vi.fn(async (cmd) => {
       calls.push(`exec:${cmd[0]}:${cmd[1]}`);
-      stdout.write(`${JSON.stringify({ type: "supervisor_ready", protocolVersion: 9 })}\n`);
+      stdout.write(`${JSON.stringify({ type: "supervisor_ready", protocolVersion: 10 })}\n`);
       return exec;
     }),
   };
