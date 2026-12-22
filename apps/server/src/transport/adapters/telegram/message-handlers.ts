@@ -304,9 +304,8 @@ export function registerMessageHandlers(
   });
 
   // Voice messages — Telegram's first-class voice clip type. Always OGG/Opus.
-  // The handler stops at upload + emit; transcription happens in the
-  // orchestrator's durable `transcribe-voice` step (so retries replay from
-  // cache rather than re-charging STT). See design/voice.md.
+  // The handler stops at upload + emit; the turn transcribes the clip in its
+  // preparation (`prepareTurn`). See design/voice.md.
   bot.on("message:voice", async (ctx) => {
     await ctx.api.sendChatAction(ctx.chat.id, "typing").catch(() => {});
 

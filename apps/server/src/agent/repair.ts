@@ -188,7 +188,7 @@ export type PostStreamOutcome =
  * are reconstructed, before the `hasToolUse` gate). Returns `ok` for the
  * normal path so the loop's existing flow continues unchanged.
  *
- * A second hook point exists post-`executeToolCalls`, before appending
+ * A second hook point exists where `closeIteration` takes an iteration's
  * tool results — but tool-arg validation feedback rides on the existing
  * unbounded `is_error: true` channel and is **not** a Class C subtype.
  * That hook intentionally has no repair triggers today.
@@ -731,7 +731,7 @@ export const CLASS_D_CUMULATIVE_LIMIT = 5;
  * Consecutive is checked first because it's the tighter trigger — three
  * consecutive matches will also have a cumulative count >= 3, but the
  * subtype tag distinguishes the failure shape the model exhibited and
- * the failure-reflector buckets them separately.
+ * the proposed failure-reflector buckets them separately.
  */
 export function classifyClassDTrip(
   consecutiveCount: number,

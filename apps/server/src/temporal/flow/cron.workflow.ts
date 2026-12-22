@@ -36,7 +36,7 @@ function scheduledTime(): string {
  * The trigger id of the cron run executing this workflow,
  * `cron:<functionId>:<scheduled time>`: what its emits derive their ids from.
  *
- * @public called by domain cron workflows from migration slice 2 on.
+ * @public called by domain cron workflows.
  */
 export function cronTriggerId(functionId: string): string {
   return `cron:${functionId}:${scheduledTime()}`;

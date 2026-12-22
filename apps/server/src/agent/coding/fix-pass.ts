@@ -27,7 +27,7 @@ async function loadRefusal(
   return { task, refusal };
 }
 
-/** The row and the `fix` prompt's context, for the fix session's `execute-cli` body. */
+/** The row and the `fix` prompt's context, for the fix session. */
 export async function loadFixContext(
   deps: TaskStoreDeps,
   taskId: string,

@@ -78,7 +78,7 @@ export function toolCallKey(
 
 /**
  * Structured log shapes emitted on the agent-resilience path. Downstream
- * consumers (evolution failure-reflector, metrics) parse against these
+ * consumers (metrics, the proposed failure-reflector) parse against these
  * variants:
  *
  * - `{ event: "agent.repair", subtype, instructions }` — Class C repair

@@ -42,7 +42,7 @@ describe("configDigest", () => {
     expect(configDigest({ ...base, ...change })).not.toBe(configDigest(base));
   });
 
-  it("ignores the key order of the scope, which a replayed step returns sorted", () => {
+  it("ignores the key order of the scope, which `jsonb` returns sorted", () => {
     const scope: CoreMemoryScope = { restricted: true, profileClass: "game", kind: "classed" };
     expect(configDigest({ ...base, scope })).toBe(
       configDigest({ ...base, scope: canonicalKeyOrder(scope) }),
