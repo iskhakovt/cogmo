@@ -38,13 +38,13 @@ The exception is admission caps: at single-user scale their residual race is ben
 
 ## Keyed inserts
 
-No transaction spans Postgres and Temporal's history, so a crash after the commit and before the result is recorded leaves the activity's outcome unknown, and an activity with attempts left repeats the write. A repeatable write that isn't idempotent by itself takes an idempotency key from its caller, under three constraints:
+No transaction spans Postgres and Temporal's history, so a crash after the commit and before the result is recorded leaves the activity's outcome unknown, and an activity with attempts left may repeat the write. A repeatable write that isn't idempotent by itself takes an idempotency key from its caller, under three constraints:
 
 - **Derive it from durable state**: a row's id, the workflow id, a position in workflow state (turn, iteration, position). Never from what the model mints (`tool_use_id`), a clock or a fresh uuid.
 - **Key the request, not the slot.** Where the model may decide again, a different call can land at the same coordinates, so the key includes a canonical digest of the call's name and arguments (`toolCallKey`, `src/agent/loop.ts`).
-- **A recovery resumes the remaining phases; it does not assume the request finished.** The first attempt may have died between two side effects, so returning early on "the row already exists" trades a duplicate for a permanent stall. Track a recovery point, or make the later phases independently idempotent. Reference: `planGateEmission` (`src/agent/coding/plan-gate.ts`), where an `already_approved` row still owes the `coding/task/plan-approved` event, the sole trigger of the execute run.
+- **A recovery resumes the remaining phases; it does not assume the request finished.** The first attempt may have died between two side effects, so returning early on "the row already exists" trades a duplicate for a permanent stall. Track a recovery point, or make the later phases independently idempotent. Reference: `planGateEmission` (`src/agent/coding/plan-gate.ts`), where an `already_approved` row still owes the `coding/task/plan-approved` event, the only trigger of `coding-task-execute`.
 
-Store the key under a plain `UNIQUE` and write through `ON CONFLICT DO UPDATE` with a no-op SET, `RETURNING … (xmax = 0)` telling insert from conflict-update.
+Store the key under a unique constraint or index and write through `ON CONFLICT DO UPDATE` with a no-op SET (a partial index needs a matching `targetWhere`). Where the caller must tell insert from recovery, `RETURNING … (xmax = 0)` does.
 
 - **`40001`, not `23505`.** Under REPEATABLE READ, a conflict with a row committed after the loser's snapshot raises `40001` in either `ON CONFLICT` arm (`ExecCheckTupleVisible`, `nodeModifyTable.c`), and the transactor's retry lands on the winner's row. A plain `INSERT` raises `23505`, which the transactor does not retry, so against a unique key, read-then-insert "create if missing" is the bug.
 - **`DO UPDATE` over `DO NOTHING`**, because one statement returns the row from either arm; the cost is a row version and a row lock per recovery. `xmax` is nonzero on the conflict arm because the arm's row lock carries into the new version, an undocumented heap detail that `keyed-insert.integration.test.ts` and `admin-store.integration.test.ts` pin on the real driver.

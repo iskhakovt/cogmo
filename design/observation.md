@@ -188,7 +188,7 @@ stateDiagram-v2
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
-| — | `pending` / `skipped` | `discoverTurns` | `INSERT … ON CONFLICT (conversation_id, turn_cursor, phase) DO UPDATE SET updated_at = turn_observations.updated_at RETURNING (xmax = 0)`, the no-op-SET shape from [store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts) | Row, `attempts = 0` |
+| — | `pending` / `skipped` | `discoverTurns` | `INSERT … ON CONFLICT (conversation_id, turn_cursor, phase) DO UPDATE SET phase = <the same phase>`, the no-op-SET shape from [store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts) | Row, `attempts = 0` |
 | `skipped` (`unanswered`) | `pending`, or `skipped` (`superseded`, or `not_user_speech` for a non-chat corrections row) | `discoverTurns` | `WHERE id = ANY($1) AND status = 'skipped' AND skip_reason = 'unanswered'`, for turns now answered. The target follows the disposition table, as at insert; a turn covered by an unanswered last turn stays `unanswered` until a later fire. | `status`, `skip_reason` |
 | `pending` | `held` | `extractTurn` (memories) | `WHERE id = $1 AND status = 'pending'` | — |
 | `extracted` | `held_extracted` | `retainTurnMemories` | `WHERE id = $1 AND status = 'extracted'` | — (extraction kept) |
