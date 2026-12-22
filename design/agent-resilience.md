@@ -19,7 +19,7 @@ Class A and B are provider-layer concerns and live in `FallbackLlmProvider` + `r
 
 ## Off-ramps `[confirmed]`
 
-A turn ends in one of three states. Degraded and Errored are recorded on the turn's rows, where a downstream reader (the evolution failure-reflector) finds them.
+A turn ends in one of three states. Degraded and Errored are recorded on the turn's rows, where a downstream reader (the proposed evolution failure-reflector) can find them.
 
 | Off-ramp | Signal | Trigger |
 |-|-|-|
@@ -430,7 +430,7 @@ Every repair attempt and every degrade decision emits a structured log line (Pin
 { event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
 ```
 
-The durable record is `turn_iterations.degrade_reason`, kept until the turn's child rows are swept ([turn-workflow.md → Retention](turn-workflow.md#retention)). The structured logs are the per-attempt forensic record. The evolution failure-reflector reads the rows and can join the logs by `turnId`.
+The durable record is `turn_iterations.degrade_reason`, kept until the turn's child rows are swept ([turn-workflow.md → Retention](turn-workflow.md#retention)). The structured logs are the per-attempt forensic record. The proposed evolution failure-reflector would read the rows and join the logs by `turnId`.
 
 **Baseline: child logger threaded through the loop.** Each turn activity creates `turnLogger = logger.child({ turnId, conversationId, … })` and passes it to the loop's functions. The classifier emits through `turnLogger.warn(...)`; subtype/instructions fields are added per-emission, and the turn's ids are inherited from the child's bound context. Future telemetry calls inside the loop get the run context for free without per-call ceremony.
 
@@ -483,4 +483,4 @@ The failure-reflector's downstream consumption — proposing steering rules from
 - [agents.md](agents.md) → Tool Architecture — the `is_error: true` `tool_result` channel used here for schema-validation feedback.
 - [providers.md](providers.md) — `FallbackLlmProvider` and Class A handling.
 - [transport/streaming.md](transport/streaming.md) — degraded replies use the same delivery path as normal replies.
-- [evolution.md](evolution.md) → failure-reflector — reads failed and degraded turns from their rows.
+- [evolution.md](evolution.md) → failure-reflector — the proposed reader of failed and degraded turns, from their rows.
