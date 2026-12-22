@@ -11,7 +11,7 @@ import type { SkillRunIdentity } from "./store/index.js";
  * exposes only the authoring-loop step: register a freshly-pushed feature
  * branch, with the turn's conversation as the deploy's origin.
  *
- * Every deploy is announced in the turn's conversation
+ * A deploy is announced in the turn's conversation
  * (`announceDeployOutcome`): a channel posts what went live with a Disable
  * button, or a pending deploy with Approve / Deny. A rejection is not: the
  * model relays it to the user.
@@ -46,7 +46,7 @@ export function createSkillsService(deps: SkillsServiceDeps): SkillsService {
       });
       await announceDeployOutcome(
         { publisher: deps.inngest },
-        { result, conversationId: deps.conversationId, announceRejections: false },
+        { result, conversationId: deps.conversationId },
       );
       return result;
     },

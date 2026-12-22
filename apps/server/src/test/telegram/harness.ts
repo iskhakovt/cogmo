@@ -8,7 +8,7 @@ import { vi } from "vitest";
 import { createLogger, logger } from "../../logger.js";
 import { setup } from "../../transport/adapters/telegram/index.js";
 import { asBatchAdapter } from "../assertions.js";
-import { mockAttachmentStore, mockInngest, mockTransport } from "../factories.js";
+import { mockAttachmentStore, mockTransport } from "../factories.js";
 
 export function makeCtx(fromId: number, text = "hello", chatId = 42) {
   return {
@@ -139,7 +139,6 @@ export async function createAdapterWithToken(
     credentials: { token },
     transport,
     attachments,
-    inngest: mockInngest(),
     boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
   });
 

@@ -21,8 +21,7 @@ interface DeployedResultBase extends RegisterResultBase {
 }
 
 /**
- * The outcome of `register`, `approveDeploy` or `rollback`, and what
- * `announceDeployOutcome` turns into `skills/deploy/outcome`. `name` is empty
+ * The outcome of `register`, `approveDeploy` or `rollback`. `name` is empty
  * on a rejection that precedes reading the manifest.
  */
 export type RegisterResult =

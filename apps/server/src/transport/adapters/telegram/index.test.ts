@@ -3,12 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
 import { logger } from "../../../logger.js";
 import { expectDefined } from "../../../test/assertions.js";
-import {
-  mockAttachmentStore,
-  mockInngest,
-  mockTransport,
-  mockTransportDeep,
-} from "../../../test/factories.js";
+import { mockAttachmentStore, mockTransport, mockTransportDeep } from "../../../test/factories.js";
 import {
   botApiError,
   botLifecycle,
@@ -41,7 +36,6 @@ function setupOn(transport: Transport, credentials: Credentials) {
     credentials,
     transport,
     attachments: mockAttachmentStore(),
-    inngest: mockInngest(),
     boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
   });
 }

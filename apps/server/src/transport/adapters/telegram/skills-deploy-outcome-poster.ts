@@ -1,6 +1,4 @@
 import { match } from "ts-pattern";
-import type { Transactor } from "../../../db/index.js";
-import type { SkillsDeployOutcomeData } from "../../../inngest/events.js";
 import { logger } from "../../../logger.js";
 import { replacedGitSha } from "../../../skills/deploy/deploy-facts.js";
 import type { SkillRiskReason } from "../../../skills/risk-reasons.js";
@@ -9,10 +7,13 @@ import {
   buildSkillsLiveKeyboard,
   type SkillsInlineKeyboardMarkup,
 } from "../../../skills/skills-keyboard.js";
-import type { TransportStore } from "../../store/index.js";
+import { loggableSendError } from "../../send-error.js";
+import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 import { fitTelegramMessage } from "./message-limit.js";
 
-type DeployedOutcome = Extract<SkillsDeployOutcomeData, { outcome: "live" | "pending_approval" }>;
+type PostSkillDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_outcome" }>;
+type SkillDeployOutcome = PostSkillDeployOutcome["outcome"];
+type DeployedOutcome = Extract<SkillDeployOutcome, { status: "live" | "pending_approval" }>;
 
 /** Each risk reason as the deploy message names it (design/skills.md → Risk tiers without a human → Reasons). */
 const REASON_LABELS: Readonly<Record<SkillRiskReason, string>> = {
@@ -47,35 +48,44 @@ const REASON_LABELS: Readonly<Record<SkillRiskReason, string>> = {
  * manifest-author-controlled, and a Markdown parse failure would 400 the
  * whole send. A section with nothing to say is left out.
  */
-function deployOutcomeText(event: SkillsDeployOutcomeData): string {
-  return match(event)
-    .with({ outcome: "live" }, (live) => {
-      const replaced = replacedGitSha(live);
+function deployOutcomeText(outcome: SkillDeployOutcome): string {
+  return match(outcome)
+    .with({ status: "live" }, (live) => {
+      const priorSha = replaced(live);
       const headline =
-        replaced !== null
-          ? `✅ Skill ${live.skillName} updated ${shortSha(replaced)} → ${shortSha(live.gitSha)}`
+        priorSha !== null
+          ? `✅ Skill ${live.skillName} updated ${shortSha(priorSha)} → ${shortSha(live.gitSha)}`
           : `✅ Skill ${live.skillName} is live`;
-      return [headline, live.description, "", ...factLines(live, "whoever registered it")].join(
-        "\n",
-      );
+      return [
+        headline,
+        live.facts.description,
+        "",
+        // Only an approval puts an `approve` deploy live, and its schedule
+        // then runs as the approver. A later enable makes it the enabler, so
+        // the line says what the deploy set.
+        ...factLines(
+          live,
+          `deployed to run as whoever ${live.riskTier === "approve" ? "approved" : "registered"} it`,
+        ),
+      ].join("\n");
     })
-    .with({ outcome: "pending_approval" }, (pending) => {
-      const replaced = replacedGitSha(pending);
+    .with({ status: "pending_approval" }, (pending) => {
+      const priorSha = replaced(pending);
       const commit =
-        replaced !== null
-          ? `Commit: ${shortSha(pending.gitSha)}, replacing ${shortSha(replaced)}`
+        priorSha !== null
+          ? `Commit: ${shortSha(pending.gitSha)}, replacing ${shortSha(priorSha)}`
           : `Commit: ${shortSha(pending.gitSha)}`;
       return [
         `🛡️ Skill deploy awaiting approval: ${pending.skillName}`,
-        pending.description,
+        pending.facts.description,
         "",
-        ...factLines(pending, "whoever approves it"),
+        ...factLines(pending, "runs as whoever approves it"),
         commit,
         "",
         "Approve puts it live. Deny resolves this deploy as denied; a changed version needs a new register.",
       ].join("\n");
     })
-    .with({ outcome: "rejected" }, (rejected) => {
+    .with({ status: "rejected" }, (rejected) => {
       const subject = rejected.skillName || shortSha(rejected.gitSha) || "unknown branch";
       return [`❌ Skill register rejected: ${subject}`, ...rejected.errors].join("\n");
     })
@@ -83,26 +93,31 @@ function deployOutcomeText(event: SkillsDeployOutcomeData): string {
 }
 
 /** The reasons, effects, hosts, secrets, dependencies and schedule, one line each when present. */
-function factLines(event: DeployedOutcome, runsAs: string): string[] {
-  const { declared, detected } = event.effects;
+function factLines({ riskTier, facts }: DeployedOutcome, runsAs: string): string[] {
+  const { declared, detected } = facts.effects;
   const effects =
     declared.length === 0 && detected.length === 0
       ? "Effects: none"
       : `Effects: declared ${listOrNone(declared)}; detected ${listOrNone(detected)}`;
   return [
-    ...(event.reasons.length > 0
-      ? [`Why ${event.riskTier}: ${event.reasons.map((r) => REASON_LABELS[r]).join("; ")}`]
+    ...(facts.reasons.length > 0
+      ? [`Why ${riskTier}: ${facts.reasons.map((r) => REASON_LABELS[r]).join("; ")}`]
       : []),
     effects,
-    ...(event.hosts.length > 0 ? [`Hosts: ${event.hosts.join(", ")}`] : []),
-    ...(event.secrets.length > 0
+    ...(facts.hosts.length > 0 ? [`Hosts: ${facts.hosts.join(", ")}`] : []),
+    ...(facts.secrets.length > 0
       ? [
-          `Secrets: ${event.secrets.map((s) => `${s.name} (${s.bound ? "bound" : "raw"})`).join(", ")}`,
+          `Secrets: ${facts.secrets.map((s) => `${s.name} (${s.bound ? "bound" : "raw"})`).join(", ")}`,
         ]
       : []),
-    ...(event.dependencies.length > 0 ? [`Dependencies: ${event.dependencies.join(", ")}`] : []),
-    ...(event.schedule !== null ? [`Schedule: ${event.schedule} — runs as ${runsAs}`] : []),
+    ...(facts.dependencies.length > 0 ? [`Dependencies: ${facts.dependencies.join(", ")}`] : []),
+    ...(facts.schedule !== null ? [`Schedule: ${facts.schedule} — ${runsAs}`] : []),
   ];
+}
+
+/** The sha an edit replaced; null for a deploy that replaced no other version. */
+function replaced({ gitSha, facts }: DeployedOutcome): string | null {
+  return replacedGitSha({ gitSha, priorGitSha: facts.priorGitSha });
 }
 
 function listOrNone(items: readonly string[]): string {
@@ -114,82 +129,64 @@ function shortSha(sha: string): string {
 }
 
 function deployOutcomeKeyboard(
-  event: SkillsDeployOutcomeData,
+  outcome: SkillDeployOutcome,
 ): SkillsInlineKeyboardMarkup | undefined {
-  return match(event)
-    .with({ outcome: "live" }, (live) =>
+  return match(outcome)
+    .with({ status: "live" }, (live) =>
       buildSkillsLiveKeyboard({
         skillId: live.skillId,
         // Roll back on an edit restores the version it replaced; a first
         // deploy, or one that put its own version back live, has none.
-        rollbackDeployId: replacedGitSha(live) === null ? null : live.deployId,
+        rollbackDeployId: replaced(live) === null ? null : live.deployId,
       }),
     )
-    .with({ outcome: "pending_approval" }, (pending) =>
+    .with({ status: "pending_approval" }, (pending) =>
       buildSkillsApprovalKeyboard(pending.deployId),
     )
-    .with({ outcome: "rejected" }, () => undefined)
+    .with({ status: "rejected" }, () => undefined)
     .exhaustive();
 }
 
-export type SkillsDeployOutcomeSendMessage = (
+type SkillDeployOutcomeSendMessage = (
   chatId: number,
   text: string,
   opts: { reply_markup?: SkillsInlineKeyboardMarkup },
 ) => Promise<unknown>;
 
-export type PostSkillsDeployOutcomeResult =
-  { posted: true } | { posted: false; reason: "no_telegram_session" | "send_failed" };
+/** What a log line names the outcome by: its deploy, or the task whose register it rejected. */
+function outcomeIds(outcome: SkillDeployOutcome): { deployId: string } | { taskId: string } {
+  return match(outcome)
+    .with({ status: "live" }, { status: "pending_approval" }, ({ deployId }) => ({ deployId }))
+    .with({ status: "rejected" }, ({ taskId }) => ({ taskId }))
+    .exhaustive();
+}
 
 /**
- * Per-channel handler for `skills/deploy/outcome`: posts the outcome into
- * this channel's session on the event's conversation, with Disable on a
- * live deploy and Approve / Deny on a pending one. Extracted from the
- * Telegram adapter setup so the glue (session lookup → message → send
- * guard) is unit-testable without an Inngest runtime.
- *
- * Returns a discriminated result so the caller (the Inngest function body)
- * can surface the outcome on the function return for observability.
+ * The Telegram adapter's `post_skill_deploy_outcome` action: the outcome,
+ * posted to the session's chat, with Disable on a live deploy and Approve /
+ * Deny on a pending one. A failed send is logged and returns `post_failed`,
+ * never a throw: `/skills` lists a deploy, and the CLI approves a pending one
+ * (`cogmo skills approve <id>`). A rejection is listed nowhere.
  */
-export async function postSkillsDeployOutcome(args: {
-  event: SkillsDeployOutcomeData;
-  channelId: string;
-  runInTx: Transactor;
-  transportStore: TransportStore;
-  sendMessage: SkillsDeployOutcomeSendMessage;
-}): Promise<PostSkillsDeployOutcomeResult> {
-  const { event, channelId, runInTx, transportStore, sendMessage } = args;
-
-  const sessions = await runInTx((tx) =>
-    transportStore.getActiveSessionsForConversation(tx, event.conversationId),
-  );
-  const tgSession = sessions.find((s) => s.channelId === channelId);
-  if (!tgSession) {
-    return { posted: false, reason: "no_telegram_session" };
-  }
-
-  const keyboard = deployOutcomeKeyboard(event);
-  // Guard the send: a closed chat / blocked bot / network blip shouldn't
-  // take the function down silently. retries=0 on the Inngest function
-  // means there's no automatic retry; `/skills` names every skill and its
-  // pending deploy, which the CLI approves (`cogmo skills approve <id>`).
+export async function postSkillDeployOutcome(args: {
+  action: PostSkillDeployOutcome;
+  sendMessage: SkillDeployOutcomeSendMessage;
+}): Promise<ChannelActionOutcomes["post_skill_deploy_outcome"]> {
+  const { platformAddress, outcome } = args.action;
+  const text = fitTelegramMessage(deployOutcomeText(outcome));
+  const keyboard = deployOutcomeKeyboard(outcome);
   try {
-    await sendMessage(
-      Number(tgSession.platformAddress),
-      fitTelegramMessage(deployOutcomeText(event)),
+    await args.sendMessage(
+      Number(platformAddress),
+      text,
       keyboard ? { reply_markup: keyboard } : {},
     );
-    return { posted: true };
+    return "posted";
   } catch (err) {
     logger.warn(
-      {
-        err,
-        outcome: event.outcome,
-        skillName: event.skillName,
-        conversationId: event.conversationId,
-      },
-      "telegram: failed to post skill deploy outcome; /skills lists the deploy",
+      { err: loggableSendError(err), status: outcome.status, ...outcomeIds(outcome) },
+      "telegram: failed to post a skill deploy outcome",
     );
-    return { posted: false, reason: "send_failed" };
+    return "post_failed";
   }
 }

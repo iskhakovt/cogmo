@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -35,10 +35,15 @@ import { loadBundledPackages } from "./pyodide-compat.js";
 import { __resetParserForTests, __setWasmPathForTests } from "./python-parser.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
-import { type SkillActor, type SkillDeployOrigin, SkillRunnerImpl } from "./runner.js";
+import {
+  type RegisterResult,
+  type SkillActor,
+  type SkillDeployOrigin,
+  SkillRunnerImpl,
+} from "./runner.js";
 import type { SchemaImportError } from "./schema-import.js";
 import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./store/index.js";
-import { skillDeploys } from "./store/schema.js";
+import { skillDeploys, skills } from "./store/schema.js";
 import type { SkillInputs } from "./types.js";
 import type { ContainerSchemaImporter } from "./worker-container/schema-import.js";
 import type { WasmPackagesError, WasmSchemaImporter } from "./worker-wasm/wasm.js";
@@ -1053,6 +1058,152 @@ outputs:
         const skill = await tx((trx) => store.getSkillByName(trx, "echo"));
         expect(skill?.lockfileHash).toMatch(/^[0-9a-f]{64}$/);
       });
+    });
+  });
+
+  describe("loadDeployOutcome", () => {
+    /** An echo manifest with one of each fact, its description `description`. */
+    const manifest = (description: string, extra: string) =>
+      ECHO_MANIFEST.replace("a wasm skill that echoes one int field", description).replace(
+        "tier: wasm\n",
+        `tier: wasm\n${extra}`,
+      );
+    const NOTIFY = manifest("the first version", "effects:\n  - reads_memory\n");
+    const SECOND = manifest("the second version", "");
+    const APPROVE = manifest(
+      "a version that sends",
+      "effects:\n  - sends_message\nsecrets:\n  - api_key\n",
+    );
+
+    async function register(runner: SkillRunnerImpl, branch: string, source: string) {
+      await pushFeatureBranch({ work: repo.work, branch, manifest: source, body: ECHO_BODY });
+      return runner.register({ branch, origin: OWNER });
+    }
+
+    /** A registered deploy that went live. */
+    async function registerLive(runner: SkillRunnerImpl, branch: string, source: string) {
+      const result = await register(runner, branch, source);
+      assertStatus(result, "live");
+      return result;
+    }
+
+    /** What the message of a register's or an approve's result has to show. */
+    function shownBy(result: Extract<RegisterResult, { deployId: string }>) {
+      const { status, skillId, deployId, name: skillName, riskTier, gitSha, facts } = result;
+      return { status, skillId, deployId, skillName, riskTier, gitSha, facts };
+    }
+
+    it("reads back what register returned, for a first deploy and an edit", async () => {
+      const runner = await makeRunner();
+
+      const first = await register(runner, "skill/echo", NOTIFY);
+      assertStatus(first, "live");
+      expect(await runner.loadDeployOutcome(first.deployId)).toEqual(shownBy(first));
+
+      const edit = await register(runner, "skill/echo", APPROVE);
+      assertStatus(edit, "pending_approval");
+      const outcome = await runner.loadDeployOutcome(edit.deployId);
+      expect(outcome).toEqual(shownBy(edit));
+      expect(outcome?.facts).toMatchObject({
+        description: "a version that sends",
+        secrets: [{ name: "api_key", bound: false }],
+        priorGitSha: first.gitSha,
+      });
+      // The edit leaves the first deploy's message as it was.
+      expect(await runner.loadDeployOutcome(first.deployId)).toEqual(shownBy(first));
+    });
+
+    it("reads a pending deploy approved since as live", async () => {
+      const runner = await makeRunner();
+      const pending = await register(runner, "skill/echo", APPROVE);
+      assertStatus(pending, "pending_approval");
+
+      const approved = await runner.approveDeploy({ pendingId: pending.deployId, origin: OWNER });
+
+      assertStatus(approved, "live");
+      expect(await runner.loadDeployOutcome(pending.deployId)).toEqual(shownBy(approved));
+    });
+
+    it("has nothing to post for a denied deploy or a rollback", async () => {
+      const runner = await makeRunner();
+      const first = await register(runner, "skill/echo", NOTIFY);
+      assertStatus(first, "live");
+      const pending = await register(runner, "skill/echo", APPROVE);
+      assertStatus(pending, "pending_approval");
+      (await runner.denyDeploy({ pendingId: pending.deployId }))._unsafeUnwrap();
+      await resetToMain(repo);
+      const edit = await register(runner, "skill/echo-2", SECOND);
+      assertStatus(edit, "live");
+      (await runner.rollbackDeploy({ deployId: edit.deployId, origin: OWNER }))._unsafeUnwrap();
+      const [rolledBack] = await db
+        .select({ id: skillDeploys.id })
+        .from(skillDeploys)
+        .where(eq(skillDeploys.status, "rolled_back"));
+
+      expect(await runner.loadDeployOutcome(pending.deployId)).toBeNull();
+      expect(
+        await runner.loadDeployOutcome(expectDefined(rolledBack, "the rollback's row").id),
+      ).toBeNull();
+    });
+
+    describe("a live deploy that is no longer the skill's current one", () => {
+      it("has nothing to post once a later deploy replaced it", async () => {
+        const runner = await makeRunner();
+        const first = await registerLive(runner, "skill/echo", NOTIFY);
+        const second = await registerLive(runner, "skill/echo", SECOND);
+
+        expect(await runner.loadDeployOutcome(first.deployId)).toBeNull();
+        expect(await runner.loadDeployOutcome(second.deployId)).toEqual(shownBy(second));
+      });
+
+      it("has nothing to post once it is rolled back", async () => {
+        const runner = await makeRunner();
+        const first = await registerLive(runner, "skill/echo", NOTIFY);
+        const edit = await registerLive(runner, "skill/echo", SECOND);
+        (await runner.rollbackDeploy({ deployId: edit.deployId, origin: OWNER }))._unsafeUnwrap();
+
+        expect(await runner.loadDeployOutcome(edit.deployId)).toBeNull();
+        // Its version runs again, put live by the rollback.
+        expect(await runner.loadDeployOutcome(first.deployId)).toBeNull();
+      });
+
+      it("has nothing to post once the skill is disabled", async () => {
+        const runner = await makeRunner();
+        const live = await registerLive(runner, "skill/echo", NOTIFY);
+        await runner.deregister({ name: "echo" });
+
+        expect(await runner.loadDeployOutcome(live.deployId)).toBeNull();
+      });
+
+      it("leaves the message to the newer of two deploys of one sha", async () => {
+        const runner = await makeRunner();
+        const first = await registerLive(runner, "skill/echo", NOTIFY);
+        await runner.deregister({ name: "echo" });
+        await git(repo.work, "push", "-q", "origin", "HEAD:refs/heads/skill/echo");
+        const again = await runner.register({ branch: "skill/echo", origin: OWNER });
+        assertStatus(again, "live");
+        expect(again.gitSha).toBe(first.gitSha);
+
+        expect(await runner.loadDeployOutcome(first.deployId)).toBeNull();
+        expect(await runner.loadDeployOutcome(again.deployId)).toEqual(shownBy(again));
+      });
+    });
+
+    it("throws on a deploy with no row, and on one whose version doesn't read", async () => {
+      const runner = await makeRunner();
+      const live = await register(runner, "skill/echo", NOTIFY);
+      assertStatus(live, "live");
+      const missing = "019d0000-0000-7000-8000-00000000dead";
+      const unknownSha = { gitSha: `${"0".repeat(39)}1` };
+      await db.update(skillDeploys).set(unknownSha).where(eq(skillDeploys.id, live.deployId));
+      await db.update(skills).set(unknownSha).where(eq(skills.id, live.skillId));
+
+      await expect(runner.loadDeployOutcome(missing)).rejects.toThrow(
+        `skill deploy ${missing} has no row`,
+      );
+      await expect(runner.loadDeployOutcome(live.deployId)).rejects.toThrow(
+        `skill deploy ${live.deployId}'s source does not read: commit_not_found`,
+      );
     });
   });
 

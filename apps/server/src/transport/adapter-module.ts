@@ -1,11 +1,9 @@
-import type { Inngest } from "inngest";
 import type { JsonValue } from "type-fest";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { Transactor } from "../db/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
 import type { AttachmentStore } from "./attachment-store.js";
-import type { TransportStore } from "./store/index.js";
 import type { Transport } from "./transport.js";
 import type { Adapter, StreamingAdapter } from "./types.js";
 
@@ -19,18 +17,6 @@ export interface CodingProgressDeps {
   runInTx: Transactor;
   codingStore: CodingStore;
   streamingRegistry: Pick<CodingStreamingRegistry, "subscribe">;
-}
-
-/**
- * Skill deploy-outcome wiring — adapters that render deploy outcomes
- * (today: Telegram) use this to register an Inngest function listening on
- * `skills/deploy/outcome`, which posts the outcome and its buttons into the
- * originating conversation's active session. Adapters without skills UX leave
- * it undefined.
- */
-export interface SkillsDeployDeps {
-  runInTx: Transactor;
-  transportStore: TransportStore;
 }
 
 /**
@@ -53,19 +39,11 @@ export interface AdapterDeps {
   channelId: string;
   credentials: JsonValue;
   transport: Transport;
-  /**
-   * Inngest client — adapters register event-driven listeners with it (e.g.
-   * Telegram's skill deploy outcomes).
-   * Returned in `AdapterSetupResult.functions` for the runtime to serve.
-   */
-  inngest: Inngest;
   /** Binary storage — adapters may download generated attachments for outbound delivery. */
   attachments: AttachmentStore;
   boundary: BoundaryConfig;
   /** Optional — present only when the sandbox module is initialized. */
   codingProgress?: CodingProgressDeps;
-  /** Optional — present only when the skills module is wired. */
-  skillsDeploy?: SkillsDeployDeps;
   /**
    * SSE stream registry — present only for the web channel. The bridge the
    * `WebUiAdapter` writes streamed turns through to a tab's open connection;
@@ -83,9 +61,6 @@ export interface AdapterSetupResult {
    * adapter (openStream + stop), or both — the web channel is streaming-only.
    */
   adapter: Adapter | StreamingAdapter;
-  /** Inngest functions the adapter needs registered (e.g., event-driven inbound). */
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  functions: any[];
 }
 
 /**

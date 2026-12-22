@@ -364,6 +364,51 @@ describe("DrizzleSkillStore", () => {
       expect(await tx((trx) => store.hasDeployAt(trx, SHA_EDIT))).toBe(false);
     });
 
+    it("getCurrentDeployId names the deploy that last put the enabled skill's sha live", async () => {
+      const row = await seedSkill({ name: "echo", gitSha: SHA });
+      const other = await seedSkill({ name: "other", gitSha: SHA });
+      const current = () => tx((trx) => store.getCurrentDeployId(trx, row.id));
+      const insert = async (
+        skillId: string,
+        gitSha: string,
+        status: InsertDeployParams["status"],
+        resolvedAt: Date | null,
+      ) => {
+        const deploy = await tx((trx) =>
+          store.insertDeploy(trx, {
+            skillId,
+            gitSha,
+            priorGitSha: null,
+            riskTier: "notify",
+            status,
+            classifierLog: STUB_LOG,
+            schemas: { inputs: { type: "object" }, outputs: null },
+            resolvedAt,
+          }),
+        );
+        return deploy.id;
+      };
+
+      await insert(row.id, SHA, "denied", new Date(9_000));
+      await insert(row.id, SHA, "pending_approval", null);
+      await insert(row.id, SHA_EDIT, "live", new Date(9_000));
+      await insert(other.id, SHA, "live", new Date(9_000));
+      expect(await current()).toBeNull();
+
+      const last = await insert(row.id, SHA, "live", new Date(2_000));
+      // Inserted later, resolved earlier.
+      const earlier = await insert(row.id, SHA, "live", new Date(1_000));
+      expect(await current()).toBe(last);
+
+      await db.execute(
+        sql`UPDATE skill_deploys SET status = 'rolled_back', restores_git_sha = ${SHA_NEW}, resolved_at = now() WHERE id = ${earlier}`,
+      );
+      expect(await current()).toBe(earlier);
+
+      await tx((trx) => store.disableSkill(trx, row.id));
+      expect(await current()).toBeNull();
+    });
+
     it("restoredTargetAt names a rolled_back row's target, and hasDeployAt any row's sha", async () => {
       await seedSkill({ name: "echo", gitSha: SHA });
       await tx((trx) =>

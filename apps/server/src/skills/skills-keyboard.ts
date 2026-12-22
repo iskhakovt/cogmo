@@ -5,7 +5,7 @@ import { UUID_PATTERN } from "../util/uuid.js";
  * Inline-keyboard helpers for the skills deploy-outcome messages. Mirrors
  * `src/agent/coding/plan-keyboard.ts` — pure, no grammY runtime dep, produces
  * the JSON shape Telegram expects on `reply_markup`. Posted by the
- * per-channel Telegram Inngest function on `skills/deploy/outcome`: Approve /
+ * Telegram adapter's `post_skill_deploy_outcome` action: Approve /
  * Deny on a pending deploy, keyed by its `skill_deploys.id`; Disable on a live
  * one, keyed by its `skills.id`, and, when the deploy is an edit, Roll back,
  * keyed by its `skill_deploys.id`.

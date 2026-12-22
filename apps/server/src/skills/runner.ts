@@ -20,6 +20,7 @@ import { approveDeploy } from "./deploy/approve.js";
 import { checkRegisterDryRun } from "./deploy/check-register-dry-run.js";
 import { type DenyDeployError, denyDeploy } from "./deploy/deny.js";
 import type { DeployDeps } from "./deploy/deploy-deps.js";
+import { type DeployOutcome, loadDeployOutcome } from "./deploy/load-deploy-outcome.js";
 import type { SkillDeployOrigin } from "./deploy/origin.js";
 import { registerSkill } from "./deploy/register.js";
 import type { RegisterDryRun, RegisterResult } from "./deploy/register-result.js";
@@ -154,6 +155,8 @@ export interface SkillRunner {
     deployId: string;
     origin: SkillDeployOrigin;
   }): Promise<Result<RolledBack, RollbackDeployError>>;
+  /** What deploy `deployId`'s message shows, or null when it has none to post. */
+  loadDeployOutcome(deployId: string): Promise<DeployOutcome | null>;
   /**
    * How the skills remote stands to local `main`, or null when the skills
    * repo has no `origin` (design/skills.md → Repo location → Mirror state).
@@ -553,6 +556,10 @@ export class SkillRunnerImpl implements SkillRunner {
 
   denyDeploy(opts: { pendingId: string; reason?: string }): Promise<Result<void, DenyDeployError>> {
     return denyDeploy(this.#deploy, opts);
+  }
+
+  loadDeployOutcome(deployId: string): Promise<DeployOutcome | null> {
+    return loadDeployOutcome(this.#deploy, deployId);
   }
 
   async rollback(opts: {
