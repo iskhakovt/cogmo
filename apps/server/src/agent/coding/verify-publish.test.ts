@@ -17,7 +17,6 @@ import {
   GITHUB_REQUEST_TIMEOUT_MS,
   OPEN_PULL_REQUEST_TIMEOUT_MS,
   READ_RETRY_WINDOW_MS,
-  RECORD_PR_OPENED_DEADLINE_MS,
   RECORD_PR_OPENED_TIMEOUT_MS,
 } from "./github-budgets.js";
 import { DrizzleCodingStore } from "./store/index.js";
@@ -176,7 +175,6 @@ describe("recordPrOpened", () => {
     secretsStore: identitySecrets(),
     octokitFactory,
     githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
-    recordPrOpenedDeadlineMs: RECORD_PR_OPENED_DEADLINE_MS,
   });
 
   it("attaches the PR and moves pushed → pr_open with pr-opened owed", async () => {
@@ -348,29 +346,6 @@ describe("recordPrOpened", () => {
     expect(await owed()).toEqual([`pushed-${taskId}`]);
   });
 
-  it("an attempt past its own deadline records no failure, though nothing cancelled it", async () => {
-    const taskId = await pushedTask();
-    const secretsStore = identitySecrets();
-    secretsStore.getSecret.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      return undefined;
-    });
-
-    await expect(
-      recordPrOpened(
-        {
-          ...deps(prClient({ number: 9, sha: SHA }).factory),
-          secretsStore,
-          recordPrOpenedDeadlineMs: 20,
-        },
-        { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
-        LIVE,
-      ),
-    ).rejects.toMatchObject({ name: "TimeoutError" });
-    expect((await row(taskId)).status).toBe("pushed");
-    expect(await owed()).toEqual([`pushed-${taskId}`]);
-  });
-
   it("an attempt aborted as the PR reads attaches nothing", async () => {
     const taskId = await pushedTask();
     const controller = new AbortController();
@@ -503,10 +478,8 @@ describe("recordPrOpened", () => {
     expect(3 * GITHUB_REQUEST_TIMEOUT_MS).toBeLessThan(OPEN_PULL_REQUEST_TIMEOUT_MS);
     // The last read starts inside the window and runs to its deadline at most.
     expect(READ_RETRY_WINDOW_MS + GITHUB_REQUEST_TIMEOUT_MS).toBeLessThan(
-      RECORD_PR_OPENED_DEADLINE_MS,
+      RECORD_PR_OPENED_TIMEOUT_MS,
     );
-    // An attempt gives up before the server starts the next one.
-    expect(RECORD_PR_OPENED_DEADLINE_MS).toBeLessThan(RECORD_PR_OPENED_TIMEOUT_MS);
     // A retry can start after a read hung to its deadline.
     expect(READ_RETRY_WINDOW_MS).toBeGreaterThan(GITHUB_REQUEST_TIMEOUT_MS);
   });

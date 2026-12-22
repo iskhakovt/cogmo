@@ -114,8 +114,6 @@ export interface CodingTaskActivityDeps extends CodingTaskStoreActivityDeps, Git
   presubmit: PresubmitDeps;
   /** Test-only override for the in-sandbox coding-auth resolver. */
   loadCodingSandboxEnv?: typeof loadCodingSandboxEnv;
-  /** How long an attempt of `recordPrOpened` may take to start its write; under its timeout. */
-  recordPrOpenedDeadlineMs: number;
 }
 
 export interface CodingTaskActivities {

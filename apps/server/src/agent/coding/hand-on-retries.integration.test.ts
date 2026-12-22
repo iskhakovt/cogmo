@@ -32,7 +32,7 @@ import {
 } from "../../test/coding-fixtures.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { CodingBackend } from "./backend.js";
-import { RECORD_PR_OPENED_DEADLINE_MS } from "./github-budgets.js";
+import { RECORD_PR_OPENED_TIMEOUT_MS } from "./github-budgets.js";
 import type { PresubmitDecision } from "./presubmit-stage.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
@@ -155,7 +155,6 @@ beforeAll(async () => {
     presubmit: idlePresubmitDeps(),
     octokitFactory: octokit,
     githubRequestTimeoutMs: REQUEST_TIMEOUT_MS,
-    recordPrOpenedDeadlineMs: RECORD_PR_OPENED_DEADLINE_MS,
   });
   const activities: CodingTaskActivities = {
     ...real,
@@ -325,6 +324,29 @@ describe.each([
       expect(cleaned(taskId)).toEqual([]);
     },
   );
+});
+
+describe("recordPrOpened's timeouts", () => {
+  it("leave no time for a retry after an attempt times out", async () => {
+    const taskId = await insertCodingTaskAt(runInTx, store, "pending_verify", ASSIGNMENT);
+    const event = buildCodingTaskCliDoneEvent({ taskId, fixPass: 0 });
+    await ran(event, "coding-task-verify");
+
+    const { events } = await flow.temporal.client.workflow
+      .getHandle(`coding-task-verify:${event.id}`)
+      .fetchHistory();
+    const scheduled = expectDefined(
+      events
+        ?.map((e) => e.activityTaskScheduledEventAttributes)
+        .find((a) => a?.activityType?.name === "recordPrOpened"),
+      "recordPrOpened's schedule",
+    );
+    expect(scheduled.retryPolicy?.maximumAttempts).toBe(5);
+    expect(scheduled.startToCloseTimeout).toEqual(scheduled.scheduleToCloseTimeout);
+    expect(Number(scheduled.scheduleToCloseTimeout?.seconds)).toBe(
+      RECORD_PR_OPENED_TIMEOUT_MS / 1000,
+    );
+  });
 });
 
 describe("an operator's cancel during recordPrOpened", () => {

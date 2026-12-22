@@ -202,11 +202,6 @@ export async function markPushed(
   return marked;
 }
 
-export interface RecordPrOpenedDeps extends OwnedWriteDeps, RepoIdentityDeps, GitHubDeps {
-  /** How long an attempt may take to start its write; under the activity's timeout. */
-  recordPrOpenedDeadlineMs: number;
-}
-
 export interface RecordPrOpenedArgs extends RunOwner {
   prNumber: number;
   /** The tip the run published, which the PR's head must name. */
@@ -224,20 +219,16 @@ export interface RecordPrOpenedArgs extends RunOwner {
  * `credentials_unavailable`.
  *
  * A repeat whose earlier attempt committed returns that attempt's outcome,
- * the advance or the failure, before it asks GitHub again. An attempt that is
- * cancelled or past its own deadline throws the reason and starts no write:
- * after the deadline or a worker shutdown another attempt follows, and after a
- * cancel the workflow's exit records the failure.
+ * the advance or the failure, before it asks GitHub again. An aborted attempt
+ * throws its signal's reason and starts no write: after a worker shutdown
+ * another attempt follows, and after a cancel or a timeout the workflow's exit
+ * records the failure.
  */
 export async function recordPrOpened(
-  deps: RecordPrOpenedDeps,
+  deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
   args: RecordPrOpenedArgs,
-  cancellation: AbortSignal,
+  signal: AbortSignal,
 ): Promise<Result<"advanced", RunExit>> {
-  const signal = AbortSignal.any([
-    cancellation,
-    AbortSignal.timeout(deps.recordPrOpenedDeadlineMs),
-  ]);
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const earlier = recordedEarlier(task, args.token);
   if (earlier !== null) {
@@ -329,7 +320,7 @@ export async function recordPrOpened(
   if (recorded.owed) void deps.relay.wake();
   return recorded.result;
 
-  /** The failure recorded, unless the attempt is over and another may hold the task. */
+  /** The failure recorded, unless the attempt was aborted. */
   async function fail(failure: TaskFailure): Promise<Result<never, RunExit>> {
     if (signal.aborted) throw signal.reason;
     return failedExit(deps, args, failure);

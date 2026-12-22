@@ -7,10 +7,7 @@
 
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
-import {
-  GITHUB_REQUEST_TIMEOUT_MS,
-  RECORD_PR_OPENED_DEADLINE_MS,
-} from "../agent/coding/github-budgets.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
 import {
   type CodingLeafActivities,
   createCodingLeafActivities,
@@ -92,7 +89,6 @@ export function createCodingRuntime(
         releaseVersion: env.VERSION,
       },
       githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
-      recordPrOpenedDeadlineMs: RECORD_PR_OPENED_DEADLINE_MS,
       ...(opts.octokitFactory && { octokitFactory: opts.octokitFactory }),
       ...(opts.codingAuthOverride && { loadCodingSandboxEnv: opts.codingAuthOverride }),
     });

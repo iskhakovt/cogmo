@@ -110,9 +110,13 @@ const { openPullRequest } = proxyActivities<CodingTaskActivities>({
   retry: { maximumAttempts: 1 },
 });
 
+// It can fail the task, so two attempts must never overlap. With both timeouts
+// equal, an attempt that times out has used up the retries' time: only one that
+// reported its end is retried.
 const { recordPrOpened } = proxyActivities<CodingTaskActivities>({
   ...HAND_ON_WRITE,
   startToCloseTimeout: RECORD_PR_OPENED_TIMEOUT_MS,
+  scheduleToCloseTimeout: RECORD_PR_OPENED_TIMEOUT_MS,
 });
 
 const { readVerifyHandOff } = proxyActivities<CodingTaskActivities>({
