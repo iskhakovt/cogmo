@@ -17,7 +17,7 @@
  *      missing auth fails fast instead of hanging on a TTY prompt.
  *
  * Every invocation additionally carries
- * {@link NO_BACKGROUND_MAINTENANCE_FLAGS}: steps 2 and 3 are the two commands
+ * `NO_BACKGROUND_MAINTENANCE_FLAGS`: steps 2 and 3 are the two commands
  * that spawn a detached `git maintenance run --auto`, and `worktreeDir` is
  * the host working tree that teardown deletes once the task settles.
  *
@@ -28,17 +28,23 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import {
-  type ExecExit,
-  type ExecFailure,
-  type ExecStreamingHandle,
-  type SandboxSession,
-  unwrapExit,
-} from "../../sandbox/index.js";
+import type { SandboxSession } from "../../sandbox/index.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
-import { redactSecretsInText } from "../../util/redact-secrets.js";
-import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
-import { NO_BACKGROUND_MAINTENANCE_FLAGS } from "./git-maintenance.js";
+import type { Aborted } from "./aborted.js";
+import {
+  combine,
+  type ExecCapture,
+  GIT_IDLE_MS,
+  GIT_LOCAL_TOTAL_MS,
+  GIT_PUSH_TOTAL_MS,
+  type GitExecOptions,
+  HARDENED_CONFIG_FLAGS,
+  HARDENED_UPLOAD_PACK,
+  looksLikeAuthFailure,
+  looksLikeBranchConflict,
+  runGit,
+  runSignalledGit,
+} from "./container-git.js";
 
 const REMOTE = "origin";
 
@@ -197,48 +203,55 @@ export async function runCommitAndPush(params: CommitAndPushParams): Promise<Com
   return { kind: "pushed", commitSha, output: pushOutput };
 }
 
-/**
- * Config every salvage exec carries, ahead of whatever the tree's own
- * `.git/config` says: no hooks, no fsmonitor, no credential helper. Command
- * line `-c` outranks repo config; an empty `credential.helper` resets the
- * helper list. Filters named in `.gitattributes`, and transport settings
- * such as `url.*.insteadOf`, still apply in the tree — which is why the
- * commit stage runs with no credential mounted, and the push stage pushes
- * from a scratch repo whose config the tree does not write.
- */
-const SALVAGE_CONFIG_FLAGS: ReadonlyArray<string> = [
-  "-c",
-  "core.hooksPath=/dev/null",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "credential.helper=",
-];
-
-/**
- * The upload-pack the scratch fetch runs against the tree. The tree's
- * config governs it, so a tree that declares itself a partial clone, with
- * HEAD on a commit whose objects are missing, can make it lazy-fetch while
- * the PAT is readable, through a transport that runs the tree's config:
- * `core.sshCommand`, `ext::`, `core.gitProxy` on `git://`, a credential
- * helper on an `http(s)` 401. Git 2.45.1 and later honour
- * `GIT_NO_LAZY_FETCH`. On a git too old to know it, the protocol policy
- * denies every transport to that lazy fetch; the upload-pack serving the
- * scratch fetch does not consult it. `protocol.allow` alone is not enough:
- * a `protocol.<name>.allow` set in the tree outranks it, so each transport
- * git ships is named too, where the command line outranks the tree.
- */
-const SALVAGE_UPLOAD_PACK = [
-  "env GIT_NO_LAZY_FETCH=1 git -c protocol.allow=never",
-  ...["ext", "fd", "file", "git", "http", "https", "ssh", "ftp", "ftps"].map(
-    (name) => `-c protocol.${name}.allow=never`,
-  ),
-  "upload-pack",
-].join(" ");
-
 /** The salvage command that exited non-zero, or the fetched HEAD that moved. */
 type WipSalvageStage =
   "status" | "add" | "commit" | "rev-parse" | "rev-list" | "init" | "fetch" | "push";
+
+/** One git command in the worktree, however the caller bounds it. */
+type WorktreeGit = (args: ReadonlyArray<string>) => Promise<ExecCapture>;
+
+/** What HEAD names once the worktree holds no uncommitted change. */
+export interface CommittedWorktree {
+  sha: string;
+  treeSha: string;
+}
+
+/**
+ * Commits whatever the worktree holds, unsigned under a fixed author, with
+ * `--no-verify` so a hook cannot block it. A clean tree keeps its HEAD. `git`
+ * must carry {@link HARDENED_CONFIG_FLAGS}, and its container no credential:
+ * the tree's own filters run.
+ */
+export async function commitWorktree(
+  git: WorktreeGit,
+  commit: { authorName: string; message: string },
+): Promise<Result<CommittedWorktree, { stage: WipSalvageStage; output: string }>> {
+  const failed = (stage: WipSalvageStage, run: ExecCapture) => err({ stage, output: combine(run) });
+  const status = await git(["status", "--porcelain"]);
+  if (status.exitCode !== 0) return failed("status", status);
+  if (status.stdout.trim() !== "") {
+    const add = await git(["add", "-A"]);
+    if (add.exitCode !== 0) return failed("add", add);
+    const committed = await git([
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "user.email=cogmo-bot@noreply.local",
+      "-c",
+      `user.name=${commit.authorName}`,
+      "commit",
+      "--no-verify",
+      "--allow-empty",
+      "-m",
+      commit.message,
+    ]);
+    if (committed.exitCode !== 0) return failed("commit", committed);
+  }
+  const head = await git(["rev-parse", "HEAD", "HEAD^{tree}"]);
+  const [sha = "", treeSha = ""] = head.stdout.trim().split("\n");
+  if (head.exitCode !== 0 || treeSha === "") return failed("rev-parse", head);
+  return ok({ sha, treeSha });
+}
 
 export interface WipCommitParams {
   container: Pick<SandboxSession, "execStreaming">;
@@ -246,10 +259,15 @@ export interface WipCommitParams {
   worktreeDir: string;
   /** Names the WIP commit. */
   taskId: string;
+  /**
+   * The tree of the task's last published commit, which HEAD's own commit
+   * never is: a tree equal to it has nothing the remote lacks.
+   */
+  publishedTreeSha: string | null;
 }
 
 export type WipCommitResult =
-  /** No edits, and every commit on HEAD is on some remote-tracking ref. */
+  /** Nothing the remote lacks: HEAD's tree is the published one, or a remote-tracking ref holds HEAD. */
   | { kind: "clean" }
   /** HEAD — the WIP commit, or unpushed commits — has to reach the remote. */
   | { kind: "needs_push"; sha: string }
@@ -269,37 +287,20 @@ export type WipCommitResult =
 export async function runWipCommit(params: WipCommitParams): Promise<WipCommitResult> {
   const { container, worktreeDir, taskId } = params;
   const local = (args: ReadonlyArray<string>) =>
-    runGit(container, [...SALVAGE_CONFIG_FLAGS, ...args], {
+    runGit(container, [...HARDENED_CONFIG_FLAGS, ...args], {
       workingDir: worktreeDir,
       env: {},
       timeoutMs: GIT_LOCAL_TOTAL_MS,
       idleTimeoutMs: GIT_IDLE_MS,
     });
 
-  const status = await local(["status", "--porcelain"]);
-  if (status.exitCode !== 0) return { kind: "failed", stage: "status", output: combine(status) };
-  if (status.stdout.trim() !== "") {
-    const add = await local(["add", "-A"]);
-    if (add.exitCode !== 0) return { kind: "failed", stage: "add", output: combine(add) };
-    const commit = await local([
-      "-c",
-      "commit.gpgsign=false",
-      "-c",
-      "user.email=cogmo-bot@noreply.local",
-      "-c",
-      "user.name=Cogmo (WIP)",
-      "commit",
-      "--no-verify",
-      "--allow-empty",
-      "-m",
-      `wip: ${taskId}`,
-    ]);
-    if (commit.exitCode !== 0) return { kind: "failed", stage: "commit", output: combine(commit) };
-  }
-
-  const head = await local(["rev-parse", "HEAD"]);
-  if (head.exitCode !== 0) return { kind: "failed", stage: "rev-parse", output: combine(head) };
-  const sha = head.stdout.trim();
+  const committed = await commitWorktree(local, {
+    authorName: "Cogmo (WIP)",
+    message: `wip: ${taskId}`,
+  });
+  if (committed.isErr()) return { kind: "failed", ...committed.error };
+  const { sha, treeSha } = committed.value;
+  if (treeSha === params.publishedTreeSha) return { kind: "clean" };
   // Commits on HEAD that no remote-tracking ref holds. Zero for a plan that
   // left the tree where the clone put it, so most plan failures and cancels
   // never need the credential container.
@@ -337,7 +338,7 @@ export type WipPushResult =
  * repo's config, which the tree does not write, so the tree's remotes,
  * `insteadOf` rewrites, protocol and proxy settings never reach it. The
  * fetch is a local one: the tree's side is `git-upload-pack`, which runs no
- * hooks or filters, with lazy fetch off ({@link SALVAGE_UPLOAD_PACK}) and no
+ * hooks or filters, with lazy fetch off ({@link HARDENED_UPLOAD_PACK}) and no
  * submodule recursion. A per-task ref makes `--force` safe and the push
  * idempotent.
  *
@@ -351,7 +352,7 @@ export async function runWipPush(params: WipPushParams): Promise<WipPushResult> 
     env: Readonly<Record<string, string>>,
     timeoutMs: number,
   ) =>
-    runGit(container, [...SALVAGE_CONFIG_FLAGS, `--git-dir=${scratchGitDir}`, ...args], {
+    runGit(container, [...HARDENED_CONFIG_FLAGS, `--git-dir=${scratchGitDir}`, ...args], {
       workingDir: "/",
       env,
       timeoutMs,
@@ -366,7 +367,7 @@ export async function runWipPush(params: WipPushParams): Promise<WipPushResult> 
       "--no-tags",
       "--no-write-fetch-head",
       "--no-recurse-submodules",
-      `--upload-pack=${SALVAGE_UPLOAD_PACK}`,
+      `--upload-pack=${HARDENED_UPLOAD_PACK}`,
       worktreeDir,
       `+HEAD:${wipRef}`,
     ],
@@ -392,146 +393,4 @@ export async function runWipPush(params: WipPushParams): Promise<WipPushResult> 
   );
   if (push.exitCode !== 0) return { kind: "failed", stage: "push", output: combine(push) };
   return { kind: "pushed", wipRef, sha };
-}
-
-interface ExecCapture {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
-
-// Per-call exec timeouts for `git` invocations in `commitAndPush`. See
-// design/coding-delegation.md → Per-callsite exec timeouts. Local-mutating
-// git ops are fast; `git push` carries a generous total cap because a
-// large delta legitimately takes longer. Idle cap protects against a
-// hung TLS connection mid-upload.
-const GIT_LOCAL_TOTAL_MS = 60_000;
-const GIT_PUSH_TOTAL_MS = 5 * 60 * 1000;
-const GIT_IDLE_MS = 30_000;
-
-interface GitExecOptions {
-  workingDir: string;
-  env: Readonly<Record<string, string>>;
-  timeoutMs: number;
-  idleTimeoutMs: number;
-}
-
-/** One git command to its exit; an exec failure throws. */
-async function runGit(
-  container: Pick<SandboxSession, "execStreaming">,
-  args: ReadonlyArray<string>,
-  opts: GitExecOptions,
-): Promise<ExecCapture> {
-  const { exited, stdout, stderr } = await captureGit(await startGit(container, args, opts));
-  return { exitCode: unwrapExit(exited).exitCode, stdout, stderr };
-}
-
-/**
- * `runGit` under `signal`: a command `signal`'s abort disposed, before or
- * after it started, is `aborted`; any other failure throws as `runGit`'s.
- */
-async function runSignalledGit(
-  container: Pick<SandboxSession, "execStreaming">,
-  args: ReadonlyArray<string>,
-  opts: GitExecOptions,
-  signal: AbortSignal | undefined,
-): Promise<Result<ExecCapture, Aborted>> {
-  let handle: ExecStreamingHandle;
-  try {
-    handle = await startGit(container, args, { ...opts, ...(signal !== undefined && { signal }) });
-  } catch (e) {
-    if (startDisposedBy(signal, e)) return err(ABORTED);
-    throw e;
-  }
-  const { exited, stdout, stderr } = await captureGit(handle);
-  if (exited.isErr() && disposedBy(signal, exited.error)) return err(ABORTED);
-  return ok({ exitCode: unwrapExit(exited).exitCode, stdout, stderr });
-}
-
-interface GitOutcome {
-  exited: Result<ExecExit, ExecFailure>;
-  stdout: string;
-  stderr: string;
-}
-
-function startGit(
-  container: Pick<SandboxSession, "execStreaming">,
-  args: ReadonlyArray<string>,
-  opts: GitExecOptions & { signal?: AbortSignal },
-): Promise<ExecStreamingHandle> {
-  // Suppression rides on the argv rather than the env: the container's
-  // ambient `GIT_CONFIG_*` pairs aren't visible from here, and numbering
-  // blind would shadow index 0 of whatever it already declares.
-  return container.execStreaming(["git", ...NO_BACKGROUND_MAINTENANCE_FLAGS, ...args], {
-    workingDir: opts.workingDir,
-    env: opts.env,
-    timeoutMs: opts.timeoutMs,
-    idleTimeoutMs: opts.idleTimeoutMs,
-    ...(opts.signal !== undefined && { signal: opts.signal }),
-  });
-}
-
-/** Both output streams to their end, and how the exec settled. */
-async function captureGit(handle: ExecStreamingHandle): Promise<GitOutcome> {
-  const stdoutChunks: Buffer[] = [];
-  const stderrChunks: Buffer[] = [];
-
-  // Settled from the start: a stream fails along with its exec, which
-  // `exited` reports, and must not surface as an unhandled rejection.
-  const drained = Promise.allSettled([
-    (async () => {
-      for await (const c of handle.stdout) {
-        stdoutChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c as string));
-      }
-    })(),
-    (async () => {
-      for await (const c of handle.stderr) {
-        stderrChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c as string));
-      }
-    })(),
-  ]);
-
-  const exited = await handle.exited;
-  await drained;
-
-  return {
-    exited,
-    stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-    stderr: Buffer.concat(stderrChunks).toString("utf8"),
-  };
-}
-
-// `output` ends up in `failure_detail` and the chat's failure message — cap
-// from the tail so the actionable stderr survives.
-const MAX_OUTPUT_BYTES = 8 * 1024;
-const OUTPUT_TRUNCATED_PREFIX = "[cogmo: output truncated to last 8 KiB]\n";
-
-function combine(c: ExecCapture): string {
-  // Masked ahead of the cap, which could cut a credential past recognition.
-  const raw = redactSecretsInText(
-    c.stdout && c.stderr ? `${c.stdout.trimEnd()}\n${c.stderr.trimEnd()}` : c.stdout || c.stderr,
-  );
-  if (raw.length <= MAX_OUTPUT_BYTES) return raw;
-  return `${OUTPUT_TRUNCATED_PREFIX}${raw.slice(-MAX_OUTPUT_BYTES)}`;
-}
-
-function looksLikeAuthFailure(output: string): boolean {
-  return (
-    /authentication failed/i.test(output) ||
-    /could not read username/i.test(output) ||
-    // Anchored on word boundaries so a SHA, line number, or branch name
-    // containing the digits 403 (e.g. `cogmo/403-fix-bug`) doesn't get
-    // misclassified as an auth failure.
-    /\b403\b/.test(output) ||
-    /permission denied \(publickey/i.test(output)
-  );
-}
-
-function looksLikeBranchConflict(output: string): boolean {
-  return (
-    /\[rejected\]/i.test(output) ||
-    /non-fast-forward/i.test(output) ||
-    /failed to push some refs/i.test(output) ||
-    /already exists/i.test(output)
-  );
 }

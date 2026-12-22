@@ -15,6 +15,7 @@ import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import { buildCodingTaskPresubmitRefusedEvent } from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
+import { loadTaskAndRepo } from "./coding-run.js";
 import {
   exitOfLeft,
   failedExit,
@@ -25,6 +26,7 @@ import {
 import { presubmitFailure } from "./presubmit-stage.js";
 import type { RunExit } from "./run-exit.js";
 import { type CodingTaskStatus, leftRow } from "./store/index.js";
+import { removeVerifyScratch } from "./verify-scratch.js";
 
 const log = logger.child({ component: "coding.presubmit-hand-back" });
 
@@ -36,7 +38,8 @@ export interface ReleaseVerifySandboxDeps extends OwnedWriteDeps {
 /**
  * The `releaseVerifySandbox` activity: behind the fence, the task's
  * containers removed through their rows; behind it again, the askpass dir
- * released. A removal that fails is logged, and the container is left to the
+ * released and, once the removal is confirmed, the scratch directory removed.
+ * A removal that fails is logged, and the container is left to the
  * next create, which removes the task's containers before it creates, or the
  * reaper. An attempt past its timeout, or one whose run no longer owns the
  * task, removes nothing more, so it never takes the exit's salvage container
@@ -49,14 +52,24 @@ export async function releaseVerifySandbox(
 ): Promise<Result<"released", RunExit>> {
   const owned = await fenceEffect(deps, args, signal);
   if (owned.isErr()) return err(owned.error);
-  await deps.sandbox.deleteByTaskId(args.taskId).catch((deleteErr: unknown) => {
-    log.warn({ err: deleteErr, taskId: args.taskId }, "verify container removal unconfirmed");
-  });
+  const removed = await deps.sandbox.deleteByTaskId(args.taskId).then(
+    () => true,
+    (deleteErr: unknown) => {
+      log.warn({ err: deleteErr, taskId: args.taskId }, "verify container removal unconfirmed");
+      return false;
+    },
+  );
   // After the removal, which also wipes the bind-mount source: the release
   // is idempotent, and removes the dir when the removal failed.
   const stillOwned = await fenceEffect(deps, args, signal);
   if (stillOwned.isErr()) return err(stillOwned.error);
   cleanupAskpass({ baseDir: deps.askpassBaseDir, rootTaskId: args.taskId });
+  if (removed) {
+    const { task } = await loadTaskAndRepo(deps, args.taskId);
+    if (task.worktreeAssignment?.type === "host-path") {
+      await removeVerifyScratch(task.worktreeAssignment.worktreePath);
+    }
+  }
   return ok("released");
 }
 

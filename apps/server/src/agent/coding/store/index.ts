@@ -28,6 +28,7 @@ import {
   type HostPathWorktreeAssignment,
   type PresubmitVerdict,
   type PrMetadata,
+  type PublishedCommit,
   type ResourceUsage,
   ResourceUsageSchema,
   type SessionUsage,
@@ -173,6 +174,8 @@ export interface CodingTaskRow {
   planApprovedAt: Date | null;
   /** PR state, atomic — null until 4.0g's PR step populates it. */
   prMetadata: PrMetadata | null;
+  /** The commit the task's last verify pushed, with its tree; null until the first. */
+  publishedCommit: PublishedCommit | null;
   status: CodingTaskStatus;
   /** Why the task ended; set exactly when `status` is `failed` or `cancelled`. */
   failureReason: CodingTaskFailureReason | null;
@@ -273,6 +276,7 @@ export interface OwnedTaskFields {
   containerId?: string;
   plan?: string;
   verifyOutput?: string;
+  publishedCommit?: PublishedCommit;
 }
 
 /** Where a task at `status` went from a run that no longer owns it. */

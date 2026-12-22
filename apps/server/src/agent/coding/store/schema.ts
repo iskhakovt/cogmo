@@ -18,6 +18,7 @@ import {
   DevcontainerSpecSchema,
   PresubmitVerdictSchema,
   PrMetadataSchema,
+  PublishedCommitSchema,
   ResourceUsageSchema,
   WorktreeAssignmentSchema,
 } from "../types.js";
@@ -168,6 +169,9 @@ export const codingTasks = pgTable(
     // The suite's masked output, at most 8 KiB, written by `runVerify` under
     // the run's claim for the PR body; the hand-back to a fix pass clears it.
     verifyOutput: text("verify_output"),
+    // The commit the task's last verify pushed, written by `publishTree` under
+    // the run's claim; null until the first push.
+    publishedCommit: jsonbZod("published_commit", PublishedCommitSchema),
     createdAt: ts(),
   },
   (t) => [
@@ -185,7 +189,7 @@ export const codingTasks = pgTable(
     // Nothing is allocated, captured or claimed before the plan run's claim.
     check(
       "chk_coding_tasks_queued_bare",
-      sql`${t.status} <> 'queued' OR (${t.worktreeAssignment} IS NULL AND ${t.sessionId} IS NULL AND ${t.containerId} IS NULL AND ${t.plan} IS NULL AND ${t.planApprovedAt} IS NULL AND ${t.prMetadata} IS NULL AND ${t.resourceUsage} IS NULL AND ${t.claimedByRunId} IS NULL AND ${t.presubmitVerdict} IS NULL AND ${t.presubmitFixPasses} = 0)`,
+      sql`${t.status} <> 'queued' OR (${t.worktreeAssignment} IS NULL AND ${t.sessionId} IS NULL AND ${t.containerId} IS NULL AND ${t.plan} IS NULL AND ${t.planApprovedAt} IS NULL AND ${t.prMetadata} IS NULL AND ${t.resourceUsage} IS NULL AND ${t.claimedByRunId} IS NULL AND ${t.presubmitVerdict} IS NULL AND ${t.presubmitFixPasses} = 0 AND ${t.publishedCommit} IS NULL)`,
     ),
     // `persist-plan` precedes `set-status-plan-ready`.
     check(
@@ -204,6 +208,11 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_pr_metadata_after_push",
       sql`(${t.prMetadata} IS NULL OR ${t.status} IN ('pushed', 'pr_open', 'failed', 'cancelled')) AND (${t.status} <> 'pr_open' OR ${t.prMetadata} IS NOT NULL)`,
+    ),
+    // Only a verify run writes it, past the gate; every later status keeps it.
+    check(
+      "chk_coding_tasks_published_after_gate",
+      sql`${t.publishedCommit} IS NULL OR ${t.status} NOT IN ('planning', 'awaiting_approval')`,
     ),
     // `PRESUBMIT_FIX_PASSES` holds the same bound; the two change together.
     check("chk_coding_tasks_fix_passes_bound", sql`${t.presubmitFixPasses} BETWEEN 0 AND 2`),

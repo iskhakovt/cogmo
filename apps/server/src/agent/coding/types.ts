@@ -89,6 +89,17 @@ export const PrMetadataSchema = z
   .strict();
 export type PrMetadata = z.infer<typeof PrMetadataSchema>;
 
+/**
+ * The commit the task's last verify pushed to its branch, and that commit's
+ * tree (`coding_tasks.published_commit`). The next publish descends from it.
+ * The worktree's HEAD never names it, so teardown compares trees to tell a
+ * published worktree from one with work the remote lacks.
+ */
+export const PublishedCommitSchema = z
+  .object({ commitSha: BaseShaSchema, treeSha: BaseShaSchema })
+  .strict();
+export type PublishedCommit = z.infer<typeof PublishedCommitSchema>;
+
 /** The key every pre-submit verdict carries: the run and fix pass that wrote it, when, under which release. */
 const PresubmitKeyShape = {
   /** The verify run that claimed the task, its `claimed_by_run_id`. */
@@ -250,6 +261,7 @@ export const CODING_TASK_FAILURE_REASONS = [
   "push_failed",
   "branch_conflict",
   "auth_failed",
+  "stage_failed",
   "verify_failed",
   "verify_timed_out",
   "presubmit_refused",

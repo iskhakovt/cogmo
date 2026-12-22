@@ -682,8 +682,13 @@ describe("the WIP salvage against a real clone", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function commit() {
-    return runWipCommit({ container: hostSession(clone), worktreeDir: "/workspace", taskId });
+  function commit(publishedTreeSha: string | null = null) {
+    return runWipCommit({
+      container: hostSession(clone),
+      worktreeDir: "/workspace",
+      taskId,
+      publishedTreeSha,
+    });
   }
 
   function push(sha: string) {

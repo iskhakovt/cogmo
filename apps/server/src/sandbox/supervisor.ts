@@ -386,7 +386,9 @@ export class LocalDockerSandboxClient implements SandboxClient {
       : null;
 
     const binds: string[] = [];
-    if (spec.worktree) binds.push(`${spec.worktree.hostPath}:/workspace`);
+    if (spec.worktree) {
+      binds.push(`${spec.worktree.hostPath}:/workspace${spec.worktree.readOnly ? ":ro" : ""}`);
+    }
     if (spec.askpass) {
       // Read-only — the in-container helper only `cat`s the secret file.
       binds.push(`${spec.askpass.hostDir}:${spec.askpass.containerDir}:ro`);
@@ -414,6 +416,10 @@ export class LocalDockerSandboxClient implements SandboxClient {
         Target: EGRESS_SOCKET_TARGET,
         ReadOnly: true,
       });
+    }
+    for (const { hostPath, containerPath } of spec.scratch ?? []) {
+      // A mount for the same reason: a missing source is refused.
+      mounts.push({ Type: "bind", Source: hostPath, Target: containerPath });
     }
     if (spec.homeVolume) {
       mounts.push({

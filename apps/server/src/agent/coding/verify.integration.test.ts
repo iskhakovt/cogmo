@@ -59,12 +59,13 @@ const scripts = new Map<string, Script>();
 /** Each task's activity calls, in order, with their arguments. */
 const calls = new Map<string, Array<{ name: ActivityName; args: unknown }>>();
 
-const VERIFY_STATE = {
+const sessionState = (phase: string) => ({
   taskId: "t",
-  containerRowId: "row-verify",
-  dockerId: "d-verify",
-} as const;
+  containerRowId: `row-${phase}`,
+  dockerId: `d-${phase}`,
+});
 
+const STAGED_SHA = "5".repeat(40);
 const BRANCH_SHA = "a".repeat(40);
 const PR_NUMBER = 7;
 
@@ -121,9 +122,11 @@ const activities: CodingTaskActivities = {
   readVerifyTimeout: (args) => plain("readVerifyTimeout", args, 60),
   checkTaskCredentials: (args) => scripted("checkTaskCredentials", args, "present" as const),
   ensureTaskImage: (args) => plain("ensureTaskImage", args, undefined),
-  createTaskSandbox: (args) => scripted("createTaskSandbox", args, VERIFY_STATE),
+  createTaskSandbox: (args) => scripted("createTaskSandbox", args, sessionState(args.phase)),
+  stageTree: (args) => scripted("stageTree", args, { sha: STAGED_SHA }),
   runVerify: (args) => scripted("runVerify", args, "passed" as const),
-  commitAndPush: (args) => scripted("commitAndPush", args, { branchSha: BRANCH_SHA }),
+  publishTree: (args) => scripted("publishTree", args, { branchSha: BRANCH_SHA }),
+  commitAndPush: notCalled("commitAndPush"),
   releaseVerifySandbox: (args) => scripted("releaseVerifySandbox", args, "released" as const),
   runPresubmit: (args) =>
     scripted("runPresubmit", args, scripts.get(args.taskId)?.decision ?? "proceed"),
@@ -226,6 +229,10 @@ function argsOf(taskId: string, name: ActivityName): unknown {
   ).args;
 }
 
+function allArgsOf(taskId: string, name: ActivityName): unknown[] {
+  return (calls.get(taskId) ?? []).filter((c) => c.name === name).map((c) => c.args);
+}
+
 /** The forward path through the pre-submit. */
 const TO_PRESUBMIT: ActivityName[] = [
   "claimCodingTask",
@@ -233,11 +240,18 @@ const TO_PRESUBMIT: ActivityName[] = [
   "checkTaskCredentials",
   "ensureTaskImage",
   "createTaskSandbox",
+  "stageTree",
+  "createTaskSandbox",
   "runVerify",
-  "commitAndPush",
+  "createTaskSandbox",
+  "publishTree",
   "releaseVerifySandbox",
   "runPresubmit",
 ];
+
+/** The forward path through `name`'s first call. */
+const upTo = (name: ActivityName): ActivityName[] =>
+  TO_PRESUBMIT.slice(0, TO_PRESUBMIT.indexOf(name) + 1);
 
 const PUBLISH: ActivityName[] = ["markPushed", "openPullRequest", "recordPrOpened"];
 
@@ -247,7 +261,7 @@ const attempts = (name: ActivityName): ActivityName[] => Array(5).fill(name);
 const EXIT: ActivityName[] = ["releaseTaskSandbox", "teardownTaskWorktree"];
 
 describe("codingVerifyWorkflow", () => {
-  it("runs the suite, pushes, releases, passes the pre-submit and parks at pr_open", async () => {
+  it("stages, runs the suite, publishes, releases, passes the pre-submit and parks at pr_open", async () => {
     const { taskId, workflowId, token } = await start(0, {});
 
     expect(await result(workflowId)).toBe("pr_open");
@@ -257,13 +271,22 @@ describe("codingVerifyWorkflow", () => {
     expect(argsOf(taskId, "claimCodingTask")).toEqual({ ...owner, claim: "verify", fixPass: 0 });
     expect(argsOf(taskId, "readVerifyTimeout")).toEqual({ taskId });
     expect(argsOf(taskId, "checkTaskCredentials")).toEqual({ ...owner, scope: "verify" });
-    expect(argsOf(taskId, "createTaskSandbox")).toEqual({ ...owner, phase: "verify" });
+    expect(allArgsOf(taskId, "createTaskSandbox")).toEqual([
+      { ...owner, phase: "stage" },
+      { ...owner, phase: "suite" },
+      { ...owner, phase: "publish" },
+    ]);
+    expect(argsOf(taskId, "stageTree")).toEqual({ ...owner, state: sessionState("stage") });
     expect(argsOf(taskId, "runVerify")).toEqual({
       ...owner,
-      state: VERIFY_STATE,
+      state: sessionState("suite"),
       timeoutSeconds: 60,
     });
-    expect(argsOf(taskId, "commitAndPush")).toEqual({ ...owner, state: VERIFY_STATE });
+    expect(argsOf(taskId, "publishTree")).toEqual({
+      ...owner,
+      state: sessionState("publish"),
+      stagedSha: STAGED_SHA,
+    });
     expect(argsOf(taskId, "releaseVerifySandbox")).toEqual(owner);
     expect(argsOf(taskId, "runPresubmit")).toEqual({
       ...owner,
@@ -280,7 +303,7 @@ describe("codingVerifyWorkflow", () => {
     expect(
       await flow.temporal.client.workflow.getHandle(workflowId).query(codingVerifyStateQuery),
     ).toEqual({ phase: "recording_pr", sandbox: null });
-    await recordHistory(flow, "coding-task-verify", workflowId, null);
+    await recordHistory(flow, "coding-task-verify-sessions", workflowId, null);
   });
 
   it("hands a refused pre-submit back for a fix at its pass and parks at pending_fix", async () => {
@@ -292,7 +315,6 @@ describe("codingVerifyWorkflow", () => {
     const owner = { taskId, token: await token() };
     expect(argsOf(taskId, "claimCodingTask")).toEqual({ ...owner, claim: "verify", fixPass: 1 });
     expect(argsOf(taskId, "handBackForFix")).toEqual({ ...owner, fixPass: 1 });
-    await recordHistory(flow, "coding-task-verify-hand-back", workflowId, null);
   });
 
   it("fails a pre-submit with no pass left and cleans up, with no PR to reconcile", async () => {
@@ -310,7 +332,6 @@ describe("codingVerifyWorkflow", () => {
     expect(await result(workflowId)).toBe("failed");
     expect(names(taskId)).toEqual([...TO_PRESUBMIT, "failPresubmit", ...EXIT]);
     expect(argsOf(taskId, "failPresubmit")).toEqual({ taskId, token: await token() });
-    await recordHistory(flow, "coding-task-verify-presubmit-failed", workflowId, null);
   });
 
   it("stops at a lost claim, running nothing else", async () => {
@@ -328,8 +349,38 @@ describe("codingVerifyWorkflow", () => {
     });
 
     expect(await result(workflowId)).toBe("failed");
-    expect(names(taskId)).toEqual([...TO_PRESUBMIT.slice(0, 6), ...EXIT]);
+    expect(names(taskId)).toEqual([...upTo("runVerify"), ...EXIT]);
     expect(argsOf(taskId, "releaseTaskSandbox")).toEqual({ taskId, token: await token() });
+  });
+
+  it.each([
+    { name: "stageTree", reason: "stage_failed" },
+    { name: "publishTree", reason: "branch_conflict" },
+  ] as const)(
+    "exits a failed $name with the cleanup and no PR reconcile",
+    async ({ name, reason }) => {
+      const { taskId, workflowId } = await start(0, {
+        [name]: { kind: "exit", exit: { kind: "recorded", reason } },
+      });
+
+      expect(await result(workflowId)).toBe("failed");
+      expect(names(taskId)).toEqual([...upTo(name), ...EXIT]);
+      if (name === "publishTree") {
+        await recordHistory(flow, "coding-task-verify-publish-failed", workflowId, null);
+      }
+    },
+  );
+
+  it("stages and publishes once: a lost result fails the run", async () => {
+    for (const name of ["stageTree", "publishTree"] as const) {
+      const { taskId, workflowId } = await start(0, { [name]: { kind: "throw" } });
+
+      expect(await result(workflowId)).toBe("failed");
+      expect(count(taskId, name)).toBe(1);
+      expect(argsOf(taskId, "recordRunFailure")).toMatchObject({
+        cause: { kind: "failed", activity: name },
+      });
+    }
   });
 
   it.each(["markPushed", "openPullRequest"] as const)(
@@ -342,9 +393,6 @@ describe("codingVerifyWorkflow", () => {
       expect(await result(workflowId)).toBe("failed");
       expect(names(taskId).slice(-3)).toEqual([...EXIT, "reconcileTaskPr"]);
       expect(argsOf(taskId, "reconcileTaskPr")).toEqual({ taskId });
-      if (name === "openPullRequest") {
-        await recordHistory(flow, "coding-task-verify-pr-failed", workflowId, null);
-      }
     },
   );
 
@@ -390,7 +438,6 @@ describe("codingVerifyWorkflow", () => {
       "recordPrOpened",
     ]);
     expect(count(taskId, "recordRunFailure")).toBe(0);
-    await recordHistory(flow, "coding-task-verify-lost-push-mark", workflowId, null);
   });
 
   it("goes on to the PR when a lost markPushed is found pushed under the run's token", async () => {
@@ -445,11 +492,11 @@ describe("codingVerifyWorkflow", () => {
 
   it("leaves a task a successor holds without cleaning anything up", async () => {
     const { taskId, workflowId } = await start(0, {
-      commitAndPush: { kind: "exit", exit: { kind: "left", via: "moved", status: "executing" } },
+      publishTree: { kind: "exit", exit: { kind: "left", via: "moved", status: "executing" } },
     });
 
     expect(await result(workflowId)).toBe("skipped");
-    expect(names(taskId)).toEqual(TO_PRESUBMIT.slice(0, 7));
+    expect(names(taskId)).toEqual(upTo("publishTree"));
   });
 
   it("parks at pending_fix when a lost hand-back is found handed off, touching nothing else", async () => {
@@ -526,7 +573,6 @@ describe("codingVerifyWorkflow", () => {
       cause: { kind: "failed", activity: "createTaskSandbox", type: "Error" },
     });
     expect(names(taskId).slice(-2)).toEqual(EXIT);
-    await recordHistory(flow, "coding-task-verify-unrecorded-failure", workflowId, null);
   });
 
   it("fails the run once when an exit activity exhausts, without a second exit", async () => {

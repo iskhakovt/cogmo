@@ -44,6 +44,7 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     plan: null,
     planApprovedAt: null,
     prMetadata: null,
+    publishedCommit: null,
     status: "queued",
     failureReason: null,
     failureDetail: null,
