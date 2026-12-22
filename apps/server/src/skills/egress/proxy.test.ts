@@ -148,6 +148,12 @@ function answer(request: IncomingMessage, response: import("node:http").ServerRe
       response.socket?.end(
         "HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\nconnection: close\r\n\r\nall of it",
       );
+    } else if (path === "/x-chunked") {
+      response.socket?.end(
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: x-chunked\r\nconnection: close\r\n\r\nall of it",
+      );
+    } else if (path === "/unmodified") {
+      response.writeHead(304).end();
     } else if (path === "/empty") {
       response.writeHead(204).end();
     } else if (path === "/unavailable") {
@@ -403,6 +409,7 @@ describe("forwarding", () => {
   it.each([
     ["/whole", "chunked"],
     ["/gzip-coded", "gzip, chunked"],
+    ["/x-chunked", "x-chunked, chunked"],
   ])("marks the end of %s, a body its upstream ends by closing", async (path, coding) => {
     const got = await send(`http://upstream.test:${plainPort}${path}`);
 
@@ -419,7 +426,9 @@ describe("forwarding", () => {
     expect((await send(`${url}/whole`, { method: "HEAD" })).headers).not.toHaveProperty(
       "transfer-encoding",
     );
-    expect((await send(`${url}/empty`)).headers).not.toHaveProperty("transfer-encoding");
+    for (const path of ["/empty", "/unmodified"]) {
+      expect((await send(`${url}${path}`)).headers).not.toHaveProperty("transfer-encoding");
+    }
     expect(old.text).toMatch(/\r\n\r\nall of it$/);
     expect(old.text).not.toMatch(/transfer-encoding/i);
   });

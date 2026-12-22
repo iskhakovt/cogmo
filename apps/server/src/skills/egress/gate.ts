@@ -444,9 +444,12 @@ function forwardedHeaders(
 function framed(headers: ReadonlyArray<unknown>, chunkable: boolean): ReadonlyArray<unknown> {
   const valuesOf = (wanted: string) =>
     headers.filter((_v, at) => at % 2 === 1 && String(headers[at - 1]).toLowerCase() === wanted);
+  // The whole coding, as a client reads it: `x-chunked` marks no end.
+  const lastCoding = String(valuesOf("transfer-encoding").at(-1) ?? "")
+    .split(",")
+    .at(-1);
   const delimited =
-    valuesOf("content-length").length > 0 ||
-    /\bchunked\s*$/i.test(String(valuesOf("transfer-encoding").at(-1) ?? ""));
+    valuesOf("content-length").length > 0 || lastCoding?.trim().toLowerCase() === "chunked";
   return delimited || !chunkable ? headers : [...headers, "Transfer-Encoding", "chunked"];
 }
 

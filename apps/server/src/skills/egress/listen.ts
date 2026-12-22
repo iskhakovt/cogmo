@@ -55,8 +55,9 @@ export async function egressSocketIn(dir: string): Promise<string> {
  *
  * Only the holder of the proxy lock calls this, so a bound name still there is
  * a crash's, and is removed. The one exception is an earlier holder that has
- * not noticed yet that it lost the lock: its rename then fails, and with it a
- * start that must not succeed.
+ * not noticed yet that it lost the lock. Its rename fails if its name was
+ * removed, and with it a start that must not succeed; one that binds later
+ * takes the socket's place until it finds the lock gone.
  */
 export async function listenOnSocket(server: Server, socketPath: string): Promise<void> {
   const dir = dirname(socketPath);
