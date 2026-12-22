@@ -9,7 +9,7 @@ export type EgressListenerFailure = (typeof egressListenerFailure.enumValues)[nu
 const HEARTBEAT_FRESH = sql.raw("interval '90 seconds'");
 
 export interface ServeStore {
-  /** Record this process, once; the id is its instance id. */
+  /** Record this process, once; every other record of the process keys on the id. */
   insertInstance(tx: Transaction): Promise<string>;
 
   /**

@@ -156,9 +156,9 @@ export interface McpRegistry {
   stop(): Promise<void>;                     // process shutdown
 
   // per conversation turn — returns ToolSpecs to merge with native registry
-  resolveTools(opts: {
-    profile: Profile;
-    budget: number;                          // max MCP tools (default 25)
+  resolveTools(params: {
+    toolGlobs: readonly string[];            // from profile.toolSet; empty = no MCP tools
+    budget?: number;                         // overrides the registry's cap for this call
   }): Promise<readonly ToolSpec[]>;
 
   // admin operations (used by /settings UI, setup wizard, evolution)
@@ -180,11 +180,11 @@ type McpApproveServerError =
 
 Expected failures are values. A database failure in the registry's own reads throws; one in the pool's server lookup surfaces as `connection_failed`.
 
-Agent loop integration is one line in `handle-message`:
+The turn's tool list merges them (`src/agent/handle-message/live-tool-catalog.ts`):
 
 ```ts
-const mcpTools = await mcpRegistry.resolveTools({ profile, budget: MCP_TOOL_BUDGET });
-const tools = [...registry.snapshot(), ...mcpTools];
+const mcpTools = await mcpRegistry.resolveTools({ toolGlobs: toolSetGlobs });
+return composeTurnTools({ builtIns, skillTools, mcpTools, toolSetGlobs });
 ```
 
 `ToolRegistry` stays static; MCP merge is per-conversation. Stateless per invocation, per [architecture.md](../architecture.md).

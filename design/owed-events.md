@@ -263,7 +263,7 @@ An observable gauge `cogmo.owed_events.oldest_pending_age` (unit `s`, 0 when non
 
 ## Rollout
 
-The order the slices landed in, each with its own regression tests. A "plan slice" is one of [orchestration-temporal.md → Migration plan](orchestration-temporal.md#migration-plan-proposed).
+The order the slices landed in, each with its own regression tests. A "plan slice" is one of [orchestration-temporal.md → Migration record](orchestration-temporal.md#migration-record-confirmed).
 
 | Slice | Content | What it changes |
 |-|-|-|

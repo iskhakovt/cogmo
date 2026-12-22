@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { markChildExited } from "./mark-child-exited.js";
 import type { TaskContainerRow } from "./proxy/index.js";
 import {
@@ -132,7 +133,7 @@ describe("markChildExited on the store", () => {
 
   /** A child row in `starting`, as its ownership check read it. */
   async function startingChild(): Promise<TaskContainerRow> {
-    const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+    const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const row = await tx((trx) =>
       store.insertContainer(trx, {
         dockerId: "child-container",

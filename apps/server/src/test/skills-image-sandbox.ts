@@ -5,6 +5,7 @@ import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { createTestDatabase } from "./pglite.js";
+import { insertSandboxInstance } from "./sandbox-instance.js";
 
 /**
  * The skills image this commit builds, as `VERSION=test docker buildx bake
@@ -47,7 +48,7 @@ export async function startSkillsImageSandbox(): Promise<SkillsImageSandbox> {
   const { tx, close } = await createTestDatabase();
   const store = new DrizzleSandboxStore();
   const instance = await tx((trx) =>
-    store.insertInstance(trx, { host: hostname(), pid: process.pid }),
+    insertSandboxInstance(trx, { host: hostname(), pid: process.pid }),
   );
   const sandbox = await LocalDockerSandboxClient.create({
     volumeNameLock: new InMemoryVolumeNameLock(),

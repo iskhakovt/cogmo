@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectOk, resolvesWithin } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
 import type { TaskContainerRow } from "./proxy/index.js";
 import { reconcileChildContainers } from "./reconcile-child-containers.js";
@@ -60,7 +61,7 @@ function daemonAnswering(
 }
 
 async function child(dockerId: string): Promise<TaskContainerRow> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const row = await tx((trx) =>
     store.insertContainer(trx, {
       dockerId,

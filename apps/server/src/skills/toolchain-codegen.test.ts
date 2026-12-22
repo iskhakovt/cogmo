@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { repoRoot } from "../test/repo-root.js";
 import { RUNTIME_PACKAGES } from "./runtime-packages.js";
 import {
@@ -267,5 +268,26 @@ describe("renderSkillManifestSchema", () => {
       required: ["name", "description", "tier"],
       properties: { effects: { items: { enum: [...SKILL_EFFECTS] } } },
     });
+  });
+
+  it("says which ports a network entry stands for", () => {
+    expect(renderSkillManifestSchema()).toContain("An entry stands for ports 80 and 443");
+  });
+
+  it("takes a network entry in either case, as the manifest does", () => {
+    const { pattern } = z
+      .object({
+        properties: z.object({
+          network: z.object({
+            properties: z.object({ allow: z.object({ items: z.object({ pattern: z.string() }) }) }),
+          }),
+        }),
+      })
+      .parse(JSON.parse(renderSkillManifestSchema())).properties.network.properties.allow.items;
+
+    expect("*.API.example.com:8443").toMatch(new RegExp(pattern));
+    expect("localhost").not.toMatch(new RegExp(pattern));
+    // Python's `\d`, unlike JavaScript's, takes the digits of every script.
+    expect(pattern).not.toContain("\\d");
   });
 });
