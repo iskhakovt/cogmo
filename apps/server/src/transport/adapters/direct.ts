@@ -57,7 +57,6 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
       // No receive loop: inbound arrives over HTTP.
       liveness: () => null,
     },
-    functions: [],
   };
 }
 

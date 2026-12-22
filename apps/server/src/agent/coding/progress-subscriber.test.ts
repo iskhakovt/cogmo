@@ -1,6 +1,8 @@
+import { GrammyError } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { expectDefined } from "../../test/assertions.js";
+import { captureLogLines } from "../../test/telegram/harness.js";
 import type { CodingProgressSnapshot } from "./progress-snapshot.js";
 import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
 import { type ProgressBot, startCodingProgressSubscriber } from "./progress-subscriber.js";
@@ -555,6 +557,66 @@ describe("startCodingProgressSubscriber", () => {
       await tick();
 
       expect(bot.edits).toHaveLength(1);
+    });
+  });
+
+  describe("failure logs", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("logs a failed edit by name, code and ids, without the message it holds", async () => {
+      const lines = captureLogLines();
+      const { plan, bot } = start();
+      vi.mocked(bot.bot.sendMessage).mockImplementation(async (chatId, text) => {
+        throw new GrammyError(
+          "Call to 'sendMessage' failed!",
+          { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" },
+          "sendMessage",
+          { chat_id: chatId, text },
+        );
+      });
+
+      await plan.appendText("PLANTED-PLAN");
+      await tick();
+
+      expect(lines).toHaveLength(1);
+      const line = expectDefined(lines[0], "the log line");
+      expect(line).not.toContain("PLANTED-PLAN");
+      expect(JSON.parse(line)).toMatchObject({
+        err: { name: "GrammyError", code: 403 },
+        taskId: TASK_ID,
+        chatId: 42,
+      });
+    });
+
+    it("logs a failed snapshot read by its class, without its message", async () => {
+      const lines = captureLogLines();
+      const registry = CodingStreamingRegistry.create({
+        endedTasks: async () => new Set(),
+        sweepIntervalMs: 60_000,
+      });
+      registries.push(registry);
+
+      startCodingProgressSubscriber({
+        taskId: TASK_ID,
+        chatId: 42,
+        snapshot: async () => {
+          throw new TypeError("no plan in PLANTED-GOAL");
+        },
+        bot: fakeBot().bot,
+        registry,
+      });
+      await tick();
+
+      expect(lines).toHaveLength(1);
+      const line = expectDefined(lines[0], "the log line");
+      expect(line).not.toContain("PLANTED-GOAL");
+      expect(JSON.parse(line)).toMatchObject({
+        err: { name: "TypeError" },
+        taskId: TASK_ID,
+        chatId: 42,
+      });
     });
   });
 });

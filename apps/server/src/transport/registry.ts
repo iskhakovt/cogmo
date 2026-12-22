@@ -1,4 +1,3 @@
-import type { Inngest } from "inngest";
 import type { JsonValue } from "type-fest";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
@@ -36,8 +35,6 @@ export interface RegistryDeps {
   codingStore?: CodingStore;
   /** Optional — when omitted, adapters skip coding-progress wiring. */
   codingStreamingRegistry?: Pick<CodingStreamingRegistry, "subscribe">;
-  /** Registers adapters' Inngest functions. */
-  inngest: Inngest;
   /** What each channel's Transport emits through. */
   publisher: EventPublisher;
   /** Where each channel's Transport records the events it owes, and the relay it wakes after. */
@@ -107,8 +104,6 @@ export interface UnsupportedChannel {
 }
 
 export interface RegistryResult {
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  functions: any[];
   adapters: ChannelAdapter[];
   /** Rows skipped with a warning; each gets a liveness entry that always warns. */
   unsupported: UnsupportedChannel[];
@@ -119,14 +114,11 @@ export interface RegistryResult {
  * Read channels from DB and start the appropriate adapters.
  *
  * Table-driven — matches channel.type to registered adapter modules.
- * Each adapter provides an Adapter instance + optional Inngest functions.
  * Reports every row it read, started or unsupported, and an adapterMap for
  * the DeliveryRouter.
  */
 export async function startChannels(deps: RegistryDeps): Promise<RegistryResult> {
   const { transportStore, agentStore } = deps;
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  const functions: any[] = [];
   const adapters: ChannelAdapter[] = [];
   const unsupported: UnsupportedChannel[] = [];
   const adapterMap = new Map<string, AdapterEntry>();
@@ -181,7 +173,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       channelId: channel.id,
       credentials,
       transport,
-      inngest: deps.inngest,
       attachments: deps.attachments,
       boundary: deps.boundary,
       ...(deps.codingStore &&
@@ -192,9 +183,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
             streamingRegistry: deps.codingStreamingRegistry,
           },
         }),
-      ...(deps.skillStore && {
-        skillsDeploy: { runInTx: deps.runInTx, transportStore: deps.transportStore },
-      }),
       ...(deps.webStream && { webStream: deps.webStream }),
     });
 
@@ -203,11 +191,10 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       adapter: result.adapter,
       renderOutput: mod.renderOutput,
     });
-    functions.push(...result.functions);
   }
 
   logger.info({ count: channels.length }, "channel adapters started");
-  return { functions, adapters, unsupported, adapterMap };
+  return { adapters, unsupported, adapterMap };
 }
 
 /**

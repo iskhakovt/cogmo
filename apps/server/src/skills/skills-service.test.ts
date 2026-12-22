@@ -34,15 +34,13 @@ describe("createSkillsService.register", () => {
 
     expect(result).toEqual(runnerResult);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith({
-      name: "skills/deploy/outcome",
-      data: expect.objectContaining({
-        outcome: "live",
-        conversationId: CONV_ID,
-        deployId: runnerResult.deployId,
-        skillName: "echo",
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "skills/deploy/outcome",
+        id: `skill-deploy-outcome-${runnerResult.deployId}`,
+        data: { conversationId: CONV_ID, deployId: runnerResult.deployId },
       }),
-    });
+    );
   });
 
   it("hands the caller's signal to the runner's register", async () => {
@@ -59,14 +57,18 @@ describe("createSkillsService.register", () => {
   });
 
   it("announces a pending deploy", async () => {
-    const { service, send } = serviceFor(pendingRegisterResult());
+    const runnerResult = pendingRegisterResult();
+    const { service, send } = serviceFor(runnerResult);
 
     await service.register({ branch: "skill/notifier" });
 
-    expect(send).toHaveBeenCalledWith({
-      name: "skills/deploy/outcome",
-      data: expect.objectContaining({ outcome: "pending_approval", conversationId: CONV_ID }),
-    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "skills/deploy/outcome",
+        id: `skill-deploy-outcome-${runnerResult.deployId}`,
+        data: { conversationId: CONV_ID, deployId: runnerResult.deployId },
+      }),
+    );
   });
 
   it("keeps a rejection silent: the model relays it to the user", async () => {

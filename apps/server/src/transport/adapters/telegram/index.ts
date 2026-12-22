@@ -9,7 +9,6 @@ import { createCodingProgressFollower } from "./coding-progress-follower.js";
 import { publishCommandMenu, registerCommands } from "./command-routes.js";
 import { commandComposer } from "./forwarded.js";
 import { createInboundDispatch } from "./inbound-dispatch.js";
-import { telegramFunctions } from "./inngest-functions.js";
 import { registerMessageHandlers } from "./message-handlers.js";
 import { privateChatGate } from "./private-chat-gate.js";
 import { ProfileDialogs } from "./profile-dialog.js";
@@ -86,7 +85,7 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
 
   adapter.startPolling();
 
-  return { adapter, functions: telegramFunctions(deps, bot) };
+  return { adapter };
 }
 
 export const telegramModule = {

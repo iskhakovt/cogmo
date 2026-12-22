@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { logger } from "../../logger.js";
 import { asBatchAdapter, expectDefined } from "../../test/assertions.js";
-import { mockAttachmentStore, mockInngest, mockTransport } from "../../test/factories.js";
+import { mockAttachmentStore, mockTransport } from "../../test/factories.js";
 import { setup } from "./direct.js";
 
 /** A registered client's session address: `<clientId>/<address>`. */
@@ -12,18 +12,16 @@ const UNPREFIXED_SESSION = "console-0";
 
 async function setupAdapter() {
   const transport = mockTransport();
-  const inngest = mockInngest();
 
   const result = await setup({
     channelId: "direct-ch",
     credentials: {},
     transport,
-    inngest,
     attachments: mockAttachmentStore(),
     boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
   });
 
-  return { transport, adapter: asBatchAdapter(result.adapter), inngest };
+  return { transport, adapter: asBatchAdapter(result.adapter) };
 }
 
 describe("direct adapter", () => {
@@ -34,7 +32,7 @@ describe("direct adapter", () => {
     ])(
       "drops %s to an unprefixed session with a debug line, sending nothing",
       async (_label, context) => {
-        const { adapter, inngest, transport } = await setupAdapter();
+        const { adapter, transport } = await setupAdapter();
         const debug = vi.spyOn(logger, "debug").mockImplementation(() => undefined);
 
         try {
@@ -51,7 +49,6 @@ describe("direct adapter", () => {
             ),
           ).resolves.toBe(undefined);
 
-          expect(inngest.send).not.toHaveBeenCalled();
           expect(transport.directReplies.write).not.toHaveBeenCalled();
           expect(debug).toHaveBeenCalledExactlyOnceWith(
             { part: "text" },
@@ -64,7 +61,7 @@ describe("direct adapter", () => {
     );
 
     it("writes a client's reply to its feed under the message, naming its images by key", async () => {
-      const { adapter, inngest, transport } = await setupAdapter();
+      const { adapter, transport } = await setupAdapter();
 
       await adapter.deliver(
         CLIENT_SESSION,
@@ -82,7 +79,6 @@ describe("direct adapter", () => {
         text: "here",
         images: [{ key: "generated/a.png", mediaType: "image/png" }],
       });
-      expect(inngest.send).not.toHaveBeenCalled();
     });
 
     it("writes a delivery with no context to a client's feed as a notice", async () => {
@@ -121,7 +117,7 @@ describe("direct adapter", () => {
 
   describe("sendVoice", () => {
     it("drops a clip to an unprefixed session with a debug line, sending nothing", async () => {
-      const { adapter, inngest, transport } = await setupAdapter();
+      const { adapter, transport } = await setupAdapter();
       const debug = vi.spyOn(logger, "debug").mockImplementation(() => undefined);
 
       try {
@@ -133,7 +129,6 @@ describe("direct adapter", () => {
           ),
         ).resolves.toBe(undefined);
 
-        expect(inngest.send).not.toHaveBeenCalled();
         expect(transport.directReplies.writeVoice).not.toHaveBeenCalled();
         expect(debug).toHaveBeenCalledExactlyOnceWith(
           { part: "voice" },
@@ -145,7 +140,7 @@ describe("direct adapter", () => {
     });
 
     it("writes a client's clip to its feed under the message, emitting nothing", async () => {
-      const { adapter, inngest, transport } = await setupAdapter();
+      const { adapter, transport } = await setupAdapter();
       const audio = Buffer.from("ogg");
 
       await expectDefined(adapter.sendVoice, "sendVoice")(
@@ -159,7 +154,6 @@ describe("direct adapter", () => {
         audio,
         mediaType: "audio/ogg",
       });
-      expect(inngest.send).not.toHaveBeenCalled();
     });
 
     it("refuses a client's clip with no message, which only a bug sends", async () => {

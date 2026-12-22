@@ -206,7 +206,7 @@ const web: AdapterModule = {
     if (!deps.webStream) {
       throw new Error("web adapter requires a WebStreamRegistry (deps.webStream)");
     }
-    return { adapter: new WebUiAdapter(deps.webStream), functions: [] };
+    return { adapter: new WebUiAdapter(deps.webStream) };
   },
 };
 

@@ -26,7 +26,6 @@ import { codingRepoRow, codingTaskRow } from "../test/coding-fixtures.js";
 import {
   fakeRunInTx,
   mockAttachmentStore,
-  mockInngest,
   mockTransport,
   mockTransportStore,
 } from "../test/factories.js";
@@ -91,7 +90,6 @@ beforeAll(async () => {
     credentials: {},
     transport: mockTransport(),
     attachments: mockAttachmentStore(),
-    inngest: mockInngest(),
     boundary: { promptTimeoutMs: 30_000, minUserTurns: 3 },
   });
   const { postCodingFailureNotice } = createCodingFailureNoticeActivities({

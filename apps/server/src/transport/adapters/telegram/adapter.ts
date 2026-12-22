@@ -47,6 +47,7 @@ import {
   replyOutcome,
 } from "./receive-outcome.js";
 import { stripHtmlTags } from "./render.js";
+import { postSkillDeployOutcome } from "./skills-deploy-outcome-poster.js";
 import { type SettlingStreamHandle, TelegramStreamHandle } from "./stream-handle.js";
 import { splitAtCap } from "./stream-state.js";
 
@@ -407,6 +408,14 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
         outcome: await postCodingFailure({
           action: post,
           sendMessage: (chatId, text) => this.#bot.api.sendMessage(chatId, text),
+        }),
+      }))
+      .with({ kind: "post_skill_deploy_outcome" }, async (post) => ({
+        kind: "performed" as const,
+        action: post.kind,
+        outcome: await postSkillDeployOutcome({
+          action: post,
+          sendMessage: (chatId, text, opts) => this.#bot.api.sendMessage(chatId, text, opts),
         }),
       }))
       .exhaustive();

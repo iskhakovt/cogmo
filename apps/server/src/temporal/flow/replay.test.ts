@@ -63,6 +63,7 @@ const EXPECTED = [
   "skill-cron-fire",
   "skill-cron-fire-skipped",
   "skill-cron-ticker",
+  "skill-deploy-outcome",
   "skill-runs-sweeper",
   "skill-venvs-reaper",
   "skills-mirror-reconcile",

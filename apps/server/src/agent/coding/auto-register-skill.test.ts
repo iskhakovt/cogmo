@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
+import { logger } from "../../logger.js";
 import { GitHubIdentitySchema } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { bootstrapSkillsRepo, SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
@@ -14,12 +15,14 @@ import type { SkillRunner } from "../../skills/runner.js";
 import { expectOk } from "../../test/assertions.js";
 import { parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { liveRegisterResult } from "../../test/skills-fixtures.js";
+import { FIXTURE_DEPLOY_ID, liveRegisterResult } from "../../test/skills-fixtures.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { autoRegisterSkill } from "./auto-register-skill.js";
+import { type AutoRegisterSkillDeps, autoRegisterSkill } from "./auto-register-skill.js";
 import { DrizzleCodingStore } from "./store/index.js";
 
 const execFileP = promisify(execFile);
+
+type PostRejection = AutoRegisterSkillDeps["postRejection"];
 
 let db: Database;
 let tx: Transactor;
@@ -121,6 +124,27 @@ async function seedRepoAndTask(
   return { taskId: task.id, branch };
 }
 
+async function seedConversation(): Promise<string> {
+  return tx(async (trx) => {
+    const user = await agentStore.createUser(trx);
+    const profile = await agentStore
+      .createProfile(trx, {
+        userId: user.id,
+        name: "work",
+        basePrompt: "",
+        model: "m",
+        toolSet: [],
+      })
+      .then(expectOk);
+    const conversation = await agentStore.createConversation(trx, {
+      userId: user.id,
+      profileId: profile.id,
+      isPrivate: true,
+    });
+    return conversation.id;
+  });
+}
+
 async function pushBranchToUpstream(branch: string): Promise<void> {
   await execFileP("git", ["-C", upstreamPath, "checkout", "-b", branch]);
   await execFileP("git", ["-C", upstreamPath, "commit", "--allow-empty", "-m", "skill commit"]);
@@ -139,6 +163,7 @@ describe("autoRegisterSkill", () => {
         secretsStore: fakeSecretsStore(validIdentity),
         skillRunner,
         publisher: mock<EventPublisher>(),
+        postRejection: vi.fn<PostRejection>(),
         skillsRepoPath: bareRepoPath,
       },
       { taskId },
@@ -158,6 +183,7 @@ describe("autoRegisterSkill", () => {
         secretsStore: fakeSecretsStore(validIdentity),
         skillRunner,
         publisher: mock<EventPublisher>(),
+        postRejection: vi.fn<PostRejection>(),
         skillsRepoPath: bareRepoPath,
       },
       { taskId: "01900000-0000-7000-8000-000000000000" },
@@ -177,6 +203,7 @@ describe("autoRegisterSkill", () => {
         secretsStore: fakeSecretsStore(undefined),
         skillRunner,
         publisher: mock<EventPublisher>(),
+        postRejection: vi.fn<PostRejection>(),
         skillsRepoPath: bareRepoPath,
       },
       { taskId },
@@ -198,6 +225,7 @@ describe("autoRegisterSkill", () => {
         secretsStore: fakeSecretsStore(validIdentity),
         skillRunner,
         publisher: mock<EventPublisher>(),
+        postRejection: vi.fn<PostRejection>(),
         skillsRepoPath: bareRepoPath,
       },
       { taskId },
@@ -225,6 +253,7 @@ describe("autoRegisterSkill", () => {
         secretsStore: fakeSecretsStore(validIdentity),
         skillRunner,
         publisher,
+        postRejection: vi.fn<PostRejection>(),
         skillsRepoPath: bareRepoPath,
       },
       { taskId },
@@ -290,6 +319,7 @@ describe("autoRegisterSkill", () => {
         secretsStore: fakeSecretsStore(validIdentity),
         skillRunner,
         publisher,
+        postRejection: vi.fn<PostRejection>(),
         skillsRepoPath: bareRepoPath,
       },
       { taskId },
@@ -302,91 +332,136 @@ describe("autoRegisterSkill", () => {
     });
     // The outcome is posted where the skill was asked for.
     expect(publisher.send).toHaveBeenCalledTimes(1);
-    expect(publisher.send).toHaveBeenCalledWith({
-      name: "skills/deploy/outcome",
-      data: expect.objectContaining({
-        outcome: "live",
-        skillName: "btc-spot",
-        conversationId: origin.conversationId,
+    expect(publisher.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "skills/deploy/outcome",
+        id: `skill-deploy-outcome-${FIXTURE_DEPLOY_ID}`,
+        data: { conversationId: origin.conversationId, deployId: FIXTURE_DEPLOY_ID },
       }),
-    });
+    );
   });
 
-  it("announces a rejected register to the task's conversation: no model relays it", async () => {
-    const origin = await tx(async (trx) => {
-      const user = await agentStore.createUser(trx);
-      const profile = await agentStore
-        .createProfile(trx, {
-          userId: user.id,
-          name: "work",
-          basePrompt: "",
-          model: "m",
-          toolSet: [],
-        })
-        .then(expectOk);
-      const conversation = await agentStore.createConversation(trx, {
-        userId: user.id,
-        profileId: profile.id,
-        isPrivate: true,
+  describe("a rejected register", () => {
+    const ERROR = "schema: PLANTED-ERROR";
+
+    /** A task on a conversation, or none, whose register rejects `PLANTED-NAME`. */
+    async function rejected(postRejection: PostRejection, conversation = true) {
+      const conversationId = conversation ? await seedConversation() : undefined;
+      const { taskId, branch } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME, {
+        ...(conversationId !== undefined && { conversationId }),
       });
-      return { conversationId: conversation.id };
-    });
-    const { taskId, branch } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME, {
-      conversationId: origin.conversationId,
-    });
-    await pushBranchToUpstream(branch);
-    const skillRunner = mock<SkillRunner>();
-    skillRunner.register.mockResolvedValue({
-      name: "",
-      riskTier: "notify",
-      status: "rejected",
-      gitSha: "abc1234",
-      errors: ["missing_skill_md: SKILL.md not found at branch tip"],
-    });
-    const publisher = mock<EventPublisher>();
+      await pushBranchToUpstream(branch);
+      const skillRunner = mock<SkillRunner>();
+      skillRunner.register.mockResolvedValue({
+        name: "PLANTED-NAME",
+        riskTier: "notify",
+        status: "rejected",
+        gitSha: "abc1234",
+        errors: [ERROR],
+      });
+      const publisher = mock<EventPublisher>();
+      const run = () =>
+        autoRegisterSkill(
+          {
+            runInTx: tx,
+            store,
+            agentStore,
+            secretsStore: fakeSecretsStore(validIdentity),
+            skillRunner,
+            publisher,
+            postRejection,
+            skillsRepoPath: bareRepoPath,
+          },
+          { taskId },
+        );
+      return { run, taskId, conversationId, skillRunner, publisher };
+    }
 
-    await autoRegisterSkill(
-      {
-        runInTx: tx,
-        store,
-        agentStore,
-        secretsStore: fakeSecretsStore(validIdentity),
-        skillRunner,
-        publisher,
-        skillsRepoPath: bareRepoPath,
-      },
-      { taskId },
-    );
+    const REJECTED = { kind: "registered", status: "rejected", skillId: null, deployId: null };
 
-    expect(publisher.send).toHaveBeenCalledWith({
-      name: "skills/deploy/outcome",
-      data: expect.objectContaining({
-        outcome: "rejected",
-        conversationId: origin.conversationId,
-        errors: ["missing_skill_md: SKILL.md not found at branch tip"],
-      }),
+    it("is posted with its errors, and neither emitted nor returned", async () => {
+      const postRejection = vi.fn<PostRejection>();
+      const { run, taskId, conversationId, publisher } = await rejected(postRejection);
+
+      expect(await run()).toEqual(REJECTED);
+
+      expect(publisher.send).not.toHaveBeenCalled();
+      expect(postRejection.mock.calls).toEqual([
+        [
+          {
+            conversationId,
+            taskId,
+            skillName: "PLANTED-NAME",
+            gitSha: "abc1234",
+            errors: [ERROR],
+          },
+        ],
+      ]);
+    });
+
+    it("is posted nowhere for a task with no conversation", async () => {
+      const postRejection = vi.fn<PostRejection>();
+      const { run } = await rejected(postRejection, false);
+
+      expect(await run()).toEqual(REJECTED);
+      expect(postRejection).not.toHaveBeenCalled();
+    });
+
+    it("stands when its post throws, logged by the error's class and the task", async () => {
+      const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      const { run, taskId, skillRunner } = await rejected(async () => {
+        throw new TypeError(`cannot send ${ERROR}`);
+      });
+
+      try {
+        expect(await run()).toEqual(REJECTED);
+        expect(skillRunner.register).toHaveBeenCalledTimes(1);
+        expect(error.mock.calls).toEqual([
+          [
+            { taskId, err: expect.objectContaining({ name: "TypeError" }) },
+            "auto-register: rejection not posted",
+          ],
+        ]);
+        expect(JSON.stringify(error.mock.calls)).not.toContain("PLANTED");
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it("stands when its post hangs, a minute later", async () => {
+      const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      const posting = Promise.withResolvers<void>();
+      const { run, taskId } = await rejected(() => {
+        // From here on, so git and the database run in real time.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        posting.resolve();
+        return new Promise(() => {});
+      });
+
+      try {
+        const result = run();
+        let settled = false;
+        void result.finally(() => {
+          settled = true;
+        });
+        await posting.promise;
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await result).toEqual(REJECTED);
+        expect(error).toHaveBeenCalledWith(
+          { taskId, timeoutMs: 60_000 },
+          "auto-register: rejection still being posted; not awaited",
+        );
+      } finally {
+        vi.useRealTimers();
+        error.mockRestore();
+      }
     });
   });
 
   it("throws rather than deploy as the owner when the task's conversation doesn't resolve", async () => {
-    const conversationId = await tx(async (trx) => {
-      const user = await agentStore.createUser(trx);
-      const profile = await agentStore
-        .createProfile(trx, {
-          userId: user.id,
-          name: "work",
-          basePrompt: "",
-          model: "m",
-          toolSet: [],
-        })
-        .then(expectOk);
-      const conversation = await agentStore.createConversation(trx, {
-        userId: user.id,
-        profileId: profile.id,
-        isPrivate: true,
-      });
-      return conversation.id;
-    });
+    const conversationId = await seedConversation();
     const { taskId, branch } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME, { conversationId });
     await pushBranchToUpstream(branch);
     const skillRunner = mock<SkillRunner>();
@@ -400,6 +475,7 @@ describe("autoRegisterSkill", () => {
           secretsStore: fakeSecretsStore(validIdentity),
           skillRunner,
           publisher: mock<EventPublisher>(),
+          postRejection: vi.fn<PostRejection>(),
           skillsRepoPath: bareRepoPath,
         },
         { taskId },
@@ -428,6 +504,7 @@ describe("autoRegisterSkill", () => {
         secretsStore: fakeSecretsStore(validIdentity),
         skillRunner,
         publisher: mock<EventPublisher>(),
+        postRejection: vi.fn<PostRejection>(),
         skillsRepoPath: bareRepoPath,
       },
       { taskId },
@@ -453,6 +530,7 @@ describe("autoRegisterSkill", () => {
           secretsStore: fakeSecretsStore(validIdentity),
           skillRunner,
           publisher: mock<EventPublisher>(),
+          postRejection: vi.fn<PostRejection>(),
           skillsRepoPath: bareRepoPath,
         },
         { taskId },

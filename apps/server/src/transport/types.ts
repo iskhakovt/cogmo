@@ -3,6 +3,9 @@ import type { JsonValue } from "type-fest";
 import { z } from "zod";
 import { CodingTaskFailureReasonSchema } from "../agent/coding/types.js";
 import type { StreamEvent } from "../llm/types.js";
+import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
+import { skillRiskTier } from "../skills/store/schema.js";
+import { SkillEffectsSchema } from "../skills/types.js";
 import type { OutboundVoice, RenderedMessage } from "./adapter-module.js";
 import { boundaryResolvedReason } from "./boundary/resolved-reason.js";
 import type { Transport } from "./transport.js";
@@ -52,6 +55,45 @@ export interface ChannelLiveness {
   readonly thresholds: { readonly staleAfterMs: number; readonly wedgedAfterMs: number };
 }
 
+/** What a `live` or `pending_approval` message shows, as `DeployOutcome` (`skills/deploy/load-deploy-outcome.ts`). */
+const deployedOutcomeFields = {
+  skillId: z.string(),
+  /** The `skill_deploys` row; while pending, the id approve and deny name. */
+  deployId: z.string(),
+  skillName: z.string(),
+  riskTier: z.enum(skillRiskTier.enumValues),
+  gitSha: z.string(),
+  facts: z.object({
+    description: z.string(),
+    effects: z.object({
+      declared: SkillEffectsSchema.readonly(),
+      detected: SkillEffectsSchema.readonly(),
+    }),
+    hosts: z.array(z.string()).readonly(),
+    secrets: z.array(z.object({ name: z.string(), bound: z.boolean() })).readonly(),
+    dependencies: z.array(z.string()).readonly(),
+    schedule: z.string().nullable(),
+    reasons: z.array(z.enum(SKILL_RISK_REASONS)).readonly(),
+    priorGitSha: z.string().nullable(),
+  }),
+};
+
+/** How a register ended, as a channel posts it. */
+const SkillDeployOutcomeSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("live"), ...deployedOutcomeFields }),
+  z.object({ status: z.literal("pending_approval"), ...deployedOutcomeFields }),
+  z.object({
+    status: z.literal("rejected"),
+    /** The coding task whose register it was, for the adapter's log line. */
+    taskId: z.string(),
+    /** Empty when register refused before it read the manifest. */
+    skillName: z.string(),
+    /** The branch's tip; empty when the branch has none. */
+    gitSha: z.string(),
+    errors: z.array(z.string()).readonly(),
+  }),
+]);
+
 /**
  * An outbound action a running adapter performs on its channel
  * (design/transport/adapters.md → Channel actions). Plain data, so an
@@ -97,6 +139,12 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     /** The pushed branch. */
     branch: z.string(),
   }),
+  /** Post how a register ended to a session: a deploy with its buttons, or a rejection's errors. */
+  z.object({
+    kind: z.literal("post_skill_deploy_outcome"),
+    platformAddress: z.string(),
+    outcome: SkillDeployOutcomeSchema,
+  }),
 ]);
 
 export type ChannelAction = z.infer<typeof ChannelActionSchema>;
@@ -109,6 +157,7 @@ export interface ChannelActionOutcomes {
   post_pipeline_gate: "posted" | "post_failed";
   follow_coding_task: "following" | "follow_failed";
   post_coding_failure: "posted" | "post_failed";
+  post_skill_deploy_outcome: "posted" | "post_failed";
 }
 
 type Performed = {
