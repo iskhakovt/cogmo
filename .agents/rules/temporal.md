@@ -99,14 +99,14 @@ slice that moves it.
 - **A domain row that records its own failures records a bug too.** Where the
   row is the lifecycle of record and needs the failure's text, which only the
   worker holds (a coding task), a wrapper inside `resultActivity` catches the
-  use case's throw, writes the failure to the row under the run's claim,
-  logs the text and throws a non-retryable `ApplicationFailure` whose type is
-  its first detail's `kind`, so `readActivityFailure` parses it. Once the
-  activity's `cancellationSignal` has aborted, the wrapper rethrows a
-  `CancelledFailure` or an abort error untouched, so the scrub interceptor
-  reports the cancellation; any other throw is recorded as a bug. The use
-  case throws a `CancelledFailure` on that abort, never its I/O's own error.
-  Reference:
+  use case's throw, writes its text to the row under the run's claim, logs it
+  (a database error without its text, as below) and throws a non-retryable
+  `ApplicationFailure` whose type is its first detail's `kind`, so
+  `readActivityFailure` parses it. Once the activity's `cancellationSignal`
+  has aborted, the wrapper rethrows a `CancelledFailure` or an abort error
+  untouched, so the scrub interceptor reports the cancellation; any other
+  throw is recorded as a bug. The use case throws a `CancelledFailure` on that
+  abort, never its I/O's own error. Reference:
   `recordingActivity` ([coding-delegation.md](../../design/coding-delegation.md#activities)).
 - **A workflow reads a failure with `readActivityFailure(error, Schema)`**
   (`src/temporal/activity-failure.ts`): the error union the schema parses, or
@@ -121,13 +121,15 @@ slice that moves it.
   user, a provider or a parser. A result the SDK fails to encode after the
   activity returns is outside the interceptor, so a result holds ids and
   verdicts too.
-- **The flow layer, the chat turn, the Observer, `src/memory/` and
+- **The flow layer, the chat turn, the Observer, `src/mcp/`, `src/memory/` and
   `src/voice/` log a thrown error through `loggableError`**
   (`src/util/loggable-error.ts`): its class, known codes and script frames,
   never its text. In their directories
   `biome-plugins/no-raw-logged-error.grit` fails a raw error under `err`, or
   under `error` in a log call; it goes by the key, so review covers the rest.
-  The SDK's own logger (`src/temporal/client.ts`) keeps an error's text.
+  Elsewhere, and in the SDK's own logger (`src/temporal/client.ts`), a raw
+  `err` keeps its text unless it is or holds a database error, which the
+  logger reduces itself (`serializeErr`, `src/logger.ts`).
 - **The workflow's own cancellation is never swallowed.** A catch that can
   see it rethrows on `isCancellation(error)` once it has mapped the failures
   it is designed for (`report` in `src/temporal/flow/lane.workflow.ts`). A

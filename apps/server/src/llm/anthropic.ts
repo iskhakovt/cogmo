@@ -3,6 +3,7 @@ import Anthropic, { BadRequestError } from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { logger } from "../logger.js";
 import { canonicalKeyOrder } from "../util/canonical-key-order.js";
+import { loggableError } from "../util/loggable-error.js";
 import { abortReasonOr } from "./abort.js";
 import {
   hasOpenObject,
@@ -409,7 +410,7 @@ export class AnthropicProvider implements LlmProvider {
       if (toolPath || format === undefined || !isGrammarLimitError(err)) throw err;
       this.#grammarRejected.add(schemaDigest(format.schema));
       logger.warn(
-        { model: params.model, format: format.name, err },
+        { model: params.model, format: format.name, err: loggableError(err) },
         "structured output can't compile the schema, retrying on the tool path",
       );
       return { response: await send(true), toolPath: true };

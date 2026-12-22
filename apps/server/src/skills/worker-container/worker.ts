@@ -7,6 +7,7 @@ import type {
   SandboxClient,
   SandboxSession,
 } from "../../sandbox/index.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { ensureVenvPopulated } from "../deps.js";
 import {
   type CtxHandler,
@@ -292,7 +293,7 @@ export class ContainerSkillWorker {
       // session down so the container doesn't leak.
       await opts.sandbox.delete(session).catch((err: unknown) => {
         log.warn(
-          { workerId: opts.workerId, err: err instanceof Error ? err.message : String(err) },
+          { workerId: opts.workerId, err: loggableError(err) },
           "session.delete failed while cleaning up after failed exec",
         );
       });
@@ -333,7 +334,7 @@ export class ContainerSkillWorker {
       });
       await opts.sandbox.delete(session).catch((e: unknown) => {
         log.warn(
-          { workerId: opts.workerId, err: e instanceof Error ? e.message : String(e) },
+          { workerId: opts.workerId, err: loggableError(e) },
           "session.delete failed while cleaning up after a refused supervisor",
         );
       });
@@ -521,7 +522,7 @@ export class ContainerSkillWorker {
     }
     await this.#sandbox.delete(this.#session).catch((e: unknown) => {
       log.warn(
-        { workerId: this.workerId, err: e instanceof Error ? e.message : String(e) },
+        { workerId: this.workerId, err: loggableError(e) },
         "worker dispose: sandbox.delete failed",
       );
     });

@@ -1,4 +1,5 @@
 import { getEventListeners } from "node:events";
+import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -7,7 +8,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolRequestSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { logger } from "../../logger.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { SdkMcpConnection } from "./client.js";
 
 /**
@@ -17,7 +18,7 @@ import { SdkMcpConnection } from "./client.js";
  * notification through the `transport.onclose` path.
  */
 
-const SERVER_NAME = "everything";
+const SERVER_ID = "server-1";
 
 interface FakeTransport extends Transport {
   triggerClose(): void;
@@ -60,7 +61,7 @@ describe("SdkMcpConnection", () => {
   it("notifies onToolsChanged subscribers when the SDK emits tools/list_changed", async () => {
     const client = fakeClient();
     const transport = fakeTransport();
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
 
     const cb = vi.fn();
@@ -79,7 +80,7 @@ describe("SdkMcpConnection", () => {
   it("unsubscribe stops further notifications", async () => {
     const client = fakeClient();
     const transport = fakeTransport();
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
 
     const cb = vi.fn();
@@ -92,7 +93,7 @@ describe("SdkMcpConnection", () => {
   it("fires onClose listeners exactly once when the transport closes remotely", async () => {
     const client = fakeClient();
     const transport = fakeTransport();
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
 
     const cb = vi.fn();
@@ -105,7 +106,7 @@ describe("SdkMcpConnection", () => {
   it("close() routes through transport.onclose so listeners are notified", async () => {
     const client = fakeClient();
     const transport = fakeTransport();
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
 
     const cb = vi.fn();
@@ -117,7 +118,7 @@ describe("SdkMcpConnection", () => {
   it("invokes onClose immediately if subscribed after the connection is already closed", async () => {
     const client = fakeClient();
     const transport = fakeTransport();
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
     transport.triggerClose();
 
@@ -132,23 +133,37 @@ describe("SdkMcpConnection", () => {
     // for a response whose media type is neither `application/json` nor
     // `text/event-stream`. `onclose` carries no reason, so an unwired
     // `onerror` leaves the operator with a disconnect and no cause.
-    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
-    try {
-      const client = fakeClient();
-      const transport = fakeTransport();
-      const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
-      await conn.connect();
+    const lines = captureLogLines("warn");
+    const transport = fakeTransport();
+    const conn = new SdkMcpConnection(fakeClient() as unknown as Client, transport, SERVER_ID);
+    await conn.connect();
 
-      const err = new Error("ReadBuffer exceeded maximum size of 33554432 bytes");
-      transport.triggerError(err);
+    transport.triggerError(new SyntaxError("Unexpected token in PLANTED-TEXT"));
 
-      expect(warnSpy).toHaveBeenCalledWith(
-        { err, mcpServer: SERVER_NAME },
-        expect.stringContaining("transport error"),
-      );
-    } finally {
-      warnSpy.mockRestore();
-    }
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        msg: "MCP transport error",
+        err: { name: "SyntaxError", frames: expect.any(Array) },
+        serverId: SERVER_ID,
+      }),
+    ]);
+    expect(JSON.stringify(lines())).not.toContain("PLANTED-TEXT");
+  });
+
+  it("logs a line of the server's stderr with the server's id", async () => {
+    const lines = captureLogLines("warn");
+    const stderr = new PassThrough();
+    const transport = Object.assign(fakeTransport(), { stderr });
+    const conn = new SdkMcpConnection(fakeClient() as unknown as Client, transport, SERVER_ID);
+    await conn.connect();
+
+    stderr.write("Traceback\n");
+
+    await vi.waitFor(() =>
+      expect(lines()).toEqual([
+        expect.objectContaining({ mcpStderr: "Traceback", serverId: SERVER_ID }),
+      ]),
+    );
   });
 
   it("registers onerror before connect so the SDK chains rather than replaces it", async () => {
@@ -162,7 +177,7 @@ describe("SdkMcpConnection", () => {
       onErrorAtConnect = transport.onerror;
     });
 
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
 
     expect(onErrorAtConnect).toBeTypeOf("function");
@@ -176,7 +191,7 @@ describe("SdkMcpConnection", () => {
       await teardown.promise;
       await transport.close();
     });
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
 
     let settled = 0;
@@ -194,7 +209,7 @@ describe("SdkMcpConnection", () => {
     const client = fakeClient();
     const callTool = vi.fn(async () => ({ content: [] }));
     const sdk = Object.assign(client, { callTool });
-    const conn = new SdkMcpConnection(sdk as unknown as Client, fakeTransport(), SERVER_NAME);
+    const conn = new SdkMcpConnection(sdk as unknown as Client, fakeTransport(), SERVER_ID);
     await conn.connect();
     const signal = new AbortController().signal;
 
@@ -218,7 +233,7 @@ describe("SdkMcpConnection", () => {
     const conn = new SdkMcpConnection(
       new Client({ name: "cogmo", version: "1" }),
       clientSide,
-      SERVER_NAME,
+      SERVER_ID,
     );
     await conn.connect();
     const caller = new AbortController();
@@ -246,7 +261,7 @@ describe("SdkMcpConnection", () => {
     const conn = new SdkMcpConnection(
       new Client({ name: "cogmo", version: "1" }),
       clientSide,
-      SERVER_NAME,
+      SERVER_ID,
     );
     await conn.connect();
     const caller = new AbortController();
@@ -268,7 +283,7 @@ describe("SdkMcpConnection", () => {
   it("rejects callTool / listTools after close", async () => {
     const client = fakeClient();
     const transport = fakeTransport();
-    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client as unknown as Client, transport, SERVER_ID);
     await conn.connect();
     await conn.close();
     await expect(conn.callTool("x", {}, { timeoutMs: 1000 })).rejects.toThrow(/closed/);
@@ -288,7 +303,7 @@ describe("SdkMcpConnection", () => {
       httpTransport.onclose?.();
     });
 
-    const conn = new SdkMcpConnection(client, httpTransport as unknown as Transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client, httpTransport as unknown as Transport, SERVER_ID);
     await conn.connect();
     await conn.close();
 
@@ -299,18 +314,28 @@ describe("SdkMcpConnection", () => {
 
   it("swallows terminateSession errors so close still completes", async () => {
     const { client, httpTransport } = setupHttpConn();
-    vi.spyOn(httpTransport, "terminateSession").mockRejectedValue(new Error("server gone"));
+    vi.spyOn(httpTransport, "terminateSession").mockRejectedValue(
+      new Error("server said PLANTED-TEXT"),
+    );
+    const lines = captureLogLines("debug");
     vi.spyOn(httpTransport, "close").mockImplementation(async () => {
       httpTransport.onclose?.();
     });
 
-    const conn = new SdkMcpConnection(client, httpTransport as unknown as Transport, SERVER_NAME);
+    const conn = new SdkMcpConnection(client, httpTransport as unknown as Transport, SERVER_ID);
     await conn.connect();
 
     const cb = vi.fn();
     conn.onClose(cb);
     await expect(conn.close()).resolves.toBeUndefined();
     expect(cb).toHaveBeenCalledTimes(1);
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        err: { name: "Error", frames: expect.any(Array) },
+        serverId: SERVER_ID,
+      }),
+    ]);
+    expect(JSON.stringify(lines())).not.toContain("PLANTED-TEXT");
   });
 });
 

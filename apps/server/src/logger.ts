@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import pino from "pino";
+import { isDatabaseError, loggableError } from "./util/loggable-error.js";
 import {
   literalSecretPattern,
   redactLiterals,
@@ -104,6 +105,39 @@ function redactLine(line: string): string {
   return redactSecretsInText(redactLiterals(line, runtimeSecrets.values()));
 }
 
+type LogArgs = Parameters<NonNullable<NonNullable<pino.LoggerOptions["hooks"]>["logMethod"]>>[0];
+
+const standardErr: pino.SerializerFn = pino.stdSerializers.err;
+
+/**
+ * pino's `err` serializer, but a database error is written as `loggableError`
+ * reads it: Drizzle's message quotes the statement's parameters, the server's
+ * `detail` the row, and either can sit under another error.
+ */
+function serializeErr(err: unknown): unknown {
+  return isDatabaseError(err) ? loggableError(err) : standardErr(err);
+}
+
+/**
+ * Gives a line logged with only a database error a message: pino would copy
+ * the error's own into `msg`, ahead of the serializer.
+ */
+function supplyMessage(this: pino.Logger, args: LogArgs, method: pino.LogFn): void {
+  const [fields, message] = args;
+  if (message === undefined && takesErrorMessage(fields)) {
+    method.call(this, fields, "error text withheld");
+    return;
+  }
+  method.apply(this, args);
+}
+
+/** Whether pino would take `msg` from a database error: `fields` itself, or its `err`. */
+function takesErrorMessage(fields: unknown): boolean {
+  if (fields instanceof Error) return isDatabaseError(fields);
+  if (typeof fields !== "object" || fields === null || !("err" in fields)) return false;
+  return !("msg" in fields && fields.msg !== undefined) && isDatabaseError(fields.err);
+}
+
 /**
  * Build a logger with cogmo's options, writing to `destination`.
  *
@@ -118,7 +152,11 @@ function redactLine(line: string): string {
  */
 export function createLogger(destination: pino.DestinationStream): pino.Logger {
   return pino(
-    { level: process.env.LOG_LEVEL ?? "info", hooks: { streamWrite: redactLine } },
+    {
+      level: process.env.LOG_LEVEL ?? "info",
+      serializers: { err: serializeErr },
+      hooks: { streamWrite: redactLine, logMethod: supplyMessage },
+    },
     destination,
   );
 }

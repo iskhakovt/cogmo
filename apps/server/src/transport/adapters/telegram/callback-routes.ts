@@ -11,7 +11,7 @@ import {
   parseSkillsDeployCallback,
   SKILLS_DEPLOY_CALLBACK_REGEX,
 } from "../../../skills/skills-keyboard.js";
-import { loggableSendError } from "../../send-error.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import type { Transport } from "../../transport.js";
 import {
   handlePipelineGateCallback,
@@ -55,7 +55,7 @@ async function editTappedMessage(edit: () => Promise<unknown>, what: string): Pr
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "";
     if (!msg.includes("message is not modified")) {
-      logger.warn({ err: loggableSendError(err) }, `telegram: failed to ${what}`);
+      logger.warn({ err: loggableError(err) }, `telegram: failed to ${what}`);
     }
   }
 }

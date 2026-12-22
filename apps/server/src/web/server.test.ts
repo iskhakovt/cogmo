@@ -12,7 +12,9 @@ import type { Database, Transactor } from "../db/index.js";
 import type { CheckResult, LivenessReadings } from "../liveness/registry.js";
 import { logger } from "../logger.js";
 import { expectDefined, resolvesWithin } from "../test/assertions.js";
+import { failedStatement } from "../test/database-error.js";
 import { mockTransportDeep } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { CloseSessionOutcome } from "../transport/store/index.js";
@@ -257,22 +259,23 @@ describe("web server", () => {
       });
 
       it("answers the public body when the lookup rejects", async () => {
-        findValidByTokenHash.mockRejectedValueOnce(new Error("database down"));
-        const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
-        try {
-          const res = await fetch(`${lookupBase}/health`, {
-            headers: { cookie: `${sessionCookieName(true)}=some-token` },
-          });
+        const tokenHash = hashSessionToken("some-token");
+        findValidByTokenHash.mockRejectedValueOnce(failedStatement([tokenHash], "57014"));
+        const lines = captureLogLines("warn");
 
-          expect(res.status).toBe(200);
-          expect(await res.json()).not.toHaveProperty("checks");
-          expect(warn).toHaveBeenCalledWith(
-            { err: expect.any(Error) },
-            expect.stringContaining("session lookup failed"),
-          );
-        } finally {
-          warn.mockRestore();
-        }
+        const res = await fetch(`${lookupBase}/health`, {
+          headers: { cookie: `${sessionCookieName(true)}=some-token` },
+        });
+
+        expect(res.status).toBe(200);
+        expect(await res.json()).not.toHaveProperty("checks");
+        expect(lines()).toEqual([
+          expect.objectContaining({
+            msg: expect.stringContaining("session lookup failed"),
+            err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+          }),
+        ]);
+        expect(JSON.stringify(lines())).not.toContain(tokenHash);
       });
 
       it("answers the public body when the lookup passes its deadline", async () => {
@@ -957,34 +960,30 @@ describe("/api/direct/ dispatch", () => {
     }
   });
 
-  it("logs a failed statement by its SQLSTATE, never its parameters", async () => {
+  it.each([
+    ["a failed statement", failedStatement(["private-chat"], "23505"), { code: "23505" }],
+    ["any other error", new TypeError("no session at private-chat"), { name: "TypeError" }],
+  ])("logs %s without its text", async (_case, failure, fields) => {
     const transport = mockTransportDeep();
-    const failure = Object.assign(
-      new Error("Failed query: update sessions\nparams: private-chat", {
-        cause: Object.assign(new Error("duplicate key"), { code: "23505" }),
-      }),
-      { name: "DrizzleQueryError", query: "update sessions", params: ["private-chat"] },
-    );
     vi.mocked(transport.closeDirectSession).mockRejectedValue(failure);
-    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
-    try {
-      await withServer(transport, async (directBase) => {
-        const res = await fetch(`${directBase}/api/direct/sessions/other`, {
-          method: "DELETE",
-          headers: { authorization: "Bearer t" },
-        });
-        expect(res.status).toBe(500);
+    const lines = captureLogLines("error");
+
+    await withServer(transport, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/sessions/other`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer t" },
       });
-      const logged = error.mock.calls.map(([fields]) => fields);
-      expect(logged).toEqual([
-        {
-          err: { name: "DrizzleQueryError", code: "23505" },
-          url: "/api/direct/sessions/{address}",
-        },
-      ]);
-    } finally {
-      error.mockRestore();
-    }
+      expect(res.status).toBe(500);
+    });
+
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        msg: "web request handler failed",
+        err: expect.objectContaining(fields),
+        url: "/api/direct/sessions/{address}",
+      }),
+    ]);
+    expect(JSON.stringify(lines())).not.toContain("private-chat");
   });
 
   it("answers 500 to a status outside the DirectStatus contract", async () => {

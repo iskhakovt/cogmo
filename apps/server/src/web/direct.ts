@@ -2,12 +2,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { type DirectReplyPage, DirectReplyPageSchema, DirectStatusSchema } from "@cogmo/contracts";
 import { match } from "ts-pattern";
 import { z } from "zod";
-import { loggableDbError } from "../db/pg-errors.js";
 import { logger } from "../logger.js";
 import { isAbortRejection } from "../transport/direct/poll-direct-replies.js";
 import type { Transport } from "../transport/transport.js";
 import { hashBearerToken } from "../util/bearer-token.js";
+import { loggableError } from "../util/loggable-error.js";
 import { readStrictJsonBody, sendBodyError } from "./body.js";
+import { DIRECT_SESSION_PATH_RE } from "./direct-url.js";
 
 /**
  * The Direct channel's HTTP routes (design/transport/direct-ingress.md →
@@ -75,7 +76,6 @@ const IDEMPOTENCY_KEY_RE = /^[\x20-\x7e]{1,255}$/;
 const BEARER_RE = /^Bearer ([^\s]+)$/;
 
 const STATUS_PATH_RE = /^\/api\/direct\/messages\/([^/]+)$/;
-const SESSION_PATH_RE = /^\/api\/direct\/sessions\/(.+)$/;
 
 /**
  * A string Postgres stores and returns unchanged: well-formed Unicode (a lone
@@ -136,14 +136,6 @@ function bearerTokenHash(req: IncomingMessage): string | null {
   return token === undefined ? null : hashBearerToken(token);
 }
 
-/**
- * `url` as the server's error log may carry it: a session close's path names
- * the client's address, so it is logged as its route template.
- */
-export function loggableDirectUrl(url: string): string {
-  return SESSION_PATH_RE.test(url.split("?", 1)[0] ?? "") ? "/api/direct/sessions/{address}" : url;
-}
-
 /** Dispatch a `/api/direct/...` request. */
 export async function handleDirect(
   req: IncomingMessage,
@@ -165,7 +157,7 @@ export async function handleDirect(
     await handleStatus(req, res, statusId, deps);
     return;
   }
-  const sessionAddress = method === "DELETE" ? SESSION_PATH_RE.exec(path)?.[1] : undefined;
+  const sessionAddress = method === "DELETE" ? DIRECT_SESSION_PATH_RE.exec(path)?.[1] : undefined;
   if (sessionAddress !== undefined) {
     await handleCloseSession(req, res, sessionAddress, deps);
     return;
@@ -359,23 +351,12 @@ async function answerPoll(
     if (answer === null) throw error;
     if (!isAbortRejection(error, abort)) {
       logger.warn(
-        { err: loggableRejection(error) },
+        { err: loggableError(error) },
         "direct feed: a poll's read failed as it was aborted",
       );
     }
     return answer;
   }
-}
-
-/**
- * What a log line may record of a poll's rejection: a statement failure's
- * reduction, or else the error's class. Its message may quote an entry or an
- * address.
- */
-function loggableRejection(error: unknown): unknown {
-  const reduced = loggableDbError(error);
-  if (reduced !== error) return reduced;
-  return { name: error instanceof Error ? error.name : typeof error };
 }
 
 /** Nothing once the client is gone, the empty page once the server shuts down, else null. */

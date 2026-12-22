@@ -1,10 +1,13 @@
 import { InngestTestEngine } from "@inngest/test";
+import { StepError, serializeError } from "inngest";
+import { errors as internals } from "inngest/internals";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { inngest } from "../../inngest/client.js";
 import { conversationTurnConcurrency } from "../../inngest/concurrency.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import { pipelineStageDue, responseReady } from "../../inngest/events.js";
+import { failedStatement } from "../../test/database-error.js";
 import {
   directStep,
   fakeRunInTx,
@@ -13,6 +16,7 @@ import {
   spyOnInngestSend,
   turnFixture,
 } from "../../test/factories.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import type { AgentStore } from "../store/index.js";
 import type { AgenticStageOutcome } from "./run-agentic-stage.js";
 import { createPipelineStageRunner } from "./stage-runner.js";
@@ -442,6 +446,30 @@ describe("createPipelineStageRunner", () => {
       "conv-1",
       '❌ The pipeline run failed at stage "draft" and has stopped.',
     );
+  });
+
+  it("onFailure logs the error without the text Inngest kept of a failed statement", async () => {
+    const errors = captureLogLines("error");
+    const { fn, runStore } = harness();
+    runStore.failRunAt.mockResolvedValue({ kind: "not_found" });
+    const stepError = new StepError(
+      "advance-run",
+      serializeError(failedStatement(["PLANTED-TEXT"], "23505")),
+    );
+
+    await invokeInngestOnFailure<FailureCtx>(fn, {
+      event: { data: { event: { data: { runId: RUN_ID, stageIndex: 0, iteration: 0 } } } },
+      error: internals.deserializeError(serializeError(stepError)),
+      step: { run: (_id, body) => body() },
+    });
+
+    expect(errors()).toEqual([
+      expect.objectContaining({
+        msg: "pipeline stage failed after retries",
+        err: expect.objectContaining({ name: expect.any(String) }),
+      }),
+    ]);
+    expect(JSON.stringify(errors())).not.toContain("PLANTED");
   });
 
   it("onFailure still tells the conversation when its failure had already committed", async () => {

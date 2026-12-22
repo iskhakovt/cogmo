@@ -23,6 +23,7 @@ import type {
 import { sumUsage, ZERO_USAGE } from "../llm/usage.js";
 import { canonicalJson, sha256 } from "../util/canonical-json.js";
 import { failSpan } from "../util/fail-span.js";
+import { loggableError } from "../util/loggable-error.js";
 import {
   closeIteration,
   decideIteration,
@@ -525,7 +526,7 @@ async function runOne(
         // Class D counts no progress. Also catches the failure a durable
         // `stepRun` re-throws on replay.
         const message = err instanceof Error ? err.message : String(err);
-        log.error({ err, tool: block.name }, "tool handler threw");
+        log.error({ err: loggableError(err), tool: block.name }, "tool handler threw");
         failSpan(span, err);
         span.setAttribute("cogmo.tool.error", true);
         return {

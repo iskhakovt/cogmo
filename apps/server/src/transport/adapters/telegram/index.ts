@@ -1,7 +1,8 @@
-import { Bot } from "grammy";
+import { Bot, type Context } from "grammy";
 import { z } from "zod";
 import { loadCodingProgressSnapshot } from "../../../agent/coding/progress-snapshot.js";
 import { logger, maskInLogs } from "../../../logger.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import type { AdapterDeps, AdapterModule, AdapterSetupResult } from "../../adapter-module.js";
 import { TelegramAdapter } from "./adapter.js";
 import { registerCallbackQueries } from "./callback-routes.js";
@@ -27,6 +28,12 @@ const TelegramCredentialsSchema = z.object({
   /** A self-hosted Bot API server; Telegram's own when absent or empty. */
   apiRoot: z.string().optional(),
 });
+
+/** An update's id and kind, the field Telegram names its content by. The content stays out of the log. */
+function updateFields(update: Context["update"]): { updateId: number; updateKind?: string } {
+  const kind = Object.keys(update).find((key) => key !== "update_id");
+  return { updateId: update.update_id, ...(kind !== undefined && { updateKind: kind }) };
+}
 
 export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   const { credentials, transport, attachments, boundary } = deps;
@@ -78,7 +85,10 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   });
 
   bot.catch((err) => {
-    logger.error({ err: err.error, ctx: err.ctx?.update }, "telegram bot error");
+    logger.error(
+      { err: loggableError(err.error), ...updateFields(err.ctx.update) },
+      "telegram bot error",
+    );
   });
 
   await publishCommandMenu(bot.api);

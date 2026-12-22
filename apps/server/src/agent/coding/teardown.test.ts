@@ -18,6 +18,8 @@ import { type GitHubIdentity, serializeGitHubIdentity } from "../../secrets/gith
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { codingRepoRow, type FakeExecScript, fakeExecHandle } from "../../test/coding-fixtures.js";
+import { failedStatement } from "../../test/database-error.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { safeTeardownWorktree, teardownWorktree } from "./teardown.js";
 import { allocateWorktree } from "./worktree.js";
 
@@ -503,6 +505,35 @@ describe("teardownWorktree", () => {
     });
     expect(calls).not.toContain("create:askpass");
     expect(existsSync(join(worktreePath, "in-progress.ts"))).toBe(true);
+  });
+
+  it("logs a reap that failed in the database without the statement's text", async () => {
+    const warnings = captureLogLines("warn");
+    const infos = captureLogLines("info");
+    const taskId = uniqueTaskId();
+    const { worktreePath } = await allocatedWorktree(taskId);
+    writeFileSync(join(worktreePath, "in-progress.ts"), "// claude was here\n");
+    const { sandbox } = salvageSandbox(DIRTY_SCRIPT);
+    vi.mocked(sandbox.deleteByTaskId)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(failedStatement(["PLANTED-PARAM"], "57014"));
+
+    await teardown(sandbox, { taskId, worktreePath, identity: IDENTITY });
+
+    expect(warnings()).toContainEqual(
+      expect.objectContaining({
+        msg: "teardown: reaping the task's containers failed",
+        taskId,
+        err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+      }),
+    );
+    expect(infos()).toContainEqual(
+      expect.objectContaining({
+        msg: "teardown: done",
+        result: { kind: "salvage_reap_failed_kept", reason: "DrizzleQueryError (57014)" },
+      }),
+    );
+    expect(JSON.stringify([warnings(), infos()])).not.toContain("PLANTED");
   });
 
   it("keeps the worktree when the push container cannot be reaped", async () => {

@@ -4,7 +4,9 @@ import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../../sandbox/index.js";
 import { fakeExecHandle } from "../../test/coding-fixtures.js";
+import { failedStatement } from "../../test/database-error.js";
 import { sendingGate } from "../../test/factories.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import type { CtxHandler } from "../dispatcher.js";
 import {
   type DispatchGate,
@@ -258,6 +260,57 @@ describe("ContainerSkillWorker", () => {
     // Session must be cleaned up so the container doesn't leak when the
     // supervisor process couldn't even start.
     expect(bundle.sandbox.delete).toHaveBeenCalled();
+  });
+
+  describe("a session delete that failed in the database", () => {
+    const failed = failedStatement(["PLANTED-PARAM"], "57014");
+
+    async function expectLogged(msg: string, run: (b: FakeSandboxBundle) => Promise<unknown>) {
+      const warnings = captureLogLines("warn");
+      const bundle = buildFakeSandbox();
+      vi.mocked(bundle.sandbox.delete).mockRejectedValue(failed);
+
+      await run(bundle);
+
+      expect(warnings()).toContainEqual(
+        expect.objectContaining({
+          msg,
+          err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+        }),
+      );
+      expect(JSON.stringify(warnings())).not.toContain("PLANTED");
+    }
+
+    const create = (bundle: FakeSandboxBundle) =>
+      ContainerSkillWorker.create({
+        workerId: "w-delete",
+        sandbox: bundle.sandbox,
+        image: "python:3.14-slim",
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+
+    it("is logged without the statement's text after an exec that failed", async () => {
+      await expectLogged("session.delete failed while cleaning up after failed exec", (bundle) => {
+        vi.mocked(bundle.session.execStreaming).mockRejectedValueOnce(new Error("exec failed"));
+        return expect(create(bundle)).rejects.toThrow("exec failed");
+      });
+    });
+
+    it("is logged without the statement's text after a refused supervisor", async () => {
+      await expectLogged(
+        "session.delete failed while cleaning up after a refused supervisor",
+        (bundle) => {
+          bundle.stdout.write(taskResultLine("t-early", null));
+          return expect(create(bundle)).rejects.toThrow();
+        },
+      );
+    });
+
+    it("is logged without the statement's text on dispose", async () => {
+      await expectLogged("worker dispose: sandbox.delete failed", async (bundle) =>
+        (await create(bundle)).dispose(),
+      );
+    });
   });
 
   describe("supervisor handshake", () => {

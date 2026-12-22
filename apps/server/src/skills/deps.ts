@@ -10,6 +10,7 @@ import {
   type SessionSandbox,
 } from "../sandbox/index.js";
 import { abortable } from "../util/abortable.js";
+import { loggableError } from "../util/loggable-error.js";
 import { readSkillFile, type SkillsRepo } from "./skill-files.js";
 
 const log = logger.child({ component: "skills.deps" });
@@ -301,10 +302,7 @@ export function makeSandboxLockfileCompiler(
         // race its teardown. Resolves at once for an exec that exited.
         await started?.dispose().catch(() => {});
         await opts.sandbox.delete(session).catch((e: unknown) => {
-          log.warn(
-            { taskId, err: e instanceof Error ? e.message : String(e) },
-            "lockfile compile: sandbox.delete failed",
-          );
+          log.warn({ taskId, err: loggableError(e) }, "lockfile compile: sandbox.delete failed");
         });
       }
     },
