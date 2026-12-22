@@ -17,23 +17,29 @@ export interface DeployOutcome {
 
 /**
  * A deploy as its row stands, with the facts of its version's manifest; null
- * once it is denied, or for a rollback's row, which have no message. Register
- * read the manifest and committed the row before it returned the id, so a row
- * or a manifest that doesn't read throws.
+ * when it has no message: a denied deploy, a rollback's row, and a live one
+ * that is no longer the skill's current deploy, whose Disable would turn off
+ * another version. Register read the manifest and committed the row before it
+ * returned the id, so a row or a manifest that doesn't read throws.
  */
 export async function loadDeployOutcome(
   deps: Pick<DeployDeps, "store" | "runInTx" | "skillsRepo">,
   deployId: string,
 ): Promise<DeployOutcome | null> {
   const repo = requireRepo(deps, "loadDeployOutcome");
-  const { deploy, skill } = await deps.runInTx(async (tx) => {
+  const { deploy, skill, currentId } = await deps.runInTx(async (tx) => {
     const row = await deps.store.getDeployById(tx, deployId);
-    return { deploy: row, skill: row && (await deps.store.getSkillById(tx, row.skillId)) };
+    return {
+      deploy: row,
+      skill: row && (await deps.store.getSkillById(tx, row.skillId)),
+      currentId: row && (await deps.store.getCurrentDeployId(tx, row.skillId)),
+    };
   });
   if (!deploy || !skill) throw new Error(`skill deploy ${deployId} has no row or no skill`);
   return match(deploy.status)
     .returnType<Promise<DeployOutcome | null>>()
     .with("live", "pending_approval", async (status) => {
+      if (status === "live" && currentId !== deploy.id) return null;
       const source = await readSkillSource(repo, skill.name, deploy.gitSha);
       if (source.isErr()) {
         throw new Error(`skill deploy ${deployId}'s source does not read: ${source.error.kind}`);

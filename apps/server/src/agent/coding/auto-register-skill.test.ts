@@ -345,8 +345,8 @@ describe("autoRegisterSkill", () => {
     const ERROR = "schema: PLANTED-ERROR";
 
     /** A task on a conversation, or none, whose register rejects `PLANTED-NAME`. */
-    async function rejected(postRejection: PostRejection, conversation = true) {
-      const conversationId = conversation ? await seedConversation() : undefined;
+    async function rejected(conversation: "seeded" | "none", postRejection: PostRejection) {
+      const conversationId = conversation === "seeded" ? await seedConversation() : undefined;
       const { taskId, branch } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME, {
         ...(conversationId !== undefined && { conversationId }),
       });
@@ -381,7 +381,7 @@ describe("autoRegisterSkill", () => {
 
     it("is posted with its errors, and neither emitted nor returned", async () => {
       const postRejection = vi.fn<PostRejection>();
-      const { run, taskId, conversationId, publisher } = await rejected(postRejection);
+      const { run, taskId, conversationId, publisher } = await rejected("seeded", postRejection);
 
       expect(await run()).toEqual(REJECTED);
 
@@ -401,7 +401,7 @@ describe("autoRegisterSkill", () => {
 
     it("is posted nowhere for a task with no conversation", async () => {
       const postRejection = vi.fn<PostRejection>();
-      const { run } = await rejected(postRejection, false);
+      const { run } = await rejected("none", postRejection);
 
       expect(await run()).toEqual(REJECTED);
       expect(postRejection).not.toHaveBeenCalled();
@@ -409,7 +409,7 @@ describe("autoRegisterSkill", () => {
 
     it("stands when its post throws, logged by the error's class and the task", async () => {
       const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
-      const { run, taskId, skillRunner } = await rejected(async () => {
+      const { run, taskId, skillRunner } = await rejected("seeded", async () => {
         throw new TypeError(`cannot send ${ERROR}`);
       });
 
@@ -431,7 +431,7 @@ describe("autoRegisterSkill", () => {
     it("stands when its post hangs, a minute later", async () => {
       const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
       const posting = Promise.withResolvers<void>();
-      const { run, taskId } = await rejected(() => {
+      const { run, taskId } = await rejected("seeded", () => {
         // From here on, so git and the database run in real time.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         posting.resolve();

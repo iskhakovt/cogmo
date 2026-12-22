@@ -4,9 +4,10 @@
  * `post_skill_deploy_outcome` action of the session's channel
  * (design/transport/adapters.md → Channel actions). The deploy's row and
  * manifest are read inside the activity, so neither the skill's name nor its
- * facts reach history, and the row's status decides the message: a pending
- * deploy approved in between posts as live, a denied one not at all. Tried
- * once: a retry could post it twice, and `/skills` lists the deploy.
+ * facts reach history, and the rows decide the message: a pending deploy
+ * approved in between posts as live, and a denied one, or a live one the
+ * skill no longer runs, not at all. Tried once: a retry could post it twice,
+ * and `/skills` lists the deploy.
  */
 
 import type { SkillsDeployOutcomeData } from "../inngest/events.js";

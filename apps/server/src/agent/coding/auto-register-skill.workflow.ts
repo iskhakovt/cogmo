@@ -10,7 +10,8 @@ import type { AutoRegisterResult } from "./auto-register-skill.js";
 import type { CodingLeafActivities } from "./leaf-activities.js";
 
 const { autoRegisterSkill } = proxyActivities<CodingLeafActivities>({
-  // Register's own deadline (`REGISTER_TIMEOUT_MS`, 300 s) plus the fetch before it.
+  // The fetch, register's own deadline (`REGISTER_TIMEOUT_MS`, 300 s), and up
+  // to a minute's wait on a rejection's post.
   startToCloseTimeout: "10 minutes",
   retry: { maximumAttempts: 1 },
 });

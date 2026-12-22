@@ -93,6 +93,11 @@ describe("the message text", () => {
     );
   });
 
+  it("live once approved: the schedule runs as the approver", async () => {
+    const approved = { ...deployed("live", FULL_FACTS), riskTier: "approve" as const };
+    expect(await textOf(approved)).toContain("Schedule: 0 9 * * * — runs as whoever approved it");
+  });
+
   it("live, update: names both shas", async () => {
     const text = await textOf(deployed("live", { priorGitSha: "abc1234abc1234" }));
     expect(text.split("\n")[0]).toBe("✅ Skill briefing updated abc1234 → def5678");

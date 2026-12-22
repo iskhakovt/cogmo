@@ -671,7 +671,7 @@ export function buildCodingTaskFailedEvent(data: z.infer<typeof codingTaskFailed
  * (design/coding-delegation.md → Skills-repo pre-submit → Announcing).
  * `coding-failure-notice` posts it to every active session on
  * `conversationId` as a coding-task failure, so a `skills/deploy/outcome`
- * stays a register result alone. It reads the failure's detail and the pushed
+ * stays a register's deploy alone. It reads the failure's detail and the pushed
  * branch from the task row, so neither is in the event.
  */
 export const codingTaskFailureNotice = eventType("coding/task/failure-notice", {

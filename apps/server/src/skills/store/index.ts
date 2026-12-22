@@ -593,6 +593,12 @@ export interface SkillStore {
    */
   executeRollback(tx: Transaction, params: ExecuteRollbackParams): Promise<ExecuteRollbackResult>;
   /**
+   * The deploy whose version the skill runs: the newest `live` or
+   * `rolled_back` row, by when it resolved, at the skills row's sha. Null
+   * while the skill is disabled, and for a sha that never went live.
+   */
+  getCurrentDeployId(tx: Transaction, skillId: string): Promise<string | null>;
+  /**
    * The target a `rolled_back` row of skill `name` at `gitSha` restored, or
    * null when no such row exists: a rollback to a restoring commit restores
    * that commit's own target.
@@ -1378,6 +1384,26 @@ export class DrizzleSkillStore implements SkillStore {
   async getDeployById(tx: Transaction, id: string): Promise<SkillDeployRow | undefined> {
     const rows = await tx.select().from(skillDeploys).where(eq(skillDeploys.id, id)).limit(1);
     return rows[0];
+  }
+
+  async getCurrentDeployId(tx: Transaction, skillId: string): Promise<string | null> {
+    const rows = await tx
+      .select({ id: skillDeploys.id })
+      .from(skillDeploys)
+      .innerJoin(
+        skills,
+        and(eq(skills.id, skillDeploys.skillId), eq(skills.gitSha, skillDeploys.gitSha)),
+      )
+      .where(
+        and(
+          eq(skills.id, skillId),
+          eq(skills.disabled, false),
+          inArray(skillDeploys.status, ["live", "rolled_back"]),
+        ),
+      )
+      .orderBy(desc(skillDeploys.resolvedAt), desc(skillDeploys.id))
+      .limit(1);
+    return rows[0]?.id ?? null;
   }
 
   async liveDeploySchemas(

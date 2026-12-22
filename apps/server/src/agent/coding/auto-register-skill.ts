@@ -87,7 +87,7 @@ export type AutoRegisterSkipReason =
 /**
  * What a register attempt did, as ids and enums: it is the workflow's result,
  * in history. The register's names, description and errors stay in its deploy
- * row, the worker's log and the message it posts.
+ * row, the worker's log and the message posted.
  */
 export type AutoRegisterResult =
   | { kind: "skipped"; reason: AutoRegisterSkipReason }
@@ -204,18 +204,21 @@ export async function autoRegisterSkill(
   // A task with no conversation (an automated trigger) has nowhere to post
   // the outcome; `/skills` lists the deploy.
   if (conversationId !== null) {
-    if (result.status === "rejected") {
-      // No model relays it on this path.
-      await postRejection(deps, {
-        conversationId,
-        taskId: args.taskId,
-        skillName: result.name,
-        gitSha: result.gitSha,
-        errors: result.errors,
-      });
-    } else {
-      await announceDeployOutcome({ publisher: deps.publisher }, { result, conversationId });
-    }
+    await match(result)
+      // No model relays a rejection on this path.
+      .with({ status: "rejected" }, ({ name, gitSha, errors }) =>
+        postRejection(deps, {
+          conversationId,
+          taskId: args.taskId,
+          skillName: name,
+          gitSha,
+          errors,
+        }),
+      )
+      .with({ status: P.union("live", "pending_approval", "no_op") }, (deployed) =>
+        announceDeployOutcome({ publisher: deps.publisher }, { result: deployed, conversationId }),
+      )
+      .exhaustive();
   }
   return match(result)
     .with({ status: P.union("live", "pending_approval") }, ({ status, skillId, deployId }) => ({

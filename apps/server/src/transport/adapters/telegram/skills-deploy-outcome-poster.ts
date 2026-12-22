@@ -60,7 +60,12 @@ function deployOutcomeText(outcome: SkillDeployOutcome): string {
         headline,
         live.facts.description,
         "",
-        ...factLines(live, "whoever registered it"),
+        // Only an approval puts an `approve` deploy live, and its schedule
+        // then runs as the approver.
+        ...factLines(
+          live,
+          live.riskTier === "approve" ? "whoever approved it" : "whoever registered it",
+        ),
       ].join("\n");
     })
     .with({ status: "pending_approval" }, (pending) => {
@@ -159,8 +164,8 @@ function outcomeIds(outcome: SkillDeployOutcome): { deployId: string } | { taskI
  * The Telegram adapter's `post_skill_deploy_outcome` action: the outcome,
  * posted to the session's chat, with Disable on a live deploy and Approve /
  * Deny on a pending one. A failed send is logged and returns `post_failed`,
- * never a throw: `/skills` names every skill and its pending deploy, which
- * the CLI approves (`cogmo skills approve <id>`).
+ * never a throw: `/skills` lists a deploy, and the CLI approves a pending one
+ * (`cogmo skills approve <id>`). A rejection is listed nowhere.
  */
 export async function postSkillDeployOutcome(args: {
   action: PostSkillDeployOutcome;
