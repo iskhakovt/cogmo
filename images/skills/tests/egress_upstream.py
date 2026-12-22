@@ -18,7 +18,10 @@ class Upstream:
         self._listener.bind(self.path)
         self._listener.listen()
 
-    def accept(self, timeout: float = 5) -> socket.socket:
+    def accept(self) -> socket.socket:
+        return self.accept_within(5)
+
+    def accept_within(self, timeout: float) -> socket.socket:
         self._listener.settimeout(timeout)
         connection, _ = self._listener.accept()
         connection.settimeout(5)

@@ -1,0 +1,1 @@
+The skills image carries a bridge that pipes `127.0.0.1:3128` to a session's egress socket. A worker's supervisor starts it where that socket is mounted, which no session has yet, and has it drop every connection between tasks. The supervisor protocol is version 8, so a skills image older than this release is refused at the worker's handshake.

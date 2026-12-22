@@ -20,8 +20,8 @@ from cogmo_skills_runtime.bridge import EGRESS_BRIDGE_PORT
 from .egress_upstream import Upstream, free_port, read_to_eof
 
 
-def _connect(port: int, host: str = "127.0.0.1") -> socket.socket:
-    return socket.create_connection((host, port), timeout=5)
+def _connect(port: int) -> socket.socket:
+    return socket.create_connection(("127.0.0.1", port), timeout=5)
 
 
 def _await_listening(port: int) -> None:
@@ -155,7 +155,7 @@ def test_closes_a_connection_past_the_cap_until_one_ends(bridge: _Bridge, upstre
             with bridge.connect() as third:
                 assert third.recv(1) == b""
             with pytest.raises(TimeoutError):
-                upstream.accept(0.2)
+                upstream.accept_within(0.2)
             second.close()
             for proxy in (first_proxy, second_proxy):
                 proxy.close()
@@ -164,7 +164,7 @@ def test_closes_a_connection_past_the_cap_until_one_ends(bridge: _Bridge, upstre
         while served != b"y" and time.monotonic() < deadline:
             with bridge.connect() as later:
                 try:
-                    with upstream.accept(0.2) as proxy:
+                    with upstream.accept_within(0.2) as proxy:
                         proxy.sendall(b"y")
                         served = later.recv(1)
                 except TimeoutError:
@@ -193,7 +193,7 @@ def test_closes_the_client_and_lives_on_with_no_proxy_behind_the_socket(bridge: 
 
 def test_listens_on_127_0_0_1_alone(bridge: _Bridge) -> None:
     with pytest.raises(ConnectionRefusedError):
-        _connect(bridge.port, "127.0.0.2")
+        socket.create_connection(("127.0.0.2", bridge.port), timeout=5)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root holds CAP_SYS_PTRACE, which bypasses dumpability")
