@@ -32,6 +32,8 @@ const AVAILABLE_TOOLS = [
   "web_search",
   "read_file",
   "write_file",
+  "delegate_coding",
+  "schedule_task",
   "generate_image",
 ];
 
