@@ -2,6 +2,7 @@ import { Resolver } from "node:dns/promises";
 import { once } from "node:events";
 import { type AddressInfo, connect, createServer, type Server, Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { everyLimits } from "../../test/egress-limits.js";
 import { type PinTunnel, type PinTunnelOptions, startPinTunnel } from "./pin-tunnel.js";
 
 const LOCAL = "127.0.0.1";
@@ -28,7 +29,7 @@ async function upstream(
 
 async function tunnel(over: Partial<PinTunnelOptions> = {}): Promise<PinTunnel> {
   const started = await startPinTunnel({
-    limits: { run: { responseBytes: 1_000, connectionMs: 2_000 } },
+    limits: everyLimits({ responseBytes: 1_000, connectionMs: 2_000 }),
     dnsTimeoutMs: 200,
     connectTimeoutMs: 200,
     resolve: async () => [LOCAL],
@@ -136,7 +137,7 @@ describe("the pin tunnel", () => {
     const resolve = vi.fn(async () => [LOCAL]);
     // Without `isBlocked`, so the guard is the production one.
     const t = await startPinTunnel({
-      limits: { run: { responseBytes: 1_000, connectionMs: 2_000 } },
+      limits: everyLimits({ responseBytes: 1_000, connectionMs: 2_000 }),
       dnsTimeoutMs: 200,
       connectTimeoutMs: 200,
       resolve,
@@ -194,7 +195,7 @@ describe("the pin tunnel", () => {
     const cancel = vi.spyOn(Resolver.prototype, "cancel");
     // Without `resolve`, so the resolver is the production one.
     const t = await startPinTunnel({
-      limits: { run: { responseBytes: 1_000, connectionMs: 2_000 } },
+      limits: everyLimits({ responseBytes: 1_000, connectionMs: 2_000 }),
       dnsTimeoutMs: 50,
       connectTimeoutMs: 200,
       isBlocked: (address) => address !== LOCAL,
@@ -276,7 +277,7 @@ describe("the pin tunnel", () => {
 
   it("resets a connection at its time limit", async () => {
     const { port } = await upstream(() => undefined);
-    const t = await tunnel({ limits: { run: { responseBytes: 1_000, connectionMs: 100 } } });
+    const t = await tunnel({ limits: everyLimits({ responseBytes: 1_000, connectionMs: 100 }) });
     const ticket = t.issue("run");
     const got = await connectVia(ticket.proxyUrl, `api.test:${port}`);
 

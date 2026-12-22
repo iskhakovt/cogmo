@@ -4,6 +4,8 @@ import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import type { ResourceLimits, SandboxClient } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { loggableError } from "../../util/loggable-error.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
 import type { Death } from "../worker-state.js";
 import {
   emptyPool,
@@ -37,6 +39,12 @@ export interface ContainerWorkerPoolOptions {
    * into its container overlay FS (and loses them on recycle).
    */
   depsCacheVolumeName?: string;
+  /**
+   * Every worker's one way out; without it they have the bridge network. A
+   * worker that doesn't trust the active CA generation is replaced when a
+   * task has leased it.
+   */
+  egress?: ContainerEgress;
 
   /**
    * Always-warm worker count. ≥ 1 keeps interactive latency at the steady
@@ -85,6 +93,7 @@ export interface ContainerWorkerPoolOptions {
     resourceLimits?: Partial<ResourceLimits>;
     expiresAt: Date;
     depsCacheVolumeName?: string;
+    egress?: ContainerEgress;
     /** Aborted when the pool is disposed; the worker dies with it. */
     signal: AbortSignal;
   }) => Promise<WorkerHandle>;
@@ -106,6 +115,8 @@ export interface WorkerHandle {
   readonly workerId: string;
   readonly state: WorkerStatus;
   readonly taskCount: number;
+  /** The CA generation active when the worker was created; null without an egress proxy. */
+  readonly caGeneration: number | null;
   /** Resolves once the worker can run no further task, with who ended it and why. */
   readonly dead: Promise<Death>;
   /** Resolves once the worker is dead and no task holds it: its container can go. */
@@ -172,6 +183,7 @@ export class ContainerWorkerPool {
   #image: string;
   #resourceLimits: Partial<ResourceLimits> | undefined;
   #depsCacheVolumeName: string | undefined;
+  #egress: ContainerEgress | undefined;
   #idleSweepIntervalMs: number;
   #state: PoolState<WorkerHandle, PendingWaiter>;
   /** Spawns under way, each settling once the machine has taken its outcome. */
@@ -192,6 +204,7 @@ export class ContainerWorkerPool {
     this.#image = opts.image;
     this.#resourceLimits = opts.resourceLimits;
     this.#depsCacheVolumeName = opts.depsCacheVolumeName;
+    this.#egress = opts.egress;
     this.#idleSweepIntervalMs = opts.idleSweepIntervalMs;
     this.#state = emptyPool({
       min: opts.min,
@@ -246,34 +259,61 @@ export class ContainerWorkerPool {
    * When no worker can be had (the pool disposed while the task queued, a
    * crash loop, a failed spawn) the task fails as a value, like any other
    * task the sandbox could not run.
+   *
+   * A leased worker that lacks the egress proxy's active CA is retired and
+   * another leased: every TLS connection of the task would fail on it. The
+   * generation is read once the lease is held, since a task can queue across a
+   * rotation. `max` such workers and one more are tried, so only a further
+   * rotation, or workers that come up stale, leave the task without one. When
+   * the generation can't be read, the task fails unsent.
    */
   async invoke(params: InvokeParams): Promise<InvokeResult> {
     if (this.#state.phase === "disposed") {
       throw new Error("ContainerWorkerPool: invoke after dispose");
     }
-    const acquired = await this.#acquire();
-    if (acquired.isErr()) {
-      return {
-        ok: false,
-        errorKind: "runtime_unavailable",
-        error: describeRejection(acquired.error),
-        workerReusable: false,
-      };
+    for (let tried = 0; tried <= this.#state.sizing.max; tried += 1) {
+      const acquired = await this.#acquire();
+      if (acquired.isErr()) {
+        return {
+          ok: false,
+          errorKind: "runtime_unavailable",
+          error: describeRejection(acquired.error),
+          workerReusable: false,
+        };
+      }
+      const worker = acquired.value;
+      // `worker.invoke` returns a task's failures as `ok: false`; it throws only
+      // for its dispatch gate's database failure, or a bug.
+      let returned: TaskReturn = { kind: "threw" };
+      try {
+        const stale = await this.#lacksActiveCa(worker);
+        if (stale.isErr()) {
+          returned = this.#returnOf(worker);
+          return {
+            ok: false,
+            errorKind: "egress_unavailable",
+            error: stale.error,
+            workerReusable: true,
+          };
+        }
+        if (stale.value) {
+          worker.retire();
+          returned = { kind: "dead" };
+          continue;
+        }
+        const result = await worker.invoke(params);
+        returned = this.#returnOf(worker);
+        return result;
+      } finally {
+        this.#feed({ type: "task_returned", worker, returned });
+      }
     }
-    const worker = acquired.value;
-    // `worker.invoke` returns a task's failures as `ok: false`; it throws only
-    // for its dispatch gate's database failure, or a bug.
-    let returned: TaskReturn = { kind: "threw" };
-    try {
-      const result = await worker.invoke(params);
-      returned =
-        worker.state === "busy"
-          ? { kind: "alive", taskCount: worker.taskCount, ageMs: worker.ageMs(this.#now()) }
-          : { kind: "dead" };
-      return result;
-    } finally {
-      this.#feed({ type: "task_returned", worker, returned });
-    }
+    return {
+      ok: false,
+      errorKind: "egress_unavailable",
+      error: "no skills worker trusts the egress proxy's active CA",
+      workerReusable: false,
+    };
   }
 
   /** Snapshot of pool size + state for tests / logs. */
@@ -315,6 +355,35 @@ export class ContainerWorkerPool {
     const { promise, resolve } = Promise.withResolvers<Result<WorkerHandle, Rejection>>();
     this.#feed({ type: "acquire", waiter: { settle: resolve } });
     return promise;
+  }
+
+  /** How a leased worker comes back from a caller that didn't throw. */
+  #returnOf(worker: WorkerHandle): TaskReturn {
+    return worker.state === "busy"
+      ? { kind: "alive", taskCount: worker.taskCount, ageMs: worker.ageMs(this.#now()) }
+      : { kind: "dead" };
+  }
+
+  /**
+   * Whether the worker's CA bundle is older than the generation the proxy may
+   * sign with; errs when that generation can't be read.
+   */
+  async #lacksActiveCa(worker: WorkerHandle): Promise<Result<boolean, string>> {
+    const { workerId, caGeneration } = worker;
+    let active: number | null | undefined;
+    try {
+      active = await this.#egress?.activeCaGeneration();
+    } catch (e) {
+      log.warn({ workerId, err: loggableError(e) }, "reading the egress proxy's active CA failed");
+      return err("the egress proxy's active CA could not be read");
+    }
+    if (active === undefined || active === null) return ok(false);
+    if (caGeneration !== null && caGeneration >= active) return ok(false);
+    log.info(
+      { workerId, trusts: caGeneration, active },
+      "retiring a worker that does not trust the egress proxy's active CA",
+    );
+    return ok(true);
   }
 
   #sweep(): void {
@@ -411,6 +480,7 @@ export class ContainerWorkerPool {
       ...(this.#depsCacheVolumeName !== undefined && {
         depsCacheVolumeName: this.#depsCacheVolumeName,
       }),
+      ...(this.#egress !== undefined && { egress: this.#egress }),
       signal: this.#lifetime.signal,
     });
   }

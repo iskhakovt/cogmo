@@ -1,4 +1,5 @@
 import type { SandboxClient } from "../../sandbox/index.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
 import {
   ContainerWorkerPool,
   type ContainerWorkerPoolOptions,
@@ -27,6 +28,7 @@ export class LazyWarmPool {
   #image: string;
   #depsCacheVolumeName: string | undefined;
   #sizing: WarmPoolSizing | undefined;
+  #egress: ContainerEgress | undefined;
   #pool: ContainerWorkerPool | undefined;
   #poolPromise: Promise<ContainerWorkerPool> | undefined;
   /** Set by `shutdown()`: no pool starts after it, since nothing would dispose it. */
@@ -36,10 +38,12 @@ export class LazyWarmPool {
     image: string;
     depsCacheVolumeName: string | undefined;
     sizing: WarmPoolSizing | undefined;
+    egress: ContainerEgress | undefined;
   }) {
     this.#image = opts.image;
     this.#depsCacheVolumeName = opts.depsCacheVolumeName;
     this.#sizing = opts.sizing;
+    this.#egress = opts.egress;
   }
 
   /**
@@ -63,6 +67,7 @@ export class LazyWarmPool {
           ...(this.#depsCacheVolumeName !== undefined && {
             depsCacheVolumeName: this.#depsCacheVolumeName,
           }),
+          ...(this.#egress !== undefined && { egress: this.#egress }),
           ...this.#sizing,
         });
         this.#pool = pool;

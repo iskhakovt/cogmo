@@ -14,15 +14,9 @@ import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import type { SkillStore, StuckRun, StuckRunCutoffs } from "./store/index.js";
+import { STARTED_RUN_BOUND_MS } from "./wall-clock.js";
 
 const log = logger.child({ component: "skills.runs-sweeper" });
-
-/**
- * How long a run may sit at `started`: past the 60 s worker init and the
- * populate's 180 s (whose own class allows 10 min), and a bound on the
- * pool's queue, which nothing else bounds beyond `max`.
- */
-const STARTED_BOUND_MS = 15 * 60 * 1000;
 
 /** Runs finished per tick; the next tick takes the rest. */
 const SWEEP_BATCH_SIZE = 100;
@@ -64,7 +58,7 @@ export async function sweepStuckRuns(
 ): Promise<SweepSummary> {
   const { now } = args;
   const cutoffs: StuckRunCutoffs = {
-    createdBefore: new Date(now.getTime() - STARTED_BOUND_MS),
+    createdBefore: new Date(now.getTime() - STARTED_RUN_BOUND_MS),
     deadlineBefore: now,
   };
   const stuck = await deps.runInTx((tx) =>
@@ -107,7 +101,7 @@ function sweptMessage(run: StuckRun): string {
     .with(
       "started",
       () =>
-        `swept: no runtime dispatched the run within ${STARTED_BOUND_MS / 60_000} min of its start`,
+        `swept: no runtime dispatched the run within ${STARTED_RUN_BOUND_MS / 60_000} min of its start`,
     )
     .with(
       "dispatched",

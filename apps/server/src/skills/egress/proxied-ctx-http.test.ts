@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { generateCACertificate } from "mockttp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { everyLimits } from "../../test/egress-limits.js";
 import { type CtxHttpAnswer, type CtxHttpRequest, MAX_HTTP_RESPONSE_BYTES } from "../ctx-http.js";
 import type { EgressAudit } from "./audit.js";
 import { mintEgressCredential } from "./credential.js";
@@ -129,12 +130,13 @@ beforeAll(async () => {
               "private.test",
               "gone.test",
             ],
+            limits: "run",
             shadow: world.shadow,
           }
         : { kind: "revoked", subject },
     gate: { connections: 20, connectionsPerCredential: 4, unauthenticatedMs: 2_000 },
     tunnel: {
-      limits: { run: { responseBytes: 6 * 1024 * 1024, connectionMs: 20_000 } },
+      limits: everyLimits({ responseBytes: 6 * 1024 * 1024, connectionMs: 20_000 }),
       dnsTimeoutMs: 1_000,
       connectTimeoutMs: 1_000,
       resolve: async (host) =>

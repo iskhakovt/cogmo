@@ -550,7 +550,9 @@ describe("skillsCli", () => {
       expect(out).not.toContain("quiet");
       expect(out).toContain("2 checked, 1 with findings, 0 unreadable");
       expect(out).toMatch(/hosts built at run time and what a dependency does are not seen/);
-      expect(out).toMatch(/not in force yet/);
+      expect(out).toMatch(
+        /Where COGMO_SKILLS_EGRESS_DIR is set, the egress proxy is the only way out/,
+      );
       expect(errors).toBe("");
     });
 

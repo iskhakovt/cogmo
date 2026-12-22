@@ -24,6 +24,7 @@ import {
   RUNTIME_PYTHON,
   readLockfileAtSha,
 } from "./deps.js";
+import { egressMask } from "./egress/credential.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 
 import type { SkillsRepo } from "./skill-files.js";
@@ -813,6 +814,48 @@ describe("ensureVenvPopulated", () => {
     if (!result.isErr()) return;
     expect(result.error.kind).toBe("populate_failed");
     expect(result.error.message).toMatch(/hash mismatch/);
+  });
+
+  describe("with a way out", () => {
+    const credential = "populate.the-credential";
+    const failure = new Error(`exec failed: HTTPS_PROXY=${credential}`);
+
+    it.each<[string, (exec: FakeExec) => void]>([
+      [
+        "the exec does not start",
+        () => {
+          throw failure;
+        },
+      ],
+      ["wait() rejects", (exec) => setImmediate(() => exec.waitReject(failure))],
+      [
+        "a stream fails",
+        (exec) =>
+          setImmediate(() => {
+            exec.stderrSource.emit("error", failure);
+            exec.waitResolve(0);
+          }),
+      ],
+    ])("masks its credential in the message when %s", async (_name, fail) => {
+      const exec = makeFakeExec();
+      const session = mock<SandboxSession>();
+      session.execStreaming.mockImplementation(async () => {
+        fail(exec);
+        return exec.handle;
+      });
+
+      const result = await ensureVenvPopulated({
+        session,
+        lockfileHash: "abc123",
+        lockfileContents: "httpx==0.27.0\n",
+        workerId: "worker-1",
+        egress: { proxyEnv: {}, mask: egressMask(credential) },
+      });
+
+      const { kind, message } = result._unsafeUnwrapErr();
+      expect(kind).toBe("transport_failed");
+      expect(message).toContain("exec failed: HTTPS_PROXY=[egress credential]");
+    });
   });
 
   it("returns transport_failed when wait() rejects", async () => {

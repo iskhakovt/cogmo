@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { runBootChecks } from "./boot/checks.js";
 import { bootstrapCore } from "./boot/core.js";
+import type { SkillEgress } from "./boot/egress.js";
 import { bootstrapRuntime } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
@@ -78,7 +79,7 @@ describe("bootstrap", () => {
     vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
     vi.mocked(bootstrapSkillRunner).mockResolvedValue({
       skillRunner: mock<SkillRunnerHandle["skillRunner"]>(),
-      egress: { run: { open: vi.fn(), healthy: vi.fn() }, listen },
+      egress: { run: mock<SkillEgress["run"]>(), listen },
     });
     vi.mocked(bootstrapRuntime).mockResolvedValue(mock<RuntimeDeps>());
 
@@ -122,7 +123,7 @@ describe("bootstrap", () => {
     vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
     vi.mocked(bootstrapSkillRunner).mockResolvedValue({
       skillRunner: mock<SkillRunnerHandle["skillRunner"]>(),
-      egress: { run: { open: vi.fn(), healthy: vi.fn() }, listen: () => listener },
+      egress: { run: mock<SkillEgress["run"]>(), listen: () => listener },
     });
     vi.mocked(bootstrapRuntime).mockRejectedValueOnce(failure);
 
