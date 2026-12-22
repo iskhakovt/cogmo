@@ -43,9 +43,7 @@ export interface Session {
 }
 
 export type CloseSessionOutcome =
-  | { kind: "closed" }
-  | { kind: "stale"; status: ChannelSessionStatus }
-  | { kind: "not_found" };
+  { kind: "closed" } | { kind: "stale"; status: ChannelSessionStatus } | { kind: "not_found" };
 
 export interface SwapSessionOutcome {
   /** The new active session, as inserted. */

@@ -16,12 +16,7 @@
  */
 
 export type ProgressPhase =
-  | "planning"
-  | "awaiting_approval"
-  | "executing"
-  | "pending_verify"
-  | "failed"
-  | "cancelled";
+  "planning" | "awaiting_approval" | "executing" | "pending_verify" | "failed" | "cancelled";
 
 export interface ProgressTokenCounter {
   input: number;

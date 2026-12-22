@@ -3,9 +3,7 @@ import { type DependencyList, useEffect, useState } from "react";
 
 /** A one-shot async read: loading, a friendly error message, or the data. */
 export type ResourceState<T> =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; data: T };
+  { status: "loading" } | { status: "error"; message: string } | { status: "ready"; data: T };
 
 /**
  * Run `fetcher` on mount (and when `deps` change), tracking loading/error/ready.

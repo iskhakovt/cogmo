@@ -275,14 +275,7 @@ const SALVAGE_UPLOAD_PACK = [
 
 /** The salvage command that exited non-zero, or the fetched HEAD that moved. */
 type WipSalvageStage =
-  | "status"
-  | "add"
-  | "commit"
-  | "rev-parse"
-  | "rev-list"
-  | "init"
-  | "fetch"
-  | "push";
+  "status" | "add" | "commit" | "rev-parse" | "rev-list" | "init" | "fetch" | "push";
 
 export interface WipCommitParams {
   container: Pick<SandboxSession, "execStreaming">;

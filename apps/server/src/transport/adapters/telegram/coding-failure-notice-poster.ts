@@ -71,8 +71,7 @@ function failureNoticeText(notice: CodingTaskFailureNoticeData): string {
 export type CodingFailureNoticeSendMessage = (chatId: number, text: string) => Promise<unknown>;
 
 export type PostCodingFailureNoticeResult =
-  | { posted: true }
-  | { posted: false; reason: "no_telegram_session" | "send_failed" };
+  { posted: true } | { posted: false; reason: "no_telegram_session" | "send_failed" };
 
 /**
  * Per-channel handler for `coding/task/failure-notice`: posts the notice into

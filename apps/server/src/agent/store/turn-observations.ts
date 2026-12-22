@@ -67,8 +67,7 @@ export interface HeldExtractedTurn {
 
 /** Whether a guarded transition moved the row, or the status it found instead. */
 export type TurnTransition =
-  | { kind: "transitioned" }
-  | { kind: "stale"; status: ObservationStatusValue };
+  { kind: "transitioned" } | { kind: "stale"; status: ObservationStatusValue };
 
 /** A turn-caused failure, as a row records it. */
 export interface TurnFailure {

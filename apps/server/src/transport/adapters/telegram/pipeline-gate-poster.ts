@@ -14,8 +14,7 @@ export type PipelineGateSendMessage = (
 ) => Promise<unknown>;
 
 export type PostPipelineGateKeyboardResult =
-  | { posted: true }
-  | { posted: false; reason: "no_telegram_session" | "send_failed" };
+  { posted: true } | { posted: false; reason: "no_telegram_session" | "send_failed" };
 
 const UNITS: ReadonlyArray<readonly [ms: number, suffix: string]> = [
   [604_800_000, "w"],

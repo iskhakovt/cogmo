@@ -124,8 +124,7 @@ export const MOUNT_SCHEMAS = {
 
 /** A mount with only its type's fields, each of its shape. */
 export type CheckedMount =
-  | z.output<(typeof MOUNT_SCHEMAS)["tmpfs"]>
-  | z.output<(typeof MOUNT_SCHEMAS)["volume"]>;
+  z.output<(typeof MOUNT_SCHEMAS)["tmpfs"]> | z.output<(typeof MOUNT_SCHEMAS)["volume"]>;
 
 /** Every field a mount may carry, of any type. */
 export const MOUNT_FIELD_NAMES: ReadonlyArray<keyof CreateMount> = Mount.keyof().options;

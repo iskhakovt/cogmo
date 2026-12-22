@@ -49,9 +49,7 @@ export interface PrunedRegistry {
 }
 
 type PrunedEntry =
-  | { kind: "kept"; entry: LitellmEntry }
-  | { kind: "no-token-data" }
-  | { kind: "unusable" };
+  { kind: "kept"; entry: LitellmEntry } | { kind: "no-token-data" } | { kind: "unusable" };
 
 /** Fails only when `raw` is not a JSON object; a malformed entry is skipped. */
 export function pruneLitellmRegistry(raw: unknown): Result<PrunedRegistry, string> {

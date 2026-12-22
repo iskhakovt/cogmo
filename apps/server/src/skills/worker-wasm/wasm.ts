@@ -62,8 +62,7 @@ export interface WasmProbe {
  * could not be provided, which the import needs, or the import itself failed.
  */
 export type SkillSchemaImportError =
-  | { kind: "packages"; error: WasmPackagesError }
-  | SchemaImportError;
+  { kind: "packages"; error: WasmPackagesError } | SchemaImportError;
 
 /** The wasm tier's schema import at register (design/skills.md → Contracts). */
 export interface WasmSchemaImporter {

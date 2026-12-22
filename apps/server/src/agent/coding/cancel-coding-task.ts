@@ -10,8 +10,7 @@ export interface CancelCodingTaskDeps {
 }
 
 export type CancelCodingTaskError =
-  | { kind: "already_terminal"; status: CodingTaskStatus }
-  | { kind: "not_found" };
+  { kind: "already_terminal"; status: CodingTaskStatus } | { kind: "not_found" };
 
 /**
  * Cancel a task that has not ended, which frees its repo's admission slot. A

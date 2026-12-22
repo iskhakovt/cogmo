@@ -31,5 +31,4 @@ export type NormalizedImageResult = z.infer<typeof NormalizedImageResultSchema>;
  * reuses, or the provider's refusal.
  */
 export type FinishedOriginal =
-  | { state: "ready"; result: NormalizedImageResult }
-  | { state: "rejected" };
+  { state: "ready"; result: NormalizedImageResult } | { state: "rejected" };

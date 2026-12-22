@@ -62,8 +62,7 @@ export type PassReapedReason = Extract<
  * row is no longer `created`; `status` is what it holds.
  */
 export type SandboxObjectTransitionResult =
-  | { kind: "transitioned" }
-  | { kind: "stale"; status: "reaped" };
+  { kind: "transitioned" } | { kind: "stale"; status: "reaped" };
 
 export interface CogmoInstance {
   id: string;

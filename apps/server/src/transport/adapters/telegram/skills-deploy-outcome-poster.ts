@@ -139,8 +139,7 @@ export type SkillsDeployOutcomeSendMessage = (
 ) => Promise<unknown>;
 
 export type PostSkillsDeployOutcomeResult =
-  | { posted: true }
-  | { posted: false; reason: "no_telegram_session" | "send_failed" };
+  { posted: true } | { posted: false; reason: "no_telegram_session" | "send_failed" };
 
 /**
  * Per-channel handler for `skills/deploy/outcome`: posts the outcome into

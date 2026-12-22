@@ -85,8 +85,7 @@ async function emitTaskFailed(run: CodingRun, failure: TaskFailure): Promise<voi
  * reclaims what it holds instead of reporting a failure.
  */
 export type RecordedFailure =
-  | { kind: "recorded"; failure: TaskFailure }
-  | { kind: "ended"; status: CodingTaskStatus };
+  { kind: "recorded"; failure: TaskFailure } | { kind: "ended"; status: CodingTaskStatus };
 
 /**
  * A failure the run's normal flow observed (a CLI error, a failed verify, a
@@ -135,9 +134,7 @@ export async function recordTaskFailed(
  * moved the task out of `from`.
  */
 export type ConditionalFailure =
-  | { kind: "recorded"; failure: TaskFailure }
-  | { kind: "settled" }
-  | TaskLeft;
+  { kind: "recorded"; failure: TaskFailure } | { kind: "settled" } | TaskLeft;
 
 /**
  * A failure the run's flow reached at one status: a conditional
