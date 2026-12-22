@@ -125,7 +125,7 @@ Claude (and most modern tool-use protocols) can emit multiple `tool_use` blocks 
 
 Reference: `executeToolCalls` in `src/agent/loop.ts`. See `design/decisions.md` for the tradeoff that drove this shape.
 
-### Turn Authority `[proposed]`
+### Turn Authority `[confirmed]`
 
 What a turn's tools may do depends on who started the turn. A user turn acts with the user's authority. A scheduled fire or a pipeline stage runs a prompt saved earlier, often written by the model, with nobody watching. It may not extend itself (schedule, start pipelines), launch unattended work (delegate coding, register skills) or write standing instructions (rules, core memory). Without that limit, injected text in a fire's prompt, or in a page the fire reads, can schedule a recurring prompt that delegates coding and schedules again.
 

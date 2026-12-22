@@ -6,7 +6,12 @@ import type { StreamEvent } from "../../llm/types.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockDeliveryRouter } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { offerEveryTool, preparedTurn, turnPreparation } from "../../test/turn-preparation.js";
+import {
+  makePipelineTurn,
+  offerEveryTool,
+  preparedTurn,
+  turnPreparation,
+} from "../../test/turn-preparation.js";
 import { UNKNOWN_TOOL_RESULT } from "../loop/control.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import type { TurnIterationOutcomeValue } from "../store/schema.js";
@@ -251,6 +256,29 @@ describe("completeIteration", () => {
       degradeReason: "stuck_loop",
     });
   });
+
+  it.each(["scheduled", "pipeline"] as const)(
+    "degrades a %s turn on the third identical refused call",
+    async (source) => {
+      const turnId = await prepared();
+      if (source === "pipeline") await makePipelineTurn(db, turnId);
+      const write = { name: "write", q: "same" } as const;
+      const refused = {
+        kind: "rejected",
+        message: "write isn't available",
+        reason: "needs_user_turn",
+      } as const;
+      await rounds(turnId, 2, write, refused);
+      await awaiting(turnId, 3, [write]);
+      await start(turnId, 3, 0);
+      await settle(turnId, 3, 0, refused);
+
+      expect(await complete(deps().d, turnId, 3, 11, live())).toEqual({
+        kind: "degrade",
+        reason: "stuck_loop",
+      });
+    },
+  );
 
   it("decides Class D from the rows its write reads, a call settled since the first read included", async () => {
     const turnId = await prepared();

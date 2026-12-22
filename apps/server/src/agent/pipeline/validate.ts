@@ -107,7 +107,7 @@ export function validateDefinition(
         if (!ctx.availableTools.some((name) => picomatch.isMatch(name, glob))) {
           issues.push({
             path: at("tools"),
-            message: `tool glob "${glob}" matches no registered tool. Available: ${[...ctx.availableTools].sort().join(", ")}`,
+            message: `tool glob "${glob}" matches no tool a stage may use. Available: ${[...ctx.availableTools].sort().join(", ")}`,
           });
         }
       }

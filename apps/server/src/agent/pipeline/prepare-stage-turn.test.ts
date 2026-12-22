@@ -194,6 +194,24 @@ describe("prepareStageTurn", () => {
     expect(prep.deliveryRouter.prepare).not.toHaveBeenCalled();
   });
 
+  it("tells the model the stage is the turn's source and which of its tools it is refused", async () => {
+    const tools = registry();
+    for (const name of ["read_file", "web_search"]) {
+      tools.register({ ...expectDefined(tools.get(name), name), requires: "user_turn" });
+    }
+    const { deps, turnId } = await openStage([], { tools });
+
+    expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));
+
+    // The stage's allowlist leaves out read_file, so it is not offered and not named.
+    const [context] = await db.select().from(turnContexts);
+    expect(context?.context.authority).toEqual({
+      source: "pipeline",
+      refusedTools: ["web_search"],
+    });
+    expect(context?.rendered).toContain("Refused in this turn: web_search.");
+  });
+
   it("answers a repeat from the stored inputs, with no provider call and no write", async () => {
     const { deps, turnId, prep } = await openStage();
     expectOk(await prepareStageTurn(deps, { turnId, generation: 0 }));
