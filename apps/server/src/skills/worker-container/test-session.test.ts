@@ -9,6 +9,7 @@ import {
 } from "../../test/session-harness.js";
 import { DEFAULT_DEPENDENCY_SESSION_LIMITS } from "../deps.js";
 import { RUNTIME_PYTHON } from "../protocol.js";
+import { asTaskUser, taskIsolation } from "./task-isolation.js";
 import { makeSandboxSkillTests } from "./test-session.js";
 
 const VOLUME = "cogmo-skills-venvs";
@@ -19,7 +20,7 @@ const FILES = {
   "test_skill.py": "def test_a():\n    pass\n",
 };
 /** The runtime interpreter, which `deps.test.ts` pins against the skills image. */
-const TEST_RUNNER = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.skill_tests"];
+const TEST_RUNNER = asTaskUser([RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.skill_tests"]);
 const CODE_GRANT = grantOf({
   class: "verify_code",
   registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
@@ -66,8 +67,9 @@ describe("makeSandboxSkillTests", () => {
       network: "none",
       image: "cogmo-skills:test",
       resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
+      ...taskIsolation(DEFAULT_DEPENDENCY_SESSION_LIMITS.memory_bytes),
     });
-    expect(spec).not.toHaveProperty("depsCacheVolume");
+    expect(spec).not.toHaveProperty("dependencyCache");
     // The suite's 60 s and the runner's 30 s, then the 60 s margin before the reaper may take it.
     const expiry = expectDefined(spec, "spec").expiresAt.getTime() - before;
     expect(expiry).toBeGreaterThanOrEqual(150_000);
@@ -109,8 +111,8 @@ describe("makeSandboxSkillTests", () => {
     const ran = await run(h, { files, lockfile: LOCKFILE });
 
     expect(ran.isOk()).toBe(true);
-    expect(h.specs.map((s) => [s.network, s.depsCacheVolume])).toEqual([
-      ["none", { volumeName: VOLUME }],
+    expect(h.specs.map((s) => [s.network, s.dependencyCache])).toEqual([
+      ["none", { volume: VOLUME, readOnly: true }],
     ]);
     expect(h.execs.map((e) => JSON.parse(e.stdin))).toEqual([
       { files, lockfileHash: LOCKFILE.hash },

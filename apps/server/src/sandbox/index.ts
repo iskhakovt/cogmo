@@ -34,25 +34,29 @@ export interface HomeVolumeSpec {
 }
 
 /**
- * In-container mount point for the container-tier deps cache. The
- * backend mounts {@link DepsCacheVolumeSpec} here; the skills
- * populator + supervisor read/write here. Single source of truth so
- * the two modules don't drift.
+ * In-container mount point of the container tier's venvs. The backend mounts
+ * {@link DependencyCacheSpec} here; the skills populate script writes here
+ * and the task process reads.
  */
 export const DEPS_CACHE_VOLUME_TARGET = "/skill-venvs";
 
 /**
- * Process-wide shared cache volume for container-tier per-lockfile-hash
- * virtualenvs. Mounted read-write at {@link DEPS_CACHE_VOLUME_TARGET}
- * inside the container. Lives across worker recycles + shared across
- * the pool's workers — first task populates a given `<hash>/`; every
- * subsequent task on any worker reads the same `<hash>/.ready` and
- * skips the populate. uv's publish needs the volume's hardlinks and
- * atomic rename.
+ * The volume of the container tier's per-lockfile-hash virtualenvs, mounted
+ * at {@link DEPS_CACHE_VOLUME_TARGET} and shared by every skills session, so
+ * a venv one session installs serves them all. uv's publish needs the
+ * volume's hardlinks and atomic rename.
  */
-export interface DepsCacheVolumeSpec {
-  /** Named Docker volume; created on demand by the backend. */
-  volumeName: string;
+export interface DependencyCacheSpec {
+  /**
+   * Named Docker volume. The backend creates a missing one with
+   * `SKILLS_VENVS_VOLUME_LABEL`.
+   */
+  volume: string;
+  /**
+   * False only for a session that runs no skill code: a populate session, or
+   * the reaper's (design/skills.md → Populate → Populate session).
+   */
+  readOnly: boolean;
 }
 
 /** Per-task askpass secrets directory. Backend bind-mounts read-only. */
@@ -136,14 +140,8 @@ export interface SessionSpec {
    * surviving the task.
    */
   homeVolume?: HomeVolumeSpec;
-  /**
-   * Shared persistent venv cache for container skills. Mounted at
-   * `/skill-venvs` inside the container. Same volume passed to every
-   * worker in the pool, so cross-worker venv reuse works automatically
-   * without coordination beyond the populator's `.ready` marker and
-   * rename atomicity. Omit on non-skills sandbox sessions.
-   */
-  depsCacheVolume?: DepsCacheVolumeSpec;
+  /** The skills venvs. Absent, the session mounts no venv volume. */
+  dependencyCache?: DependencyCacheSpec;
   askpass?: AskpassSpec;
   /**
    * Process-level env injected at container create time. Used today by
