@@ -42,7 +42,7 @@ export async function withRegisterEgress<T, E>(
   }
   const started = await startRegisterSession(deps, tip);
   if (started.isErr()) return err(unavailable(started.error));
-  const registerSessionId = started.value;
+  const { registerSessionId, began } = started.value;
   let subject: RegisterEgressSubject = { class: "verify_install", registerSessionId };
   try {
     const checked = await checks({
@@ -56,7 +56,7 @@ export async function withRegisterEgress<T, E>(
       },
     });
     if (checked.isOk()) return checked;
-    const down = await registerEgressDown(deps, subject);
+    const down = await registerEgressDown(deps, began, subject);
     return down === null ? checked : err(unavailable(down));
   } finally {
     await endRegisterSession(deps, registerSessionId);

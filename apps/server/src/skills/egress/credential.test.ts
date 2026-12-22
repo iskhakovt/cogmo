@@ -185,6 +185,50 @@ describe("egressMask, on text", () => {
     }
   });
 
+  it.each([
+    ["as it is", (text: string) => text],
+    ["percent-encoded", everyCharacter],
+    ["percent-encoded twice", (text: string) => encodeURIComponent(everyCharacter(text))],
+  ])(
+    "leaves no part of a form, %s, that holds its MAC when a text is cut inside it",
+    (_name, encode) => {
+      for (const own of ["run", "verify_install", "verify_code"] as const) {
+        const credential = mintEgressCredential(
+          KEY,
+          own === "run" ? { class: own, runId: RUN } : { class: own, registerSessionId: RUN },
+        );
+        const hidden = egressMask(credential);
+        const claim = credential.slice(0, credential.lastIndexOf(".") + 1);
+        const written = [
+          [credential, claim.length] as const,
+          [new URL(proxyUrl(credential, 3128)).password, 15] as const,
+          [proxyAuthorization(credential).slice("Basic ".length), 15] as const,
+        ];
+        for (const [plain, open] of written) {
+          const form = encode(plain);
+          const width = form.length / plain.length;
+          for (let at = 1; at < form.length; at += 1) {
+            const start = form.slice(0, at);
+            for (const mark of ["", "…"]) {
+              const kept = hidden.text(`saw ${start}${mark}`);
+              // A claim is public, and 15 characters of base64 end before the MAC begins.
+              if (at >= (open + 1) * width) expect(kept).toMatch(/^saw \[egress credential\]/);
+            }
+            // Short of 16 characters of the form, and its padding, it is left.
+            if (form.length - at >= 18 * width) {
+              expect(hidden.text(`${form.slice(at)} seen`)).toBe("[egress credential] seen");
+            }
+          }
+        }
+      }
+    },
+  );
+
+  it("leaves a run's claim that ends a text", () => {
+    expect(mask.text(`wrote run.${RUN}`)).toBe(`wrote run.${RUN}`);
+    expect(mask.text(`wrote run.${RUN}.…`)).toBe(`wrote run.${RUN}.…`);
+  });
+
   it("leaves other text alone", () => {
     const text = `run.${RUN} metadata: {"tags":["run"]} ${Buffer.from("metal").toString("base64")}`;
     expect(mask.text(text)).toBe(text);

@@ -1,5 +1,6 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import type { SandboxSession, SessionSpec } from "../../sandbox/index.js";
+import { abortable } from "../../util/abortable.js";
 import { describeError } from "../../util/describe-error.js";
 import type { CaBundleError } from "../egress/ca-bundle.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
@@ -16,7 +17,7 @@ const BRIDGE_ARGV = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"] 
 /** `READY` in the image's `bridge.py`. */
 const READY_BYTE = 1;
 
-/** The interpreter's start and a bind: well under a second on an idle host. */
+/** The exec's launch, the interpreter's start and a bind: well under a second on an idle host. */
 const LISTEN_TIMEOUT_MS = 10_000;
 
 /**
@@ -76,16 +77,25 @@ async function startBridge(
   session: SandboxSession,
   signal: AbortSignal | undefined,
 ): Promise<Result<Bridge, string>> {
+  // Aborts only a bridge that does not listen in time: cleared once it does.
+  const late = new AbortController();
+  const timer = setTimeout(
+    () => late.abort(new Error(`it took longer than ${LISTEN_TIMEOUT_MS / 1000} s`)),
+    LISTEN_TIMEOUT_MS,
+  );
+  const running = signal ? AbortSignal.any([signal, late.signal]) : late.signal;
   const exec = await ResultAsync.fromPromise(
-    session.execStreaming(BRIDGE_ARGV, { workingDir: "/", ...(signal && { signal }) }),
+    abortable(session.execStreaming(BRIDGE_ARGV, { workingDir: "/", signal: running }), running),
     (e) => `the session's egress bridge did not start: ${describeError(e)}`,
   );
-  if (exec.isErr()) return err(exec.error);
+  if (exec.isErr()) {
+    clearTimeout(timer);
+    return err(exec.error);
+  }
   const handle = exec.value;
   const ended = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const listens = await new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), LISTEN_TIMEOUT_MS);
+    late.signal.addEventListener("abort", () => resolve(false));
     // `exited` carries a stream's failure too.
     handle.stdout.on("error", () => undefined);
     handle.stderr.on("error", () => undefined);

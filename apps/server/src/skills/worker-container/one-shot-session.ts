@@ -184,13 +184,12 @@ export async function execForReply<R>(
     });
     exec.stderr.setEncoding("utf-8");
     exec.stderr.on("data", (chunk: string) => {
-      // Twice what is quoted, so that the quoted half opens no credential midway.
-      stderr = (stderr + chunk).slice(-2 * STDERR_TAIL_BYTES);
+      stderr = (stderr + chunk).slice(-STDERR_TAIL_BYTES);
     });
     stdin.end(params.stdin);
 
     const exited = await exec.exited;
-    const tail = masked(stderr).slice(-STDERR_TAIL_BYTES).trim();
+    const tail = masked(stderr).trim();
     if (overflowed) {
       return err({
         kind: "overflow",

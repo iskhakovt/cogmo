@@ -16,6 +16,8 @@ export interface RunEgress {
   containers: ContainerEgress;
   /** Where a register's sessions are kept, which its credentials name. */
   registerSessions: RegisterEgressDeps["store"];
+  /** Which process serves the proxy. */
+  listenerId: RegisterEgressDeps["listenerId"];
 }
 
 export interface RunEgressSession {
@@ -33,8 +35,9 @@ export function createRunEgress(deps: {
   issued: IssuedSecrets;
   containers: ContainerEgress;
   registerSessions: RegisterEgressDeps["store"];
+  listenerId: RegisterEgressDeps["listenerId"];
 }): RunEgress {
-  const { socketPath, credentialKey, issued, containers, registerSessions } = deps;
+  const { socketPath, credentialKey, issued, containers, registerSessions, listenerId } = deps;
   return {
     open: (runId) => {
       const ended = new AbortController();
@@ -57,5 +60,6 @@ export function createRunEgress(deps: {
     healthy: () => probeEgressProxy(socketPath, EGRESS_PROBE_TIMEOUT_MS),
     containers,
     registerSessions,
+    listenerId,
   };
 }

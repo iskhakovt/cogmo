@@ -130,31 +130,65 @@ export interface EgressMask {
   json(value: unknown): unknown;
 }
 
-/** `text`, each of its characters as itself or percent-encoded, however many times over. */
-function anySpelling(text: string): string {
+/** Each character of `text`, as itself or percent-encoded, however many times over. */
+function spellings(text: string): string[] {
   return Array.from(text, (character) => {
     const hex = character.charCodeAt(0).toString(16).padStart(2, "0");
     const code = hex.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
     return `(?:${RegExp.escape(character)}|%(?:25)*${code})`;
-  }).join("");
+  });
+}
+
+/**
+ * The part of a form cut from a text's edge that is masked. A shorter one
+ * holds none of the MAC at the text's end, and at its start 15 characters.
+ */
+const MIN_CUT_CHARS = 16;
+
+/**
+ * A form's first characters, at least `min`, where the text ends or was cut
+ * with an ellipsis, maybe inside a percent-encoded character.
+ */
+function cutAtEnd(characters: ReadonlyArray<string>, min: number): string {
+  const rest = characters.slice(min).reduceRight((more, c) => `(?:${c}${more})?`, "");
+  return `${characters.slice(0, min).join("")}${rest}(?:%(?:25)*[\\da-fA-F]?)?(?=…?$)`;
+}
+
+/** A form's last characters where the text begins, maybe inside a percent-encoded character. */
+function cutAtStart(characters: ReadonlyArray<string>): string {
+  const before = characters.slice(0, -MIN_CUT_CHARS).reduce((more, c) => `(?:${more}${c})?`, "");
+  const inside = "5?(?:25){0,3}[\\da-fA-F]{0,2}?";
+  return `^${inside}${before}${characters.slice(-MIN_CUT_CHARS).join("")}`;
 }
 
 /**
  * The mask for every form `credential` is written in: itself, a proxy URL's
  * password, and a `Proxy-Authorization`'s payload, with its padding or not.
  * It looks for these exact values and never for their shape, so nothing else
- * is masked and what stands beside one stays as it is.
+ * is masked and what stands beside one stays as it is. Whatever wrote or read
+ * the text may have cut it inside a form, so the part left at either edge is
+ * masked too.
  */
 export function egressMask(credential: string): EgressMask {
   const password = metadataOf(credential);
   const payload = Buffer.from(`${METADATA_USER}:${password}`).toString("base64");
   const [unpadded = payload] = payload.split("=");
-  const padding = anySpelling("=").concat(`{0,${payload.length - unpadded.length}}`);
-  const forms = new RegExp(
-    [anySpelling(credential), anySpelling(password), anySpelling(unpadded) + padding].join("|"),
+  const padding = `${spellings("=").join("")}{0,${payload.length - unpadded.length}}`;
+  const forms = [
+    // Up to its MAC, the credential is a claim anyone can write.
+    { characters: spellings(credential), end: "", min: credential.lastIndexOf(".") + 2 },
+    { characters: spellings(password), end: "", min: MIN_CUT_CHARS },
+    { characters: spellings(unpadded), end: padding, min: MIN_CUT_CHARS },
+  ];
+  const pattern = new RegExp(
+    [
+      ...forms.map(({ characters, end }) => characters.join("") + end),
+      ...forms.map(({ characters, min }) => cutAtEnd(characters, min)),
+      ...forms.map(({ characters, end }) => cutAtStart(characters) + end),
+    ].join("|"),
     "g",
   );
-  const mask = (text: string): string => text.replace(forms, MASKED_CREDENTIAL);
+  const mask = (text: string): string => text.replace(pattern, MASKED_CREDENTIAL);
   return { text: mask, json: (value) => maskedJson(mask, value) };
 }
 

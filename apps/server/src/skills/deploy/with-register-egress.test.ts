@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { grantOf } from "../../test/container-egress.js";
@@ -16,6 +16,7 @@ const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 
 let store: MockProxy<SkillEgressStore>;
 let containers: MockProxy<ContainerEgress>;
+let listenerId: Mock<RegisterEgressDeps["listenerId"]>;
 let deps: RegisterEgressDeps;
 
 beforeEach(() => {
@@ -30,7 +31,8 @@ beforeEach(() => {
   containers.grant.mockImplementation((subject) =>
     subject.class === "verify_install" ? INSTALL_GRANT : CODE_GRANT,
   );
-  deps = { runInTx, store, containers };
+  listenerId = vi.fn(async () => "listener-1");
+  deps = { runInTx, store, containers, listenerId };
 });
 
 const run = (checks: (egress: RegisterEgress) => Promise<Result<string, string>>) =>
@@ -80,6 +82,25 @@ describe("withRegisterEgress", () => {
     expect(ran._unsafeUnwrapErr()).toBe("unavailable: no_answer");
     expect(store.endRegisterSession).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["the CA was rotated", () => containers.activeCaGeneration.mockResolvedValue(2), "ca_rotated"],
+    [
+      "another process took over",
+      () => listenerId.mockResolvedValue("listener-2"),
+      "proxy_replaced",
+    ],
+  ])(
+    "reads a refusal met while %s as the proxy's, once it is up again",
+    async (_what, change, kind) => {
+      const ran = await run(async () => {
+        change();
+        return err("resolver_failed");
+      });
+
+      expect(ran._unsafeUnwrapErr()).toBe(`unavailable: ${kind}`);
+    },
+  );
 
   it("reads a refusal met after the phase it was in ran out as the proxy's", async () => {
     const ran = await run(async ({ startCode }) => {

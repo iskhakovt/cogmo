@@ -55,7 +55,7 @@ describe("withEgressBridge", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(session.execStreaming).toHaveBeenCalledExactlyOnceWith(
       [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"],
-      { workingDir: "/" },
+      { workingDir: "/", signal: expect.any(AbortSignal) },
     );
     expect(use).not.toHaveBeenCalled();
     bridge.stdout.push("\u0001");
@@ -91,6 +91,46 @@ describe("withEgressBridge", () => {
 
     expect((await running)._unsafeUnwrapErr().message).toContain("did not listen");
     expect(use).not.toHaveBeenCalled();
+  });
+
+  it("gives up on a launch that never settles, and aborts it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockReturnValue(new Promise(() => {}));
+    const use = vi.fn(async () => ok("used"));
+
+    const running = withEgressBridge(
+      session,
+      { egress: stubContainerEgress(), signal: undefined, unavailable },
+      use,
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    const ran = await Promise.race([running, Promise.resolve("still waiting")]);
+    expect(ran).toEqual(
+      err({
+        message: "the session's egress bridge did not start: it took longer than 10 s",
+      }),
+    );
+    expect(session.execStreaming.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(use).not.toHaveBeenCalled();
+  });
+
+  it("leaves a bridge that listens running past the limit of its start", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const done = Promise.withResolvers<Result<string, { message: string }>>();
+    const use = vi.fn(() => done.promise);
+
+    const running = withEgressBridge(
+      sessionWith({ bridge: { says: "\u0001" } }),
+      { egress: stubContainerEgress(), signal: undefined, unavailable },
+      use,
+    );
+    await vi.waitFor(() => expect(use).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(60_000);
+    done.resolve(ok("used"));
+
+    expect((await running)._unsafeUnwrap()).toBe("used");
   });
 
   it("reports an exec that does not start", async () => {
