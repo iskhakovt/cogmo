@@ -45,8 +45,16 @@ export interface EgressProxyOptions {
   upstreamCas?: ReadonlyArray<string>;
 }
 
+/** Why a proxy is no more. */
+export type EgressProxyEnd =
+  | { kind: "closed" }
+  /** Its process ended by itself. */
+  | { kind: "exited"; code: number | null; signal: NodeJS.Signals | null };
+
 export interface EgressProxy {
   readonly socketPath: string;
+  /** Resolves once, when the proxy has ended. */
+  readonly ended: Promise<EgressProxyEnd>;
   close(): Promise<void>;
 }
 
@@ -69,6 +77,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   });
   const inFlight = new Map<string, InFlight>();
   let gate: Gate | null = null;
+  const ended = Promise.withResolvers<EgressProxyEnd>();
 
   const complete = async (rowId: string, completion: EgressCompletion) => {
     try {
@@ -99,6 +108,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       // Cut with their connections; mockttp's own word of it may come too late.
       for (const id of [...inFlight.keys()]) settle(id, abandoned);
       await tunnel.close();
+      ended.resolve({ kind: "closed" });
     }
   };
 
@@ -157,7 +167,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     });
     throw e;
   }
-  return { socketPath: options.socketPath, close };
+  return { socketPath: options.socketPath, ended: ended.promise, close };
 }
 
 function subjectOf(key: Uint8Array, tags: ReadonlyArray<string>): EgressSubject | null {

@@ -22,7 +22,7 @@ import {
 } from "./child-protocol.js";
 import type { EgressSubject } from "./credential.js";
 import type { EgressAdmission } from "./policy.js";
-import type { EgressCa, EgressProxy } from "./proxy.js";
+import type { EgressCa, EgressProxy, EgressProxyEnd } from "./proxy.js";
 
 /**
  * The egress proxy's process as `cogmo serve` runs it (design/skills.md →
@@ -109,16 +109,15 @@ export async function runOnEgressChild(
   const listening = Promise.withResolvers<void>();
   let stopping = false;
 
-  const exited = new Promise<void>((done) => {
-    child.once("exit", (code, killedBy) => {
-      if (!stopping) log.error({ code, signal: killedBy }, "skills egress proxy's process ended");
-      done();
-    });
+  const ended = new Promise<EgressProxyEnd>((done) => {
+    child.once("exit", (code, killedBy) =>
+      done(stopping ? { kind: "closed" } : { kind: "exited", code, signal: killedBy }),
+    );
   });
   const kill = async () => {
     stopping = true;
     child.kill("SIGKILL");
-    await exited;
+    await ended;
   };
   const send = (message: ToEgressChild) => {
     // A process that is gone shows as its exit.
@@ -146,7 +145,7 @@ export async function runOnEgressChild(
       .exhaustive();
   });
 
-  void exited.then(() => listening.reject(new Error("the egress proxy's process did not start")));
+  void ended.then(() => listening.reject(new Error("the egress proxy's process did not start")));
   try {
     const { ca, credentialKey, gate, tunnel } = options;
     send({
@@ -160,15 +159,20 @@ export async function runOnEgressChild(
     });
     await abortable(listening.promise, AbortSignal.any([signal, timeoutSignal(timing.startMs)]));
   } catch (e) {
+    const { exitCode: code, signalCode } = child;
+    if (code !== null || signalCode !== null) {
+      log.error({ code, signal: signalCode }, "skills egress proxy ended before it listened");
+    }
     await kill();
     throw e;
   }
   return {
     socketPath,
+    ended,
     close: async () => {
       stopping = true;
       send({ type: "stop" });
-      if (await finishesWithin(exited, timing.stopMs)) return;
+      if (await finishesWithin(ended, timing.stopMs)) return;
       log.warn("skills egress proxy did not stop when asked; killing its process");
       await kill();
     },

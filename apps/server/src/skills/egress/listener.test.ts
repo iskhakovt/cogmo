@@ -46,7 +46,7 @@ function run(over: Partial<EgressListenerDeps> = {}) {
   });
   serve.listenerStopped.mockImplementation(say("stopped", undefined));
   serve.heartbeat.mockResolvedValue(true);
-  const proxy: EgressProxy = { socketPath: "s", close: say("close", undefined) };
+  const proxy = proxyWith({ close: say("close", undefined) });
   const deps: EgressListenerDeps = {
     lock: { tryTake: vi.fn(async () => held) },
     runInTx,
@@ -62,6 +62,13 @@ function run(over: Partial<EgressListenerDeps> = {}) {
   listener = started;
   return { journal, world, deps, serve, listener: started };
 }
+
+/** A proxy that runs until its test says otherwise. */
+function proxyWith(over: Partial<EgressProxy>): EgressProxy {
+  return { socketPath: "s", ended: new Promise(() => {}), close: async () => undefined, ...over };
+}
+
+const CRASHED = { kind: "exited", code: 1, signal: null } as const;
 
 /** Never takes the lock a second time. */
 const ONE_HOLD = { lockPollMs: 60_000, heartbeatMs: 5, minBackoffMs: 5, maxBackoffMs: 20 };
@@ -124,7 +131,7 @@ describe("runEgressListener", () => {
     const start = vi
       .fn<EgressListenerDeps["start"]>()
       .mockRejectedValueOnce(refused)
-      .mockResolvedValue({ socketPath: "s", close: async () => undefined });
+      .mockResolvedValue(proxyWith({}));
     const { journal, listener: up } = run({ start });
     await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
 
@@ -175,6 +182,86 @@ describe("runEgressListener", () => {
       "start",
       "listening",
     ]);
+  });
+
+  it("restarts a proxy that ended by itself, without waiting for a heartbeat", async () => {
+    const crash = Promise.withResolvers<typeof CRASHED>();
+    const start = vi
+      .fn<EgressListenerDeps["start"]>()
+      .mockResolvedValueOnce(proxyWith({ ended: crash.promise }))
+      .mockResolvedValue(proxyWith({}));
+    const timing = { ...ONE_HOLD, heartbeatMs: 60_000 };
+    const { journal, listener: up, serve } = run({ start, timing });
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+    crash.resolve(CRASHED);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+
+    expect(serve.heartbeat).not.toHaveBeenCalled();
+    expect(journal.slice(4, 7)).toEqual(["listening", "failed probe_failed", "starting"]);
+  });
+
+  /** When each start came, of proxies that end `upMs` after they listen. */
+  async function startsOfCrashing(upMs: number, timing: EgressListenerDeps["timing"]) {
+    const at: number[] = [];
+    const start = vi.fn(async () => {
+      at.push(performance.now());
+      return proxyWith({
+        ended: new Promise((resolve) => setTimeout(() => resolve(CRASHED), upMs)),
+      });
+    });
+    run({ start, timing });
+    await vi.waitFor(() => expect(at.length).toBeGreaterThan(4), { timeout: 5_000 });
+    return at.slice(1).map((t, i) => t - (at[i] ?? 0) - upMs);
+  }
+
+  it("waits ever longer for a proxy that keeps ending soon after it listens", async () => {
+    const waits = await startsOfCrashing(0, {
+      lockPollMs: 5,
+      heartbeatMs: 60_000,
+      minBackoffMs: 20,
+      maxBackoffMs: 80,
+    });
+
+    for (const [i, least] of [20, 40, 80, 80].entries()) {
+      expect(waits[i]).toBeGreaterThanOrEqual(least - 1);
+    }
+  });
+
+  it("waits ever longer for a proxy that never answers", async () => {
+    const at: number[] = [];
+    const start = vi.fn(async () => {
+      at.push(performance.now());
+      return proxyWith({});
+    });
+    const timing = { lockPollMs: 5, heartbeatMs: 1, minBackoffMs: 20, maxBackoffMs: 160 };
+    run({ start, probe: async () => false, timing });
+    await vi.waitFor(() => expect(at.length).toBeGreaterThan(4));
+
+    expect((at[4] ?? 0) - (at[3] ?? 0)).toBeGreaterThanOrEqual(159);
+  });
+
+  it("starts the wait over once a proxy has answered a heartbeat", async () => {
+    const waits = await startsOfCrashing(100, {
+      lockPollMs: 5,
+      heartbeatMs: 10,
+      minBackoffMs: 20,
+      maxBackoffMs: 10_000,
+    });
+
+    // Doubled each time, the fourth would be 160.
+    expect(waits[3]).toBeLessThan(150);
+  });
+
+  it("takes a proxy that ends as it is being stopped for no failure", async () => {
+    const ended = Promise.withResolvers<typeof CRASHED>();
+    const start = async () => proxyWith({ ended: ended.promise });
+    const { listener: up, serve } = run({ start, timing: { ...ONE_HOLD, heartbeatMs: 60_000 } });
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+    ended.resolve(CRASHED);
+    await up.stop();
+
+    expect(serve.listenerFailed).not.toHaveBeenCalled();
+    expect(up.state()).toEqual({ kind: "stopped" });
   });
 
   it("closes the proxy when its state cannot be published, and tries again", async () => {
@@ -263,12 +350,13 @@ describe("runEgressListener", () => {
     const { journal, listener: up } = run({ start });
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
     const stopped = up.stop();
-    starting.resolve({
-      socketPath: "s",
-      close: async () => {
-        journal.push("close");
-      },
-    });
+    starting.resolve(
+      proxyWith({
+        close: async () => {
+          journal.push("close");
+        },
+      }),
+    );
     await stopped;
 
     expect(journal).toEqual(["instance", "sweep", "starting", "ca", "close", "release", "stopped"]);

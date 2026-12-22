@@ -215,7 +215,7 @@ function listening(
       return runOnEgressChild(child, optionsWith({ ...over, signal }));
     },
     probe: (at) => probeEgressProxy(at, 1_000),
-    timing: { lockPollMs: 10, heartbeatMs: 50, minBackoffMs: 10, maxBackoffMs: 100 },
+    timing: { lockPollMs: 10, heartbeatMs: 60_000, minBackoffMs: 10, maxBackoffMs: 100 },
   });
   closers.push(() => listener.stop());
   return { listener, started, gone };
@@ -356,12 +356,14 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
       written.push(row);
     };
     const { child, proxy } = await running({ audit: auditing({ complete }) });
+    void proxy.ended.then(({ kind }) => written.push(kind));
     const cut = send("/hang");
     await expect.poll(() => asked).toEqual(["/hang"]);
     await proxy.close();
 
     expect(written).toEqual([
       ["row", expect.objectContaining({ kind: "failed", reason: "client_aborted" })],
+      "closed",
     ]);
     expect(child.exitCode).toBe(0);
     expect((await cut).result._unsafeUnwrapErr().kind).toBe("network_error");
@@ -406,9 +408,13 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
     expect(unwanted.signalCode).toBe("SIGKILL");
 
     await rm(join(dir, "upstream.pem"));
+    const errors = captureLogLines("error");
     const broken = await forked();
     await expect(runOnEgressChild(broken, optionsWith({}))).rejects.toThrow("did not start");
     expect(broken.exitCode).toBe(1);
+    expect(errors()).toContainEqual(
+      expect.objectContaining({ msg: "skills egress proxy ended before it listened", code: 1 }),
+    );
   });
 
   it("has no secret, setting or preload of this process's in its environment and arguments", async () => {
@@ -445,11 +451,12 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
   it("logs what it printed as a count, and its crash without the error's text", async () => {
     const warned = captureLogLines("warn");
     const failed = captureLogLines("error");
-    const { child } = await running();
+    const { child, proxy } = await running();
     await send("/", { host: "print.test" });
     await send("/", { host: "crash.test" });
     await once(child, "close");
 
+    expect(await proxy.ended).toEqual({ kind: "exited", code: 1, signal: null });
     expect(failed()).toMatchObject([
       {
         msg: "skills egress proxy crashed",
@@ -458,7 +465,6 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
           frames: [expect.stringContaining("egress-child.cjs")],
         },
       },
-      { msg: "skills egress proxy's process ended" },
     ]);
     expect(warned()).toMatchObject([
       { msg: "skills egress proxy printed text, which is withheld", bytes: expect.any(Number) },

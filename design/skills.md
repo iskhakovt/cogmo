@@ -2213,7 +2213,7 @@ One enforcement point for every byte a skill sends off the machine: a token-inje
   |-|-|-|-|
   | insert, or any → `starting` | the proxy holder, after the `pending` sweep, with no listener of its own up | holds the proxy lock | the row for its serve instance id, `heartbeat_at`; every other instance's row not `stopped` marked `stopped`, since the lock admits one holder |
   | `starting` → `listening` | the listener and the pin tunnel both bound | `egress_listener = 'starting'` | `heartbeat_at` |
-  | `starting`, `listening` → `failed` | a bind that fails, or a CA that cannot be read, or two heartbeats in a row whose probe of the listener goes unanswered; retried after a backoff doubling from 5 s to 5 min | the status read | `failure` (`egress_listener_failure`: `ca_unavailable`, `start_failed`, `probe_failed`), `heartbeat_at`; the owner told on the first |
+  | `starting`, `listening` → `failed` | a bind that fails, or a CA that cannot be read, or the proxy's process ending by itself, or two heartbeats in a row whose probe of the listener goes unanswered; retried after a backoff that doubles from 5 s to 5 min and starts over once a listener answers a heartbeat | the status read | `failure` (`egress_listener_failure`: `ca_unavailable`, `start_failed`, `probe_failed`), `heartbeat_at`; the owner told on the first |
   | any → `stopped` | shutdown, or the proxy lock lost | the row's instance is this process | `heartbeat_at` |
   | heartbeat (same state) | every 30 s | `egress_listener = 'listening'` on this process's row; finding it otherwise, the holder gives the lock up and takes it again | `heartbeat_at = now()` |
 
@@ -2283,12 +2283,12 @@ Serve and the child speak over the IPC channel (`child-protocol.ts`), and each p
 
 A call that fails, gets an answer of another shape, or gets none within 5 s refuses its request `unavailable`; only a parsed `admitted` admits one. A failed `complete` leaves the row `pending`.
 
-The child's life is the listener's (Listener state, above): it has no state of its own. A child that does not listen within 15 s, or exits first, is `start_failed`; one that ends later is found by the heartbeat's probe, `probe_failed`, so a restart can come about a minute after a crash, with every request failing closed meanwhile. Stopping asks, waits 2 s, then sends `SIGKILL`, and in every case waits for the exit before the lock is released or another child is forked. A shutdown during a start kills the child at once.
+The child's life is the listener's (Listener state, above): it has no state of its own. A child that does not listen within 15 s, or exits first, is `start_failed`; one that ends later by itself is `probe_failed` as soon as it exits. The restart comes after the listener's backoff, 5 s at first, and every request fails closed until then. A start alone does not reset the backoff, only an answered heartbeat does, 30 s in, so a child that keeps crashing soon after it listens is started ever less often, down to every 5 min. Stopping asks, waits 2 s, then sends `SIGKILL`, and in every case waits for the exit before the lock is released or another child is forked. A shutdown during a start kills the child at once.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| The child crashes | `listening` until two probes fail, then `failed`; its requests cut, their rows `pending` until the lock is next taken | the agent is untouched; the socket refuses connections, so requests fail closed, and the backoff restarts it |
-| The child hangs | the same | a hung child decides nothing; the probe finds it, and the stop ends in `SIGKILL` |
+| The child crashes | `failed` at once; its requests cut, their rows `pending` until the lock is next taken | the agent is untouched; the socket refuses connections, so requests fail closed, and the backoff restarts it |
+| The child hangs | `listening` until two probes fail, then `failed`; its requests' rows as for a crash | a hung child decides nothing, so requests fail closed; the probe finds it about a minute later, and the stop ends in `SIGKILL` |
 | The IPC channel is lost with both alive | the child exits, and serve kills one that does not | without the channel nothing is admitted; then as a crash |
 | Serve stalls past the call deadline | requests refused `unavailable` | fails closed. A `begin` that commits late leaves a `pending` row for a request never sent, marked `process_lost` by the next sweep |
 | Serve is killed | the child exits when the channel closes | it can admit nothing from that moment. **Residual:** a child hung at that moment stays until it runs again, when it exits; it answers nobody, and the next holder's socket replaces its own |
