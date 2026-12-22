@@ -11,12 +11,6 @@ export const memoryRecall = defineTool({
     "Search long-term memory for facts, preferences, or context from past conversations. " +
     "Use at the start of conversations and when context would help. " +
     "Prefer this over asking the user something you might already know.",
-  // Durable: Hindsight recall embeds the query (a billable embedding
-  // round-trip) and runs a vector search. Inngest re-invokes the whole
-  // function at every step boundary, so a non-durable handler re-executes —
-  // and re-bills — once per boundary after it; caching also pins the
-  // persisted tool_result to the exact text the model saw.
-  durable: true,
   // Retry safe: a read, billed.
   retry: "safe",
   parallelSafe: true,
@@ -48,11 +42,6 @@ export const memoryRetain = defineTool({
     "their active projects and standing preferences and constraints go to core memory " +
     "(core_memory_update) instead. Don't store trivial chat or information already saved in " +
     "files.",
-  // Durable: stageRetain INSERTs a pending_memories row. Non-durable it
-  // re-inserts on every step boundary after the call — the Observer's
-  // downstream dedup absorbs the duplicates, but each one costs an LLM
-  // classification pass in the drain.
-  durable: true,
   // Retry in_settle: its only effect is the `pending_memories` row, written in the settle transaction.
   retry: "in_settle",
   schema: z.object({
@@ -71,10 +60,6 @@ export const memoryRetain = defineTool({
 
 export const memoryReflect = defineTool({
   name: "memory_reflect",
-  // Durable: reflect drives Hindsight's own agentic reasoning loop — multiple
-  // billable LLM round-trips per call. On Inngest retry the cached synthesized
-  // answer replays, avoiding re-running the whole loop.
-  durable: true,
   // Retry safe: a read, billed.
   retry: "safe",
   parallelSafe: true,

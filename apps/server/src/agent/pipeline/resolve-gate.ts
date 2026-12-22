@@ -4,12 +4,13 @@
  * and a timeout racing for one gate produce exactly one winner. The flip
  * records the claim (gate key + resolving workflow) and shares a transaction
  * with the resulting advance, completion or cancellation, and with the owed
- * `pipeline/gate.settled` that cancels the waiter it found.
+ * events: the `pipeline/gate.settled` that cancels the waiter it found, and an
+ * advance's `pipeline/stage.due`.
  *
  * A resolution for any gate but the one the run is parked on is stale, and so
  * is a timeout from any waiter but the run's current one. A stale outcome
  * reports where the run is and whether its recorded claim is this
- * resolution's, which is what the resolver rebuilds its lost follow-ups from.
+ * resolution's, which is what the resolver rebuilds its lost notice from.
  * `inspectFailedResolution` reads the same for a resolution that failed,
  * failing a run its timeout left parked in the same transaction.
  *
@@ -21,6 +22,7 @@ import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import {
   buildPipelineGateSettledEvent,
+  buildPipelineStageDueEvent,
   type PipelineGateDecision,
   parsePipelineGateKey,
   pipelineGateKey,
@@ -228,6 +230,12 @@ export async function resolveGate(
     }
     const to = { id: next.id, index: run.stageIndex + 1 };
     await deps.runStore.advanceStage(tx, { runId: run.id, from, output: null, to });
-    return { kind: "advanced", stageIndex: to.index, iteration: run.iteration };
+    const at = { stageIndex: to.index, iteration: run.iteration };
+    await oweFreshEvent(
+      deps.owedEvents,
+      tx,
+      buildPipelineStageDueEvent({ runId: run.id, conversationId: run.conversationId, ...at }),
+    );
+    return { kind: "advanced", ...at };
   });
 }

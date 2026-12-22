@@ -177,7 +177,7 @@ describe("pipeline gate keys", () => {
 });
 
 describe("pipeline/gate.resolved", () => {
-  const gate = { runId: "run-1", gateKey: "run-1:1:0", conversationId: "conv-1" };
+  const gate = { runId: "run-1", gateKey: "run-1:1:0" };
   const parse = (data: object) => pipelineGateResolved.schema.safeParse(data);
 
   it("carries the waiter on a timeout and refuses one without it", () => {

@@ -31,10 +31,6 @@ export const registerSkillTool: ToolSpec = defineTool({
     "task (a coding task's branch is registered when its PR opens). The branch tip must contain " +
     "SKILL.md (manifest) + skill.py (entrypoint). On success the skill is live, appearing as its " +
     "own tool on your next turn, or awaits the user's approval.",
-  // Durable: registration compiles and deploys the skill (sandbox work +
-  // git state). Exactly-once per turn, not once per step boundary after
-  // the call.
-  durable: true,
   // Retry safe: registering an unchanged tip is a `no_op`.
   retry: "safe",
   schema: RegisterSkillInput,

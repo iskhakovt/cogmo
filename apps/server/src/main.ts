@@ -349,15 +349,16 @@ async function serve(): Promise<number> {
       ),
     startWebUi,
     startConnectors,
+    // The endpoint serves no function: every one runs on Temporal.
     startInngest: async (b) => {
       if (env.INNGEST_MODE === "serve") {
-        const server = createInngestServer({ client: b.inngest, functions: b.functions });
+        const server = createInngestServer({ client: b.inngest, functions: [] });
         await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
         logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
         return httpEndpoint(server);
       }
       const connection = await connect({
-        apps: [{ client: b.inngest, functions: b.functions }],
+        apps: [{ client: b.inngest, functions: [] }],
         handleShutdownSignals: [],
       });
       logger.info({ connectionId: connection.connectionId }, "inngest connected");

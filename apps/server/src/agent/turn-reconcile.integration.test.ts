@@ -6,8 +6,8 @@
  * re-drive and the real owner port against the file's database and
  * namespace. Owners are workflows on a task queue nothing polls: one left
  * running, others terminated, and ids the server never saw. The clock runs
- * past the grace. Fail (`failTurn`), `deliverToSession` and `failDelivery`
- * are fakes recording their calls; the fakes settle the delivery rows as the
+ * past the grace. Fail (`failTurn`), `deliverToSession`, `failDelivery` and
+ * `notifyStageRun` are fakes recording their calls; the fakes settle the delivery rows as the
  * real activities do. That admission's Consume absorbs the re-driven copy is
  * `admit-wake`'s, once its `redriven` arm lands.
  */
@@ -35,6 +35,7 @@ import type {
   FailDeliveryActivityArgs,
   FailTurnAndArmArgs,
 } from "./handle-message/turn-activities.js";
+import type { NotifyStageRunArgs } from "./pipeline/stage-activities.js";
 import { DrizzleAgentStore } from "./store/index.js";
 import { turns } from "./store/schema.js";
 import { createTurnReconcileActivities } from "./turn/reconcile/create-turn-reconcile-activities.js";
@@ -59,6 +60,9 @@ const failDeliveryCalls: FailDeliveryActivityArgs[] = [];
 /** Execution keys Fail has failed, and the turn each key holds. */
 const failedKeys = new Set<string>();
 const turnOfKey = new Map<string, string>();
+/** The pipeline runs of stage turns, by the turn's execution key. */
+const runOfKey = new Map<string, string>();
+const notices: NotifyStageRunArgs[] = [];
 /** Deliveries whose sends always fail. */
 const unsendable = new Set<string>();
 
@@ -88,7 +92,12 @@ beforeAll(async () => {
             return ok({ kind: "settled", turnId, status: "failed" });
           }
           failedKeys.add(args.executionKey);
-          return ok({ kind: "failed", turnId, stageRun: null });
+          const runId = runOfKey.get(args.executionKey);
+          return ok({
+            kind: "failed",
+            turnId,
+            stageRun: runId === undefined ? null : { kind: "failed", runId },
+          });
         },
       }),
       deliverToSession: async (args: DeliverToSessionActivityArgs) => {
@@ -110,6 +119,9 @@ beforeAll(async () => {
           }),
         );
         return { kind: "failed" };
+      },
+      notifyStageRun: async (args: NotifyStageRunArgs) => {
+        notices.push(args);
       },
     },
   });
@@ -290,6 +302,9 @@ describe("turn-reconcile", () => {
     const heldClosed = await turn(await conversation(), closedHeld, { status: "open" });
     const unknownHeld = await owner("unknown");
     const heldUnknown = await turn(await conversation(), unknownHeld, { status: "open" });
+    // The first is a pipeline stage's, whose Fail fails its run.
+    const runId = randomUUID();
+    runOfKey.set(closedHeld, runId);
     const busy = await conversation();
     await turn(busy, await owner("running"), { status: "open" });
 
@@ -357,6 +372,8 @@ describe("turn-reconcile", () => {
         writeKey: `abandoned:${unknownHeld}`,
       },
     ]);
+    // The failed run's conversation is told; the chat turn's is not.
+    expect(notices).toEqual([{ runId, notice: "failed" }]);
     expect(await redriveEvents()).toEqual(
       [`turn-settled-${settled.id}:redrive`, `turn-settled-${abandonedOwed.id}:redrive`].sort(),
     );

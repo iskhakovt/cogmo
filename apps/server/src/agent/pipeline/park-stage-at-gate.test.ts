@@ -39,6 +39,28 @@ describe("parkStageAtGate", () => {
     expect(await h.readRun(run)).toEqual(parked);
   });
 
+  it("owes waiter 0's event in the park's transaction, and none on the park's replay", async () => {
+    const run = await h.seedRun(PLAN_GATE);
+    const gateKey = `${run.cursor.runId}:${PLAN_GATE.index}:0`;
+    const pending = {
+      id: `pipeline-gate-pending-${gateKey}:w0`,
+      name: "pipeline/gate.pending",
+      data: {
+        runId: run.cursor.runId,
+        gateKey,
+        waiter: 0,
+        conversationId: run.conversationId,
+        timeoutMs: 3 * 86_400_000,
+        onTimeout: { kind: "remind", maxReminders: 3, finalAction: "abort" },
+      },
+    };
+
+    await parkStageAtGate(h.deps, run.cursor);
+    expect(await h.owed()).toEqual([pending]);
+    await parkStageAtGate(h.deps, run.cursor);
+    expect(await h.owed()).toEqual([pending]);
+  });
+
   it("parks no cursor whose turn is held, whatever its stage", async () => {
     const run = await h.seedState("turn of J");
     const before = await h.rows();

@@ -196,6 +196,8 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
           try {
             await holding(held);
           } finally {
+            // Before the writes, which wait for a database that may be away.
+            state = { kind: "waiting" };
             await held.release();
             await sayStopped();
           }

@@ -265,14 +265,12 @@ export interface SkillRunnerHandle {
 }
 
 /**
- * Inngest functions, Temporal activities, transport adapters and per-runtime resources. Returned
+ * Temporal activities, transport adapters and per-runtime resources. Returned
  * by `bootstrapRuntime` for `cogmo serve`. Carries everything the orchestrator
  * needs to handle messages and the long-lived bookkeeping (MCP registry,
  * sandbox reaper) that must NOT run from a one-shot CLI.
  */
 export interface RuntimeDeps {
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  functions: any[];
   /** The domain's Temporal activities, which `cogmo serve`'s worker registers. */
   temporalActivities: TemporalWorkerOptions["activities"];
   adapters: Awaited<ReturnType<typeof startChannels>>["adapters"];

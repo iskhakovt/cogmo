@@ -210,10 +210,6 @@ describe("pipeline-gate-waiter", () => {
       { kind: "reminder", index: 2, total: 2 },
       { kind: "timeout_proceeding" },
     ]);
-    // The follow-ups reach both engines: the stage runner is still on Inngest.
-    expect(flow.inngestSent.filter((e) => e.name === "pipeline/stage.due")).toContainEqual(
-      expect.objectContaining({ id: `pipeline-stage-due-${runId}-2-0` }),
-    );
     // The post went out once, on the session's channel.
     await resultOf(`pipeline-gate-prompt:${pending.id}`);
     expect(
@@ -299,7 +295,6 @@ describe("pipeline-gate-resolver", () => {
             data: {
               runId,
               gateKey,
-              conversationId: "conv-1",
               decision: "timeout_abort",
               waiter: 0,
             },
@@ -327,7 +322,6 @@ describe("pipeline-gate-resolver", () => {
     const tap = buildPipelineGateTapEvent({
       runId,
       gateKey,
-      conversationId: "conv-1",
       decision: "approved",
     });
     expect(
@@ -363,7 +357,6 @@ describe("pipeline-gate-resolver", () => {
     const tap = buildPipelineGateTapEvent({
       runId,
       gateKey,
-      conversationId: "conv-1",
       decision: "approved",
     });
     expect(

@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import type { DirectReply } from "@cogmo/contracts";
 import type { ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import { asc, sql as drizzleSql, eq } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { conversations, messages, voiceConfig } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
@@ -35,7 +34,6 @@ import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { createOpenAIVoiceFetch } from "./openai-voice-mock.js";
 import { type OtelHarness, setupOtelHarness } from "./otel-harness.js";
 
-let connection: Awaited<ReturnType<typeof connect>>;
 let temporalWorker: FileWorker | undefined;
 /** What the app emits through, which routes `inbound/arrived` to its Temporal router. */
 let publisher: EventPublisher;
@@ -62,8 +60,7 @@ beforeAll(async () => {
   // ProxyTracer caches its delegate on first use, so this ordering matters.
   otel = setupOtelHarness({ activeContext: true });
 
-  // Wire app in-process and register Inngest functions via connect mode (WebSocket).
-  // Connect mode self-registers with the Inngest dev server — no discovery needed.
+  // Wire app in-process.
   // providerOverride: tests use llmock fixtures, not a real LLM provider from DB.
   // In RECORD=1, llmock proxies to real Anthropic and forwards the
   // Authorization header as-is — pass the real key when recording.
@@ -99,12 +96,11 @@ beforeAll(async () => {
     falFetchOverride,
     voiceFetchOverride,
   });
-  const { inngest, functions, profile, orchestration } = app;
+  const { profile, orchestration } = app;
   profileId = profile.id;
   temporal = orchestration.temporal;
   publisher = orchestration.publisher;
 
-  connection = await connect({ apps: [{ client: inngest, functions }] });
   temporalWorker = await startFileWorker(app);
 
   client = await addTestDirectClient(app, "pipeline");
@@ -116,7 +112,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await web?.close(0);
-  if (connection) await connection.close();
   await temporalWorker?.stop();
   await temporal?.close();
   if (otel) await otel.shutdown();
