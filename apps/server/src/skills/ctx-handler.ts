@@ -17,7 +17,7 @@ import {
 import type { CtxHttp } from "./ctx-http.js";
 import type { CtxFailure, CtxHandler } from "./dispatcher.js";
 import { isEgressCaSecret } from "./egress/ca.js";
-import type { EgressMask } from "./egress/credential.js";
+import { type EgressMask, MASKED_CREDENTIAL } from "./egress/credential.js";
 import { parseHttpUrl } from "./http-destination.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -179,6 +179,27 @@ export class DefaultCtxHandler implements CtxHandler {
   }
 
   /**
+   * Refuse unless the manifest declares `effect` and `path` holds no egress
+   * credential, which `#masked` has replaced by then. Masked, two paths could
+   * be one file.
+   */
+  #requirePath(
+    method: CtxMethod,
+    effect: SkillManifest["effects"][number],
+    path: string | null,
+  ): Result<void, Refusal> {
+    return this.#requireEffect(method, effect, path).andThen(() =>
+      this.#egressMask !== undefined && path?.includes(MASKED_CREDENTIAL)
+        ? err({
+            kind: "invalid_args" as const,
+            message: `${method} takes no path with the run's egress credential in it`,
+            target: path,
+          })
+        : ok(undefined),
+    );
+  }
+
+  /**
    * `args` with the run's egress credential hidden, so that no memory, file or
    * log line keeps it. A request goes out as the skill wrote it: only its
    * audit row is Cogmo's to keep.
@@ -309,7 +330,7 @@ export class DefaultCtxHandler implements CtxHandler {
     if (!parsed.success)
       return refused("invalid_args", "files.read expects { path: string }", null);
     const { path } = parsed.data;
-    const allowed = this.#requireEffect("files.read", "reads_filesystem", path);
+    const allowed = this.#requirePath("files.read", "reads_filesystem", path);
     if (allowed.isErr()) return err(allowed.error);
     try {
       const read = await this.#files.read(path);
@@ -327,7 +348,7 @@ export class DefaultCtxHandler implements CtxHandler {
       return refused("invalid_args", "files.write expects { path: string, content: string }", null);
     }
     const { path, content } = parsed.data;
-    const allowed = this.#requireEffect("files.write", "writes_filesystem", path);
+    const allowed = this.#requirePath("files.write", "writes_filesystem", path);
     if (allowed.isErr()) return err(allowed.error);
     try {
       const written = await this.#files.write(path, content);
@@ -344,7 +365,7 @@ export class DefaultCtxHandler implements CtxHandler {
     if (!parsed.success)
       return refused("invalid_args", "files.list expects { prefix?: string }", null);
     const prefix = parsed.data.prefix ?? null;
-    const allowed = this.#requireEffect("files.list", "reads_filesystem", prefix);
+    const allowed = this.#requirePath("files.list", "reads_filesystem", prefix);
     if (allowed.isErr()) return err(allowed.error);
     try {
       const entries = await this.#files.list(parsed.data.prefix);
