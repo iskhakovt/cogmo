@@ -298,11 +298,11 @@ describe("proxiedCtxHttp", () => {
   });
 
   it.each([
-    ["a malformed header", secure("/"), { headers: { "x-key": `${PLANTED}\n` + "a: b" } }],
-    ["credentials in the url", `https://u:${PLANTED}@upstream.test/`, {}],
-    ["a GET with a body", secure("/"), { body: PLANTED }],
+    ["a malformed header", () => secure("/"), { headers: { "x-key": `${PLANTED}\na: b` } }],
+    ["credentials in the url", () => `https://u:${PLANTED}@upstream.test/`, {}],
+    ["a GET with a body", () => secure("/"), { body: PLANTED }],
   ])("refuses %s without quoting it", async (_name, url, request) => {
-    const refusal = await refused(send(url, request));
+    const refusal = await refused(send(url(), request));
     expect(refusal).toMatchObject({ kind: "invalid_args", byProxy: false });
     expect(refusal.message).not.toContain(PLANTED);
     expect(recorded).toEqual([]);

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, Server, Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -6,7 +7,7 @@ import type { Mockttp } from "mockttp";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
-import { markUntraced } from "../../util/untraced-server.js";
+import { runUntraced } from "../../util/untraced.js";
 import { hostAllowed } from "../http-destination.js";
 import {
   credentialOfAuthorization,
@@ -211,8 +212,10 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     socket.end(rawRefusal(reason));
   };
 
-  // A span would hold a request's path, and its context would reach the upstream.
-  markUntraced(http);
+  // Past `http.Server.prototype.emit`, which telemetry patches: a span would
+  // hold a request's path, and the listeners it wraps fail mockttp's capture
+  // of the body.
+  http.emit = EventEmitter.prototype.emit;
   replaceListeners<[IncomingMessage, Duplex, Buffer]>(http, "connect", (inner, ...args) => {
     const [request, socket] = args;
     const authority = request.url ?? "";
@@ -243,7 +246,8 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
       if (!isFirst(socket)) return;
       const exchange: EgressExchange = { ticket: null };
       guardResponse(request, response, exchange, options.failed);
-      const handle = () => currentExchange.run(exchange, () => inner(request, response));
+      const handle = () =>
+        currentExchange.run(exchange, () => runUntraced(() => inner(request, response)));
       void judgedRequest(request).then((verdict) =>
         match(verdict)
           // Before mockttp reads the body, so an unauthenticated one is never held.

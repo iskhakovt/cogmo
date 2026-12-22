@@ -142,7 +142,12 @@ describe("ClassifierLogSchema", () => {
     const log = {
       ...STUB,
       declared_network: ["api.example.com"],
-      capabilities: { wasmHardened: false, reviewPanel: true, wasmMemoryBounded: false },
+      capabilities: {
+        wasmHardened: false,
+        reviewPanel: true,
+        wasmMemoryBounded: false,
+        egressListener: false,
+      },
     };
     expect(ClassifierLogSchema.parse(log)).toEqual(log);
   });
@@ -243,6 +248,7 @@ describe("ClassifierLogSchema", () => {
       wasmHardened: true,
       reviewPanel: false,
       wasmMemoryBounded: true,
+      egressListener: false,
     });
   });
 
@@ -254,7 +260,12 @@ describe("ClassifierLogSchema", () => {
         "container_unenforced" as const,
         "container_shared_worker" as const,
       ],
-      capabilities: { wasmHardened: true, reviewPanel: false, wasmMemoryBounded: true },
+      capabilities: {
+        wasmHardened: true,
+        reviewPanel: false,
+        wasmMemoryBounded: true,
+        egressListener: true,
+      },
     };
     const parsed = ClassifierLogSchema.parse(log);
     expect(parsed).toEqual(log);

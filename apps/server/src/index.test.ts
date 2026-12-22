@@ -38,7 +38,10 @@ describe("bootstrap", () => {
     vi.mocked(connectOrchestration).mockResolvedValue(connection);
     vi.mocked(createOrchestration).mockReturnValue(orchestration);
     vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
-    vi.mocked(bootstrapSkillRunner).mockResolvedValue(mock<SkillRunnerHandle>());
+    vi.mocked(bootstrapSkillRunner).mockResolvedValue({
+      skillRunner: mock<SkillRunnerHandle["skillRunner"]>(),
+      egress: null,
+    });
     vi.mocked(bootstrapRuntime).mockResolvedValue(mock<RuntimeDeps>());
 
     const booted = await bootstrap();

@@ -4,6 +4,7 @@ import { constants, createBrotliDecompress, createGunzip, createInflate } from "
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { readCapped } from "../../util/read-capped.js";
+import { runUntraced } from "../../util/untraced.js";
 import type { CtxErrorKind } from "../ctx-contract.js";
 import {
   type CtxHttp,
@@ -86,20 +87,22 @@ async function sendProxied(
   const timeout = AbortSignal.timeout(request.timeoutMs);
   const url = new URL(request.url);
   url.hash = "";
-  const outgoing = httpRequest({
-    host: "127.0.0.1",
-    port,
-    method: request.method,
-    path: url.href,
-    headers: {
-      host: url.host,
-      ...headers.value,
-      "proxy-authorization": proxyAuthorization(credential),
-      connection: "close",
-    },
-    agent: false,
-    signal: AbortSignal.any([signal, timeout]),
-  });
+  const outgoing = runUntraced(() =>
+    httpRequest({
+      host: "127.0.0.1",
+      port,
+      method: request.method,
+      path: url.href,
+      headers: {
+        host: url.host,
+        ...headers.value,
+        "proxy-authorization": proxyAuthorization(credential),
+        connection: "close",
+      },
+      agent: false,
+      signal: AbortSignal.any([signal, timeout]),
+    }),
+  );
   let connected = false;
   outgoing.once("socket", (socket) => socket.once("connect", () => (connected = true)));
   try {

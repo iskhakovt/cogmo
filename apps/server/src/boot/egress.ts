@@ -54,9 +54,19 @@ export interface SkillEgress {
   listen(): EgressListener;
 }
 
+type EgressCore = Pick<
+  CoreDeps,
+  | "bootstrapLock"
+  | "runInTx"
+  | "secretsStore"
+  | "serveStore"
+  | "skillEgressKey"
+  | "skillEgressStore"
+>;
+
 /** The proxy at `port`, or null where the deployment has none. */
 export function createSkillEgress(
-  core: CoreDeps,
+  core: EgressCore,
   repo: SkillsRepo,
   port: number | undefined,
 ): SkillEgress | null {
