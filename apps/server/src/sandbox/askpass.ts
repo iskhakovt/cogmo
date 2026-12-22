@@ -19,7 +19,7 @@
  *   GIT_ASKPASS=/tmp/cogmo-askpass/helper
  *   GIT_TERMINAL_PROMPT=0
  *
- * Commit signing is configured per-invocation by the commit-and-push step
+ * Commit signing is configured per-invocation by `commitAndPush`
  * (slice 4.0f) via `git -c gpg.format=ssh -c user.signingkey=/tmp/cogmo-askpass/signing-key`,
  * not via env — git's signing path doesn't read env, only config.
  *
@@ -68,7 +68,7 @@ export function provisionAskpass(opts: {
   const hostDir = join(opts.baseDir, opts.rootTaskId);
 
   // Idempotent re-provision — orchestrator retries that re-enter
-  // `create-container` step shouldn't fail on an existing dir.
+  // `createTaskSandbox` shouldn't fail on an existing dir.
   rmSync(hostDir, { recursive: true, force: true });
 
   mkdirSync(hostDir, { recursive: true, mode: 0o700 });

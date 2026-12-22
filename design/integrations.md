@@ -74,7 +74,7 @@ Phase transition at ~50-100 skills: selection accuracy degrades, need hierarchic
 | Read-write (auto) | Create, modify low-risk items | Create calendar event, draft email (not send) |
 | Read-write (approval) | Destructive or irreversible | Send email, transfer money, delete data |
 
-Approval tier uses Inngest `waitForEvent()` + Telegram callback buttons.
+Approval tier parks a row, with a workflow that waits out its deadline and Telegram callback buttons that resolve it, as pipeline gates do ([pipelines.md](pipelines.md)).
 
 ## Plugin Extensibility `[research]`
 

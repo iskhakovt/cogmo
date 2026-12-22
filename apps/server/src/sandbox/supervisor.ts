@@ -500,8 +500,8 @@ export class LocalDockerSandboxClient implements SandboxClient {
         // container: a reaper pass or a cascade reaped it, or the stale pass
         // found it missing. The container this call started goes too — no
         // pass looks at a terminal row again — and there is no session to
-        // hand back. `create` is the `SandboxClient` boundary: callers run
-        // it inside an activity, whose failure channel is a rejection.
+        // hand back. `create` is the `SandboxClient` boundary, whose failure
+        // channel is a rejection.
         const removed = await killAndRemoveContainer(this.#docker, container.id);
         removed.match(
           () => undefined,

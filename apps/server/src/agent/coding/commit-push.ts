@@ -400,7 +400,7 @@ interface ExecCapture {
   stderr: string;
 }
 
-// Per-call exec timeouts for `git` invocations in commit-and-push. See
+// Per-call exec timeouts for `git` invocations in `commitAndPush`. See
 // design/coding-delegation.md → Per-callsite exec timeouts. Local-mutating
 // git ops are fast; `git push` carries a generous total cap because a
 // large delta legitimately takes longer. Idle cap protects against a

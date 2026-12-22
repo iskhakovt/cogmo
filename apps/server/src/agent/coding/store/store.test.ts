@@ -501,7 +501,7 @@ describe("DrizzleCodingStore", () => {
     });
 
     it("setTaskWorktreeAssignment is idempotent — second call replaces with the second value", async () => {
-      // Models the orchestrator-retry path: if `allocate-worktree` runs
+      // Models the orchestrator-retry path: if `allocateTaskWorktree` runs
       // twice (first attempt persisted assignment then crashed before
       // returning), the second run derives the same branch/path from the
       // same task id and writes again. Last write wins; the task ends up
@@ -742,7 +742,7 @@ describe("DrizzleCodingStore", () => {
         }),
       );
       await claimForUsage(t.id);
-      // First write: sandbox lifecycle at create-container time.
+      // First write: sandbox lifecycle when the container is created.
       await tx((trx) =>
         store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {

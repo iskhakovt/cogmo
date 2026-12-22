@@ -25,9 +25,9 @@ Use Vitest (fast, native TS, ESM). Test what's deterministic:
 | Adapter modules | Setup, deliver, inbound handling | Mock Transport, use shared test factories |
 | Prompt assembly | System prompt + rules + memories | Mock AgentStore |
 | Transport | Session resolution, emit, conversation creation | Mock stores |
-| Respond | Message loading, session filtering, delivery | Mock stores + adapter |
+| Delivery | Target resolution, rendering, a send per session | Mock stores + adapter |
 
-Shared test factories in `src/test/factories.ts` — `mockAgentStore()`, `mockTransportStore()`, `mockTransport()`, `mockAdapter()`, `mockStep()`, etc.
+Shared test factories in `src/test/factories.ts` — `mockAgentStore()`, `mockTransportStore()`, `mockTransport()`, `mockAdapter()`, etc.
 
 **Mock lifecycle:** `clearMocks` is on — Vitest 5's default, which `vitest.config.ts` inherits rather than declares. Vitest calls `.mockClear()` on every spy before each test. Call history (`mock.calls`, `mock.results`, `mock.instances`) resets; implementations and queued `*Once` values set outside the test do not. So a `beforeAll` that installs a `mockResolvedValue` keeps working, while an assertion that counts calls accumulated by an earlier test in the same file will not — count within the test that makes the calls. Dropping an implementation still needs an explicit `mockReset()`, and un-installing a `vi.spyOn` needs `mockRestore()` — `restoreMocks` is off.
 
@@ -42,14 +42,14 @@ Nothing in the suite leans on the auto-clear today — it passes in full with `c
 Docker services + app wired in-process. Tests the orchestration pipeline — debuggable, injectable, faster than e2e.
 
 **Infrastructure:**
-- Testcontainers started in vitest `globalSetup` (`test/integration-setup.ts`), random ports: PostgreSQL, Redis, RustFS, Hindsight (slim), and one Inngest dev server per worker slot
-- Every container definition lives in `dev/containers.ts`, shared with `scripts/dev-infra.ts` for local dev — including those a single test starts itself (`gitea()`, `inngestKeyed()`). The `no-inline-test-container` lint rule keeps them there.
+- Testcontainers started in vitest `globalSetup` (`test/integration-setup.ts`), random ports: PostgreSQL, RustFS, Hindsight (slim), and one Temporal dev server with a namespace per worker slot
+- Every container definition lives in `dev/containers.ts`, shared with `scripts/dev-infra.ts` for local dev — including those a single test starts itself (`gitea()`). The `no-inline-test-container` lint rule keeps them there.
 - llmock (`@copilotkit/aimock`) runs in-process: one per test file for the app's calls, replaying that file's cassette, and one in `globalSetup` for Hindsight's
 - Hindsight reaches its llmock via `host.testcontainers.internal`, published by `exposeHostPort()` in `dev/containers.ts` — not `host-gateway`, which points into the wrong namespace under rootless Docker
 - Each test file runs against its own database, cloned from a template `globalSetup` migrates, and its own seeded user — so its own Hindsight bank
 - App modules imported directly — `bootstrap()` from `src/index.ts` wires everything
 
-**Isolation:** `test/integration-setup-per-file.ts` gives each file its own database, seeded user (so its own Hindsight bank), llmock and skills repo, and points it at its worker slot's Inngest dev server — one per slot, so one fork's events never run in another. Hindsight, Redis, RustFS, the Docker daemon and the MCP echo and Telegram mocks stay shared. `.agents/rules/testing.md` → Integration Test Isolation and Cassettes has the detail, the unmatched-request and unused-recording checks included.
+**Isolation:** `test/integration-setup-per-file.ts` gives each file its own database, seeded user (so its own Hindsight bank), llmock, skills repo and Temporal task queue, in its worker slot's namespace, so one fork's events never run in another. Hindsight, RustFS, the Docker daemon and the MCP echo and Telegram mocks stay shared. `.agents/rules/testing.md` → Integration Test Isolation and Cassettes has the detail, the unmatched-request and unused-recording checks included.
 
 **Env injection:** `process.env` mutations in `globalSetup` propagate to Vitest test workers. Dynamic container URLs set via `process.env`, per-file values by the per-file setup, static values in `vitest.config.ts` `test.env`. Test files use normal top-level imports — `createEnv()` in `env.ts` sees all values.
 
@@ -63,10 +63,10 @@ Docker services + app wired in-process. Tests the orchestration pipeline — deb
 
 ## E2E Tests `[confirmed]`
 
-Full deployment-like stack — cogmo runs from its release image, in connect mode. Smoke test.
+Full deployment-like stack — cogmo runs from its release image. Smoke test.
 
 **Infrastructure:**
-- Testcontainers (PostgreSQL, Redis, Inngest, Hindsight, RustFS) — started in vitest `globalSetup`
+- Testcontainers (PostgreSQL, Temporal, Hindsight, RustFS) — started in vitest `globalSetup`
 - llmock in-process — replaces both mock-anthropic container and Ollama
 - App image: `E2E_IMAGE` when set, which is how CI hands over the tag its bake step
   produced; otherwise `globalSetup` runs `docker buildx bake --load cogmo-e2e`, the same
@@ -75,14 +75,14 @@ Full deployment-like stack — cogmo runs from its release image, in connect mod
   CLI with buildx. The image stays after the run, so a repeat run can skip the rebuild
   with `E2E_IMAGE=cogmo-e2e`
 - Seed and app both run as containers off that image — `withCommand(["seed"])`, then
-  `withCommand(["serve"])` in connect mode (WebSocket to the Inngest dev server)
+  `withCommand(["serve"])`
 
 **Naming:** `.e2e.test.ts` suffix. `pnpm test:e2e`.
 
 | Test | What |
 |-|-|
 | Migrations | The app container applies migrations on boot. Verify tables queryable. |
-| Smoke | Emit one event via Inngest API -> assert assistant response in DB |
+| Smoke | Send one message as a Direct client -> assert assistant response in DB |
 | Skills | `cogmo skills register`, then `cogmo skills run` in a second process, for a wasm-tier skill in the app container -> the bundled host spawns its Pyodide worker |
 
 ## Live Tests `[confirmed]`
@@ -136,7 +136,7 @@ Real provider APIs, for behaviour a replayed fixture can't show — recorded fix
 | The skill's newest finished `skill_runs` row has `status: "success"` and `output.price` equal to the stand-in network's figure | Number of edits the CLI makes |
 | A feed entry at the client's address, delivered after turn two's request, carries the stand-in network's figure | Exact reply text, wall-clock duration |
 
-**What runs and what replays.** Only Anthropic's `/v1/messages` replays, for the host agent loop and the in-container CLI alike, from the suite's one cassette; the CLI reaches the file's llmock at `COGMO_TEST_HOST_ADDRESS`, or the bridge gateway on a rootful daemon, as in `claude-cli.integration.test.ts`. Everything else runs in both modes: the task container and its CLI, git, the pre-submit, register, Temporal, Inngest and the skill's run. The CLI's tool calls execute against the replayed answers, so the commit the container pushes in replay is the one the pre-submit judges.
+**What runs and what replays.** Only Anthropic's `/v1/messages` replays, for the host agent loop and the in-container CLI alike, from the suite's one cassette; the CLI reaches the file's llmock at `COGMO_TEST_HOST_ADDRESS`, or the bridge gateway on a rootful daemon, as in `claude-cli.integration.test.ts`. Everything else runs in both modes: the task container and its CLI, git, the pre-submit, register, Temporal and the skill's run. The CLI's tool calls execute against the replayed answers, so the commit the container pushes in replay is the one the pre-submit judges.
 
 A fixture matches on the model, the turn index, whether the turn carries a tool result, and the text of the session's prompt. Tool results are not in the key, so a sha or a timestamp in a tool's output never misses. The prompt text carries the CLI's environment, git status and deferred-tools reminders, and `normalizeContent` (`test/llmock-setup.ts`) masks what differs per run: the date, the host kernel, the task branch `cogmo/<12 hex>` the plan prompt and the git status name, the short shas under the git status's `Recent commits:`, and the exit-plan reminder's sentence naming the plan file, which the CLI writes only when the file exists: a replayed `Write` targets the recording's plan file, not the one the replay's random slug names. The session env pins the tool list ([coding-delegation.md](coding-delegation.md) → CLI invocation contract, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`).
 
@@ -183,7 +183,7 @@ Reference: `src/agent/coding/claude.test.ts → describe("ClaudeCodeBackend stre
 
 Beyond "insert then retrieve":
 - **Atomic multi-field state** — JSONB blobs that group correlated fields (e.g. `worktree_assignment: {branch, worktreePath}`) should have null-until-both-set + reject-half-set tests.
-- **Idempotent replay** — store methods invoked twice (Inngest retry simulation) produce the same terminal state without errors.
+- **Idempotent replay** — store methods invoked twice (an activity's retry) produce the same terminal state without errors.
 - **Missing-row behaviors** — `getById("nonexistent")` returns `null`, not throws.
 - **Constraint collisions** — UNIQUE / FK violations surface as the right `Err` (e.g. `uq_profiles_user_name` as `profile_name_taken`), and leave the caller's transaction usable.
 
