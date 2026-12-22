@@ -1,6 +1,7 @@
 import { err, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { LockfileSnapshot } from "../deps.js";
+import { describeEgressUnavailable, type EgressUnavailable } from "../egress/egress-unavailable.js";
 import { getMainSha, isAncestor } from "../git-ops.js";
 import type { SkillsRepo } from "../skill-files.js";
 import { readSkillSource } from "../skill-source.js";
@@ -13,6 +14,7 @@ import { mirrorMain } from "./mirror.js";
 import { deployRunAs, type SkillDeployOrigin } from "./origin.js";
 import { type RegisterResult, rejectedResult, targetSourceRejection } from "./register-result.js";
 import { frontmatterSchemas } from "./schemas.js";
+import { type RegisterGrant, withRegisterEgress } from "./with-register-egress.js";
 
 /**
  * How long an approve waits on its lockfile compile: the compile's exec cap
@@ -21,7 +23,11 @@ import { frontmatterSchemas } from "./schemas.js";
  */
 const APPROVE_COMPILE_TIMEOUT_MS = 240_000;
 
-type ApproveLockfileError = LockfileCheckError | { kind: "timed_out" };
+type ApproveLockfileError =
+  | LockfileCheckError
+  | { kind: "timed_out" }
+  /** The egress proxy could not serve the compile. */
+  | { kind: "egress_unavailable"; why: EgressUnavailable };
 
 /**
  * The lockfile check, answered by its deadline. At the deadline the compile
@@ -44,10 +50,24 @@ function readLockfileByDeadline(
       resolve(err({ kind: "timed_out" }));
     }, APPROVE_COMPILE_TIMEOUT_MS);
   });
-  const checked = readManifestLockfile(deps.lockfileCompiler, repo, gitSha, manifest, {
-    verifyFresh: true,
-    signal: controller.signal,
-  });
+  const read = (
+    grant: RegisterGrant,
+  ): Promise<Result<LockfileSnapshot | null, ApproveLockfileError>> =>
+    readManifestLockfile(deps.lockfileCompiler, repo, gitSha, manifest, {
+      verifyFresh: true,
+      grant,
+      signal: controller.signal,
+    });
+  // Without dependencies there is no compile, so nothing to give a way out.
+  const checked =
+    manifest.dependencies.length === 0
+      ? read(undefined)
+      : withRegisterEgress<LockfileSnapshot | null, ApproveLockfileError>(
+          deps.egress,
+          { skillName: manifest.name, tipSha: gitSha },
+          (why) => ({ kind: "egress_unavailable", why }),
+          ({ installGrant }) => read(installGrant),
+        );
   return Promise.race([checked, timedOut]).finally(() => clearTimeout(timer));
 }
 
@@ -129,6 +149,11 @@ export async function approveDeploy(
           { kind: "timed_out" },
           () =>
             `requirements_lock_transport_failed: the lockfile compile did not finish within ${APPROVE_COMPILE_TIMEOUT_MS / 1000}s; the deploy is still pending`,
+        )
+        .with(
+          { kind: "egress_unavailable" },
+          ({ why }) =>
+            `registrar_unavailable: index: ${describeEgressUnavailable(why)}; the deploy is still pending, retry the approve`,
         )
         .with(
           { kind: P.union("transport_failed", "resolver_failed", "invalid") },

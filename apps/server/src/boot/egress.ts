@@ -118,6 +118,9 @@ export async function createSkillEgress(
       socketPath,
       credentialKey,
       issued,
+      registerSessions: store,
+      listenerId: async () =>
+        (await runInTx((tx) => core.serveStore.getLiveListener(tx)))?.id ?? null,
       containers: createContainerEgress({
         socketPath,
         credentialKey,

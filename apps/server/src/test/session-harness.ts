@@ -10,13 +10,20 @@ export type ExecScript =
   | { stdout?: string; stderr?: string; exitCode: number }
   | { stdout?: string; stderr?: string; failure: ExecFailure }
   | { hang: true }
-  | { streamError: string; exitCode: number };
+  | { streamError: string; exitCode: number }
+  /** An egress bridge: `says` on stdout at its start, then runs until `dies` or its teardown. */
+  | { bridge: { says: string; dies?: Promise<void> } };
+
+/** The egress bridge of a session behind the proxy, listening until its session goes. */
+export const BRIDGE_LISTENS = { bridge: { says: "\u0001" } } as const satisfies ExecScript;
 
 export interface SessionHarness {
   sandbox: SandboxClient;
   specs: SessionSpec[];
   /** Each exec's command and the stdin it was sent, in order. */
   execs: { cmd: readonly string[]; stdin: string }[];
+  /** Each exec's environment, in the same order. */
+  envs: (Readonly<Record<string, string>> | undefined)[];
   deleted: number;
 }
 
@@ -26,7 +33,7 @@ export interface SessionHarness {
  */
 export function sessionHarness(...scripts: ExecScript[]): SessionHarness {
   const sandbox = mock<SandboxClient>();
-  const state: SessionHarness = { sandbox, specs: [], execs: [], deleted: 0 };
+  const state: SessionHarness = { sandbox, specs: [], execs: [], envs: [], deleted: 0 };
   sandbox.ensureImagePresent.mockResolvedValue();
   sandbox.create.mockImplementation(async (spec) => {
     state.specs.push(spec);
@@ -35,6 +42,7 @@ export function sessionHarness(...scripts: ExecScript[]): SessionHarness {
       const script = expectDefined(scripts.shift(), `a script for ${cmd.join(" ")}`);
       const entry = { cmd, stdin: "" };
       state.execs.push(entry);
+      state.envs.push(opts?.env);
       return fakeExec(script, opts?.signal, (input) => {
         entry.stdin = input;
       });
@@ -53,6 +61,7 @@ export function fakeExec(
   signal: AbortSignal | undefined,
   onStdin: (input: string) => void,
 ): ExecStreamingHandle {
+  if ("bridge" in script) return fakeBridge(script.bridge, signal);
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -96,5 +105,27 @@ export function fakeExec(
       return exit.value;
     },
     dispose: async () => {},
+  };
+}
+
+function fakeBridge(
+  bridge: { says: string; dies?: Promise<void> },
+  signal: AbortSignal | undefined,
+): ExecStreamingHandle {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  if (bridge.says !== "") stdout.write(bridge.says);
+  const torn = Promise.withResolvers<void>();
+  signal?.addEventListener("abort", () => torn.resolve());
+  const exited: ExecStreamingHandle["exited"] = Promise.race([
+    torn.promise.then(() => err({ kind: "disposed" as const })),
+    ...(bridge.dies ? [bridge.dies.then(() => ok({ exitCode: 1 }))] : []),
+  ]);
+  return {
+    stdout,
+    stderr,
+    exited,
+    wait: () => Promise.reject(new Error("a bridge is not waited for")),
+    dispose: async () => torn.resolve(),
   };
 }

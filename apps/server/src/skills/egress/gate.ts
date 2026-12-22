@@ -4,7 +4,7 @@ import { createServer, Server, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { TLSSocket } from "node:tls";
 import type { Mockttp } from "mockttp";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
 import { runUntraced } from "../../util/untraced.js";
@@ -141,7 +141,7 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
         subject: null,
       }))
       .with({ kind: "revoked" }, () => ({ kind: "refuse", reason: "credential_revoked", subject }))
-      .with({ kind: "admitted" }, ({ allow }) => {
+      .with({ kind: P.union("admitted", "shadow_only") }, ({ allow }) => {
         if (tunnel !== null && !destinationAllowed(tunnel, allow, "web")) {
           return { kind: "refuse", reason: "host_not_allowed", subject };
         }

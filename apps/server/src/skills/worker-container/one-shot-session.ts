@@ -15,6 +15,10 @@ import { abortable } from "../../util/abortable.js";
 import { describeError } from "../../util/describe-error.js";
 import { loggableError } from "../../util/loggable-error.js";
 import { DEPENDENCY_EXEC_OPTIONS } from "../deps.js";
+import type { ContainerEgress, EgressGrant } from "../egress/container-egress.js";
+import type { EgressMask } from "../egress/credential.js";
+import { describeEgressUnavailable } from "../egress/egress-unavailable.js";
+import { sessionNetwork, withEgressBridge } from "./egress-bridge.js";
 
 const log = logger.child({ component: "skills.register-session" });
 
@@ -31,12 +35,15 @@ const STDERR_TAIL_BYTES = 4096;
 export interface SkillsSessionHost {
   sandbox: SessionSandbox;
   image: string;
+  /** Every session's one way out; without it, each has the network its spec names. */
+  egress?: ContainerEgress | undefined;
 }
 
 /** One of register's short-lived sessions of the skills image. */
 export interface OneShotSessionSpec {
   /** Names the session in a failure: `<name> session did not start`. */
   name: string;
+  /** Its network where the deployment has no egress proxy; behind one it has none. */
   network: SessionSpec["network"];
   depsCacheVolume: DepsCacheVolumeSpec | undefined;
   resourceLimits: ResourceLimits;
@@ -46,15 +53,20 @@ export interface OneShotSessionSpec {
 
 /**
  * Run `use` in a fresh session of the skills image, deleted whatever the
- * outcome, and never past `signal`. A session that cannot start errs with
- * `unavailable` of its reason.
+ * outcome, and never past `signal`. Behind the egress proxy, its execs run
+ * under the signal `use` is given, which aborts with the session's bridge too.
+ * A session that cannot start, or loses its bridge, errs with `unavailable` of
+ * its reason.
  */
 export async function withOneShotSession<T, E>(
   host: SkillsSessionHost,
   spec: OneShotSessionSpec,
   signal: AbortSignal | undefined,
   unavailable: (message: string) => E,
-  use: (session: SandboxSession, taskId: string) => Promise<Result<T, E>>,
+  use: (
+    session: SandboxSession,
+    running: { taskId: string; signal: AbortSignal | undefined },
+  ) => Promise<Result<T, E>>,
 ): Promise<Result<T, E>> {
   // A bare UUID: Local-Docker names the session's cgroup slice after it.
   const taskId = randomUUID();
@@ -65,12 +77,17 @@ export async function withOneShotSession<T, E>(
     // nothing for this call, so an abort only stops the wait.
     const image = host.sandbox.ensureImagePresent(host.image);
     await (signal ? abortable(image, signal) : image);
+    const network = await sessionNetwork(host.egress, spec.network);
+    if (network.isErr()) {
+      const why = describeEgressUnavailable(network.error);
+      return err(unavailable(`${spec.name} session did not start: ${why}`));
+    }
     session = await host.sandbox.create({
       taskId,
       image: host.image,
       resourceLimits: spec.resourceLimits,
       expiresAt: new Date(Date.now() + spec.budgetMs + SESSION_EXPIRY_MARGIN_MS),
-      network: spec.network,
+      ...network.value,
       // Register's sessions run the skill's code or its dependencies' build
       // backends; none reaches the daemon.
       dockerSocket: false,
@@ -80,7 +97,15 @@ export async function withOneShotSession<T, E>(
     return err(unavailable(`${spec.name} session did not start: ${describeError(e)}`));
   }
   try {
-    return await use(session, taskId);
+    return await withEgressBridge(
+      session,
+      {
+        egress: host.egress,
+        signal,
+        unavailable: (message) => unavailable(`${spec.name} session failed: ${message}`),
+      },
+      (running) => use(session, { taskId, signal: running }),
+    );
   } finally {
     await host.sandbox.delete(session).catch((e: unknown) => {
       log.warn({ taskId, session: spec.name, err: loggableError(e) }, "sandbox.delete failed");
@@ -108,17 +133,25 @@ export async function execForReply<R>(
     stdin: string;
     schema: z.ZodType<R>;
     timeoutMs: number;
+    /** The exec's way out, whose credential is masked in all it returns. */
+    grant?: EgressGrant | undefined;
     signal: AbortSignal | undefined;
     label: string;
   },
 ): Promise<Result<R, ReplyExecError>> {
-  const { label } = params;
-  const failed = (message: string): ReplyExecError => ({ kind: "failed", message });
+  const { label, grant } = params;
+  const masked = (text: string): string => grant?.mask.text(text) ?? text;
+  // Any message may quote the exec's environment, which holds the credential.
+  const failed = (message: string): ReplyExecError => ({
+    kind: "failed",
+    message: masked(message),
+  });
   const handle = await ResultAsync.fromPromise(
     session.execStreaming(params.argv, {
       workingDir: DEPENDENCY_EXEC_OPTIONS.workingDir,
       attachStdin: true,
       timeoutMs: params.timeoutMs,
+      ...(grant && { env: grant.proxyEnv }),
       ...(params.signal && { signal: params.signal }),
     }),
     (e) => failed(`${label} did not start: ${describeError(e)}`),
@@ -156,13 +189,14 @@ export async function execForReply<R>(
     stdin.end(params.stdin);
 
     const exited = await exec.exited;
+    const tail = masked(stderr).trim();
     if (overflowed) {
       return err({
         kind: "overflow",
         message: `${label} wrote more than ${MAX_REPLY_BYTES} bytes to stdout`,
       });
     }
-    if (exited.isErr()) return err(failed(describeExecFailure(label, exited.error, stderr)));
+    if (exited.isErr()) return err(failed(describeExecFailure(label, exited.error, tail)));
     if (streamError) return err(failed(`${label}'s streams failed: ${streamError.message}`));
     // The reply is the last line, split at a carriage return too: a PTY-backed
     // exec ends lines `\r\n` and can put control bytes ahead of the reply on
@@ -172,9 +206,8 @@ export async function execForReply<R>(
         .toString("utf-8")
         .split(/[\r\n]+/)
         .findLast((line) => line.trim() !== "") ?? "";
-    const reply = parseReply(params.schema, lastLine);
+    const reply = parseReply(params.schema, grant?.mask, lastLine);
     if (reply !== undefined) return ok(reply);
-    const tail = stderr.trim();
     return err(
       failed(`${label} exited ${exited.value.exitCode} with no reply${tail ? `: ${tail}` : ""}`),
     );
@@ -184,26 +217,30 @@ export async function execForReply<R>(
 }
 
 function logDisposeFailure(e: unknown): void {
-  log.warn({ err: describeError(e) }, "exec.dispose failed");
+  log.warn({ err: loggableError(e) }, "exec.dispose failed");
 }
 
-/** The reply on `line`, or undefined when it holds none. */
-function parseReply<R>(schema: z.ZodType<R>, line: string): R | undefined {
+/** The reply on `line`, masked, or undefined when it holds none. */
+function parseReply<R>(
+  schema: z.ZodType<R>,
+  mask: EgressMask | undefined,
+  line: string,
+): R | undefined {
   try {
-    const parsed = schema.safeParse(JSON.parse(line));
+    const reply: unknown = JSON.parse(line);
+    const parsed = schema.safeParse(mask ? mask.json(reply) : reply);
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }
 }
 
-function describeExecFailure(label: string, failure: ExecFailure, stderr: string): string {
+function describeExecFailure(label: string, failure: ExecFailure, tail: string): string {
   const reason = match(failure)
     .with({ kind: "timed_out" }, ({ timeoutMs }) => `${label} timed out after ${timeoutMs}ms`)
     .with({ kind: "disposed" }, () => `${label} was stopped`)
     .with({ kind: "transport_failed" }, ({ error }) => `${label}'s exec failed: ${error.message}`)
     .with({ kind: "no_exit_code" }, ({ reason }) => `${label} ended with no exit code: ${reason}`)
     .exhaustive();
-  const tail = stderr.trim();
   return tail ? `${reason}: ${tail}` : reason;
 }

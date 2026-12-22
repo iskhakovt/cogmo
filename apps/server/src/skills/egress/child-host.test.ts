@@ -147,11 +147,11 @@ async function running(over: Partial<EgressChildOptions> = {}) {
 
 function send(
   path: string,
-  over: { host?: string; signal?: AbortSignal; class?: EgressSubject["class"] } = {},
+  over: { host?: string; signal?: AbortSignal; subject?: EgressSubject } = {},
 ): Promise<CtxHttpAnswer> {
   return proxiedCtxHttp({
     socketPath,
-    credential: mintEgressCredential(KEY, { class: over.class ?? "run", runId: RUN }),
+    credential: mintEgressCredential(KEY, over.subject ?? { class: "run", runId: RUN }),
     signal: over.signal ?? new AbortController().signal,
   }).send({
     method: "GET",
@@ -258,7 +258,7 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
         kind: "admitted",
         subject,
         allow: [`upstream.test:${port}`],
-        limits: subject.class,
+        limits: subject.class === "populate" ? "populate" : "run",
         shadow: false,
       }),
       tunnel: {
@@ -272,7 +272,9 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
     });
 
     expect((await send("/")).result.isErr()).toBe(true);
-    expect((await send("/", { class: "populate" })).result._unsafeUnwrap()).toMatchObject({
+    expect(
+      (await send("/", { subject: { class: "populate", runId: RUN } })).result._unsafeUnwrap(),
+    ).toMatchObject({
       status: 200,
     });
   });
@@ -290,6 +292,23 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
     expect(refused).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ reason: "credential_revoked" }),
     );
+    expect(asked).toEqual([]);
+  });
+
+  it("shadows a register's request, and records its session", async () => {
+    const shadowed = vi.fn<EgressAudit["shadowed"]>().mockResolvedValue();
+    const subject = { class: "verify_code", registerSessionId: RUN } as const;
+    await running({
+      admit: async (admitted) => ({
+        kind: "shadow_only",
+        subject: admitted,
+        allow: [`upstream.test:${port}`],
+      }),
+      audit: auditing({ shadowed }),
+    });
+
+    expect((await send("/", { subject })).result._unsafeUnwrap()).toMatchObject({ status: 202 });
+    expect(shadowed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ subject }));
     expect(asked).toEqual([]);
   });
 
