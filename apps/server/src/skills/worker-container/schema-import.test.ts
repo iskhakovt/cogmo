@@ -9,6 +9,7 @@ import {
 } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
 import { makeSandboxSchemaImporter } from "./schema-import.js";
+import { asTaskUser, taskIsolation } from "./task-isolation.js";
 
 const VOLUME = "cogmo-skills-venvs";
 const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\n" };
@@ -51,10 +52,11 @@ describe("makeSandboxSchemaImporter", () => {
       network: "none",
       image: "cogmo-skills:test",
       resourceLimits: { memory_bytes: 1024, cpus: 1 },
+      ...taskIsolation(1024),
     });
-    expect(h.specs[0]).not.toHaveProperty("depsCacheVolume");
+    expect(h.specs[0]).not.toHaveProperty("dependencyCache");
     expect(h.execs).toEqual([
-      { cmd: ["python3", "-I", "-m", "cogmo_skills_runtime.schema"], stdin: BODY },
+      { cmd: asTaskUser(["python3", "-I", "-m", "cogmo_skills_runtime.schema"]), stdin: BODY },
     ]);
     expect(h.deleted).toBe(1);
   });
@@ -71,11 +73,14 @@ describe("makeSandboxSchemaImporter", () => {
 
     expect(imported.isOk()).toBe(true);
     // Register's install session populated the venv; the import installs nothing.
-    expect(h.specs.map((s) => [s.network, s.depsCacheVolume])).toEqual([
-      ["none", { volumeName: "cogmo-skills-venvs" }],
+    expect(h.specs.map((s) => [s.network, s.dependencyCache])).toEqual([
+      ["none", { volume: "cogmo-skills-venvs", readOnly: true }],
     ]);
     expect(h.execs).toEqual([
-      { cmd: ["python3", "-I", "-m", "cogmo_skills_runtime.schema", LOCKFILE.hash], stdin: BODY },
+      {
+        cmd: asTaskUser(["python3", "-I", "-m", "cogmo_skills_runtime.schema", LOCKFILE.hash]),
+        stdin: BODY,
+      },
     ]);
     expect(h.deleted).toBe(1);
     // Local-Docker names each session's cgroup slice after its task id, which must be a UUID.

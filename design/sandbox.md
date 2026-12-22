@@ -92,8 +92,6 @@ interface SessionSpec {
    * surviving the task.
    */
   homeVolume?: { volumeName: string };
-  /** The skills venv cache, mounted at `/skill-venvs` and shared by the pool's workers. */
-  depsCacheVolume?: { volumeName: string };
   /** The task's askpass directory, bind-mounted read-only. */
   askpass?: { hostDir: string; containerDir: string };
   /** Process env for the container (`CLAUDE_CODE_OAUTH_TOKEN`, …). Never host `process.env`. */
@@ -142,9 +140,10 @@ interface SessionSpec {
    */
   user?: { uid: number; gid: number; capabilities: ReadonlyArray<"SETUID" | "SETGID" | "KILL"> };
   /**
-   * `[proposed]` (skills S14) The skills venv cache volume, mounted at
-   * `/skill-venvs`, in place of `depsCacheVolume`. Absent, no venv volume
-   * is mounted. Only a populate session sets `readOnly: false`
+   * The skills venv volume, mounted at `/skill-venvs`; the daemon creates a
+   * missing one with the label `cogmo.skills_venvs=read-only`. Absent, no
+   * venv volume is mounted. Only a session that runs no skill code, a
+   * populate's or the deps reaper's, sets `readOnly: false`
    * (skills.md → Populate → Populate session).
    */
   dependencyCache?: { volume: string; readOnly: boolean };
@@ -472,7 +471,7 @@ Slices 1 to 4 are built: the create and exec policies, the create query policy a
 **Network and volume policy.** `[confirmed]` (`network-create-policy.ts`, `volume-create-policy.ts`). Both bodies are rebuilt the same way as a create body, under the same zero-value rule: a field outside the allowlist is dropped when zero, an empty list or map included, and `denied` otherwise. `CheckDuplicate`, which the daemon has ignored since API 1.44, is dropped. `Labels` are handled exactly as on a container create: keys starting with `cogmo.`, in any case, are dropped, and the Cogmo labels injected.
 
 - **Network create** accepts `Name`, `Labels` and `Internal`, and `EnableIPv4` and `EnableIPv6` only as `false`, which is forwarded, and `true` is `denied`. An explicit `false` disables the family where absence leaves the daemon's default, which its default network options may set. `EnableIPv4` arrived in API 1.48, which documents setting it to `false` as needing the daemon's experimental features; an older daemon ignores the field. The create needs the task's live depth-0 row, its parent, and is `unavailable` without one. A `Name` that reads as a network id or an id prefix, lower-case hex of 1 to 64 characters, is `denied`, since the daemon resolves a network ref by full id, then by exact name, then by id prefix: a task's network so named would shadow another network's prefix, and once that network is gone, its full id (Residuals). Ids are lower-case and the prefix match is case-sensitive, so an upper-case hex name shadows nothing and passes. `Driver` must be `""` or `bridge`. `IPAM` is accepted only as the default: absent, zero, or `Driver` `""` or `default` with `Config` and `Options` empty or absent, the `{"Driver":"default","Options":{},"Config":[]}` the Docker CLI sends. `Options`, any other `IPAM`, `Attachable`, `Ingress`, `ConfigOnly`, `ConfigFrom` and `Scope` are `denied` when non-zero, because driver options and custom subnets reach host interfaces and routes. Both recorded clients pass: the Docker CLI 29.9.3 sends `Driver: "bridge"`, that default `IPAM`, `Options: {}`, `Labels: {}`, `Scope: ""`, `ConfigFrom: null` and `false` flags; compose 5.6.1 sends `Driver: ""`, `IPAM: null`, `Options: null`, its `com.docker.compose.*` labels and the same zero fields.
-- **Volume create** accepts `Name` and `Labels`. `Driver` must be `""` or `local`. `DriverOpts` is `denied` when non-empty, because the local driver's `o=bind` is a host bind mount, and so is `ClusterVolumeSpec`. The Docker CLI 29.9.3 sends `{"Driver":"local","Name":…}`, or no `Name` for an anonymous volume, and compose 5.6.1 sends `Name` and its labels, with no `Driver` or `DriverOpts`. A `Name` that starts with `cogmo-`, in any case, is `denied`: Cogmo's own volumes (`cogmo-task-home-<task-id>`, the skills deps cache, `cogmo-cache-*`) use that prefix. The deps cache name is operator-configurable (`COGMO_SKILLS_DEPS_VOLUME`), so the configured name is also denied by exact match, whatever its prefix.
+- **Volume create** accepts `Name` and `Labels`. `Driver` must be `""` or `local`. `DriverOpts` is `denied` when non-empty, because the local driver's `o=bind` is a host bind mount, and so is `ClusterVolumeSpec`. The Docker CLI 29.9.3 sends `{"Driver":"local","Name":…}`, or no `Name` for an anonymous volume, and compose 5.6.1 sends `Name` and its labels, with no `Driver` or `DriverOpts`. A `Name` that starts with `cogmo-`, in any case, is `denied`: Cogmo's own volumes (`cogmo-task-home-<task-id>`, the skills venvs, `cogmo-cache-*`) use that prefix. The deps cache name is operator-configurable (`COGMO_SKILLS_DEPS_VOLUME`), so the configured name is also denied by exact match, whatever its prefix.
 - **A volume create can return a volume that already existed.** The daemon's volume create is idempotent: an existing name returns 201 with the existing volume and its original labels. So a 201 whose `Labels` lack this task's `cogmo.root_task` is someone else's volume. The proxy answers `denied`, inserts no row, and never removes it. A network's 201 is only `{"Id", "Warning"}`; a network create always makes a new object, labelled as the policy wrote its request.
 - **The rows** follow the Network and volume state machine (below). A failed network insert removes the network with a listing by its id and one remove (`insert-task-network.ts`). A failed volume insert removes nothing, because the 201 may name a volume the task already had. A rowless volume carrying this instance's label is left to the orphan pass.
 - **Removal.** `[confirmed]` Every Cogmo removal of a container (reap, cascade, the create rollbacks) passes `v=true` (`kill-and-remove-container.ts`), and so does a task's `DELETE` of a child. Anonymous volumes, from `Volumes` or an image's `VOLUME`, therefore go with their container; a named volume stays (checked on Docker 29.9.3: a force remove with `v=true` takes a container's `Volumes` volume, and one without leaves it). Those volumes carry no labels and get no row, so no cap counts them and the orphan pass never sees them (Residuals).

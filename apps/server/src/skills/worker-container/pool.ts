@@ -32,10 +32,9 @@ export interface ContainerWorkerPoolOptions {
   /** Optional per-skill overrides applied to every worker in the pool. */
   resourceLimits?: Partial<ResourceLimits>;
   /**
-   * Named Docker volume mounted at `/skill-venvs` on every worker. Same
-   * value passed to all workers in the pool so a venv populated by
-   * worker A is reused by worker B and survives recycle. Without it a
-   * worker can install nothing: its root is read-only.
+   * Named Docker volume mounted read-only at `/skill-venvs` on every worker,
+   * so a venv installed once serves them all and survives recycle. Without
+   * it, a task with dependencies fails.
    */
   depsCacheVolumeName?: string;
   /**
