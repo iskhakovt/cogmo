@@ -803,13 +803,13 @@ async function seedSecretsAndProvider(opts: {
         },
       });
 
-    // `anthropic_api_key` — not load-bearing for the agent loop here
+    // `llm_provider:anthropic` — not load-bearing for the agent loop here
     // (`providerOverride` short-circuits the resolver) but seeded so
     // any indirect secrets lookup succeeds during bootstrap.
     const [anthropicSecret] = await tx
       .insert(secrets)
       .values({
-        name: "anthropic_api_key",
+        name: "llm_provider:anthropic",
         ciphertext: toBase64(anthropicEnc.ciphertext),
         nonce: toBase64(anthropicEnc.nonce),
         description: "skill-authoring e2e test",
@@ -822,7 +822,7 @@ async function seedSecretsAndProvider(opts: {
         },
       })
       .returning({ id: secrets.id });
-    if (!anthropicSecret) throw new Error("anthropic_api_key secret insert returned no row");
+    if (!anthropicSecret) throw new Error("llm_provider:anthropic secret insert returned no row");
 
     // `llm_providers` row + a `model_providers` mapping for the
     // default profile's model.
