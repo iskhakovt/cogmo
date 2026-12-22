@@ -237,6 +237,7 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 | `COGMO_REPOS_DIR` | `/var/lib/cogmo/repos` | Host root for git clones registered via `/repo add`. Bind-mount this for persistence. |
 | `COGMO_WORKTREES_DIR` | `/var/lib/cogmo/worktrees` | Host root for per-task git worktrees. Regenerable. |
 | `COGMO_DEVBASE_IMAGE` | `ghcr.io/iskhakovt/cogmo-devbase:<VERSION>` | Base image for task containers when a repo has no `.devcontainer/`. Defaults to the matched-version image inside the cogmo container, or `:latest` outside. Override at deploy time to pin or roll back. |
+| `CODING_CLAUDE_MODEL` | `opus` | Claude Code model for coding tasks: an alias or a full model id. A `model` in the target repo's `.claude/settings.json` wins over it. Set `sonnet` for an account without Opus, or to use up a Claude plan more slowly. For Haiku, use the full id: the CLI ignores the alias as a default. |
 | `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Idle TTL after which a task container is reaped. |
 
 #### Skills runtime
@@ -270,7 +271,7 @@ Hindsight and Temporal answer anything that can reach them unless they are keyed
 
 A dependency that can't be reached or answers inconclusively (a 404 from a wrong base path, a 502 from a restarting proxy) is retried for up to 60 seconds, then boot fails. The Hindsight version, S3 bucket and Temporal namespace checks behave the same way. The checks run concurrently, so a dependency that stays down shows up within about a minute as a restart loop with the reason logged.
 
-`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, and `cogmo model refresh`, `cogmo turn resume` and `cogmo turn abandon` the Temporal check before they send anything; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` containing `user:password@`, and `serve` and each command that works on the database, `setup` and `seed` aside, a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
+`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, `cogmo temporal rebuild` the Temporal check, and `cogmo model refresh`, `cogmo turn resume` and `cogmo turn abandon` that check before they send anything; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` containing `user:password@`, and `serve` and each command that works on the database, `setup` and `seed` aside, a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
 
 ### Hindsight
 
@@ -717,6 +718,7 @@ Expect some repeats: an answer or pipeline stage that was in progress starts aga
    - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL WHERE approved_by IN (SELECT i.id FROM user_identities i JOIN channels c ON c.id = i.channel_id WHERE c.type = 'telegram');`.
    - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
    - **GitHub, Claude Code, fal, voice and search keys:** `cogmo setup`.
+   - **The egress proxy's CA:** `cogmo skills rotate-egress-ca`.
    - **Skills:** `cogmo skills list` shows which are enabled; `cogmo skills deregister <name>` switches one off.
    - **MCP servers:** `UPDATE mcp_servers SET enabled = false WHERE name = '<name>';`.
    - **Scheduled tasks:** `SELECT id, cron, next_run_at, prompt FROM scheduled_tasks WHERE enabled;`, then `UPDATE scheduled_tasks SET enabled = false WHERE id = '<id>';`. An overdue one runs as soon as `serve` starts. Disabling a task doesn't cancel a run the backup already owed, a one-off's included: `cogmo schedules fires list` shows those, and `cogmo schedules fires discard <id>` cancels one.

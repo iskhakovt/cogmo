@@ -28,6 +28,7 @@ import {
 import type { PlanStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
+import { cliExitFailure } from "./task-failure.js";
 import { watchedWork } from "./task-watch.js";
 import type { TaskFailure } from "./types.js";
 
@@ -160,7 +161,7 @@ async function streamPlan(
       })
       .with({ kind: "complete" }, async (e) => {
         if (e.isError) {
-          seen.failure = { reason: "cli_exit_error", detail: `claude exit code ${e.exitCode}` };
+          seen.failure = cliExitFailure(e);
         }
         return null;
       })

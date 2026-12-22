@@ -31,7 +31,7 @@ import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
 const SHOULD_RUN = process.env.SANDBOX_RUNTIME === "runc";
 const TEST_IMAGE =
-  "mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6";
+  "mirror.gcr.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf";
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
   memory_bytes: 256 * 1024 * 1024,
@@ -200,7 +200,8 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
         egressSocket: { targetPath },
       });
       const sh = (script: string) => handle.exec(["sh", "-c", script], { user: uid });
-      const ask = () => sh("echo hello | nc local:/run/cogmo/egress.sock");
+      // `nc` ends its side with its input, which the acceptor takes as the client gone.
+      const ask = () => sh("(echo hello; sleep 1) | nc local:/run/cogmo/egress.sock");
 
       expect(await ask()).toMatchObject({ exitCode: 0, stdout: "target got hello\n" });
       expect(await sessionNetwork(handle)).toEqual({ interfaces: ["lo"], defaultRoute: false });
