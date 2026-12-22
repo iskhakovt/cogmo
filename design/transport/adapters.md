@@ -146,15 +146,13 @@ Adapters never touch store rows directly. All profile mutations go through Trans
 
 ### Inbound
 
-`emit` persists an `inbound_messages` row and emits `inbound/arrived`. The adapter normalizes platform input (strip @mentions, resolve refs, convert entities) before calling emit.
+`emit` persists an `inbound_messages` row and owes its `inbound/arrived` in the same transaction; the relay publishes it ([owed-events.md](../owed-events.md)). The adapter normalizes platform input (strip @mentions, resolve refs, convert entities) before calling emit.
 
 Control commands (`/new`, `/resume`, `/sessions`, `/name`, `/profile`, `/model`, `/start`) are handled by the adapter using the session/conversation/profile methods directly — they never call `emit`. See [telegram.md](telegram.md) for the canonical command table.
 
 ### Outbound
 
-The respond function (see [response-routing.md](response-routing.md)) resolves target sessions and emits `outbound/deliver` events — one per session. Each event carries `messageId`, `channelSessionId`, `channelId`, and `platformAddress`.
-
-The runtime registers a delivery handler per channel that calls `adapter.deliver()` — the adapter implements platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, SSE push, etc.). Delivery handlers check session status before calling deliver — closed or expired sessions are skipped silently.
+A turn streams to an adapter that implements `StreamingAdapter`, then sends each target session what its stream didn't cover: the `deliverToSession` activity calls `DeliveryRouter.sendToSession`, which renders the part and calls `adapter.deliver()` (or `sendVoice()`) with the session's `platformAddress` ([streaming.md](streaming.md)). The adapter implements the platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, etc.). A closed session is refused before the adapter is called, and its delivery row is settled as skipped.
 
 ## Adapter Flows
 
@@ -222,13 +220,13 @@ transport.extendSession(session.id, now + TTL)
 
 ## Web UI Delivery `[confirmed]`
 
-SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel AI SDK). POST for inbound (calls `transport.emit()`), SSE for outbound (pushes `outbound/deliver` events). Consider WebSocket if bidirectional needs emerge (streaming tokens, typing indicators).
+SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel AI SDK). POST for inbound (calls `transport.emit()`), SSE for outbound (stream events). Consider WebSocket if bidirectional needs emerge (streaming tokens, typing indicators).
 
-The bridge between Inngest and SSE is an in-memory EventEmitter — the `respond` Inngest function writes to DB and emits on the bus, the SSE handler picks up and pushes to the browser. Single process, zero additional infra.
+The turn's activities and the SSE handler share the process: the `WebUiAdapter` is a `StreamingAdapter` that writes each stream event to the open responses it holds in memory ([web-ui.md](../web-ui.md)). Zero additional infra.
 
-On reconnect, `EventSource` auto-sends `Last-Event-ID`. Server replays missed messages from DB before resuming the live stream.
+On reconnect, `EventSource` auto-sends `Last-Event-ID`. The replay of missed events from the DB is not built: a tab that lost its stream mid-turn shows the finished turn from history on reload.
 
-Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem), Inngest Realtime (no self-hosted support — [inngest/inngest#2537](https://github.com/inngest/inngest/pull/2537)).
+Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem).
 
 ## Adapter Interface
 
@@ -236,16 +234,20 @@ Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill �
 // Factory: connect to platform, return a ready-to-use adapter
 type StartAdapter<T extends Adapter = Adapter> = (transport: Transport, credentials: JsonValue) => Promise<T>;
 
-// Instance: running adapter
+// Instance: running adapter, batch delivery
 interface Adapter {
   stop(): Promise<void>;
-  deliver(platformAddress: string, content: JsonValue): Promise<void>;
-  // Future: deliver a streaming chunk
-  // deliverChunk?(platformAddress: string, chunk: JsonValue): Promise<void>;
+  liveness(): ChannelLiveness | null; // null: no receive loop of its own (liveness.md)
+  // context names the persisted reply; absent for a notice
+  deliver(platformAddress: string, content: RenderedMessage | JsonValue, context?: DeliveryContext): Promise<void>;
+  sendVoice?(platformAddress: string, audio: OutboundVoice, context?: DeliveryContext): Promise<void>;
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>; // Channel actions, below
 }
 ```
 
-The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, and calls the registered `StartAdapter` for that channel type. It also registers a delivery handler (Inngest function filtered by channelId) that calls `adapter.deliver()` for each `outbound/deliver` event.
+`StreamingAdapter` replaces `deliver` with `openStream`; an adapter may implement both ([streaming.md → Streaming Adapter](streaming.md#streaming-adapter)).
+
+The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, and calls the registered `StartAdapter` for that channel type. The `DeliveryRouter` calls the running adapters directly ([streaming.md](streaming.md)).
 
 Adapters manage their own platform connection (polling, webhooks, WebSocket) — this is internal to `start()`.
 
@@ -358,10 +360,10 @@ A conversation can have sessions on multiple channels simultaneously (e.g., Tele
 
 ```
 Platform → Adapter → Transport → Transport Layer
-Transport Layer → outbound/deliver event → Adapter delivery handler → Platform
+DeliveryRouter → Adapter → Platform
 ```
 
-Inbound: adapter calls `transport.emit()` (push). Outbound: runtime calls `adapter.deliver()` (pull).
+Inbound: adapter calls `transport.emit()` (push). Outbound: the turn's activities call the adapter through the `DeliveryRouter`.
 
 ## Trust Boundary
 
@@ -369,7 +371,7 @@ The adapter is a trust boundary. An untrusted or compromised adapter could:
 
 - Fabricate content via `emit()` on any session it has access to
 - Discover active sessions via `resolveSession()`
-- Read response content from delivery events
+- Read the content of the responses it delivers
 - Mutate profiles via `profiles.{create, update, delete}` — including changing the active model
 
 **v0 policy:** all first-party adapters (Telegram, Direct, Web UI) are trusted and may call any Transport method. There is no per-adapter ACL today. `operation_not_permitted` is reserved in the error union for the future.

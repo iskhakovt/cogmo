@@ -287,5 +287,7 @@ describe("renderSkillManifestSchema", () => {
 
     expect("*.API.example.com:8443").toMatch(new RegExp(pattern));
     expect("localhost").not.toMatch(new RegExp(pattern));
+    // Python's `\d`, unlike JavaScript's, takes the digits of every script.
+    expect(pattern).not.toContain("\\d");
   });
 });
