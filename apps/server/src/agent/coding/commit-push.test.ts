@@ -416,7 +416,7 @@ describe("runCommitAndPush", () => {
   it("truncates oversized git output to the last 8 KiB with a marker", async () => {
     // 12 KiB stderr — exceeds the 8 KiB cap. Push exits non-zero so
     // the failure path returns `output`, which is what the orchestrator
-    // persists into `failure_reason` and the Inngest event payload.
+    // persists into `failure_reason`.
     const longTail = "trailing diagnostic line\n".repeat(700);
     const { container } = fakeContainer({
       status: { stdout: "" },

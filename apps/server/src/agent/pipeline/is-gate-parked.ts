@@ -1,5 +1,5 @@
 import type { Transactor } from "../../db/index.js";
-import { pipelineGateKey } from "../../inngest/events.js";
+import { pipelineGateKey } from "../../temporal/events.js";
 import { type PipelineRunStore, parkedGateWaiter } from "./store/index.js";
 
 export interface IsGateParkedDeps {

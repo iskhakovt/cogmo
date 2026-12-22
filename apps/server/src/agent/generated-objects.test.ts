@@ -18,22 +18,13 @@ describe("writeGeneratedObject", () => {
     });
   });
 
-  it.each([
-    ["no context", undefined],
-    ["no turn", toolCallContext("k", { attempt: ATTEMPT })],
-    ["no attempt", toolCallContext("k", { turnId: "turn-1" })],
-  ])("uploads under a key of its own with %s", async (_, ctx) => {
+  it("uploads under a key of its own for a call outside a turn", async () => {
     const store = mockAttachmentStore();
 
-    await writeGeneratedObject(store, BYTES, "image/png", ctx);
+    await writeGeneratedObject(store, BYTES, "image/png", undefined);
 
     expect(store.put).not.toHaveBeenCalled();
-    expect(store.upload).toHaveBeenCalledWith(
-      BYTES,
-      "image/png",
-      "generated",
-      ctx === undefined ? {} : { signal: ctx.signal },
-    );
+    expect(store.upload).toHaveBeenCalledWith(BYTES, "image/png", "generated");
   });
 });
 

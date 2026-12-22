@@ -11,9 +11,9 @@ function httpError(status: number): Error {
 
 const COUNT = { model: "model", system: "", messages: [] };
 
-/** A recorder whose counts all fail with `thrown`, under the step `count-tokens-1`. */
+/** A recorder whose counts all fail with `thrown`. */
 async function failingCount(thrown: unknown) {
-  const failures = recordProviderFailures(() => "count-tokens-1");
+  const failures = recordProviderFailures();
   const resolve = failures.resolver(
     constantResolver(mockProvider({ countTokens: vi.fn().mockRejectedValue(thrown) })),
   );
@@ -42,7 +42,7 @@ describe("recordProviderFailures", () => {
   ])("records a count failing with $thrown as $kind", async ({ thrown, kind, status }) => {
     const { failures } = await failingCount(thrown);
 
-    expect(failures.first()).toEqual({ kind, status, step: "count-tokens-1" });
+    expect(failures.first()).toEqual({ kind, status, firstCount: false });
   });
 
   it("rethrows a plain error naming only the kind and status", async () => {
@@ -59,7 +59,7 @@ describe("recordProviderFailures", () => {
   });
 
   it("keeps the first failure", async () => {
-    const failures = recordProviderFailures(() => null);
+    const failures = recordProviderFailures();
     const countTokens = vi
       .fn()
       .mockRejectedValueOnce(httpError(402))
@@ -71,11 +71,41 @@ describe("recordProviderFailures", () => {
     await expect(provider.countTokens(COUNT)).rejects.toThrow();
     await expect(provider.countTokens(COUNT)).rejects.toThrow();
 
-    expect(failures.first()).toEqual({ kind: "billing", status: 402, step: null });
+    expect(failures.first()).toEqual({ kind: "billing", status: 402, firstCount: false });
+  });
+
+  it.each([
+    { n: 1, firstCount: true },
+    { n: 2, firstCount: false },
+  ])(
+    "records whether a failing count is the view's first (count $n)",
+    async ({ n, firstCount }) => {
+      const failures = recordProviderFailures();
+      const { provider } = await failures.resolver(
+        constantResolver(mockProvider({ countTokens: vi.fn().mockRejectedValue(httpError(413)) })),
+      )("model");
+
+      await expect(failures.viewCount(n, () => provider.countTokens(COUNT))).rejects.toThrow();
+
+      expect(failures.first()).toEqual({ kind: "bad_request", status: 413, firstCount });
+    },
+  );
+
+  it("marks no failure after the view's first count returned", async () => {
+    const failures = recordProviderFailures();
+    const countTokens = vi.fn().mockResolvedValueOnce(10).mockRejectedValueOnce(httpError(413));
+    const { provider } = await failures.resolver(constantResolver(mockProvider({ countTokens })))(
+      "model",
+    );
+
+    await expect(failures.viewCount(1, () => provider.countTokens(COUNT))).resolves.toBe(10);
+    await expect(provider.countTokens(COUNT)).rejects.toThrow();
+
+    expect(failures.first()).toMatchObject({ firstCount: false });
   });
 
   it("owns the errors it threw for failures it recorded, and no other", async () => {
-    const failures = recordProviderFailures(() => null);
+    const failures = recordProviderFailures();
     const { provider } = await failures.resolver(
       constantResolver(
         mockProvider({
@@ -95,7 +125,7 @@ describe("recordProviderFailures", () => {
   });
 
   it("rethrows a failed chat plain without recording it", async () => {
-    const failures = recordProviderFailures(() => null);
+    const failures = recordProviderFailures();
     const { provider } = await failures.resolver(
       constantResolver(mockProvider({ chat: vi.fn().mockRejectedValue(httpError(401)) })),
     )("model");
@@ -105,17 +135,17 @@ describe("recordProviderFailures", () => {
   });
 
   it("records a route with no usable configuration as auth", async () => {
-    const failures = recordProviderFailures(() => null);
+    const failures = recordProviderFailures();
     const resolve = failures.resolver(() =>
       Promise.reject(new ProviderConfigError("no key for the user's route")),
     );
 
     await expect(resolve("model")).rejects.toThrow("provider call failed: auth");
-    expect(failures.first()).toEqual({ kind: "auth", status: null, step: null });
+    expect(failures.first()).toEqual({ kind: "auth", status: null, firstCount: false });
   });
 
   it("passes any other resolution error unchanged, unrecorded", async () => {
-    const failures = recordProviderFailures(() => null);
+    const failures = recordProviderFailures();
     const cause = new Error("database unreachable");
 
     await expect(failures.resolver(() => Promise.reject(cause))("model")).rejects.toBe(cause);
@@ -123,7 +153,7 @@ describe("recordProviderFailures", () => {
   });
 
   it("records a transcription's failure", async () => {
-    const failures = recordProviderFailures(() => null);
+    const failures = recordProviderFailures();
     const bundle = expectDefined(
       failures.voice(
         mockVoiceBundle({
@@ -140,11 +170,11 @@ describe("recordProviderFailures", () => {
   });
 
   it("leaves a missing bundle missing", () => {
-    expect(recordProviderFailures(() => null).voice(undefined)).toBeUndefined();
+    expect(recordProviderFailures().voice(undefined)).toBeUndefined();
   });
 
   it("rethrows a memory failure plain without recording it", async () => {
-    const failures = recordProviderFailures(() => null);
+    const failures = recordProviderFailures();
     const memory = failures.memory(
       mockMemoryProvider({ recall: vi.fn().mockRejectedValue(httpError(500)) }),
     );

@@ -1,10 +1,8 @@
 import { EventEmitter } from "node:events";
-import { Agent, createServer, get, type Server } from "node:http";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import {
-  httpEndpoint,
-  type InngestEndpoint,
   listenForSignals,
   runServe,
   type ServeStages,
@@ -32,12 +30,6 @@ function worker() {
   return { running, stopped };
 }
 
-function endpoint() {
-  const closed = deferred<void>();
-  const inngest: InngestEndpoint = { closed: closed.promise, close: vi.fn(async () => {}) };
-  return { inngest, closed };
-}
-
 /** A shutdown request the test fires. */
 function shutdownRequests() {
   const requested = deferred<void>();
@@ -55,8 +47,6 @@ function stages(overrides: Partial<ServeStages<typeof BOOT>>) {
     startWorker: vi.fn(async () => worker().running),
     startWebUi: vi.fn(async () => web),
     startConnectors: vi.fn(async () => connectors),
-    startInngest: vi.fn(async () => endpoint().inngest),
-    stopRelay: vi.fn(async () => {}),
     teardown: vi.fn(async (_boot, started: Started) => {
       tornDown.push({ ...started });
     }),
@@ -93,20 +83,73 @@ async function unhandledDuring(run: () => Promise<unknown>): Promise<unknown[]> 
 }
 
 describe("runServe", () => {
-  it("runs until the Inngest endpoint stops, then tears down everything it started", async () => {
+  /** `serve` over stages that all start, once it logs that it is ready. */
+  async function ready(overrides: Partial<ServeStages<typeof BOOT>>) {
+    const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
+    onTestFinished(() => info.mockRestore());
+    const staged = stages(overrides);
+    const served = runServe(BOOT, staged.all);
+    await vi.waitFor(() =>
+      expect(info).toHaveBeenCalledWith(expect.stringMatching(/^cogmo ready/)),
+    );
+    return { ...staged, served };
+  }
+
+  it("runs until a shutdown request, then tears down everything it started", async () => {
     const { running } = worker();
-    const { inngest, closed } = endpoint();
-    const { all, tornDown, web, connectors } = stages({
+    const { requests, request } = shutdownRequests();
+    const { served, tornDown, web, connectors } = await ready({
+      listenForShutdown: vi.fn(() => requests),
       startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(async () => inngest),
     });
 
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    closed.resolve();
-    await served;
+    expect(await settledWithin(served, 50)).toBe("pending");
+    expect(tornDown).toEqual([]);
+    request();
 
-    expect(tornDown).toEqual([{ worker: running, web, connectors, inngest }]);
+    expect(await settledWithin(served, 200)).toBe("resolved");
+    expect(tornDown).toEqual([{ worker: running, web, connectors }]);
+    expect(requests.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("tears down everything, then rejects, when the worker fails while serving", async () => {
+    const { running, stopped } = worker();
+    const failure = new Error("worker failed");
+    const { served, tornDown, web, connectors } = await ready({
+      startWorker: vi.fn(async () => running),
+    });
+
+    stopped.reject(failure);
+
+    expect(await settledWithin(served, 200)).toBe(failure);
+    expect(tornDown).toEqual([{ worker: running, web, connectors }]);
+  });
+
+  it("tears down once and resolves when the worker stops cleanly", async () => {
+    const { running, stopped } = worker();
+    const { served, tornDown } = await ready({ startWorker: vi.fn(async () => running) });
+
+    stopped.resolve();
+
+    expect(await settledWithin(served, 200)).toBe("resolved");
+    expect(tornDown).toHaveLength(1);
+  });
+
+  it("logs no ready line for a stop during startup", async () => {
+    const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
+    onTestFinished(() => info.mockRestore());
+    const { requests, request } = shutdownRequests();
+    const { all } = stages({
+      listenForShutdown: vi.fn(() => requests),
+      startConnectors: vi.fn(async () => {
+        request();
+        return null;
+      }),
+    });
+
+    await runServe(BOOT, all);
+
+    expect(info).not.toHaveBeenCalled();
   });
 
   it("handles a worker failure while later stages start, and tears down before rejecting with it", async () => {
@@ -129,50 +172,8 @@ describe("runServe", () => {
     });
 
     expect(unhandled).toEqual([]);
-    expect(all.startInngest).not.toHaveBeenCalled();
-    expect(tornDown).toEqual([{ worker: running, web, connectors: null, inngest: null }]);
-  });
-
-  it("hands a running Inngest endpoint to the teardown when the worker fails, even one whose close never finishes", async () => {
-    const { running, stopped } = worker();
-    const inngest: InngestEndpoint = {
-      closed: new Promise(() => {}),
-      close: vi.fn(() => new Promise<void>(() => {})),
-    };
-    const failure = new Error("worker failed");
-    const { all, tornDown } = stages({
-      startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(async () => inngest),
-    });
-
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    stopped.reject(failure);
-
-    expect(await settledWithin(served, 200)).toBe(failure);
-    expect(tornDown).toEqual([
-      { worker: running, web: expect.anything(), connectors: expect.anything(), inngest },
-    ]);
-  });
-
-  it("tears down when the worker fails while Inngest is still connecting, and closes the endpoint once it connects", async () => {
-    const { running, stopped } = worker();
-    const connecting = deferred<InngestEndpoint>();
-    const { inngest } = endpoint();
-    const failure = new Error("worker failed");
-    const { all, tornDown } = stages({
-      startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(() => connecting.promise),
-    });
-
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    stopped.reject(failure);
-
-    expect(await settledWithin(served, 200)).toBe(failure);
-    expect(expectDefined(tornDown[0], "teardown").inngest).toBeNull();
-    connecting.resolve(inngest);
-    await vi.waitFor(() => expect(inngest.close).toHaveBeenCalledTimes(1));
+    expect(all.startConnectors).not.toHaveBeenCalled();
+    expect(tornDown).toEqual([{ worker: running, web, connectors: null }]);
   });
 
   it("stops at a shutdown request during startup, starting nothing further, and tears down", async () => {
@@ -193,119 +194,8 @@ describe("runServe", () => {
 
     expect(await settledWithin(served, 200)).toBe("resolved");
     expect(all.startConnectors).not.toHaveBeenCalled();
-    expect(all.startInngest).not.toHaveBeenCalled();
-    expect(tornDown).toEqual([{ worker: running, web, connectors: null, inngest: null }]);
+    expect(tornDown).toEqual([{ worker: running, web, connectors: null }]);
     expect(requests.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("at a shutdown request, waits for Inngest's in-flight runs with no deadline of its own before the teardown", async () => {
-    const { running } = worker();
-    const drained = deferred<void>();
-    const inngest: InngestEndpoint = {
-      closed: new Promise(() => {}),
-      close: vi.fn(() => drained.promise),
-    };
-    const { requests, request } = shutdownRequests();
-    const { all, tornDown } = stages({
-      listenForShutdown: vi.fn(() => requests),
-      startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(async () => inngest),
-    });
-
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    request();
-
-    expect(await settledWithin(served, 200)).toBe("pending");
-    expect(inngest.close).toHaveBeenCalledTimes(1);
-    expect(tornDown).toEqual([]);
-    drained.resolve();
-    expect(await settledWithin(served, 200)).toBe("resolved");
-    expect(tornDown).toEqual([
-      { worker: running, web: expect.anything(), connectors: expect.anything(), inngest },
-    ]);
-  });
-
-  it("at a shutdown request, stops the owed-event relay before draining Inngest", async () => {
-    const { running } = worker();
-    const order: string[] = [];
-    const relayStopped = Promise.withResolvers<void>();
-    const inngest: InngestEndpoint = {
-      closed: new Promise(() => {}),
-      close: vi.fn(async () => {
-        order.push("drain");
-      }),
-    };
-    const { requests, request } = shutdownRequests();
-    const { all } = stages({
-      listenForShutdown: vi.fn(() => requests),
-      startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(async () => inngest),
-      stopRelay: vi.fn(async () => {
-        order.push("relay");
-        await relayStopped.promise;
-        order.push("relay stopped");
-      }),
-      teardown: vi.fn(async () => {
-        order.push("teardown");
-      }),
-    });
-
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    request();
-    await vi.waitFor(() => expect(all.stopRelay).toHaveBeenCalled());
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(order).toEqual(["relay"]);
-    relayStopped.resolve();
-    await served;
-
-    expect(order).toEqual(["relay", "relay stopped", "drain", "teardown"]);
-  });
-
-  it("stops waiting for Inngest's drain when the worker fails during it, and tears down", async () => {
-    const { running, stopped } = worker();
-    const inngest: InngestEndpoint = {
-      closed: new Promise(() => {}),
-      close: vi.fn(() => new Promise<void>(() => {})),
-    };
-    const { requests, request } = shutdownRequests();
-    const failure = new Error("worker failed");
-    const { all, tornDown } = stages({
-      listenForShutdown: vi.fn(() => requests),
-      startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(async () => inngest),
-    });
-
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    request();
-    await vi.waitFor(() => expect(inngest.close).toHaveBeenCalled());
-    stopped.reject(failure);
-
-    expect(await settledWithin(served, 200)).toBe(failure);
-    expect(expectDefined(tornDown[0], "teardown").inngest).toBe(inngest);
-  });
-
-  it("tears down after the drain even when closing the endpoint fails", async () => {
-    const { running } = worker();
-    const inngest: InngestEndpoint = {
-      closed: new Promise(() => {}),
-      close: vi.fn().mockRejectedValue(new Error("gateway gone")),
-    };
-    const { requests, request } = shutdownRequests();
-    const { all, tornDown } = stages({
-      listenForShutdown: vi.fn(() => requests),
-      startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(async () => inngest),
-    });
-
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    request();
-
-    expect(await settledWithin(served, 200)).toBe("resolved");
-    expect(tornDown).toHaveLength(1);
   });
 
   it("tears down the worker and the web UI when a later stage fails to start", async () => {
@@ -318,7 +208,7 @@ describe("runServe", () => {
 
     await expect(runServe(BOOT, all)).rejects.toBe(failure);
 
-    expect(tornDown).toEqual([{ worker: running, web, connectors: null, inngest: null }]);
+    expect(tornDown).toEqual([{ worker: running, web, connectors: null }]);
   });
 
   it("tears down what started when the worker fails to start", async () => {
@@ -331,26 +221,8 @@ describe("runServe", () => {
       worker: null,
       web: null,
       connectors: null,
-      inngest: null,
     });
     expect(all.startWebUi).not.toHaveBeenCalled();
-  });
-
-  it("tears down once, the endpoint included, when the worker stops cleanly", async () => {
-    const { running, stopped } = worker();
-    const { inngest } = endpoint();
-    const { all, tornDown } = stages({
-      startWorker: vi.fn(async () => running),
-      startInngest: vi.fn(async () => inngest),
-    });
-
-    const served = runServe(BOOT, all);
-    await vi.waitFor(() => expect(all.startInngest).toHaveBeenCalled());
-    stopped.resolve();
-    await served;
-
-    expect(tornDown).toHaveLength(1);
-    expect(expectDefined(tornDown[0], "teardown").inngest).toBe(inngest);
   });
 });
 
@@ -375,57 +247,5 @@ describe("listenForSignals", () => {
 
     expect(target.listenerCount("SIGTERM")).toBe(0);
     expect(target.listenerCount("SIGINT")).toBe(0);
-  });
-});
-
-describe("httpEndpoint", () => {
-  /** A server answering `/slow` after 100 ms and anything else at once. */
-  async function listening(): Promise<{ server: Server; port: number }> {
-    const server = createServer((req, res) => {
-      setTimeout(() => res.end(req.url), req.url === "/slow" ? 100 : 0);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (address === null || typeof address === "string") throw new Error("not a TCP server");
-    return { server, port: address.port };
-  }
-
-  function request(port: number, path: string, agent: Agent) {
-    return new Promise<{ body: string } | { error: string }>((resolve) => {
-      get({ host: "127.0.0.1", port, path, agent }, (res) => {
-        let body = "";
-        res.on("data", (chunk: Buffer) => {
-          body += chunk.toString();
-        });
-        res.on("end", () => resolve({ body }));
-      }).on("error", (error: NodeJS.ErrnoException) => resolve({ error: error.code ?? "" }));
-    });
-  }
-
-  it("settles its close once the request in flight finishes, even on a kept-alive connection", async () => {
-    const { server, port } = await listening();
-    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-    const endpoint = httpEndpoint(server);
-
-    const slow = request(port, "/slow", agent);
-    await vi.waitFor(async () => {
-      const count = await new Promise<number>((resolve) =>
-        server.getConnections((_err, n) => resolve(n)),
-      );
-      expect(count).toBe(1);
-    });
-    const closing = endpoint.close();
-
-    expect(await slow).toEqual({ body: "/slow" });
-    const next = await request(port, "/next", agent);
-    const settled = await Promise.race([
-      closing.then(() => "closed"),
-      new Promise((resolve) => setTimeout(() => resolve("pending"), 500)),
-    ]);
-    agent.destroy();
-    server.closeAllConnections();
-
-    expect(next).not.toEqual({ body: "/next" });
-    expect(settled).toBe("closed");
   });
 });

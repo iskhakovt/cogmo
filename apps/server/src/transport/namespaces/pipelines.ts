@@ -4,8 +4,8 @@ import {
   type ParsedPipelineGateCallback,
 } from "../../agent/pipeline/gate-keyboard.js";
 import type { PipelineRunStore } from "../../agent/pipeline/store/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { buildPipelineGateTapEvent, pipelineGateKey } from "../../inngest/events.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import { buildPipelineGateTapEvent, pipelineGateKey } from "../../temporal/events.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
 
@@ -31,11 +31,11 @@ export interface PipelinesNamespace {
 
 export function createPipelines(
   deps: Omit<TransportContext, "agentStore"> & {
-    inngest: EventPublisher;
+    publisher: EventPublisher;
     pipelineRunStore: PipelineRunStore | undefined;
   },
 ): PipelinesNamespace {
-  const { channelId, runInTx, transportStore, inngest, pipelineRunStore } = deps;
+  const { channelId, runInTx, transportStore, publisher, pipelineRunStore } = deps;
   return {
     async resolveGate(callback, tapperPlatformHandle) {
       const { runId, action } = callback;
@@ -60,7 +60,7 @@ export function createPipelines(
       });
       if (checked.isErr()) return err(checked.error);
       const { gateKey, pipelineName, stageId } = checked.value;
-      await inngest.send(
+      await publisher.send(
         buildPipelineGateTapEvent({
           runId,
           gateKey,

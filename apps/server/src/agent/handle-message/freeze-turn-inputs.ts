@@ -1,11 +1,6 @@
 import type { Transactor } from "../../db/index.js";
-import type { Durable } from "../../inngest/durable.js";
 import type { ToolDefinition } from "../../llm/types.js";
-import type {
-  DeliveryHandle,
-  DeliveryRouter,
-  RoutingContext,
-} from "../../transport/delivery-router.js";
+import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { resolveVoiceMode } from "../../voice/mode.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
@@ -29,12 +24,12 @@ export interface FreezeTurnInputsDeps extends Omit<LiveToolCatalogDeps, "agentSt
   agentStore: AgentStore;
   transportStore: TransportStore;
   promptSource: PromptSource;
-  deliveryRouter: Pick<DeliveryRouter, "prepare">;
+  /** Read for the reply targets' voice capability only: preparation opens no stream. */
+  deliveryRouter: Pick<DeliveryRouter, "resolveReplyTargets">;
 }
 
 export interface FreezeTurnInputsArgs {
   conversationId: string;
-  runId: string;
   userId: string;
   profileId: string;
   conversation: { isPrivate: boolean; voiceMode: VoiceMode | null };
@@ -55,7 +50,6 @@ export type TurnSystemPromptArgs = RenderSystemPromptArgs & { conversationId: st
 export interface FrozenTurnInputs {
   profile: Profile | undefined;
   coreMemoryScope: CoreMemoryScope;
-  delivery: DeliveryHandle;
   /** Whether the reply goes out as voice too. */
   voiceMode: boolean;
   /** The frozen tool table bound to the live handlers. */
@@ -69,56 +63,30 @@ export interface FrozenTurnInputs {
 }
 
 /**
- * Freeze what the turn resolves from reads that can change between
- * invocations — the core-memory scope, the voice decision, the tool table —
- * and load the system prompt rendered from
- * them (design/crash-recovery.md → Turn inputs are frozen). Opens the
- * delivery handle on the way, since the voice decision reads its capability.
- *
- * Steps, in order: `freeze-core-memory-scope`, `freeze-turn-inputs`,
- * `load-system-prompt`.
+ * Resolve what the turn freezes: the core-memory scope, the voice decision
+ * and the tool table, and load the system prompt rendered from them.
  */
 export async function freezeTurnInputs(
-  step: Pick<Durable, "run">,
   deps: FreezeTurnInputsDeps,
   args: FreezeTurnInputsArgs,
 ): Promise<FrozenTurnInputs> {
   const { agentStore } = deps;
   const { conversationId, userId, profileId, conversation, voiceBundle } = args;
 
-  // Load profile up front — its streaming knobs ride into `prepare` so
-  // open streams honor the per-profile chunk target and edit mode, and
-  // voice resolution here, and the turn's auto-recall gate and Service
-  // (`memoryScope` ACL) after it, read the same row. One DB roundtrip per
-  // turn.
-  // `model` still comes from the turn snapshot, not this read, to
-  // preserve the invariant that one turn = one (profileId, model) stamp
-  // even if profile.model changes mid-turn.
+  // One read for the voice decision here and, after it, the turn's auto-recall
+  // gate and Service (`memoryScope` ACL). `model` comes from the turn's
+  // snapshot instead, so one turn is one (profileId, model) stamp.
   const profile = await deps.runInTx((tx) => agentStore.getProfile(tx, profileId));
 
-  // Which core memory the turn renders, reads and writes. Its own step, and
-  // ahead of the catalog reads: design/crash-recovery.md → Turn inputs are
-  // frozen.
-  const coreMemoryScope = await step.run("freeze-core-memory-scope", () =>
-    loadCoreMemoryScope({ runInTx: deps.runInTx, agentStore }, { userId, profile }),
+  const coreMemoryScope = await loadCoreMemoryScope(
+    { runInTx: deps.runInTx, agentStore },
+    { userId, profile },
   );
 
-  // Open delivery handles early — needed to resolve voice mode
-  // (`canDeliverVoice` reflects which active sessions implement
-  // `sendVoice`). Side effect is benign: the streaming adapter just
-  // tracks an open run id; no Telegram message is posted until first
-  // `push`.
-  const delivery = await deps.deliveryRouter.prepare({
+  const replyTargets = await deps.deliveryRouter.resolveReplyTargets({
     conversationId,
-    streamKey: args.runId,
     isPrivate: conversation.isPrivate,
     routing: args.routing,
-    ...(profile && {
-      streamOpts: {
-        chunkChars: profile.streamChunkChars,
-        allowEdits: profile.streamEdits,
-      },
-    }),
   });
 
   const liveTools = await buildLiveToolCatalog(deps, {
@@ -128,31 +96,26 @@ export async function freezeTurnInputs(
     toolSetGlobs: profile?.toolSet ?? [],
   });
 
-  // Frozen for the turn: decisions resolved from non-durable reads (the
-  // profile, the delivery handle, the live catalogs) that shape the LLM
-  // request or the step graph. See `turn-tools.ts` for the tool table.
-  const turnInputs = await step.run("freeze-turn-inputs", async () => ({
-    // Decision gates: adapter capability, TTS provider configured,
-    // conversation override (NULL = follow profile default), profile
-    // mode, modality of the most recent inbound. See design/voice.md.
-    voiceMode:
-      args.recordedVoiceMode ??
-      resolveVoiceMode({
-        adapterSupportsVoice: delivery.canDeliverVoice(),
-        voiceConfigPresent: voiceBundle !== undefined,
-        conversationMode: conversation.voiceMode,
-        profileMode: profile?.voiceMode ?? "auto",
-        // Inspect ONLY the most recent inbound message in the debounced
-        // batch — the user's latest intent. If the batch is [voice, text]
-        // (user dictated, then typed a follow-up), they're at the keyboard
-        // now and shouldn't get a voice reply just because the batch
-        // started with voice. Symmetrically, [text, voice] correctly
-        // mirrors voice. A forwarded voice note isn't the user speaking.
-        lastInboundWasVoice: isVoiceContent(args.lastInboundContent),
-      }),
-    tools: freezeToolTable(liveTools),
-  }));
-  const turnTools = bindFrozenTools(turnInputs.tools, liveTools);
+  // Decision gates: adapter capability, TTS provider configured,
+  // conversation override (NULL = follow profile default), profile
+  // mode, modality of the most recent inbound. See design/voice.md.
+  const voiceMode =
+    args.recordedVoiceMode ??
+    resolveVoiceMode({
+      adapterSupportsVoice: replyTargets.some((target) => target.voice),
+      voiceConfigPresent: voiceBundle !== undefined,
+      conversationMode: conversation.voiceMode,
+      profileMode: profile?.voiceMode ?? "auto",
+      // Inspect ONLY the most recent inbound message in the debounced
+      // batch — the user's latest intent. If the batch is [voice, text]
+      // (user dictated, then typed a follow-up), they're at the keyboard
+      // now and shouldn't get a voice reply just because the batch
+      // started with voice. Symmetrically, [text, voice] correctly
+      // mirrors voice. A forwarded voice note isn't the user speaking.
+      lastInboundWasVoice: isVoiceContent(args.lastInboundContent),
+    });
+  const toolTable = freezeToolTable(liveTools);
+  const turnTools = bindFrozenTools(toolTable, liveTools);
   const toolDefs = turnTools.definitions();
 
   // The system prompt as it renders now, and the conversation's current
@@ -165,25 +128,22 @@ export async function freezeTurnInputs(
     profile,
     coreMemoryScope,
     toolDefinitions: toolDefs,
-    toolTable: turnInputs.tools,
+    toolTable,
   };
   const systemPromptDeps: SystemPromptDeps = {
     runInTx: deps.runInTx,
     agentStore,
     promptSource: deps.promptSource,
   };
-  const loadedSystemPrompt = await step.run("load-system-prompt", () =>
-    loadSystemPrompt(
-      { ...systemPromptDeps, transportStore: deps.transportStore },
-      systemPromptArgs,
-    ),
+  const loadedSystemPrompt = await loadSystemPrompt(
+    { ...systemPromptDeps, transportStore: deps.transportStore },
+    systemPromptArgs,
   );
 
   return {
     profile,
     coreMemoryScope,
-    delivery,
-    voiceMode: turnInputs.voiceMode,
+    voiceMode,
     turnTools,
     toolDefs,
     stageTools: stageToolNames(turnTools, liveTools),

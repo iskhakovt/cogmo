@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { match } from "ts-pattern";
-import { pipelineGateKey } from "../../inngest/events.js";
+import { pipelineGateKey } from "../../temporal/events.js";
 import { UUID_PATTERN } from "../../util/uuid.js";
 
 /**

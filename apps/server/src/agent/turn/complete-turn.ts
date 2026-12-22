@@ -10,7 +10,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
-import { buildTurnSettledEvent } from "../../inngest/events.js";
+import { buildTurnSettledEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { NewReplyDelivery, ReplyDeliveryStore } from "../../transport/store/index.js";

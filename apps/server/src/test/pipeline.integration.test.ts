@@ -9,11 +9,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { conversations, messages, voiceConfig } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import type { EventPublisher } from "../inngest/durable.js";
-import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
 import type { TemporalConnection } from "../temporal/client.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { createAttachmentStore } from "../transport/attachment-store.js";
 import { DirectHttpClient } from "../transport/direct/http-client.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";

@@ -177,8 +177,8 @@ export const inboundMessages = pgTable(
     /**
      * Idempotency key every system-originated inbound carries, and a `user`
      * row may (the check constraint enforces the link). Scheduled fires use
-     * `${taskId}:${scheduledFor}` — the Inngest event-bus dedup key on the
-     * ticker's fan-out, pre-checked on every dispatch so a retry that lands
+     * `${taskId}:${scheduledFor}` — the id of the ticker's fire
+     * event, pre-checked on every dispatch so a retry that lands
      * after the commit reuses the row instead of rotating again. Pipeline
      * stages use `pipeline:${runId}:${stageId}:${iteration}`; a Direct
      * client's message `direct:${clientId}:${Idempotency-Key}`
@@ -421,7 +421,7 @@ export const replyDeliveries = pgTable(
     replyMessageId: uuid("reply_message_id")
       .notNull()
       .references(() => messages.id),
-    // The workflow that owes the delivery; on the Inngest path, the run id.
+    // The workflow that owes the delivery.
     ownerWorkflowId: text("owner_workflow_id").notNull(),
     sessionId: uuid("session_id")
       .notNull()

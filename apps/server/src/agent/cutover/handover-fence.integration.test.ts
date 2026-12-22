@@ -13,7 +13,7 @@ import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
-import { buildTurnSettledEvent } from "../../inngest/events.js";
+import { buildTurnSettledEvent } from "../../temporal/events.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { expectDefined } from "../../test/assertions.js";

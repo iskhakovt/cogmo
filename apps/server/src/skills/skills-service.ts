@@ -1,4 +1,4 @@
-import type { EventPublisher } from "../inngest/durable.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import { announceDeployOutcome } from "./deploy/announce-outcome.js";
 import type { RegisterResult, SkillRunner } from "./runner.js";
 import type { SkillRunIdentity } from "./store/index.js";
@@ -30,7 +30,7 @@ export interface SkillsService {
 export interface SkillsServiceDeps {
   runner: SkillRunner;
   /** Emits the deploy's `skills/deploy/outcome`. */
-  inngest: EventPublisher;
+  publisher: EventPublisher;
   /** Conversation that originated this turn: where the outcome is posted. */
   conversationId: string;
   /** The turn's user and profile: a schedule this service puts live runs as them. */
@@ -45,7 +45,7 @@ export function createSkillsService(deps: SkillsServiceDeps): SkillsService {
         origin: { kind: "conversation", ...deps.origin },
       });
       await announceDeployOutcome(
-        { publisher: deps.inngest },
+        { publisher: deps.publisher },
         { result, conversationId: deps.conversationId },
       );
       return result;

@@ -4,7 +4,7 @@
  * whose attachments fit its route's budget keeps its epoch's cutoff;
  * otherwise the cutoff advances, oldest row first, through the rows before
  * the turn's own until the view is within half the budget, and the turn opens
- * an epoch. A pure function of memoized values, so every invocation agrees.
+ * an epoch. A pure function of its arguments, so every rebuild agrees.
  */
 
 import type { AttachmentBudget } from "../../llm/attachment-limits.js";
@@ -43,8 +43,7 @@ export type FixedCutoff =
 /**
  * The cutoff a view renders under. `end` is the first position that can't be
  * cut: the turn's own row, whose attachments the arrival cap bounds, or the
- * end of a summarization span. `extra` is what the view carries that no ref
- * records: a JSON-string turn row's resolved attachments.
+ * end of a summarization span.
  */
 export function fixAttachmentCutoff(args: {
   messages: ReadonlyArray<StoredMessage>;
@@ -52,7 +51,6 @@ export function fixAttachmentCutoff(args: {
   end: number;
   current: string | null;
   budget: AttachmentBudget;
-  extra: AttachmentLoad;
 }): FixedCutoff {
   const { messages, messageIds, budget } = args;
   const loads = messages.map((message, i) =>
@@ -62,7 +60,7 @@ export function fixAttachmentCutoff(args: {
   );
   const total = loads.reduce(
     (sum, load) => ({ bytes: sum.bytes + load.bytes, images: sum.images + load.images }),
-    args.extra,
+    { bytes: 0, images: 0 },
   );
   if (within(total, budget, 1)) return { kind: "kept", cutoff: args.current };
 

@@ -6,8 +6,8 @@
 
 import type { AgentStore } from "../../agent/store/index.js";
 import type { Transactor } from "../../db/index.js";
-import type { BoundaryResolvedData } from "../../inngest/events.js";
 import { type ActivityOutcome, resultActivity } from "../../temporal/activity.js";
+import type { BoundaryResolvedData } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { ChannelActionResult, ChannelActions } from "../channel-actions.js";

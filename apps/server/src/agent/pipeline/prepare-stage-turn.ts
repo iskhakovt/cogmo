@@ -12,7 +12,7 @@ import * as R from "remeda";
 import type { Transactor } from "../../db/index.js";
 import type { ContentBlock, ToolDefinition } from "../../llm/types.js";
 import type { TransportStore } from "../../transport/store/index.js";
-import { type FixedCutoff, fixAttachmentCutoff } from "../attachments/attachment-cutoff.js";
+import { fixAttachmentCutoff } from "../attachments/attachment-cutoff.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { renderStoredMessages } from "../attachments/render-stored-content.js";
 import { loadConversationContext } from "../conversation/load-conversation-context.js";
@@ -35,7 +35,6 @@ import {
   type BuildOutcome,
   type BuiltTurn,
   settleTurnInputs,
-  silentDelivery,
 } from "../handle-message/settle-turn-inputs.js";
 import type { PrepareTurnArgs } from "../handle-message/turn-activities.js";
 import { viewRewriteOf } from "../handle-message/view-rewrite.js";
@@ -147,11 +146,7 @@ async function build(
   });
   const toolDefs = turnTools.definitions();
   const system = await assemblePrompt(deps, { userId, profile, coreMemoryScope, toolDefs });
-  const turnModel = await resolveTurnModel(attempt.steps.run, deps.resolveProvider, snapshot.model);
-  const { limits } = turnModel;
-  if (limits.attachments === undefined || limits.compaction === undefined) {
-    throw new Error("prepareStageTurn: fresh limits carry no attachment or compaction policy");
-  }
+  const turnModel = await resolveTurnModel(deps.resolveProvider, snapshot.model);
 
   const contextInput = stageTurnContext(
     own.createdAt,
@@ -164,7 +159,6 @@ async function build(
   });
   const view = await renderStageView(deps, { history, own, turnModel, provisional });
   const compacted = await compactTurn(
-    attempt.steps.run,
     { ...deps, ...attempt.compaction },
     {
       conversationId,
@@ -178,7 +172,6 @@ async function build(
       attachmentCutoff: view.attachmentCutoff,
       newContentChars: prompt.length + provisional.length,
       forkSite: requestClass("pipeline").forkSite,
-      delivery: silentDelivery(false),
       turnLogger: attempt.turnLogger,
     },
   );
@@ -209,7 +202,7 @@ async function build(
       toolTable,
       voiceMode: false,
       coreMemoryScope,
-      limits: { ...limits, attachments: limits.attachments, compaction: limits.compaction },
+      limits: turnModel.limits,
       lastTokens: compacted.lastTokens,
       pins: {
         compactionCutoff: compacted.storedCutoff ?? summaryCutoff,
@@ -365,17 +358,13 @@ async function renderStageView(
   args: { history: TurnHistory; own: OwnRow; turnModel: TurnModel; provisional: string },
 ) {
   const { history, own, turnModel } = args;
-  const fixed: FixedCutoff =
-    turnModel.attachmentBudget === null
-      ? { kind: "kept", cutoff: null }
-      : fixAttachmentCutoff({
-          messages: history.messages,
-          messageIds: history.messageIds,
-          end: own.index,
-          current: null,
-          budget: turnModel.attachmentBudget,
-          extra: { bytes: 0, images: 0 },
-        });
+  const fixed = fixAttachmentCutoff({
+    messages: history.messages,
+    messageIds: history.messageIds,
+    end: own.index,
+    current: null,
+    budget: turnModel.attachmentBudget,
+  });
   const rows = await renderStoredMessages(
     history.messages,
     history.messageIds,

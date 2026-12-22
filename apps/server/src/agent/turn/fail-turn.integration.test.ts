@@ -23,7 +23,7 @@ import { type Transactor, transactor } from "../../db/transactor.js";
 import { resultActivity } from "../../temporal/activity.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../../temporal/owed/relay.js";
-import { createDualPublisher } from "../../temporal/publisher.js";
+import { createPublisher } from "../../temporal/publisher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { type FlowHarness, startFlowHarness, until } from "../../temporal/test/harness.js";
@@ -559,10 +559,7 @@ describe("the exit's write on the dev server", () => {
     const relay = startOwedEventRelay({
       runInTx: observer,
       store: owedEventStore,
-      publisher: createDualPublisher({
-        inngest: { send: async () => ({ ids: [] }) },
-        dispatcher: flow.dispatcher,
-      }),
+      publisher: createPublisher({ dispatcher: flow.dispatcher }),
       dispatcher: flow.dispatcher,
       bounds: { ...OWED_RELAY_BOUNDS, periodMs: 60 * 60_000 },
     });

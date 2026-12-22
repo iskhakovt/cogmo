@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { findUnknownCompartment } from "../../agent/evolution/find-unknown-compartment.js";
 import type { CodingAutoapproveMode, Profile } from "../../agent/store/index.js";
 import type { CooldownState, ProfileMemoryScope, ToolSet } from "../../agent/store/schema.js";
-import type { EventPublisher } from "../../inngest/durable.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
 import { emitCooldownClearedIfAny } from "./cooldown-cleared.js";
@@ -72,9 +72,9 @@ export interface ProfilesNamespace {
 }
 
 export function createProfiles(
-  deps: TransportContext & { inngest: EventPublisher },
+  deps: TransportContext & { publisher: EventPublisher },
 ): ProfilesNamespace {
-  const { channelId, runInTx, transportStore, agentStore, inngest } = deps;
+  const { channelId, runInTx, transportStore, agentStore, publisher } = deps;
   return {
     async list(platformUserHandle) {
       return runInTx(async (tx) => {
@@ -208,7 +208,7 @@ export function createProfiles(
       // happen, so don't fire telemetry.
       if (result.isOk() && clearTarget !== undefined) {
         await emitCooldownClearedIfAny(
-          inngest,
+          publisher,
           priorCooldownStateForEmit,
           clearTarget,
           "model_switch",

@@ -37,8 +37,6 @@ function sixPhotos(): { messages: StoredMessage[]; messageIds: string[] } {
 }
 
 describe("fixAttachmentCutoff", () => {
-  const none = { bytes: 0, images: 0 };
-
   it("keeps the epoch's cutoff while the view fits the budget", () => {
     const { messages, messageIds } = sixPhotos();
     expect(
@@ -48,7 +46,6 @@ describe("fixAttachmentCutoff", () => {
         end: messages.length - 1,
         current: null,
         budget: { bytes: 24_000_000, images: 100 },
-        extra: none,
       }),
     ).toEqual({ kind: "kept", cutoff: null });
   });
@@ -62,7 +59,6 @@ describe("fixAttachmentCutoff", () => {
       end: messages.length - 1,
       current: null,
       budget: { bytes: 20_000_000, images: 100 },
-      extra: none,
     });
     expect(fixed).toEqual({ kind: "advanced", cutoff: messageIds[6] });
   });
@@ -75,7 +71,6 @@ describe("fixAttachmentCutoff", () => {
       end: messages.length - 1,
       current: null,
       budget: { bytes: 100_000_000, images: 4 },
-      extra: none,
     });
     // Six images over four: cut to two.
     expect(fixed).toEqual({ kind: "advanced", cutoff: messageIds[6] });
@@ -90,7 +85,6 @@ describe("fixAttachmentCutoff", () => {
       end: messages.length - 1,
       current: null,
       budget,
-      extra: none,
     });
     const next = fixAttachmentCutoff({
       messages,
@@ -98,7 +92,6 @@ describe("fixAttachmentCutoff", () => {
       end: messages.length - 1,
       current: first.cutoff,
       budget,
-      extra: none,
     });
     expect(next).toEqual({ kind: "kept", cutoff: first.cutoff });
   });
@@ -111,22 +104,8 @@ describe("fixAttachmentCutoff", () => {
       end: 2,
       current: null,
       budget: { bytes: 4_000_000, images: 100 },
-      extra: none,
     });
     expect(fixed).toEqual({ kind: "advanced", cutoff: messageIds[0] });
-  });
-
-  it("counts what no ref records, a JSON-string turn's resolved attachments", () => {
-    const { messages, messageIds } = sixPhotos();
-    const fixed = fixAttachmentCutoff({
-      messages,
-      messageIds,
-      end: messages.length - 1,
-      current: null,
-      budget: { bytes: 24_000_000, images: 100 },
-      extra: { bytes: 1, images: 0 },
-    });
-    expect(fixed.kind).toBe("advanced");
   });
 
   it("skips the synthetic summary entry", () => {
@@ -137,7 +116,6 @@ describe("fixAttachmentCutoff", () => {
       end: messages.length,
       current: null,
       budget: { bytes: 20_000_000, images: 100 },
-      extra: none,
     });
     expect(fixed).toEqual({ kind: "advanced", cutoff: messageIds[6] });
   });
@@ -161,7 +139,6 @@ describe("fixAttachmentCutoff", () => {
         end: 1,
         current: null,
         budget: { bytes, images },
-        extra: none,
       }).kind;
     // 8,000,000 bytes of base64 and one image.
     expect(at(8_000_000, 1)).toBe("kept");
@@ -173,7 +150,7 @@ describe("fixAttachmentCutoff", () => {
     const messages: StoredMessage[] = [
       { role: "user", content: "hello" },
       reply,
-      { role: "user", content: '[{"type":"document","path":"inbound/big.pdf"}]' },
+      photoRow("normalized/big.jpg", 9_750_000),
     ];
     expect(
       fixAttachmentCutoff({
@@ -182,7 +159,6 @@ describe("fixAttachmentCutoff", () => {
         end: 2,
         current: null,
         budget: { bytes: 12_000_000, images: 100 },
-        extra: { bytes: 13_000_000, images: 0 },
       }),
     ).toEqual({ kind: "kept", cutoff: null });
   });

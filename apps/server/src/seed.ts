@@ -19,7 +19,7 @@ import { DrizzleTransportStore } from "./transport/store/index.js";
  * Only requires DATABASE_URL — no other env vars needed. Reads
  * `process.env` directly (no `env.ts` import) so the seed entrypoint
  * stays minimal: an operator running `cogmo seed` shouldn't need to
- * supply the full runtime infra env (HINDSIGHT_URL, INNGEST_BASE_URL,
+ * supply the full runtime infra env (HINDSIGHT_URL, TEMPORAL_ADDRESS,
  * etc.) that `env.ts` validates. It checks `SANDBOX_BACKEND` alone, as
  * `env.ts` does and before connecting, so a backend `serve` refuses never
  * migrates the database (design/sandbox.md → Operator upgrade).

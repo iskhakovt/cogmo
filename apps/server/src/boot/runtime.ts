@@ -75,6 +75,7 @@ import {
 } from "../transport/skill-deploy-outcome.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
 import { codingLeafActivities, createCodingRuntime } from "./coding.js";
+import { warnLeftoverInngestSettings } from "./leftover-inngest-settings.js";
 import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
 import { startMcpRegistry } from "./mcp.js";
@@ -164,6 +165,7 @@ async function cutoverAtBoot(
     .with({ kind: "rearmed" }, ({ rearmed }) => logger.info({ rearmed }, "cutover re-arm done"))
     .with({ kind: "already_done" }, () => undefined)
     .exhaustive();
+  warnLeftoverInngestSettings(process.env);
 }
 
 export async function bootstrapRuntime(

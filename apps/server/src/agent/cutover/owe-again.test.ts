@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
-import { buildTurnSettledEvent } from "../../inngest/events.js";
+import { buildTurnSettledEvent } from "../../temporal/events.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { handoverWork } from "../../test/handover-work.js";

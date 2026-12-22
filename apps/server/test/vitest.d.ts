@@ -10,14 +10,6 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** The e2e stack's database. Integration files each get their own: see `fileDatabaseUrl()`. */
     e2eDatabaseUrl: string;
-    /** The e2e stack's Inngest. Integration workers each get their own: see `inngestWorkers`. */
-    inngestBaseUrl: string;
-    /**
-     * One Inngest dev server per integration worker slot, indexed by
-     * `VITEST_POOL_ID - 1`. Read through `workerInngestBaseUrl()`.
-     */
-    inngestWorkers: ReadonlyArray<{ baseUrl: string; gatewayUrl: string }>;
-    inngestEventKey: string;
     /** Integration setup: the one Temporal dev server's frontend, `host:port`. */
     temporalAddress: string;
     /**

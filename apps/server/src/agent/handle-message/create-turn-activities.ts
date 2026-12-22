@@ -12,9 +12,9 @@
 
 import { Context } from "@temporalio/activity";
 import type { Result } from "neverthrow";
-import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { resultActivity } from "../../temporal/activity.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { heartbeating } from "../../temporal/heartbeat.js";
 import { announceReply } from "./announce-reply.js";
 import { type CompleteIterationDeps, completeIteration } from "./complete-iteration.js";

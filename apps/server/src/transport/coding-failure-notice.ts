@@ -9,7 +9,7 @@
  */
 
 import type { CodingStore } from "../agent/coding/store/index.js";
-import type { CodingTaskFailureNoticeData } from "../inngest/events.js";
+import type { CodingTaskFailureNoticeData } from "../temporal/events.js";
 import { defineFunction, type RegisteredFunction } from "../temporal/flow/define.js";
 import {
   type PerformOnSessionsDeps,

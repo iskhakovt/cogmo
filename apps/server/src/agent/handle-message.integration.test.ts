@@ -719,9 +719,9 @@ function callsOf(ran: { calls: Call[] }, activity: FakeActivity): Call[] {
   return ran.calls.filter((c) => c.activity === activity);
 }
 
-/** The events the run emitted, as the harness's Inngest side received them. */
+/** The events the run emitted, as the harness's publisher received them. */
 function emitted(conversationId: string) {
-  return flow.inngestSent.filter(
+  return flow.published.filter(
     (event) =>
       typeof event.data === "object" &&
       event.data !== null &&
@@ -1460,7 +1460,7 @@ describe("turnWorkflow: the exit's other outcomes", () => {
   it("delivers, notifies and ends while the telemetry emits run out of attempts", async () => {
     const turnId = randomUUID();
     const delivery = randomUUID();
-    flow.inngestFaults.remaining = 1_000;
+    flow.publishFaults.remaining = 1_000;
     try {
       const completed = await runScripted(
         script({
@@ -1497,7 +1497,7 @@ describe("turnWorkflow: the exit's other outcomes", () => {
       expect(names(failed).at(-1)).toBe("notifyTurnFailure");
       for (const ran of [completed, failed]) expect(emitted(ran.conversationId)).toEqual([]);
     } finally {
-      flow.inngestFaults.remaining = 0;
+      flow.publishFaults.remaining = 0;
     }
   });
 });

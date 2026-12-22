@@ -15,7 +15,7 @@ import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
-import { buildScheduledTaskFireEvent } from "../../inngest/events.js";
+import { buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import { FLOW_CAPS, runId } from "../../temporal/flow/dispatcher.js";
 import type { FlowEvent } from "../../temporal/flow/types.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
@@ -199,7 +199,7 @@ describe("scheduled-task-fire", () => {
     const [inbound, ...more] = await inboundsOf(taskId);
     expect(more).toEqual([]);
     expect(await owedArrivals(expectDefined(inbound, "inbound").id)).toHaveLength(1);
-    expect(flow.inngestSent).toEqual([]);
+    expect(flow.published).toEqual([]);
     await recordHistory(flow, "scheduled-task-fire", workflowId, null);
   });
 

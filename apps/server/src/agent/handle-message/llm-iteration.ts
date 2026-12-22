@@ -21,12 +21,7 @@ import {
   type LoopReplay,
   replayLoopControl,
 } from "../loop/control.js";
-import {
-  llmIterStepId,
-  reportedTransformations,
-  runLlmIteration,
-  type SentIterationOutcome,
-} from "../loop.js";
+import { reportedTransformations, runLlmIteration, type SentIterationOutcome } from "../loop.js";
 import type { DegradeSubtype } from "../repair.js";
 import { countServerMismatches } from "../server-mismatches.js";
 import type { AgentStore } from "../store/index.js";
@@ -685,7 +680,7 @@ async function failed(
   const rejection =
     failure.status === null
       ? null
-      : rejectionOf({ status: failure.status, step: llmIterStepId(iteration) });
+      : rejectionOf({ status: failure.status, first: iteration === 1 });
   const marked = await writeUnlessCancelled(deps.runInTx, args.signal, async (tx) => {
     const held = await deps.agentStore.holdIteration(tx, { turnId, iteration, lease });
     return match(held)

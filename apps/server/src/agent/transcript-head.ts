@@ -119,12 +119,6 @@ export function isDivergingTransformation(t: InputTransformation): boolean {
   );
 }
 
-/** One request a loop sent: its length, and its digest unless its memo predates heads. */
-export interface SentRequest {
-  length: number;
-  digest: string | null;
-}
-
 /** The requests one agent loop sent, in order, which the heads of its persisted rows extend. */
 export interface LoopRequests {
   /** h₀ of every request the loop sent: its system prompt and tool definitions. */
@@ -132,15 +126,13 @@ export interface LoopRequests {
   /** Where the loop's new messages start: the length of the history it was given, as sent. */
   historyLength: number;
   /** One per iteration that reached the provider, by increasing length. */
-  sent: ReadonlyArray<SentRequest>;
+  sent: ReadonlyArray<RequestHead>;
   /** Whether any response reported a transformation {@link isDivergingTransformation} accepts. */
   diverged: boolean;
   /**
-   * The iteration the in-turn check fails at under `reopen`: in the in-memory
-   * loop, the first whose request, as this invocation rebuilt it, differs from
-   * the head its memo recorded; over stored iterations, the first whose
+   * The iteration the in-turn check fails at under `reopen`: the first whose
    * request does not extend the one before it (`firstDivergingRequest`). Null
-   * when every request held or had no head to compare.
+   * when every request held.
    */
   violatedAt: number | null;
 }
@@ -167,7 +159,7 @@ export type HeadExplanation = "configuration" | "summary" | "compaction" | "pref
  * The across-turn check's verdict on the latest headed assistant row of the
  * current epoch (design/prompt-caching.md → Head check):
  *
- * - `skipped`: no snapshot, a memo without heads, or no headed row since the
+ * - `skipped`: no snapshot, or no headed row since the
  *   epoch's opening row;
  * - `matched`: the turn's rendered history still has the row's head;
  * - `explained`: a different `base` (`configuration`), `historyStart`
@@ -196,8 +188,6 @@ export interface HeadView {
  * positionally: null for a user row, and for a row no head can describe. An
  * assistant row at position `p` takes the head of the last request whose
  * length is at most `p`, extended through every row up to and including it.
- * A request whose memo predates heads leaves every row from its length on
- * without one.
  */
 export function rowHeads(
   loop: LoopRequests,
@@ -213,14 +203,9 @@ export function rowHeads(
   return rows.map((row, i) => {
     if (row.role !== "assistant") return null;
     const position = loop.historyLength + i;
-    const before = loop.sent.filter((request) => request.length <= position);
-    const request = before.at(-1);
-    if (request?.digest == null || before.some((r) => r.digest === null)) return null;
-    const head = hasher.extend(
-      { length: request.length, digest: request.digest },
-      rows.slice(0, i + 1),
-      request.length - loop.historyLength,
-    );
+    const request = loop.sent.filter(({ length }) => length <= position).at(-1);
+    if (request === undefined) return null;
+    const head = hasher.extend(request, rows.slice(0, i + 1), request.length - loop.historyLength);
     return { ...head, base: loop.base, historyStart: view.historyStart, status };
   });
 }

@@ -1,8 +1,8 @@
 import { ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
-import { buildPipelineStageHandoverEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { buildPipelineStageHandoverEvent } from "../../temporal/events.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import { refusedOf } from "../../temporal/store/index.js";

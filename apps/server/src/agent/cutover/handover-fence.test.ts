@@ -1,7 +1,7 @@
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { buildCodingTaskStartEvent } from "../../inngest/events.js";
+import { buildCodingTaskStartEvent } from "../../temporal/events.js";
 import type { Dispatcher } from "../../temporal/flow/dispatcher.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CutoverStore } from "../store/index.js";

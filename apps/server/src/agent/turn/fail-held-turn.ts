@@ -1,6 +1,6 @@
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
-import { buildTurnSettledEvent } from "../../inngest/events.js";
+import { buildTurnSettledEvent } from "../../temporal/events.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { TurnFailureKindValue } from "../store/schema.js";
 import type { TurnIterationStore } from "../store/turn-iterations.js";

@@ -46,7 +46,6 @@ describe("createDocumentTools", () => {
       Buffer.from("# Hello", "utf-8"),
       "text/markdown",
       "generated",
-      {},
     );
 
     expect(JSON.parse(result)).toEqual({
@@ -73,12 +72,7 @@ describe("createDocumentTools", () => {
       const [tool] = createDocumentTools(attachments);
       if (!tool) throw new Error("tool missing");
       await tool.handler({ filename, content: "x" }, stubService());
-      expect(attachments.upload).toHaveBeenCalledWith(
-        expect.any(Buffer),
-        expected,
-        "generated",
-        {},
-      );
+      expect(attachments.upload).toHaveBeenCalledWith(expect.any(Buffer), expected, "generated");
     }
   });
 
@@ -93,7 +87,6 @@ describe("createDocumentTools", () => {
       expect.any(Buffer),
       "application/octet-stream",
       "generated",
-      {},
     );
   });
 
@@ -108,7 +101,6 @@ describe("createDocumentTools", () => {
       expect.any(Buffer),
       "application/octet-stream",
       "generated",
-      {},
     );
   });
 
@@ -126,7 +118,6 @@ describe("createDocumentTools", () => {
       expect.any(Buffer),
       "application/x-custom",
       "generated",
-      {},
     );
   });
 
@@ -138,10 +129,10 @@ describe("createDocumentTools", () => {
 
     await tool.handler({ filename: "report.md", content: "x" }, stubService(), ctx);
 
-    expect(attachments.upload).toHaveBeenCalledWith(
+    expect(attachments.put).toHaveBeenCalledWith(
+      expect.any(String),
       expect.any(Buffer),
       "text/markdown",
-      "generated",
       { signal: ctx.signal },
     );
   });
