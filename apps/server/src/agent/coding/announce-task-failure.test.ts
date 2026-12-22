@@ -50,8 +50,6 @@ describe("announceTaskFailure", () => {
             conversationId: CONV_ID,
             taskId: FIXTURE_TASK_ID,
             reason,
-            detail: "the detail",
-            branch: "cogmo/abc12345",
           },
           id: `failure-notice-${FIXTURE_TASK_ID}`,
         }),
@@ -83,21 +81,11 @@ describe("announceTaskFailure", () => {
       expect(h.publisher.send).toHaveBeenCalledWith(
         expect.objectContaining({
           name: "coding/task/failure-notice",
-          data: expect.objectContaining({ reason, detail: "the detail" }),
+          data: { conversationId: CONV_ID, taskId: FIXTURE_TASK_ID, reason },
         }),
       );
     },
   );
-
-  it("posts an empty detail for a failure whose row has none", async () => {
-    const h = harness({ task: { failureDetail: null } });
-
-    await announceTaskFailure(h.deps, failed("presubmit_refused"));
-
-    expect(h.publisher.send).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ detail: "" }) }),
-    );
-  });
 
   it("announces nothing after a fix pass on another repo", async () => {
     const h = harness({ repoName: "cogmo", task: { presubmitFixPasses: 1 } });
