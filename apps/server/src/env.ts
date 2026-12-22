@@ -152,6 +152,17 @@ export const ModelCatalogUrlSchema = z.union([
   ),
 ]);
 
+/**
+ * The Claude Code model for coding tasks: an alias (`opus`) or a full id. The
+ * CLI ignores the refused names as a default model and runs its own choice.
+ */
+export const CodingClaudeModelSchema = z
+  .string()
+  .regex(/^\S+$/, { message: "must be one model alias or id" })
+  .refine((value) => !["default", "inherit", "opusplan", "haiku"].includes(value), {
+    message: "Claude Code can't take this name as a default model; for Haiku, use its full id",
+  });
+
 export const env = createEnv({
   server: {
     NODE_ENV: z.enum(["development", "production", "test"]),
@@ -365,6 +376,8 @@ export const env = createEnv({
     COGMO_REPOS_DIR: z.string().default("/var/lib/cogmo/repos"),
     /** Host root for per-task git worktrees. */
     COGMO_WORKTREES_DIR: z.string().default("/var/lib/cogmo/worktrees"),
+    /** Model coding tasks run on, unless the target repo's Claude settings name one. */
+    CODING_CLAUDE_MODEL: CodingClaudeModelSchema.default("opus"),
     /** Idle TTL after which a task container is reaped. */
     CODING_TASK_IDLE_TTL_MINUTES: z.coerce.number().default(20),
     /**
