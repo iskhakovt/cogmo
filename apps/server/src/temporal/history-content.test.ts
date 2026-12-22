@@ -53,9 +53,10 @@ function contentFields(value: unknown): string[] {
   ]);
 }
 
-/** Messages a thrown failure may carry besides its type: the scrub's own, and a test handler's. */
+/** Messages a thrown failure may carry besides its type: the scrub's own, the SDK's for a worker shutdown, and a test handler's. */
 const FIXED_MESSAGES: ReadonlySet<string> = new Set([
   "activity failed; the worker logged its error",
+  "Worker is shutting down and this activity did not complete in time",
   "planned failure",
 ]);
 
