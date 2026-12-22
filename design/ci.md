@@ -102,7 +102,7 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **Residuals.**
      - A request isn't a gate: until its rerun starts, the earlier green `Required Checks` stands, so whoever requests E2E waits for it before merging.
      - A failed request (an API error, the per-run rerun limit, a fork PR's read-only token) shows red but can't block the merge. The owner sees the red request.
-2. **Shared setup.** `.github/actions/setup` (pnpm, Node, `pnpm install --frozen-lockfile`) replaces the steps CI's eight Node jobs, `container-e2e.yml` and `dependency-audit.yml` repeat.
+2. **Shared setup.** `.github/actions/setup` (pnpm, Node, `pnpm install --frozen-lockfile`) replaces the steps CI's nine Node jobs, `container-e2e.yml` and `dependency-audit.yml` repeat.
 3. **Unit tests split by project, `unit` in two shards (R11).** `[confirmed]`
    - **Jobs.** Unit Tests (1/2) and (2/2) run the `unit` project (`pnpm test:unit --shard`), half its files each, and Unit Tests (Pyodide) the `unit-pyodide` project (`pnpm test:unit-pyodide`), the three files that boot Pyodide. `pnpm test` runs the two projects one after the other (`sequence.groupOrder`). Every one of these jobs, Unit Test Report included, is in the aggregator's `needs:` and allowed skips. A project added to `pnpm test` needs a job of its own.
    - **Reports.** Each shard uploads a Vitest `blob` (results and, on `main`, coverage). Unit Test Report merges the two (`--merge-reports`) into one JUnit report and one coverage upload; it runs after a failed shard too. Unit Tests (Pyodide) reports its own. Both uploads carry the `unit` flag, which Codecov merges.
