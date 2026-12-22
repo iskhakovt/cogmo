@@ -209,10 +209,12 @@ describe("egressMask, on text", () => {
   ])(
     "leaves no part of a form, %s, that holds its MAC when a text is cut inside it",
     (_name, encode) => {
-      for (const own of ["run", "verify_install", "verify_code"] as const) {
+      for (const own of ["run", "populate", "verify_install", "verify_code"] as const) {
         const credential = mintEgressCredential(
           KEY,
-          own === "run" ? { class: own, runId: RUN } : { class: own, registerSessionId: RUN },
+          own === "run" || own === "populate"
+            ? { class: own, runId: RUN }
+            : { class: own, registerSessionId: RUN },
         );
         const hidden = egressMask(credential);
         const claim = credential.slice(0, credential.lastIndexOf(".") + 1);
