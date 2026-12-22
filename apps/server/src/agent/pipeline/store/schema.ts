@@ -11,8 +11,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { jsonbZod, pk, ts } from "../../../db/helpers.js";
-import { conversations, users } from "../../store/schema.js";
-import { GateResolutionSchema, StageOutputsSchema } from "../run-types.js";
+import { conversations, turns, users } from "../../store/schema.js";
+import { GateResolutionSchema, StageCheckpointSchema, StageOutputsSchema } from "../run-types.js";
 import { PipelineDefinitionSchema } from "../types.js";
 
 /**
@@ -87,11 +87,19 @@ export const pipelineRunFailureReason = pgEnum("pipeline_run_failure_reason", [
 ]);
 
 /**
+ * The status of the stage execution at the run's cursor
+ * (design/stage-workflow.md → States). `none` has no checkpoint; `gate` is a
+ * run parked at `waiting_gate`. `turn`, `ended` and `extracted` belong to an
+ * agentic stage's turn, which writes none of them yet.
+ */
+export const stagePhase = pgEnum("stage_phase", ["none", "gate", "turn", "ended", "extracted"]);
+
+/**
  * One pipeline run — the source of truth for an in-flight execution. The
  * pinned `definition_id` carries the stages (in its `compiled` blob) and the
  * owning `user_id`, so no `user_id` is denormalized here (design/pipelines.md
  * → Data Model). `wait_key` / `wait_deadline` arrive with DB-parked `wait`
- * stages; a gate's deadline lives in its waiter's `step.sleep`, so gates
+ * stages; a gate's deadline lives in its waiter workflow's timer, so gates
  * need neither column.
  */
 export const pipelineRuns = pgTable(
@@ -110,9 +118,21 @@ export const pipelineRuns = pgTable(
     status: pipelineRunStatus("status").notNull(),
     // Stage id from the pinned definition the run currently sits on.
     currentStage: text("current_stage").notNull(),
+    // `current_stage`'s position in the pinned definition, written with it.
+    // With `iteration` it is the run's cursor, which every event id, gate key
+    // and guard uses: a slug is user content, an index isn't.
+    stageIndex: integer("stage_index").notNull(),
     // Loop counter for `current_stage`'s loop scope. Always 0 while loops are
     // unsupported; part of the `pipeline/stage.due` cursor.
     iteration: integer("iteration").notNull(),
+    // The turn whose `start_pipeline` call opened the run. Nullable: a run
+    // opened outside a turn has none.
+    originTurnId: uuid("origin_turn_id").references(() => turns.id),
+    // The stage execution's status at the cursor, and that phase's data. The
+    // checkpoint is null in `none` alone (`chk_pipeline_runs_stage_phase`); a
+    // run made terminal keeps both.
+    stagePhase: stagePhase("stage_phase").notNull(),
+    stageCheckpoint: jsonbZod("stage_checkpoint", StageCheckpointSchema),
     stageOutputs: jsonbZod("stage_outputs", StageOutputsSchema).notNull(),
     // Set with the terminal flip to `failed` / `cancelled`, null in every
     // other status (`chk_pipeline_runs_failure_reason_by_status`).
@@ -140,7 +160,30 @@ export const pipelineRuns = pgTable(
     // The gate-key format is `pipelineGateKey`'s (src/inngest/events.ts).
     check(
       "chk_pipeline_runs_parked_gate_unclaimed",
-      sql`${t.status} <> 'waiting_gate' OR ${t.gateResolution} IS NULL OR (${t.gateResolution} ->> 'gateKey') <> (${t.id}::text || ':' || ${t.currentStage} || ':' || ${t.iteration}::text)`,
+      sql`${t.status} <> 'waiting_gate' OR ${t.gateResolution} IS NULL OR (${t.gateResolution} ->> 'gateKey') <> (${t.id}::text || ':' || ${t.stageIndex}::text || ':' || ${t.iteration}::text)`,
+    ),
+    check("chk_pipeline_runs_stage_index", sql`${t.stageIndex} >= 0`),
+    // The phase and its checkpoint, by status. `IS TRUE` makes a missing field
+    // a violation, and nothing casts the JSON, so a malformed value is refused
+    // rather than raised on. What is inside `ending` and `artifact`, and the
+    // strings' format, are `StageCheckpointSchema`'s.
+    check(
+      "chk_pipeline_runs_stage_phase",
+      sql`(${t.stagePhase} = 'none') = (${t.stageCheckpoint} IS NULL)
+  AND (${t.status} <> 'waiting_gate' OR ${t.stagePhase} = 'gate')
+  AND (${t.stagePhase} <> 'gate' OR ${t.status} IN ('waiting_gate', 'failed', 'cancelled'))
+  AND (${t.stagePhase} NOT IN ('turn', 'ended', 'extracted') OR ${t.status} IN ('running', 'completed', 'failed', 'cancelled'))
+  AND (${t.stageCheckpoint} IS NULL OR (${t.stageCheckpoint}->>'kind' = ${t.stagePhase}::text
+    AND jsonb_typeof(${t.stageCheckpoint}->'stageIndex') = 'number'
+    AND ${t.stageCheckpoint}->>'stageIndex' = ${t.stageIndex}::text
+    AND jsonb_typeof(${t.stageCheckpoint}->'iteration') = 'number'
+    AND ${t.stageCheckpoint}->>'iteration' = ${t.iteration}::text) IS TRUE)
+  AND (${t.stagePhase} <> 'gate' OR (jsonb_typeof(${t.stageCheckpoint}->'waiter') = 'number'
+    AND ${t.stageCheckpoint}->>'waiter' ~ '^(0|[1-9][0-9]{0,8})$') IS TRUE)
+  AND (${t.stagePhase} IN ('none', 'gate') OR (jsonb_typeof(${t.stageCheckpoint}->'owner') = 'string'
+    AND jsonb_typeof(${t.stageCheckpoint}->'turnId') = 'string') IS TRUE)
+  AND (${t.stagePhase} <> 'ended' OR (jsonb_typeof(${t.stageCheckpoint}->'ending') = 'object') IS TRUE)
+  AND (${t.stagePhase} <> 'extracted' OR (jsonb_typeof(${t.stageCheckpoint}->'artifact') IN ('object', 'null')) IS TRUE)`,
     ),
   ],
 );

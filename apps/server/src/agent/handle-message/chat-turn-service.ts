@@ -109,7 +109,6 @@ export async function buildChatTurnService(
               gateChannelTypes: deps.pipelineGateChannelTypes ?? new Set<string>(),
             },
             profileId,
-            originConversationId: conversationId,
           },
         }),
       })

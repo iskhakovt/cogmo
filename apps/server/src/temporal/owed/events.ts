@@ -21,6 +21,8 @@ import {
   conversationCooldownLapseArmed,
   inboundArrived,
   inboundReady,
+  pipelineGatePending,
+  pipelineGateSettled,
   scheduledTaskFire,
   skillCronFire,
   turnResumeRequested,
@@ -44,6 +46,8 @@ export const OWED_EVENT_TYPES = [
   turnWake,
   conversationCooldownLapseArmed,
   turnResumeRequested,
+  pipelineGatePending,
+  pipelineGateSettled,
 ] as const;
 
 type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
@@ -78,6 +82,8 @@ export const OwedEventSchema = z.discriminatedUnion("name", [
     data: conversationCooldownLapseArmed.schema,
   }),
   z.object({ name: z.literal(turnResumeRequested.name), data: turnResumeRequested.schema }),
+  z.object({ name: z.literal(pipelineGatePending.name), data: pipelineGatePending.schema }),
+  z.object({ name: z.literal(pipelineGateSettled.name), data: pipelineGateSettled.schema }),
 ]);
 
 export type OwedEventBody = z.infer<typeof OwedEventSchema>;

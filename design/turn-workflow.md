@@ -2,7 +2,7 @@
 
 Slice 6 of [orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed): `handle-message` as a Temporal workflow. `pipeline-stage-runner` follows in its own design and PR series (plan slice 6b), [stage-workflow.md](stage-workflow.md). Batching, admission, the cooldown and the busy policy are [turn-batching.md](turn-batching.md)'s; the loop's repairs and degrades are [agent-resilience.md](agent-resilience.md)'s; the byte-stable prefix is [prompt-caching.md](prompt-caching.md)'s; recording an event with the transaction that owes it is [owed-events.md](owed-events.md)'s. This doc says how the turn runs on Temporal and what it stores. Paths are under `apps/server/src/`.
 
-**History holds ids, kinds, counts and statuses only.** No message text, model output, tool name, argument or result, memory content, path from user content, pipeline name, stage slug or error text reaches a workflow id, a workflow argument, an activity argument or result, a signal, an update, a query result, an emitted event or a failure detail. Content lives in Postgres and object storage and is loaded by id. The pipeline gate is the exception until the [stage series](#the-stage-series-proposed) moves its key to the index form: its event, its id and the waiter's argument and workflow id hold the stage slug and the pipeline name. Failures pass through `scrubActivityFailures` ([orchestration-temporal.md → Errors](orchestration-temporal.md#errors)), and every error union an activity returns or throws is a closed schema of kinds.
+**History holds ids, kinds, counts and statuses only.** No message text, model output, tool name, argument or result, memory content, path from user content, pipeline name, stage slug or error text reaches a workflow id, a workflow argument, an activity argument or result, a signal, an update, a query result, an emitted event or a failure detail. Content lives in Postgres and object storage and is loaded by id. The pipeline gate is the exception until the [stage series](#the-stage-series-confirmed) moves its key to the index form: its event, its id and the waiter's argument and workflow id hold the stage slug and the pipeline name. Failures pass through `scrubActivityFailures` ([orchestration-temporal.md → Errors](orchestration-temporal.md#errors)), and every error union an activity returns or throws is a closed schema of kinds.
 
 ## Temporal behaviour relied on
 
@@ -622,7 +622,7 @@ Every Fail is the guarded transition, so a report and the reconciler settle a tu
 
 The **reconciler** is a Schedule, `turn-reconcile`, every 5 minutes ([turn-batching.md → The reconciler](turn-batching.md#the-reconciler-confirmed)). The settlement scan runs before the abandons; each scan reads 50 rows, oldest first; the delivery scan reads only a turn's reply rows. It acts on a row whose owner the server reports closed for more than 15 minutes. An owner it doesn't know: a held turn is abandoned; a turn owing its settlement wake is treated as closed once the row is 15 minutes old, a copy of a wake still in flight being Consume's no-op; a delivery is left (past retention), and its scan reads only rows younger than the namespace's retention, which the retention sweep deletes after. A closed owner's `deliverToSession` can still be running past its timeout, since an activity runs until it sees a cancel; a send that lands after the reconciler's is a duplicate, delivery's at-least-once residual ([Streaming and delivery](#streaming-and-delivery)). Its activities (`listStrandedTurns`, `abandonTurn`, `listOwedSettlements`, `rewakeSettlement`, `listOwedDeliveries`: 1 min, 5 attempts) take a Temporal client by injection, as the dispatcher's do; the settlement scan reads `turns_settlement_owed_idx`.
 
-## `pipeline-stage-runner` `[proposed]`
+## `pipeline-stage-runner` `[confirmed]`
 
 A pipeline stage's turn is a `turns` row with `batch_source = 'pipeline'`, driven by this workflow's body on the turn's lane: [stage-workflow.md](stage-workflow.md).
 
@@ -747,7 +747,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 |-|-|-|
 | `msg` | Both | `activity attempt started`, `activity attempt ended` |
 | `activityType`, `activityId`, `attempt` | Both | The activity's `Context.info` |
-| `workflowType`, `runId` | Both | The calling workflow's type and run; a visibility query on `RunId` finds the execution. The workflow id is left off: a pipeline gate waiter's embeds a stage slug until the [stage series](#the-stage-series-proposed) moves the gate key to its index form |
+| `workflowType`, `runId` | Both | The calling workflow's type and run; a visibility query on `RunId` finds the execution. The workflow id is left off: a pipeline gate waiter's embeds a stage slug until the [stage series](#the-stage-series-confirmed) moves the gate key to its index form |
 | `turnId`, `conversationId`, `generation`, `iteration`, `position` | Both, turn activities | Each only where the activity's arguments carry it ([Activities](#activities)), parsed by a Zod schema that picks only these keys |
 | `lease` | Both, `llmIteration`, `toolCall`, `completeIteration`, `degradedReply`; `interruptTurn` | `10 × generation + attempt`; `interruptTurn`'s `10 × generation + 9` ([Units](#units)) |
 | `keys` | Both, when reading the activity's arguments or running the extractor throws, or it answers with a promise or anything but a plain object | `extractor_failed`; the line then carries no domain keys. The extractor doesn't run when the read of the attempt's ids fails, which `context` marks |
@@ -841,7 +841,7 @@ Steps 1 to 8 are built.
 
 Between this series and the next, the train runs the turn on Temporal and the stage on Inngest, as [orchestration-temporal.md → Migration plan](orchestration-temporal.md#migration-plan-proposed) records for slice 6: the Inngest stage loop still picks the tools it runs in steps by `durable`, and an integration suite that runs a stage beside a turn in one conversation can't rely on their order.
 
-### The stage series `[proposed]`
+### The stage series `[confirmed]`
 
 After the chat turn's series: [stage-workflow.md → Build order](stage-workflow.md#build-order).
 

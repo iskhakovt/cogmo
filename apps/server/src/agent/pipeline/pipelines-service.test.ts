@@ -8,7 +8,7 @@ import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { createPipelinesService, type PipelinesServiceDeps } from "./pipelines-service.js";
 import type { PipelineDefinitionRow, PipelineRunStore, PipelineStore } from "./store/index.js";
-import { FIXTURE_TOOLS, validPipelineDefinition } from "./test-fixtures.js";
+import { FIXTURE_TOOLS, pipelineRunRow, validPipelineDefinition } from "./test-fixtures.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
@@ -214,20 +214,11 @@ describe("PipelinesService.start", () => {
     });
     runStore.insertOrRecoverRun.mockResolvedValue({
       kind: "new",
-      row: {
-        id: "run-1",
+      row: pipelineRunRow({
         definitionId: "row-1",
         conversationId: "conv-run",
-        status: "running",
-        currentStage: "gather-context",
-        iteration: 0,
-        stageOutputs: {},
-        failureReason: null,
-        failureDetail: null,
-        gateResolution: null,
         idempotencyKey: "k1",
-        createdAt: new Date("2026-09-12T00:00:00Z"),
-      },
+      }),
     });
     const send = vi.fn().mockResolvedValue({ ids: [] });
     return {
@@ -241,22 +232,24 @@ describe("PipelinesService.start", () => {
         gateChannelTypes: new Set(["telegram"]),
       },
       pipelineStore,
+      runStore,
       send,
     };
   }
 
   it("starts the active version under the service's user and profile", async () => {
     const run = runDeps();
-    const service = createPipelinesService(
-      makeDeps({ run: { deps: run.deps, profileId: "p-1", originConversationId: "conv-chat" } }),
-    );
+    const service = createPipelinesService(makeDeps({ run: { deps: run.deps, profileId: "p-1" } }));
 
-    const result = await service.start({ name: "issue-to-pr", idempotencyKey: "k1" });
+    const result = await service.start({
+      name: "issue-to-pr",
+      idempotencyKey: "k1",
+      originTurnId: "turn-1",
+    });
 
-    expect(run.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ originConversationId: "conv-chat" }),
-      }),
+    expect(run.runStore.insertOrRecoverRun).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ originTurnId: "turn-1" }),
     );
     expect(result._unsafeUnwrap()).toMatchObject({
       runId: "run-1",
@@ -277,7 +270,11 @@ describe("PipelinesService.start", () => {
     run.pipelineStore.getActiveDefinition.mockResolvedValue(undefined);
     const service = createPipelinesService(makeDeps({ run: { deps: run.deps, profileId: "p-1" } }));
 
-    const result = await service.start({ name: "issue-to-pr", idempotencyKey: "k1" });
+    const result = await service.start({
+      name: "issue-to-pr",
+      idempotencyKey: "k1",
+      originTurnId: "turn-1",
+    });
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "not_active", name: "issue-to-pr" });
   });
@@ -285,7 +282,11 @@ describe("PipelinesService.start", () => {
   it("returns runs_unavailable when the run engine isn't wired", async () => {
     const service = createPipelinesService(makeDeps());
 
-    const result = await service.start({ name: "issue-to-pr", idempotencyKey: "k1" });
+    const result = await service.start({
+      name: "issue-to-pr",
+      idempotencyKey: "k1",
+      originTurnId: "turn-1",
+    });
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "runs_unavailable" });
   });

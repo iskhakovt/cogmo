@@ -23,7 +23,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startPipelineRun } from "../agent/pipeline/start-run.js";
 import { pipelineRuns } from "../agent/pipeline/store/schema.js";
 import type { PipelineDefinition, Stage } from "../agent/pipeline/types.js";
-import { profiles } from "../agent/store/schema.js";
+import { profiles, turns } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
 import {
@@ -121,7 +121,7 @@ let client: TestDirectClient;
 let feed: ReplyFeed;
 
 const settled: Array<{ gateKey: string }> = [];
-const stagesDue: Array<{ id: string | undefined; runId: string; stageId: string }> = [];
+const stagesDue: Array<{ id: string | undefined; runId: string; stageIndex: number }> = [];
 const readyConversations: string[] = [];
 
 beforeAll(async () => {
@@ -137,7 +137,11 @@ beforeAll(async () => {
     app.inngest.createFunction(
       { id: "test-capture-stage-due", triggers: [pipelineStageDue] },
       async ({ event }) => {
-        stagesDue.push({ id: event.id, runId: event.data.runId, stageId: event.data.stageId });
+        stagesDue.push({
+          id: event.id,
+          runId: event.data.runId,
+          stageIndex: event.data.stageIndex,
+        });
       },
     ),
     app.inngest.createFunction(
@@ -242,7 +246,28 @@ async function seedRunnable(gate: Gate) {
   return { name, profileId: profile.id, originConversationId: origin.id, directAddress };
 }
 
-function startRun(args: { name: string; profileId: string; originConversationId?: string }) {
+/** The chat turn that started a run, ended so nothing resumes it. */
+async function insertOriginTurn(conversationId: string): Promise<string> {
+  const rows = await db
+    .insert(turns)
+    .values({
+      conversationId,
+      executionKey: `it-run-origin:${randomUUID()}`,
+      batchSource: "user",
+      status: "failed",
+      failureKind: "abandoned",
+      inboundIds: [randomUUID()],
+      deferredIds: [],
+      probedCooldownEpoch: null,
+      userMessageId: null,
+      settlementWake: "owed",
+      pauses: 0,
+    })
+    .returning({ id: turns.id });
+  return expectDefined(rows[0], "origin turn").id;
+}
+
+function startRun(args: { name: string; profileId: string; originTurnId: string | null }) {
   return startPipelineRun(
     {
       runInTx: app.runInTx,
@@ -296,7 +321,7 @@ describe("pipeline run engine", () => {
     const started = await startRun({
       name: seeded.name,
       profileId: seeded.profileId,
-      originConversationId: seeded.originConversationId,
+      originTurnId: await insertOriginTurn(seeded.originConversationId),
     });
     const { runId, conversationId } = started._unsafeUnwrap();
 
@@ -329,7 +354,7 @@ describe("pipeline run engine", () => {
     expect(parked.stageOutputs).toEqual({ draft: { kind: "text", text: DRAFT_REPLY } });
     await waitForOutbound(seeded.directAddress, DRAFT_REPLY);
 
-    const gateKey = pipelineGateKey(runId, "approve", 0);
+    const gateKey = pipelineGateKey(runId, 1, 0);
     // A tap emits through the publisher, which routes it to the resolver on Temporal.
     await app.orchestration.publisher.send(
       buildPipelineGateTapEvent({ runId, gateKey, conversationId, decision: "approved" }),
@@ -356,13 +381,13 @@ describe("pipeline run engine", () => {
     // independently of the delivery above, so poll for their records. A
     // duplicate can't land after the match: stage.due is deduped on its id, and
     // this file's server runs no other app that could settle the gate again.
-    const dueFor = (stageId: string) =>
-      stagesDue.filter((d) => d.runId === runId && d.stageId === stageId).map((d) => d.id);
+    const dueFor = (stageIndex: number) =>
+      stagesDue.filter((d) => d.runId === runId && d.stageIndex === stageIndex).map((d) => d.id);
     await vi.waitFor(
       () => {
         expect(settled.filter((s) => s.gateKey === gateKey)).toHaveLength(1);
-        expect(dueFor("draft")).toEqual([`pipeline-stage-due-${runId}-draft-0`]);
-        expect(dueFor("build")).toEqual([`pipeline-stage-due-${runId}-build-0`]);
+        expect(dueFor(0)).toEqual([`pipeline-stage-due-${runId}-0-0`]);
+        expect(dueFor(2)).toEqual([`pipeline-stage-due-${runId}-2-0`]);
       },
       { timeout: 10_000, interval: 250 },
     );
@@ -387,7 +412,7 @@ describe("pipeline run engine", () => {
     // 0.05m = 3s: the waiter's real sleep, kept short.
     const seeded = await seedRunnable({ timeout: "0.05m", onTimeout: { kind: "proceed" } });
     const { runId } = (
-      await startRun({ name: seeded.name, profileId: seeded.profileId })
+      await startRun({ name: seeded.name, profileId: seeded.profileId, originTurnId: null })
     )._unsafeUnwrap();
 
     const completed = await waitForRun(
@@ -402,7 +427,7 @@ describe("pipeline run engine", () => {
       build: { kind: "text", text: BUILD_REPLY },
     });
     expect(completed.gateResolution).toEqual({
-      gateKey: pipelineGateKey(runId, "approve", 0),
+      gateKey: pipelineGateKey(runId, 1, 0),
       resolverRunId: expect.stringMatching(/^pipeline-gate-resolver:/),
     });
     await waitForOutbound(
@@ -420,7 +445,7 @@ describe("pipeline run engine", () => {
     try {
       const seeded = await seedRunnable({ timeout: "1d", onTimeout: { kind: "abort" } });
       const { runId, conversationId } = (
-        await startRun({ name: seeded.name, profileId: seeded.profileId })
+        await startRun({ name: seeded.name, profileId: seeded.profileId, originTurnId: null })
       )._unsafeUnwrap();
 
       await vi.waitFor(
@@ -476,7 +501,7 @@ describe("pipeline run engine", () => {
       await app.orchestration.publisher.send(
         buildPipelineGateTapEvent({
           runId,
-          gateKey: pipelineGateKey(runId, "approve", 0),
+          gateKey: pipelineGateKey(runId, 1, 0),
           conversationId,
           decision: "cancelled",
         }),

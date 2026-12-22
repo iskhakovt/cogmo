@@ -1,29 +1,38 @@
 /**
- * Apply one gate resolution to a run parked at `waiting_gate`. The first
- * statement is a conditional `waiting_gate → running` flip under a row lock,
- * so a tap and a timeout racing for one gate produce exactly one winner. The
- * flip records the claim (gate key + resolving workflow) and shares a
- * transaction with the resulting advance, completion or cancellation.
+ * Apply one gate resolution to a run parked at `waiting_gate`. Its first write
+ * is a conditional `waiting_gate → running` flip under a row lock, so a tap
+ * and a timeout racing for one gate produce exactly one winner. The flip
+ * records the claim (gate key + resolving workflow) and shares a transaction
+ * with the resulting advance, completion or cancellation, and with the owed
+ * `pipeline/gate.settled` that cancels the waiter it found.
  *
- * A resolution for any gate but the one the run is parked on is stale. A
- * stale outcome reports where the run is and whether its recorded claim is
- * this resolution's. `inspectFailedResolution` reads the same for a
- * resolution that failed, failing a still-parked run in the same transaction.
+ * A resolution for any gate but the one the run is parked on is stale, and so
+ * is a timeout from any waiter but the run's current one. A stale outcome
+ * reports where the run is and whether its recorded claim is this
+ * resolution's, which is what the resolver rebuilds its lost follow-ups from.
+ * `inspectFailedResolution` reads the same for a resolution that failed,
+ * failing a run its timeout left parked in the same transaction.
+ *
+ * Every outcome is workflow history: a stage is named by its index, and no
+ * outcome carries a name or a conversation's text.
  */
 
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import {
+  buildPipelineGateSettledEvent,
   type PipelineGateDecision,
   parsePipelineGateKey,
   pipelineGateKey,
 } from "../../inngest/events.js";
-import type { PipelineRunFailure } from "./run-failure.js";
-import type {
-  PipelineRunRow,
-  PipelineRunStatus,
-  PipelineRunStore,
-  PipelineRunWithDefinition,
+import type { OwedEventStore } from "../../temporal/store/index.js";
+import { oweFreshEvent } from "./owe-event.js";
+import {
+  type PipelineRunRow,
+  type PipelineRunStatus,
+  type PipelineRunStore,
+  type PipelineRunWithDefinition,
+  parkedGateWaiter,
 } from "./store/index.js";
 
 export interface ResolveGateDeps {
@@ -32,39 +41,46 @@ export interface ResolveGateDeps {
     PipelineRunStore,
     "getRunWithDefinition" | "claimGate" | "advanceStage" | "completeRun" | "cancelRunIfActive"
   >;
+  owedEvents: Pick<OwedEventStore, "record">;
 }
 
-export interface ResolveGateArgs {
+/** Who is asking about a gate: the gate key and the resolving workflow. */
+interface GateClaimArgs {
   runId: string;
   gateKey: string;
-  decision: PipelineGateDecision;
   /** The workflow applying this resolution — its id, stable across its activity's retries. */
   resolverRunId: string;
 }
 
+export interface ResolveGateArgs extends GateClaimArgs {
+  decision: PipelineGateDecision;
+  /** The waiter whose timeout this is; null for a tap, which applies whatever the waiter. */
+  waiter: number | null;
+}
+
+export interface InspectFailedResolutionArgs extends GateClaimArgs {
+  /**
+   * The timeout that failed: its waiter, and the failure's type, recorded on
+   * a run left parked. Null for a tap, which never fails its run.
+   */
+  timeout: { waiter: number; failureType: string | null } | null;
+}
+
 /** Plain JSON — an activity result, recorded in the resolving workflow's history. */
 export type ResolveGateOutcome =
-  | {
-      kind: "advanced";
-      conversationId: string;
-      pipelineName: string;
-      nextStage: string;
-      iteration: number;
-    }
-  | { kind: "completed"; conversationId: string; pipelineName: string }
-  | { kind: "cancelled"; conversationId: string; pipelineName: string }
+  | { kind: "advanced"; stageIndex: number; iteration: number }
+  | { kind: "completed" }
+  | { kind: "cancelled" }
   | {
       kind: "stale";
-      conversationId: string;
-      pipelineName: string;
       status: PipelineRunStatus;
-      currentStage: string;
+      stageIndex: number;
       iteration: number;
       /** The stage and iteration the resolution's gate key names. */
-      gateStage: string;
+      gateStageIndex: number;
       gateIteration: number;
       /** The stage after that gate, or null when the gate is the last stage. */
-      nextStage: string | null;
+      nextStageIndex: number | null;
       /**
        * The run's cursor has moved forward past the gate — onto a later stage
        * (whatever became of the run there), or completed at it.
@@ -77,15 +93,9 @@ export type ResolveGateOutcome =
 
 type StaleOutcome = Extract<ResolveGateOutcome, { kind: "stale" }>;
 
-/** Who is asking about a gate: the gate key and the resolving workflow. */
-export type GateClaimArgs = Omit<ResolveGateArgs, "decision">;
-
 /** Where a run stands after a resolution failed for good, as read by {@link inspectFailedResolution}. */
 export type FailedResolutionInspection =
-  | { kind: "parked" }
-  | { kind: "failed"; conversationId: string }
-  | StaleOutcome
-  | { kind: "not_found" };
+  { kind: "parked" } | { kind: "failed" } | StaleOutcome | { kind: "not_found" };
 
 function staleOutcome(
   run: PipelineRunRow,
@@ -93,73 +103,77 @@ function staleOutcome(
   args: GateClaimArgs,
 ): StaleOutcome {
   const gate = parsePipelineGateKey(args.gateKey);
-  const stages = definition.compiled.stages;
-  const gateIndex = stages.findIndex((s) => s.id === gate.stageId);
-  const currentIndex = stages.findIndex((s) => s.id === run.currentStage);
-  // Judged by the cursor, not the status: a run that failed or was cancelled
-  // on a later stage still had this gate's approval applied.
-  const pastGate =
-    gateIndex >= 0 &&
-    run.iteration === gate.iteration &&
-    (run.status === "completed" ? currentIndex >= gateIndex : currentIndex > gateIndex);
+  const next = gate.stageIndex + 1;
   return {
     kind: "stale",
-    conversationId: run.conversationId,
-    pipelineName: definition.name,
     status: run.status,
-    currentStage: run.currentStage,
+    stageIndex: run.stageIndex,
     iteration: run.iteration,
-    gateStage: gate.stageId,
+    gateStageIndex: gate.stageIndex,
     gateIteration: gate.iteration,
-    nextStage: gateIndex >= 0 ? (stages[gateIndex + 1]?.id ?? null) : null,
-    pastGate,
+    nextStageIndex: next < definition.compiled.stages.length ? next : null,
+    // Judged by the cursor, not the status: a run that failed or was cancelled
+    // on a later stage still had this gate's approval applied.
+    pastGate:
+      run.iteration === gate.iteration &&
+      (run.status === "completed"
+        ? run.stageIndex >= gate.stageIndex
+        : run.stageIndex > gate.stageIndex),
     appliedByThis:
       run.gateResolution?.gateKey === args.gateKey &&
       run.gateResolution.resolverRunId === args.resolverRunId,
   };
 }
 
+function atGate(run: PipelineRunRow, gateKey: string): boolean {
+  return pipelineGateKey(run.id, run.stageIndex, run.iteration) === gateKey;
+}
+
 /**
  * Read where the run stands relative to a failed resolution's gate. A run
- * still parked there is failed with `failParkedRunWith` when one is given, in
- * the same transaction as the check: a resolution that claims the gate
- * concurrently then forces a serialization retry instead of losing its run.
- * A run that moved on reports the stale outcome, including whether the
- * recorded claim is `resolverRunId`'s.
+ * still parked there on the failed timeout's own waiter is failed, in the same
+ * transaction as the check: a resolution that claims the gate concurrently, or
+ * a resume that moves it to another waiter, then forces a serialization retry
+ * instead of losing its run. A run that moved on, or is parked on another
+ * waiter, reports the stale outcome, including whether the recorded claim is
+ * `resolverRunId`'s.
  */
 export async function inspectFailedResolution(
   deps: Pick<ResolveGateDeps, "runInTx"> & {
     runStore: Pick<PipelineRunStore, "getRunWithDefinition" | "failRun">;
   },
-  args: GateClaimArgs & { failParkedRunWith: PipelineRunFailure | null },
+  args: InspectFailedResolutionArgs,
 ): Promise<FailedResolutionInspection> {
   return deps.runInTx(async (tx): Promise<FailedResolutionInspection> => {
     const loaded = await deps.runStore.getRunWithDefinition(tx, args.runId);
     if (!loaded) return { kind: "not_found" };
     const { run, definition } = loaded;
-    const parked =
-      run.status === "waiting_gate" &&
-      pipelineGateKey(run.id, run.currentStage, run.iteration) === args.gateKey;
-    if (!parked) {
-      // This check's own failure, committed by an earlier attempt of the activity
-      // whose result was lost: report it, so the notice still goes out.
-      // Recognised by reason and cursor — the failure leaves the cursor on
-      // this gate — never by the detail's wording.
+    const stale = () => staleOutcome(run, definition, args);
+    if (!atGate(run, args.gateKey)) return stale();
+    const { timeout } = args;
+    if (run.status !== "waiting_gate") {
+      // This check's own failure, committed by an earlier attempt of the
+      // activity whose result was lost: report it, so the notice still goes
+      // out. Recognised by the reason, the cursor and the waiter, which the
+      // failure leaves on the row — never by the detail's wording.
       const failedByThis =
-        args.failParkedRunWith !== null &&
+        timeout !== null &&
         run.status === "failed" &&
-        run.failureReason === args.failParkedRunWith.reason &&
-        pipelineGateKey(run.id, run.currentStage, run.iteration) === args.gateKey;
-      return failedByThis
-        ? { kind: "failed", conversationId: run.conversationId }
-        : staleOutcome(run, definition, args);
+        run.failureReason === "gate_resolution_error" &&
+        run.stageCheckpoint?.kind === "gate" &&
+        run.stageCheckpoint.waiter === timeout.waiter;
+      return failedByThis ? { kind: "failed" } : stale();
     }
-    if (args.failParkedRunWith === null) return { kind: "parked" };
-    const failed = await deps.runStore.failRun(tx, run.id, args.failParkedRunWith);
+    if (timeout === null) return { kind: "parked" };
+    if (parkedGateWaiter(run) !== timeout.waiter) return stale();
+    const failed = await deps.runStore.failRun(tx, run.id, {
+      reason: "gate_resolution_error",
+      detail: timeout.failureType,
+    });
     if (failed.kind !== "failed") {
       throw new Error(`run ${run.id} read as parked but could not be failed (${failed.kind})`);
     }
-    return failed;
+    return { kind: "failed" };
   });
 }
 
@@ -171,7 +185,13 @@ export async function resolveGate(
     const loaded = await deps.runStore.getRunWithDefinition(tx, args.runId);
     if (!loaded) return { kind: "not_found" };
     const { run, definition } = loaded;
-    if (pipelineGateKey(run.id, run.currentStage, run.iteration) !== args.gateKey) {
+    // Read before the claim, which clears it.
+    const waiter = parkedGateWaiter(run);
+    if (
+      waiter === null ||
+      !atGate(run, args.gateKey) ||
+      (args.waiter !== null && args.waiter !== waiter)
+    ) {
       return staleOutcome(run, definition, args);
     }
 
@@ -179,9 +199,16 @@ export async function resolveGate(
       gateKey: args.gateKey,
       resolverRunId: args.resolverRunId,
     });
-    if (claimed.kind !== "transitioned") return staleOutcome(run, definition, args);
-
-    const base = { conversationId: run.conversationId, pipelineName: definition.name };
+    // The claim locks the row this transaction's snapshot read as parked: a
+    // transition committed in between raises a serialization failure.
+    if (claimed.kind !== "transitioned") {
+      throw new Error(`run ${run.id} read as parked but could not be claimed (${claimed.kind})`);
+    }
+    await oweFreshEvent(
+      deps.owedEvents,
+      tx,
+      buildPipelineGateSettledEvent({ gateKey: args.gateKey, waiter }),
+    );
 
     const cancelReason = match(args.decision)
       .with("cancelled", () => "cancelled_by_user" as const)
@@ -190,26 +217,17 @@ export async function resolveGate(
       .exhaustive();
     if (cancelReason !== null) {
       await deps.runStore.cancelRunIfActive(tx, run.id, { reason: cancelReason, detail: null });
-      return { kind: "cancelled", ...base };
+      return { kind: "cancelled" };
     }
 
-    const stages = definition.compiled.stages;
-    const index = stages.findIndex((s) => s.id === run.currentStage);
-    const next = index >= 0 ? stages[index + 1] : undefined;
+    const from = { id: run.currentStage, index: run.stageIndex };
+    const next = definition.compiled.stages[run.stageIndex + 1];
     if (next === undefined) {
-      await deps.runStore.completeRun(tx, {
-        runId: run.id,
-        fromStage: run.currentStage,
-        output: null,
-      });
-      return { kind: "completed", ...base };
+      await deps.runStore.completeRun(tx, { runId: run.id, from, output: null });
+      return { kind: "completed" };
     }
-    await deps.runStore.advanceStage(tx, {
-      runId: run.id,
-      fromStage: run.currentStage,
-      output: null,
-      toStage: next.id,
-    });
-    return { kind: "advanced", ...base, nextStage: next.id, iteration: run.iteration };
+    const to = { id: next.id, index: run.stageIndex + 1 };
+    await deps.runStore.advanceStage(tx, { runId: run.id, from, output: null, to });
+    return { kind: "advanced", stageIndex: to.index, iteration: run.iteration };
   });
 }

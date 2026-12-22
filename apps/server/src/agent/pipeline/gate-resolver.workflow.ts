@@ -5,8 +5,8 @@
  * own workflow id, so a retried activity recognises its own claim.
  *
  * A resolution that fails for good is inspected on the same lane, and the
- * inspection fails a timed-out run still parked in the same transaction, so
- * a tap is never failed.
+ * inspection fails a run still parked on the timeout's own waiter in the same
+ * transaction, so a tap never fails a run.
  */
 
 import { log, proxyActivities, workflowInfo } from "@temporalio/workflow";
@@ -21,7 +21,7 @@ import {
   failedResolutionFollowUps,
   type GateFollowUps,
   gateFollowUps,
-  isTap,
+  timeoutWaiterOf,
 } from "./gate-resolver.js";
 import type { FailedResolutionInspection, ResolveGateOutcome } from "./resolve-gate.js";
 
@@ -43,13 +43,13 @@ const { emit } = proxyActivities<FlowActivities>({
 /** Emit the follow-up events, then the notice. A notice is never worth failing a committed resolution. */
 async function send(
   followUps: GateFollowUps,
-  conversationId: string,
+  gate: { runId: string; gateKey: string },
   logContext: Record<string, string>,
 ): Promise<void> {
   if (followUps.events.length > 0) await emit(followUps.events);
   if (followUps.notice === null) return;
   try {
-    await notifyPipelineGate({ conversationId, text: followUps.notice });
+    await notifyPipelineGate({ ...gate, notice: followUps.notice });
   } catch (error) {
     rethrowUnlessActivityFailure(error);
     log.warn("pipeline gate notice not delivered after retries", logContext);
@@ -59,27 +59,26 @@ async function send(
 export async function pipelineGateResolverWorkflow(
   event: FlowEventOf<"pipeline/gate.resolved">,
 ): Promise<ResolveGateOutcome | FailedResolutionInspection> {
-  const { runId, gateKey, conversationId, decision } = event.data;
+  const { runId, gateKey, decision } = event.data;
+  const gate = { runId, gateKey };
+  const waiter = timeoutWaiterOf(event.data);
   const resolverRunId = workflowInfo().workflowId;
   const logContext = { runId, gateKey, decision };
   let outcome: ResolveGateOutcome;
   try {
-    outcome = await resolvePipelineGate({ runId, gateKey, decision, resolverRunId });
+    outcome = await resolvePipelineGate({ ...gate, decision, waiter, resolverRunId });
   } catch (error) {
     rethrowUnlessActivityFailure(error);
     const failure = applicationFailureOf(error);
     log.error("gate resolution failed after retries", { ...logContext, failure: failure?.type });
     const inspection = await inspectFailedPipelineGate({
-      runId,
-      gateKey,
+      ...gate,
       resolverRunId,
-      failParkedRunWith: isTap(decision)
-        ? null
-        : { reason: "gate_resolution_error", detail: failure?.type ?? null },
+      timeout: waiter === null ? null : { waiter, failureType: failure?.type ?? null },
     });
-    await send(failedResolutionFollowUps(event, inspection), conversationId, logContext);
+    await send(failedResolutionFollowUps(event, inspection), gate, logContext);
     return inspection;
   }
-  await send(gateFollowUps(event, outcome), conversationId, logContext);
+  await send(gateFollowUps(event, outcome), gate, logContext);
   return outcome;
 }

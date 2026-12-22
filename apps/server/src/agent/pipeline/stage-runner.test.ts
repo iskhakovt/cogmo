@@ -11,10 +11,13 @@ import {
   invokeInngestFn,
   invokeInngestOnFailure,
   spyOnInngestSend,
+  turnFixture,
 } from "../../test/factories.js";
+import type { AgentStore } from "../store/index.js";
 import type { AgenticStageOutcome } from "./run-agentic-stage.js";
 import { createPipelineStageRunner } from "./stage-runner.js";
 import type { PipelineRunStatus, PipelineRunStore } from "./store/index.js";
+import { pipelineRunRow } from "./test-fixtures.js";
 import type { PipelineDefinition } from "./types.js";
 
 /** What the runner emits through; `clearMocks` empties its calls before each test. */
@@ -53,36 +56,36 @@ function snapshot(overrides: Record<string, unknown> = {}) {
   return {
     found: true,
     status: "running",
-    currentStage: "draft",
+    stageIndex: 0,
     iteration: 0,
     conversationId: "conv-1",
     stageOutputs: {},
     compiled: DEFINITION,
+    originConversationId: null,
     ...overrides,
   };
 }
 
-function stageDue(stageId: string, iteration = 0, originConversationId?: string) {
+/** Where each stage of {@link DEFINITION} sits. */
+const INDEX = { draft: 0, approve: 1, build: 2 } as const;
+type StageId = keyof typeof INDEX;
+
+function stageDue(stageId: StageId) {
   return {
     name: "pipeline/stage.due" as const,
-    data: {
-      runId: RUN_ID,
-      conversationId: "conv-1",
-      stageId,
-      iteration,
-      ...(originConversationId !== undefined && { originConversationId }),
-    },
+    data: { runId: RUN_ID, conversationId: "conv-1", stageIndex: INDEX[stageId], iteration: 0 },
   };
 }
 
 type FailureCtx = {
-  event: { data: { event: { data: { runId: string; stageId: string; iteration: number } } } };
+  event: { data: { event: { data: { runId: string; stageIndex: number; iteration: number } } } };
   error: Error;
   step: { run: (id: string, fn: () => Promise<unknown>) => Promise<unknown> };
 };
 
 function harness(outcome?: AgenticStageOutcome) {
   const runStore = mock<PipelineRunStore>();
+  const turnStore = mock<Pick<AgentStore, "getTurn">>();
   const notifyConversation = vi.fn().mockResolvedValue(undefined);
   const executeAgenticStage = vi
     .fn()
@@ -90,11 +93,12 @@ function harness(outcome?: AgenticStageOutcome) {
   const fn = createPipelineStageRunner({
     runInTx: fakeRunInTx,
     runStore,
+    turnStore,
     deliveryRouter: { notifyConversation },
     publisher,
     executeAgenticStage,
   });
-  return { fn, runStore, notifyConversation, executeAgenticStage };
+  return { fn, runStore, turnStore, notifyConversation, executeAgenticStage };
 }
 
 describe("createPipelineStageRunner", () => {
@@ -126,43 +130,16 @@ describe("createPipelineStageRunner", () => {
     });
     expect(runStore.advanceStage).toHaveBeenCalledWith(expect.anything(), {
       runId: RUN_ID,
-      fromStage: "draft",
+      from: { id: "draft", index: 0 },
       output: artifact,
-      toStage: "approve",
+      to: { id: "approve", index: 1 },
     });
     expect(ctx.step.run).toHaveBeenCalledWith("emit-next-stage", expect.any(Function));
     expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "pipeline/stage.due",
-        data: { runId: RUN_ID, conversationId: "conv-1", stageId: "approve", iteration: 0 },
-        id: `pipeline-stage-due-${RUN_ID}-approve-0`,
-      }),
-    );
-  });
-
-  it("runs a stage.due without a conversation id, taking it from the run", async () => {
-    const { fn, runStore, executeAgenticStage } = harness({ kind: "completed", artifact: null });
-    runStore.advanceStage.mockResolvedValue({ kind: "advanced" });
-    const withoutConversation = {
-      name: "pipeline/stage.due" as const,
-      data: { runId: RUN_ID, stageId: "draft", iteration: 0 },
-    };
-    const t = new InngestTestEngine({ function: fn, events: [withoutConversation] });
-
-    const { result, ctx } = await t.execute({
-      steps: [{ id: "load-run", handler: () => snapshot() }],
-    });
-
-    expect(result).toEqual({ status: "advanced", nextStage: "approve" });
-    expect(executeAgenticStage).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationId: "conv-1" }),
-      expect.anything(),
-      expect.anything(),
-    );
-    expect(ctx.step.run).toHaveBeenCalledWith("emit-next-stage", expect.any(Function));
-    expect(publisher.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: { runId: RUN_ID, conversationId: "conv-1", stageId: "approve", iteration: 0 },
+        data: { runId: RUN_ID, conversationId: "conv-1", stageIndex: 1, iteration: 0 },
+        id: `pipeline-stage-due-${RUN_ID}-1-0`,
       }),
     );
   });
@@ -173,13 +150,13 @@ describe("createPipelineStageRunner", () => {
     const t = new InngestTestEngine({ function: fn, events: [stageDue("build")] });
 
     const { result } = await t.execute({
-      steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "build" }) }],
+      steps: [{ id: "load-run", handler: () => snapshot({ stageIndex: 2 }) }],
     });
 
     expect(result).toEqual({ status: "completed" });
     expect(runStore.completeRun).toHaveBeenCalledWith(expect.anything(), {
       runId: RUN_ID,
-      fromStage: "build",
+      from: { id: "build", index: 2 },
       output: null,
     });
     expect(publisher.send).not.toHaveBeenCalled();
@@ -195,23 +172,26 @@ describe("createPipelineStageRunner", () => {
     const t = new InngestTestEngine({ function: fn, events: [stageDue("approve")] });
 
     const { result, ctx } = await t.execute({
-      steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "approve" }) }],
+      steps: [{ id: "load-run", handler: () => snapshot({ stageIndex: 1 }) }],
     });
 
     expect(result).toEqual({ status: "waiting_gate" });
-    expect(runStore.parkAtGate).toHaveBeenCalledWith(expect.anything(), RUN_ID);
+    expect(runStore.parkAtGate).toHaveBeenCalledWith(expect.anything(), {
+      runId: RUN_ID,
+      stageIndex: 1,
+      iteration: 0,
+    });
     expect(executeAgenticStage).not.toHaveBeenCalled();
     expect(ctx.step.run).toHaveBeenCalledWith("emit-gate-pending", expect.any(Function));
     expect(publisher.send).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "pipeline/gate.pending",
-        id: `pipeline-gate-pending-${RUN_ID}:approve:0`,
+        id: `pipeline-gate-pending-${RUN_ID}:1:0:w0`,
         data: {
           runId: RUN_ID,
-          gateKey: `${RUN_ID}:approve:0`,
+          gateKey: `${RUN_ID}:1:0`,
+          waiter: 0,
           conversationId: "conv-1",
-          pipelineName: "plan-then-build",
-          stageId: "approve",
           timeoutMs: 2 * 86_400_000,
           onTimeout: { kind: "remind", maxReminders: 1, finalAction: "abort" },
         },
@@ -221,7 +201,7 @@ describe("createPipelineStageRunner", () => {
 
   it.each([
     ["the run is parked", { status: "waiting_gate" }],
-    ["the run moved to another stage", { currentStage: "build" }],
+    ["the run moved to another stage", { stageIndex: 2 }],
     ["the run is terminal", { status: "cancelled" }],
     ["the iteration differs", { iteration: 1 }],
   ])("skips a stale delivery when %s", async (_label, overrides) => {
@@ -252,7 +232,11 @@ describe("createPipelineStageRunner", () => {
   it("fails the run with the stage's reason and tells the conversation", async () => {
     const failure = { reason: "artifact_invalid", detail: "/title is required" } as const;
     const { fn, runStore, notifyConversation } = harness({ kind: "failed", failure });
-    runStore.failRunAt.mockResolvedValue({ kind: "failed", conversationId: "conv-1" });
+    runStore.failRunAt.mockResolvedValue({
+      kind: "failed",
+      conversationId: "conv-1",
+      stageId: "draft",
+    });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
     const { result } = await t.execute({
@@ -262,7 +246,7 @@ describe("createPipelineStageRunner", () => {
     expect(result).toEqual({ status: "failed", failure });
     expect(runStore.failRunAt).toHaveBeenCalledWith(
       expect.anything(),
-      { runId: RUN_ID, stageId: "draft", iteration: 0 },
+      { runId: RUN_ID, stageIndex: 0, iteration: 0 },
       failure,
     );
     expect(runStore.advanceStage).not.toHaveBeenCalled();
@@ -276,7 +260,11 @@ describe("createPipelineStageRunner", () => {
   it("still tells the conversation when its failure had committed before the step was recorded", async () => {
     const failure = { reason: "turn_truncated", detail: null } as const;
     const { fn, runStore, notifyConversation } = harness({ kind: "failed", failure });
-    runStore.failRunAt.mockResolvedValue({ kind: "already_failed", conversationId: "conv-1" });
+    runStore.failRunAt.mockResolvedValue({
+      kind: "already_failed",
+      conversationId: "conv-1",
+      stageId: "draft",
+    });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
     const { result } = await t.execute({
@@ -298,7 +286,7 @@ describe("createPipelineStageRunner", () => {
     runStore.failRunAt.mockResolvedValue({
       kind: "stale",
       status: "cancelled",
-      currentStage: "draft",
+      stageIndex: 0,
       iteration: 0,
     });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
@@ -316,7 +304,7 @@ describe("createPipelineStageRunner", () => {
     runStore.advanceStage.mockResolvedValue({
       kind: "stale",
       status: "running",
-      currentStage: "build",
+      stageIndex: 2,
       iteration: 0,
     });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
@@ -345,7 +333,11 @@ describe("createPipelineStageRunner", () => {
       ],
     };
     const { fn, runStore } = harness();
-    runStore.failRunAt.mockResolvedValue({ kind: "failed", conversationId: "conv-1" });
+    runStore.failRunAt.mockResolvedValue({
+      kind: "failed",
+      conversationId: "conv-1",
+      stageId: "draft",
+    });
     const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
     const { result } = await t.execute({
@@ -367,11 +359,11 @@ describe("createPipelineStageRunner", () => {
     const { fn, executeAgenticStage } = harness();
     const t = new InngestTestEngine({
       function: fn,
-      events: [stageDue("draft", 0, "conv-chat")],
+      events: [stageDue("draft")],
     });
 
     const { ctx } = await t.executeStep("wait-for-origin-turn", {
-      steps: [{ id: "load-run", handler: () => snapshot() }],
+      steps: [{ id: "load-run", handler: () => snapshot({ originConversationId: "conv-chat" }) }],
     });
 
     expect(ctx.step.waitForEvent).toHaveBeenCalledWith("wait-for-origin-turn", {
@@ -382,13 +374,45 @@ describe("createPipelineStageRunner", () => {
     expect(executeAgenticStage).not.toHaveBeenCalled();
   });
 
+  it("reads the starting turn's conversation from the run's origin turn", async () => {
+    const { fn, runStore, turnStore } = harness();
+    runStore.getRunWithDefinition.mockResolvedValue({
+      run: pipelineRunRow({ currentStage: "draft", originTurnId: "turn-1" }),
+      definition: {
+        id: "def-1",
+        userId: "user-1",
+        name: DEFINITION.name,
+        version: 1,
+        sourceText: "source",
+        compiled: DEFINITION,
+        active: true,
+        createdAt: new Date("2026-12-08T08:00:00Z"),
+      },
+    });
+    turnStore.getTurn.mockResolvedValue({
+      ...turnFixture("completed"),
+      conversationId: "conv-chat",
+    });
+    const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
+
+    const { result } = await t.executeStep("load-run");
+
+    expect(result).toMatchObject({ stageIndex: 0, originConversationId: "conv-chat" });
+    expect(turnStore.getTurn).toHaveBeenCalledWith(expect.anything(), "turn-1");
+  });
+
   it("does not wait for a turn on later stages or runs started without one", async () => {
     const { fn, runStore } = harness();
     runStore.completeRun.mockResolvedValue({ kind: "advanced" });
-    const t = new InngestTestEngine({ function: fn, events: [stageDue("build", 0, "conv-chat")] });
+    const t = new InngestTestEngine({ function: fn, events: [stageDue("build")] });
 
     const { ctx } = await t.execute({
-      steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "build" }) }],
+      steps: [
+        {
+          id: "load-run",
+          handler: () => snapshot({ stageIndex: 2, originConversationId: "conv-chat" }),
+        },
+      ],
     });
 
     expect(ctx.step.waitForEvent).not.toHaveBeenCalled();
@@ -396,10 +420,14 @@ describe("createPipelineStageRunner", () => {
 
   it("onFailure fails the run with the error class and tells the conversation", async () => {
     const { fn, runStore, notifyConversation } = harness();
-    runStore.failRunAt.mockResolvedValue({ kind: "failed", conversationId: "conv-1" });
+    runStore.failRunAt.mockResolvedValue({
+      kind: "failed",
+      conversationId: "conv-1",
+      stageId: "draft",
+    });
 
     await invokeInngestOnFailure<FailureCtx>(fn, {
-      event: { data: { event: { data: { runId: RUN_ID, stageId: "draft", iteration: 0 } } } },
+      event: { data: { event: { data: { runId: RUN_ID, stageIndex: 0, iteration: 0 } } } },
       error: new TypeError("Failed query: insert into messages ..."),
       step: { run: (_id, body) => body() },
     });
@@ -407,7 +435,7 @@ describe("createPipelineStageRunner", () => {
     // The class only: messages can carry query text or payloads.
     expect(runStore.failRunAt).toHaveBeenCalledWith(
       expect.anything(),
-      { runId: RUN_ID, stageId: "draft", iteration: 0 },
+      { runId: RUN_ID, stageIndex: 0, iteration: 0 },
       { reason: "stage_error", detail: "TypeError" },
     );
     expect(notifyConversation).toHaveBeenCalledWith(
@@ -418,10 +446,14 @@ describe("createPipelineStageRunner", () => {
 
   it("onFailure still tells the conversation when its failure had already committed", async () => {
     const { fn, runStore, notifyConversation } = harness();
-    runStore.failRunAt.mockResolvedValue({ kind: "already_failed", conversationId: "conv-1" });
+    runStore.failRunAt.mockResolvedValue({
+      kind: "already_failed",
+      conversationId: "conv-1",
+      stageId: "draft",
+    });
 
     await invokeInngestOnFailure<FailureCtx>(fn, {
-      event: { data: { event: { data: { runId: RUN_ID, stageId: "draft", iteration: 0 } } } },
+      event: { data: { event: { data: { runId: RUN_ID, stageIndex: 0, iteration: 0 } } } },
       error: new Error("boom"),
       step: { run: (_id, body) => body() },
     });
@@ -439,12 +471,12 @@ describe("createPipelineStageRunner", () => {
     runStore.failRunAt.mockResolvedValue({
       kind: "stale",
       status: "running",
-      currentStage: "approve",
+      stageIndex: 1,
       iteration: 0,
     });
 
     await invokeInngestOnFailure<FailureCtx>(fn, {
-      event: { data: { event: { data: { runId: RUN_ID, stageId: "draft", iteration: 0 } } } },
+      event: { data: { event: { data: { runId: RUN_ID, stageIndex: 0, iteration: 0 } } } },
       error: new Error("boom"),
       step: { run: (_id, body) => body() },
     });
@@ -455,36 +487,36 @@ describe("createPipelineStageRunner", () => {
   describe("recovery after a step committed but its result was lost", () => {
     // The store reports where the run is under the row lock that decided
     // `stale`, so recovery decides from the memoized step result alone.
-    const at = (status: PipelineRunStatus, currentStage: string, iteration: number) => ({
+    const at = (status: PipelineRunStatus, stageIndex: number, iteration: number) => ({
       kind: "stale" as const,
       status,
-      currentStage,
+      stageIndex,
       iteration,
     });
 
     it("re-sends gate.pending when the park had already committed for this gate", async () => {
       const { fn, runStore } = harness();
-      runStore.parkAtGate.mockResolvedValue(at("waiting_gate", "approve", 0));
+      runStore.parkAtGate.mockResolvedValue(at("waiting_gate", 1, 0));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("approve")] });
 
       const { result, ctx } = await t.execute({
-        steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "approve" }) }],
+        steps: [{ id: "load-run", handler: () => snapshot({ stageIndex: 1 }) }],
       });
 
       expect(result).toEqual({ status: "waiting_gate" });
       expect(ctx.step.run).toHaveBeenCalledWith("emit-gate-pending", expect.any(Function));
       expect(publisher.send).toHaveBeenCalledWith(
-        expect.objectContaining({ id: `pipeline-gate-pending-${RUN_ID}:approve:0` }),
+        expect.objectContaining({ id: `pipeline-gate-pending-${RUN_ID}:1:0:w0` }),
       );
     });
 
     it("stays skipped when the run is parked somewhere else", async () => {
       const { fn, runStore } = harness();
-      runStore.parkAtGate.mockResolvedValue(at("waiting_gate", "sign-off", 0));
+      runStore.parkAtGate.mockResolvedValue(at("waiting_gate", 3, 0));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("approve")] });
 
       const { result } = await t.execute({
-        steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "approve" }) }],
+        steps: [{ id: "load-run", handler: () => snapshot({ stageIndex: 1 }) }],
       });
 
       expect(result).toEqual({ status: "skipped", reason: "stale" });
@@ -493,7 +525,7 @@ describe("createPipelineStageRunner", () => {
 
     it("re-sends the next stage when the advance had already committed", async () => {
       const { fn, runStore } = harness();
-      runStore.advanceStage.mockResolvedValue(at("running", "approve", 0));
+      runStore.advanceStage.mockResolvedValue(at("running", 1, 0));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
       const { result, ctx } = await t.execute({
@@ -503,17 +535,17 @@ describe("createPipelineStageRunner", () => {
       expect(result).toEqual({ status: "advanced", nextStage: "approve" });
       expect(ctx.step.run).toHaveBeenCalledWith("emit-next-stage", expect.any(Function));
       expect(publisher.send).toHaveBeenCalledWith(
-        expect.objectContaining({ id: `pipeline-stage-due-${RUN_ID}-approve-0` }),
+        expect.objectContaining({ id: `pipeline-stage-due-${RUN_ID}-1-0` }),
       );
     });
 
     it("sends the completion notice when the completion had already committed", async () => {
       const { fn, runStore, notifyConversation } = harness();
-      runStore.completeRun.mockResolvedValue(at("completed", "build", 0));
+      runStore.completeRun.mockResolvedValue(at("completed", 2, 0));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("build")] });
 
       const { result } = await t.execute({
-        steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "build" }) }],
+        steps: [{ id: "load-run", handler: () => snapshot({ stageIndex: 2 }) }],
       });
 
       expect(result).toEqual({ status: "completed" });
@@ -525,11 +557,11 @@ describe("createPipelineStageRunner", () => {
 
     it("stays skipped when the completion belongs to a different iteration", async () => {
       const { fn, runStore, notifyConversation } = harness();
-      runStore.completeRun.mockResolvedValue(at("completed", "build", 1));
+      runStore.completeRun.mockResolvedValue(at("completed", 2, 1));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("build")] });
 
       const { result } = await t.execute({
-        steps: [{ id: "load-run", handler: () => snapshot({ currentStage: "build" }) }],
+        steps: [{ id: "load-run", handler: () => snapshot({ stageIndex: 2 }) }],
       });
 
       expect(result).toEqual({ status: "skipped", reason: "stale" });
@@ -538,7 +570,7 @@ describe("createPipelineStageRunner", () => {
 
     it("stays skipped when another delivery moved the run past the next stage", async () => {
       const { fn, runStore } = harness();
-      runStore.advanceStage.mockResolvedValue(at("running", "build", 0));
+      runStore.advanceStage.mockResolvedValue(at("running", 2, 0));
       const t = new InngestTestEngine({ function: fn, events: [stageDue("draft")] });
 
       const { result } = await t.execute({
@@ -551,13 +583,16 @@ describe("createPipelineStageRunner", () => {
   });
 
   describe("notices that fail permanently", () => {
-    const due = (stageId: string) => ({ name: "pipeline/stage.due", data: stageDue(stageId).data });
+    const due = (stageId: StageId) => ({
+      name: "pipeline/stage.due",
+      data: stageDue(stageId).data,
+    });
 
     it("still completes the run when the completion notice can't be delivered", async () => {
       const { fn } = harness();
       const step = directStep(
         {
-          "load-run": snapshot({ currentStage: "build" }),
+          "load-run": snapshot({ stageIndex: 2 }),
           "advance-run": { kind: "advanced" },
         },
         "notify-completed",
@@ -575,7 +610,7 @@ describe("createPipelineStageRunner", () => {
       const step = directStep(
         {
           "load-run": snapshot(),
-          "fail-run": { kind: "failed", conversationId: "conv-1" },
+          "fail-run": { kind: "failed", conversationId: "conv-1", stageId: "draft" },
         },
         "notify-failure",
       );
@@ -589,11 +624,15 @@ describe("createPipelineStageRunner", () => {
 
   it("onFailure still resolves when the failure notice can't be delivered", async () => {
     const { fn, runStore, notifyConversation } = harness();
-    runStore.failRunAt.mockResolvedValue({ kind: "failed", conversationId: "conv-1" });
+    runStore.failRunAt.mockResolvedValue({
+      kind: "failed",
+      conversationId: "conv-1",
+      stageId: "draft",
+    });
 
     await expect(
       invokeInngestOnFailure<FailureCtx>(fn, {
-        event: { data: { event: { data: { runId: RUN_ID, stageId: "draft", iteration: 0 } } } },
+        event: { data: { event: { data: { runId: RUN_ID, stageIndex: 0, iteration: 0 } } } },
         error: new Error("boom"),
         step: directStep({}, "notify-failure"),
       }),
@@ -623,7 +662,7 @@ describe("createPipelineStageRunner", () => {
     runStore.failRunAt.mockResolvedValue({ kind: "not_found" });
 
     await invokeInngestOnFailure<FailureCtx>(fn, {
-      event: { data: { event: { data: { runId: RUN_ID, stageId: "draft", iteration: 0 } } } },
+      event: { data: { event: { data: { runId: RUN_ID, stageIndex: 0, iteration: 0 } } } },
       error: new Error("boom"),
       step: { run: (_id, body) => body() },
     });
@@ -657,7 +696,7 @@ describe("createPipelineStageRunner", () => {
       const { fn, runStore, notifyConversation } = harness();
 
       await invokeInngestOnFailure<FailureCtx>(fn, {
-        event: { data: { event: { data: { runId: RUN_ID, stageId: "draft", iteration: 0 } } } },
+        event: { data: { event: { data: { runId: RUN_ID, stageIndex: 0, iteration: 0 } } } },
         error: new Error("boom"),
         step: directStep({ "fail-run": memoized }, null),
       });

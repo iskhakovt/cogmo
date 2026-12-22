@@ -128,7 +128,8 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     await answerTap(ctx, outcome.toast);
   });
 
-  // Pipeline gate keyboard: Approve / Cancel — callback_data = "pipe:<runId>:<action>:<token>"
+  // Pipeline gate keyboard: Approve / Cancel — callback_data = "pipe2:<runId>:<action>:<token>",
+  // or "pipe:" on a keyboard whose token names its stage by slug
   bot.callbackQuery(PIPELINE_GATE_CALLBACK_REGEX, async (ctx) => {
     const data = ctx.callbackQuery?.data;
     const fromId = ctx.from?.id;

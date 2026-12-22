@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../llm/types.js";
@@ -10,6 +11,7 @@ import {
   mockStreamingAdapter,
   mockTransportStore,
 } from "../test/factories.js";
+import { captureLogLines } from "../test/telegram/harness.js";
 import { renderTelegramHtml } from "./adapters/telegram/render.js";
 import {
   type AdapterEntry,
@@ -1353,6 +1355,36 @@ describe("createDeliveryRouter", () => {
         "notifyConversation: deliver failed",
       );
       error.mockRestore();
+    });
+
+    it("logs a channel API's refusal by its name and code, not the message it carries", async () => {
+      const lines = captureLogLines();
+      const refusal = new GrammyError(
+        "Call to 'sendMessage' failed!",
+        { ok: false, error_code: 400, description: "Bad Request: chat not found" },
+        "sendMessage",
+        { chat_id: 42, text: "PLANTED-TEXT" },
+      );
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([
+          ["ch-1", { adapter: mockAdapter({ deliver: vi.fn().mockRejectedValue(refusal) }) }],
+        ]),
+        transportStore: mockTransportStore({
+          getActiveSessionsForConversation: vi.fn().mockResolvedValue([session("s1", "ch-1")]),
+        }),
+      });
+
+      await router.notifyConversation("conv-1", "PLANTED-TEXT");
+      vi.restoreAllMocks();
+
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0] ?? "")).toMatchObject({
+        err: { name: "GrammyError", code: 400 },
+        conversationId: "conv-1",
+        channelId: "ch-1",
+      });
+      expect(lines[0]).not.toContain("PLANTED-TEXT");
     });
 
     it("is a no-op when there are no active sessions", async () => {

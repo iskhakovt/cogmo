@@ -32,7 +32,7 @@ const functions = [
     workflowType: "testHandlerWorkflow",
     concurrency: {
       scope: "conversation-turn",
-      key: (data) => data.conversationId ?? data.runId,
+      key: (data) => data.conversationId,
       limit: 1,
     },
   }),
@@ -73,7 +73,7 @@ function stageDue(conversationId: string): FlowEvent {
   return {
     name: "pipeline/stage.due",
     id: `stage:${conversationId}`,
-    data: { runId: "run-1", stageId: "s1", iteration: 0, conversationId },
+    data: { runId: "run-1", stageIndex: 0, iteration: 0, conversationId },
   };
 }
 

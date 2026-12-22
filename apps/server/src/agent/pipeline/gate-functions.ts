@@ -7,33 +7,43 @@
  * `waiting_gate → running` flip picks the winner.
  */
 
-import { buildPipelineGatePendingEvent, pipelineGateKey } from "../../inngest/events.js";
+import { match, P } from "ts-pattern";
+import type { Transactor } from "../../db/index.js";
+import {
+  buildPipelineGatePendingEvent,
+  pipelineGateKey,
+  pipelineGateWaiterKey,
+} from "../../inngest/events.js";
 import { defineFunction, type RegisteredFunction } from "../../temporal/flow/define.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import { isGateParked } from "./is-gate-parked.js";
+import { type NotifyGateArgs, notifyGate } from "./notify-gate.js";
 import {
   type FailedResolutionInspection,
-  type GateClaimArgs,
+  type InspectFailedResolutionArgs,
   inspectFailedResolution,
   type ResolveGateArgs,
   type ResolveGateDeps,
   type ResolveGateOutcome,
   resolveGate,
 } from "./resolve-gate.js";
-import type { PipelineRunFailure } from "./run-failure.js";
 import type { PipelineRunStore } from "./store/index.js";
 import { parseDurationMs, type Stage } from "./types.js";
 
 export function pipelineGateFunctions(): RegisteredFunction[] {
   return [
-    // A one-shot waiter per gate, cancelled once a resolution of that gate
-    // commits: a resolution that fails before committing leaves it armed.
+    // One run per waiter generation, cancelled once a resolution of the gate
+    // commits under it: one that fails before committing leaves it armed.
     defineFunction({
       id: "pipeline-gate-waiter",
       trigger: "pipeline/gate.pending",
       workflowType: "pipelineGateWaiterWorkflow",
-      idempotency: (event) => event.data.gateKey,
-      cancelOn: { event: "pipeline/gate.settled", key: (data) => data.gateKey },
+      idempotency: ({ data }) => pipelineGateWaiterKey(data.gateKey, data.waiter),
+      cancelOn: {
+        event: "pipeline/gate.settled",
+        key: (data) => pipelineGateWaiterKey(data.gateKey, data.waiter),
+      },
     }),
     // One resolution at a time per run, so a tap and a timeout queue and the
     // second reads `stale`.
@@ -46,53 +56,67 @@ export function pipelineGateFunctions(): RegisteredFunction[] {
   ];
 }
 
-/** The `pipeline/gate.pending` of a run parked at a gate stage, keyed on the gate. */
+/** The `pipeline/gate.pending` of a run parked at a gate stage, for one waiter of that gate. */
 export function gatePendingEvent(args: {
   runId: string;
   conversationId: string;
-  pipelineName: string;
-  stageId: string;
+  stageIndex: number;
   iteration: number;
+  waiter: number;
   gate: NonNullable<Stage["gate"]>;
 }) {
-  const { runId, conversationId, pipelineName, stageId, iteration, gate } = args;
+  const { runId, conversationId, stageIndex, iteration, waiter, gate } = args;
   return buildPipelineGatePendingEvent({
     runId,
-    gateKey: pipelineGateKey(runId, stageId, iteration),
+    gateKey: pipelineGateKey(runId, stageIndex, iteration),
+    waiter,
     conversationId,
-    pipelineName,
-    stageId,
     timeoutMs: parseDurationMs(gate.timeout),
     onTimeout: gate.onTimeout,
   });
 }
 
+/**
+ * Arguments and results are workflow history: ids, indexes, statuses and
+ * closed kinds, never a pipeline's name, a stage's slug or a notice's text,
+ * which each activity loads for itself (design/stage-workflow.md → Ids and
+ * events).
+ */
 export interface PipelineGateActivities {
   /** Apply a resolution; `resolverRunId` is the resolving workflow's id. */
   resolvePipelineGate(args: ResolveGateArgs): Promise<ResolveGateOutcome>;
-  /** Where the run stands after a resolution failed for good; fails a still-parked run when asked. */
-  inspectFailedPipelineGate(
-    args: GateClaimArgs & { failParkedRunWith: PipelineRunFailure | null },
-  ): Promise<FailedResolutionInspection>;
-  /** Whether the run is still parked on the gate: the waiter's check before it fires. */
-  isPipelineGateParked(args: { runId: string; gateKey: string }): Promise<boolean>;
+  /** Where the run stands after a resolution failed for good; fails a run its timeout left parked. */
+  inspectFailedPipelineGate(args: InspectFailedResolutionArgs): Promise<FailedResolutionInspection>;
+  /** Whether the run is still parked on the gate with this waiter: the waiter's check before it fires. */
+  isPipelineGateParked(args: { runId: string; gateKey: string; waiter: number }): Promise<boolean>;
   /** Tell the run's conversation about its gate. */
-  notifyPipelineGate(args: { conversationId: string; text: string }): Promise<void>;
+  notifyPipelineGate(args: NotifyGateArgs): Promise<void>;
 }
 
 export interface PipelineGateActivityDeps extends ResolveGateDeps {
+  runInTx: Transactor;
   runStore: ResolveGateDeps["runStore"] & Pick<PipelineRunStore, "failRun" | "getRun">;
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
+  /** Woken after a claim, whose `pipeline/gate.settled` is owed. */
+  relay: Pick<OwedEventRelay, "wake">;
 }
 
 export function createPipelineGateActivities(
   deps: PipelineGateActivityDeps,
 ): PipelineGateActivities {
   return {
-    resolvePipelineGate: (args) => resolveGate(deps, args),
+    resolvePipelineGate: async (args) => {
+      const outcome = await resolveGate(deps, args);
+      match(outcome)
+        .with({ kind: P.union("advanced", "completed", "cancelled") }, () => {
+          void deps.relay.wake();
+        })
+        .with({ kind: P.union("stale", "not_found") }, () => {})
+        .exhaustive();
+      return outcome;
+    },
     inspectFailedPipelineGate: (args) => inspectFailedResolution(deps, args),
     isPipelineGateParked: (args) => isGateParked(deps, args),
-    notifyPipelineGate: ({ conversationId, text }) =>
-      deps.deliveryRouter.notifyConversation(conversationId, text),
+    notifyPipelineGate: (args) => notifyGate(deps, args),
   };
 }

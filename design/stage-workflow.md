@@ -330,7 +330,7 @@ No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys
 | `takeStageEnding` out of attempts | O's or J's ending | `endStage` fails the run under either owner, with the notice; an attempt that commits later reads `stale` |
 | The job terminated during `takeStageEnding`, which commits after the lane report left O's ending, or never | J's or O's ending, both jobs closed | Residual: `cogmo pipeline resume` |
 | `failStageRun` commits, result lost | `failed` | The retry returns `already_failed`, and the notice is sent |
-| `failStageRun` out of attempts | Unchanged, or `failed` | The workflow fails; its lane report runs the same use case and sends the notice. After an exhausted takeover that never committed, the report leaves O's ending: residual, `cogmo pipeline resume` |
+| `failStageRun` out of attempts | Unchanged, or `failed` | The workflow fails; its lane report runs the same use case and sends the notice. The report leaves O's ending only when neither the takeover nor `failStageRun` committed: residual, `cogmo pipeline resume` |
 | The job terminated after Complete | `ended(J)` or `extracted(J)` | The lane report fails the run. A resume that ran first owns the checkpoint, and the report leaves it |
 | The job terminated with its turn held | `turn(J, T)`, T held | The lane report's Fail, else the reconciler's abandon: Fail's arm fails the run, and either sends the notice |
 | The reconciler dies between its abandon and the notice, or loses the abandon's result on every attempt | `failed` | Residual: the run ends with no notice; its status shows it |

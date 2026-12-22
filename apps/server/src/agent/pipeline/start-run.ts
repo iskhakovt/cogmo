@@ -41,8 +41,8 @@ export interface StartPipelineRunArgs {
   name: string;
   /** The tool call's key; absent outside a retrying context. */
   idempotencyKey?: string;
-  /** The chat conversation whose turn is starting the run. */
-  originConversationId?: string;
+  /** The turn whose tool call is starting the run; null outside a turn. */
+  originTurnId: string | null;
 }
 
 export type StartPipelineRunError =
@@ -119,7 +119,8 @@ export async function startPipelineRun(
       const run = {
         definitionId: definition.id,
         conversationId: conversation.id,
-        currentStage: firstStageOf(definition.id, definition.compiled),
+        stage: { id: firstStageOf(definition.id, definition.compiled), index: 0 },
+        originTurnId: args.originTurnId,
       };
       const { kind, row } =
         key !== undefined
@@ -141,11 +142,8 @@ export async function startPipelineRun(
     buildPipelineStageDueEvent({
       runId: started.value.runId,
       conversationId: started.value.conversationId,
-      stageId: started.value.firstStage,
+      stageIndex: 0,
       iteration: 0,
-      ...(args.originConversationId !== undefined && {
-        originConversationId: args.originConversationId,
-      }),
     }),
   );
   return started;

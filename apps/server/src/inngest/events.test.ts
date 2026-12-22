@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CODING_TASK_FAILURE_REASONS } from "../agent/coding/types.js";
-import { MAX_GATE_REMINDERS, MAX_SLUG_LENGTH } from "../agent/pipeline/types.js";
+import { MAX_GATE_REMINDERS } from "../agent/pipeline/types.js";
 import { turnDegradeReason } from "../agent/store/schema.js";
 import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
 import { skillRiskTier } from "../skills/store/schema.js";
@@ -15,8 +15,10 @@ import {
   conversationDegraded,
   inboundArrived,
   inboundReady,
+  parsePipelineGateKey,
+  pipelineGateKey,
   pipelineGatePending,
-  pipelineStageDue,
+  pipelineGateResolved,
   responseReady,
   skillsDeployOutcome,
   turnResumeRequested,
@@ -166,31 +168,40 @@ describe("buildConversationCooldownClearedEvent", () => {
   });
 });
 
-describe("pipeline/stage.due", () => {
-  it("accepts an event without the run's conversation id", () => {
-    const data = { runId: "run-1", stageId: "draft", iteration: 0 };
-    expect(pipelineStageDue.schema.safeParse(data).success).toBe(true);
+describe("pipeline gate keys", () => {
+  it("splits a key back into the stage and iteration it names", () => {
+    const runId = "019d0000-0000-7000-8000-0000000000aa";
+    expect(parsePipelineGateKey(pipelineGateKey(runId, 12, 3))).toEqual({
+      stageIndex: 12,
+      iteration: 3,
+    });
+  });
+});
+
+describe("pipeline/gate.resolved", () => {
+  const gate = { runId: "run-1", gateKey: "run-1:1:0", conversationId: "conv-1" };
+  const parse = (data: object) => pipelineGateResolved.schema.safeParse(data);
+
+  it("carries the waiter on a timeout and refuses one without it", () => {
+    expect(parse({ ...gate, decision: "timeout_abort", waiter: 0 }).success).toBe(true);
+    expect(parse({ ...gate, decision: "timeout_abort" }).success).toBe(false);
+  });
+
+  it("carries none on a tap", () => {
+    expect(parse({ ...gate, decision: "approved" }).success).toBe(true);
   });
 });
 
 describe("pipeline/gate.pending bounds", () => {
   const base = {
     runId: "run-1",
-    gateKey: "run-1:approve:0",
+    gateKey: "run-1:1:0",
+    waiter: 0,
     conversationId: "conv-1",
-    pipelineName: "p",
-    stageId: "s",
     timeoutMs: 60_000,
     onTimeout: { kind: "abort" as const },
   };
   const accepts = (data: object) => pipelineGatePending.schema.safeParse(data).success;
-
-  it("allows exactly the name and stage-id length a definition allows", () => {
-    expect(accepts({ ...base, pipelineName: "p".repeat(MAX_SLUG_LENGTH) })).toBe(true);
-    expect(accepts({ ...base, pipelineName: "p".repeat(MAX_SLUG_LENGTH + 1) })).toBe(false);
-    expect(accepts({ ...base, stageId: "s".repeat(MAX_SLUG_LENGTH) })).toBe(true);
-    expect(accepts({ ...base, stageId: "s".repeat(MAX_SLUG_LENGTH + 1) })).toBe(false);
-  });
 
   it("allows exactly the reminder count a definition allows", () => {
     const remind = (maxReminders: number) => ({

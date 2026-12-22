@@ -161,6 +161,7 @@ export const startPipelineTool: ToolSpec = defineTool({
     const result = await pipelines.value.start({
       name,
       ...(ctx !== undefined && { idempotencyKey: `start_pipeline:${ctx.idempotencyKey}` }),
+      originTurnId: ctx?.turnId ?? null,
     });
     return result
       .map((run) =>

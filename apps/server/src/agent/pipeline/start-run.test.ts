@@ -10,7 +10,7 @@ import type {
   PipelineRunStore,
   PipelineStore,
 } from "./store/index.js";
-import { validPipelineDefinition } from "./test-fixtures.js";
+import { GATHER, pipelineRunRow, validPipelineDefinition } from "./test-fixtures.js";
 import type { PipelineDefinition } from "./types.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -21,6 +21,7 @@ const ARGS = {
   profileId: "profile-1",
   name: "issue-to-pr",
   idempotencyKey: "k1",
+  originTurnId: "turn-1",
 };
 
 /** The fixture minus its loop — a definition slice 2 can run. */
@@ -42,23 +43,8 @@ function definitionRow(compiled: PipelineDefinition = linearDefinition()): Pipel
   };
 }
 
-function runRow(overrides: Partial<PipelineRunRow> = {}): PipelineRunRow {
-  return {
-    id: "run-1",
-    definitionId: "def-1",
-    conversationId: "conv-new",
-    status: "running",
-    currentStage: "gather-context",
-    iteration: 0,
-    stageOutputs: {},
-    failureReason: null,
-    failureDetail: null,
-    gateResolution: null,
-    idempotencyKey: "k1",
-    createdAt: new Date("2026-09-12T00:00:00Z"),
-    ...overrides,
-  };
-}
+const runRow = (overrides: Partial<PipelineRunRow> = {}): PipelineRunRow =>
+  pipelineRunRow({ conversationId: "conv-new", idempotencyKey: "k1", ...overrides });
 
 function makeDeps() {
   const pipelineStore = mock<PipelineStore>();
@@ -125,7 +111,8 @@ describe("startPipelineRun", () => {
     expect(runStore.insertOrRecoverRun).toHaveBeenCalledWith(expect.anything(), {
       definitionId: "def-1",
       conversationId: "conv-new",
-      currentStage: "gather-context",
+      stage: GATHER,
+      originTurnId: "turn-1",
       idempotencyKey: "k1",
     });
     expect(send).toHaveBeenCalledWith(
@@ -134,10 +121,10 @@ describe("startPipelineRun", () => {
         data: {
           runId: "run-1",
           conversationId: "conv-new",
-          stageId: "gather-context",
+          stageIndex: 0,
           iteration: 0,
         },
-        id: "pipeline-stage-due-run-1-gather-context-0",
+        id: "pipeline-stage-due-run-1-0-0",
       }),
     );
   });
@@ -155,13 +142,18 @@ describe("startPipelineRun", () => {
     expect(runStore.createRun).toHaveBeenCalledWith(expect.anything(), {
       definitionId: "def-1",
       conversationId: "conv-new",
-      currentStage: "gather-context",
+      stage: GATHER,
+      originTurnId: "turn-1",
     });
   });
 
   it("recovers a retried call without creating a second conversation, and re-sends the stage", async () => {
     const { deps, runStore, agentStore, transportStore, send } = makeDeps();
-    const existing = runRow({ conversationId: "conv-original", currentStage: "plan-gate" });
+    const existing = runRow({
+      conversationId: "conv-original",
+      currentStage: "plan-gate",
+      stageIndex: 1,
+    });
     runStore.getRunByIdempotencyKey.mockResolvedValue(existing);
     runStore.getRunWithDefinition.mockResolvedValue({ run: existing, definition: definitionRow() });
 
@@ -179,7 +171,7 @@ describe("startPipelineRun", () => {
     // Same dedup id as the first attempt's send — a no-op at the bus if it
     // already landed, and the stage runner skips it if the run moved on.
     expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "pipeline-stage-due-run-1-gather-context-0" }),
+      expect.objectContaining({ id: "pipeline-stage-due-run-1-0-0" }),
     );
   });
 
@@ -201,7 +193,7 @@ describe("startPipelineRun", () => {
       recovered: true,
     });
     expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "pipeline-stage-due-run-1-gather-context-0" }),
+      expect.objectContaining({ id: "pipeline-stage-due-run-1-0-0" }),
     );
   });
 
@@ -216,24 +208,6 @@ describe("startPipelineRun", () => {
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "no_gate_channel" });
     expect(agentStore.createConversation).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
-  });
-
-  it("carries the originating conversation onto the first stage", async () => {
-    const { deps, send } = makeDeps();
-
-    await startPipelineRun(deps, { ...ARGS, originConversationId: "conv-chat" });
-
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: {
-          runId: "run-1",
-          conversationId: "conv-new",
-          stageId: "gather-context",
-          iteration: 0,
-          originConversationId: "conv-chat",
-        },
-      }),
-    );
   });
 
   it("refuses a pipeline with no active version", async () => {
