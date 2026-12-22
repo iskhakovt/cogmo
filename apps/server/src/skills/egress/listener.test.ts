@@ -257,6 +257,34 @@ describe("runEgressListener", () => {
     expect(journal).toEqual(["instance", "sweep", "starting", "release", "stopped"]);
   });
 
+  it("closes a proxy that comes up while stopping, before it gives the lock up", async () => {
+    const starting = Promise.withResolvers<EgressProxy>();
+    const start = vi.fn(() => starting.promise);
+    const { journal, listener: up } = run({ start });
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    const stopped = up.stop();
+    starting.resolve({
+      port: 1,
+      close: async () => {
+        journal.push("close");
+      },
+    });
+    await stopped;
+
+    expect(journal).toEqual(["instance", "sweep", "starting", "ca", "close", "release", "stopped"]);
+  });
+
+  it("does not claim to listen while its row waits to say stopped", async () => {
+    const { world, listener: up, serve } = run();
+    serve.listenerStopped.mockImplementation(() => new Promise(() => {}));
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+    world.held = false;
+    await vi.waitFor(() => expect(serve.listenerStopped).toHaveBeenCalled());
+
+    expect(up.state()).toEqual({ kind: "waiting" });
+    listener = null;
+  });
+
   it("takes the CA up in the holder's transactions", async () => {
     const takeUpCa = vi
       .fn<EgressListenerDeps["takeUpCa"]>()
