@@ -49,7 +49,7 @@ describe("replaceSecret", () => {
     expect(await stored("tavily_api_key")).toBe("other");
   });
 
-  it("refuses a name that isn't stored before asking for a value, naming those it can replace", async () => {
+  it("refuses a name that isn't stored before reading a value, naming those it can replace", async () => {
     await store(NAME, "old");
     await store("fal_api_key", "fal");
     await store(egressCaSecretName(1), "ca");
@@ -69,7 +69,7 @@ describe("replaceSecret", () => {
   it.each([
     [egressCaSecretName(1), "egress_ca"],
     [gitHubIdentitySecretName("default"), "github_identity"],
-  ])("refuses %s, stored or not, before asking for a value", async (name, kind) => {
+  ])("refuses %s, stored or not, before reading a value", async (name, kind) => {
     const readValue = vi.fn(async () => ok("new"));
     expect((await replace(name, readValue))._unsafeUnwrapErr()).toEqual({ kind });
 

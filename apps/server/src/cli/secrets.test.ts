@@ -52,7 +52,7 @@ describe("secretsCli set", () => {
     ["egress-ca/1", ok(VALUE), /cogmo skills rotate-egress-ca/],
     ["github_identity:default", ok(VALUE), /cogmo setup/],
     ["tavily_api_key", ok(""), /The value is empty\. Nothing changed\./],
-    ["tavily_api_key", failure({ kind: "terminal" }), /secrets set tavily_api_key < key\.txt/],
+    ["tavily_api_key", failure({ kind: "terminal" }), /redirect it from a file/],
     ["tavily_api_key", failure({ kind: "not_text" }), /isn't UTF-8/],
   ] satisfies ReadonlyArray<[string, Result<string, ReadValueError>, RegExp]>)(
     "reports a refusal of %s given %j, writing nothing (exit 1)",

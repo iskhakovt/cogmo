@@ -28,7 +28,7 @@ export type ReplaceSecretError =
 
 /**
  * Replace the value of a stored secret in place, so whatever points at its row
- * keeps pointing there. The name is judged before the value is asked for, and
+ * keeps pointing there. The name is judged before the value is read, and
  * only that row is written: one deleted meanwhile stays deleted.
  */
 export async function replaceSecret(
