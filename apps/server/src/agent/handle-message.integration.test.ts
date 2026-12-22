@@ -1129,7 +1129,9 @@ function expectTimers(timers: number[], pauses: number[]): void {
   }
 }
 
-describe.concurrent("turnWorkflow: pauses", () => {
+// Not concurrent: each wait must reach its sleep within the 200 ms timer, and
+// neighbours in the same worker use that time up.
+describe("turnWorkflow: pauses", () => {
   it.each<[keyof TurnActivities, FailingKind, Partial<Script>]>([
     [
       "prepareTurn",
@@ -1181,19 +1183,6 @@ describe.concurrent("turnWorkflow: pauses", () => {
       }
     },
   );
-
-  it("pauses a timeout out of attempts, resumes on the timer and completes the turn", {
-    timeout: 120_000,
-  }, async () => {
-    const ran = await runScripted(
-      script({ iterations: [{ fail: "timed_out", pauses: 1 }] }),
-      "turnPauseTestWorkflow",
-    );
-    expect(ran.result).toMatchObject({ status: "completed" });
-    expect(callsOf(ran, "pauseTurn").map((c) => c.args.reason)).toEqual(["timed_out"]);
-    expect(generations(ran, "llmIteration")).toEqual([0, 0, 0, 1]);
-    expect(generations(ran, "resumeTurn")).toEqual([1]);
-  });
 
   it("doubles the timer for the second pause, each pause at its own generation", async () => {
     const ran = await runScripted(
@@ -1256,21 +1245,6 @@ describe.concurrent("turnWorkflow: pauses", () => {
     expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
   });
 
-  it("fails the pausing failure after the last pause with its kind", async () => {
-    const ran = await runScripted(
-      script({ iterations: [{ fail: "provider_unavailable" }] }),
-      "turnPauseTestWorkflow",
-    );
-    expect(ran.result).toEqual({ status: "failed", kind: "provider_unavailable" });
-    const pauses = Array.from({ length: TEST_TURN_LIMITS.maxPauses }, (_, i) => i + 1);
-    expect(generations(ran, "pauseTurn")).toEqual(pauses);
-    expect(generations(ran, "resumeTurn")).toEqual(pauses);
-    expect(R.unique(generations(ran, "llmIteration"))).toEqual([0, ...pauses]);
-    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual([
-      "provider_unavailable",
-    ]);
-  });
-
   it("ends superseded when another writer fails the paused turn", async () => {
     const ran = await runScripted(
       script({ iterations: [{ fail: "auth", pauses: 1 }], failWhilePaused: true }),
@@ -1317,6 +1291,36 @@ describe.concurrent("turnWorkflow: pauses", () => {
     expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(
       expected.status === "failed" ? ["internal"] : [],
     );
+  });
+});
+
+describe.concurrent("turnWorkflow: pauses after long retries", () => {
+  it("pauses a timeout out of attempts, resumes on the timer and completes the turn", {
+    timeout: 120_000,
+  }, async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "timed_out", pauses: 1 }] }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toMatchObject({ status: "completed" });
+    expect(callsOf(ran, "pauseTurn").map((c) => c.args.reason)).toEqual(["timed_out"]);
+    expect(generations(ran, "llmIteration")).toEqual([0, 0, 0, 1]);
+    expect(generations(ran, "resumeTurn")).toEqual([1]);
+  });
+
+  it("fails the pausing failure after the last pause with its kind", async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "provider_unavailable" }] }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toEqual({ status: "failed", kind: "provider_unavailable" });
+    const pauses = Array.from({ length: TEST_TURN_LIMITS.maxPauses }, (_, i) => i + 1);
+    expect(generations(ran, "pauseTurn")).toEqual(pauses);
+    expect(generations(ran, "resumeTurn")).toEqual(pauses);
+    expect(R.unique(generations(ran, "llmIteration"))).toEqual([0, ...pauses]);
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual([
+      "provider_unavailable",
+    ]);
   });
 });
 
