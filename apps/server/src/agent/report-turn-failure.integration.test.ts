@@ -211,11 +211,11 @@ describe("reportTurnFailureWorkflow", () => {
 
   it("fails a terminated job's held turn terminated and notifies its turn", async () => {
     const turnId = randomUUID();
-    const job = await startTurn({ kind: "failed", turnId }, null);
+    const job = await startTurn({ kind: "failed", turnId, stageRun: null }, null);
 
     await flow.temporal.client.workflow.getHandle(job.jobId).terminate("test");
 
-    expect((await report(job)).result).toEqual({ kind: "failed", turnId });
+    expect((await report(job)).result).toEqual({ kind: "failed", turnId, stageRun: null });
     expect(failCalls(job.conversationId).map((call) => call.kind)).toEqual(["terminated"]);
     expect(notices(job.conversationId)).toEqual([{ conversationId: job.conversationId, turnId }]);
     expect(entered(job.conversationId)).toEqual([]);
@@ -223,11 +223,11 @@ describe("reportTurnFailureWorkflow", () => {
 
   it("fails a cancelled job's turn cancelled and sends no notice: the workflow's cancel exit sent it", async () => {
     const turnId = randomUUID();
-    const job = await startTurn({ kind: "failed", turnId }, null);
+    const job = await startTurn({ kind: "failed", turnId, stageRun: null }, null);
 
     await flow.temporal.client.workflow.getHandle(job.jobId).cancel();
 
-    expect((await report(job)).result).toEqual({ kind: "failed", turnId });
+    expect((await report(job)).result).toEqual({ kind: "failed", turnId, stageRun: null });
     expect(failCalls(job.conversationId).map((call) => call.kind)).toEqual(["cancelled"]);
     expect(notices(job.conversationId)).toEqual([]);
   });

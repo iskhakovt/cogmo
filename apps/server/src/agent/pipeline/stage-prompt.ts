@@ -49,6 +49,11 @@ function renderOutputSection(stage: Stage): string | null {
     .exhaustive();
 }
 
+/** The idempotency key of the prompt's inbound row, one per stage iteration of a run. */
+export function stageInboundKey(runId: string, stageId: string, iteration: number): string {
+  return `pipeline:${runId}:${stageId}:${iteration}`;
+}
+
 export function buildStagePrompt(args: {
   definition: PipelineDefinition;
   stage: Stage;

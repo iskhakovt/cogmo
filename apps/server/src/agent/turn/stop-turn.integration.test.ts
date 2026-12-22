@@ -39,6 +39,7 @@ import { type InterruptTurnDeps, interruptTurn } from "../handle-message/interru
 import { prepareTurn } from "../handle-message/prepare-turn.js";
 import { INTERRUPT_NOTICE_BLOCK } from "../handle-message/replay-interrupted-turn.js";
 import { type InterruptTurnArgs, turnFailedWriteKey } from "../handle-message/turn-activities.js";
+import { DrizzleStageRunStore } from "../pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { messages, profiles, type TurnIterationOutcomeValue, turns } from "../store/schema.js";
 import type { IterationVerdict, PartialOutcome } from "../store/turn-iterations.js";
@@ -405,6 +406,7 @@ function fail(runInTx: Transactor, turn: Stopping) {
       turnStore: agentStore,
       conversationStore: agentStore,
       owedEvents: owedEventStore,
+      stageRuns: new DrizzleStageRunStore(),
       relay: { wake: async () => undefined },
     },
     {

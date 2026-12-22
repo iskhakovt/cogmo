@@ -162,6 +162,7 @@ async function replyWithHead(prep: TurnPreparation, turn: Prepared): Promise<str
     },
     attachmentReader: prep.deps.attachmentReader,
     owedEvents: mock<PersistTurnRowsDeps["owedEvents"]>(),
+    stageRuns: mock<PersistTurnRowsDeps["stageRuns"]>(),
     relay: mock<PersistTurnRowsDeps["relay"]>(),
   };
   const persisted = await persistTurnRows(deps, { turnId: turn.turnId, targets: [], streamed: [] });

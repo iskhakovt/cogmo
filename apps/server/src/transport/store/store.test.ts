@@ -424,6 +424,36 @@ describe("DrizzleTransportStore", () => {
       expect(rows).toEqual([{ id, content: "Hello", source: "user" }]);
     });
 
+    it("writes a stage's prompt once per key, and keeps its first content", async () => {
+      const { conversationId } = await seedConversation();
+      const insert = (content: string) =>
+        tx((trx) =>
+          store.insertKeyedPipelineInbound(trx, {
+            conversationId,
+            content,
+            platformTs: new Date("2026-01-01T12:00:00Z"),
+            idempotencyKey: "pipeline:run-1:draft:0",
+          }),
+        );
+
+      const first = await insert("the prompt");
+      const again = await insert("another prompt");
+
+      expect([first.inserted, again.inserted]).toEqual([true, false]);
+      expect(again.id).toBe(first.id);
+      const rows = await db
+        .select({
+          id: inboundMessagesTable.id,
+          content: inboundMessagesTable.content,
+          source: inboundMessagesTable.source,
+          batchStatus: inboundMessagesTable.batchStatus,
+        })
+        .from(inboundMessagesTable);
+      expect(rows).toEqual([
+        { id: first.id, content: "the prompt", source: "pipeline", batchStatus: "exempt" },
+      ]);
+    });
+
     it("rejects a malformed block at the content column", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();

@@ -314,7 +314,9 @@ describe("DrizzlePipelineRunStore", () => {
       await tx((trx) => runStore.parkAtGate(trx, at(run)));
 
       expect(await next(run.id, 0, 1)).toEqual({ kind: "gate_moved", stageIndex: 1, iteration: 0 });
-      expect((await tx((trx) => runStore.getRun(trx, run.id)))?.stageCheckpoint?.waiter).toBe(0);
+      expect(await tx((trx) => runStore.getRun(trx, run.id))).toMatchObject({
+        stageCheckpoint: { waiter: 0 },
+      });
     });
 
     it("leaves a run that isn't parked, and reports one that doesn't exist", async () => {

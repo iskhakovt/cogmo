@@ -9,6 +9,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages, replyDeliveries } from "../../transport/store/schema.js";
+import { DrizzleStageRunStore } from "../pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, messages, turns } from "../store/schema.js";
 import { admitWake } from "./admit-wake.js";
@@ -101,6 +102,7 @@ function deps() {
       deliveryStore: new DrizzleTransportStore(),
       relay,
       owedEvents: new DrizzleOwedEventStore(),
+      stageRuns: new DrizzleStageRunStore(),
     },
   };
 }
@@ -290,7 +292,11 @@ describe("completeTurn", () => {
 
     const rerun = (await completeTurn(d, args(conv, turnId, row, rows)))._unsafeUnwrap();
 
-    expect(rerun).toEqual({ kind: "already_completed", replyMessageId: first.replyMessageId });
+    expect(rerun).toEqual({
+      kind: "already_completed",
+      replyMessageId: first.replyMessageId,
+      stage: null,
+    });
     // The user row and one reply, and one delivery row.
     expect(await db.select().from(messages)).toHaveLength(2);
     expect(await db.select().from(replyDeliveries)).toHaveLength(1);

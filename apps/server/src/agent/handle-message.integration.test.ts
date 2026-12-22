@@ -49,10 +49,10 @@ import { cooldownClearedEventId } from "./cooldown.js";
 import { TURN_ACTIVITY_OPTIONS } from "./handle-message/activity-options.js";
 import type { CompleteIterationVerdict } from "./handle-message/complete-iteration.js";
 import type { IterationCall, LlmIterationVerdict } from "./handle-message/llm-iteration.js";
-import type { PreparedTurn } from "./handle-message/prepare-turn.js";
 import type { ProviderFailureKind } from "./handle-message/provider-failure.js";
 import type { SessionStream } from "./handle-message/reply-deliveries.js";
 import { createTurnReportActivities } from "./handle-message/report-turn-failure.js";
+import type { PreparedTurn } from "./handle-message/settle-turn-inputs.js";
 import type { ToolCallVerdict } from "./handle-message/tool-call.js";
 import {
   type AdmitTurnVerdict,
@@ -254,6 +254,7 @@ function script(overrides: Partial<Script>): Script {
       replyMessageId: randomUUID(),
       clearedCooldownEpoch: null,
       owedDeliveryIds: [],
+      stage: null,
     },
     persistDelayMs: 0,
     pauseDelayMs: 0,
@@ -269,7 +270,7 @@ function script(overrides: Partial<Script>): Script {
     flagsBreakOnToolCall: false,
     targetsThrow: false,
     failThrows: 0,
-    fail: { kind: "failed", turnId: randomUUID() },
+    fail: { kind: "failed", turnId: randomUUID(), stageRun: null },
     failByKind: {},
     terminateOnNotice: false,
     bestEffortThrows: false,
@@ -790,6 +791,7 @@ describe("turnWorkflow: a plain turn", () => {
         replyMessageId: randomUUID(),
         clearedCooldownEpoch: null,
         owedDeliveryIds: deliveries,
+        stage: null,
       },
     });
     scripts.set(conversationId, s);
@@ -956,6 +958,7 @@ describe("turnWorkflow: degraded endings", () => {
           replyMessageId: randomUUID(),
           clearedCooldownEpoch: epoch,
           owedDeliveryIds: [],
+          stage: null,
         },
       }),
       "turnWorkflow",
@@ -1096,7 +1099,7 @@ describe("turnWorkflow: the exit", () => {
   it("fails a turn whose admission ran out of attempts by its key, naming Fail's turn in the notice", async () => {
     const turnId = randomUUID();
     const ran = await runScripted(
-      script({ admit: "throw", fail: { kind: "failed", turnId } }),
+      script({ admit: "throw", fail: { kind: "failed", turnId, stageRun: null } }),
       "turnWorkflow",
     );
     expect(ran.result).toEqual({ status: "failed", kind: "internal" });
@@ -1271,7 +1274,7 @@ describe("turnWorkflow: pauses", () => {
       script({
         admit: { kind: "admitted", turnId, admittedAt: admittedAt(CEILING_MS - 2_000) },
         iterations: [{ fail: "billing" }],
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
       }),
       "turnWorkflow",
     );
@@ -1372,6 +1375,7 @@ describe("turnWorkflow: deliveries", () => {
           replyMessageId: randomUUID(),
           clearedCooldownEpoch: null,
           owedDeliveryIds: [first, second],
+          stage: null,
         },
         failingDeliveries: new Set([first]),
       }),
@@ -1427,6 +1431,7 @@ describe("turnWorkflow: the exit's other outcomes", () => {
           replyMessageId: randomUUID(),
           clearedCooldownEpoch: null,
           owedDeliveryIds: [delivery],
+          stage: null,
         },
         failingDeliveries: new Set([delivery]),
         bestEffortThrows: true,
@@ -1461,6 +1466,7 @@ describe("turnWorkflow: the exit's other outcomes", () => {
             replyMessageId: randomUUID(),
             clearedCooldownEpoch: new Date(Date.now() - 5_000).toISOString(),
             owedDeliveryIds: [delivery],
+            stage: null,
           },
         }),
         "turnWorkflow",
@@ -1530,7 +1536,7 @@ describe("turnWorkflow: a native cancel", () => {
       script({
         admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ kind: "block" }],
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
       }),
       "llmIteration",
     );
@@ -1561,7 +1567,7 @@ describe("turnWorkflow: a native cancel", () => {
       script({
         admit: { kind: "admitted", turnId, admittedAt: admitted },
         iterations: [{ fail: "auth" }],
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
       }),
     );
     const event = wakeEvent(conversationId);
@@ -1651,7 +1657,7 @@ describe("turnWorkflow: a native cancel and the lane's report", () => {
       script({
         admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ kind: "block" }],
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
       }),
       "llmIteration",
     );
@@ -1668,7 +1674,7 @@ describe("turnWorkflow: a native cancel and the lane's report", () => {
       script({
         admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ kind: "block" }],
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
         failByKind: { terminated: { kind: "settled", turnId, status: "failed" } },
         terminateOnNotice: true,
       }),
@@ -2041,7 +2047,7 @@ describe("turnWorkflow: controls", () => {
       script({
         admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ fail: "auth" }],
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
         bestEffortThrows: true,
       }),
       "turnControlTestWorkflow",
@@ -2136,7 +2142,7 @@ describe("turnWorkflow: controls", () => {
       script({
         admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         iterations: [{ fail: "auth" }],
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
         resumeDelayMs: 2_000,
       }),
       "turnControlTestWorkflow",
@@ -2783,7 +2789,7 @@ describe("turnWorkflow: the interrupt", () => {
         admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
         requestOn: { activity: "prepareTurn", signal: true },
         stoppedStream: "blocks",
-        fail: { kind: "failed", turnId },
+        fail: { kind: "failed", turnId, stageRun: null },
       }),
       "finishStream",
     );

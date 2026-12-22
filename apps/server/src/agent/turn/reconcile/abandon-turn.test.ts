@@ -10,11 +10,13 @@ const STRANDED = {
 
 describe("abandonTurn", () => {
   it("runs Fail with kind abandoned under the execution's abandon key", async () => {
-    const failTurn = vi.fn().mockResolvedValue(ok({ kind: "failed", turnId: "turn-1" }));
+    const failTurn = vi
+      .fn()
+      .mockResolvedValue(ok({ kind: "failed", turnId: "turn-1", stageRun: null }));
 
     const result = await abandonTurn({ failTurn }, STRANDED);
 
-    expect(result._unsafeUnwrap()).toEqual({ kind: "failed", turnId: "turn-1" });
+    expect(result._unsafeUnwrap()).toEqual({ kind: "failed", turnId: "turn-1", stageRun: null });
     expect(failTurn).toHaveBeenCalledWith({
       conversationId: "conversation-1",
       executionKey: "handle-message:wake-1",

@@ -44,7 +44,7 @@ import type {
 } from "./turn-activities.js";
 
 /** The heartbeat interval of the turn's long activities (design/turn-workflow.md → Activities → Heartbeats). */
-const TURN_HEARTBEAT_INTERVAL = { intervalMs: 5_000 } as const;
+export const TURN_HEARTBEAT_INTERVAL = { intervalMs: 5_000 } as const;
 
 /**
  * The most attempts a leased activity may take: a tenth would reach the next

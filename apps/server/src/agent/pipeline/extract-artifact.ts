@@ -34,7 +34,7 @@ export interface ArtifactExtractionError {
 export async function extractStageArtifact(args: {
   output: StageOutput | undefined;
   finalText: string;
-  provider: LlmProvider;
+  provider: Pick<LlmProvider, "chat">;
   model: string;
   stageId: string;
 }): Promise<Result<StageArtifact | null, ArtifactExtractionError>> {

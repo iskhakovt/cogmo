@@ -98,7 +98,7 @@ import { bindFrozenTools, freezeToolTable } from "../turn-tools.js";
 import { extractStageArtifact } from "./extract-artifact.js";
 import type { PipelineRunFailure } from "./run-failure.js";
 import type { StageArtifact, StageOutputs } from "./run-types.js";
-import { buildStagePrompt } from "./stage-prompt.js";
+import { buildStagePrompt, stageInboundKey } from "./stage-prompt.js";
 import { restrictToStage } from "./stage-tools.js";
 import type { PipelineDefinition, Stage } from "./types.js";
 
@@ -155,10 +155,6 @@ export interface AgenticStageSteps {
 export type AgenticStageOutcome =
   | { kind: "completed"; artifact: StageArtifact | null }
   | { kind: "failed"; failure: PipelineRunFailure };
-
-export function stageInboundKey(runId: string, stageId: string, iteration: number): string {
-  return `pipeline:${runId}:${stageId}:${iteration}`;
-}
 
 async function resolveOrFail(
   resolveProvider: LlmProviderResolver,

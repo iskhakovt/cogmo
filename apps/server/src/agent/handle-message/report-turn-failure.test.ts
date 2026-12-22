@@ -71,7 +71,7 @@ describe("reportTurnFailure", () => {
 
   it.each<FailTurnVerdict>([
     ARMED,
-    { kind: "failed", turnId: TURN_ID },
+    { kind: "failed", turnId: TURN_ID, stageRun: null },
     { kind: "no_turn" },
     { kind: "settled", turnId: TURN_ID, status: "completed" },
     { kind: "superseded" },
@@ -134,11 +134,11 @@ describe("reportTurnFailure", () => {
 describe("createTurnReportActivities", () => {
   it("returns Fail's verdict as an outcome", async () => {
     const { reportTurnFailure: activity } = createTurnReportActivities({
-      failTurnAndArm: fakeFail(ok({ kind: "failed", turnId: TURN_ID })),
+      failTurnAndArm: fakeFail(ok({ kind: "failed", turnId: TURN_ID, stageRun: null })),
     });
     await expect(activity(args("terminated", null))).resolves.toEqual({
       ok: true,
-      value: { kind: "failed", turnId: TURN_ID },
+      value: { kind: "failed", turnId: TURN_ID, stageRun: null },
     });
   });
 

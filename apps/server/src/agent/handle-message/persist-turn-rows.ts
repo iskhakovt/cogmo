@@ -3,13 +3,14 @@ import { match, P } from "ts-pattern";
 import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { agentIterations } from "../../metrics.js";
+import type { StageTurnEnded } from "../pipeline/end-stage-turn.js";
 import type { AgentStore } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
 import type { Turn } from "../store/turns.js";
 import { toStoredMessage } from "../stored-content.js";
 import { type LoopRequests, rowHeads } from "../transcript-head.js";
-import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
+import { type CompleteTurnDeps, completedStage, completeTurn } from "../turn/complete-turn.js";
 import { type RebuildTurnViewDeps, rebuildTurnViewAt } from "./rebuild-turn-view.js";
 import { frozenTools, replayTurnEnding, replyMediaPaths, replyText } from "./replay-turn-ending.js";
 import {
@@ -27,6 +28,7 @@ export interface PersistTurnRowsDeps
   transportStore: RebuildTurnViewDeps["transportStore"] & CompleteTurnDeps["deliveryStore"];
   owedEvents: CompleteTurnDeps["owedEvents"];
   relay: CompleteTurnDeps["relay"];
+  stageRuns: CompleteTurnDeps["stageRuns"];
 }
 
 export interface PersistTurnRowsArgs {
@@ -40,11 +42,17 @@ export interface PersistTurnRowsArgs {
 /**
  * Complete's outcome. `persisted` names the reply row; `clearedCooldownEpoch`
  * is the cooldown epoch this call cleared, null on a replay of a committed
- * Complete, whose attempt cleared it. `turn_failed`: the turn failed first,
- * and nothing was written.
+ * Complete, whose attempt cleared it; `stage` is what it did to a pipeline
+ * turn's run, null for a chat turn. `turn_failed`: the turn failed first, and
+ * nothing was written.
  */
 export type PersistedTurn =
-  | { kind: "persisted"; replyMessageId: string; clearedCooldownEpoch: string | null }
+  | {
+      kind: "persisted";
+      replyMessageId: string;
+      clearedCooldownEpoch: string | null;
+      stage: StageTurnEnded | null;
+    }
   | { kind: "turn_failed" };
 
 /**
@@ -70,10 +78,11 @@ export async function persistTurnRows(
   // A paused turn is not runnable: the run that holds it reads `turn_failed` and leaves it.
   return match(read.turn)
     .returnType<Promise<PersistedTurn>>()
-    .with({ status: "completed" }, async ({ replyMessageId }) => ({
+    .with({ status: "completed" }, async (completed) => ({
       kind: "persisted",
-      replyMessageId,
+      replyMessageId: completed.replyMessageId,
       clearedCooldownEpoch: null,
+      stage: await deps.runInTx((tx) => completedStage(tx, deps, completed)),
     }))
     .with({ status: P.union("failed", "paused", "interrupted") }, async () => ({
       kind: "turn_failed",
@@ -141,6 +150,7 @@ async function completeOpenTurn(
       deliveryStore: deps.transportStore,
       owedEvents: deps.owedEvents,
       relay: deps.relay,
+      stageRuns: deps.stageRuns,
     },
     {
       conversationId: open.conversationId,
@@ -180,17 +190,18 @@ async function completeOpenTurn(
     (outcome) =>
       match(outcome)
         .returnType<PersistedTurn>()
-        .with({ kind: "completed" }, ({ replyMessageId, clearedCooldownEpoch }) => {
+        .with({ kind: "completed" }, ({ replyMessageId, clearedCooldownEpoch, stage }) => {
           // Counted by the attempt that wrote, so a replay counts nothing.
           agentIterations.record(replayed.iterations, {
             model: replayed.model ?? inputs.snapshot.model,
           });
-          return { kind: "persisted", replyMessageId, clearedCooldownEpoch };
+          return { kind: "persisted", replyMessageId, clearedCooldownEpoch, stage };
         })
-        .with({ kind: "already_completed" }, ({ replyMessageId }) => ({
+        .with({ kind: "already_completed" }, ({ replyMessageId, stage }) => ({
           kind: "persisted",
           replyMessageId,
           clearedCooldownEpoch: null,
+          stage,
         }))
         .exhaustive(),
     (): PersistedTurn => ({ kind: "turn_failed" }),

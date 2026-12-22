@@ -49,6 +49,7 @@ async function persistable() {
     },
     attachmentReader: ended.prep.deps.attachmentReader,
     owedEvents: mock<PersistTurnDeps["owedEvents"]>(),
+    stageRuns: mock<PersistTurnDeps["stageRuns"]>(),
     relay: mock<PersistTurnDeps["relay"]>(),
   };
   return { ...ended, deps, deliveries: deliveries.rows };
@@ -76,6 +77,7 @@ describe("persistTurn", () => {
       replyMessageId: expectDefined(owed[0], "owed row").replyMessageId,
       clearedCooldownEpoch: null,
       owedDeliveryIds: [owed[1]?.id, owed[0]?.id],
+      stage: null,
     });
     expect(replay).toEqual(first);
   });

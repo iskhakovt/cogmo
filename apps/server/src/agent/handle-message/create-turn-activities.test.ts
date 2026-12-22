@@ -125,6 +125,7 @@ async function boundTurn(...script: Step[]) {
     deliveryRouter,
     publisher,
     owedEvents: mock<TurnActivityDeps["owedEvents"]>(),
+    stageRuns: mock<TurnActivityDeps["stageRuns"]>(),
     relay: mock<TurnActivityDeps["relay"]>(),
     admitTurn: vi.fn(),
     failTurn: vi.fn(),
@@ -401,7 +402,7 @@ describe("createTurnActivities", () => {
       .mockResolvedValueOnce(ok({ kind: "cooldown", notify: true, lastErroredAt: EPOCH }));
     vi.mocked(turn.deps.failTurn)
       .mockResolvedValueOnce(err({ kind: "conversation_not_found" }))
-      .mockResolvedValueOnce(ok({ kind: "failed", turnId: turn.turnId }));
+      .mockResolvedValueOnce(ok({ kind: "failed", turnId: turn.turnId, stageRun: null }));
     const wake = { origin: "window", triggerInboundId: null } as const;
     const fail = {
       conversationId,
@@ -424,7 +425,7 @@ describe("createTurnActivities", () => {
     });
     expect(await turn.activities.failTurnAndArm(fail)).toEqual({
       ok: true,
-      value: { kind: "failed", turnId: turn.turnId },
+      value: { kind: "failed", turnId: turn.turnId, stageRun: null },
     });
     expect(turn.deps.failTurn).toHaveBeenCalledWith(fail);
   });

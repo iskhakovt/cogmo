@@ -135,6 +135,8 @@ describe("startNextGateWaiter", () => {
         { runId: run.id, stageIndex: PLAN_GATE.index, iteration: 0, waiter: 0 },
       ),
     ).rejects.toThrow("connection terminated");
-    expect((await tx((trx) => runStore.getRun(trx, run.id)))?.stageCheckpoint?.waiter).toBe(0);
+    expect(await tx((trx) => runStore.getRun(trx, run.id))).toMatchObject({
+      stageCheckpoint: { waiter: 0 },
+    });
   });
 });

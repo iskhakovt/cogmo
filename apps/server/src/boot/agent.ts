@@ -190,6 +190,7 @@ export function createAgentFunctions(
         runInTx: core.runInTx,
         turnStore: core.agentStore,
         conversationStore: core.agentStore,
+        stageRuns: core.stageRunStore,
         owedEvents: core.owedEventStore,
         relay: owedRelay,
       },
@@ -218,6 +219,7 @@ export function createAgentFunctions(
       voiceResolver,
       pipelineStore: core.pipelineStore,
       pipelineRunStore: core.pipelineRunStore,
+      stageRuns: core.stageRunStore,
       pipelineGateChannelTypes: new Set(
         adapterModules
           .filter((module) => module.pipelineGates === true)

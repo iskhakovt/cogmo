@@ -110,6 +110,7 @@ const activities: TurnActivities = {
       replyMessageId: randomUUID(),
       clearedCooldownEpoch: null,
       owedDeliveryIds: [],
+      stage: null,
     };
   },
   deliverToSession: async () => ({ ok: true, value: { kind: "delivered" } }),
@@ -137,7 +138,11 @@ const activities: TurnActivities = {
     turn.status = "failed";
     return {
       ok: true,
-      value: { kind: "failed", turnId: byConversation.get(turn.conversationId) ?? "" },
+      value: {
+        kind: "failed",
+        turnId: byConversation.get(turn.conversationId) ?? "",
+        stageRun: null,
+      },
     };
   },
   // No turn here records a request to stop it.

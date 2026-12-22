@@ -88,7 +88,7 @@ beforeAll(async () => {
             return ok({ kind: "settled", turnId, status: "failed" });
           }
           failedKeys.add(args.executionKey);
-          return ok({ kind: "failed", turnId });
+          return ok({ kind: "failed", turnId, stageRun: null });
         },
       }),
       deliverToSession: async (args: DeliverToSessionActivityArgs) => {

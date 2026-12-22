@@ -11,6 +11,7 @@
  */
 
 import { z } from "zod";
+import { turnDegradeReason } from "../store/schema.js";
 
 /**
  * A value an agentic stage produced, keyed by the same `kind` discriminant
@@ -48,21 +49,61 @@ export const GateResolutionSchema = z
 export type GateResolution = z.infer<typeof GateResolutionSchema>;
 
 /**
+ * How a stage's completed turn ended: a reply, a reply cut at the output cap,
+ * or a degraded turn's apology. Only a `replied` stage goes on.
+ */
+const StageTurnEndingSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("replied") }).strict(),
+  z.object({ kind: z.literal("truncated") }).strict(),
+  z.object({ kind: z.literal("degraded"), reason: z.enum(turnDegradeReason.enumValues) }).strict(),
+]);
+
+export type StageTurnEnding = z.infer<typeof StageTurnEndingSchema>;
+
+const stageCursorShape = {
+  stageIndex: z.number().int().nonnegative(),
+  iteration: z.number().int().nonnegative(),
+};
+
+const stageTurnShape = { owner: z.string().min(1), turnId: z.uuid() };
+
+/**
  * What the run's `stage_phase` carries, discriminated on `kind`, which equals
  * the phase (design/stage-workflow.md → Storage). Every variant repeats the
  * cursor it was written at; `chk_pipeline_runs_stage_phase` holds the pairing
  * with the row's columns.
  *
- * `gate`: the run is parked, and `waiter` is its current gate waiter's
- * generation. The CHECK takes nine digits at most.
+ * - `gate`: the run is parked, and `waiter` is its current gate waiter's
+ *   generation. The CHECK takes nine digits at most.
+ * - `turn`: the stage's turn `turnId` is held, opened by the job `owner`
+ *   names (`stageOwner`).
+ * - `ended`: that turn completed, and `ending` is how.
+ * - `extracted`: the reply's artifact, null for a stage that declares no
+ *   output, which the advance records.
  */
 export const StageCheckpointSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("gate"),
-      stageIndex: z.number().int().nonnegative(),
-      iteration: z.number().int().nonnegative(),
+      ...stageCursorShape,
       waiter: z.number().int().nonnegative().max(999_999_999),
+    })
+    .strict(),
+  z.object({ kind: z.literal("turn"), ...stageCursorShape, ...stageTurnShape }).strict(),
+  z
+    .object({
+      kind: z.literal("ended"),
+      ...stageCursorShape,
+      ...stageTurnShape,
+      ending: StageTurnEndingSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("extracted"),
+      ...stageCursorShape,
+      ...stageTurnShape,
+      artifact: StageArtifactSchema.nullable(),
     })
     .strict(),
 ]);

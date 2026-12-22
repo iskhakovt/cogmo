@@ -60,13 +60,51 @@ export function replayTurnEnding(
   rows: ReadonlyArray<TurnIterationWithResults>,
   tools: Pick<ToolRegistry, "get">,
 ): ReplayedTurn {
+  const end = loopEnd(rows);
+  const replay = replayLoopControl(end.used, tools);
+  // `replayLoopControl` accepted every used row, so each holds a drained response.
+  const drained = end.used.map(({ iteration }) => drainedOf(iteration));
+  const control = end.partial === null ? replay.control : withPartial(replay.control, end.partial);
+  const kept = match(end.ending)
+    .with({ kind: "degraded" }, () => withoutTrailingContinuation(replay.messages))
+    .with({ kind: P.union("final", "truncated") }, () => replay.messages)
+    .exhaustive();
+
+  return {
+    ending: end.ending,
+    appended: replay.messages,
+    kept,
+    control,
+    usage: drained.reduce<Usage>(
+      (total, { usage }) => sumUsage(total, storedUsage(usage)),
+      ZERO_USAGE,
+    ),
+    model: drained.at(-1)?.model ?? null,
+    iterations: rows.filter(({ iteration }) => !isCapRow(iteration)).length,
+  };
+}
+
+/** How the loop ended, from its last iteration: {@link replayTurnEnding}'s `ending`. */
+export function readTurnEnding(rows: ReadonlyArray<TurnIterationWithResults>): TurnEnding {
+  return loopEnd(rows).ending;
+}
+
+/**
+ * The loop's ending, the rows whose responses it kept or tripped on, and the
+ * `partial` outcome of a last iteration that drained none.
+ */
+function loopEnd(rows: ReadonlyArray<TurnIterationWithResults>): {
+  ending: TurnEnding;
+  used: ReadonlyArray<TurnIterationWithResults>;
+  partial: PartialOutcome | null;
+} {
   const last = rows.at(-1);
   if (last === undefined) throw new Error("replayTurnEnding: the turn has no iteration");
   const n = last.iteration.iteration;
   const notEnded = (why: string): never => {
     throw new Error(`replayTurnEnding: iteration ${n} ${why}, so the loop has not ended`);
   };
-  const end = match(last.iteration)
+  return match(last.iteration)
     .returnType<{
       ending: TurnEnding;
       used: ReadonlyArray<TurnIterationWithResults>;
@@ -104,28 +142,6 @@ export function replayTurnEnding(
       notEnded(`is ${status}`),
     )
     .exhaustive();
-
-  const replay = replayLoopControl(end.used, tools);
-  // `replayLoopControl` accepted every used row, so each holds a drained response.
-  const drained = end.used.map(({ iteration }) => drainedOf(iteration));
-  const control = end.partial === null ? replay.control : withPartial(replay.control, end.partial);
-  const kept = match(end.ending)
-    .with({ kind: "degraded" }, () => withoutTrailingContinuation(replay.messages))
-    .with({ kind: P.union("final", "truncated") }, () => replay.messages)
-    .exhaustive();
-
-  return {
-    ending: end.ending,
-    appended: replay.messages,
-    kept,
-    control,
-    usage: drained.reduce<Usage>(
-      (total, { usage }) => sumUsage(total, storedUsage(usage)),
-      ZERO_USAGE,
-    ),
-    model: drained.at(-1)?.model ?? null,
-    iterations: rows.filter(({ iteration }) => !isCapRow(iteration)).length,
-  };
 }
 
 /** The registry a turn's rows replay against: its frozen specs, no handlers. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { StageArtifactSchema, StageOutputsSchema } from "./run-types.js";
+import { StageArtifactSchema, StageCheckpointSchema, StageOutputsSchema } from "./run-types.js";
 
 describe("StageArtifactSchema", () => {
   it("accepts a text artifact", () => {
@@ -42,5 +42,40 @@ describe("StageOutputsSchema", () => {
 
   it("rejects a malformed artifact under a key", () => {
     expect(() => StageOutputsSchema.parse({ s1: { kind: "text" } })).toThrow();
+  });
+});
+
+describe("StageCheckpointSchema", () => {
+  const cursor = { stageIndex: 1, iteration: 0 };
+  const held = { ...cursor, owner: "job@run", turnId: "0190d5a0-0000-7000-8000-000000000000" };
+  const text = { kind: "text", text: "a plan" };
+
+  it.each([
+    { kind: "gate", ...cursor, waiter: 0 },
+    { kind: "turn", ...held },
+    { kind: "ended", ...held, ending: { kind: "replied" } },
+    { kind: "ended", ...held, ending: { kind: "truncated" } },
+    { kind: "ended", ...held, ending: { kind: "degraded", reason: "iteration_cap" } },
+    { kind: "extracted", ...held, artifact: text },
+    { kind: "extracted", ...held, artifact: null },
+  ])("accepts $kind with everything its phase holds", (checkpoint) => {
+    expect(StageCheckpointSchema.parse(checkpoint)).toEqual(checkpoint);
+  });
+
+  it.each([
+    ["a turn with no owner", { kind: "turn", ...cursor, turnId: held.turnId }],
+    ["a turn with no turn id", { kind: "turn", ...cursor, owner: held.owner }],
+    ["an empty owner", { kind: "turn", ...held, owner: "" }],
+    ["a turn that holds an ending", { kind: "turn", ...held, ending: { kind: "replied" } }],
+    ["an ended turn with no ending", { kind: "ended", ...held }],
+    ["a degraded ending with no reason", { kind: "ended", ...held, ending: { kind: "degraded" } }],
+    [
+      "a reason beside a reply",
+      { kind: "ended", ...held, ending: { kind: "replied", reason: "iteration_cap" } },
+    ],
+    ["an extraction with no artifact field", { kind: "extracted", ...held }],
+    ["an unknown phase", { kind: "parked", ...held }],
+  ])("refuses %s", (_, checkpoint) => {
+    expect(StageCheckpointSchema.safeParse(checkpoint).success).toBe(false);
   });
 });
