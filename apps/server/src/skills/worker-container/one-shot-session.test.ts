@@ -4,7 +4,7 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { SandboxSession } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
-import { grantOf } from "../../test/container-egress.js";
+import { grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import { failedStatement } from "../../test/database-error.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import { type ExecScript, fakeExec, sessionHarness } from "../../test/session-harness.js";
@@ -354,6 +354,25 @@ describe("execForReply", () => {
     });
     const quoted = `env ${grant.proxyEnv.HTTPS_PROXY}`;
     const playing = (script: ExecScript) => () => sessionPlaying(script).session;
+
+    it("creates no session while the proxy has no CA", async () => {
+      const h = sessionHarness();
+      const egress = stubContainerEgress();
+      egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+      const use = vi.fn(async () => ok("used"));
+
+      const ran = await withOneShotSession(
+        { sandbox: h.sandbox, image: "cogmo-skills:test", egress },
+        SPEC,
+        undefined,
+        unavailable,
+        use,
+      );
+
+      expect(ran._unsafeUnwrapErr().message).toMatch(/^check session did not start: .*no CA yet/);
+      expect(h.specs).toEqual([]);
+      expect(use).not.toHaveBeenCalled();
+    });
 
     it.each<[string, () => SandboxSession]>([
       [

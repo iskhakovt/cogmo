@@ -14,7 +14,9 @@ export async function endRegisterSession(
   registerSessionId: string,
 ): Promise<void> {
   try {
-    await deps.runInTx((tx) => deps.store.endRegisterSession(tx, registerSessionId));
+    const ended = await deps.runInTx((tx) => deps.store.endRegisterSession(tx, registerSessionId));
+    // No row at a live phase: its credentials are refused already, which is all this is for.
+    if (!ended) log.debug({ registerSessionId }, "a register's egress session had already ended");
   } catch (e) {
     log.warn(
       { registerSessionId, err: loggableError(e) },

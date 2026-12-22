@@ -12,6 +12,7 @@ import {
 import { abortable } from "../util/abortable.js";
 import { loggableError } from "../util/loggable-error.js";
 import type { ContainerEgress, EgressGrant } from "./egress/container-egress.js";
+import { describeEgressUnavailable } from "./egress/egress-unavailable.js";
 import { RUNTIME_PYTHON } from "./protocol.js";
 import { readSkillFile, type SkillsRepo } from "./skill-files.js";
 import { sessionNetwork, withEgressBridge } from "./worker-container/egress-bridge.js";
@@ -232,7 +233,12 @@ export function makeSandboxLockfileCompiler(
         await (signal ? abortable(image, signal) : image);
         // The compile resolves against the package index.
         const network = await sessionNetwork(opts.egress, "bridge");
-        if (network.isErr()) return err({ kind: "transport_failed", message: network.error });
+        if (network.isErr()) {
+          return err({
+            kind: "transport_failed",
+            message: describeEgressUnavailable(network.error),
+          });
+        }
         session = await opts.sandbox.create({
           taskId,
           image: opts.image,

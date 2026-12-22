@@ -5,6 +5,7 @@ import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
 import { classifyWithAst } from "../ast-classifier.js";
 import { type LockfileSnapshot, parseLockfilePackageSpecs } from "../deps.js";
+import { describeEgressUnavailable, type EgressUnavailable } from "../egress/egress-unavailable.js";
 import { deleteRef, getMainSha, isAncestor, revParse } from "../git-ops.js";
 import type { SkillTestsRequest } from "../protocol.js";
 import { checkPyodideCompat, formatPyodideCompatIssues } from "../pyodide-compat.js";
@@ -433,10 +434,10 @@ async function testFiles(
 }
 
 /** The proxy that could not serve the checks: pausing, since nothing is wrong with the tip. */
-function egressRejection(detail: string): Paused {
+function egressRejection(why: EgressUnavailable): Paused {
   return paused(
     "registrar_unavailable",
-    `registrar_unavailable: index: ${detail}; retry the register`,
+    `registrar_unavailable: index: ${describeEgressUnavailable(why)}; retry the register`,
   );
 }
 

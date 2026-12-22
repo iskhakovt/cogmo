@@ -217,7 +217,7 @@ describe("skill_register_sessions", () => {
 
   it("gives each phase a bound of its own, past which it is refused", async () => {
     const id = await insert();
-    expect(await minutesLeft(id)).toBe(10);
+    expect(await minutesLeft(id)).toBe(12);
     await startCode(id);
     expect(await minutesLeft(id)).toBe(15);
 

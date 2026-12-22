@@ -29,7 +29,7 @@ import {
   type LockfileCompiler,
   makeSandboxLockfileCompiler,
 } from "./deps.js";
-import type { WorkerEgressSession } from "./egress/container-egress.js";
+import type { ContainerEgressSession } from "./egress/container-egress.js";
 import type { RunEgress } from "./egress/run-egress.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
 import { ensureSkillsMirror } from "./mirror-reconcile.js";
@@ -4561,6 +4561,27 @@ async def run(inputs, ctx):
       ]);
     });
 
+    it("runs no code of the skill's when its session has left the install phase already", async () => {
+      const h = sessionHarness(...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED));
+      const { runner } = await proxiedRunner(h);
+      await pushTested();
+      const create = expectDefined(
+        vi.mocked(h.sandbox.create).getMockImplementation(),
+        "the harness's create",
+      );
+      vi.mocked(h.sandbox.create).mockImplementation(async (spec) => {
+        // The third session is the check's, the last before the code phase.
+        if (h.specs.length === 2) await db.update(skillRegisterSessions).set({ phase: "done" });
+        return create(spec);
+      });
+
+      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      expect(h.specs).toHaveLength(3);
+      assertStatus(result, "rejected");
+      expect(result.errors).toEqual([expect.stringContaining("registrar_unavailable: index: ")]);
+    });
+
     it("pauses the register, its dry run and an approve while the proxy is down", async () => {
       const up = sessionHarness(...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED));
       const { runner, containers } = await proxiedRunner(up);
@@ -4610,7 +4631,7 @@ async def run(inputs, ctx):
       const h = sessionHarness();
       const { runner, containers } = await proxiedRunner(h);
       const { egressSocket: _none, ...session } = (await containers.session())._unsafeUnwrap();
-      containers.session.mockResolvedValue(ok(session as WorkerEgressSession));
+      containers.session.mockResolvedValue(ok(session as ContainerEgressSession));
       await pushTested();
 
       const result = await runner.register({ branch: "skill/echo", origin: OWNER });

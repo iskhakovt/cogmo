@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { grantOf } from "../../test/container-egress.js";
@@ -16,6 +16,7 @@ const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 
 let store: MockProxy<SkillEgressStore>;
 let containers: MockProxy<ContainerEgress>;
+let listenerId: Mock<RegisterEgressDeps["listenerId"]>;
 let deps: RegisterEgressDeps;
 
 beforeEach(() => {
@@ -30,11 +31,19 @@ beforeEach(() => {
   containers.grant.mockImplementation((subject) =>
     subject.class === "verify_install" ? INSTALL_GRANT : CODE_GRANT,
   );
-  deps = { runInTx, store, containers };
+  listenerId = vi.fn(async () => "listener-1");
+  deps = { runInTx, store, containers, listenerId };
 });
 
 const run = (checks: (egress: RegisterEgress) => Promise<Result<string, string>>) =>
-  withRegisterEgress(deps, TIP, (detail) => `unavailable: ${detail}`, checks);
+  withRegisterEgress(deps, TIP, ({ kind }) => `unavailable: ${kind}`, checks);
+
+/** Has the proxy answer, once `change` has happened. */
+const answersAfter = (change: () => void) =>
+  containers.healthy.mockImplementation(async () => {
+    change();
+    return true;
+  });
 
 describe("withRegisterEgress", () => {
   it("gives each phase its own credential, and ends the session once the checks have", async () => {
@@ -56,13 +65,29 @@ describe("withRegisterEgress", () => {
   });
 
   it.each([
-    ["has no CA yet", () => containers.activeCaGeneration.mockResolvedValue(null), "no CA yet"],
-    ["does not answer", () => containers.healthy.mockResolvedValue(false), "does not answer"],
-  ])("starts no check while the proxy %s", async (_what, arrange, detail) => {
+    ["has no CA yet", () => containers.activeCaGeneration.mockResolvedValue(null), "no_active_ca"],
+    ["does not answer", () => containers.healthy.mockResolvedValue(false), "no_answer"],
+    ["has no live listener", () => listenerId.mockResolvedValue(null), "no_listener"],
+    [
+      "is taken over as it answers",
+      () => answersAfter(() => listenerId.mockResolvedValue("listener-2")),
+      "proxy_replaced",
+    ],
+    [
+      "loses its listener as it answers",
+      () => answersAfter(() => listenerId.mockResolvedValue(null)),
+      "proxy_replaced",
+    ],
+    [
+      "has its CA rotated as it answers",
+      () => answersAfter(() => containers.activeCaGeneration.mockResolvedValue(2)),
+      "ca_rotated",
+    ],
+  ])("starts no check while the proxy %s", async (_what, arrange, kind) => {
     arrange();
     const checks = vi.fn(async () => ok("passed"));
 
-    expect((await run(checks))._unsafeUnwrapErr()).toMatch(new RegExp(`^unavailable: .*${detail}`));
+    expect((await run(checks))._unsafeUnwrapErr()).toBe(`unavailable: ${kind}`);
     expect(checks).not.toHaveBeenCalled();
     expect(store.insertRegisterSession).not.toHaveBeenCalled();
   });
@@ -77,9 +102,33 @@ describe("withRegisterEgress", () => {
       return err("resolver_failed");
     });
 
-    expect(ran._unsafeUnwrapErr()).toBe("unavailable: the egress proxy does not answer");
+    expect(ran._unsafeUnwrapErr()).toBe("unavailable: no_answer");
     expect(store.endRegisterSession).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["the CA was rotated", () => containers.activeCaGeneration.mockResolvedValue(2), "ca_rotated"],
+    [
+      "another process took over",
+      () => listenerId.mockResolvedValue("listener-2"),
+      "proxy_replaced",
+    ],
+    [
+      "another process takes over as it answers",
+      () => answersAfter(() => listenerId.mockResolvedValue("listener-2")),
+      "proxy_replaced",
+    ],
+  ])(
+    "reads a refusal met while %s as the proxy's, once it is up again",
+    async (_what, change, kind) => {
+      const ran = await run(async () => {
+        change();
+        return err("resolver_failed");
+      });
+
+      expect(ran._unsafeUnwrapErr()).toBe(`unavailable: ${kind}`);
+    },
+  );
 
   it("reads a refusal met after the phase it was in ran out as the proxy's", async () => {
     const ran = await run(async ({ startCode }) => {
@@ -88,7 +137,7 @@ describe("withRegisterEgress", () => {
       return err("tests_failed");
     });
 
-    expect(ran._unsafeUnwrapErr()).toContain("credential ran out");
+    expect(ran._unsafeUnwrapErr()).toBe("unavailable: credential_refused");
     expect(store.getEgressRegisterSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
       phase: "register_code",
       registerSessionId: ID,
@@ -99,10 +148,10 @@ describe("withRegisterEgress", () => {
     store.startRegisterCode.mockResolvedValue(false);
 
     const ran = await run(async ({ startCode }) =>
-      (await startCode()).map(() => "code ran").mapErr((detail) => `refused: ${detail}`),
+      (await startCode()).map(() => "code ran").mapErr(({ kind }) => `refused: ${kind}`),
     );
 
-    expect(ran._unsafeUnwrapErr()).toContain("had already ended");
+    expect(ran._unsafeUnwrapErr()).toBe("refused: install_phase_over");
   });
 
   it("ends the session when the checks throw, and lets a failed end stand aside", async () => {
@@ -117,11 +166,20 @@ describe("withRegisterEgress", () => {
     expect((await run(async () => ok("passed")))._unsafeUnwrap()).toBe("passed");
   });
 
+  it.each([
+    ["passed", ok("passed")],
+    ["refused the tip", err("lint_failed")],
+  ])("keeps the outcome of checks that %s when the session had ended", async (_what, outcome) => {
+    store.endRegisterSession.mockResolvedValue(false);
+
+    expect(await run(async () => outcome)).toEqual(outcome);
+  });
+
   it("gives the checks no credential without the proxy, and keeps no session", async () => {
     const ran = await withRegisterEgress(
       undefined,
       TIP,
-      (detail) => detail,
+      ({ kind }) => kind,
       async ({ installGrant, startCode }) =>
         ok([installGrant, (await startCode())._unsafeUnwrap()]),
     );

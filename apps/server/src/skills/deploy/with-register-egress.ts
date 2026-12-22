@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import type { EgressGrant } from "../egress/container-egress.js";
+import type { EgressUnavailable } from "../egress/egress-unavailable.js";
 import { endRegisterSession } from "../egress/end-register-session.js";
 import {
   type RegisterEgressDeps,
@@ -20,7 +21,7 @@ export interface RegisterEgress {
    * Refuses the install's from here on, and resolves to the one of the
    * sessions that run the skill's code. Errs with why it could not.
    */
-  startCode(): Promise<Result<RegisterGrant, string>>;
+  startCode(): Promise<Result<RegisterGrant, EgressUnavailable>>;
 }
 
 /**
@@ -33,7 +34,7 @@ export interface RegisterEgress {
 export async function withRegisterEgress<T, E>(
   deps: RegisterEgressDeps | undefined,
   tip: { skillName: string; tipSha: string },
-  unavailable: (detail: string) => E,
+  unavailable: (why: EgressUnavailable) => E,
   checks: (egress: RegisterEgress) => Promise<Result<T, E>>,
 ): Promise<Result<T, E>> {
   if (deps === undefined) {
@@ -41,7 +42,7 @@ export async function withRegisterEgress<T, E>(
   }
   const started = await startRegisterSession(deps, tip);
   if (started.isErr()) return err(unavailable(started.error));
-  const registerSessionId = started.value;
+  const { registerSessionId, began } = started.value;
   let subject: RegisterEgressSubject = { class: "verify_install", registerSessionId };
   try {
     const checked = await checks({
@@ -55,7 +56,7 @@ export async function withRegisterEgress<T, E>(
       },
     });
     if (checked.isOk()) return checked;
-    const down = await registerEgressDown(deps, subject);
+    const down = await registerEgressDown(deps, began, subject);
     return down === null ? checked : err(unavailable(down));
   } finally {
     await endRegisterSession(deps, registerSessionId);

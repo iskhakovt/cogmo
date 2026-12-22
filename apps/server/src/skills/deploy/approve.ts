@@ -1,6 +1,7 @@
 import { err, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { LockfileSnapshot } from "../deps.js";
+import { describeEgressUnavailable, type EgressUnavailable } from "../egress/egress-unavailable.js";
 import { getMainSha, isAncestor } from "../git-ops.js";
 import type { SkillsRepo } from "../skill-files.js";
 import { readSkillSource } from "../skill-source.js";
@@ -26,7 +27,7 @@ type ApproveLockfileError =
   | LockfileCheckError
   | { kind: "timed_out" }
   /** The egress proxy could not serve the compile. */
-  | { kind: "egress_unavailable"; message: string };
+  | { kind: "egress_unavailable"; why: EgressUnavailable };
 
 /**
  * The lockfile check, answered by its deadline. At the deadline the compile
@@ -64,7 +65,7 @@ function readLockfileByDeadline(
       : withRegisterEgress<LockfileSnapshot | null, ApproveLockfileError>(
           deps.egress,
           { skillName: manifest.name, tipSha: gitSha },
-          (message) => ({ kind: "egress_unavailable", message }),
+          (why) => ({ kind: "egress_unavailable", why }),
           ({ installGrant }) => read(installGrant),
         );
   return Promise.race([checked, timedOut]).finally(() => clearTimeout(timer));
@@ -151,8 +152,8 @@ export async function approveDeploy(
         )
         .with(
           { kind: "egress_unavailable" },
-          ({ message }) =>
-            `registrar_unavailable: index: ${message}; the deploy is still pending, retry the approve`,
+          ({ why }) =>
+            `registrar_unavailable: index: ${describeEgressUnavailable(why)}; the deploy is still pending, retry the approve`,
         )
         .with(
           { kind: P.union("transport_failed", "resolver_failed", "invalid") },

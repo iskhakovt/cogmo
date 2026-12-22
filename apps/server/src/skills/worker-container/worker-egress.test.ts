@@ -301,6 +301,24 @@ describe("a task's credentials", () => {
     expect(logged).not.toContain("");
   });
 
+  it.each(FORMS)("are masked in a line the next task's start cuts in two (%#)", async (form) => {
+    const lines = captureLogLines("debug");
+    const worker = await leased();
+    await worker.invoke(params());
+    // Far enough from its end that each part holds enough of the MAC to be masked.
+    const cut = form.length - 20;
+    stderr.write(`proxy is ${form.slice(0, cut)}`);
+    await new Promise((read) => setImmediate(read));
+    await worker.invoke(params());
+
+    stderr.write(`${form.slice(cut)}, sorry\n`);
+    await vi.waitFor(() => expect(JSON.stringify(lines())).toContain("sorry"));
+
+    const logged = lines().map(({ msg }) => msg);
+    expect(logged).toContain("proxy is [egress credential]");
+    expect(logged).toContain("[egress credential], sorry");
+  });
+
   it("are masked in a failed install's message", async () => {
     populate = { exitCode: 1, stderr: `error: proxy ${INSTALL_PASSWORD} refused` };
     const worker = await leased();

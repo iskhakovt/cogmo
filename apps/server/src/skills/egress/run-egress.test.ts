@@ -28,6 +28,7 @@ describe("createRunEgress", () => {
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
       registerSessions: mock<SkillEgressStore>(),
+      listenerId: async () => null,
       issued,
     });
     const session = egress.open(RUN);
@@ -53,6 +54,7 @@ describe("createRunEgress", () => {
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
       registerSessions: mock<SkillEgressStore>(),
+      listenerId: async () => null,
       issued: new IssuedSecrets(),
     }).open(RUN);
     const [options] = expectDefined(vi.mocked(proxiedCtxHttp).mock.lastCall, "its client");
@@ -68,6 +70,7 @@ describe("createRunEgress", () => {
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
       registerSessions: mock<SkillEgressStore>(),
+      listenerId: async () => null,
       issued: new IssuedSecrets(),
     });
 
