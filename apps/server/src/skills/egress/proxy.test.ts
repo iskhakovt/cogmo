@@ -134,6 +134,8 @@ function answer(request: IncomingMessage, response: import("node:http").ServerRe
       socket?.write("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
       const timer = setInterval(() => socket?.write(Buffer.alloc(16_384, "x")), 1);
       socket?.once("close", () => clearInterval(timer));
+    } else if (path === "/drip") {
+      response.socket?.write("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nsome");
     } else if (path === "/cut") {
       response.writeHead(200, { "content-length": "100" });
       response.write("part", () => response.destroy());
@@ -797,7 +799,39 @@ describe("protocols", () => {
     );
 
     expect(got).toContain("x-cogmo-egress: not_http");
-    expect(rows).toEqual([expect.objectContaining({ refused: "not_http" })]);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        refused: "not_http",
+        origin: `https://upstream.test:${tlsPort}`,
+        path: "/ws",
+      }),
+    ]);
+  });
+
+  it.each([
+    ["request", (host: string) => `GET http://${host}/ HTTP/1.1\r\nhost: ${host}\r\n\r\n`],
+    ["tunnel", (host: string) => `CONNECT ${host} HTTP/1.1\r\nhost: ${host}\r\n\r\n`],
+    ["malformed line", () => "nonsense\r\n\r\n"],
+  ])("resets a response under way when a second %s arrives", async (_name, second) => {
+    const host = `upstream.test:${plainPort}`;
+    const socket = connect(proxy.port, "127.0.0.1", () =>
+      socket.write(
+        `GET http://${host}/drip HTTP/1.1\r\nhost: ${host}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
+      ),
+    );
+    let text = "";
+    let error: string | undefined;
+    socket.on("error", (e: NodeJS.ErrnoException) => {
+      error = e.code;
+    });
+    socket.on("data", (c: Buffer) => {
+      if (text === "") socket.write(second(host));
+      text += c.toString("latin1");
+    });
+    await new Promise((done) => socket.once("close", done));
+
+    expect(error).toBe("ECONNRESET");
+    expect(text.match(/HTTP\/1\.1/g)).toHaveLength(1);
   });
 
   it("drops a connection that pipelines, so no reply lands inside another", async () => {

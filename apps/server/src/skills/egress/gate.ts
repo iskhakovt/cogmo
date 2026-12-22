@@ -96,8 +96,8 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
   Reflect.set(http, "maxHeadersCount", 0);
 
   const open = new Set<Socket>();
-  /** The subject each open tunnel's `CONNECT` was admitted for, by its connection. */
-  const tunnels = new WeakMap<Socket, EgressSubject>();
+  /** What each open tunnel's `CONNECT` was admitted for, by its connection. */
+  const tunnels = new WeakMap<Socket, { subject: EgressSubject; authority: string }>();
   const used = new WeakSet<Duplex>();
   const holders = new Map<string, Set<Socket>>();
   const deadlines = new WeakMap<Socket, NodeJS.Timeout>();
@@ -160,16 +160,24 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
 
   /** Inside a tunnel its `CONNECT` was judged, and a second credential is one too many. */
   const judgedRequest = async (request: IncomingMessage): Promise<Verdict> => {
-    const subject = tunnelOf(request.socket);
-    if (subject === undefined) return judged(request, null);
+    const tunnel = tunnelOf(request.socket);
+    if (tunnel === undefined) return judged(request, null);
     return headerValues(request, "proxy-authorization").length === 0
-      ? { kind: "pass", subject }
+      ? { kind: "pass", subject: tunnel.subject }
       : { kind: "refuse", reason: "credential_missing", subject: null };
   };
 
-  const tunnelOf = (socket: Duplex): EgressSubject | undefined => {
+  const tunnelOf = (socket: Duplex) => {
     const connection = connectionUnder(socket);
     return connection === null ? undefined : tunnels.get(connection);
+  };
+
+  /** What `request` asks for, a path alone being its tunnel's. */
+  const targetOf = (request: IncomingMessage): EgressTarget => {
+    const { method = "", url = "", socket } = request;
+    const tunnel = url.startsWith("/") ? tunnelOf(socket) : undefined;
+    const scheme = socket instanceof TLSSocket ? "https" : "http";
+    return egressTarget(method, tunnel ? `${scheme}://${tunnel.authority}${url}` : url);
   };
 
   /**
@@ -178,7 +186,7 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
    */
   const isFirst = (socket: Duplex): boolean => {
     if (used.has(socket)) {
-      socket.destroy();
+      drop(socket);
       return false;
     }
     used.add(socket);
@@ -208,7 +216,7 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     const host = hostOfAuthority(authority);
     socket.on("error", () => socket.destroy());
     if (used.has(socket) || tunnelOf(socket) !== undefined) {
-      socket.destroy();
+      drop(socket);
       return;
     }
     void judged(request, host ?? "").then((verdict) =>
@@ -219,7 +227,7 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
         .with({ kind: "pass" }, ({ subject }) => {
           const connection = connectionUnder(socket);
           if (connection === null || connection.destroyed) return;
-          tunnels.set(connection, subject);
+          tunnels.set(connection, { subject, authority });
           inner(...args);
         })
         .exhaustive(),
@@ -262,6 +270,11 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     },
   );
 
+  // mockttp writes its `400` straight to the socket, inside a response under way.
+  replaceListeners<[Error, Duplex]>(combined, "clientError", (_inner, _error, socket) => {
+    drop(socket);
+  });
+
   const front = createServer((socket) => {
     open.add(socket);
     socket.on("error", () => socket.destroy());
@@ -299,8 +312,11 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
 
 const TLS_HANDSHAKE = 0x16;
 
-function targetOf(request: IncomingMessage): EgressTarget {
-  return egressTarget(request.method ?? "", request.url ?? "");
+/** Resets the connection under `socket`, so its peer never reads a cut as a complete body. */
+function drop(socket: Duplex): void {
+  const connection = connectionUnder(socket);
+  if (connection !== null && !connection.destroyed) connection.resetAndDestroy();
+  socket.destroy();
 }
 
 function headerValues(request: IncomingMessage, wanted: string): string[] {

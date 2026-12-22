@@ -13,11 +13,19 @@ function serverWith(listeners: ReadonlyArray<string>, fields: object = {}): Mock
     _http2Server: createServer(),
     ...fields,
   });
+  if (listeners.includes("clientError")) combined.on("clientError", () => undefined);
   // A partial of a third-party class whose internals the gate reads by name.
   return { server: combined } as unknown as Mockttp;
 }
 
-const EVENTS = ["connect", "request", "checkContinue", "checkExpectation", "upgrade"];
+const EVENTS = [
+  "connect",
+  "request",
+  "checkContinue",
+  "checkExpectation",
+  "upgrade",
+  "clientError",
+];
 
 const options = (): GateOptions => ({
   port: 0,
