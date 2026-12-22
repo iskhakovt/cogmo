@@ -1,0 +1,1 @@
+Releases run on semantic-release 26, with commit-analyzer 14, release-notes-generator 15, the github plugin 13 and the conventionalcommits preset 10. Release notes link each entry's PR and leave out the other issues its commit body mentions.

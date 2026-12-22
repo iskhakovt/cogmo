@@ -39,18 +39,18 @@ variable "VERSION" {
 // declare these ARGs without defaults. Base-image FROM digests stay literal in
 // each Dockerfile for Dependabot. uv is shared by devbase + skills.
 variable "UV_VERSION" {
-  default = "0.13.12"
+  default = "0.13.15"
 }
 variable "UV_DIGEST" {
-  default = "sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb"
+  default = "sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027"
 }
 // Match package.json packageManager. The digest is ghcr.io/pnpm/pnpm's
 // index for that version.
 variable "PNPM_VERSION" {
-  default = "12.26.0"
+  default = "12.29.0"
 }
 variable "PNPM_DIGEST" {
-  default = "sha256:a786cedd8eb12b4952d107fc1fd803b1f5dbd09bbe6b3ff324bdbabcb582e842"
+  default = "sha256:c1e1c5314d3d41c540c138073b33094f482ebbff3e8b6f80e3ad62157664377c"
 }
 variable "NPM_VERSION" {
   default = "12.2.3"
@@ -59,9 +59,11 @@ variable "NPM_VERSION" {
 // CLI still exits at its `result` with a background command left running
 // (CLAUDE_CODE_DISABLE_BACKGROUND_TASKS); no replay shows that. Tracks the
 // `stable` dist-tag, not `latest`: `latest` and `next` are the same build,
-// so following it puts the sandbox CLI ahead of the stable rollout.
+// so following it puts the sandbox CLI ahead of the stable rollout. It goes
+// ahead of `stable` only for a model the stable build doesn't know: the 5.6
+// models need 2.1.354.
 variable "CLAUDE_CODE_VERSION" {
-  default = "2.1.332"
+  default = "2.1.355"
 }
 
 // Default group builds every image — used by publish.yml on release.

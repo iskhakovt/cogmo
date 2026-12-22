@@ -153,18 +153,20 @@ describe("runPlanSession", () => {
     expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe("failed");
   });
 
-  it("records cli_exit_error for a session the CLI ended in error", async () => {
+  it("records the CLI's error text on the row and returns only the reason", async () => {
     const taskId = await planningTask();
 
     const result = await runPlanSession(
-      deps(backend([{ kind: "complete", exitCode: 2, isError: true }])),
+      deps(
+        backend([{ kind: "complete", exitCode: 2, isError: true, errorText: "no model access" }]),
+      ),
       { taskId, token: TOKEN },
       BOUNDS,
     );
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "cli_exit_error" });
     const row = await tx((trx) => store.getTask(trx, taskId));
-    expect(row?.failureDetail).toBe("claude exit code 2");
+    expect(row?.failureDetail).toBe("claude exit code 2: no model access");
   });
 
   it("writes no plan once the task was cancelled under the session", async () => {
