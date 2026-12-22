@@ -112,10 +112,12 @@ describe("readCronRuns", () => {
   it("doesn't count a run of another workflow that the Schedule was edited to start", async () => {
     const run = await runCronOnce(flow, { ...UNFINISHED, workflowType: "testCronWorkflow" });
     await run.result;
+    // Once the visibility store lists the run as completed, only its type keeps it out.
     await until(async () => {
-      const { status } = await flow.temporal.client.workflow.getHandle(run.workflowId).describe();
-      return status.name === "COMPLETED";
-    }, 10_000);
+      const query = `WorkflowId = "${run.workflowId}" AND ExecutionStatus = "Completed"`;
+      for await (const _ of flow.temporal.client.workflow.list({ query })) return true;
+      return false;
+    }, 15_000);
     expect((await observe("beat-a-b")).lastCompletedAt).toBeNull();
   }, 60_000);
 

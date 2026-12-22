@@ -17,11 +17,11 @@ const FUNCTIONS = [
 
 function connection(options: {
   describe: (scheduleId: string) => Promise<unknown>;
-  completed: Record<string, Date>;
+  completed: Record<string, Date | null>;
 }) {
   const list = vi.fn(async function* ({ query }: { query: string }) {
     const closeTime = options.completed[query];
-    if (closeTime !== undefined) yield { closeTime };
+    if (closeTime !== undefined) yield { workflowId: "run", closeTime: closeTime ?? undefined };
   });
   const withDeadline = vi.fn((_deadline: number, fn: () => Promise<unknown>) => fn());
   const temporal = {
@@ -99,5 +99,16 @@ describe("readCronRuns", () => {
       completed: {},
     });
     await expect(readCronRuns(temporal, FUNCTIONS, 10_000)).rejects.toThrow("unavailable");
+  });
+
+  it("rejects a completed run listed without its close time", async () => {
+    const { temporal } = connection({
+      describe: async () => ({ state: { paused: false }, info: { createdAt: CREATED } }),
+      completed: {
+        'TemporalScheduledById = "cron:ticker" AND WorkflowType = "tickWorkflow" AND ExecutionStatus = "Completed"':
+          null,
+      },
+    });
+    await expect(readCronRuns(temporal, FUNCTIONS, 10_000)).rejects.toThrow("with no time");
   });
 });
