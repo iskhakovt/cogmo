@@ -16,13 +16,11 @@ import { computeBudget, resolveLimits } from "../../llm/models.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
 import type { McpRegistry } from "../../mcp/registry.js";
-import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { openConversation } from "../sessions/open-conversation.js";
 import type { TransportError } from "../transport-error.js";
 import { resolveOwnedConversation, type TransportContext } from "./context.js";
-import { emitCooldownClearedIfAny } from "./cooldown-cleared.js";
 
 export interface CurrentConversation {
   conversationId: string;
@@ -206,7 +204,6 @@ export interface ConversationsNamespace {
 export function createConversations(
   deps: TransportContext & {
     defaultProfileId: string;
-    publisher: EventPublisher;
     /** Where `repair` records a paused turn's resume, and the relay it wakes after the commit. */
     owedEvents: Pick<OwedEventStore, "record">;
     relay: Pick<OwedEventRelay, "wake">;
@@ -222,7 +219,6 @@ export function createConversations(
     transportStore,
     agentStore,
     defaultProfileId,
-    publisher,
     owedEvents,
     relay,
     mcpRegistry,
@@ -400,7 +396,7 @@ export function createConversations(
     },
 
     async setProfile(platformUserHandle, conversationId, profileId) {
-      const txResult = await runInTx(async (tx) => {
+      return runInTx(async (tx) => {
         const identity = await transportStore.resolveUser(tx, channelId, platformUserHandle);
         if (!identity) return err({ code: "identity_rejected" as const });
         const conv = await agentStore.getConversation(tx, conversationId);
@@ -436,20 +432,8 @@ export function createConversations(
         if (conv.cooldownState !== null) {
           await agentStore.clearCooldown(tx, conversationId);
         }
-        // Return the prior cooldown_state so the telemetry emit
-        // outside the tx can compute elapsed time and decide whether
-        // to fire at all. Emitting inside the tx would risk a
-        // phantom event on rollback.
-        return ok({ priorCooldownState: conv.cooldownState });
+        return ok(undefined);
       });
-      if (txResult.isErr()) return err(txResult.error);
-      await emitCooldownClearedIfAny(
-        publisher,
-        txResult.value.priorCooldownState,
-        conversationId,
-        "profile_switch",
-      );
-      return ok(undefined);
     },
 
     async repair(platformUserHandle, conversationId) {
@@ -471,10 +455,10 @@ export function createConversations(
         const resume = await recordTurnResume({ turnStore: agentStore, owedEvents }, tx, {
           conversationId,
         });
-        return ok({ wasCoolingDown, priorCooldownState: conv.cooldownState, resume });
+        return ok({ wasCoolingDown, resume });
       });
       if (txResult.isErr()) return err(txResult.error);
-      const { wasCoolingDown, priorCooldownState, resume } = txResult.value;
+      const { wasCoolingDown, resume } = txResult.value;
       const resumeRequested = match(resume)
         .with({ kind: "requested" }, () => {
           // After the commit; the relay's own period covers a lost wake.
@@ -490,7 +474,6 @@ export function createConversations(
         })
         .with({ kind: "not_paused" }, () => false)
         .exhaustive();
-      await emitCooldownClearedIfAny(publisher, priorCooldownState, conversationId, "user_repair");
       return ok({ wasCoolingDown, resumeRequested });
     },
 

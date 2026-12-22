@@ -76,6 +76,7 @@ beforeAll(async () => {
       ...createTurnReconcileActivities({
         runInTx,
         turnReconcileStore: agentStore,
+        cutoverStore: agentStore,
         // The harness's connection, which exists by the time an activity runs.
         owners: {
           status: (id) => temporalOwnerWorkflows(flow.temporal).status(id),

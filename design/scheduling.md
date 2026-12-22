@@ -270,7 +270,7 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 
 #### Rollout
 
-The slices land on the train before the major is released. Slice 1 moves `scheduled-task-fire` to Temporal, the plan's slice 2 for it ([orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed)). In each, the tick, the event's schema, the owed-event parser and the fire function change together.
+The slices land on the train before the major is released. Slice 1 moves `scheduled-task-fire` to Temporal, the plan's slice 2 for it ([orchestration-temporal.md](orchestration-temporal.md#migration-record-confirmed)). In each, the tick, the event's schema, the owed-event parser and the fire function change together.
 
 | Slice | Content |
 |-|-|

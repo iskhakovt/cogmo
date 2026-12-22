@@ -75,7 +75,6 @@ describe("persistTurn", () => {
     expect(first).toEqual({
       kind: "persisted",
       replyMessageId: expectDefined(owed[0], "owed row").replyMessageId,
-      clearedCooldownEpoch: null,
       owedDeliveryIds: [owed[1]?.id, owed[0]?.id],
       stage: null,
     });

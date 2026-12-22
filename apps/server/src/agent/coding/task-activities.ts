@@ -79,7 +79,6 @@ import { type ReadVerifyHandOffArgs, readVerifyHandOff } from "./verify-outcomes
 import {
   type CommitAndPushArgs,
   commitAndPush,
-  type MarkPushedArgs,
   markPushed,
   type RecordPrOpenedArgs,
   recordPrOpened,
@@ -145,7 +144,7 @@ export interface CodingTaskActivities {
   runPresubmit(args: RunPresubmitArgs): Promise<ActivityOutcome<PresubmitDecision, RunExit>>;
   handBackForFix(args: HandBackForFixArgs): Promise<ActivityOutcome<"handed_off", RunExit>>;
   failPresubmit(args: RunOwner): Promise<ActivityOutcome<never, RunExit>>;
-  markPushed(args: MarkPushedArgs): Promise<ActivityOutcome<"advanced", RunExit>>;
+  markPushed(args: RunOwner): Promise<ActivityOutcome<"advanced", RunExit>>;
   openPullRequest(
     args: OpenPullRequestArgs,
   ): Promise<ActivityOutcome<{ prNumber: number }, RunExit>>;
@@ -281,10 +280,7 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
     failPresubmit: recordingActivity("failPresubmit", recording, (args) =>
       failPresubmit(deps, args),
     ),
-    markPushed: resultActivity(
-      (args: MarkPushedArgs) => markPushed(deps, args),
-      RUN_EXIT_DISPOSITIONS,
-    ),
+    markPushed: resultActivity((args: RunOwner) => markPushed(deps, args), RUN_EXIT_DISPOSITIONS),
     openPullRequest: recordingActivity("openPullRequest", recording, (args) =>
       heartbeating((signal) => openPullRequest(deps, args, signal)),
     ),

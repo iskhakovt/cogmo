@@ -3,7 +3,6 @@ import type { z } from "zod";
 import { turnFailureKind } from "../store/schema.js";
 import type { ProviderFailureKind } from "./provider-failure.js";
 import {
-  conversationDegradedEventId,
   type FailTurnVerdict,
   TurnFailKindSchema,
   TurnProviderFailureSchema,
@@ -49,13 +48,12 @@ describe("the turn activities' kinds", () => {
     >();
   });
 
-  it("key a turn's Fail, a report's Fail and a degraded reply by their durable ids", () => {
+  it("key a turn's Fail and a report's Fail by their durable ids", () => {
     expect(turnFailedWriteKey("handle-message:turn-wake-r")).toBe(
       "turn-failed:handle-message:turn-wake-r",
     );
     expect(turnReportWriteKey("handle-message:turn-wake-r")).toBe(
       "failed:handle-message:turn-wake-r",
     );
-    expect(conversationDegradedEventId("t-1")).toBe("conversation-degraded-t-1");
   });
 });

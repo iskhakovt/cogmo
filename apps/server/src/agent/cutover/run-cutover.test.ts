@@ -3,11 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { BootstrapLock } from "../../db/bootstrap-lock.js";
 import { fakeRunInTx } from "../../test/factories.js";
-import type { Cutover, CutoverStore } from "../store/index.js";
+import type { CurrentCutover, CutoverStore } from "../store/index.js";
 import type { Handover } from "./handover.js";
 import { type RearmStep, runCutover } from "./run-cutover.js";
 
 const CUTOVER_AT = new Date("2026-12-08T12:00:00Z");
+/** The namespace the boot is connected to. */
+const N = "namespace-1";
 
 /** The bootstrap lock's contract: holders run one at a time, in arrival order. */
 function serialLock(): BootstrapLock {
@@ -22,12 +24,18 @@ function serialLock(): BootstrapLock {
   };
 }
 
-/** A store holding one row, with the keyed insert's and the conditional UPDATE's semantics. */
-function rowStore(stop: Date | null) {
-  const state: { row: Cutover | null } = { row: null };
+/** A store holding `row` or none, with the keyed insert's and the conditional UPDATE's semantics. */
+function rowStore(stop: Date | null, row: CurrentCutover | null = null) {
+  const state: { row: CurrentCutover | null } = { row };
   const store = mock<CutoverStore>();
-  store.insertOrReadCutover.mockImplementation(async () => {
-    state.row ??= { id: "cutover-1", status: "rearming", createdAt: CUTOVER_AT };
+  store.insertOrReadCutover.mockImplementation(async (_tx, namespaceId) => {
+    state.row ??= {
+      id: "cutover-1",
+      kind: "inngest_to_temporal",
+      status: "rearming",
+      namespaceId,
+      createdAt: CUTOVER_AT,
+    };
     return { ...state.row };
   });
   store.findCutoverStop.mockResolvedValue(stop);
@@ -66,12 +74,13 @@ describe("runCutover", () => {
 
     const outcome = await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: () => [first, second] },
+      { namespaceId: N, steps: () => [first, second] },
     );
 
     expect(outcome).toEqual(
       ok({
         kind: "rearmed",
+        cutoverKind: "inngest_to_temporal",
         rearmed: [
           { step: "first", count: 2 },
           { step: "second", count: 0 },
@@ -79,10 +88,7 @@ describe("runCutover", () => {
       }),
     );
     expect(state.row?.status).toBe("done");
-    expect(store.insertOrReadCutover).toHaveBeenCalledWith(
-      expect.anything(),
-      "inngest_to_temporal",
-    );
+    expect(store.insertOrReadCutover).toHaveBeenCalledWith(expect.anything(), N);
     expect(store.findCutoverStop).toHaveBeenCalledWith(expect.anything(), CUTOVER_AT);
     expect(first.rearm).toHaveBeenCalledWith(handed(stop));
     expect(second.rearm).toHaveBeenCalledWith(handed(stop));
@@ -94,7 +100,7 @@ describe("runCutover", () => {
 
     await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: () => [only] },
+      { namespaceId: N, steps: () => [only] },
     );
 
     expect(only.rearm).toHaveBeenCalledWith(handed(null));
@@ -103,12 +109,15 @@ describe("runCutover", () => {
   it("re-arms nothing on a boot that reads done", async () => {
     const { store } = rowStore(null);
     const lock = serialLock();
-    await runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [] });
+    await runCutover(
+      { bootstrapLock: lock, runInTx: fakeRunInTx, store },
+      { namespaceId: N, steps: () => [] },
+    );
     const again = step("again", 0);
 
     const outcome = await runCutover(
       { bootstrapLock: lock, runInTx: fakeRunInTx, store },
-      { steps: () => [again] },
+      { namespaceId: N, steps: () => [again] },
     );
 
     expect(outcome).toEqual(ok({ kind: "already_done" }));
@@ -122,13 +131,23 @@ describe("runCutover", () => {
     const shared = step("shared", 3);
 
     const outcomes = await Promise.all([
-      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [shared] }),
-      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [shared] }),
+      runCutover(
+        { bootstrapLock: lock, runInTx: fakeRunInTx, store },
+        { namespaceId: N, steps: () => [shared] },
+      ),
+      runCutover(
+        { bootstrapLock: lock, runInTx: fakeRunInTx, store },
+        { namespaceId: N, steps: () => [shared] },
+      ),
     ]);
 
     expect(shared.rearm).toHaveBeenCalledTimes(1);
     expect(outcomes).toEqual([
-      ok({ kind: "rearmed", rearmed: [{ step: "shared", count: 3 }] }),
+      ok({
+        kind: "rearmed",
+        cutoverKind: "inngest_to_temporal",
+        rearmed: [{ step: "shared", count: 3 }],
+      }),
       ok({ kind: "already_done" }),
     ]);
   });
@@ -144,17 +163,26 @@ describe("runCutover", () => {
     } satisfies RearmStep;
 
     await expect(
-      runCutover({ bootstrapLock: lock, runInTx: fakeRunInTx, store }, { steps: () => [failing] }),
+      runCutover(
+        { bootstrapLock: lock, runInTx: fakeRunInTx, store },
+        { namespaceId: N, steps: () => [failing] },
+      ),
     ).rejects.toThrow("temporal unreachable");
     expect(state.row?.status).toBe("rearming");
 
     const retry = step("flaky", 2);
     const outcome = await runCutover(
       { bootstrapLock: lock, runInTx: fakeRunInTx, store },
-      { steps: () => [retry] },
+      { namespaceId: N, steps: () => [retry] },
     );
 
-    expect(outcome).toEqual(ok({ kind: "rearmed", rearmed: [{ step: "flaky", count: 2 }] }));
+    expect(outcome).toEqual(
+      ok({
+        kind: "rearmed",
+        cutoverKind: "inngest_to_temporal",
+        rearmed: [{ step: "flaky", count: 2 }],
+      }),
+    );
     expect(state.row?.status).toBe("done");
   });
 
@@ -169,7 +197,7 @@ describe("runCutover", () => {
 
     const outcome = await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: () => [refused, later] },
+      { namespaceId: N, steps: () => [refused, later] },
     );
 
     expect(outcome).toEqual(err({ kind: "rearm_refused", step: "refused", error }));
@@ -190,7 +218,7 @@ describe("runCutover", () => {
 
     const outcome = await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
-      { steps: () => [raced] },
+      { namespaceId: N, steps: () => [raced] },
     );
 
     expect(outcome).toEqual(err({ kind: "completed_elsewhere", status: "done" }));
@@ -204,6 +232,7 @@ describe("runCutover", () => {
     const outcome = await runCutover(
       { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
       {
+        namespaceId: N,
         steps: (fence) => [
           {
             name: "raced",
@@ -222,4 +251,60 @@ describe("runCutover", () => {
     expect(later.rearm).not.toHaveBeenCalled();
     expect(store.completeCutover).not.toHaveBeenCalled();
   });
+
+  it("re-arms a rebuild over the day before it, whatever was written since the loss", async () => {
+    const { store, state } = rowStore(new Date("2026-12-08T11:30:00Z"), {
+      id: "cutover-2",
+      kind: "temporal_rebuild",
+      status: "rearming",
+      namespaceId: N,
+      createdAt: CUTOVER_AT,
+    });
+    const only = step("only", 1);
+
+    const outcome = await runCutover(
+      { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
+      { namespaceId: N, steps: () => [only] },
+    );
+
+    expect(only.rearm).toHaveBeenCalledWith({
+      id: "cutover-2",
+      createdAt: CUTOVER_AT,
+      reach: { kind: "last_day" },
+    });
+    expect(outcome).toEqual(
+      ok({
+        kind: "rearmed",
+        cutoverKind: "temporal_rebuild",
+        rearmed: [{ step: "only", count: 1 }],
+      }),
+    );
+    expect(state.row?.status).toBe("done");
+  });
+
+  it.each(["rearming", "done"] as const)(
+    "refuses a namespace the %s row doesn't name, running no step and moving nothing",
+    async (status) => {
+      const { store, state } = rowStore(null, {
+        id: "cutover-1",
+        kind: "inngest_to_temporal",
+        status,
+        namespaceId: "namespace-0",
+        createdAt: CUTOVER_AT,
+      });
+      const only = step("only", 1);
+
+      const outcome = await runCutover(
+        { bootstrapLock: serialLock(), runInTx: fakeRunInTx, store },
+        { namespaceId: N, steps: () => [only] },
+      );
+
+      expect(outcome).toEqual(
+        err({ kind: "other_namespace", handedTo: "namespace-0", connectedTo: N }),
+      );
+      expect(only.rearm).not.toHaveBeenCalled();
+      expect(store.completeCutover).not.toHaveBeenCalled();
+      expect(state.row?.status).toBe(status);
+    },
+  );
 });

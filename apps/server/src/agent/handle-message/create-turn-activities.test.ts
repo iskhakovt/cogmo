@@ -218,10 +218,7 @@ describe("createTurnActivities", () => {
     assertKind(persisted, "persisted");
     expect(persisted.owedDeliveryIds).toHaveLength(1);
     // A replay of the committed Complete still owes the rows its attempt wrote.
-    expect(record(await a.persistTurn({ turnId, targets, streamed: [] }))).toEqual({
-      ...persisted,
-      clearedCooldownEpoch: null,
-    });
+    expect(record(await a.persistTurn({ turnId, targets, streamed: [] }))).toEqual(persisted);
 
     const [deliveryId] = persisted.owedDeliveryIds;
     expect(

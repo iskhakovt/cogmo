@@ -13,7 +13,7 @@ This boundary also enables future permission tuning — e.g. restricting a third
 Contract pseudocode — return types shown as `Promise<T>` for readability. Actual return semantics vary by method:
 
 - **Result-based** (`Promise<Result<T, TransportError>>`): `createConversation`, `resumeConversation`, `emit`, and all admin mutators (`conversations.{list, getCurrent, setAlias, setProfile}`, `profiles.{list, create, update, delete}`).
-- **Raw values** (no Result wrapper): `senders.admits` (`boolean`), `resolveSession` (`Session | null`), `closeSession` (`void`), `extendSession` (`void`), `uploadAttachment` (`string`), `models.list` (`string[]`).
+- **Raw values** (no Result wrapper): `senders.admits` (`boolean`), `resolveSession` (`Session | null`), `closeSession` and `closeActiveSession` (their outcomes), `uploadAttachment` (`string`), `models.list` (`string[]`).
 
 Adapter authors should not assume uniform Result behavior — check the interface for each method.
 
@@ -26,18 +26,16 @@ interface Transport {
   resolveSession(platformAddress: string): Promise<Session | null>;
   createConversation(platformAddress: string, platformUserHandle: string, opts: {
     isPrivate: boolean;
-    receive?: "none" | "routed" | "all";  // default: "routed". Non-private: only "routed" allowed.
-    expiresAt?: Date;
-    profileId?: string;
+    supersede?: boolean;       // open a fresh conversation over the address's active session; without it, join that session
+    profileId?: string;        // with supersede only
   }): Promise<Session>;
   resumeConversation(
     platformAddress: string,
     platformUserHandle: string,
     target: { alias: string } | { conversationId: string },
-    opts?: { receive?: "none" | "routed" | "all"; expiresAt?: Date },
   ): Promise<Session>;  // rejects if !isPrivate or user mismatch
-  closeSession(sessionId: string): Promise<void>;
-  extendSession(sessionId: string, expiresAt: Date): Promise<void>;
+  closeSession(sessionId: string): Promise<CloseSessionOutcome>;
+  closeActiveSession(platformAddress: string): Promise<CloseActiveSessionOutcome>;
 
   // Inbound (hot path — top-level)
   emit(sessionId: string, content: InboundContent, platformTs: Date): Promise<void>;
@@ -112,11 +110,13 @@ Identity resolution is internal — the adapter passes `platformUserHandle`, the
 
 ### Session management
 
-- `resolveSession` — find the active session for a platform address (not closed, not expired)
+- `resolveSession` — find the active session for a platform address
 - `createConversation` — resolve identity, create conversation, insert session row. Rejects if identity resolution fails (e.g. `mapped` mode, unknown handle).
 - `resumeConversation` — link a platform address to an existing conversation by alias or conversationId. Rejects if the conversation is non-private or the user doesn't own it. Used by `/resume` (alias) and Web UI sidebar (conversationId).
-- `closeSession` — set `status = 'closed'`, stops delivery. Used by `/new`.
-- `extendSession` — bump `expiresAt` for TTL-managed sessions (heartbeat).
+- `closeSession` — set `status = 'closed'`, stops delivery.
+- `closeActiveSession` — the same for the address's active session. Used by `/end`.
+
+A session's `receive` mode is the channel's, set when its transport is built: `all` for the web UI, `routed` elsewhere.
 
 ### Conversation admin
 
@@ -165,15 +165,13 @@ transport.emit(session.id, content)
 
 **`/new` command:**
 ```
-transport.closeSession(currentSession.id)
-session = transport.createConversation(address, userHandle, { isPrivate: true })
+session = transport.createConversation(address, userHandle, { isPrivate: true, supersede: true })
 // respond with confirmation
 ```
 
 **`/new coder` (with profile):**
 ```typescript
-transport.closeSession(currentSession.id)
-session = transport.createConversation(address, userHandle, { isPrivate: true, profileId })
+session = transport.createConversation(address, userHandle, { isPrivate: true, supersede: true, profileId })
 ```
 
 **`/profile list`:**
@@ -213,9 +211,9 @@ session = transport.resumeConversation(address, userHandle, { alias: "work" })
 
 **Web UI — view conversation:**
 ```typescript
-session = transport.resumeConversation(tabId, userHandle, { conversationId }, { receive: "all", expiresAt: now + TTL })
-// heartbeat loop:
-transport.extendSession(session.id, now + TTL)
+session = transport.resumeConversation(tabId, userHandle, { conversationId })
+// when the stream disconnects:
+transport.closeSession(session.id)
 ```
 
 ## Web UI Delivery `[confirmed]`
@@ -224,7 +222,7 @@ SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel A
 
 The turn's activities and the SSE handler share the process: the `WebUiAdapter` is a `StreamingAdapter` that writes each stream event to the open responses it holds in memory ([web-ui.md](../web-ui.md)). Zero additional infra.
 
-On reconnect, `EventSource` auto-sends `Last-Event-ID`. The replay of missed events from the DB is not built: a tab that lost its stream mid-turn shows the finished turn from history on reload.
+Frames carry no event id, and the replay of missed events from the DB is not built: a tab that lost its stream mid-turn shows the finished turn from history on reload.
 
 Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem).
 

@@ -4,7 +4,7 @@ import { mock } from "vitest-mock-extended";
 import type { OwedEventRelay } from "../../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../../temporal/store/index.js";
 import { fakeRunInTx } from "../../../test/factories.js";
-import type { TurnReconcileStore } from "../../store/index.js";
+import type { CutoverStore, TurnReconcileStore } from "../../store/index.js";
 import { createTurnReconcileActivities } from "./create-turn-reconcile-activities.js";
 import type { OwnerWorkflows } from "./owner-workflows.js";
 
@@ -18,6 +18,7 @@ function activities(failTurn: Parameters<typeof createTurnReconcileActivities>[0
   return createTurnReconcileActivities({
     runInTx: fakeRunInTx,
     turnReconcileStore: mock<TurnReconcileStore>(),
+    cutoverStore: mock<CutoverStore>(),
     owners: mock<OwnerWorkflows>(),
     now: () => new Date(),
     owedEvents: mock<OwedEventStore>(),

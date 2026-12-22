@@ -9,10 +9,6 @@ import {
   type ExecStreamingHandle,
   execFailureError,
 } from "../../sandbox/index.js";
-import {
-  buildCodingTaskVerifyCompleteEvent,
-  codingTaskVerifyComplete,
-} from "../../temporal/events.js";
 import { expectOk } from "../../test/assertions.js";
 import {
   fakeExecHandle,
@@ -304,46 +300,6 @@ describe("runVerifyStreaming", () => {
       timeoutSeconds: 60,
     });
     expect(result.output).toBe("one\ntwo\nthree\n");
-  });
-
-  it("records durationMs as a non-negative number", async () => {
-    const container = fakeContainer({
-      stdoutChunks: ["x"],
-      exitDelayMs: 20,
-      exitCode: 0,
-    });
-    const result = await verified({
-      container,
-      verifyCommand: "true",
-      timeoutSeconds: 60,
-    });
-    expect(result.durationMs).toBeGreaterThanOrEqual(0);
-  });
-
-  it("keeps durationMs a valid verify-complete payload when the wall clock steps back", async () => {
-    const wallClock = vi.spyOn(Date, "now");
-    wallClock.mockReturnValueOnce(1_000_000_000_000).mockReturnValue(1_000_000_000_000 - 3_600_000);
-    try {
-      const result = await verified({
-        container: fakeContainer({ stdoutChunks: ["x"], exitDelayMs: 5, exitCode: 0 }),
-        verifyCommand: "true",
-        timeoutSeconds: 60,
-      });
-      expect(Number.isInteger(result.durationMs)).toBe(true);
-      expect(result.durationMs).toBeGreaterThanOrEqual(0);
-      const event = buildCodingTaskVerifyCompleteEvent(
-        {
-          taskId: "task-1",
-          ok: result.ok,
-          exitCode: result.exitCode,
-          durationMs: result.durationMs,
-        },
-        0,
-      );
-      expect(codingTaskVerifyComplete.schema.safeParse(event.data).success).toBe(true);
-    } finally {
-      wallClock.mockRestore();
-    }
   });
   describe("under an abort signal", () => {
     /** A suite that prints `working` and runs until its exec settles. */

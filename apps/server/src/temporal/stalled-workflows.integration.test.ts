@@ -6,16 +6,13 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { msToTs } from "@temporalio/common/lib/time";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CheckReading, LivenessCheck } from "../liveness/check.js";
 import {
   STALLED_WORKFLOWS_CHECK_BOUNDS,
   stalledWorkflowsCheck,
 } from "../liveness/stalled-workflows-check.js";
-import { logger } from "../logger.js";
-import { fileTemporal } from "../test/worker-temporal.js";
-import { connectTemporal } from "./client.js";
+import { createNamespace } from "../test/temporal-namespace.js";
 import { FLOW_CAPS } from "./flow/dispatcher.js";
 import { readStalledWorkflows } from "./stalled-workflows.js";
 import { type FlowHarness, startFlowHarness, until, wait } from "./test/harness.js";
@@ -23,34 +20,8 @@ import { type FlowHarness, startFlowHarness, until, wait } from "./test/harness.
 const namespace = `stalled-${randomUUID()}`;
 let flow: FlowHarness;
 
-/** Register the file's namespace and wait until the server answers for it. */
-async function createNamespace(): Promise<void> {
-  const temporal = await connectTemporal({
-    address: fileTemporal().address,
-    namespace,
-    tls: null,
-    logger,
-  });
-  try {
-    await temporal.connection.workflowService.registerNamespace({
-      namespace,
-      workflowExecutionRetentionPeriod: msToTs("1 day"),
-    });
-    await until(
-      () =>
-        temporal.client.workflow.count().then(
-          () => true,
-          () => false,
-        ),
-      30_000,
-    );
-  } finally {
-    await temporal.close();
-  }
-}
-
 beforeAll(async () => {
-  await createNamespace();
+  await createNamespace(namespace);
   flow = await startFlowHarness([], FLOW_CAPS, { namespace });
 });
 
