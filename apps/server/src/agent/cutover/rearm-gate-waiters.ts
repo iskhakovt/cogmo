@@ -1,26 +1,26 @@
-import { err, ok, type Result } from "neverthrow";
-import type { Transactor } from "../../db/index.js";
+import { ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
-import type { DispatchError, Dispatcher } from "../../temporal/flow/dispatcher.js";
-import { gatePendingEvent } from "../pipeline/gate-functions.js";
+import type { DispatchError } from "../../temporal/flow/dispatcher.js";
+import {
+  type StartNextGateWaiterDeps,
+  startNextGateWaiter,
+} from "../pipeline/start-next-gate-waiter.js";
 import type { PipelineRunStore } from "../pipeline/store/index.js";
 import type { CutoverBounds } from "./run-cutover.js";
 
-export interface RearmGateWaitersDeps {
-  runInTx: Transactor;
-  runStore: Pick<PipelineRunStore, "listRunsParkedAtGate">;
-  /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
-  dispatcher: Pick<Dispatcher, "startRun">;
+export interface RearmGateWaitersDeps extends StartNextGateWaiterDeps {
+  runStore: StartNextGateWaiterDeps["runStore"] & Pick<PipelineRunStore, "listRunsParkedAtGate">;
 }
 
 /**
- * The gate waiter's re-arm: for every run parked at `waiting_gate` before the
- * cutover row, the waiter of the gate it is parked on, with the gate's full
- * timeout and reminder count from its pinned definition. Started directly as
- * `pipeline-gate-waiter:<gateKey>` with the event the stage runner emits:
- * emitting it would post the gate's keyboard again. A rerun lands on the same
- * run id, which the server refuses as a duplicate.
- * Resolves to the number of waiters started.
+ * The gate waiter's re-arm: moves every run parked at `waiting_gate` before
+ * the cutover row from waiter 0, which the migration wrote, to waiter 1, whose
+ * owed `pipeline/gate.pending` the relay publishes once the boot starts it.
+ * That waiter runs the gate's full timeout and reminder count, and no second
+ * keyboard is posted. A run past waiter 0, or no longer on the gate it was
+ * listed at, is left alone, so a re-arm run twice starts one waiter.
+ * Resolves to the number of waiters owed.
  */
 export async function rearmGateWaiters(
   deps: RearmGateWaitersDeps,
@@ -29,28 +29,25 @@ export async function rearmGateWaiters(
   const parked = await deps.runInTx((tx) =>
     deps.runStore.listRunsParkedAtGate(tx, { createdBefore: bounds.cutoverAt }),
   );
-  let started = 0;
-  for (const { run, definition } of parked) {
-    const stage = definition.compiled.stages.find((s) => s.id === run.currentStage);
-    if (stage?.kind !== "gate" || stage.gate === undefined) {
-      // The stage runner parks only on a gate stage with its configuration.
-      logger.error(
-        { runId: run.id, stageId: run.currentStage },
-        "cutover: a run parked at waiting_gate is not on a gate stage of its definition",
-      );
-      continue;
-    }
-    const { name, id, data } = gatePendingEvent({
+  let rearmed = 0;
+  for (const { run } of parked) {
+    const next = await startNextGateWaiter(deps, {
       runId: run.id,
-      conversationId: run.conversationId,
-      pipelineName: definition.name,
-      stageId: stage.id,
+      stageIndex: run.stageIndex,
       iteration: run.iteration,
-      gate: stage.gate,
+      waiter: 0,
     });
-    const result = await deps.dispatcher.startRun("pipeline-gate-waiter", { name, id, data });
-    if (result.isErr()) return err(result.error);
-    started++;
+    rearmed += match(next)
+      .with({ kind: "moved" }, () => 1)
+      .with({ kind: "superseded" }, ({ waiter }) => {
+        logger.info({ runId: run.id, waiter }, "cutover: gate already re-armed");
+        return 0;
+      })
+      .with({ kind: "gate_moved" }, { kind: "not_parked" }, { kind: "not_found" }, ({ kind }) => {
+        logger.info({ runId: run.id, outcome: kind }, "cutover: run left its gate");
+        return 0;
+      })
+      .exhaustive();
   }
-  return ok(started);
+  return ok(rearmed);
 }

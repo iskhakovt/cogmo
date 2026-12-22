@@ -57,6 +57,8 @@ export interface FlowHarness {
 export interface FlowHarnessOptions {
   /** Domain activities the worker registers beside the test handlers'. */
   activities?: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
+  /** Where the worker and its workflows log, in place of the process's logger. */
+  logger?: typeof logger;
 }
 
 const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
@@ -67,6 +69,7 @@ export async function startFlowHarness(
   options: FlowHarnessOptions = {},
 ): Promise<FlowHarness> {
   const { address, namespace, taskQueue } = fileTemporal();
+  const workerLogger = options.logger ?? logger;
   const temporal = await connectTemporal({ address, namespace, tls: null, logger });
   const dispatcher = createDispatcher({
     client: temporal.client.workflow,
@@ -130,7 +133,7 @@ export async function startFlowHarness(
       logger,
     }),
     shutdownGraceTime: "1s",
-    logger,
+    logger: workerLogger,
     sinks: {
       hold: {
         closing: {
@@ -193,6 +196,16 @@ export async function recordHistory(
     new URL(`../../../test/fixtures/temporal/${name}.history.json`, import.meta.url),
     `${json}\n`,
   );
+}
+
+/** A history as text, every payload's bytes decoded, so content in any payload shows. */
+export function readableHistory(history: Parameters<typeof historyToJSON>[0]): string {
+  const decoded: unknown = JSON.parse(historyToJSON(history), (key, value: unknown) =>
+    key === "data" && typeof value === "string"
+      ? Buffer.from(value, "base64").toString("utf8")
+      : value,
+  );
+  return JSON.stringify(decoded);
 }
 
 /** Poll `predicate` every 25 ms until it holds, failing after `timeoutMs`. */

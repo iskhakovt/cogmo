@@ -11,6 +11,7 @@ import {
   parseSkillsDeployCallback,
   SKILLS_DEPLOY_CALLBACK_REGEX,
 } from "../../../skills/skills-keyboard.js";
+import { loggableSendError } from "../../send-error.js";
 import type { Transport } from "../../transport.js";
 import {
   handlePipelineGateCallback,
@@ -54,7 +55,7 @@ async function editTappedMessage(edit: () => Promise<unknown>, what: string): Pr
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "";
     if (!msg.includes("message is not modified")) {
-      logger.warn({ err }, `telegram: failed to ${what}`);
+      logger.warn({ err: loggableSendError(err) }, `telegram: failed to ${what}`);
     }
   }
 }
@@ -128,7 +129,8 @@ export function registerCallbackQueries(bot: Bot, transport: Transport): void {
     await answerTap(ctx, outcome.toast);
   });
 
-  // Pipeline gate keyboard: Approve / Cancel — callback_data = "pipe:<runId>:<action>:<token>"
+  // Pipeline gate keyboard: Approve / Cancel — callback_data = "pipe2:<runId>:<action>:<token>",
+  // or "pipe:" on a keyboard whose token names its stage by slug
   bot.callbackQuery(PIPELINE_GATE_CALLBACK_REGEX, async (ctx) => {
     const data = ctx.callbackQuery?.data;
     const fromId = ctx.from?.id;

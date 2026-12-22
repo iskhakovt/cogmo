@@ -19,8 +19,8 @@ import { z } from "zod";
 /** Stable slug for stage ids and pipeline names — run state keys off these. */
 const SLUG_REGEX = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-/** Longest stage id or pipeline name. `pipeline/gate.pending` enforces the same bound. */
-export const MAX_SLUG_LENGTH = 64;
+/** Longest stage id or pipeline name. */
+const MAX_SLUG_LENGTH = 64;
 
 /** Most reminders a gate may declare. `pipeline/gate.pending` enforces the same bound. */
 export const MAX_GATE_REMINDERS = 10;

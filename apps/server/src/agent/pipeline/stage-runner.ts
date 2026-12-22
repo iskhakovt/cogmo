@@ -16,6 +16,11 @@
  * longer matches the run — a duplicate, or one the run has moved past — is
  * skipped.
  *
+ * A committed park outlives its job: the park is guarded on the delivery's
+ * cursor, and a job's failure fails only a run still `running` there. A park
+ * whose `pipeline/gate.pending` was lost is recovered by `cogmo pipeline
+ * resume`.
+ *
  * A transition step re-run after its own commit reads `stale` with the run's
  * cursor. When that is where the step would have put the run, it sends the
  * follow-up anyway; the event is deduped on the run cursor.
@@ -34,6 +39,7 @@ import {
 } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
+import type { AgentStore } from "../store/index.js";
 import { createTurnStepRunner } from "../turn-step-runner.js";
 import { gatePendingEvent } from "./gate-functions.js";
 import { notifyAfterRetries } from "./notify.js";
@@ -76,6 +82,8 @@ export interface PipelineStageRunnerDeps {
     PipelineRunStore,
     "getRunWithDefinition" | "parkAtGate" | "advanceStage" | "completeRun" | "failRunAt"
   >;
+  /** Reads the turn that started a run, whose conversation the first stage waits on. */
+  turnStore: Pick<AgentStore, "getTurn">;
   deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
   /** What the function's emits go through. */
   publisher: EventPublisher;
@@ -95,22 +103,22 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       // A run owns its conversation, so the shared key also runs one stage of
       // a run at a time.
       concurrency: conversationTurnConcurrency,
-      // Retries exhausted (or non-retriable): a run still on this stage cannot
-      // advance past it, so it fails rather than sitting `running` with nothing
-      // scheduled. A run that has moved on — the advance committed and only
-      // the emit failed — is left where it is. The detail carries the error
+      // Retries exhausted (or non-retriable): a run still `running` on this
+      // stage cannot advance past it, so it fails rather than sitting there with
+      // nothing scheduled. A run that has parked or moved on — the transition
+      // committed and only the emit failed — is left where it is. The detail carries the error
       // class only — messages can hold query text or payloads, and the full
       // error is in the log.
       onFailure: async ({ event, error, step }) => {
-        const { runId, stageId, iteration } = event.data.event.data;
+        const { runId, stageIndex, iteration } = event.data.event.data;
         const durable = fromStepTools(step, deps.publisher);
-        const log = logger.child({ component: "pipeline.stage-runner", runId, stageId });
+        const log = logger.child({ component: "pipeline.stage-runner", runId, stageIndex });
         log.error({ err: error }, "pipeline stage failed after retries");
         const failed = await durable.run<FailRunStepResult>("fail-run", () =>
           deps.runInTx((tx) =>
             deps.runStore.failRunAt(
               tx,
-              { runId, stageId, iteration },
+              { runId, stageIndex, iteration },
               { reason: "stage_error", detail: error.name },
             ),
           ),
@@ -122,8 +130,8 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
               "notify-failure",
               deps.deliveryRouter,
               f.conversationId,
-              `❌ The pipeline run failed at stage "${stageId}" and has stopped.`,
-              { runId, stageId },
+              `❌ The pipeline run failed at stage "${f.stageId}" and has stopped.`,
+              { runId, stageIndex },
             ),
           )
           .with({ kind: P.union("stale", "already_terminal") }, (f) => {
@@ -136,26 +144,35 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       },
     },
     async ({ event, step, runId: inngestRunId }) => {
-      const { runId, stageId, iteration } = event.data;
+      const { runId, stageIndex, iteration } = event.data;
       const durable = fromStepTools(step, deps.publisher);
       const log = logger.child({
         component: "pipeline.stage-runner",
         runId,
-        stageId,
+        stageIndex,
         inngestRunId,
       });
 
       const snapshot = await durable.run("load-run", async () => {
-        const loaded = await deps.runInTx((tx) => deps.runStore.getRunWithDefinition(tx, runId));
+        const { loaded, origin } = await deps.runInTx(async (tx) => {
+          const found = await deps.runStore.getRunWithDefinition(tx, runId);
+          const originTurnId = found?.run.originTurnId ?? null;
+          return {
+            loaded: found,
+            origin:
+              originTurnId === null ? undefined : await deps.turnStore.getTurn(tx, originTurnId),
+          };
+        });
         if (!loaded) return { found: false as const };
         return {
           found: true as const,
           status: loaded.run.status,
-          currentStage: loaded.run.currentStage,
+          stageIndex: loaded.run.stageIndex,
           iteration: loaded.run.iteration,
           conversationId: loaded.run.conversationId,
           stageOutputs: loaded.run.stageOutputs,
           compiled: loaded.definition.compiled,
+          originConversationId: origin?.conversationId ?? null,
         };
       });
       if (!snapshot.found) {
@@ -164,11 +181,11 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       }
       if (
         snapshot.status !== "running" ||
-        snapshot.currentStage !== stageId ||
+        snapshot.stageIndex !== stageIndex ||
         snapshot.iteration !== iteration
       ) {
         log.info(
-          { runStatus: snapshot.status, runStage: snapshot.currentStage },
+          { runStatus: snapshot.status, runStageIndex: snapshot.stageIndex },
           "stage delivery no longer matches the run cursor — skipping",
         );
         return { status: "skipped" as const, reason: "stale" as const };
@@ -178,23 +195,24 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       const definition = PipelineDefinitionSchema.parse(snapshot.compiled);
       const stageOutputs = StageOutputsSchema.parse(snapshot.stageOutputs);
       const { conversationId } = snapshot;
-      const index = definition.stages.findIndex((s) => s.id === stageId);
-      const stage = definition.stages[index];
-      const next = definition.stages[index + 1];
+      const stage = definition.stages[stageIndex];
+      const next = definition.stages[stageIndex + 1];
 
       const failRun = async (failure: PipelineRunFailure) => {
         const failed = await durable.run<FailRunStepResult>("fail-run", () =>
-          deps.runInTx((tx) => deps.runStore.failRunAt(tx, { runId, stageId, iteration }, failure)),
+          deps.runInTx((tx) =>
+            deps.runStore.failRunAt(tx, { runId, stageIndex, iteration }, failure),
+          ),
         );
         return match(failed)
-          .with({ kind: P.union("failed", "already_failed") }, async () => {
+          .with({ kind: P.union("failed", "already_failed") }, async (f) => {
             await notifyAfterRetries(
               durable,
               "notify-failure",
               deps.deliveryRouter,
               conversationId,
-              `❌ Pipeline "${definition.name}" failed at stage "${stageId}": ${describePipelineRunFailure(failure)}`,
-              { runId, stageId },
+              `❌ Pipeline "${definition.name}" failed at stage "${f.stageId}": ${describePipelineRunFailure(failure)}`,
+              { runId, stageIndex },
             );
             return { status: "failed" as const, failure };
           })
@@ -212,13 +230,14 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       if (stage === undefined) {
         return failRun({ reason: "unknown_stage", detail: null });
       }
+      const here = { id: stage.id, index: stageIndex };
 
       // A run started from chat: its first stage would otherwise stream into
       // the same chat while the starting turn's reply is still streaming.
       // Bounded — if that turn's `response/ready` has already gone by, or
       // never comes, the stage starts after the timeout anyway.
-      const origin = event.data.originConversationId;
-      if (origin !== undefined && index === 0) {
+      const origin = snapshot.originConversationId;
+      if (origin !== null && stageIndex === 0) {
         await durable.waitForEvent("wait-for-origin-turn", {
           event: responseReady,
           timeout: "30s",
@@ -234,16 +253,16 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
         const gate = stage.gate;
         if (gate === undefined) {
           // The compiler's validation pass requires `gate` on gate stages.
-          throw new NonRetriableError(`gate stage "${stageId}" has no gate configuration`);
+          throw new NonRetriableError(`stage ${stageIndex} is a gate with no gate configuration`);
         }
         const parked = await durable.run("park-on-gate", () =>
-          deps.runInTx((tx) => deps.runStore.parkAtGate(tx, runId)),
+          deps.runInTx((tx) => deps.runStore.parkAtGate(tx, { runId, stageIndex, iteration })),
         );
         if (parked.kind !== "transitioned") {
           const alreadyParkedHere =
             parked.kind === "stale" &&
             parked.status === "waiting_gate" &&
-            parked.currentStage === stageId &&
+            parked.stageIndex === stageIndex &&
             parked.iteration === iteration;
           if (!alreadyParkedHere) {
             return { status: "skipped" as const, reason: "stale" as const };
@@ -254,9 +273,9 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
           gatePendingEvent({
             runId,
             conversationId,
-            pipelineName: definition.name,
-            stageId,
+            stageIndex,
             iteration,
+            waiter: 0,
             gate,
           }),
         );
@@ -268,7 +287,7 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       const outcome = await deps.executeAgenticStage(
         {
           runId,
-          stageId,
+          stageId: stage.id,
           iteration,
           conversationId,
           definition,
@@ -285,12 +304,12 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       const moved = await durable.run("advance-run", () =>
         deps.runInTx((tx) =>
           next === undefined
-            ? deps.runStore.completeRun(tx, { runId, fromStage: stageId, output: artifact })
+            ? deps.runStore.completeRun(tx, { runId, from: here, output: artifact })
             : deps.runStore.advanceStage(tx, {
                 runId,
-                fromStage: stageId,
+                from: here,
                 output: artifact,
-                toStage: next.id,
+                to: { id: next.id, index: stageIndex + 1 },
               }),
         ),
       );
@@ -299,8 +318,8 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
           moved.kind === "stale" &&
           moved.iteration === iteration &&
           (next === undefined
-            ? moved.status === "completed" && moved.currentStage === stageId
-            : moved.status === "running" && moved.currentStage === next.id);
+            ? moved.status === "completed" && moved.stageIndex === stageIndex
+            : moved.status === "running" && moved.stageIndex === stageIndex + 1);
         if (!alreadyMoved) {
           return { status: "skipped" as const, reason: "stale" as const };
         }
@@ -309,7 +328,12 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
       if (next !== undefined) {
         await durable.sendEvent(
           "emit-next-stage",
-          buildPipelineStageDueEvent({ runId, conversationId, stageId: next.id, iteration }),
+          buildPipelineStageDueEvent({
+            runId,
+            conversationId,
+            stageIndex: stageIndex + 1,
+            iteration,
+          }),
         );
         return { status: "advanced" as const, nextStage: next.id };
       }
@@ -320,7 +344,7 @@ export function createPipelineStageRunner(deps: PipelineStageRunnerDeps) {
         deps.deliveryRouter,
         conversationId,
         `✅ Pipeline "${definition.name}" completed.`,
-        { runId, stageId },
+        { runId, stageIndex },
       );
       return { status: "completed" as const };
     },

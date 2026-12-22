@@ -175,12 +175,13 @@ describe("start_pipeline", () => {
     const result = await startPipelineTool.handler(
       { name: "issue-to-pr" },
       serviceWith(pipelines),
-      toolCallContext("turn-7:iter-1:0"),
+      { ...toolCallContext("turn-7:iter-1:0"), turnId: "turn-7" },
     );
 
     expect(pipelines.start).toHaveBeenCalledWith({
       name: "issue-to-pr",
       idempotencyKey: "start_pipeline:turn-7:iter-1:0",
+      originTurnId: "turn-7",
     });
     expect(JSON.parse(result._unsafeUnwrap())).toMatchObject({
       ok: true,
@@ -201,7 +202,7 @@ describe("start_pipeline", () => {
 
     await startPipelineTool.handler({ name: "issue-to-pr" }, serviceWith(pipelines));
 
-    expect(pipelines.start).toHaveBeenCalledWith({ name: "issue-to-pr" });
+    expect(pipelines.start).toHaveBeenCalledWith({ name: "issue-to-pr", originTurnId: null });
   });
 
   it("starts nothing once the call's signal has aborted", async () => {

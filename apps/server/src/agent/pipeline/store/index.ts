@@ -2,13 +2,14 @@ import { and, asc, count, desc, eq, getTableColumns, lt, max, sql } from "drizzl
 import { single } from "../../../db/helpers.js";
 import type { Transaction } from "../../../db/index.js";
 import type { PipelineRunCancellation, PipelineRunFailure } from "../run-failure.js";
-import type { GateResolution, StageArtifact, StageOutputs } from "../run-types.js";
+import type { GateResolution, StageArtifact, StageCheckpoint, StageOutputs } from "../run-types.js";
 import type { PipelineDefinition } from "../types.js";
 import {
   pipelineDefinitions,
   type pipelineRunFailureReason,
   type pipelineRunStatus,
   pipelineRuns,
+  type stagePhase,
 } from "./schema.js";
 
 export interface PipelineDefinitionRow {
@@ -246,6 +247,7 @@ export class DrizzlePipelineStore implements PipelineStore {
 // → TypeScript union).
 export type PipelineRunStatus = (typeof pipelineRunStatus.enumValues)[number];
 type PipelineRunFailureReason = (typeof pipelineRunFailureReason.enumValues)[number];
+type StagePhase = (typeof stagePhase.enumValues)[number];
 
 const TERMINAL_RUN_STATUSES: ReadonlyArray<PipelineRunStatus> = [
   "completed",
@@ -258,13 +260,29 @@ export function isTerminalPipelineRunStatus(status: PipelineRunStatus): boolean 
   return TERMINAL_RUN_STATUSES.includes(status);
 }
 
+/** The current gate waiter's generation of a run parked at `waiting_gate`, or null. */
+export function parkedGateWaiter(
+  run: Pick<PipelineRunRow, "status" | "stageCheckpoint">,
+): number | null {
+  return run.status === "waiting_gate" && run.stageCheckpoint?.kind === "gate"
+    ? run.stageCheckpoint.waiter
+    : null;
+}
+
 export interface PipelineRunRow {
   id: string;
   definitionId: string;
   conversationId: string;
   status: PipelineRunStatus;
   currentStage: string;
+  /** `currentStage`'s position in the pinned definition. */
+  stageIndex: number;
   iteration: number;
+  /** The turn whose `start_pipeline` call opened the run; null for one opened outside a turn. */
+  originTurnId: string | null;
+  /** The stage execution's status at the cursor, and what that phase carries. */
+  stagePhase: StagePhase;
+  stageCheckpoint: StageCheckpoint | null;
   stageOutputs: StageOutputs;
   failureReason: PipelineRunFailureReason | null;
   failureDetail: string | null;
@@ -287,7 +305,7 @@ export interface PipelineRunWithDefinition {
  */
 interface RunCursor {
   status: PipelineRunStatus;
-  currentStage: string;
+  stageIndex: number;
   iteration: number;
 }
 
@@ -300,9 +318,40 @@ type RunAdvance = { kind: "advanced" } | ({ kind: "stale" } & RunCursor) | { kin
 /** The stage execution a `pipeline/stage.due` delivery names. */
 export interface StageCursor {
   runId: string;
-  stageId: string;
+  stageIndex: number;
   iteration: number;
 }
+
+/** One waiter of the gate at a stage execution's cursor. */
+export interface GateWaiterCursor extends StageCursor {
+  waiter: number;
+}
+
+/** One stage of a pinned definition: its slug and its position. */
+export interface StagePosition {
+  id: string;
+  index: number;
+}
+
+/** What opens a run, on `stage` of its definition. */
+export interface OpenRunParams {
+  definitionId: string;
+  conversationId: string;
+  stage: StagePosition;
+  originTurnId: string | null;
+}
+
+/**
+ * Result of moving a parked run to its next gate waiter. `superseded`: the run
+ * is parked at the gate the caller named, on another waiter. `gate_moved`: it
+ * is parked at another gate.
+ */
+export type NextGateWaiter =
+  | { kind: "moved"; waiter: number }
+  | { kind: "superseded"; waiter: number }
+  | { kind: "gate_moved"; stageIndex: number; iteration: number }
+  | { kind: "not_parked"; status: PipelineRunStatus }
+  | { kind: "not_found" };
 
 /**
  * Result of failing a run from a stage execution. `already_failed` is the
@@ -310,8 +359,8 @@ export interface StageCursor {
  * is `failed` with the same reason, cursor unmoved.
  */
 export type StageFailure =
-  | { kind: "failed"; conversationId: string }
-  | { kind: "already_failed"; conversationId: string }
+  | { kind: "failed"; conversationId: string; stageId: string }
+  | { kind: "already_failed"; conversationId: string; stageId: string }
   | ({ kind: "stale" } & RunCursor)
   | { kind: "not_found" };
 
@@ -322,11 +371,8 @@ export type StageFailure =
  * vs. the orchestrator).
  */
 export interface PipelineRunStore {
-  /** Open a new run at `running`, iteration 0, no outputs, on `currentStage`. */
-  createRun(
-    tx: Transaction,
-    params: { definitionId: string; conversationId: string; currentStage: string },
-  ): Promise<PipelineRunRow>;
+  /** Open a new run at `running`, iteration 0, phase `none`, no outputs, on `stage`. */
+  createRun(tx: Transaction, params: OpenRunParams): Promise<PipelineRunRow>;
 
   /**
    * {@link createRun} keyed on the durable tool call that requested it. A
@@ -337,12 +383,7 @@ export interface PipelineRunStore {
    */
   insertOrRecoverRun(
     tx: Transaction,
-    params: {
-      definitionId: string;
-      conversationId: string;
-      currentStage: string;
-      idempotencyKey: string;
-    },
+    params: OpenRunParams & { idempotencyKey: string },
   ): Promise<{ kind: "new" | "recovered"; row: PipelineRunRow }>;
 
   getRun(tx: Transaction, id: string): Promise<PipelineRunRow | undefined>;
@@ -367,39 +408,47 @@ export interface PipelineRunStore {
   ): Promise<PipelineRunWithDefinition[]>;
 
   /**
-   * Park the run on the gate stage it sits on: `running` → `waiting_gate`.
-   * Conditional on `running`, so a duplicate delivery is a no-op `stale`.
+   * Park the run on the gate stage at `cursor`: `running` → `waiting_gate`,
+   * phase `gate` at waiter 0. Conditional on `running` at `cursor`, so a
+   * duplicate delivery, or one the run has moved past, is a no-op `stale`.
    */
-  parkAtGate(tx: Transaction, id: string): Promise<RunTransition>;
+  parkAtGate(tx: Transaction, cursor: StageCursor): Promise<RunTransition>;
+
+  /**
+   * Move a run parked at `waiting_gate` on the gate and waiter `from` names to
+   * that gate's next waiter. Whoever moves it owes that waiter's
+   * `pipeline/gate.pending` in the same transaction.
+   */
+  nextGateWaiter(tx: Transaction, from: GateWaiterCursor): Promise<NextGateWaiter>;
 
   /**
    * Claim the gate a run is parked on for one resolution: flip
-   * `waiting_gate → running` and record `claim` as the run's gate resolution,
-   * under the same row lock. A run that isn't parked is `stale` and keeps
-   * whatever claim it already carries.
+   * `waiting_gate → running`, record `claim` as the run's gate resolution and
+   * clear the phase and its checkpoint, in one statement under the row lock. A
+   * run that isn't parked is `stale` and keeps whatever claim it already
+   * carries.
    */
   claimGate(tx: Transaction, id: string, claim: GateResolution): Promise<RunTransition>;
 
   /**
-   * Record `output` for `fromStage` (when the stage declares one) and move
-   * `current_stage` to `toStage`, status back to `running`. Conditional on
-   * the row sitting at `fromStage` — a retried persist that already advanced
-   * returns `stale`.
+   * Record `output` for the stage `from` (when it declares one) and move the
+   * cursor to `to`, status `running`. Conditional on the row sitting at
+   * `from` — a retried persist that already advanced returns `stale`.
    */
   advanceStage(
     tx: Transaction,
     params: {
       runId: string;
-      fromStage: string;
+      from: StagePosition;
       output: StageArtifact | null;
-      toStage: string;
+      to: StagePosition;
     },
   ): Promise<RunAdvance>;
 
   /** Record the final stage's `output` and mark the run `completed`. */
   completeRun(
     tx: Transaction,
-    params: { runId: string; fromStage: string; output: StageArtifact | null },
+    params: { runId: string; from: StagePosition; output: StageArtifact | null },
   ): Promise<RunAdvance>;
 
   /**
@@ -417,10 +466,11 @@ export interface PipelineRunStore {
   >;
 
   /**
-   * {@link failRun} from a stage execution: fails the run only while its
-   * cursor still points at `cursor`'s stage and iteration, so a delivery the
-   * run has moved past cannot fail it. A run already `failed` there with the
-   * same reason is this execution's own earlier commit (`already_failed`).
+   * {@link failRun} from a stage execution: fails the run only while it is
+   * `running` at `cursor`, so a delivery the run has moved past cannot fail
+   * it, and a run the execution parked outlives it. A run already `failed`
+   * there with the same reason is this execution's own earlier commit
+   * (`already_failed`).
    */
   failRunAt(
     tx: Transaction,
@@ -440,47 +490,52 @@ export interface PipelineRunStore {
   >;
 }
 
+/** The columns a run opens with. */
+function newRun(params: OpenRunParams) {
+  return {
+    definitionId: params.definitionId,
+    conversationId: params.conversationId,
+    status: "running" as const,
+    currentStage: params.stage.id,
+    stageIndex: params.stage.index,
+    iteration: 0,
+    originTurnId: params.originTurnId,
+    stagePhase: "none" as const,
+    stageOutputs: {},
+  };
+}
+
+function cursorOf({ status, stageIndex, iteration }: RunCursor): RunCursor {
+  return { status, stageIndex, iteration };
+}
+
+function isAt(
+  row: Pick<RunCursor, "stageIndex" | "iteration">,
+  cursor: Pick<StageCursor, "stageIndex" | "iteration">,
+): boolean {
+  return row.stageIndex === cursor.stageIndex && row.iteration === cursor.iteration;
+}
+
+function gateCheckpoint(
+  { stageIndex, iteration }: Pick<RunCursor, "stageIndex" | "iteration">,
+  waiter: number,
+): StageCheckpoint {
+  return { kind: "gate", stageIndex, iteration, waiter };
+}
+
 export class DrizzlePipelineRunStore implements PipelineRunStore {
-  async createRun(
-    tx: Transaction,
-    params: { definitionId: string; conversationId: string; currentStage: string },
-  ): Promise<PipelineRunRow> {
-    return single(
-      await tx
-        .insert(pipelineRuns)
-        .values({
-          definitionId: params.definitionId,
-          conversationId: params.conversationId,
-          status: "running",
-          currentStage: params.currentStage,
-          iteration: 0,
-          stageOutputs: {},
-        })
-        .returning(),
-    );
+  async createRun(tx: Transaction, params: OpenRunParams): Promise<PipelineRunRow> {
+    return single(await tx.insert(pipelineRuns).values(newRun(params)).returning());
   }
 
   async insertOrRecoverRun(
     tx: Transaction,
-    params: {
-      definitionId: string;
-      conversationId: string;
-      currentStage: string;
-      idempotencyKey: string;
-    },
+    params: OpenRunParams & { idempotencyKey: string },
   ): Promise<{ kind: "new" | "recovered"; row: PipelineRunRow }> {
     // Keyed insert: see `.agents/rules/inngest.md`.
     const rows = await tx
       .insert(pipelineRuns)
-      .values({
-        definitionId: params.definitionId,
-        conversationId: params.conversationId,
-        status: "running",
-        currentStage: params.currentStage,
-        iteration: 0,
-        stageOutputs: {},
-        idempotencyKey: params.idempotencyKey,
-      })
+      .values({ ...newRun(params), idempotencyKey: params.idempotencyKey })
       .onConflictDoUpdate({
         target: pipelineRuns.idempotencyKey,
         set: { idempotencyKey: params.idempotencyKey },
@@ -534,94 +589,109 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
       .orderBy(asc(pipelineRuns.createdAt), asc(pipelineRuns.id));
   }
 
-  async parkAtGate(tx: Transaction, id: string): Promise<RunTransition> {
-    return this.#transition(tx, id, "running", { status: "waiting_gate" });
+  async parkAtGate(tx: Transaction, cursor: StageCursor): Promise<RunTransition> {
+    const row = await this.#lockCursor(tx, cursor.runId);
+    if (!row) return { kind: "not_found" as const };
+    if (row.status !== "running" || !isAt(row, cursor)) {
+      return { kind: "stale" as const, ...cursorOf(row) };
+    }
+    await tx
+      .update(pipelineRuns)
+      .set({ status: "waiting_gate", stagePhase: "gate", stageCheckpoint: gateCheckpoint(row, 0) })
+      .where(eq(pipelineRuns.id, cursor.runId));
+    return { kind: "transitioned" as const };
+  }
+
+  async nextGateWaiter(tx: Transaction, from: GateWaiterCursor): Promise<NextGateWaiter> {
+    const row = await this.#lockCursor(tx, from.runId);
+    if (!row) return { kind: "not_found" as const };
+    const current = parkedGateWaiter(row);
+    if (current === null) return { kind: "not_parked" as const, status: row.status };
+    if (!isAt(row, from)) {
+      const { stageIndex, iteration } = row;
+      return { kind: "gate_moved" as const, stageIndex, iteration };
+    }
+    if (current !== from.waiter) return { kind: "superseded" as const, waiter: current };
+    const waiter = current + 1;
+    await tx
+      .update(pipelineRuns)
+      .set({ stageCheckpoint: gateCheckpoint(row, waiter) })
+      .where(eq(pipelineRuns.id, from.runId));
+    return { kind: "moved" as const, waiter };
   }
 
   async claimGate(tx: Transaction, id: string, claim: GateResolution): Promise<RunTransition> {
-    return this.#transition(tx, id, "waiting_gate", { status: "running", gateResolution: claim });
+    const row = await this.#lockCursor(tx, id);
+    if (!row) return { kind: "not_found" as const };
+    if (row.status !== "waiting_gate") return { kind: "stale" as const, ...cursorOf(row) };
+    // The CHECK holds per statement and admits no `running` row in phase
+    // `gate`, so the flip and the reset are one UPDATE.
+    await tx
+      .update(pipelineRuns)
+      .set({ status: "running", gateResolution: claim, stagePhase: "none", stageCheckpoint: null })
+      .where(eq(pipelineRuns.id, id));
+    return { kind: "transitioned" as const };
   }
 
-  async #transition(
-    tx: Transaction,
-    id: string,
-    from: "running" | "waiting_gate",
-    set: { status: PipelineRunStatus; gateResolution?: GateResolution },
-  ): Promise<RunTransition> {
-    // `.for("update")` row-locks, so two flips of one run serialize: the
-    // second raises `40001` once the first commits, and reads the first's
-    // status when the transactor retries it.
+  /**
+   * Row-lock a run and read what the gate transitions guard on. The lock makes
+   * two transitions of one run serialize: the second raises `40001` once the
+   * first commits, and reads the first's state when the transactor retries it.
+   */
+  async #lockCursor(tx: Transaction, id: string) {
     const rows = await tx
       .select({
         status: pipelineRuns.status,
-        currentStage: pipelineRuns.currentStage,
+        stageIndex: pipelineRuns.stageIndex,
         iteration: pipelineRuns.iteration,
+        stageCheckpoint: pipelineRuns.stageCheckpoint,
       })
       .from(pipelineRuns)
       .where(eq(pipelineRuns.id, id))
       .limit(1)
       .for("update");
-    const row = rows[0];
-    if (!row) return { kind: "not_found" as const };
-    if (row.status !== from) {
-      return {
-        kind: "stale" as const,
-        status: row.status,
-        currentStage: row.currentStage,
-        iteration: row.iteration,
-      };
-    }
-    await tx.update(pipelineRuns).set(set).where(eq(pipelineRuns.id, id));
-    return { kind: "transitioned" as const };
+    return rows[0];
   }
 
   async advanceStage(
     tx: Transaction,
     params: {
       runId: string;
-      fromStage: string;
+      from: StagePosition;
       output: StageArtifact | null;
-      toStage: string;
+      to: StagePosition;
     },
   ): Promise<RunAdvance> {
-    return this.#recordAndMove(tx, params.runId, params.fromStage, params.output, {
-      currentStage: params.toStage,
-      status: "running",
-    });
+    return this.#recordAndMove(tx, params, { to: params.to, status: "running" });
   }
 
   async completeRun(
     tx: Transaction,
-    params: { runId: string; fromStage: string; output: StageArtifact | null },
+    params: { runId: string; from: StagePosition; output: StageArtifact | null },
   ): Promise<RunAdvance> {
-    // `current_stage` stays on the final stage — the run is terminal, so the
-    // cursor's only remaining job is to point at what produced the result.
-    return this.#recordAndMove(tx, params.runId, params.fromStage, params.output, {
-      currentStage: params.fromStage,
-      status: "completed",
-    });
+    // The cursor stays on the final stage — the run is terminal, so its only
+    // remaining job is to point at what produced the result.
+    return this.#recordAndMove(tx, params, { to: params.from, status: "completed" });
   }
 
   /**
    * Shared read-merge-write for `advanceStage` / `completeRun`. `.for("update")`
    * row-locks so a duplicate delivery for the same run serializes; the
-   * `running` and `current_stage === fromStage` guards make a retried persist
-   * idempotent. `running` matters twice over: the terminal paths leave
-   * `current_stage` untouched, so a stage.due replay after a cancel/fail
-   * would otherwise match `fromStage` and resurrect the run, and a run parked
-   * at `waiting_gate` on `fromStage` leaves only through a gate claim.
+   * `running` and `stage_index` guards make a retried persist idempotent.
+   * `running` matters twice over: the terminal paths leave the cursor
+   * untouched, so a stage.due replay after a cancel/fail would otherwise match
+   * `from` and resurrect the run, and a run parked at `waiting_gate` on `from`
+   * leaves only through a gate claim.
    */
   async #recordAndMove(
     tx: Transaction,
-    runId: string,
-    fromStage: string,
-    output: StageArtifact | null,
-    move: { currentStage: string; status: PipelineRunStatus },
+    { runId, from, output }: { runId: string; from: StagePosition; output: StageArtifact | null },
+    move: { to: StagePosition; status: PipelineRunStatus },
   ): Promise<RunAdvance> {
     const rows = await tx
       .select({
         status: pipelineRuns.status,
-        currentStage: pipelineRuns.currentStage,
+        stageIndex: pipelineRuns.stageIndex,
         iteration: pipelineRuns.iteration,
         stageOutputs: pipelineRuns.stageOutputs,
       })
@@ -635,19 +705,19 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
     // this guard must also match `iteration`, or a replayed stage.due for
     // (stageA, iter 0) could re-fire against a run that legitimately looped
     // back to (stageA, iter 1). Sufficient now: iteration is invariantly 0.
-    if (row.status !== "running" || row.currentStage !== fromStage) {
-      return {
-        kind: "stale" as const,
-        status: row.status,
-        currentStage: row.currentStage,
-        iteration: row.iteration,
-      };
+    if (row.status !== "running" || row.stageIndex !== from.index) {
+      return { kind: "stale" as const, ...cursorOf(row) };
     }
     const stageOutputs =
-      output === null ? row.stageOutputs : { ...row.stageOutputs, [fromStage]: output };
+      output === null ? row.stageOutputs : { ...row.stageOutputs, [from.id]: output };
     await tx
       .update(pipelineRuns)
-      .set({ stageOutputs, currentStage: move.currentStage, status: move.status })
+      .set({
+        stageOutputs,
+        currentStage: move.to.id,
+        stageIndex: move.to.index,
+        status: move.status,
+      })
       .where(eq(pipelineRuns.id, runId));
     return { kind: "advanced" as const };
   }
@@ -671,20 +741,14 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
   ): Promise<StageFailure> {
     const row = await this.#lockForEnd(tx, cursor.runId);
     if (!row) return { kind: "not_found" as const };
-    const atCursor = row.currentStage === cursor.stageId && row.iteration === cursor.iteration;
+    const atCursor = isAt(row, cursor);
+    const run = { conversationId: row.conversationId, stageId: row.currentStage };
     if (atCursor && row.status === "failed" && row.failureReason === failure.reason) {
-      return { kind: "already_failed" as const, conversationId: row.conversationId };
+      return { kind: "already_failed" as const, ...run };
     }
-    if (!atCursor || isTerminalPipelineRunStatus(row.status)) {
-      return {
-        kind: "stale" as const,
-        status: row.status,
-        currentStage: row.currentStage,
-        iteration: row.iteration,
-      };
-    }
+    if (!atCursor || row.status !== "running") return { kind: "stale" as const, ...cursorOf(row) };
     await this.#end(tx, cursor.runId, "failed", failure);
-    return { kind: "failed" as const, conversationId: row.conversationId };
+    return { kind: "failed" as const, ...run };
   }
 
   async cancelRunIfActive(
@@ -737,6 +801,7 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
       .select({
         status: pipelineRuns.status,
         currentStage: pipelineRuns.currentStage,
+        stageIndex: pipelineRuns.stageIndex,
         iteration: pipelineRuns.iteration,
         failureReason: pipelineRuns.failureReason,
         conversationId: pipelineRuns.conversationId,

@@ -28,7 +28,6 @@ import {
   WorkflowUpdateStage,
 } from "@temporalio/client";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
-import { historyToJSON } from "@temporalio/common/proto-utils";
 import { err, ok, type Result } from "neverthrow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
@@ -39,6 +38,7 @@ import { laneStateQuery } from "../temporal/flow/messages.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
 import {
   type FlowHarness,
+  readableHistory,
   recordHistory,
   startFlowHarness,
   until,
@@ -708,16 +708,6 @@ async function runScripted(s: Script, workflowType: string): Promise<Ran> {
     result,
     calls: calls.get(conversationId) ?? [],
   };
-}
-
-/** A history as text, every payload's bytes decoded, so content in any payload shows. */
-function readable(history: Parameters<typeof historyToJSON>[0]): string {
-  const decoded: unknown = JSON.parse(historyToJSON(history), (key, value: unknown) =>
-    key === "data" && typeof value === "string"
-      ? Buffer.from(value, "base64").toString("utf8")
-      : value,
-  );
-  return JSON.stringify(decoded);
 }
 
 function names(ran: { calls: Call[] }): string[] {
@@ -1788,7 +1778,7 @@ describe("turnWorkflow: history", () => {
     expect(paused.result).toMatchObject({ status: "completed" });
     for (const ran of [tooled, failed, paused]) {
       const history = await flow.temporal.client.workflow.getHandle(ran.workflowId).fetchHistory();
-      const text = readable(history);
+      const text = readableHistory(history);
       expect(text).toContain(ran.conversationId);
       expect(text).not.toContain(MARKER);
     }
@@ -1975,7 +1965,7 @@ describe("turnWorkflow: controls", () => {
     expect((await started.ended).result).toEqual({ status: "failed", kind: "operator" });
     expect((await updatesIn(started.workflowId)).requests).toEqual([abandon]);
     const history = await started.handle.fetchHistory();
-    expect(readable(history)).not.toContain(MARKER);
+    expect(readableHistory(history)).not.toContain(MARKER);
   });
 
   it("refuses a valid request under an update id outside the senders' formats, and no history holds the id", async () => {
@@ -1995,7 +1985,7 @@ describe("turnWorkflow: controls", () => {
     expect(await control(started, abandon, randomUUID())).toEqual(answered({ kind: "abandoned" }));
     expect((await started.ended).result).toEqual({ status: "failed", kind: "operator" });
     const history = await started.handle.fetchHistory();
-    expect(readable(history)).not.toContain(MARKER);
+    expect(readableHistory(history)).not.toContain(MARKER);
   });
 
   it("resends a resume of the generation the turn is pausing at, and resumes the turn once it is paused", async () => {
@@ -2069,7 +2059,7 @@ describe("turnWorkflow: controls", () => {
     const history = await flow.temporal.client.workflow
       .getHandle(started.workflowId)
       .fetchHistory();
-    expect(readable(history)).not.toContain(MARKER);
+    expect(readableHistory(history)).not.toContain(MARKER);
     await recordHistory(flow, "turn-abandoned", started.workflowId, null);
   });
 
@@ -2314,7 +2304,7 @@ describe("turnWorkflow: the interrupt", () => {
       kind: "done",
       outcome: "interrupted",
     });
-    expect(readable(await started.handle.fetchHistory())).not.toContain(MARKER);
+    expect(readableHistory(await started.handle.fetchHistory())).not.toContain(MARKER);
     await recordHistory(flow, "turn-interrupted", started.workflowId, null);
   });
 

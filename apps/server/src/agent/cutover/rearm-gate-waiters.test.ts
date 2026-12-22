@@ -1,235 +1,170 @@
-import { err, ok } from "neverthrow";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mock } from "vitest-mock-extended";
-import type { Transactor } from "../../db/index.js";
-import type { Dispatcher } from "../../temporal/flow/dispatcher.js";
-import { expectOk } from "../../test/assertions.js";
-import { fakeRunInTx } from "../../test/factories.js";
-import { createTestDatabase } from "../../test/pglite.js";
+import { ok } from "neverthrow";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Database, Transactor } from "../../db/index.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { seedConversation } from "../../test/agent-store-fixtures.js";
+import { assertKind } from "../../test/assertions.js";
+import { losingFirstRace } from "../../test/lost-race.js";
+import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { captureLogLines } from "../../test/telegram/harness.js";
+import { resolveGate } from "../pipeline/resolve-gate.js";
+import { resumePipelineRun } from "../pipeline/resume-run.js";
 import {
   DrizzlePipelineRunStore,
   DrizzlePipelineStore,
-  type PipelineRunStore,
-  type PipelineRunWithDefinition,
+  type StagePosition,
 } from "../pipeline/store/index.js";
-import { validPipelineDefinition } from "../pipeline/test-fixtures.js";
-import type { Stage } from "../pipeline/types.js";
-import { DrizzleAgentStore } from "../store/index.js";
+import { GATHER, PLAN_GATE, passToShipGate, twoGateDefinition } from "../pipeline/test-fixtures.js";
 import { rearmGateWaiters } from "./rearm-gate-waiters.js";
 
-const cutoverAt = new Date("2026-12-08T12:00:00Z");
-const bounds = { stop: new Date("2026-12-08T11:30:00Z"), cutoverAt };
+let db: Database;
+let tx: Transactor;
+let close: () => Promise<void>;
+const runStore = new DrizzlePipelineRunStore();
+const owedEvents = new DrizzleOwedEventStore();
+const deps = () => ({ runInTx: tx, runStore, owedEvents });
 
-const remindGate: Stage = {
-  id: "approve",
-  kind: "gate",
-  instructions: "Approve the plan?",
-  gate: { timeout: "2h", onTimeout: { kind: "remind", maxReminders: 3, finalAction: "abort" } },
-};
+/** A cutover row written after every run here, by a release that wrote nothing first. */
+const AFTER = { stop: null, cutoverAt: new Date("2999-01-01T00:00:00Z") };
 
-function parked(
-  runId: string,
-  stages: Stage[],
-  currentStage = "approve",
-): PipelineRunWithDefinition {
-  return {
-    run: {
-      id: runId,
-      definitionId: "def-1",
-      conversationId: `conv-${runId}`,
-      status: "waiting_gate",
-      currentStage,
-      iteration: 0,
-      stageOutputs: {},
-      failureReason: null,
-      failureDetail: null,
-      gateResolution: null,
-      idempotencyKey: null,
-      createdAt: new Date("2026-12-08T09:00:00Z"),
-    },
-    definition: {
-      id: "def-1",
-      userId: "user-1",
+beforeAll(async () => {
+  ({ db, tx, close } = await createTestDatabase());
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await truncateAll(db);
+});
+afterAll(async () => {
+  await close();
+});
+
+/** Opens runs of one pipeline on one conversation. */
+async function runOpener() {
+  const { userId, conversationId } = await seedConversation(tx);
+  const definition = await tx((trx) =>
+    new DrizzlePipelineStore().insertDefinition(trx, {
+      userId,
       name: "issue-to-pr",
-      version: 1,
       sourceText: "source",
-      compiled: { name: "issue-to-pr", trigger: { kind: "command", phrase: "go" }, stages },
-      active: true,
-      createdAt: new Date("2026-12-08T08:00:00Z"),
-    },
+      compiled: twoGateDefinition(),
+    }),
+  );
+  const open = (stage: StagePosition) =>
+    tx((trx) =>
+      runStore.createRun(trx, {
+        definitionId: definition.id,
+        conversationId,
+        stage,
+        originTurnId: null,
+      }),
+    );
+  /** Parked at waiter 0, as the migration leaves an earlier release's run. */
+  const parked = async () => {
+    const run = await open(PLAN_GATE);
+    await tx((trx) =>
+      runStore.parkAtGate(trx, { runId: run.id, stageIndex: PLAN_GATE.index, iteration: 0 }),
+    );
+    return run;
   };
+  return { open, parked };
 }
 
-function setup(runs: PipelineRunWithDefinition[]) {
-  const runStore = mock<Pick<PipelineRunStore, "listRunsParkedAtGate">>();
-  runStore.listRunsParkedAtGate.mockResolvedValue(runs);
-  const dispatcher = mock<Pick<Dispatcher, "startRun">>();
-  dispatcher.startRun.mockResolvedValue(ok(undefined));
-  return { deps: { runInTx: fakeRunInTx, runStore, dispatcher }, runStore, dispatcher };
+async function owed() {
+  const rows = await tx((trx) => owedEvents.listDue(trx, { afterId: null, limit: 100 }));
+  return rows.map((due) => {
+    assertKind(due, "parsed");
+    return due.row;
+  });
 }
+
+const pendingId = (runId: string, waiter: number) =>
+  `pipeline-gate-pending-${runId}:1:0:w${waiter}`;
 
 describe("rearmGateWaiters", () => {
-  it("reads the runs parked at a gate before the cutover row", async () => {
-    const { deps, runStore } = setup([]);
+  it("moves each parked run to waiter 1, owing its waiter the full timeout and reminders", async () => {
+    const { open, parked } = await runOpener();
+    const first = await parked();
+    const second = await parked();
+    await open(GATHER);
 
-    expect(await rearmGateWaiters(deps, bounds)).toEqual(ok(0));
-    expect(runStore.listRunsParkedAtGate).toHaveBeenCalledWith(expect.anything(), {
-      createdBefore: cutoverAt,
+    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(2));
+
+    const rows = await owed();
+    expect(rows.map((row) => row.eventId)).toEqual([
+      pendingId(first.id, 1),
+      pendingId(second.id, 1),
+    ]);
+    expect(rows[0]?.event.data).toEqual({
+      runId: first.id,
+      gateKey: `${first.id}:1:0`,
+      waiter: 1,
+      conversationId: first.conversationId,
+      timeoutMs: 3 * 86_400_000,
+      onTimeout: { kind: "remind", maxReminders: 3, finalAction: "abort" },
     });
   });
 
-  it("re-arms even when nothing was written before the row", async () => {
-    // A parked gate's bound is the row, not the stop: it may have waited for days.
-    const { deps, dispatcher } = setup([parked("run-1", [remindGate])]);
+  it("starts one waiter when it runs twice", async () => {
+    const run = await (await runOpener()).parked();
 
-    expect(await rearmGateWaiters(deps, { stop: null, cutoverAt })).toEqual(ok(1));
-    expect(dispatcher.startRun).toHaveBeenCalledTimes(1);
+    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(1));
+    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
+
+    expect((await owed()).map((row) => row.eventId)).toEqual([pendingId(run.id, 1)]);
+    expect((await tx((trx) => runStore.getRun(trx, run.id)))?.stageCheckpoint?.waiter).toBe(1);
   });
 
-  it("starts each gate's waiter directly, with the full timeout and reminders and the stage runner's event id", async () => {
-    const proceed: Stage = {
-      id: "sign-off",
-      kind: "gate",
-      instructions: "Happy?",
-      gate: { timeout: "1d", onTimeout: { kind: "proceed" } },
-    };
-    const { deps, dispatcher } = setup([
-      parked("run-1", [remindGate]),
-      parked("run-2", [remindGate, proceed], "sign-off"),
-    ]);
+  it("leaves a run created after the cutover row alone", async () => {
+    await (await runOpener()).parked();
 
-    expect(await rearmGateWaiters(deps, bounds)).toEqual(ok(2));
-    expect(dispatcher.startRun.mock.calls).toEqual([
-      [
-        "pipeline-gate-waiter",
-        expect.objectContaining({
-          name: "pipeline/gate.pending",
-          id: "pipeline-gate-pending-run-1:approve:0",
-          data: {
-            runId: "run-1",
-            gateKey: "run-1:approve:0",
-            conversationId: "conv-run-1",
-            pipelineName: "issue-to-pr",
-            stageId: "approve",
-            timeoutMs: 2 * 60 * 60 * 1000,
-            onTimeout: { kind: "remind", maxReminders: 3, finalAction: "abort" },
-          },
-        }),
-      ],
-      [
-        "pipeline-gate-waiter",
-        expect.objectContaining({
-          id: "pipeline-gate-pending-run-2:sign-off:0",
-          data: expect.objectContaining({ timeoutMs: 86_400_000, onTimeout: { kind: "proceed" } }),
-        }),
-      ],
-    ]);
+    expect(await rearmGateWaiters(deps(), { stop: null, cutoverAt: new Date(0) })).toEqual(ok(0));
+    expect(await owed()).toEqual([]);
   });
 
-  it("starts the same waiters on a second run over the same rows", async () => {
-    const { deps, dispatcher } = setup([parked("run-1", [remindGate])]);
+  it("leaves a run a resume has already moved to that waiter", async () => {
+    const run = await (await runOpener()).parked();
+    await resumePipelineRun(deps(), { runId: run.id });
 
-    await rearmGateWaiters(deps, bounds);
-    await rearmGateWaiters(deps, bounds);
-
-    const [first, second] = dispatcher.startRun.mock.calls;
-    expect(first).toEqual(second);
+    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
+    expect((await owed()).map((row) => row.eventId)).toEqual([pendingId(run.id, 1)]);
   });
 
-  it("skips a run whose current stage is no gate of its definition", async () => {
-    const agentic: Stage = { id: "build", kind: "agentic", instructions: "Build." };
-    const { deps, dispatcher } = setup([
-      parked("run-1", [agentic], "build"),
-      parked("run-2", [remindGate], "gone"),
-      parked("run-3", [remindGate]),
-    ]);
-
-    expect(await rearmGateWaiters(deps, bounds)).toEqual(ok(1));
-    expect(dispatcher.startRun).toHaveBeenCalledExactlyOnceWith(
-      "pipeline-gate-waiter",
-      expect.objectContaining({ id: "pipeline-gate-pending-run-3:approve:0" }),
-    );
-  });
-
-  it("stops at the first refused start and returns the dispatcher's error", async () => {
-    const { deps, dispatcher } = setup([
-      parked("run-1", [remindGate]),
-      parked("run-2", [remindGate]),
-    ]);
-    const refusal = {
-      kind: "invalid_event" as const,
-      event: "pipeline/gate.pending",
-      issues: "bad",
-    };
-    dispatcher.startRun.mockResolvedValueOnce(err(refusal));
-
-    expect(await rearmGateWaiters(deps, bounds)).toEqual(err(refusal));
-    expect(dispatcher.startRun).toHaveBeenCalledTimes(1);
-  });
-
-  describe("over the store", () => {
-    let tx: Transactor;
-    let close: () => Promise<void>;
-
-    beforeAll(async () => {
-      ({ tx, close } = await createTestDatabase());
+  it("leaves a run whose gate was settled before the re-arm alone", async () => {
+    const run = await (await runOpener()).parked();
+    await resolveGate(deps(), {
+      runId: run.id,
+      gateKey: `${run.id}:1:0`,
+      decision: "cancelled",
+      waiter: null,
+      resolverRunId: "r-1",
     });
 
-    afterAll(async () => {
-      await close();
+    expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
+    expect((await owed()).map((row) => row.event.name)).toEqual(["pipeline/gate.settled"]);
+  });
+
+  it("leaves a run that passes to its next gate while the re-arm retries", async () => {
+    const run = await (await runOpener()).parked();
+    const move = vi.spyOn(runStore, "nextGateWaiter");
+    const runInTx = losingFirstRace(tx, {
+      loses: () => move.mock.calls.length > 0,
+      meanwhile: () => passToShipGate(tx, runStore, run.id),
     });
 
-    it("re-arms the gate of each run parked before the row, with the same ids on a rerun", async () => {
-      const agentStore = new DrizzleAgentStore();
-      const runStore = new DrizzlePipelineRunStore();
-      const userId = (await tx((trx) => agentStore.createUser(trx))).id;
-      const profile = await tx((trx) =>
-        agentStore
-          .createProfile(trx, {
-            userId,
-            name: "default",
-            basePrompt: "p",
-            model: "test-model",
-            toolSet: [],
-          })
-          .then(expectOk),
-      );
-      const conversation = await tx((trx) =>
-        agentStore.createConversation(trx, { userId, profileId: profile.id, isPrivate: true }),
-      );
-      const definition = await tx((trx) =>
-        new DrizzlePipelineStore().insertDefinition(trx, {
-          userId,
-          name: "issue-to-pr",
-          sourceText: "source",
-          compiled: validPipelineDefinition(),
-        }),
-      );
-      const openRun = (currentStage: string) =>
-        tx((trx) =>
-          runStore.createRun(trx, {
-            definitionId: definition.id,
-            conversationId: conversation.id,
-            currentStage,
-          }),
-        );
-      const parkedRun = await openRun("plan-gate");
-      const runningRun = await openRun("gather-context");
-      await tx((trx) => runStore.parkAtGate(trx, parkedRun.id));
-      const dispatcher = mock<Pick<Dispatcher, "startRun">>();
-      dispatcher.startRun.mockResolvedValue(ok(undefined));
-      const deps = { runInTx: tx, runStore, dispatcher };
-      const after = { stop: null, cutoverAt: new Date(Date.now() + 60_000) };
+    expect(await rearmGateWaiters({ ...deps(), runInTx }, AFTER)).toEqual(ok(0));
+    expect(await owed()).toEqual([]);
+  });
 
-      await rearmGateWaiters(deps, after);
-      await rearmGateWaiters(deps, after);
-      // A row created after the cutover row is the major's own, never re-armed.
-      expect(await rearmGateWaiters(deps, { stop: null, cutoverAt: new Date(0) })).toEqual(ok(0));
+  it("logs ids and counts, never a pipeline's or a stage's name", async () => {
+    const lines = captureLogLines();
+    const run = await (await runOpener()).parked();
 
-      const ids = dispatcher.startRun.mock.calls.map(([, event]) => event.id);
-      const once = `pipeline-gate-pending-${parkedRun.id}:plan-gate:0`;
-      expect(ids).toEqual([once, once]);
-      expect(ids.join()).not.toContain(runningRun.id);
-    });
+    await rearmGateWaiters(deps(), AFTER);
+    await rearmGateWaiters(deps(), AFTER);
+
+    const text = lines.join("");
+    expect(text).toContain(run.id);
+    expect(text).not.toContain("plan-gate");
+    expect(text).not.toContain("issue-to-pr");
   });
 });

@@ -3,6 +3,7 @@ import {
   type PipelineGateInlineKeyboardMarkup,
 } from "../../../agent/pipeline/gate-keyboard.js";
 import { logger } from "../../../logger.js";
+import { loggableSendError } from "../../send-error.js";
 import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 
 type PostPipelineGate = Extract<ChannelAction, { kind: "post_pipeline_gate" }>;
@@ -74,7 +75,7 @@ export async function postPipelineGateKeyboard(args: {
     return "posted";
   } catch (err) {
     logger.warn(
-      { err, runId: action.runId, gateKey: action.gateKey },
+      { err: loggableSendError(err), runId: action.runId, gateKey: action.gateKey },
       "telegram: failed to post pipeline gate keyboard; the gate will resolve on timeout",
     );
     return "post_failed";

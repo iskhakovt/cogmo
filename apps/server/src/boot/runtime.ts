@@ -26,7 +26,7 @@ import { createDebounceRouterActivities, debounceRouterFunction } from "../agent
 import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
-import { loadGateInstructions } from "../agent/pipeline/load-gate-instructions.js";
+import { loadGatePrompt } from "../agent/pipeline/load-gate-prompt.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { turnFunctions } from "../agent/turn-functions.js";
@@ -111,7 +111,11 @@ async function cutoverAtBoot(
   octokitFactory: BootstrapOptions["octokitFactory"],
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
-  const gateDeps = { runInTx: core.runInTx, runStore: core.pipelineRunStore, dispatcher };
+  const gateDeps = {
+    runInTx: core.runInTx,
+    runStore: core.pipelineRunStore,
+    owedEvents: core.owedEventStore,
+  };
   const codingDeps = {
     runInTx: core.runInTx,
     store: core.codingStore,
@@ -312,8 +316,8 @@ export async function bootstrapRuntime(
       runInTx: core.runInTx,
       transportStore: core.transportStore,
       channelActions: transport.channelActions,
-      gateInstructions: (args) =>
-        loadGateInstructions({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
+      loadGatePrompt: (args) =>
+        loadGatePrompt({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
     }),
   };
 

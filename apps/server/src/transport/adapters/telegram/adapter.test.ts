@@ -2348,7 +2348,7 @@ describe("TelegramAdapter", () => {
         kind: "post_pipeline_gate",
         platformAddress: "42",
         runId: "run-1",
-        gateKey: "run-1:approve:0",
+        gateKey: "run-1:1:0",
         pipelineName: "issue-to-pr",
         stageId: "approve",
         prompt: "Approve the plan?",

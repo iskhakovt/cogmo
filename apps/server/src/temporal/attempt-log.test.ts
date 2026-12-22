@@ -494,7 +494,7 @@ describe("logActivityAttempts", () => {
     expect(endLine(expectDefined(runs[3])).failureType).toBe("other");
   });
 
-  it("writes no workflow id, which can hold a stage slug, on either line", async () => {
+  it("writes no workflow id on either line", async () => {
     const run = attempt({ workflowId: "gate-review-alice-smith", next: async () => undefined });
     await run.settled;
     expect(run.lines).toHaveLength(2);

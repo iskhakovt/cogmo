@@ -439,11 +439,14 @@ describe("handlePipelineGateCallback", () => {
 
     const outcome = await handlePipelineGateCallback(
       transport,
-      { runId, action: "approve", token },
+      { form: "index", runId, action: "approve", token },
       "tg-1",
     );
 
-    expect(resolveGate).toHaveBeenCalledWith(runId, token, "approve", "tg-1");
+    expect(resolveGate).toHaveBeenCalledWith(
+      { form: "index", runId, action: "approve", token },
+      "tg-1",
+    );
     expect(outcome).toEqual({
       editText: '✅ Approval sent for checkpoint "approve" of pipeline "issue-to-pr".',
       toast: "Approved",
@@ -459,11 +462,14 @@ describe("handlePipelineGateCallback", () => {
 
     const outcome = await handlePipelineGateCallback(
       transport,
-      { runId, action: "cancel", token },
+      { form: "index", runId, action: "cancel", token },
       "tg-1",
     );
 
-    expect(resolveGate).toHaveBeenCalledWith(runId, token, "cancel", "tg-1");
+    expect(resolveGate).toHaveBeenCalledWith(
+      { form: "index", runId, action: "cancel", token },
+      "tg-1",
+    );
     expect(outcome).toEqual({
       editText: '❌ Cancellation sent for checkpoint "approve" of pipeline "issue-to-pr".',
       toast: "Cancelling",
@@ -495,7 +501,7 @@ describe("handlePipelineGateCallback", () => {
 
       const outcome = await handlePipelineGateCallback(
         transport,
-        { runId, action: "approve", token },
+        { form: "index", runId, action: "approve", token },
         "tg-1",
       );
 
@@ -516,7 +522,12 @@ describe("handlePipelineGateCallback", () => {
 
     const outcome = await handlePipelineGateCallback(
       transport,
-      { runId: "019d0000-0000-7000-8000-0000000000aa", action: "approve", token: "0a1b2c3d" },
+      {
+        form: "index",
+        runId: "019d0000-0000-7000-8000-0000000000aa",
+        action: "approve",
+        token: "0a1b2c3d",
+      },
       "tg-1",
     );
 
@@ -530,7 +541,7 @@ describe("handlePipelineGateCallback", () => {
 
     const outcome = await handlePipelineGateCallback(
       transport,
-      { runId, action: "cancel", token },
+      { form: "index", runId, action: "cancel", token },
       "tg-9",
     );
 

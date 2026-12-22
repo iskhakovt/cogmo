@@ -78,7 +78,10 @@ describe("createTransport", () => {
     });
     expect(
       (
-        await transport.pipelines.resolveGate("r-1", "tok", "approve", "handle-1")
+        await transport.pipelines.resolveGate(
+          { form: "index", runId: "r-1", action: "approve", token: "tok" },
+          "handle-1",
+        )
       )._unsafeUnwrapErr(),
     ).toEqual({ code: "pipelines_disabled" });
     expect((await transport.mcp.listServers("handle-1"))._unsafeUnwrapErr()).toEqual({

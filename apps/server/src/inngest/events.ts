@@ -1,6 +1,7 @@
 import { eventType } from "inngest";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
+import { pipelineStageDueId } from "./event-ids.js";
 
 /**
  * Fired when an adapter has persisted an inbound message.
@@ -937,80 +938,59 @@ export function buildSkillCronFireEvent(data: SkillCronFireData) {
  * which executes exactly the named stage against the run row and then either
  * emits the next `pipeline/stage.due`, parks on a gate, or terminates the run.
  *
+ * The data is the run's cursor and nothing of its content: a stage is named by
+ * `stageIndex`, its position in the run's pinned definition, never by its slug.
  * `iteration` is the loop counter the run sat at when the stage was
- * scheduled. Always 0 while loops are unsupported; it completes the run
- * cursor the dedup id and the stage runner's stale-delivery check key on.
+ * scheduled, always 0 while loops are unsupported.
  */
 export const pipelineStageDue = eventType("pipeline/stage.due", {
   schema: z.object({
     runId: z.string(),
-    stageId: z.string(),
+    stageIndex: z.number().int().nonnegative(),
     iteration: z.number().int().nonnegative(),
-    /**
-     * The run's own conversation, whose turns the stage shares a queue with.
-     * Optional in the schema because the SDK validates a run's trigger event
-     * on every invocation: a stage sent or mid-turn across the deploy that
-     * added the field would otherwise fail. The runner reads the conversation
-     * from the run row; `buildPipelineStageDueEvent` requires the field.
-     */
-    conversationId: z.string().optional(),
-    /**
-     * The chat conversation whose turn started the run — set on the first
-     * stage only. The runner waits (bounded) for that turn's
-     * `response/ready` so the stage's output doesn't stream into the same
-     * chat while the starting reply is still streaming.
-     */
-    originConversationId: z.string().optional(),
+    /** The run's own conversation, whose turns the stage shares a queue with. */
+    conversationId: z.string(),
   }),
 });
 
 export type PipelineStageDueData = z.infer<typeof pipelineStageDue.schema>;
 
-/** Bus-dedup id keyed on the full run cursor — one stage execution per (run, stage, iteration). */
-export function buildPipelineStageDueEvent(
-  data: PipelineStageDueData & { conversationId: string },
-) {
-  return {
-    ...pipelineStageDue.create(data),
-    id: `pipeline-stage-due-${data.runId}-${data.stageId}-${data.iteration}`,
-  };
+export function buildPipelineStageDueEvent(data: PipelineStageDueData) {
+  return { ...pipelineStageDue.create(data), id: pipelineStageDueId(data.runId, data) };
 }
 
-/**
- * Identifies one gate checkpoint: `${runId}:${stageId}:${iteration}`. The
- * waiter's `cancelOn` and idempotency both match on it, so a resolution
- * for one gate can never cancel the waiter of a later gate in the same run.
- */
-export function pipelineGateKey(runId: string, stageId: string, iteration: number): string {
-  return `${runId}:${stageId}:${iteration}`;
+/** Identifies one gate checkpoint: `<runId>:<stageIndex>:<iteration>`. */
+export function pipelineGateKey(runId: string, stageIndex: number, iteration: number): string {
+  return `${runId}:${stageIndex}:${iteration}`;
 }
 
-/**
- * Split a gate key back into the stage and iteration it names. Run ids are
- * UUIDs and stage ids are slugs, so neither carries a colon.
- */
-export function parsePipelineGateKey(gateKey: string): { stageId: string; iteration: number } {
+/** Split a gate key back into the cursor it names. Run ids are UUIDs, so no part carries a colon. */
+export function parsePipelineGateKey(gateKey: string): { stageIndex: number; iteration: number } {
   const parts = gateKey.split(":");
-  return { stageId: parts.at(-2) ?? "", iteration: Number(parts.at(-1)) };
+  return { stageIndex: Number(parts.at(-2)), iteration: Number(parts.at(-1)) };
+}
+
+/** Identifies one waiter of a gate; the waiter's workflow id and its cancel both key on it. */
+export function pipelineGateWaiterKey(gateKey: string, waiter: number): string {
+  return `${gateKey}:w${waiter}`;
 }
 
 /**
- * A run has parked on a `gate` stage (`status = waiting_gate`). Two
- * independent consumers: `pipeline-gate-prompt` posts the Approve / Cancel
- * keyboard through the run conversation's channels, and
- * `pipeline-gate-waiter` sleeps out the timeout (re-arming for reminders) and
- * resolves with the declared `onTimeout` action.
+ * A run is parked on a `gate` stage (`status = waiting_gate`) with a new
+ * waiter. Two independent consumers: `pipeline-gate-waiter` sleeps out the
+ * timeout (re-arming for reminders) and resolves with the declared
+ * `onTimeout` action, and `pipeline-gate-prompt` posts the Approve / Cancel
+ * keyboard through the run conversation's channels, for waiter 0 alone.
+ *
+ * `waiter` is the generation in the run's `gate` checkpoint: 0 at the park,
+ * one more for each `cogmo pipeline resume` and for the cutover's re-arm.
  */
 export const pipelineGatePending = eventType("pipeline/gate.pending", {
   schema: z.object({
     runId: z.string(),
     gateKey: z.string(),
+    waiter: z.number().int().nonnegative(),
     conversationId: z.string(),
-    // The definition schema's slug bound (`MAX_SLUG_LENGTH`), which also keeps
-    // the posted checkpoint message inside Telegram's length limit. The event
-    // schema doesn't import domain code; events.test.ts pins the two together.
-    pipelineName: z.string().max(64),
-    stageId: z.string().max(64),
     timeoutMs: z.number().int().positive(),
     onTimeout: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("proceed") }),
@@ -1028,41 +1008,48 @@ export const pipelineGatePending = eventType("pipeline/gate.pending", {
 
 export type PipelineGatePendingData = z.infer<typeof pipelineGatePending.schema>;
 
-/** Keyed on the gate: the waiter's run id and every id it emits derive from it. */
+/** Keyed on the gate and its waiter: the waiter's run id and every id it emits derive from it. */
 export function buildPipelineGatePendingEvent(data: PipelineGatePendingData) {
-  return { ...pipelineGatePending.create(data), id: `pipeline-gate-pending-${data.gateKey}` };
+  return {
+    ...pipelineGatePending.create(data),
+    id: `pipeline-gate-pending-${pipelineGateWaiterKey(data.gateKey, data.waiter)}`,
+  };
 }
 
-export const pipelineGateDecisions = [
-  "approved",
-  "cancelled",
-  "timeout_proceed",
-  "timeout_abort",
-] as const;
-export type PipelineGateDecision = (typeof pipelineGateDecisions)[number];
+const pipelineGateTapDecisions = ["approved", "cancelled"] as const;
+const pipelineGateTimeoutDecisions = ["timeout_proceed", "timeout_abort"] as const;
+export type PipelineGateTapDecision = (typeof pipelineGateTapDecisions)[number];
+export type PipelineGateTimeoutDecision = (typeof pipelineGateTimeoutDecisions)[number];
+export type PipelineGateDecision = PipelineGateTapDecision | PipelineGateTimeoutDecision;
+
+const GateResolvedBaseSchema = z.object({
+  runId: z.string(),
+  gateKey: z.string(),
+  /** The run's conversation, which the next `pipeline/stage.due` carries. */
+  conversationId: z.string(),
+});
 
 /**
  * A gate checkpoint was resolved — by a keyboard tap (`approved` /
- * `cancelled`) or by the waiter's timeout action. Consumed by
- * `pipeline-gate-resolver`, which moves the run out of `waiting_gate` and
- * advances or cancels it, then emits `pipeline/gate.settled`.
+ * `cancelled`) or by a waiter's timeout action, which names its `waiter`.
+ * Consumed by `pipeline-gate-resolver`, which moves the run out of
+ * `waiting_gate` and advances or cancels it. A timeout applies only from the
+ * run's current waiter; a tap applies whatever the waiter.
  *
- * Its id carries the decision as well as the gate: a tap and a timeout racing
- * for the same gate are different events, both reach the resolver, and its
- * conditional `waiting_gate → running` transition picks the winner, so a
+ * A tap's id carries the decision as well as the gate: a tap and a timeout
+ * racing for the same gate are different events, both reach the resolver, and
+ * its conditional `waiting_gate → running` transition picks the winner, so a
  * losing tap still hears that it came too late.
  */
 export const pipelineGateResolved = eventType("pipeline/gate.resolved", {
-  schema: z.object({
-    runId: z.string(),
-    gateKey: z.string(),
-    /** The run's conversation — where the resolver reports a failure or a late tap. */
-    conversationId: z.string(),
-    decision: z.enum(pipelineGateDecisions),
-  }),
+  schema: z.discriminatedUnion("decision", [
+    GateResolvedBaseSchema.extend({ decision: z.enum(pipelineGateTapDecisions) }),
+    GateResolvedBaseSchema.extend({
+      decision: z.enum(pipelineGateTimeoutDecisions),
+      waiter: z.number().int().nonnegative(),
+    }),
+  ]),
 });
-
-export type PipelineGateResolvedData = z.infer<typeof pipelineGateResolved.schema>;
 
 /**
  * A tap's resolution, one id per intent: this decision on this gate. A
@@ -1070,7 +1057,7 @@ export type PipelineGateResolvedData = z.infer<typeof pipelineGateResolved.schem
  * failed send and is dropped once delivered.
  */
 export function buildPipelineGateTapEvent(
-  data: PipelineGateResolvedData & { decision: "approved" | "cancelled" },
+  data: z.infer<typeof GateResolvedBaseSchema> & { decision: PipelineGateTapDecision },
 ) {
   return {
     ...pipelineGateResolved.create(data),
@@ -1079,14 +1066,21 @@ export function buildPipelineGateTapEvent(
 }
 
 /**
- * The run has left this gate. `pipeline-gate-resolver` emits it once its
- * resolution has committed, or once it finds the run moved on after its
- * resolution failed; the gate's waiter cancels on it. A resolution that fails
- * before committing emits nothing, so the gate's timeout stays armed.
+ * The run has left this gate. Owed by the resolution that claims it, in the
+ * claim's transaction, for the waiter it found; that waiter cancels on it. A
+ * resolution that fails before committing owes nothing, so the gate's timeout
+ * stays armed.
  */
 export const pipelineGateSettled = eventType("pipeline/gate.settled", {
   schema: z.object({
-    runId: z.string(),
     gateKey: z.string(),
+    waiter: z.number().int().nonnegative(),
   }),
 });
+
+export function buildPipelineGateSettledEvent(data: z.infer<typeof pipelineGateSettled.schema>) {
+  return {
+    ...pipelineGateSettled.create(data),
+    id: `pipeline-gate-settled-${pipelineGateWaiterKey(data.gateKey, data.waiter)}`,
+  };
+}

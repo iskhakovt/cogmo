@@ -18,7 +18,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { DrizzlePipelineStore } from "../agent/pipeline/store/index.js";
 import { validPipelineDefinition } from "../agent/pipeline/test-fixtures.js";
-import { pipelineGateKey } from "../inngest/events.js";
 import { seedConversation } from "../test/agent-store-fixtures.js";
 import { expectDefined, expectPgError } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
@@ -72,6 +71,12 @@ beforeEach(async () => {
   await db.execute(
     sql`ALTER TABLE pipeline_runs DROP CONSTRAINT IF EXISTS chk_pipeline_runs_parked_gate_unclaimed`,
   );
+  // Later files' columns, which the rows of this one's time don't have.
+  await db.execute(sql`
+    ALTER TABLE pipeline_runs
+      DROP COLUMN IF EXISTS stage_index, DROP COLUMN IF EXISTS stage_phase,
+      DROP COLUMN IF EXISTS stage_checkpoint, DROP COLUMN IF EXISTS origin_turn_id
+  `);
   await db.execute(sql`ALTER TABLE pipeline_runs ALTER COLUMN failure_reason TYPE text`);
   await db.execute(sql`ALTER TABLE pipeline_runs DROP COLUMN IF EXISTS failure_detail`);
   await db.execute(sql`DROP TYPE IF EXISTS pipeline_run_failure_reason`);
@@ -241,7 +246,7 @@ describe(`migration ${MIGRATION_TAG} — pipeline_runs.failure_reason enum`, () 
       "chk_pipeline_runs_failure_reason_by_status",
     );
     const ownClaim = JSON.stringify({
-      gateKey: pipelineGateKey(running, "gather-context", 0),
+      gateKey: `${running}:gather-context:0`,
       resolverRunId: "r",
     });
     expectPgError(
@@ -262,7 +267,7 @@ describe(`migration ${MIGRATION_TAG} — pipeline_runs.failure_reason enum`, () 
     const mapped = await insertRun(seeded, "failed", 'gate "approve" timed out');
     const parkedWithOwnClaim = await insertRun(seeded, "waiting_gate", null);
     const ownClaim = JSON.stringify({
-      gateKey: pipelineGateKey(parkedWithOwnClaim, "gather-context", 0),
+      gateKey: `${parkedWithOwnClaim}:gather-context:0`,
       resolverRunId: "r-1",
     });
     await db.execute(

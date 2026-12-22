@@ -1,7 +1,9 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { COOLDOWN_LAPSE_CAPS } from "../../agent/cooldown.js";
+import { gatePendingEvent } from "../../agent/pipeline/gate-functions.js";
 import {
   buildInboundArrivedEvent,
+  buildPipelineGateSettledEvent,
   buildTurnResumeRequestedEvent,
   buildTurnSettledEvent,
   buildTurnWakeEvent,
@@ -73,5 +75,23 @@ describe("OwedEventSchema", () => {
     expect(OwedEventSchema.parse({ name, data })).toEqual({ name, data });
     const { generation: _, ...noGeneration } = data;
     expect(OwedEventSchema.safeParse({ name, data: noGeneration }).success).toBe(false);
+  });
+
+  it("parses a gate waiter's start and its settlement, and refuses either without its waiter", () => {
+    const pending = gatePendingEvent({
+      runId: "r",
+      conversationId: "c",
+      stageIndex: 1,
+      iteration: 0,
+      waiter: 1,
+      gate: { timeout: "1h", onTimeout: { kind: "proceed" } },
+    });
+    const settled = buildPipelineGateSettledEvent({ gateKey: "r:1:0", waiter: 1 });
+
+    for (const { name, data } of [pending, settled]) {
+      expect(OwedEventSchema.parse({ name, data })).toEqual({ name, data });
+      const { waiter: _, ...noWaiter } = data;
+      expect(OwedEventSchema.safeParse({ name, data: noWaiter }).success).toBe(false);
+    }
   });
 });

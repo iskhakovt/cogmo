@@ -82,11 +82,14 @@ export interface PipelinesService {
   /**
    * Start a run of the named pipeline's active version. `idempotencyKey`
    * is the durable tool call's key — a retry of the same call recovers the
-   * run it already opened. Without one each call opens a run.
+   * run it already opened. Without one each call opens a run. `originTurnId`
+   * is the turn that called the tool, whose reply the first stage waits for;
+   * null outside a turn.
    */
   start(args: {
     name: string;
     idempotencyKey?: string;
+    originTurnId: string | null;
   }): Promise<Result<StartedPipelineRun, PipelinesError>>;
 }
 
@@ -107,8 +110,6 @@ export interface PipelinesServiceDeps {
   run?: {
     deps: StartPipelineRunDeps;
     profileId: string;
-    /** The conversation this service's turn belongs to — the run's origin. */
-    originConversationId?: string;
   };
 }
 
@@ -227,15 +228,12 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
         profileId: deps.run.profileId,
         name: args.name,
         ...(args.idempotencyKey !== undefined && { idempotencyKey: args.idempotencyKey }),
-        ...(deps.run.originConversationId !== undefined && {
-          originConversationId: deps.run.originConversationId,
-        }),
+        originTurnId: args.originTurnId,
       });
       if (started.isErr()) return err(started.error);
       log.info(
         {
           runId: started.value.runId,
-          name: started.value.name,
           version: started.value.version,
           recovered: started.value.recovered,
           userId: deps.userId,

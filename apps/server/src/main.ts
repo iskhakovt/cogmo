@@ -83,6 +83,7 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
   events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
   turn: async () =>
     (await import("./cli/turn.js")).turnCli(CONSOLE_IO, loadCore, loadTurnControlDeps),
+  pipeline: async () => (await import("./cli/pipeline.js")).pipelineCli(CONSOLE_IO, loadCore),
   schedules: async () =>
     (await import("./cli/schedules.js")).schedulesCli(CONSOLE_IO, loadSchedulesDeps),
   "migrate-memories": async () =>

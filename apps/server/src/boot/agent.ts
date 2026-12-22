@@ -269,6 +269,7 @@ export function createAgentFunctions(
   const pipelineStageRunner = createPipelineStageRunner({
     runInTx: core.runInTx,
     runStore: core.pipelineRunStore,
+    turnStore: core.agentStore,
     deliveryRouter,
     publisher,
     executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
@@ -301,6 +302,8 @@ export function createAgentFunctions(
       runInTx: core.runInTx,
       runStore: core.pipelineRunStore,
       deliveryRouter,
+      owedEvents: core.owedEventStore,
+      relay: owedRelay,
     }),
     ...createObserverActivities(observerDeps(core)),
     // The wake at the lapse of a streak's first cooldown (design/turn-batching.md

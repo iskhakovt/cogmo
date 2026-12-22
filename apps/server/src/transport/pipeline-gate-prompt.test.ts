@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import type { GatePrompt } from "../agent/pipeline/load-gate-prompt.js";
 import type { PipelineGatePendingData } from "../inngest/events.js";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
 import type { ChannelActions } from "./channel-actions.js";
@@ -10,19 +11,24 @@ import {
 
 const GATE: PipelineGatePendingData = {
   runId: "run-1",
-  gateKey: "run-1:approve:0",
+  gateKey: "run-1:1:0",
+  waiter: 0,
   conversationId: "conv-1",
-  pipelineName: "issue-to-pr",
-  stageId: "approve",
   timeoutMs: 3_600_000,
   onTimeout: { kind: "abort" },
 };
 
+const PROMPT: GatePrompt = {
+  pipelineName: "issue-to-pr",
+  stageId: "approve",
+  prompt: "Approve the plan?",
+};
+
 function setup(
   sessions: Array<{ channelId: string; platformAddress: string }>,
-  instructions: string | null = "Approve the plan?",
+  prompt: GatePrompt | null = PROMPT,
 ) {
-  const gateInstructions = vi.fn().mockResolvedValue(instructions);
+  const loadGatePrompt = vi.fn().mockResolvedValue(prompt);
   const transportStore = mockTransportStore({
     getActiveSessionsForConversation: vi.fn().mockResolvedValue(sessions),
   });
@@ -31,9 +37,9 @@ function setup(
     runInTx: fakeRunInTx,
     transportStore,
     channelActions,
-    gateInstructions,
+    loadGatePrompt,
   });
-  return { activities, transportStore, channelActions, gateInstructions };
+  return { activities, transportStore, channelActions, loadGatePrompt };
 }
 
 describe("pipelineGatePromptFunction", () => {
@@ -47,11 +53,20 @@ describe("pipelineGatePromptFunction", () => {
       idempotency: null,
     });
   });
+
+  it.each([
+    [0, true],
+    [1, false],
+    [7, false],
+  ])("posts for the park's waiter alone: waiter %i → %s", (waiter, runs) => {
+    const event = { name: "pipeline/gate.pending" as const, id: "e", data: { ...GATE, waiter } };
+    expect(pipelineGatePromptFunction.where?.(event)).toBe(runs);
+  });
 });
 
 describe("postPipelineGatePrompt", () => {
   it("posts the gate, with the pinned definition's instructions, to every active session on the run's conversation", async () => {
-    const { activities, transportStore, channelActions, gateInstructions } = setup([
+    const { activities, transportStore, channelActions, loadGatePrompt } = setup([
       { channelId: "tg", platformAddress: "4242" },
       { channelId: "web", platformAddress: "web-1" },
     ]);
@@ -61,7 +76,7 @@ describe("postPipelineGatePrompt", () => {
 
     const posts = await activities.postPipelineGatePrompt(GATE);
 
-    expect(gateInstructions).toHaveBeenCalledWith({ runId: "run-1", stageId: "approve" });
+    expect(loadGatePrompt).toHaveBeenCalledWith({ runId: "run-1", gateKey: "run-1:1:0" });
     expect(transportStore.getActiveSessionsForConversation).toHaveBeenCalledWith(
       expect.anything(),
       "conv-1",
@@ -73,7 +88,7 @@ describe("postPipelineGatePrompt", () => {
           kind: "post_pipeline_gate",
           platformAddress: "4242",
           runId: "run-1",
-          gateKey: "run-1:approve:0",
+          gateKey: "run-1:1:0",
           pipelineName: "issue-to-pr",
           stageId: "approve",
           prompt: "Approve the plan?",
@@ -91,7 +106,7 @@ describe("postPipelineGatePrompt", () => {
     ]);
   });
 
-  it("posts nothing when the run or its gate stage is gone", async () => {
+  it("posts nothing when the run isn't parked on the gate", async () => {
     const { activities, transportStore, channelActions } = setup(
       [{ channelId: "tg", platformAddress: "4242" }],
       null,

@@ -46,3 +46,25 @@ export const GateResolutionSchema = z
   .strict();
 
 export type GateResolution = z.infer<typeof GateResolutionSchema>;
+
+/**
+ * What the run's `stage_phase` carries, discriminated on `kind`, which equals
+ * the phase (design/stage-workflow.md → Storage). Every variant repeats the
+ * cursor it was written at; `chk_pipeline_runs_stage_phase` holds the pairing
+ * with the row's columns.
+ *
+ * `gate`: the run is parked, and `waiter` is its current gate waiter's
+ * generation. The CHECK takes nine digits at most.
+ */
+export const StageCheckpointSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("gate"),
+      stageIndex: z.number().int().nonnegative(),
+      iteration: z.number().int().nonnegative(),
+      waiter: z.number().int().nonnegative().max(999_999_999),
+    })
+    .strict(),
+]);
+
+export type StageCheckpoint = z.infer<typeof StageCheckpointSchema>;

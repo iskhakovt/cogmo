@@ -6,7 +6,7 @@ import { SKILLS_DEPLOY_CALLBACK_REGEX } from "../../../skills/skills-keyboard.js
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockInngest, mockTransport } from "../../../test/factories.js";
 import { handlers, resetGrammyMock } from "../../../test/telegram/grammy-mock.js";
-import { createAdapter } from "../../../test/telegram/harness.js";
+import { captureLogLines, createAdapter } from "../../../test/telegram/harness.js";
 import { setup } from "./index.js";
 
 vi.mock("grammy", async () => (await import("../../../test/telegram/grammy-mock.js")).grammyModule);
@@ -82,6 +82,29 @@ describe("registerCallbackQueries", () => {
       await expect(handler(ctx)).resolves.not.toThrow();
 
       expect(transport.coding.approvePlan).toHaveBeenCalled();
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
+    });
+
+    it("logs a failed edit's name and code, and none of the message it carried", async () => {
+      await createAdapter();
+      const ctx = makeCallbackCtx(`plan:${TASK_ID}:approve`);
+      ctx.editMessageText = vi.fn().mockRejectedValueOnce(
+        Object.assign(new Error("Call to 'editMessageText' failed! (400: PLANTED-TEXT)"), {
+          name: "GrammyError",
+          error_code: 400,
+          payload: { chat_id: 555, text: "PLANTED-TEXT" },
+        }),
+      );
+      const lines = captureLogLines();
+
+      await handlers.get(`callbackQuery:${PLAN_CALLBACK_REGEX.source}`)(ctx);
+
+      const line = expectDefined(
+        lines.find((l) => l.includes("failed to edit plan message")),
+        "log line",
+      );
+      expect(JSON.parse(line)).toMatchObject({ err: { name: "GrammyError", code: 400 } });
+      expect(lines.join("")).not.toContain("PLANTED-TEXT");
       expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
     });
 
@@ -196,15 +219,13 @@ describe("registerCallbackQueries", () => {
 
     it("pipeline gate: approve → pipelines.resolveGate with the token, edit clears keyboard, answers toast", async () => {
       const { transport } = await createAdapter();
-      const ctx = makeCallbackCtx(`pipe:${TASK_ID}:approve:0a1b2c3d`);
+      const ctx = makeCallbackCtx(`pipe2:${TASK_ID}:approve:0a1b2c3d`);
 
       const handler = handlers.get(`callbackQuery:${PIPELINE_GATE_CALLBACK_REGEX.source}`);
       await handler(ctx);
 
       expect(transport.pipelines.resolveGate).toHaveBeenCalledWith(
-        TASK_ID,
-        "0a1b2c3d",
-        "approve",
+        { form: "index", runId: TASK_ID, action: "approve", token: "0a1b2c3d" },
         "111",
       );
       expect(ctx.editMessageText).toHaveBeenCalledWith(
@@ -220,7 +241,7 @@ describe("registerCallbackQueries", () => {
           resolveGate: vi.fn().mockResolvedValue(err({ code: "identity_rejected" })),
         },
       });
-      const ctx = makeCallbackCtx(`pipe:${TASK_ID}:approve:0a1b2c3d`);
+      const ctx = makeCallbackCtx(`pipe2:${TASK_ID}:approve:0a1b2c3d`);
 
       const handler = handlers.get(`callbackQuery:${PIPELINE_GATE_CALLBACK_REGEX.source}`);
       await handler(ctx);
@@ -232,7 +253,7 @@ describe("registerCallbackQueries", () => {
       });
     });
 
-    it("pipeline gate: cancel → pipelines.resolveGate with cancel", async () => {
+    it("pipeline gate: cancel from a slug-form button → pipelines.resolveGate with its form", async () => {
       const { transport } = await createAdapter();
       const ctx = makeCallbackCtx(`pipe:${TASK_ID}:cancel:0a1b2c3d`);
 
@@ -240,9 +261,7 @@ describe("registerCallbackQueries", () => {
       await handler(ctx);
 
       expect(transport.pipelines.resolveGate).toHaveBeenCalledWith(
-        TASK_ID,
-        "0a1b2c3d",
-        "cancel",
+        { form: "slug", runId: TASK_ID, action: "cancel", token: "0a1b2c3d" },
         "111",
       );
       expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Cancelling" });
