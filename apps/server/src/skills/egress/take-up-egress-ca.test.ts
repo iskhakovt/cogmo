@@ -71,6 +71,16 @@ describe("takeUpEgressCa", () => {
     await expect(takeUpEgressCa({ ...deps, secretsStore })).rejects.toThrow("egress-ca/1");
   });
 
+  it("overwrites no secret that already has a generation's name", async () => {
+    const secretsStore = new DrizzleSecretsStore(Buffer.alloc(32));
+    await tx((trx) => secretsStore.putSecret(trx, { name: "egress-ca/1", plaintext: "not ours" }));
+
+    await expect(takeUpEgressCa({ ...deps, secretsStore })).rejects.toThrow("egress-ca/1");
+
+    expect(await tx((trx) => secretsStore.getSecret(trx, "egress-ca/1"))).toBe("not ours");
+    expect(await tx((trx) => deps.store.getActiveCa(trx))).toBeNull();
+  });
+
   it("keeps its key under names skills are refused", async () => {
     await takeUpEgressCa(deps);
     const names = (await tx((trx) => new DrizzleSecretsStore(Buffer.alloc(32)).listSecrets(trx)))
