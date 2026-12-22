@@ -457,6 +457,18 @@ The skills repo is restored with the database because the major's boot commits i
 
 **Cost.** One pass: a query per row above, over conversations active in the hour before the stop, parked gates and unfinished tasks and runs, and one dispatcher call per item. No model call.
 
+#### Leftover `INNGEST_*` settings `[proposed]`
+
+Once slice 7 has taken Inngest out of the code, nothing reads `INNGEST_BASE_URL`, `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY` (and their `_FILE` forms), `INNGEST_MODE`, `INNGEST_SERVE_PORT` or `INNGEST_DEV`. **`serve` ignores the ones still set and starts**, logging one warning that names them, never their values, and says they can go.
+
+| Alternative | Why not |
+|-|-|
+| Refuse to start, as `SANDBOX_BACKEND=daytona` does | That value asks for something the major can't do, so starting would drop it silently. A leftover Inngest setting asks for nothing: what it configured runs on Temporal whether it is set or not. |
+| Refuse only until the cutover is `done` | The operator needs the settings then: until `done`, going back starts the previous release, which requires them. |
+| Ignore them silently | The signing and event keys are live credentials until Inngest is retired, and would stay in the environment unnoticed. |
+
+So slice 7 also takes `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` off the list of variables read through `_FILE` (`src/env.ts`): an operator who deletes the key files but leaves the variables must not be stopped at boot by a missing file.
+
 #### Cutover residuals
 
 | In flight at the stop | Lost |
