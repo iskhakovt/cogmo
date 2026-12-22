@@ -2319,7 +2319,7 @@ A rotation takes effect when a process next takes the proxy lock, so at the next
 | `cogmo serve` crashes after the commit | new `active`, old `retiring` | the next boot completes the rotation, as a planned restart does |
 | A boot crashes after retiring the old row, before the listener starts | old `retired` | the next boot starts the listener on `active`; nothing still running trusts only the old CA |
 | A serve that waited for the proxy lock takes over after a rotation, or takes the lock again after losing it | the new CA signs, the old one is `retired` | its container workers from before trust only the generations of their own start, so their TLS egress fails closed. S7, which mounts the bundle, recycles a worker whose bundle lacks the active generation |
-| A secret already has the new generation's name | unchanged | the transaction rolls back, so the operator's secret is kept: at a first start the listener is `failed` (`ca_unavailable`), at a rotation the command throws; both name the secret, for the operator to rename or delete |
+| A secret already has the new generation's name | unchanged | the transaction rolls back, so the operator's secret is kept: at a first start the listener is `failed` (`ca_unavailable`), at a rotation the command throws, naming it. The operator deletes the secret, or keeps its value under another name |
 | A second rotation before the restart | refused | its guard: a `retiring` row exists |
 | The master key rotates | each generation's secret re-encrypted with the rest | [infrastructure.md → Master-key rotation](infrastructure.md#master-key-rotation-proposed) |
 
