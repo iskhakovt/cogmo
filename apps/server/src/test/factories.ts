@@ -521,6 +521,11 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     }),
     completeCutover: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     findCutoverStop: vi.fn().mockResolvedValue(null),
+    shareCutoverStatus: vi.fn().mockResolvedValue("rearming"),
+    listHeldChatTurns: vi.fn().mockResolvedValue([]),
+    listUnconsumedSettlements: vi.fn().mockResolvedValue([]),
+    listWaitingCooldowns: vi.fn().mockResolvedValue([]),
+    listOwedFires: vi.fn().mockResolvedValue([]),
     lockConversationForTurn: vi.fn(async (_tx: unknown, conversationId: string) => ({
       conversationId,
       cooldownState: null,

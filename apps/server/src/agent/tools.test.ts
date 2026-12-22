@@ -40,6 +40,7 @@ describe("ToolRegistry", () => {
     const registry = new ToolRegistry();
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "my_tool",
       description: "does stuff",
       schema: z.object({}),
@@ -61,6 +62,7 @@ describe("ToolRegistry", () => {
       description: "writes a block",
       schema: z.object({}),
       retry: "in_settle",
+      requires: "any_turn",
       handler: async () => ok("written"),
     });
 
@@ -90,6 +92,7 @@ describe("ToolRegistry", () => {
     registry.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "a",
         description: "tool a",
         schema: z.object({}),
@@ -99,6 +102,7 @@ describe("ToolRegistry", () => {
     registry.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "b",
         description: "tool b",
         schema: z.object({ x: z.string() }),
@@ -121,6 +125,7 @@ describe("defineTool", () => {
   it("generates inputSchema from Zod schema", () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string() }),
@@ -136,6 +141,7 @@ describe("defineTool", () => {
     const handler = vi.fn(async () => ok("ok"));
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string() }),
@@ -152,6 +158,7 @@ describe("defineTool", () => {
   it("propagates a non-validation error the schema throws", async () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({
@@ -168,6 +175,7 @@ describe("defineTool", () => {
   it("passes parsed typed input to handler", async () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string(), count: z.number().optional() }),
@@ -182,6 +190,7 @@ describe("defineTool", () => {
     let received: Service | undefined;
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test",
       schema: z.object({}),
@@ -204,6 +213,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "bad_zero",
         description: "x",
         schema: z.object({}),
@@ -217,6 +227,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "bad_negative",
         description: "x",
         schema: z.object({}),
@@ -230,6 +241,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "bad_float",
         description: "x",
         schema: z.object({}),
@@ -243,6 +255,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "ok_one",
         description: "x",
         schema: z.object({}),
@@ -255,6 +268,7 @@ describe("defineTool", () => {
   it("accepts omitted invocationBudget (default at consumer)", () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "no_budget",
       description: "x",
       schema: z.object({}),
@@ -269,6 +283,7 @@ describe("ToolSpec.sideEffectful", () => {
   it("accepts sideEffectful: true, false, and omitted", () => {
     const explicitFalse = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "explicit_false",
       description: "",
       schema: z.object({}),
@@ -277,6 +292,7 @@ describe("ToolSpec.sideEffectful", () => {
     });
     const explicitTrue = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "explicit_true",
       description: "",
       schema: z.object({}),
@@ -285,6 +301,7 @@ describe("ToolSpec.sideEffectful", () => {
     });
     const omitted = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "omitted",
       description: "",
       schema: z.object({}),
@@ -463,6 +480,24 @@ describe("built-in tools", () => {
       send_document: "safe",
       get_current_time: "safe",
     });
+  });
+
+  // The table of design/agents.md → Turn Authority.
+  it("only the tools that extend the agent's own work or write standing instructions need a user turn", async () => {
+    const restricted = (await builtInSpecs())
+      .filter((spec) => spec.requires === "user_turn")
+      .map((spec) => spec.name);
+
+    expect(restricted.toSorted()).toEqual([
+      "activate_pipeline",
+      "core_memory_update",
+      "define_pipeline",
+      "delegate_coding",
+      "register_skill",
+      "remove_task",
+      "schedule_task",
+      "start_pipeline",
+    ]);
   });
 
   // `ToolCallContext.idempotencyKey` is digested from `normalizeInput`'s

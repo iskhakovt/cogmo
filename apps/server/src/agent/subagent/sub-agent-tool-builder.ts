@@ -80,6 +80,7 @@ export function buildSubAgentTools(
       invocationBudget: 3,
       // Retry safe: a read, billed: the specialist writes nothing.
       retry: "safe",
+      requires: "any_turn",
       handler: async (input, _service, ctx) => {
         // Resolve the specialist's model. A ProviderConfigError means the
         // model's routing was removed after this sub-agent was created (the

@@ -21,6 +21,7 @@ import type { Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import { commitIfOk } from "../../db/transactor.js";
 import { type CacheDialect, cacheDialectForBaseUrl } from "../../llm/cache-dialect.js";
+import { llmProviderSecretName } from "../../secrets/names.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import {
   type ValidationResult,
@@ -34,7 +35,7 @@ import type { ProviderAttrs } from "../store/schema.js";
 export type AdapterType = "anthropic" | "openai_compatible";
 
 export interface AddProviderArgs {
-  /** Display name (also used as the secret name `${name}_api_key`). */
+  /** Display name (also names the secret, `llmProviderSecretName`). */
   name: string;
   /** Adapter the resolver builds for this provider. */
   type: AdapterType;
@@ -72,7 +73,7 @@ export async function addProvider(
   args: AddProviderArgs,
 ): Promise<Result<AddProviderResult, LlmProviderNameTaken>> {
   const validation = args.validation ?? (await validateKey(args));
-  const secretName = `${args.name}_api_key`;
+  const secretName = llmProviderSecretName(args.name);
 
   // The secret upsert is keyed on the provider's name, so a taken name must
   // not commit it: that would rotate the existing provider's key.

@@ -834,6 +834,19 @@ export function buildPipelineStageResumeEvent(data: PipelineStageDueData & { res
   return { ...due, id: `${due.id}:resume-${resumeId}` };
 }
 
+/**
+ * {@link buildPipelineStageDueEvent} for a handover's re-arm, whose job is
+ * another than any the cursor had: `handoverId` is the
+ * `orchestration_cutovers` row's.
+ */
+export function buildPipelineStageHandoverEvent(
+  data: PipelineStageDueData & { handoverId: string },
+) {
+  const { handoverId, ...cursor } = data;
+  const due = buildPipelineStageDueEvent(cursor);
+  return { ...due, id: `${due.id}:handover-${handoverId}` };
+}
+
 /** Identifies one gate checkpoint: `<runId>:<stageIndex>:<iteration>`. */
 export function pipelineGateKey(runId: string, stageIndex: number, iteration: number): string {
   return `${runId}:${stageIndex}:${iteration}`;
@@ -858,7 +871,7 @@ export function pipelineGateWaiterKey(gateKey: string, waiter: number): string {
  * keyboard through the run conversation's channels, for waiter 0 alone.
  *
  * `waiter` is the generation in the run's `gate` checkpoint: 0 at the park,
- * one more for each `cogmo pipeline resume` and for the cutover's re-arm.
+ * one more for each `cogmo pipeline resume` and each pass of a handover's re-arm.
  */
 export const pipelineGatePending = eventType("pipeline/gate.pending", {
   schema: z.object({

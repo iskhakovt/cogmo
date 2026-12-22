@@ -129,6 +129,7 @@ export function buildSkillToolSpec(
     // body at most once per key; without one, each call is a fresh run.
     // Retry safe: a retry resumes from the `skill_runs` recovery point under the same key.
     retry: "safe",
+    requires: "any_turn",
     // `SkillInputs` is structurally `JsonSchema` — both pin `type: "object"`
     // (literal) + optional `properties`/`required` + a permissive index
     // signature. SkillManifestSchema enforces this at register time, so the

@@ -72,6 +72,7 @@ function fakeStore(inboundIds: ReadonlyArray<string | null>) {
   });
   const store: OwedEventStore = {
     record: vi.fn(),
+    findRecorded: vi.fn(),
     listDue,
     settle,
     refuse,

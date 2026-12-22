@@ -109,6 +109,7 @@ function drawTool(result: string): ToolRegistry {
   tools.register(
     defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "draw",
       description: "Generate an image from a text prompt.",
       schema: z.object({

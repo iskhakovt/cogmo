@@ -44,13 +44,16 @@ import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { Turn } from "../store/turns.js";
 import { refOriginals } from "../stored-content.js";
 import { stripThinkingBefore } from "../system-prompt-snapshot.js";
+import type { ToolRegistry } from "../tools.js";
 import { openTranscript } from "../transcript.js";
 import { recordTurnUserMessage } from "../turn/record-turn-user-message.js";
+import { refusalsOf, turnAuthorityOf } from "../turn-authority.js";
 import {
   findTurnContext,
   NO_CORE_MEMORY_UPDATES,
   renderTurnContext,
   replaceTurnContext,
+  type TurnContextAuthority,
   withTurnContext,
 } from "../turn-context.js";
 import { bindFrozenTools, freezeToolTable } from "../turn-tools.js";
@@ -135,16 +138,21 @@ async function build(
   const own = ownRow(history);
 
   const coreMemoryScope = await loadCoreMemoryScope(deps, { userId, profile });
-  const { toolTable, toolDefs } = await freezeTools(deps, {
+  const { toolTable, turnTools } = await freezeTools(deps, {
     userId,
     profile,
     coreMemoryScope,
     stage,
   });
+  const toolDefs = turnTools.definitions();
   const system = await assemblePrompt(deps, { userId, profile, coreMemoryScope, toolDefs });
   const turnModel = await resolveTurnModel(deps.resolveProvider, snapshot.model);
 
-  const contextInput = stageTurnContext(own.createdAt, deps.userTimezone);
+  const contextInput = stageTurnContext(
+    own.createdAt,
+    deps.userTimezone,
+    refusalsOf(turnAuthorityOf(turn), turnTools),
+  );
   const provisional = renderTurnContext({
     ...contextInput,
     context: { ...contextInput.context, channelTypes: [], announcedCoreMemoryBlocks: [] },
@@ -279,7 +287,7 @@ function recordPrompt(
 async function freezeTools(
   deps: PrepareStageTurnDeps,
   args: { userId: string; profile: Profile; coreMemoryScope: CoreMemoryScope; stage: Stage },
-): Promise<{ toolTable: FrozenTurnInputsValue["toolTable"]; toolDefs: ToolDefinition[] }> {
+): Promise<{ toolTable: FrozenTurnInputsValue["toolTable"]; turnTools: ToolRegistry }> {
   const live = restrictToStage(
     await buildLiveToolCatalog(deps, {
       userId: args.userId,
@@ -290,7 +298,7 @@ async function freezeTools(
     args.stage.tools,
   );
   const toolTable = freezeToolTable(live);
-  return { toolTable, toolDefs: bindFrozenTools(toolTable, live).definitions() };
+  return { toolTable, turnTools: bindFrozenTools(toolTable, live) };
 }
 
 async function assemblePrompt(
@@ -323,12 +331,19 @@ function ownRow({ turn, messageIds }: TurnHistory): OwnRow {
   return { index, createdAt: turn.createdAt };
 }
 
-/** What a stage's turn context says: the time and a text reply. It announces no core memory. */
-function stageTurnContext(promptCreatedAt: string, timezone: string) {
+/**
+ * What a stage's turn context says: the time, the stage as the turn's source
+ * with the tools it is refused, and a text reply. It announces no core memory.
+ */
+function stageTurnContext(
+  promptCreatedAt: string,
+  timezone: string,
+  authority: TurnContextAuthority,
+) {
   return {
     handledAt: new Date(promptCreatedAt),
     timezone,
-    context: { recalledMemories: [], voiceMode: false },
+    context: { recalledMemories: [], voiceMode: false, authority },
     coreMemoryUpdates: NO_CORE_MEMORY_UPDATES,
   };
 }

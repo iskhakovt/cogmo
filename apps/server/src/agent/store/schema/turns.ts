@@ -20,6 +20,7 @@ import {
   MessageContentSchema,
 } from "../../../llm/types.js";
 import { RequestHeadSchema } from "../../transcript-head.js";
+import { TURN_SOURCES } from "../../turn-authority.js";
 import { conversations } from "./conversations.js";
 import { messages } from "./transcript.js";
 
@@ -47,7 +48,7 @@ export type TurnPauseReasonValue = (typeof turnPauseReason.enumValues)[number];
 
 /**
  * Why a turn failed: a reported run (`internal`), an owner that ended with no
- * report (`abandoned`), an admission replay that found every inbound row
+ * report or was lost with Temporal's state (`abandoned`), an admission replay that found every inbound row
  * deleted with its channel (`rows_deleted`), a request the provider
  * refused (`bad_request`, terminal), a provider failure at the pause ceiling
  * (`auth`, `billing`, `provider_unavailable`, `timed_out`), a native
@@ -76,7 +77,7 @@ export type TurnFailureKindValue = (typeof turnFailureKind.enumValues)[number];
  * rows a chat turn admitted, or the `exempt` prompt of a `pipeline` stage's
  * turn (design/stage-workflow.md → Storage).
  */
-export const turnBatchSource = pgEnum("turn_batch_source", ["user", "scheduled", "pipeline"]);
+export const turnBatchSource = pgEnum("turn_batch_source", TURN_SOURCES);
 export type TurnBatchSourceValue = (typeof turnBatchSource.enumValues)[number];
 
 /**
@@ -464,11 +465,18 @@ export type TurnToolSyntheticReasonValue = (typeof turnToolSyntheticReason.enumV
 
 /**
  * `turn_tool_results.outcome`. `unknown`: no attempt settled, so the effect
- * may or may not have happened, and the model is told so.
+ * may or may not have happened, and the model is told so. `rejected` carries a
+ * `reason` where the turn's authority refused the call before its handler ran.
  */
 export const TurnToolOutcomeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ok"), content: z.string() }).strict(),
-  z.object({ kind: z.literal("rejected"), message: z.string() }).strict(),
+  z
+    .object({
+      kind: z.literal("rejected"),
+      message: z.string(),
+      reason: z.enum(["needs_user_turn"]).exactOptional(),
+    })
+    .strict(),
   z.object({ kind: z.literal("error"), message: z.string() }).strict(),
   z.object({ kind: z.literal("unknown") }).strict(),
   z.object({ kind: z.literal("synthetic"), content: z.string() }).strict(),

@@ -6,6 +6,7 @@ import * as p from "@clack/prompts";
 import { describeImageCatalogError } from "../../agent/store/errors.js";
 import { IMAGE_ALLOWED_ASPECT_RATIOS, type ImageAspectRatio } from "../../agent/store/schema.js";
 import { commitIfOk } from "../../db/transactor.js";
+import { imageProviderSecretName } from "../../secrets/names.js";
 import { cancelGuard, type WizardDeps } from "./step.js";
 
 /**
@@ -132,7 +133,7 @@ async function addNonFalImageProvider(deps: WizardDeps): Promise<void> {
   }
   const attrs = safeMode !== undefined ? { imageGenerationDefaults: { safe_mode: safeMode } } : {};
 
-  const secretName = `${name}_api_key`;
+  const secretName = imageProviderSecretName({ name, type: providerType });
   const s = p.spinner();
   s.start("Saving image provider...");
   // The secret rolls back with a rejected provider.

@@ -39,6 +39,7 @@ function registry(): ToolRegistry {
   tools.register(
     defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "read",
       description: "reads",
       schema: z.object({ q: z.string() }),
@@ -50,6 +51,7 @@ function registry(): ToolRegistry {
   tools.register(
     defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "write",
       description: "writes",
       schema: z.object({ text: z.string() }),

@@ -81,6 +81,7 @@ function lookupTools(): ToolRegistry {
   tools.register(
     defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "lookup",
       description: "Looks a thing up.",
       schema: z.object({ q: z.string() }),
@@ -183,7 +184,10 @@ describe("createTurnActivities", () => {
     asAttempt(2, new AbortController());
     expect(record(await a.llmIteration({ turnId, iteration: 1, generation: 0 }))).toEqual({
       ok: true,
-      value: { kind: "tools", calls: [{ position: 0, parallelSafe: false, retry: "safe" }] },
+      value: {
+        kind: "tools",
+        calls: [{ position: 0, parallelSafe: false, retry: "safe" }],
+      },
     });
     expect(await iterationLease(turnId, 1)).toBe(2);
 

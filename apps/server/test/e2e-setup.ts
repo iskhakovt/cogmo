@@ -205,7 +205,7 @@ export async function setup({ provide }: GlobalSetupContext) {
     const [secret] = await tx
       .insert(secrets)
       .values({
-        name: "anthropic_api_key",
+        name: "llm_provider:anthropic",
         ciphertext: toBase64(ciphertext),
         nonce: toBase64(nonce),
         description: "E2e test key",

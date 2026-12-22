@@ -7,6 +7,7 @@ import type { Service } from "../service.js";
 import type { TurnBatchSource } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
 import type { PrefixViolationPolicy } from "../transcript-head.js";
+import { refusalsOf, turnAuthorityOf } from "../turn-authority.js";
 import type { AdmittedConversation, TurnSnapshot } from "./admit-turn.js";
 import { assembleTurnContext } from "./assemble-turn-context.js";
 import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
@@ -89,6 +90,7 @@ export async function prepareTurnView(
     recordedVoiceMode: args.recordedVoiceMode,
   });
   const { profile, coreMemoryScope, loadedSystemPrompt } = frozen;
+  const authority = refusalsOf(turnAuthorityOf(args), frozen.turnTools);
 
   const service = await buildChatTurnService(deps, {
     batchSource: args.batchSource,
@@ -98,7 +100,7 @@ export async function prepareTurnView(
     profile,
     coreMemoryScope,
     model: snapshot.model,
-    toolDefs: frozen.toolDefs,
+    stageTools: frozen.stageTools,
     retainWriter: deps.runInTx,
   });
 
@@ -128,6 +130,7 @@ export async function prepareTurnView(
     loadedSystemPrompt,
     head,
     voiceMode: frozen.voiceMode,
+    authority,
     coreMemoryScope,
     timezone: deps.userTimezone,
     turnLogger,
@@ -166,6 +169,7 @@ export async function prepareTurnView(
       recalledMemories: context.recalledMemories,
       handledAt: context.handledAt,
       voiceMode: frozen.voiceMode,
+      authority,
       coreMemoryScope,
       timezone: deps.userTimezone,
       turnLogger,

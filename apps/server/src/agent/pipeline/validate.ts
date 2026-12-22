@@ -20,7 +20,7 @@ export interface ValidationIssue {
 }
 
 export interface ValidationContext {
-  /** Tool names registered for the turn — stage tool globs must match at least one. */
+  /** The turn's tools a stage may use, by name — stage tool globs must match at least one. */
   availableTools: ReadonlyArray<string>;
   /**
    * Event names external sources publish on the bus. Empty until slice 4b
@@ -107,7 +107,7 @@ export function validateDefinition(
         if (!ctx.availableTools.some((name) => picomatch.isMatch(name, glob))) {
           issues.push({
             path: at("tools"),
-            message: `tool glob "${glob}" matches no registered tool. Available: ${[...ctx.availableTools].sort().join(", ")}`,
+            message: `tool glob "${glob}" matches no tool a stage may use. Available: ${[...ctx.availableTools].sort().join(", ")}`,
           });
         }
       }

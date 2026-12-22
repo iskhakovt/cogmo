@@ -241,6 +241,7 @@ describe("mergeBuiltInsAndSkillTools", () => {
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
       retry: "safe",
+      requires: "any_turn",
       handler: async () => ok(`handled ${name}`),
     };
   }
@@ -302,6 +303,7 @@ describe("composeTurnTools", () => {
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
       retry: "safe",
+      requires: "any_turn",
       handler: async () => ok(`handled ${name}`),
     };
   }

@@ -87,6 +87,7 @@ export async function turnPreparation(
   const tools = new ToolRegistry();
   tools.register({
     retry: "safe",
+    requires: "any_turn",
     name: "tool_a",
     description: "A test tool.",
     inputSchema: { type: "object", properties: { q: { type: "string" } } },

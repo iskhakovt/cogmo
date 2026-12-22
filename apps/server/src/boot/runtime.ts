@@ -14,14 +14,8 @@ import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
 import { codingLeafFunctions } from "../agent/coding/leaf-functions.js";
 import { codingTaskFunctions } from "../agent/coding/task-functions.js";
 import { cooldownLapseWakeFunction } from "../agent/cooldown-lapse-wake.js";
-import {
-  type CodingSandboxAtCutover,
-  rearmCodingTasks,
-} from "../agent/cutover/rearm-coding-tasks.js";
-import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
-import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
-import { rearmInbound } from "../agent/cutover/rearm-inbound.js";
-import { rearmStages } from "../agent/cutover/rearm-stages.js";
+import { type HandoverStepsDeps, handoverSteps } from "../agent/cutover/handover-steps.js";
+import type { CodingSandboxAtCutover } from "../agent/cutover/rearm-coding-tasks.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
 import { createDebounceRouterActivities, debounceRouterFunction } from "../agent/debounce.js";
 import { observerFunction } from "../agent/evolution/index.js";
@@ -132,34 +126,24 @@ async function cutoverAtBoot(
   codingSandbox: CodingSandboxAtCutover,
   octokitFactory: BootstrapOptions["octokitFactory"],
 ): Promise<void> {
-  const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
-  const pipelineDeps = {
-    runInTx: core.runInTx,
+  const deps: HandoverStepsDeps = {
+    agentStore: core.agentStore,
     runStore: core.pipelineRunStore,
+    stageRuns: core.stageRunStore,
     owedEvents: core.owedEventStore,
-  };
-  const codingDeps = {
-    runInTx: core.runInTx,
-    store: core.codingStore,
-    owedEvents: core.owedEventStore,
-    secretsStore: core.secretsStore,
     dispatcher,
-    codingSandbox,
-    githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
-    ...(octokitFactory && { octokitFactory }),
+    idleTimeoutMs,
+    coding: {
+      store: core.codingStore,
+      secretsStore: core.secretsStore,
+      codingSandbox,
+      githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+      ...(octokitFactory && { octokitFactory }),
+    },
   };
   const outcome = await runCutover(
     { bootstrapLock: core.bootstrapLock, runInTx: core.runInTx, store: core.agentStore },
-    {
-      steps: [
-        { name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) },
-        // After the idle timers, so a re-armed inbound above a re-armed reply cancels its window.
-        { name: "debounce-router", rearm: (bounds) => rearmInbound(deps, bounds) },
-        { name: "pipeline-gate-waiter", rearm: (bounds) => rearmGateWaiters(pipelineDeps, bounds) },
-        { name: "pipeline-stage-runner", rearm: (bounds) => rearmStages(pipelineDeps, bounds) },
-        { name: "coding-task", rearm: (bounds) => rearmCodingTasks(codingDeps, bounds) },
-      ],
-    },
+    { steps: (fence) => handoverSteps(deps, fence) },
   );
   if (outcome.isErr()) {
     throw match(outcome.error)

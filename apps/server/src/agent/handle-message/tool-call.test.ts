@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -16,15 +17,19 @@ import {
 } from "../../test/turn-preparation.js";
 import { memoryRetain } from "../memory-tools.js";
 import type { PipelineStore } from "../pipeline/store/index.js";
+import { scheduleTask } from "../scheduling/tools.js";
 import { DrizzleAgentStore } from "../store/index.js";
+import { scheduledTasks, turns } from "../store/schema.js";
 import {
   defineTool,
   reject,
   type ToolCallContext,
   type ToolOutcome,
   ToolRegistry,
+  type ToolRequires,
   type ToolSpec,
 } from "../tools.js";
+import type { TurnSource } from "../turn-authority.js";
 import { type ToolCallDeps, toolCall } from "./tool-call.js";
 
 let db: Database;
@@ -52,6 +57,7 @@ async function awaitingCall(handler: Handler) {
   const run = vi.fn(handler);
   const write = defineTool({
     retry: "safe",
+    requires: "any_turn",
     name: "write",
     description: "writes",
     schema: z.object({ q: z.string() }),
@@ -60,13 +66,46 @@ async function awaitingCall(handler: Handler) {
   return { ...(await awaitingCallTo(write, { q: "a" })), run };
 }
 
+/** A turn of `source` awaiting one call to `write`, which only a user turn may make. */
+async function awaitingRestrictedCall(source: TurnSource) {
+  const run = vi.fn(async () => ok("done"));
+  const tool = defineTool({
+    retry: "safe",
+    requires: "user_turn",
+    name: "write",
+    description: "writes",
+    schema: z.object({ q: z.string() }),
+    handler: run,
+  });
+  const awaiting = await awaitingCallTo(tool, { q: "a" });
+  const { turnId } = awaiting;
+  await setSource(turnId, source);
+  return { ...awaiting, tool, run };
+}
+
+async function setSource(turnId: string, source: TurnSource): Promise<void> {
+  if (source === "pipeline") await makePipelineTurn(db, turnId);
+  else await db.update(turns).set({ batchSource: source }).where(eq(turns.id, turnId));
+}
+
+/** `deps` whose live catalog offers exactly `tools`. */
+function offering(deps: ToolCallDeps, ...tools: ToolSpec[]): ToolCallDeps {
+  const registry = new ToolRegistry();
+  for (const tool of tools) registry.register(tool);
+  return { ...deps, tools: registry };
+}
+
 /**
  * A turn whose iteration 1 awaits one call to `tool` with `input`: an object,
  * or the JSON text a provider that double-encodes its arguments sends.
  */
-async function awaitingCallTo(tool: ToolSpec, input: Record<string, unknown> | string) {
+async function awaitingCallTo(
+  tool: ToolSpec,
+  input: Record<string, unknown> | string,
+  others: ReadonlyArray<ToolSpec> = [],
+) {
   const registry = new ToolRegistry();
-  registry.register(tool);
+  for (const spec of [tool, ...others]) registry.register(spec);
   const prep = await turnPreparation(tx, { tools: registry });
   await offerEveryTool(db, prep);
   const { turnId } = await preparedTurn(db, tx, prep, "question");
@@ -142,6 +181,7 @@ function pipelinesProbe() {
   const offered: boolean[] = [];
   const tool = defineTool({
     retry: "safe",
+    requires: "any_turn",
     name: "write",
     description: "writes",
     schema: z.object({ q: z.string() }),
@@ -197,6 +237,131 @@ describe("toolCall", () => {
     expect(await call(deps, turnId, 12)).toEqual({ kind: "rejected" });
     expect(run).toHaveBeenCalledTimes(1);
     expect(await row(turnId)).toMatchObject({ lease: 11, outcome: { message: "not allowed" } });
+  });
+
+  it.each([
+    { source: "scheduled", where: "a scheduled turn" },
+    { source: "pipeline", where: "a pipeline stage" },
+  ] as const)("refuses a user_turn tool in a $source turn without running it", async (turn) => {
+    const { turnId, run, deps } = await awaitingRestrictedCall(turn.source);
+    const child = logger.child<string>({});
+    const info = vi.spyOn(child, "info");
+    const bind = vi.spyOn(logger, "child").mockReturnValue(child);
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "rejected" });
+
+    expect(run).not.toHaveBeenCalled();
+    expect(await row(turnId)).toMatchObject({
+      status: "settled",
+      lease: 11,
+      outcome: {
+        kind: "rejected",
+        reason: "needs_user_turn",
+        message: expect.stringContaining(
+          `write isn't available in ${turn.where}, so it did not run`,
+        ),
+      },
+    });
+    const refused = [
+      { event: "agent.tool_refused", reason: "needs_user_turn", source: turn.source },
+      "tool call refused",
+    ];
+    expect(info.mock.calls).toEqual([refused]);
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ turnId, position: 0 }));
+    expect(JSON.stringify([info.mock.calls, bind.mock.calls])).not.toContain("write");
+
+    expect(await call(deps, turnId, 12)).toEqual({ kind: "rejected" });
+    expect(run).not.toHaveBeenCalled();
+    expect(await row(turnId)).toMatchObject({ lease: 11 });
+    expect(info).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { source: "user", inserted: 1 },
+    { source: "scheduled", inserted: 0 },
+    { source: "pipeline", inserted: 0 },
+  ] as const)("lets schedule_task insert $inserted tasks in a $source turn", async (turn) => {
+    const { turnId, deps } = await awaitingCallTo(scheduleTask, {
+      prompt: "do it again",
+      schedule: { kind: "recurring", cron: "0 9 * * *" },
+    });
+    await setSource(turnId, turn.source);
+
+    await call(deps, turnId, 11);
+
+    expect(await db.select().from(scheduledTasks)).toHaveLength(turn.inserted);
+  });
+
+  it("compiles a pipeline against the live tools a stage may call", async () => {
+    const tool = (name: string, requires: ToolRequires) =>
+      defineTool({
+        retry: "safe",
+        requires,
+        name,
+        description: name,
+        schema: z.object({ q: z.string() }),
+        handler: async (_input, service) => {
+          await service.pipelines?.define({ sourceText: "gather, then write it up" });
+          return ok("done");
+        },
+      });
+    const { prep, turnId, deps } = await awaitingCallTo(tool("write", "any_turn"), { q: "a" }, [
+      tool("restricted", "user_turn"),
+      tool("unloaded", "any_turn"),
+    ]);
+    const live = offering(deps, tool("write", "any_turn"), tool("restricted", "user_turn"));
+    prep.chat.mockRejectedValue(new Error("stop here"));
+
+    await call({ ...live, pipelineStore: mock<PipelineStore>() }, turnId, 11);
+
+    expect(JSON.stringify(prep.chat.mock.calls)).toContain("Available tools: write.");
+  });
+
+  it("runs a user_turn tool in a user turn", async () => {
+    const { turnId, run, deps } = await awaitingRestrictedCall("user");
+
+    expect(await call(deps, turnId, 11)).toEqual({ kind: "ok" });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(await row(turnId)).toMatchObject({ outcome: { kind: "ok", content: "done" } });
+  });
+
+  it("refuses a tool the live declaration restricts, though it was frozen as any turn's", async () => {
+    const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
+    const frozen = expectDefined(deps.tools.get("write"), "write");
+
+    expect(await call(offering(deps, { ...frozen, requires: "user_turn" }), turnId, 11)).toEqual({
+      kind: "rejected",
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("applies the live declaration to a tool frozen under another", async () => {
+    const { turnId, run, tool, deps } = await awaitingRestrictedCall("scheduled");
+
+    expect(await call(offering(deps, { ...tool, requires: "any_turn" }), turnId, 11)).toEqual({
+      kind: "ok",
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers that a tool no live spec backs could not be loaded, whoever may call it", async () => {
+    const { turnId, deps } = await awaitingRestrictedCall("scheduled");
+
+    expect(await call(offering(deps), turnId, 11)).toEqual({ kind: "rejected" });
+    const settled = await row(turnId);
+    expect(settled).toHaveProperty("outcome", {
+      kind: "rejected",
+      message: "the write tool could not be loaded, so it did not run",
+    });
+  });
+
+  it("settles nothing for a refusal once its call was cancelled", async () => {
+    const controller = new AbortController();
+    const { turnId, deps } = await awaitingRestrictedCall("scheduled");
+    const cancelled = between(deps, async () => controller.abort(new Error("cancelled")));
+
+    await expect(cancellable(cancelled, turnId, 11, controller)).rejects.toThrow("cancelled");
+    expect(await row(turnId)).toMatchObject({ status: "started" });
   });
 
   it("settles a handler's throw as an error result, logging only its class", async () => {
@@ -416,6 +581,7 @@ describe("toolCall", () => {
     const run = vi.fn(async () => ok("done"));
     const write = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "write",
       description: "writes",
       schema: z.record(z.string(), z.string()),
@@ -434,6 +600,7 @@ describe("toolCall", () => {
     const { turnId, deps } = await awaitingCallTo(
       {
         retry: "safe",
+        requires: "any_turn",
         name: "raw",
         description: "takes its input as stored",
         inputSchema: { type: "object", properties: { q: { type: "string" } } },

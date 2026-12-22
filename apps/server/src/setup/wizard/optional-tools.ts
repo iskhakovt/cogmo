@@ -4,6 +4,7 @@
  */
 
 import * as p from "@clack/prompts";
+import { FAL_SECRET, TAVILY_SECRET } from "../../secrets/names.js";
 import { validateTavilyKey } from "../validate.js";
 import { cancelGuard, storeSecret, type WizardDeps } from "./step.js";
 
@@ -23,7 +24,7 @@ export async function stepConfigureOptionalTools(deps: WizardDeps): Promise<void
     if (result.valid) {
       await storeSecret(
         deps,
-        { name: "tavily_api_key", plaintext: tavilyKey, description: "Tavily web search" },
+        { name: TAVILY_SECRET, plaintext: tavilyKey, description: "Tavily web search" },
         true,
       );
       s.stop("Tavily key validated and saved.");
@@ -39,7 +40,7 @@ export async function stepConfigureOptionalTools(deps: WizardDeps): Promise<void
   if (falKey) {
     await storeSecret(
       deps,
-      { name: "fal_api_key", plaintext: falKey, description: "fal.ai image generation" },
+      { name: FAL_SECRET, plaintext: falKey, description: "fal.ai image generation" },
       false,
     );
     p.log.success("fal.ai key saved.");
