@@ -4,6 +4,7 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { SandboxSession } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { grantOf } from "../../test/container-egress.js";
 import { failedStatement } from "../../test/database-error.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import { type ExecScript, fakeExec, sessionHarness } from "../../test/session-harness.js";
@@ -344,6 +345,60 @@ describe("execForReply", () => {
 
     expect(message).toContain("[egress credential]");
     expect(message).not.toContain(credential.slice(-20));
+  });
+
+  describe("behind the egress proxy", () => {
+    const grant = grantOf({
+      class: "verify_code",
+      registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    const quoted = `env ${grant.proxyEnv.HTTPS_PROXY}`;
+    const playing = (script: ExecScript) => () => sessionPlaying(script).session;
+
+    it.each<[string, () => SandboxSession]>([
+      [
+        "the exec does not start",
+        () => {
+          const session = mock<SandboxSession>();
+          session.execStreaming.mockRejectedValue(new Error(quoted));
+          return session;
+        },
+      ],
+      [
+        "the exec fails",
+        playing({ failure: { kind: "transport_failed", error: new Error(quoted) } }),
+      ],
+      ["no exit code comes", playing({ failure: { kind: "no_exit_code", reason: quoted } })],
+      [
+        "it times out",
+        playing({
+          stderr: quoted,
+          failure: { kind: "timed_out", deadline: "total", timeoutMs: 1 },
+        }),
+      ],
+      ["a stream fails", playing({ streamError: quoted, exitCode: 0 })],
+    ])("masks its credential in the message when %s", async (_name, session) => {
+      const { kind, message } = (await reply(session(), undefined, grant))._unsafeUnwrapErr();
+
+      expect(kind).toBe("failed");
+      expect(message).toContain("env http://metadata:[egress credential]@127.0.0.1:3128");
+    });
+  });
+
+  it("logs a dispose that fails without its message", async () => {
+    const lines = captureLogLines("warn");
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockImplementationOnce(async () => ({
+      ...fakeExec({ stdout: REPLY, exitCode: 0 }, undefined, () => {}),
+      dispose: async () => {
+        throw new Error("the daemon quotes the exec");
+      },
+    }));
+
+    await reply(session);
+
+    expect(JSON.stringify(lines())).toContain("exec.dispose failed");
+    expect(JSON.stringify(lines())).not.toContain("the daemon quotes the exec");
   });
 
   it("returns the reply when disposing the exec fails", async () => {

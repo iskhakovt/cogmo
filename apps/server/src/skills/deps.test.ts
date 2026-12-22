@@ -14,7 +14,12 @@ import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../test/container-
 import { failedStatement } from "../test/database-error.js";
 import { captureLogLines } from "../test/log-lines.js";
 import { repoRoot } from "../test/repo-root.js";
-import { BRIDGE_LISTENS, type SessionHarness, sessionHarness } from "../test/session-harness.js";
+import {
+  BRIDGE_LISTENS,
+  fakeExec,
+  type SessionHarness,
+  sessionHarness,
+} from "../test/session-harness.js";
 import { skillsRepoAt } from "../test/skills-repo.js";
 import {
   ensureVenvPopulated,
@@ -597,6 +602,44 @@ describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
       kind: "resolver_failed",
       message: "error: proxy http://metadata:[egress credential]@127.0.0.1:3128 refused",
     });
+  });
+
+  it.each<[string, (exec: FakeExec, failure: Error) => void]>([
+    [
+      "the exec does not start",
+      (_exec, failure) => {
+        throw failure;
+      },
+    ],
+    [
+      "wait() rejects, as on a timeout",
+      (exec, failure) => setImmediate(() => exec.waitReject(failure)),
+    ],
+    [
+      "a stream fails",
+      (exec, failure) =>
+        setImmediate(() => {
+          exec.stderrSource.emit("error", failure);
+          exec.waitResolve(0);
+        }),
+    ],
+  ])("masks the credential in the message when %s", async (_name, fail) => {
+    const h = sessionHarness();
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockImplementationOnce(async (_cmd, opts) =>
+      fakeExec(BRIDGE_LISTENS, opts?.signal, () => {}),
+    );
+    session.execStreaming.mockImplementationOnce(async () => {
+      const exec = makeFakeExec();
+      fail(exec, new Error(`exec failed: ${grant.proxyEnv.HTTPS_PROXY}`));
+      return exec.handle;
+    });
+    vi.mocked(h.sandbox.create).mockResolvedValue(session);
+
+    const { kind, message } = (await compile(h))._unsafeUnwrapErr();
+
+    expect(kind).toBe("transport_failed");
+    expect(message).toContain("exec failed: http://metadata:[egress credential]@127.0.0.1:3128");
   });
 
   it("reads a bridge that does not listen as a compile that could not run", async () => {

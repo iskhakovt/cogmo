@@ -138,7 +138,12 @@ export async function execForReply<R>(
   },
 ): Promise<Result<R, ReplyExecError>> {
   const { label, grant } = params;
-  const failed = (message: string): ReplyExecError => ({ kind: "failed", message });
+  const masked = (text: string): string => grant?.mask.text(text) ?? text;
+  // Any message may quote the exec's environment, which holds the credential.
+  const failed = (message: string): ReplyExecError => ({
+    kind: "failed",
+    message: masked(message),
+  });
   const handle = await ResultAsync.fromPromise(
     session.execStreaming(params.argv, {
       workingDir: DEPENDENCY_EXEC_OPTIONS.workingDir,
@@ -183,7 +188,7 @@ export async function execForReply<R>(
     stdin.end(params.stdin);
 
     const exited = await exec.exited;
-    const tail = (grant?.mask.text(stderr) ?? stderr).slice(-STDERR_TAIL_BYTES).trim();
+    const tail = masked(stderr).slice(-STDERR_TAIL_BYTES).trim();
     if (overflowed) {
       return err({
         kind: "overflow",
@@ -211,7 +216,7 @@ export async function execForReply<R>(
 }
 
 function logDisposeFailure(e: unknown): void {
-  log.warn({ err: describeError(e) }, "exec.dispose failed");
+  log.warn({ err: loggableError(e) }, "exec.dispose failed");
 }
 
 /** The reply on `line`, masked, or undefined when it holds none. */
