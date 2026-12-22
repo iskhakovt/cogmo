@@ -126,9 +126,9 @@ export async function assembleTurnContext(
  * Auto-recall: search memory for context relevant to this message, via the
  * scoped service so the profile's `memoryScope` filter applies. Best-effort —
  * a Hindsight failure (server down, malformed query, 4xx from a server-side
- * change we haven't caught up with) must not abort or retry the turn. Degrade to "no memories" and let the conversation
- * proceed; the LLM-driven `memory_recall` tool path still surfaces hard
- * failures to the model.
+ * change we haven't caught up with) must not abort or retry the turn. Degrade
+ * to "no memories" and let the conversation proceed; the LLM-driven
+ * `memory_recall` tool path still surfaces hard failures to the model.
  *
  * The `.catch` stays INSIDE the step's body so a Hindsight failure degrades to
  * "no memories" instead of failing the step, and counts once per failed

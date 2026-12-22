@@ -4,8 +4,8 @@
  * it, and open the run on its first stage, whose `pipeline/stage.due` the same
  * transaction owes.
  *
- * Runs inside `start_pipeline`'s durable step. The run is looked up by the
- * call's idempotency key first, since the active version may have changed
+ * `start_pipeline`'s tool call runs it. The run is looked up by the call's
+ * idempotency key first, since the active version may have changed
  * since the attempt that committed; that attempt owed the first stage's event
  * with the run, so a recovery only reads the run back. A call with no key opens
  * a run each time.

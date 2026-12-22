@@ -33,7 +33,6 @@ const RESOLVED: FlowEvent = {
   data: {
     runId: "run-1",
     gateKey: "run-1:1:0",
-    conversationId: "conv-1",
     decision: "approved",
   },
 };

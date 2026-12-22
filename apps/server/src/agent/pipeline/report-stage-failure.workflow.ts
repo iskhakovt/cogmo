@@ -6,13 +6,15 @@
  * turn completed fails; a turn the job left held fails with the kind the
  * reason maps to, its run with it; a parked run, another job's turn and a run
  * elsewhere are left. A cancelled job sent its own notice, which this repeats.
+ * The ending is non-cancellable, and a cancel requested meanwhile ends the
+ * report cancelled after it.
  */
 
 import { log } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import { reportFailKind } from "../handle-message/turn-report-kind.js";
-import { endStage, type StageRunEnd } from "./end-stage.js";
+import { cancelWins, endStage, type StageJob, type StageRunEnd } from "./end-stage.js";
 
 /** How the run stands; `not_a_stage` for a report whose job no `pipeline/stage.due` started. */
 export type ReportStageFailureResult = StageRunEnd | "not_a_stage";
@@ -31,12 +33,16 @@ export async function reportStageFailureWorkflow(
     return "not_a_stage";
   }
   const { runId, stageIndex, iteration, conversationId } = due;
-  return endStage(
-    { cursor: { runId, stageIndex, iteration }, conversationId, workflowId: jobId },
-    {
+  const job: StageJob = {
+    cursor: { runId, stageIndex, iteration },
+    conversationId,
+    workflowId: jobId,
+  };
+  return cancelWins(job, () =>
+    endStage(job, {
       failure: { reason: "stage_error", detail: `report_${reason}` },
       ownTurnKind: reportFailKind(reason, failure?.type ?? null),
       onStep: () => {},
-    },
+    }),
   );
 }

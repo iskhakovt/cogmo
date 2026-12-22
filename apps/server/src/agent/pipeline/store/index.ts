@@ -365,9 +365,8 @@ export interface PipelineRunStore {
 
   /**
    * {@link createRun} keyed on the durable tool call that requested it. A
-   * retry of that call — a step replay, or the re-execution after a crash
-   * between commit and Inngest recording the step — returns the existing row
-   * as `recovered` instead of opening a second run. Keyed insert
+   * retry of that call, whose result was lost after the commit, returns the
+   * existing row as `recovered` instead of opening a second run. Keyed insert
    * (`.agents/rules/inngest.md`).
    */
   insertOrRecoverRun(

@@ -11,12 +11,12 @@
  * the stage owes; it is paid once the body has returned, in the cancellable
  * root scope. So a cancel that arrives any time before the stage's finish
  * commits, or that the body throws, ends the run `cancelled` in place of it,
- * with its notice, and is rethrown.
+ * with its notice, and ends the workflow cancelled whatever became of that
+ * write.
  */
 
 import {
   CancellationScope,
-  CancelledFailure,
   continueAsNew,
   defineQuery,
   isCancellation,
@@ -43,6 +43,7 @@ import {
   type TurnRun,
 } from "../handle-message/turn-body.js";
 import {
+  cancelWins,
   endStage,
   notifyRun,
   type StageJob,
@@ -159,42 +160,40 @@ export async function runStage(
     owed: { kind: "reload" },
   };
   setHandler(stageStateQuery, () => phaseOf(stage));
-  let outcome: StageOutcome;
-  try {
-    await runTurnBody<"no_turn">(
-      {
-        open: (run) => open(stage, run),
-        prepare: async (at) => outcomeValue(await prepareStageTurn(at)).kind,
-        afterReply: async (_run, { persisted }) => {
-          stage.owed = owedAfterReply(persisted);
+  return cancelWins(stage, async () => {
+    try {
+      await runTurnBody<"no_turn">(
+        {
+          open: (run) => open(stage, run),
+          prepare: async (at) => outcomeValue(await prepareStageTurn(at)).kind,
+          afterReply: async (_run, { persisted }) => {
+            stage.owed = owedAfterReply(persisted);
+          },
+          afterFail: async (_run, { written }) => {
+            stage.owed = owedAfterFail(written);
+          },
+          continueAsNew: (carry) => continueAsNew<typeof pipelineStageWorkflow>(event, carry),
         },
-        afterFail: async (_run, { written }) => {
-          stage.owed = owedAfterFail(written);
+        {
+          conversationId,
+          carried,
+          limits: limits.turn,
+          onStart: (run) => {
+            if (carried !== null) stage.turn = run;
+          },
         },
-        continueAsNew: (carry) => continueAsNew<typeof pipelineStageWorkflow>(event, carry),
-      },
-      {
-        conversationId,
-        carried,
-        limits: limits.turn,
-        onStart: (run) => {
-          if (carried !== null) stage.turn = run;
-        },
-      },
-    );
-    outcome = await pay(stage, stage.owed);
-  } catch (error) {
-    if (!isCancellation(error)) throw error;
-    outcome = await end(stage, stageError("cancelled"));
-    stage.phase = { kind: "done", outcome };
-    throw error;
-  }
-  stage.phase = { kind: "done", outcome };
-  log.info("stage: done", { ...stage.cursor, jobId: stage.workflowId, outcome });
-  // The run is where its last write left it; a result returned after a cancel request would swallow the cancel.
-  if (CancellationScope.current().consideredCancelled)
-    throw new CancelledFailure("stage cancelled");
-  return outcome;
+      );
+      const outcome = await pay(stage, stage.owed);
+      enter(stage, { kind: "done", outcome });
+      log.info("stage: done", { ...stage.cursor, jobId: stage.workflowId, outcome });
+      return outcome;
+    } catch (error) {
+      if (!isCancellation(error)) throw error;
+      const outcome = await end(stage, stageError("cancelled"));
+      enter(stage, { kind: "done", outcome });
+      throw error;
+    }
+  });
 }
 
 function phaseOf(stage: Stage): StagePhase {

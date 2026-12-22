@@ -303,7 +303,7 @@ describe("pipeline run engine", () => {
       profileId: seeded.profileId,
       originTurnId,
     });
-    const { runId, conversationId } = started._unsafeUnwrap();
+    const { runId } = started._unsafeUnwrap();
 
     // The first stage waits for the turn that started the run to end.
     await vi.waitFor(
@@ -330,7 +330,7 @@ describe("pipeline run engine", () => {
     const gateKey = pipelineGateKey(runId, 1, 0);
     // A tap emits through the publisher, which routes it to the resolver on Temporal.
     await app.orchestration.publisher.send(
-      buildPipelineGateTapEvent({ runId, gateKey, conversationId, decision: "approved" }),
+      buildPipelineGateTapEvent({ runId, gateKey, decision: "approved" }),
     );
 
     const completed = await waitForRun(
@@ -468,7 +468,6 @@ describe("pipeline run engine", () => {
         buildPipelineGateTapEvent({
           runId,
           gateKey: pipelineGateKey(runId, 1, 0),
-          conversationId,
           decision: "cancelled",
         }),
       );

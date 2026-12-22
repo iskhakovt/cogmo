@@ -15,7 +15,7 @@
  */
 
 import { defineQuery, proxyActivities, setHandler } from "@temporalio/workflow";
-import { isMatching, match, P } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { rethrowUnlessActivityFailure } from "../temporal/activity-failure.js";
 import type { CronArgs } from "../temporal/flow/types.js";
 import {
@@ -28,6 +28,7 @@ import type {
   TurnReconcileActivities,
 } from "./handle-message/turn-activities.js";
 import { notifyRun } from "./pipeline/end-stage.js";
+import type { StageRunFailed } from "./pipeline/fail-stage-turn.js";
 
 const reconcile = proxyActivities<TurnReconcileActivities>(TURN_RECONCILE_OPTIONS);
 
@@ -84,12 +85,15 @@ export async function turnReconcileWorkflow(_args: CronArgs): Promise<TurnReconc
   const { turns } = await reconcile.listStrandedTurns({ limit });
   for (const turn of turns) {
     const outcome = await reconcile.abandonTurn(turn);
-    if (!outcome.ok || !isMatching({ kind: "failed" }, outcome.value)) continue;
-    summary.abandoned += 1;
-    const { stageRun } = outcome.value;
-    if (isMatching({ kind: "failed" }, stageRun)) {
-      await notifyRun({ runId: stageRun.runId, notice: "failed" });
-    }
+    // The conversation is gone, and its turn with it.
+    if (!outcome.ok) continue;
+    summary.abandoned += await match(outcome.value)
+      .with({ kind: "failed" }, async ({ stageRun }) => {
+        await notifyStageRunFailed(stageRun);
+        return 1;
+      })
+      .with({ kind: P.union("armed", "no_turn", "settled", "superseded") }, async () => 0)
+      .exhaustive();
   }
 
   phase = { kind: "deliveries" };
@@ -102,6 +106,14 @@ export async function turnReconcileWorkflow(_args: CronArgs): Promise<TurnReconc
 
   phase = { kind: "done" };
   return summary;
+}
+
+/** The notice of a run an abandon failed; none for a chat turn's, or for a run the abandon left. */
+async function notifyStageRunFailed(stageRun: StageRunFailed | null): Promise<void> {
+  await match(stageRun)
+    .with({ kind: "failed" }, ({ runId }) => notifyRun({ runId, notice: "failed" }))
+    .with({ kind: "left" }, null, async () => {})
+    .exhaustive();
 }
 
 /**

@@ -41,7 +41,7 @@ const ownCompleted = staleAt({
 });
 
 function resolvedEvent(decision: PipelineGateDecision): FlowEventOf<"pipeline/gate.resolved"> {
-  const gate = { runId: "run-1", gateKey: "run-1:1:0", conversationId: "conv-1" };
+  const gate = { runId: "run-1", gateKey: "run-1:1:0" };
   return {
     name: "pipeline/gate.resolved",
     id: `resolved-${decision}`,

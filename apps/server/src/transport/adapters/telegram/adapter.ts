@@ -313,8 +313,7 @@ export class TelegramAdapter implements Adapter, StreamingAdapter {
 
   /**
    * Open the run's stream into the chat, or hand back the one already open:
-   * Inngest re-invokes the turn at every step boundary, and each invocation
-   * opens again. A run reaching two chats has a handle and a media record per
+   * each iteration of the turn, and each attempt of one, opens again. A run reaching two chats has a handle and a media record per
    * chat. A handle leaves the run once it settles, so an open after a
    * failure — the retry of the step it failed — starts a fresh one.
    */

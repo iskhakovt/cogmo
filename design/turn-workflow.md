@@ -186,7 +186,7 @@ The activity reads the retention once, then runs two paths, each at most 10 page
 
 #### Generated objects
 
-`generate_image` and `send_document` write `generated/<turn_id>/<iteration>/<position>/<lease>` plus the store's extension (the media type's, or `.bin` under client-side encryption), from the turn and the `attempt` in the `ToolCallContext`, and return that path in their result, which the transcript, the delivery and a later `referenceImage` read. Each attempt has its own key. A call with no turn or no lease (the Inngest stage runner's) writes `generated/<uuid>`, which the sweep never lists: it lists `generated/<turn_id>/` only, for a turn it is about to sweep that called one of the two tools.
+`generate_image` and `send_document` write `generated/<turn_id>/<iteration>/<position>/<lease>` plus the store's extension (the media type's, or `.bin` under client-side encryption), from the turn and the `attempt` in the `ToolCallContext`, and return that path in their result, which the transcript, the delivery and a later `referenceImage` read. Each attempt has its own key. A call with no turn or no lease writes `generated/<uuid>`, which the sweep never lists: it lists `generated/<turn_id>/` only, for a turn it is about to sweep that called one of the two tools.
 
 An object is kept if its lease holds a `settled` row, whatever the outcome; if a settled result of the turn contains its path; or if its key is not of the form above. Every other object under the prefix is a superseded or unsettled attempt's, and is deleted.
 

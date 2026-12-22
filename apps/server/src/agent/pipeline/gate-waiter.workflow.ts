@@ -46,7 +46,7 @@ type GateWaiterResult =
 export async function pipelineGateWaiterWorkflow(
   event: FlowEventOf<"pipeline/gate.pending">,
 ): Promise<GateWaiterResult> {
-  const { runId, gateKey, waiter, conversationId, timeoutMs, onTimeout } = event.data;
+  const { runId, gateKey, waiter, timeoutMs, onTimeout } = event.data;
   const reminders = reminderCount(onTimeout);
 
   async function check(): Promise<"parked" | "left" | "unknown"> {
@@ -105,7 +105,7 @@ export async function pipelineGateWaiterWorkflow(
     {
       name: "pipeline/gate.resolved",
       id: `${event.id}:pipeline-gate-waiter:emit-timeout-resolution`,
-      data: { runId, gateKey, conversationId, decision, waiter },
+      data: { runId, gateKey, decision, waiter },
     },
   ]);
   return { kind: "timed_out", gateKey, decision };
