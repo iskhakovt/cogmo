@@ -1,0 +1,1 @@
+Every activity the Temporal worker runs opens an OpenTelemetry span, `RunActivity:<activity>`, when telemetry is on. A chat turn's model, tool and memory spans nest under the activity that made the call, and its log lines carry the trace id. The span holds the workflow, run and activity ids, and a failed attempt's its scrubbed failure, never the thrown text.
