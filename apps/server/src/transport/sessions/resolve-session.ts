@@ -21,8 +21,8 @@ export interface ResolveSessionArgs {
  * is closed here (lazy rotation) and null is returned, so the inbound that
  * found it starts a fresh conversation. Opening a session counts as activity:
  * a user who resumes an old conversation is engaged with it before the first
- * message. A `receive: "all"` session never rotates: it lives as long as its
- * stream. The lookup, the idle check and the close share the caller's
+ * message. A `receive: "all"` session never idles out: its stream's disconnect
+ * closes it. The lookup, the idle check and the close share the caller's
  * transaction; two inbounds reading the same stale session both end up with
  * null, whichever one's close lands.
  */

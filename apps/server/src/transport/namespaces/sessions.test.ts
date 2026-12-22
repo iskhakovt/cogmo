@@ -331,6 +331,7 @@ describe("resumeConversation", () => {
   });
 });
 
+// Real stores: the opening time the idle check reads is the row's own `created_at`.
 describe("a conversation resumed after the idle window", () => {
   const HOUR_MS = 60 * 60 * 1000;
   const transportStore = new DrizzleTransportStore();

@@ -189,7 +189,7 @@ Required by `serve`, which checks the bucket at boot. With `S3_ENDPOINT` unset t
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `SESSION_IDLE_TIMEOUT_MINUTES` | `60` | Channel-session idle timeout, from the later of the last message and the chat's `/resume`. The next inbound message after this gap starts a fresh conversation. A web chat stays on the conversation it shows. |
+| `SESSION_IDLE_TIMEOUT_MINUTES` | `60` | Channel-session idle timeout, from the later of the last message and the chat's `/resume`. The next inbound message after this gap starts a fresh conversation. A web chat never idles out while its stream is open. |
 | `DEBOUNCE_IDLE_SECONDS` | `3` | Quiet window after the last inbound message before the orchestrator fires. Tunes responsiveness vs. batching. |
 | `DEBOUNCE_MAXWAIT_SECONDS` | `30` | Hard cap on debounce wait — even in a streaming burst the orchestrator fires by this deadline. |
 | `DEBOUNCE_RESUME_POLICY` | `debounce` | `debounce` / `flush` / `await_input` — behaviour when new messages arrive mid-turn. See [`design/transport/`](design/transport/). |

@@ -53,7 +53,7 @@ Single-user, lock-the-internet-out — not multi-tenant SaaS auth. The gate is a
 
 ## Web channel identity
 
-The web channel uses `fixed` identity mode -> the single owner (no per-user resolution needed). Each browser tab mints a per-tab id used as its `platformAddress`, so every tab is its own `channel_session` and can view a different conversation via the sidebar. A tab opens its session with `receive: "all"`; the `DeliveryRouter` resolves every session on a conversation and fans a streamed response out to each, so multiple tabs watching the same conversation all receive it. The per-tab address also keys the SSE connection map, so tabs never evict one another. Abandoned tabs' sessions are reclaimed by the existing idle-timeout lifecycle (and reused on reconnect), so they don't accumulate.
+The web channel uses `fixed` identity mode -> the single owner (no per-user resolution needed). Each browser tab mints a per-tab id used as its `platformAddress`, so every tab is its own `channel_session` and can view a different conversation via the sidebar. A tab opens its session with `receive: "all"`; the `DeliveryRouter` resolves every session on a conversation and fans a streamed response out to each, so multiple tabs watching the same conversation all receive it. The per-tab address also keys the SSE connection map, so tabs never evict one another. The stream's disconnect closes the tab's session and a reconnect opens a new one, so abandoned tabs don't accumulate; a process crash skips the close, and that row stays active until the tab reconnects.
 
 ## Monorepo layout
 
