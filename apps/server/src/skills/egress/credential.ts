@@ -115,6 +115,9 @@ export function proxyUrl(credential: string, port: number): string {
   return `http://${METADATA_USER}:${metadataOf(credential)}@127.0.0.1:${port}`;
 }
 
+/** What stands in masked text where the credential was. */
+export const MASKED_CREDENTIAL = "[egress credential]";
+
 /** Hides one credential in text that a holder of it wrote. */
 export interface EgressMask {
   /** `text` with the credential masked. */
@@ -151,7 +154,7 @@ export function egressMask(credential: string): EgressMask {
     [anySpelling(credential), anySpelling(password), anySpelling(unpadded) + padding].join("|"),
     "g",
   );
-  const mask = (text: string): string => text.replace(forms, "[egress credential]");
+  const mask = (text: string): string => text.replace(forms, MASKED_CREDENTIAL);
   return { text: mask, json: (value) => maskedJson(mask, value) };
 }
 

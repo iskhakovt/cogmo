@@ -226,9 +226,8 @@ describe("DefaultCtxHandler", () => {
       return { d, fetched, h: makeHandler(all, d, undefined, fetched) };
     };
     const write = async (h: DefaultCtxHandler) => {
-      const args = { path: `${credential}.txt`, content: `proxy ${credential}` };
+      const args = { path: "report.txt", content: `proxy ${credential}` };
       await served(h.handle({ method: "files.write", args }));
-      await served(h.handle({ method: "files.read", args: { path: args.path } }));
       const note = { content: `saw ${credential}`, tags: [credential] };
       await served(h.handle({ method: "memory.remember", args: note }));
     };
@@ -239,12 +238,34 @@ describe("DefaultCtxHandler", () => {
     ])("%s the memory and the workspace", async (_name, mask, kept) => {
       const { d, h } = writing(mask);
       await write(h);
-      expect(d.files.write).toHaveBeenCalledWith(`${kept}.txt`, `proxy ${kept}`);
-      expect(d.files.read).toHaveBeenCalledWith(`${kept}.txt`);
+      expect(d.files.write).toHaveBeenCalledWith("report.txt", `proxy ${kept}`);
       expect(d.memory.stageRetain).toHaveBeenCalledWith(
         `saw ${kept}`,
         expect.objectContaining({ context: `from skill 'test-skill', tagged ${kept}` }),
       );
+    });
+
+    // Masked, two of them would be one file.
+    it.each([
+      ["files.write", { path: `${credential}.txt`, content: "a" }],
+      ["files.write", { path: "[egress credential].txt", content: "b" }],
+      ["files.read", { path: `${credential}.txt` }],
+      ["files.list", { prefix: credential }],
+    ])("is refused in a workspace path (%s %#)", async (method, args) => {
+      const { d, h } = writing(egressMask(credential));
+      const { kind, message } = await refusal(h.handle({ method, args }));
+      expect(kind).toBe("invalid_args");
+      expect(message).not.toContain(credential);
+      expect(d.files.write).not.toHaveBeenCalled();
+      expect(d.files.read).not.toHaveBeenCalled();
+      expect(d.files.list).not.toHaveBeenCalled();
+    });
+
+    it("may be in a workspace path where the proxy is off", async () => {
+      const { d, h } = writing(undefined);
+      const args = { path: `${credential}.txt`, content: "a" };
+      await served(h.handle({ method: "files.write", args }));
+      expect(d.files.write).toHaveBeenCalledWith(args.path, "a");
     });
 
     it("leaves a request as the skill wrote it", async () => {
