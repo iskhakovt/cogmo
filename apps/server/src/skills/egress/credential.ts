@@ -8,14 +8,21 @@ import { z } from "zod";
  * It names a durable subject and nothing stores it.
  */
 
+/** `run`: a run's skill. `populate`: the install of its dependencies, before it is dispatched. */
+export const EGRESS_CLASSES = ["run", "populate"] as const;
+type EgressClass = (typeof EGRESS_CLASSES)[number];
+
 /** What a credential speaks for. */
-export type EgressSubject = { class: "run"; runId: string };
-export type EgressClass = EgressSubject["class"];
+export interface EgressSubject {
+  class: EgressClass;
+  runId: string;
+}
 
 /** mockttp's prefix on a tag that came from `Proxy-Authorization`. */
 const METADATA_TAG = "socket-metadata:";
 const METADATA_USER = "metadata";
 
+const ClassSchema = z.enum(EGRESS_CLASSES);
 const MetadataSchema = z.strictObject({ tags: z.tuple([z.string()]) });
 
 function macOf(key: Uint8Array, claim: string): Buffer {
@@ -32,17 +39,20 @@ export function verifyEgressCredential(
   key: Uint8Array,
   credential: string,
 ): Result<EgressSubject, "invalid"> {
-  const [subjectClass, runId, mac, ...rest] = credential.split(".");
-  if (subjectClass !== "run" || rest.length > 0 || mac === undefined) return err("invalid");
+  const [claimedClass, runId, mac, ...rest] = credential.split(".");
+  const subjectClass = ClassSchema.safeParse(claimedClass);
+  if (!subjectClass.success || rest.length > 0 || mac === undefined) return err("invalid");
   if (!z.uuid().safeParse(runId).success || runId === undefined) return err("invalid");
-  const expected = macOf(key, `${subjectClass}.${runId}`);
+  const expected = macOf(key, `${subjectClass.data}.${runId}`);
   const given = Buffer.from(mac, "base64url");
   // Compared re-encoded too: base64url decoding skips characters outside its
   // alphabet, and one subject has one credential.
   if (given.length !== expected.length || given.toString("base64url") !== mac) {
     return err("invalid");
   }
-  return timingSafeEqual(given, expected) ? ok({ class: "run", runId }) : err("invalid");
+  return timingSafeEqual(given, expected)
+    ? ok({ class: subjectClass.data, runId })
+    : err("invalid");
 }
 
 /** The `Proxy-Authorization` that carries `credential`, in mockttp's metadata form. */

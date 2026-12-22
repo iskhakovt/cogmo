@@ -8,6 +8,7 @@ import { generateCACertificate } from "mockttp";
 import { mintEgressCredential, proxyAuthorization } from "../skills/egress/credential.js";
 import { proxiedCtxHttp } from "../skills/egress/proxied-ctx-http.js";
 import { startEgressProxy } from "../skills/egress/proxy.js";
+import { everyLimits } from "./egress-limits.js";
 
 /**
  * The app entry `otel.test.ts` bundles beside `otel.js` and runs under
@@ -39,11 +40,12 @@ const proxy = await startEgressProxy({
     kind: "admitted",
     subject,
     allow: [`upstream.test:${upstream}`],
+    limits: "run",
     shadow: false,
   }),
   gate: { connections: 10, connectionsPerCredential: 5, unauthenticatedMs: 5_000 },
   tunnel: {
-    limits: { run: { responseBytes: 100_000, connectionMs: 10_000 } },
+    limits: everyLimits({ responseBytes: 100_000, connectionMs: 10_000 }),
     dnsTimeoutMs: 1_000,
     connectTimeoutMs: 1_000,
     resolve: async () => ["127.0.0.1"],

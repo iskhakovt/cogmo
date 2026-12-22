@@ -28,6 +28,7 @@ describe("verifyEgressCredential", () => {
   it.each([
     ["another run", `run.${OTHER}.${mac}`],
     ["another class", `populate.${RUN}.${mac}`],
+    ["a class there is not", `register.${RUN}.${mac}`],
     ["no mac", `run.${RUN}`],
     ["an empty mac", `run.${RUN}.`],
     ["a cut mac", `run.${RUN}.${mac.slice(0, -2)}`],
@@ -37,6 +38,14 @@ describe("verifyEgressCredential", () => {
     ["nothing", ""],
   ])("refuses %s", (_name, credential) => {
     expect(verifyEgressCredential(KEY, credential).isErr()).toBe(true);
+  });
+
+  it("names a populate as one, with a credential of its own", () => {
+    const populate = { class: "populate", runId: RUN } as const;
+    const credential = mintEgressCredential(KEY, populate);
+
+    expect(verifyEgressCredential(KEY, credential)._unsafeUnwrap()).toEqual(populate);
+    expect(verifyEgressCredential(KEY, credential.replace("populate", "run")).isErr()).toBe(true);
   });
 
   it("refuses one minted under another key", () => {

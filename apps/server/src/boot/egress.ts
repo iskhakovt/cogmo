@@ -23,7 +23,7 @@ import {
   type EgressListenerTiming,
   runEgressListener,
 } from "../skills/egress/listener.js";
-import { skillAllowLoader } from "../skills/egress/load-skill-allow.js";
+import { skillEgressLoader } from "../skills/egress/load-skill-egress.js";
 import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "../skills/egress/probe.js";
 import { EGRESS_REQUEST_CAP_BYTES } from "../skills/egress/proxy.js";
 import { egressProxyLock } from "../skills/egress/proxy-lock.js";
@@ -48,11 +48,18 @@ const TIMING: EgressListenerTiming = {
  */
 const CHILD_TIMING: EgressChildTiming = { startMs: 15_000, callMs: 5_000, stopMs: 2_000 };
 
+const KIB = 1024;
+const MIB = 1024 * KIB;
+
 /** What a connection may cost (design/skills.md → Egress proxy → Credential classes). */
 const LIMITS: Pick<EgressChildOptions, "gate" | "tunnel"> = {
   gate: { connections: 100, connectionsPerCredential: 16, unauthenticatedMs: 10_000 },
   tunnel: {
-    limits: { run: { responseBytes: EGRESS_REQUEST_CAP_BYTES + 64 * 1024, connectionMs: 130_000 } },
+    limits: {
+      run: { responseBytes: EGRESS_REQUEST_CAP_BYTES + 64 * KIB, connectionMs: 130_000 },
+      container_run: { responseBytes: 64 * MIB, connectionMs: 130_000 },
+      populate: { responseBytes: 512 * MIB, connectionMs: 10 * 60_000 },
+    },
     dnsTimeoutMs: 5_000,
     connectTimeoutMs: 10_000,
   },
@@ -104,7 +111,7 @@ export async function createSkillEgress(
   return {
     run: createRunEgress({ socketPath, credentialKey, issued }),
     listen: (serveInstanceId) => {
-      const loadAllow = skillAllowLoader(repo);
+      const loadPolicy = skillEgressLoader(repo);
       const calls = new EgressCalls(MAX_CALLS);
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.
@@ -129,7 +136,7 @@ export async function createSkillEgress(
             ca,
             credentialKey,
             audit: createEgressAudit({ runInTx, store, issued }),
-            admit: (subject) => admitEgress({ runInTx, store, loadAllow }, subject),
+            admit: (subject) => admitEgress({ runInTx, store, loadPolicy }, subject),
             timing: CHILD_TIMING,
             signal,
           }),

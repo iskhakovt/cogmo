@@ -473,7 +473,7 @@ export const skillEgressOutcome = pgEnum("skill_egress_outcome", [
 ]);
 
 /** The classes of egress credential a request can carry. */
-export const skillEgressClass = pgEnum("skill_egress_class", ["run"]);
+export const skillEgressClass = pgEnum("skill_egress_class", ["run", "populate"]);
 
 export const skillEgressFailureReason = pgEnum("skill_egress_failure_reason", [
   "host_not_allowed",

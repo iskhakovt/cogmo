@@ -4,7 +4,12 @@ import { profiles, users } from "../../agent/store/schema.js";
 import type { Database, Transactor } from "../../db/index.js";
 import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { DrizzleSkillEgressStore, type EgressEnd, type EgressRequestRow } from "./egress.js";
+import {
+  DrizzleSkillEgressStore,
+  type EgressEnd,
+  type EgressRequestRow,
+  type SkillEgressClass,
+} from "./egress.js";
 import { egressCaGenerations, skillEgress, skillRuns, skills } from "./schema.js";
 
 let db: Database;
@@ -96,29 +101,32 @@ function rejected(query: PromiseLike<unknown>): Promise<unknown> {
 }
 
 describe("getEgressRun", () => {
-  const read = (id: string) => tx((trx) => store.getEgressRun(trx, id));
+  const readAs = (subject: { class: SkillEgressClass; runId: string }) =>
+    tx((trx) => store.getEgressRun(trx, subject));
+  const read = (id: string) => readAs({ class: "run", runId: id });
+  const readPopulate = (id: string) => readAs({ class: "populate", runId: id });
 
   it("reads a dispatched run's skill, sha and shadow flag", async () => {
     const shadow = await insertRun({ deadline: "1 minute", shadow: true });
 
     expect(await read(runId)).toEqual({
-      kind: "in_flight",
+      kind: "admitted",
       skillName: "weather",
       gitSha: SHA,
       shadow: false,
     });
-    expect(await read(shadow)).toMatchObject({ kind: "in_flight", shadow: true });
+    expect(await read(shadow)).toMatchObject({ kind: "admitted", shadow: true });
   });
 
   it.each([
     ["not yet dispatched", { deadline: null }],
     ["past its deadline", { deadline: "-1 second" }],
     ["without a sha", { deadline: "1 minute", audited: false }],
-  ])("reads a run %s as not in flight", async (_name, run) => {
-    expect(await read(await insertRun(run))).toEqual({ kind: "not_in_flight" });
+  ])("reads a run %s as not admitted", async (_name, run) => {
+    expect(await read(await insertRun(run))).toEqual({ kind: "not_admitted" });
   });
 
-  it("reads a run that ended as not in flight", async () => {
+  it("reads a run that ended as not admitted", async () => {
     await db
       .update(skillRuns)
       .set({
@@ -129,7 +137,28 @@ describe("getEgressRun", () => {
       })
       .where(eq(skillRuns.id, runId));
 
-    expect(await read(runId)).toEqual({ kind: "not_in_flight" });
+    expect(await read(runId)).toEqual({ kind: "not_admitted" });
+  });
+
+  it("admits a populate only before its run is dispatched", async () => {
+    const started = await insertRun({ deadline: null });
+
+    expect(await readPopulate(started)).toMatchObject({ kind: "admitted", gitSha: SHA });
+    expect(await readPopulate(runId)).toEqual({ kind: "not_admitted" });
+    expect(await read(started)).toEqual({ kind: "not_admitted" });
+  });
+
+  it.each([
+    ["14 minutes 50 seconds", "admitted"],
+    ["15 minutes 10 seconds", "not_admitted"],
+  ])("reads a populate whose run started %s ago as %s", async (age, kind) => {
+    const started = await insertRun({ deadline: null });
+    await db
+      .update(skillRuns)
+      .set({ createdAt: sql`now() - ${age}::interval` })
+      .where(eq(skillRuns.id, started));
+
+    expect(await readPopulate(started)).toMatchObject({ kind });
   });
 
   it("knows no run by an id without one", async () => {

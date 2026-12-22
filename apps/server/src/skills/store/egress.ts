@@ -1,6 +1,8 @@
 import { and, eq, gt, max, sql } from "drizzle-orm";
+import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
+import { STARTED_RUN_BOUND_MS } from "../wall-clock.js";
 import {
   egressCaGenerations,
   PENDING_EGRESS,
@@ -34,11 +36,11 @@ export type EgressEnd =
       responseBytes: number;
     };
 
-/** The run a `run` credential names. */
+/** Whether a credential's run is where its class is admitted. */
 export type EgressRun =
   | { kind: "missing" }
-  | { kind: "not_in_flight" }
-  | { kind: "in_flight"; skillName: string; gitSha: string; shadow: boolean };
+  | { kind: "not_admitted" }
+  | { kind: "admitted"; skillName: string; gitSha: string; shadow: boolean };
 
 export interface EgressCaGeneration {
   generation: number;
@@ -50,8 +52,15 @@ export type CaInsert = ({ kind: "inserted" } & EgressCaGeneration) | { kind: "re
 
 /** `skill_egress`, `egress_ca_generations`, and the runs the proxy admits. */
 export interface SkillEgressStore {
-  /** Whether `runId` is `dispatched` and before its deadline, by the database's clock. */
-  getEgressRun(tx: Transaction, runId: string): Promise<EgressRun>;
+  /**
+   * The run a credential names, admitted for `run` while it is `dispatched`
+   * and before its deadline, and for `populate` while it is `started` and
+   * younger than {@link STARTED_RUN_BOUND_MS}, by the database's clock.
+   */
+  getEgressRun(
+    tx: Transaction,
+    subject: { class: SkillEgressClass; runId: string },
+  ): Promise<EgressRun>;
 
   /** Insert a request about to be forwarded, `pending`; returns its id. */
   beginEgress(tx: Transaction, request: EgressRequestRow): Promise<string>;
@@ -77,24 +86,38 @@ export interface SkillEgressStore {
 }
 
 export class DrizzleSkillEgressStore implements SkillEgressStore {
-  async getEgressRun(tx: Transaction, runId: string): Promise<EgressRun> {
+  async getEgressRun(
+    tx: Transaction,
+    subject: { class: SkillEgressClass; runId: string },
+  ): Promise<EgressRun> {
+    const admitted = match(subject.class)
+      .with("run", () =>
+        and(eq(skillRuns.recoveryPoint, "dispatched"), gt(skillRuns.deadlineAt, sql`now()`)),
+      )
+      .with("populate", () =>
+        and(
+          eq(skillRuns.recoveryPoint, "started"),
+          gt(
+            skillRuns.createdAt,
+            sql`now() - make_interval(secs => ${STARTED_RUN_BOUND_MS / 1000})`,
+          ),
+        ),
+      )
+      .exhaustive();
     const [row] = await tx
       .select({
         skillName: skills.name,
         gitSha: skillRuns.gitSha,
         shadow: skillRuns.shadow,
-        inFlight: sql<boolean>`${and(
-          eq(skillRuns.recoveryPoint, "dispatched"),
-          gt(skillRuns.deadlineAt, sql`now()`),
-        )}`,
+        admitted: sql<boolean>`${admitted}`,
       })
       .from(skillRuns)
       .innerJoin(skills, eq(skills.id, skillRuns.skillId))
-      .where(eq(skillRuns.id, runId));
+      .where(eq(skillRuns.id, subject.runId));
     if (row === undefined) return { kind: "missing" };
-    const { inFlight, gitSha, skillName, shadow } = row;
-    if (!inFlight || gitSha === null) return { kind: "not_in_flight" };
-    return { kind: "in_flight", skillName, gitSha, shadow };
+    const { gitSha, skillName, shadow } = row;
+    if (!row.admitted || gitSha === null) return { kind: "not_admitted" };
+    return { kind: "admitted", skillName, gitSha, shadow };
   }
 
   async beginEgress(tx: Transaction, request: EgressRequestRow): Promise<string> {
