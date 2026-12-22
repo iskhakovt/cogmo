@@ -75,12 +75,12 @@ export async function bootstrapSkillRunner(
       opts.wasmReapHostOverride ?? { platform: process.platform, readBootId },
     );
   }
-  const egress = createSkillEgress(
+  const egress = await createSkillEgress(
     core,
     recordedSkillsRepo(env.COGMO_SKILLS_PATH, () =>
       core.runInTx((tx) => core.skillStore.getLayoutCommitSha(tx)),
     ),
-    env.COGMO_SKILLS_EGRESS_PORT,
+    env.COGMO_SKILLS_EGRESS_DIR,
   );
   const skillRunner = await SkillRunnerImpl.create({
     store: core.skillStore,

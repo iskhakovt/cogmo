@@ -33,8 +33,8 @@ export interface EgressCa {
 }
 
 export interface EgressProxyOptions {
-  /** The port on 127.0.0.1; 0 picks one. */
-  port: number;
+  /** The Unix socket it listens on. */
+  socketPath: string;
   ca: EgressCa;
   credentialKey: Uint8Array;
   audit: EgressAudit;
@@ -46,7 +46,7 @@ export interface EgressProxyOptions {
 }
 
 export interface EgressProxy {
-  readonly port: number;
+  readonly socketPath: string;
   close(): Promise<void>;
 }
 
@@ -103,7 +103,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   try {
     await server.start(0);
     gate = await openGate(server, {
-      port: options.port,
+      socketPath: options.socketPath,
       credentialKey: options.credentialKey,
       limits: options.gate,
       admit: options.admit,
@@ -159,7 +159,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     });
     throw e;
   }
-  return { port: gate.port, close };
+  return { socketPath: options.socketPath, close };
 }
 
 function subjectOf(key: Uint8Array, tags: ReadonlyArray<string>): EgressSubject | null {

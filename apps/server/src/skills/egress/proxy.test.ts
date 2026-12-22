@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import {
   createServer as createHttpServer,
   request as httpRequest,
@@ -6,7 +7,8 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect, Server, type Socket } from "node:net";
-import { networkInterfaces } from "node:os";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { connect as connectTls, type PeerCertificate, type TLSSocket } from "node:tls";
 import { generateCACertificate } from "mockttp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +16,7 @@ import { expectDefined } from "../../test/assertions.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
 import { type EgressSubject, mintEgressCredential, proxyAuthorization } from "./credential.js";
 import type { EgressAdmission } from "./policy.js";
-import { EGRESS_REQUEST_CAP_BYTES, type EgressProxy, startEgressProxy } from "./proxy.js";
+import { EGRESS_REQUEST_CAP_BYTES, type EgressProxyOptions, startEgressProxy } from "./proxy.js";
 
 const KEY = new Uint8Array(32).fill(7);
 const RUN = "0190a5f0-0000-7000-8000-000000000001";
@@ -99,7 +101,8 @@ const ADDRESSES: Record<string, string[]> = {
 };
 
 let ca: { key: string; cert: string };
-let proxy: EgressProxy;
+let dir: string;
+let socketPath: string;
 let plainPort: number;
 let tlsPort: number;
 let wrongPort: number;
@@ -123,7 +126,7 @@ function answer(request: IncomingMessage, response: import("node:http").ServerRe
         })
         .end("real");
     } else if (path === "/stream") {
-      // Close-delimited: no length and no chunking, so only a reset marks a cut.
+      // Close-delimited: no length and no chunking, so the upstream marks no end.
       const socket = response.socket;
       socket?.write("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
       const timer = setInterval(() => socket?.write(Buffer.alloc(16_384, "x")), 1);
@@ -133,6 +136,20 @@ function answer(request: IncomingMessage, response: import("node:http").ServerRe
     } else if (path === "/cut") {
       response.writeHead(200, { "content-length": "100" });
       response.write("part", () => response.destroy());
+    } else if (path === "/whole") {
+      response.socket?.end("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nall of it");
+    } else if (path === "/gzip-coded") {
+      response.socket?.end(
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\nconnection: close\r\n\r\nall of it",
+      );
+    } else if (path === "/x-chunked") {
+      response.socket?.end(
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: x-chunked\r\nconnection: close\r\n\r\nall of it",
+      );
+    } else if (path === "/unmodified") {
+      response.writeHead(304).end();
+    } else if (path === "/empty") {
+      response.writeHead(204).end();
     } else if (path === "/unavailable") {
       response.writeHead(502).end("theirs");
     } else if (path === "/hang") {
@@ -188,8 +205,11 @@ beforeAll(async () => {
     "tls-only.test:443",
     "plain-only.test:80",
   ];
-  proxy = await startEgressProxy({
-    port: 0,
+  dir = await mkdtemp(join(tmpdir(), "proxy-"));
+  closers.push(() => rm(dir, { recursive: true, force: true }));
+  socketPath = join(dir, "proxy.sock");
+  const proxy = await startEgressProxy({
+    socketPath,
     ca,
     upstreamCas: [own, other].flatMap((c) => (c === undefined ? [] : [c.cert])),
     credentialKey: KEY,
@@ -247,8 +267,7 @@ function send(
   return new Promise((resolve, reject) => {
     const request = httpRequest(
       {
-        host: "127.0.0.1",
-        port: proxy.port,
+        socketPath,
         path: url,
         method: options.method ?? "GET",
         ...(options.agent && { agent: options.agent }),
@@ -280,10 +299,10 @@ function send(
 /** Writes `bytes` on a fresh connection and returns everything read until it ends. */
 function raw(
   bytes: string | Buffer,
-  port = proxy.port,
+  at = socketPath,
 ): Promise<{ text: string; error: string | null }> {
   return new Promise((resolve) => {
-    const socket = connect(port, "127.0.0.1", () => socket.write(bytes));
+    const socket = connect(at, () => socket.write(bytes));
     const chunks: Buffer[] = [];
     let error: string | null = null;
     socket.on("data", (c: Buffer) => chunks.push(c));
@@ -301,7 +320,7 @@ function tunnelTo(
 ): Promise<{ kind: "open"; socket: Socket } | { kind: "refused"; head: string }> {
   return new Promise((resolve) => {
     const lines = auth.map((a) => `proxy-authorization: ${a}\r\n`).join("");
-    const socket = connect(proxy.port, "127.0.0.1", () =>
+    const socket = connect(socketPath, () =>
       socket.write(`CONNECT ${authority} HTTP/1.1\r\nhost: ${authority}\r\n${lines}\r\n`),
     );
     socket.on("error", () => undefined);
@@ -337,7 +356,10 @@ function exchange(socket: Socket, text: string): Promise<string> {
   });
 }
 
-const settled = (predicate: () => void) => vi.waitFor(predicate, { timeout: 2_000 });
+/** What ends a chunked body. */
+const LAST_CHUNK = "\r\n0\r\n\r\n";
+
+const settled = (predicate: () => unknown) => vi.waitFor(predicate, { timeout: 2_000 });
 
 describe("forwarding", () => {
   it("forwards plain http to an allowed host, without the credential", async () => {
@@ -388,6 +410,33 @@ describe("forwarding", () => {
 
     expect(got.headers.connection).toBe("close");
     expect(got.headers["keep-alive"]).toBeUndefined();
+  });
+
+  it.each([
+    ["/whole", "chunked"],
+    ["/gzip-coded", "gzip, chunked"],
+    ["/x-chunked", "x-chunked, chunked"],
+  ])("marks the end of %s, a body its upstream ends by closing", async (path, coding) => {
+    const got = await send(`http://upstream.test:${plainPort}${path}`);
+
+    expect(got).toMatchObject({ status: 200, body: "all of it" });
+    expect(got.headers["transfer-encoding"]).toBe(coding);
+  });
+
+  it("chunks no answer without a body, and none to a client that cannot read it", async () => {
+    const url = `http://upstream.test:${plainPort}`;
+    const old = await raw(
+      `GET ${url}/whole HTTP/1.0\r\nhost: upstream.test:${plainPort}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
+    );
+
+    expect((await send(`${url}/whole`, { method: "HEAD" })).headers).not.toHaveProperty(
+      "transfer-encoding",
+    );
+    for (const path of ["/empty", "/unmodified"]) {
+      expect((await send(`${url}${path}`)).headers).not.toHaveProperty("transfer-encoding");
+    }
+    expect(old.text).toMatch(/\r\n\r\nall of it$/);
+    expect(old.text).not.toMatch(/transfer-encoding/i);
   });
 
   it("opens one upstream connection per request", async () => {
@@ -737,15 +786,23 @@ describe("limits", () => {
     expect(seen.requests).toEqual([]);
   });
 
-  it("resets a close-delimited response that passes the cap", async () => {
-    const got = await raw(
-      `GET http://upstream.test:${plainPort}/stream HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
-    );
+  it("breaks off a close-delimited response that passes the cap", async () => {
+    await expect(send(`http://upstream.test:${plainPort}/stream`)).rejects.toThrow("aborted");
 
-    expect(got.error).toBe("ECONNRESET");
     await settled(() =>
       expect(rows[0]?.completion).toMatchObject({ kind: "failed", reason: "too_large" }),
     );
+  });
+
+  it("breaks one off inside a tunnel too, short of its last chunk", async () => {
+    const tls = await tlsOver(await openTunnel(`upstream.test:${tlsPort}`), "upstream.test");
+    const got = await exchange(
+      tls,
+      `GET /stream HTTP/1.1\r\nhost: upstream.test:${tlsPort}\r\n\r\n`,
+    );
+
+    expect(got).toMatch(/^HTTP\/1\.1 200 [\s\S]*Transfer-Encoding: chunked\r\n/);
+    expect(got).not.toContain(LAST_CHUNK);
   });
 
   it("ends a connection at its time limit", async () => {
@@ -769,7 +826,7 @@ describe("limits", () => {
   });
 
   it("records a client that leaves as client_aborted, and drops the upstream", async () => {
-    const socket = connect(proxy.port, "127.0.0.1", () =>
+    const socket = connect(socketPath, () =>
       socket.write(
         `GET http://upstream.test:${plainPort}/hang HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
       ),
@@ -800,7 +857,7 @@ describe("limits", () => {
     const admitted = Promise.withResolvers<void>();
     waits.admit = admitted.promise;
     const left = Array.from({ length: 8 }, () => {
-      const socket = connect(proxy.port, "127.0.0.1", () =>
+      const socket = connect(socketPath, () =>
         socket.write(
           `CONNECT upstream.test:${tlsPort} HTTP/1.1\r\nhost: x\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
         ),
@@ -820,7 +877,7 @@ describe("limits", () => {
   it("completes the row of a client that leaves while it is written", async () => {
     const written = Promise.withResolvers<void>();
     waits.begin = written.promise;
-    const socket = connect(proxy.port, "127.0.0.1", () =>
+    const socket = connect(socketPath, () =>
       socket.write(
         `GET http://upstream.test:${plainPort}/ HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
       ),
@@ -837,7 +894,7 @@ describe("limits", () => {
   });
 
   it("caps the connections of every client together, and drops an idle one", async () => {
-    const idle = Array.from({ length: 40 }, () => connect(proxy.port, "127.0.0.1"));
+    const idle = Array.from({ length: 40 }, () => connect(socketPath));
     for (const socket of idle) socket.on("error", () => undefined);
     await Promise.all(idle.map((socket) => once(socket, "connect")));
     const over = await raw("GET http://upstream.test/ HTTP/1.1\r\n\r\n");
@@ -849,7 +906,7 @@ describe("limits", () => {
 
 describe("protocols", () => {
   it("drops TLS outside a tunnel, before its handshake", async () => {
-    await expect(tlsOver(connect(proxy.port, "127.0.0.1"), "upstream.test")).rejects.toThrow();
+    await expect(tlsOver(connect(socketPath), "upstream.test")).rejects.toThrow();
   });
 
   it("drops cleartext http/2", async () => {
@@ -897,26 +954,24 @@ describe("protocols", () => {
     ["request", (host: string) => `GET http://${host}/ HTTP/1.1\r\nhost: ${host}\r\n\r\n`],
     ["tunnel", (host: string) => `CONNECT ${host} HTTP/1.1\r\nhost: ${host}\r\n\r\n`],
     ["malformed line", () => "nonsense\r\n\r\n"],
-  ])("resets a response under way when a second %s arrives", async (_name, second) => {
+  ])("breaks off a response under way when a second %s arrives", async (_name, second) => {
     const host = `upstream.test:${plainPort}`;
-    const socket = connect(proxy.port, "127.0.0.1", () =>
+    const socket = connect(socketPath, () =>
       socket.write(
         `GET http://${host}/drip HTTP/1.1\r\nhost: ${host}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
       ),
     );
     let text = "";
-    let error: string | undefined;
-    socket.on("error", (e: NodeJS.ErrnoException) => {
-      error = e.code;
-    });
+    socket.on("error", () => undefined);
     socket.on("data", (c: Buffer) => {
       if (text === "") socket.write(second(host));
       text += c.toString("latin1");
     });
     await new Promise((done) => socket.once("close", done));
 
-    expect(error).toBe("ECONNRESET");
     expect(text.match(/HTTP\/1\.1/g)).toHaveLength(1);
+    expect(text).toContain("some");
+    expect(text).not.toContain(LAST_CHUNK);
   });
 
   it("drops a connection that pipelines, so no reply lands inside another", async () => {
@@ -983,24 +1038,10 @@ describe("failing closed", () => {
     expect(await send(`http://upstream.test:${plainPort}/`)).toMatchObject({ status: 200 });
   });
 
-  const outward = Object.values(networkInterfaces())
-    .flat()
-    .find((i) => i?.family === "IPv4" && !i.internal)?.address;
-
-  it.skipIf(outward === undefined)("listens on loopback alone", async () => {
-    const refused = await new Promise((resolve) => {
-      const socket = connect(proxy.port, outward ?? "");
-      socket.on("connect", () => resolve("connected"));
-      socket.on("error", (e: NodeJS.ErrnoException) => resolve(e.code));
-    });
-
-    expect(refused).toBe("ECONNREFUSED");
-  });
-
-  it("leaves no socket of mockttp's listening", async () => {
-    const listen = vi.spyOn(Server.prototype, "listen");
-    const other = await startEgressProxy({
-      port: 0,
+  /** A proxy that forwards nothing, on a socket of its own unless told where. */
+  const another = (over: Partial<EgressProxyOptions> = {}) =>
+    startEgressProxy({
+      socketPath: join(dir, "other.sock"),
       ca,
       credentialKey: KEY,
       audit,
@@ -1011,57 +1052,44 @@ describe("failing closed", () => {
         dnsTimeoutMs: 1,
         connectTimeoutMs: 1,
       },
+      ...over,
     });
+
+  it("listens on its socket, and leaves nothing on the network but the pin tunnel", async () => {
+    const listen = vi.spyOn(Server.prototype, "listen");
+    const other = await another();
     const addresses = listen.mock.contexts
       .filter((server) => server instanceof Server)
-      .map((server) => server.address());
+      .map((server) => server.address())
+      .filter((address) => address !== null);
     listen.mockRestore();
     await other.close();
 
-    const [first, ...more] = addresses.filter((address) => address !== null);
-    expect(first).toMatchObject({ address: "127.0.0.1" });
-    for (const address of more) expect(address).toMatchObject({ address: "127.0.0.1" });
+    expect(addresses).toHaveLength(2);
+    expect(addresses).toContainEqual(expect.objectContaining({ address: "127.0.0.1" }));
+    expect(addresses).toContainEqual(expect.stringContaining(join(dir, "other.sock")));
   });
 
   it("leaves nothing listening when it cannot start", async () => {
+    const taken = join(dir, "taken.sock");
+    await mkdir(taken);
     const listen = vi.spyOn(Server.prototype, "listen");
-    const taken = startEgressProxy({
-      port: proxy.port,
-      ca,
-      credentialKey: KEY,
-      audit,
-      admit,
-      gate: { connections: 4, connectionsPerCredential: 4, unauthenticatedMs: 400 },
-      tunnel: {
-        limits: { run: { responseBytes: 1, connectionMs: 1 } },
-        dnsTimeoutMs: 1,
-        connectTimeoutMs: 1,
-      },
-    });
-    await expect(taken).rejects.toMatchObject({ code: "EADDRINUSE" });
+    await expect(another({ socketPath: taken })).rejects.toMatchObject({ code: "EISDIR" });
     const opened = listen.mock.contexts.filter((server) => server instanceof Server);
     listen.mockRestore();
 
     expect(opened.length).toBeGreaterThan(1);
     expect(opened.filter((server) => server.listening)).toEqual([]);
+    await settled(async () =>
+      expect((await readdir(dir)).filter((name) => name.startsWith("taken.sock."))).toEqual([]),
+    );
   });
 
   it("refuses connections once closed", async () => {
-    const other = await startEgressProxy({
-      port: 0,
-      ca,
-      credentialKey: KEY,
-      audit,
-      admit,
-      gate: { connections: 4, connectionsPerCredential: 4, unauthenticatedMs: 400 },
-      tunnel: {
-        limits: { run: { responseBytes: 1, connectionMs: 1 } },
-        dnsTimeoutMs: 1,
-        connectTimeoutMs: 1,
-      },
-    });
-    await other.close();
+    await (await another()).close();
 
-    expect((await raw("GET / HTTP/1.1\r\n\r\n", other.port)).error).toBe("ECONNREFUSED");
+    expect((await raw("GET / HTTP/1.1\r\n\r\n", join(dir, "other.sock"))).error).toBe(
+      "ECONNREFUSED",
+    );
   });
 });

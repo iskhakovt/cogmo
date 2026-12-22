@@ -116,11 +116,11 @@ interface SessionSpec {
   network: "bridge" | "none";
   /**
    * `[proposed]` (skills S7) A per-session Unix socket the backend creates
-   * before the container, whose acceptor pipes each connection to
-   * `127.0.0.1:<targetPort>` in Cogmo's process, mounted read-only at
+   * before the container, whose acceptor pipes each connection to the
+   * Unix socket at `targetPath` on Cogmo's side, mounted read-only at
    * `containerPath` (skills.md → Egress proxy → Session socket).
    */
-  egressSocket?: { targetPort: number; containerPath: string };
+  egressSocket?: { targetPath: string; containerPath: string };
   /**
    * `[proposed]` (skills S14) `ReadonlyRootfs`, a tmpfs at each path,
    * `ShmSize` and `IpcMode: private` (skills.md → State reset between

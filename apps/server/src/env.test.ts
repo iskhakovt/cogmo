@@ -35,6 +35,27 @@ describe("SANDBOX_RUNTIME", () => {
   });
 });
 
+describe("COGMO_SKILLS_EGRESS_DIR", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("is unset by default, and takes an absolute path", async () => {
+    expect((await loadEnv({}).loaded).env.COGMO_SKILLS_EGRESS_DIR).toBeUndefined();
+    const { env } = await loadEnv({ COGMO_SKILLS_EGRESS_DIR: "/run/cogmo/egress" }).loaded;
+
+    expect(env.COGMO_SKILLS_EGRESS_DIR).toBe("/run/cogmo/egress");
+  });
+
+  it.each(["egress", `/${"d".repeat(100)}`])("refuses %s", async (path) => {
+    const { loaded, reported } = loadEnv({ COGMO_SKILLS_EGRESS_DIR: path });
+
+    await expect(loaded).rejects.toThrow();
+    expect(JSON.stringify(reported.mock.calls)).toContain("COGMO_SKILLS_EGRESS_DIR");
+  });
+});
+
 describe("leftover INNGEST_* settings", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

@@ -1,4 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { connect as connectTls } from "node:tls";
 import { trace } from "@opentelemetry/api";
 import { generateCACertificate } from "mockttp";
@@ -20,8 +23,10 @@ const credential = mintEgressCredential(key, {
   class: "run",
   runId: "0190a5f0-0000-7000-8000-000000000001",
 });
+const dir = await mkdtemp(join(tmpdir(), "otel-"));
+const socketPath = join(dir, "proxy.sock");
 const proxy = await startEgressProxy({
-  port: 0,
+  socketPath,
   ca: await generateCACertificate({}),
   credentialKey: key,
   audit: {
@@ -49,7 +54,7 @@ const proxy = await startEgressProxy({
 /** Requests `path` over TLS inside a `CONNECT`; the proxy answers it, whatever becomes of it upstream. */
 function tunnelled(path: string): Promise<void> {
   return new Promise((done, failed) => {
-    const socket = connect(proxy.port, "127.0.0.1");
+    const socket = connect(socketPath);
     socket.once("error", failed);
     socket.write(
       `CONNECT upstream.test:${upstream} HTTP/1.1\r\nHost: upstream.test:${upstream}\r\n` +
@@ -67,7 +72,7 @@ function tunnelled(path: string): Promise<void> {
 
 await trace.getTracer("otel-egress-probe").startActiveSpan("probe", async (span) => {
   const sent = await proxiedCtxHttp({
-    port: proxy.port,
+    socketPath,
     credential,
     signal: new AbortController().signal,
   }).send({
@@ -82,6 +87,7 @@ await trace.getTracer("otel-egress-probe").startActiveSpan("probe", async (span)
   span.end();
 });
 await proxy.close();
+await rm(dir, { recursive: true, force: true });
 // `otel.ts` answers it by flushing; see `otel-pino-probe.ts`.
 const running = setInterval(() => {}, 60_000);
 process.once("SIGTERM", () => clearInterval(running));

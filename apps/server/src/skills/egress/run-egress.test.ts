@@ -19,13 +19,17 @@ afterEach(() => {
 describe("createRunEgress", () => {
   it("opens a run's way out under its own credential, and closes it with the run", () => {
     const issued = new IssuedSecrets();
-    const egress = createRunEgress({ port: 7, credentialKey: new Uint8Array(32), issued });
+    const egress = createRunEgress({
+      socketPath: "/run/x/proxy.sock",
+      credentialKey: new Uint8Array(32),
+      issued,
+    });
     const session = egress.open(RUN);
     session.secretIssued("s3cret");
     const [options] = vi.mocked(proxiedCtxHttp).mock.calls.at(-1) ?? [];
 
     expect(options).toMatchObject<Partial<ProxiedCtxHttpOptions>>({
-      port: 7,
+      socketPath: "/run/x/proxy.sock",
       credential: expect.stringContaining(`run.${RUN}.`),
     });
     expect(options?.signal.aborted).toBe(false);
@@ -40,12 +44,12 @@ describe("createRunEgress", () => {
   it("asks the proxy itself whether it is up", async () => {
     vi.mocked(probeEgressProxy).mockResolvedValue(true);
     const egress = createRunEgress({
-      port: 7,
+      socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
       issued: new IssuedSecrets(),
     });
 
     expect(await egress.healthy()).toBe(true);
-    expect(probeEgressProxy).toHaveBeenCalledWith(7, 2_000);
+    expect(probeEgressProxy).toHaveBeenCalledWith("/run/x/proxy.sock", 2_000);
   });
 });
