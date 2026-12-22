@@ -2325,26 +2325,36 @@ The child's life is the listener's (Listener state, above): it has no state of i
 |-|-|-|-|-|
 | `run` | `<runId>` | the run is at `dispatched` | the skill's `network.allow` at the run's `git_sha` | 5 MiB + 64 KiB per response and 130 s per connection, enforced by the tunnel as the backstop behind `ctx.http`'s 5 MiB decoded-body cap and 120 s timeout, which fire first. A container-tier run, by its manifest at that `git_sha`, gets 64 MiB per response: the tunnel is the only limit on its own sockets, while its `ctx.http` keeps the 5 MiB cap |
 | `populate` | `<runId>`; the class keeps it apart from the run's `run` credential | the run is at `started`, for 15 min from its `created_at` | the package index hosts: `pypi.org` and `files.pythonhosted.org` on 443, uv's default index, since the populate reads no uv configuration. A shadow run's install is forwarded too | 512 MiB per response, 10 min, enforced by the tunnel. uv is held to 8 connections (`UV_CONCURRENT_DOWNLOADS`), under the gate's 16 per credential |
-| `verify_install` | in a draft, `draft.<draftId>.<round>.<attempt>.<phase>.<generation>` (`verify_resets`); for a register outside a draft, `register.<sessionId>.<phase>` | the attempt is at the token's phase and generation: `install` with the draft `verifying` at that attempt, or `register_install` with it `registering`; for a draftless register, its `skill_register_sessions` row at `register_install` and before `expires_at` | the configured package index hosts, forwarded | 512 MiB per response, 10 min, enforced by the tunnel |
-| `verify_code` | as `verify_install` | the attempt is at the token's phase and generation: `code` with the draft `verifying`, or `register_code` with it `registering`; for a draftless register, its row at `register_code` and before `expires_at` | the spec's hosts (a draftless register: the manifest's), answered in shadow and never forwarded; nothing else | none: nothing is forwarded |
+| `verify_install` (`[confirmed]` for a draftless register) | in a draft, `draft.<draftId>.<round>.<attempt>.<phase>.<generation>` (`verify_resets`); for a register outside a draft, `register.<sessionId>.<phase>` | the attempt is at the token's phase and generation: `install` with the draft `verifying` at that attempt, or `register_install` with it `registering`; for a draftless register, its `skill_register_sessions` row at `register_install` and before `expires_at` | the package index hosts, as `populate`'s, forwarded | `populate`'s |
+| `verify_code` (`[confirmed]` for a draftless register) | as `verify_install` | the attempt is at the token's phase and generation: `code` with the draft `verifying`, or `register_code` with it `registering`; for a draftless register, its row at `register_code` and before `expires_at` | the spec's hosts (a draftless register: the manifest's), answered in shadow and never forwarded; nothing else | none: nothing is forwarded |
 | `review` | `<draftId>.<round>.<attempt>.<reviewer>`, for a reviewer session ([Review stage](#review-stage) → Reviewer sandbox) | the draft is `reviewing` at the token's round and attempt, for that reviewer | the backend's model API hosts only, forwarded | none beyond the review session's 10-minute wall clock |
 
 Before S10 the verify classes admit only a draftless register's phase row (below).
 
-**Draftless register phases** `[proposed]`, S7's. A register outside a draft has no attempt row, so its verify credentials name a `skill_register_sessions` row, keyed by its id, whose `phase` (`skill_register_phase`) the proxy re-reads per request. Every transition commits in the database, so a register run from the CLI revokes in `cogmo serve` too, and a restart forgets nothing.
+**Draftless register phases** `[confirmed]`. A register outside a draft, a coding task's dry run and an approve have no attempt row, so their verify credentials name a `skill_register_sessions` row, keyed by its id, whose `phase` (`skill_register_phase`) the proxy re-reads per request. Every transition commits in the database, so a register run from the CLI revokes in `cogmo serve` too, and a restart forgets nothing. The row exists only where the proxy is on and the deployment has a sandbox.
 
 | Transition | By | Guard | Writes |
 |-|-|-|-|
-| insert → `register_install` | register, before the lockfile compile | — | the row: skill name, tip, `expires_at` 10 min on |
-| `register_install` → `register_code` | register, before the schema import, so no skill code runs while the install credential is admitted | `phase = 'register_install'` | `phase` |
-| `register_install`, `register_code` → `done` | register's end, whatever its outcome | `phase <> 'done'` | `phase` |
+| insert → `register_install` | register and its dry run, after the host-side checks and before the lockfile compile; an approve of a skill with dependencies, before its compile | — | the row: skill name, tip, `expires_at` 10 min on |
+| `register_install` → `register_code` | register, before the schema import, so no skill code runs while the install credential is admitted | `phase = 'register_install'` | `phase`, `expires_at` 15 min on |
+| `register_install`, `register_code` → `done` | the end of the checks, whatever their outcome, before register's or approve's deploy transaction | `phase <> 'done'` | `phase` |
+
+An approve compiles and runs no code of the skill's, so its row goes from `register_install` to `done`.
+
+`expires_at` bounds a phase whose process died, and is never what ends a live one's work: the install phase's execs take 6 min at most (the compile's and the install's 180 s each), which leaves 4 min for the first session's image pull, the session starts and the wasm tier's package lookups; the code phase's take 11.5 min (the import's wall clock, 10 min at most, and the test session's 90 s). Both are set and compared by the database's clock.
+
+A refusal the proxy caused is no verdict on the tip. So register asks, before its first session and again when a check refuses the tip or could not run, whether the proxy has a CA and answers and whether the row is still admitted at its phase. If not, the rejection is `registrar_unavailable` (`cause: "index"`), pausing, in place of the check's own.
 
 | Failure mode | State left | Why it is safe, or the residual |
 |-|-|-|
-| register's process dies, or its `done` write fails | the row at its phase | admitted only until `expires_at`; nothing in a process holds the state |
+| register's process dies, or its `done` write fails | the row at its phase | admitted only until `expires_at`; nothing in a process holds the state. A dead process's sessions have no route either, since it held their sockets' acceptors. A failed `done` write is logged, and register's outcome stands |
+| register dies between the insert and the compile, or between a phase's last session and the next transition | the row at its phase | as above; no session holds its credential |
 | register's process dies after the import started | `register_code` | the install credential is already refused; the code credential answers in shadow until `expires_at` |
+| The move to `register_code` matches no row, or its write fails | the row as it was, then `done` | no code of the skill's runs: register refuses as `registrar_unavailable` (`index`), or throws the database's error |
+| The install phase outlasts `expires_at`, on a slow image pull | `register_install`, expired | its requests are refused `407`, uv fails, and the refusal is paused as above; a repeat finds the image pulled |
+| The proxy goes down between two checks | the row at its phase, then `done` | requests fail to connect, and the refusal is paused as above. **Residual:** a finding with another cause, met while the proxy is down, waits for the repeat too |
+| An approve stops waiting at its deadline | `done` | the compile it left behind is refused its next request |
 | Two registers of one tip at once | two rows | each credential names its own row |
-
 
 A verify sample call has no run: its recording `ctx` ([Verify stage](#verify-stage)) answers `ctx.secrets.get` with a fixed placeholder, so the placeholder needs no `runId`.
 
