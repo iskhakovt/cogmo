@@ -261,7 +261,6 @@ describe("codingVerifyWorkflow", () => {
     expect(argsOf(taskId, "runVerify")).toEqual({
       ...owner,
       state: VERIFY_STATE,
-      fixPass: 0,
       timeoutSeconds: 60,
     });
     expect(argsOf(taskId, "commitAndPush")).toEqual({ ...owner, state: VERIFY_STATE });
@@ -271,7 +270,7 @@ describe("codingVerifyWorkflow", () => {
       fixPass: 0,
       branchSha: BRANCH_SHA,
     });
-    expect(argsOf(taskId, "markPushed")).toEqual({ ...owner, branchSha: BRANCH_SHA });
+    expect(argsOf(taskId, "markPushed")).toEqual(owner);
     expect(argsOf(taskId, "openPullRequest")).toEqual({ ...owner, branchSha: BRANCH_SHA });
     expect(argsOf(taskId, "recordPrOpened")).toEqual({
       ...owner,

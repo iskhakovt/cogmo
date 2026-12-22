@@ -27,6 +27,7 @@ import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import { createTestDatabase } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import { allocateWorktree } from "./worktree.js";
 
 const execFileP = promisify(execFile);
@@ -77,7 +78,7 @@ beforeAll(async () => {
   ({ tx, close: closeDb } = await createTestDatabase());
   store = new DrizzleSandboxStore();
   const inst = await tx((trx) =>
-    store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+    insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
   );
   instanceId = inst.id;
   sandbox = await LocalDockerSandboxClient.create({

@@ -594,14 +594,20 @@ export async function checkHindsightAuth(
 export interface TemporalProbe<C> {
   /** Connect to the frontend; rejects when it can't. */
   connect(): Promise<C>;
-  /** `DescribeNamespace`, abandoned once `signal` aborts. */
-  describeNamespace(connection: C, namespace: string, signal: AbortSignal): Promise<void>;
+  /** `DescribeNamespace`, abandoned once `signal` aborts; resolves to the namespace's id. */
+  describeNamespace(connection: C, namespace: string, signal: AbortSignal): Promise<string>;
   close(connection: C): Promise<void>;
 }
 
 export interface TemporalTarget {
   address: string;
   namespace: string;
+}
+
+/** A connection the check passed, and the id the server minted when the namespace was registered. */
+export interface CheckedNamespace<C> {
+  connection: C;
+  namespaceId: string;
 }
 
 const GRPC_NOT_FOUND = 5;
@@ -625,7 +631,7 @@ const TLS_REJECTION =
 
 /**
  * Connect to Temporal and confirm the namespace exists, returning the
- * connection. A server that can't be reached is retried to the deadline; a
+ * connection and the namespace's id. A server that can't be reached is retried to the deadline; a
  * missing namespace or a refused call fails at once. A failed check closes
  * what it opened.
  */
@@ -633,12 +639,12 @@ export async function checkTemporal<C>(
   probe: TemporalProbe<C>,
   target: TemporalTarget,
   context: BootProbeContext,
-): Promise<C> {
+): Promise<CheckedNamespace<C>> {
   const { address, namespace } = target;
   // Across attempts: one that connects and then times out keeps its connection.
   const opened: { connection: C | null } = { connection: null };
   try {
-    const connection = await retryUntilConclusive("temporal check", context, async (signal) => {
+    const checked = await retryUntilConclusive("temporal check", context, async (signal) => {
       if (opened.connection === null) {
         const pending = probe.connect();
         try {
@@ -665,8 +671,11 @@ export async function checkTemporal<C>(
       }
       const current = opened.connection;
       try {
-        await abortable(probe.describeNamespace(current, namespace, signal), signal);
-        return conclusive(current);
+        const namespaceId = await abortable(
+          probe.describeNamespace(current, namespace, signal),
+          signal,
+        );
+        return conclusive({ connection: current, namespaceId });
       } catch (err) {
         const code = grpcCode(err);
         if (code === GRPC_NOT_FOUND) {
@@ -686,8 +695,8 @@ export async function checkTemporal<C>(
         return { conclusive: false, reason: `${address} → ${describeError(err)}` };
       }
     });
-    logger.info({ address, namespace }, "temporal check passed");
-    return connection;
+    logger.info({ address, namespace, namespaceId: checked.namespaceId }, "temporal check passed");
+    return checked;
   } catch (err) {
     if (opened.connection !== null) {
       await probe.close(opened.connection).catch((closeErr: unknown) => {

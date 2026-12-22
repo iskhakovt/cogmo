@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined, expectOk, resolvesWithin } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerFacade, ListedNetwork } from "./docker-facade.js";
 import type { TaskNetworkRow } from "./proxy/index.js";
 import { reconcileTaskNetworks } from "./reconcile-task-networks.js";
@@ -40,7 +41,7 @@ const LIKE_C = `${"c".repeat(12)}${"d".repeat(52)}`;
 
 /** `created` rows of the task for `dockerIds`, under one depth-0 row. */
 async function rowsOf(dockerIds: ReadonlyArray<string>): Promise<TaskNetworkRow[]> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const parent = await tx((trx) =>
     store.insertContainer(trx, {
       dockerId: "task-container",

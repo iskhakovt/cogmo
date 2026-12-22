@@ -250,7 +250,7 @@ See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + container) ex
 | `COGMO_SKILLS_IMAGE` | `ghcr.io/iskhakovt/cogmo-skills:<VERSION>` | Base image for container-tier skill workers. Same matched-version semantics as `COGMO_DEVBASE_IMAGE`. Don't pin it below the cogmo release: the host runs modules from the image's `cogmo_skills_runtime`. Container-tier worker creation refuses an image speaking an older supervisor protocol, and the deps reaper fails against one without `cogmo_skills_runtime.abi`. |
 | `COGMO_SKILLS_POOL_MIN` | `0` | Always-warm container-tier worker count. With the default `0` the pool is lazy-constructed on first container-tier invocation and drops back to zero idle workers after `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS`. First invoke per idle period pays a cold start (~1-2 s). Set `1` for steady-state ~300 ms interactive latency at the cost of one always-running worker. |
 | `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS` | `1800000` (30 min) | Idle threshold before warm container-tier workers above `COGMO_SKILLS_POOL_MIN` are torn down. Sweep cadence is fixed at 60 s. |
-| `COGMO_SKILLS_EGRESS_PORT` | — | Port on 127.0.0.1 of the skills egress proxy, which `cogmo serve` runs when it is set. A skill's `ctx.http` requests then go only through it: it connects to the address it checked, admits a run only while the run is in flight, and records every request in `skill_egress`. While it is down, those requests fail. Set the same value for any `cogmo skills` command run beside `serve`, in the same network namespace. Unset, `ctx.http` sends its requests itself. Container-tier skills' own sockets don't go through it. |
+| `COGMO_SKILLS_EGRESS_PORT` | — | Port on 127.0.0.1 of the skills egress proxy, which `cogmo serve` runs when it is set. A skill's `ctx.http` requests then go only through it: it reaches ports 80 and 443 of an allowed host unless the skill's `network.allow` entry names another (`host:port`), connects to the address it checked, admits a run only while the run is in flight, and records every request in `skill_egress`. While it is down, those requests fail. Set the same value for any `cogmo skills` command run beside `serve`, in the same network namespace. Unset, `ctx.http` sends its requests itself. Container-tier skills' own sockets don't go through it. |
 | `COGMO_SKILLS_DEPS_VOLUME` | `cogmo-skills-deps-cache` | Named Docker volume holding the shared per-lockfile-hash skill virtualenv cache. Mounted at `/skill-venvs` on every container-tier worker; cross-worker dep dedup falls out for free. The default suits single-tenant single-host deployments. **Multi-instance deployments must override**: two Cogmos on the same host using the default name share one cache, making a compromised skill in one a poisoning vector for the others. Scope per-deployment (`...-staging` / `...-prod`) when running multiple Cogmos on shared infra. See `design/skills.md` -> Cache layout + Security posture. |
 
 #### MCP
@@ -315,6 +315,8 @@ docker run --rm --network cogmo -e PGPASSWORD=<password> --entrypoint sh tempora
 ```
 
 Before upgrading the server, run the two `update-schema` lines with the new version's `admin-tools`.
+
+Don't back these databases up, and never restore them from a dump: cogmo rebuilds what they hold from its own database ([Losing Temporal's databases](#losing-temporals-databases)), and an old copy resumes work cogmo has already finished. Back up cogmo's database and the skills repo (`COGMO_SKILLS_PATH`) together.
 
 **Server.** It reads its configuration from the environment, and refuses to start without a dynamic config file, at `/etc/temporal/config/dynamicconfig/docker.yaml` unless `DYNAMIC_CONFIG_FILE_PATH` says otherwise. An empty file is enough; this one keeps workflow ids to the length the Postgres schema holds:
 
@@ -452,6 +454,7 @@ The image entrypoint dispatches based on the first arg:
 | `turn wake <conversation-id>` | Record a wake for a conversation whose pending messages nothing answers; the running `serve` publishes it. With no pending message it records nothing and says so; an unknown conversation exits 1. |
 | `turn resume\|abandon <conversation-id>` | `resume` retries the conversation's paused turn now. `abandon` fails its held turn, paused or running, and asks no confirmation. Both reach the turn through Temporal. |
 | `events owed list\|retry\|discard` | `list` shows the owed events the publisher refused (id, event id, name, reason, issues, age; never the event's data) and how many wait to be published. `retry <event-id>`, after deploying a fix, returns a refused event to pending, and a running `serve` tries it again, `list` showing it if it is refused again; `discard <event-id>` deletes the refused row unpublished. Either clears the `events:owed` check's `failed` warning once no refused event is left ([`design/owed-events.md`](design/owed-events.md#states-confirmed)). |
+| `temporal rebuild` | Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work. See [Losing Temporal's databases](#losing-temporals-databases). |
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
 
 `serve` logs to stdout. Every other command logs to stderr, so its stdout carries only its output.
@@ -689,3 +692,36 @@ The major removes the Daytona sandbox backend ([design](design/sandbox.md#operat
    - **The key.** Last, revoke the Daytona API key unless another deployment or a provider uses it. The `daytona_api_key` secret stays; nothing in the sandbox reads it.
 
 Going back is the restore above, with the previous release's configuration, and ends where it does: at `done`.
+
+### Losing Temporal's databases
+
+Use this when Temporal's databases are lost or damaged. After restoring Cogmo's own database, start from [the next section](#restoring-cogmos-database).
+
+1. Stop every `serve`, and anything that would restart it.
+2. Give Temporal an empty start: stop it, delete its data, and set up the databases, server and namespace again, the way your deployment creates them, whether by hand ([Temporal](#temporal)) or by the server's own start script. If other applications share a healthy Temporal, delete only Cogmo's namespace, naming it, since the CLI's default is another one: `temporal operator namespace delete --namespace <TEMPORAL_NAMESPACE>`, with `--yes` only where there is no terminal to confirm in. Then create it again.
+3. With Temporal running, run `cogmo temporal rebuild`. It checks that the namespace is new and empty, records the rebuild, and prints how much will be re-armed. If it says the namespace doesn't exist, wait a few seconds and run it again.
+4. Start `serve`. It re-arms before it takes messages. Without step 3 it refuses to start on a new namespace.
+5. Confirm: the log has `cutover re-arm done` and `temporal worker running`, and a message is answered.
+
+If `serve` refuses the namespace and you did not recreate Temporal, check `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`.
+
+Expect some repeats: an answer or pipeline stage that was in progress starts again, undelivered replies younger than the namespace's retention follow, up to 50 every five minutes, and a waiting checkpoint starts its timers over. Coding tasks that were running fail and say so. A message that had waited over a day needs another message, or `cogmo turn wake <conversation-id>`. If a coding task on the skills repo had just opened its pull request and `cogmo skills list` lacks the new version, fetch its branch into the skills repo and run `cogmo skills register <branch>`, which registers it as the install's owner with the default profile.
+
+### Restoring Cogmo's database
+
+1. Stop every `serve`, and anything that would restart it.
+2. Restore the database and the skills repo from the same backup.
+3. Give Temporal an empty start, as in step 2 [above](#losing-temporals-databases), even if it is healthy: it remembers work the restored database has yet to do, and would refuse it as already done.
+4. If a release before the Temporal major made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
+5. Before starting `serve`, repeat every revocation, key change and switch-off made since the backup:
+   - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
+   - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL WHERE approved_by IN (SELECT i.id FROM user_identities i JOIN channels c ON c.id = i.channel_id WHERE c.type = 'telegram');`.
+   - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
+   - **GitHub, Claude Code, fal, voice and search keys:** `cogmo setup`.
+   - **Skills:** `cogmo skills list` shows which are enabled; `cogmo skills deregister <name>` switches one off.
+   - **MCP servers:** `UPDATE mcp_servers SET enabled = false WHERE name = '<name>';`.
+   - **Scheduled tasks:** `SELECT id, cron, next_run_at, prompt FROM scheduled_tasks WHERE enabled;`, then `UPDATE scheduled_tasks SET enabled = false WHERE id = '<id>';`. An overdue one runs as soon as `serve` starts. Disabling a task doesn't cancel a run the backup already owed, a one-off's included: `cogmo schedules fires list` shows those, and `cogmo schedules fires discard <id>` cancels one.
+6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
+7. Have each Direct client poll replies from position 0, and ignore approval buttons on messages sent after the backup and before the restore.
+
+Sent messages, pushed branches, pull requests and memories newer than the backup stay in the world. Some work runs again, including the latest run of each schedule due since the backup, and one-off tasks that already ran.

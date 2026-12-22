@@ -2,6 +2,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
+import { connectionTarget } from "./connection-name.js";
 import { pinoNoticeHandler } from "./helpers.js";
 import * as schema from "./schemas.js";
 
@@ -16,7 +17,8 @@ export { transactor } from "./transactor.js";
 // they respect `LOG_LEVEL` instead of unconditionally hitting stdout via
 // the driver's default `console.log`. ERROR-class messages don't go
 // through either hook — postgres-js rejects the query Promise instead.
-const client = postgres(env.DATABASE_URL, { onnotice: pinoNoticeHandler });
+const { url, connection } = connectionTarget(env.DATABASE_URL);
+const client = postgres(url, { connection, onnotice: pinoNoticeHandler });
 
 export const db = drizzle({
   client,

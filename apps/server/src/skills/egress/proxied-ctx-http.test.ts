@@ -115,7 +115,12 @@ beforeAll(async () => {
         ? {
             kind: "admitted",
             subject,
-            allow: ["upstream.test", "private.test", "gone.test"],
+            allow: [
+              `upstream.test:${plainPort}`,
+              `upstream.test:${tlsPort}`,
+              "private.test",
+              "gone.test",
+            ],
             shadow: world.shadow,
           }
         : { kind: "revoked", subject },
@@ -240,12 +245,20 @@ describe("proxiedCtxHttp", () => {
 
   it.each([
     ["a host off the allowlist", "https://other.test/", "blocked_destination", "host_not_allowed"],
+    ["a port off it", "https://private.test:8443/", "blocked_destination", "host_not_allowed"],
     ["a private address", "https://private.test/", "blocked_destination", "/"],
     ["a host with no address", "https://gone.test/", "network_error", "/"],
   ])("refuses %s", async (_name, url, kind, row) => {
     expect(await refused(send(url))).toMatchObject({ kind, byProxy: true });
     expect(recorded).toEqual([row]);
     expect(seen).toEqual([]);
+  });
+
+  it("says how to allow a port, naming the origin alone", async () => {
+    const { message } = await refused(send(`https://private.test:8443/${PLANTED}?k=${PLANTED}`));
+    expect(message).toContain("https://private.test:8443 refused");
+    expect(message).toContain("`host:port` that port alone");
+    expect(message).not.toContain(PLANTED);
   });
 
   it("fails once the run is not in flight", async () => {

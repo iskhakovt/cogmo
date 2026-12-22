@@ -241,10 +241,7 @@ export interface TurnParts<Skip extends string> {
   /** Build the turn's user row and inputs at `generation`; run under `pausable`. */
   prepare: (at: { turnId: string; generation: number }) => Promise<"prepared" | "turn_failed">;
   /** What follows a persisted reply, its deliveries settled. */
-  afterReply: (
-    run: TurnRun,
-    reply: { turnId: string; persisted: PersistedTurn; degraded: TurnDegradeReasonValue | null },
-  ) => Promise<void>;
+  afterReply: (run: TurnRun, reply: { turnId: string; persisted: PersistedTurn }) => Promise<void>;
   /** What follows Fail with `kind` and its verdict, inside the exit's non-cancellable scope. */
   afterFail: (run: TurnRun, exit: { kind: TurnFailKind; written: ExitWritten }) => Promise<void>;
   /** Continue the source's workflow as new at `carry`. */
@@ -1131,7 +1128,7 @@ async function iterate(
     const ended = await match(step)
       .returnType<Promise<Ended | null>>()
       .with({ kind: "next" }, async () => null)
-      .with({ kind: "end" }, () => finish(run, turnId, null))
+      .with({ kind: "end" }, () => finish(run, turnId))
       .with({ kind: "degrade" }, (degrade) =>
         degradeAndFinish(run, {
           turnId,
@@ -1305,16 +1302,12 @@ async function degradeAndFinish(
   return match(replied)
     .returnType<Promise<Ended>>()
     .with({ kind: "abandoned" }, async () => ABANDONED)
-    .with({ kind: "ran" }, () => finish(run, turnId, reason))
+    .with({ kind: "ran" }, () => finish(run, turnId))
     .exhaustive();
 }
 
 /** The ending: close the stream, persist the reply and its deliveries, deliver it, then the source's `afterReply`. */
-async function finish(
-  run: Run,
-  turnId: string,
-  degraded: TurnDegradeReasonValue | null,
-): Promise<Ended> {
+async function finish(run: Run, turnId: string): Promise<Ended> {
   run.phase = { kind: "finishing", turnId, step: "stream" };
   const { sessions } = await finishStream({ turnId, ending: "complete" });
   run.phase = { kind: "finishing", turnId, step: "targets" };
@@ -1335,7 +1328,7 @@ async function finish(
           await bestEffort(run, "failDelivery", () => failDelivery(delivery));
         }
       }
-      await run.parts.afterReply(run, { turnId, persisted, degraded });
+      await run.parts.afterReply(run, { turnId, persisted });
       return done({ status: "completed", turnId, replyMessageId: persisted.replyMessageId });
     })
     .exhaustive();

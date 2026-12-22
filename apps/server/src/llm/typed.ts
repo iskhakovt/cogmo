@@ -10,7 +10,7 @@
  * `design/agent-resilience.md` → "Outside the agent loop":
  *
  * - Budget is per-call (per callsite), not per-turn.
- * - Exhausted retries throw to the caller. There is no `conversation/degraded`
+ * - Exhausted retries throw to the caller. There is no degraded-reply
  *   off-ramp — these calls happen in background activities (evolution
  *   drains, etc.) where no user-facing conversation exists in the failure path.
  * - Synthetic feedback turns are fully ephemeral: they live in the local

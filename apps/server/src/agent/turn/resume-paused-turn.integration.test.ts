@@ -108,7 +108,6 @@ const activities: TurnActivities = {
     return {
       kind: "persisted",
       replyMessageId: randomUUID(),
-      clearedCooldownEpoch: null,
       owedDeliveryIds: [],
       stage: null,
     };

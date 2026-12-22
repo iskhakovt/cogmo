@@ -33,7 +33,13 @@ import {
   checkDirWritable,
   systemBootClock,
 } from "./checks.js";
-import { type BootstrapOptions, type CoreDeps, NO_SANDBOX, type SandboxDeps } from "./stages.js";
+import {
+  type BootstrapOptions,
+  type CoreDeps,
+  NO_SANDBOX,
+  type SandboxDeps,
+  type ServeCoreDeps,
+} from "./stages.js";
 
 /** The backend configuration stage 2 selects from: `env`'s. */
 type SandboxConfig = Pick<typeof env, "SANDBOX_RUNTIME" | "SANDBOX_ALLOW_ROOTFUL_DAEMON">;
@@ -179,7 +185,7 @@ export function scheduleReconcileCrashedInstances(client: SandboxClient, instanc
  * Returns `NO_SANDBOX` (all-null) when `SANDBOX_RUNTIME` is unset.
  */
 export async function bootstrapSandbox(
-  core: CoreDeps,
+  core: ServeCoreDeps,
   opts: BootstrapOptions = {},
 ): Promise<SandboxDeps> {
   // Test-only injection — see `BootstrapOptions.sandboxClientOverride`
@@ -214,7 +220,7 @@ export async function bootstrapSandbox(
 
 /** Stage 2 on Local-Docker: the instance row, the socket proxy, and the crash reconcile. */
 async function bootstrapLocalDocker(
-  core: CoreDeps,
+  core: ServeCoreDeps,
   { allowRootfulDaemon }: LocalDockerChoice,
   clock: BootClock,
 ): Promise<SandboxDeps> {
@@ -235,7 +241,11 @@ async function bootstrapLocalDocker(
   );
   const volumeNameLock = new InMemoryVolumeNameLock();
   const instance = await core.runInTx((trx) =>
-    core.sandboxStore.insertInstance(trx, { host: hostname(), pid: process.pid }),
+    core.sandboxStore.insertInstance(trx, {
+      host: hostname(),
+      pid: process.pid,
+      serveInstanceId: core.serveInstanceId,
+    }),
   );
   const proxy = await CogmoSocketProxy.create({
     socketDir: env.SANDBOX_PROXY_SOCKET_DIR,
@@ -324,12 +334,13 @@ const OPEN_SESSIONS_GRACE_MS = 30_000;
  * socket proxy or askpass directory, so its sessions mount no Docker socket.
  * The client is built when register or approve first creates a session, so
  * `list` and the other commands never touch a sandbox. On Local-Docker,
- * building it inserts this process's own `cogmo_instances` row, which keeps
- * serve's orphan pass off its sessions; `close` closes it when the command
- * ends, and a `SIGINT` or `SIGTERM` closes it before the process exits.
+ * building it inserts this process's `serve_instances` row, once, then its
+ * own `cogmo_instances` row, which keeps serve's orphan pass off its sessions;
+ * `close` closes the latter when the command ends, and a `SIGINT` or `SIGTERM`
+ * closes it before the process exits.
  */
 export async function bootstrapCliSandbox(
-  core: Pick<CoreDeps, "runInTx" | "sandboxStore">,
+  core: Pick<CoreDeps, "runInTx" | "sandboxStore" | "serveStore">,
   opts: CliSandboxOptions,
 ): Promise<CliSandbox> {
   return match(selectSandboxBackend(opts.config))
@@ -341,16 +352,17 @@ export async function bootstrapCliSandbox(
 
 /**
  * The CLI's Local-Docker client. Building it checks the daemon as serve's
- * boot does, then inserts the process's own records: its `cogmo_instances`
- * row, which labels every container the client creates. This is also the
- * seam for the `[proposed]` `serve_instances` row of a CLI process
- * (design/skills.md → Data model).
+ * boot does, then inserts the process's own records: its `serve_instances`
+ * row (design/skills.md → Data model), which a retried build reuses, and its
+ * `cogmo_instances` row, which labels every container the client creates.
  */
 function localDockerCliSandbox(
-  core: Pick<CoreDeps, "runInTx" | "sandboxStore">,
+  core: Pick<CoreDeps, "runInTx" | "sandboxStore" | "serveStore">,
   { allowRootfulDaemon }: LocalDockerChoice,
   opts: CliSandboxOptions,
 ): CliSandbox {
+  /** The process's `serve_instances` row, once it is committed. */
+  let serveInstanceId: string | null = null;
   /** The open instance row, and the close every caller awaits once one starts. */
   let row: { id: string; closing: Promise<void> | null } | null = null;
   const closeRow = async (id: string): Promise<void> => {
@@ -387,9 +399,14 @@ function localDockerCliSandbox(
     const docker = new Docker();
     // No proxy: the CLI's sessions mount no Docker socket.
     await checkRootlessDaemons([taskDaemon(docker)], allowRootfulDaemon, systemBootClock);
-    const instance = await core.runInTx((tx) =>
-      core.sandboxStore.insertInstance(tx, { host: hostname(), pid: process.pid }),
+    const instance = await core.runInTx(async (tx) =>
+      core.sandboxStore.insertInstance(tx, {
+        host: hostname(),
+        pid: process.pid,
+        serveInstanceId: serveInstanceId ?? (await core.serveStore.insertInstance(tx)),
+      }),
     );
+    serveInstanceId = instance.serveInstanceId;
     row = { id: instance.id, closing: null };
     closeOnSignals();
     try {

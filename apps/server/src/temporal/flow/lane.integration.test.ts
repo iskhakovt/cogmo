@@ -44,7 +44,7 @@ const functions = [
   }),
   defineFunction({
     id: "once",
-    trigger: "coding/task/pushed",
+    trigger: "coding/task/pr-opened",
     workflowType: "testHandlerWorkflow",
     idempotency: (event) => event.data.taskId,
   }),
@@ -331,15 +331,15 @@ describe("lane", () => {
 describe("run ids", () => {
   it("runs an idempotent function once per key, across event ids", async () => {
     const taskId = randomUUID();
-    const pushed = (n: number): FlowEvent => ({
-      name: "coding/task/pushed",
-      id: `pushed:${taskId}:${n}`,
-      data: { taskId, branchSha: `sha${n}` },
+    const opened = (n: number): FlowEvent => ({
+      name: "coding/task/pr-opened",
+      id: `opened:${taskId}:${n}`,
+      data: { taskId, prNumber: n },
     });
-    await emit([pushed(1)]);
-    await emit([pushed(2)]);
+    await emit([opened(1)]);
+    await emit([opened(2)]);
     await until(() => ended(`once:${taskId}`), 10_000);
-    await emit([pushed(3)]);
+    await emit([opened(3)]);
     await wait(800);
     expect(begun(flow.journal, `once:${taskId}`)).toHaveLength(1);
   });
@@ -349,7 +349,7 @@ describe("run ids", () => {
     const taskId = randomUUID();
     const batch: FlowEvent[] = [
       ready(conv, "r1"),
-      { name: "coding/task/pushed", id: `pushed:${taskId}`, data: { taskId, branchSha: "a" } },
+      { name: "coding/task/pr-opened", id: `opened:${taskId}`, data: { taskId, prNumber: 1 } },
     ];
     await emit(batch);
     await emit(batch);

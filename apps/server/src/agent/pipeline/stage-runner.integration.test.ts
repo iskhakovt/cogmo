@@ -228,6 +228,7 @@ beforeAll(async () => {
   const reconcile = createTurnReconcileActivities({
     runInTx,
     turnReconcileStore: agentStore,
+    cutoverStore: agentStore,
     owners: temporalOwnerWorkflows(app.orchestration.temporal),
     now: () => new Date(Date.now() + RECONCILE_GRACE_MS + 60_000),
     owedEvents,

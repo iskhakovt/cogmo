@@ -269,14 +269,6 @@ The context manager runs in the turn's preparation (`prepareTurn`, `prepareStage
 
 Within-turn growth (tool iterations) is bounded by `maxIterations` and the pre-flight headroom. If within-turn overflow becomes a problem in practice, the pipeline can run between iterations too.
 
-## User Feedback
-
-Summarization involves an LLM call that can take several seconds on large conversations. The user should not be left waiting with no indication of what's happening.
-
-The design is a stream event pushed through the delivery pipeline when compaction fires, before the first iteration. Adapters would decide how to present it — Telegram might show a brief status message, a web UI might show an indicator. The event would carry which strategies are being applied so adapters can tailor the message if they want. Nothing sends it: preparation opens no stream ([turn-workflow.md → Activities](turn-workflow.md#activities)), so a turn shows nothing while it summarizes.
-
-No event is needed for tool result clearing (instant, no user-visible delay) or emergency truncation (also instant).
-
 ## Observability
 
 Compaction events are logged with:

@@ -50,10 +50,6 @@ describe("abandonAnswer", () => {
       {
         kind: "armed",
         turnId: "t",
-        lastErroredAt: "2026-12-21T00:00:00.000Z",
-        cooldownSeconds: 60,
-        consecutiveFailures: 1,
-        causeClass: "B",
       },
     ],
     [{ kind: "failed", turnId: "t", stageRun: null }],

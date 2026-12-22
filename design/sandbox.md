@@ -332,13 +332,13 @@ cogmo_instances (
   pid        INT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   stopped_at TIMESTAMPTZ,                          -- null = open instance; set on graceful shutdown, or by the next boot's reconcile
-  serve_instance_id UUID NOT NULL REFERENCES serve_instances(id)  -- [proposed] the Cogmo process (a serve, or a CLI running this stage) this sandbox instance belongs to
+  serve_instance_id UUID NOT NULL REFERENCES serve_instances(id)  -- the Cogmo process (a serve, or a CLI that built a sandbox client) this sandbox instance belongs to
 )
 ```
 
 Row inserted in bootstrap before any sandbox operations; `stopped_at` set on graceful shutdown, or by the next boot's `reconcileCrashedInstances` once it has reaped the instance's containers (a crash leaves it NULL). A `cogmo skills` command inserts its own row when `bootstrapCliSandbox` first builds its client, runs no reconcile, and closes the row when it exits; a serve booting while it runs, or after it crashed, closes the row and reaps its containers, as for any other open instance ([skills.md → Register-time CPython checks](skills.md#register-time-cpython-checks-confirmed-except-where-marked)). Orphan detection joins `containers.instance_id → cogmo_instances.id` — any container tied to a row with non-null `stopped_at`, or a row that was never closed and whose pid no longer exists on the host, is an orphan.
 
-`[proposed]` `serve_instance_id` ties the row to its process's `serve_instances` row, owned by `serve/store/` and defined in [skills.md → Data model](skills.md#data-model-confirmed), whose database-generated id every per-process record keys on. The core boot stage inserts that row for every `cogmo serve`, and `bootstrapCliSandbox` just before its `cogmo_instances` row, when a `cogmo skills` command first builds its client, so the sandbox stage mints no second process id. Each existing `cogmo_instances` row was itself one Cogmo process that ran this stage, a serve or a CLI, so its migration inserts one `serve_instances` row per existing `cogmo_instances` row, its `created_at` the instance's `created_at`, and points each instance at its own row; the column is NOT NULL from the start, and the history keeps one row per process.
+`serve_instance_id` ties the row to its process's `serve_instances` row, owned by `serve/store/` and defined in [skills.md → Data model](skills.md#data-model-confirmed), whose database-generated id every per-process record keys on. The core boot stage inserts that row for every `cogmo serve`, and `bootstrapCliSandbox` just before its `cogmo_instances` row, when a `cogmo skills` command first builds its client, so the sandbox stage mints no second process id. A CLI whose client fails to build and is built again inserts another `cogmo_instances` row for the same process. The migration that adds the column inserts one `serve_instances` row per existing `cogmo_instances` row, its `created_at` the instance's, and points each instance at its own.
 
 ### Label Schema `[confirmed]`
 
@@ -360,14 +360,11 @@ The proxy lives in `src/sandbox/proxy/` and runs inside `cogmo serve` `[confirme
 
 #### Enforced today `[confirmed]`
 
-- The image routes of the route table are forwarded under their canonical path without their own checks (slice 5): no registry-host rule on pulls or `/distribution` lookups. `POST /images/create` is a pull only: an import is denied, and a create's body is dropped.
+- Container, exec, network and volume routes are checked against the task's ownership, and creates against their policies and caps (Authorization boundary, below). A path the route table doesn't list is denied.
+- `POST /images/create` is a pull only: an import is denied, and a create's body is dropped. A pull or `/distribution` lookup passes the registry-host rule; the other image reads are forwarded, since images are shared across tasks.
 - Only a session created with `dockerSocket: true` gets a socket: a coding task's (Which sessions get a socket, below).
 
-This is not yet an authorization boundary:
-
-- A task can pull from or look up any registry host (pulls or `/distribution` lookups).
-
-The spec below replaces this.
+What this leaves open is listed as residuals below, among them pulls from any registry with a public name.
 
 #### Authorization boundary
 
@@ -1005,7 +1002,7 @@ Local-Docker is the only sandbox backend: the Daytona backend is removed, and `S
 
 ### Release `[confirmed]`
 
-The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration plan). Its PRs target `next-major`, and the title of the one that removes the backend carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
+The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration record). Its PRs target `next-major`, and the title of the one that removes the backend carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
 
 - **No drain.** Only the finished major is deployed, and it hosts no Inngest function, so no run that began on Daytona resumes on a build without it.
 - **Order.** The `git-remote` transport leaves `next-major` ahead of Temporal's slice 5, which ports the coding orchestrators without its steps.

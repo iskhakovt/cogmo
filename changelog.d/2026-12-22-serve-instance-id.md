@@ -1,0 +1,1 @@
+Every `cogmo serve` records itself as one `serve_instances` row, as does a `cogmo skills` command when it first builds a sandbox client, and `cogmo_instances.serve_instance_id` ties each sandbox instance to its process's row. The egress listener publishes its state under that same row. The migration gives each existing instance a process row of its own.

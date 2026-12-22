@@ -18,10 +18,6 @@ const JOB_ID = "handle-message:turn-wake-01936f3e";
 const ARMED: FailTurnVerdict = {
   kind: "armed",
   turnId: TURN_ID,
-  lastErroredAt: "2026-12-21T10:00:00.000Z",
-  cooldownSeconds: 30,
-  consecutiveFailures: 1,
-  causeClass: "bug",
 };
 
 function fakeFail(result: Result<FailTurnVerdict, ConversationNotFound>) {

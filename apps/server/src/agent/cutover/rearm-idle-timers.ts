@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import type { DispatchError, Dispatcher } from "../../temporal/flow/dispatcher.js";
 import { responseReadyId } from "../handle-message/announce-reply.js";
 import type { AgentStore } from "../store/index.js";
@@ -11,6 +11,17 @@ export interface RearmIdleTimersDeps {
   /** The dispatcher on the Temporal client: the re-arm reaches Temporal alone. */
   dispatcher: Pick<Dispatcher, "emit">;
   idleTimeoutMs: number;
+}
+
+/** The newest reply of each conversation {@link rearmIdleTimers} re-arms. */
+export async function listIdleReplies(
+  tx: Transaction,
+  { agentStore, idleTimeoutMs }: Pick<RearmIdleTimersDeps, "agentStore" | "idleTimeoutMs">,
+  handover: Handover,
+): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>> {
+  const after = rearmsAfter(handover, idleTimeoutMs);
+  if (after === null) return [];
+  return agentStore.listConversationsAnsweredSince(tx, { after, before: handover.createdAt });
 }
 
 /**
@@ -26,11 +37,7 @@ export async function rearmIdleTimers(
   deps: RearmIdleTimersDeps,
   handover: Handover,
 ): Promise<Result<number, DispatchError>> {
-  const after = rearmsAfter(handover, deps.idleTimeoutMs);
-  if (after === null) return ok(0);
-  const replies = await deps.runInTx((tx) =>
-    deps.agentStore.listConversationsAnsweredSince(tx, { after, before: handover.createdAt }),
-  );
+  const replies = await deps.runInTx((tx) => listIdleReplies(tx, deps, handover));
   for (const { conversationId, messageId } of replies) {
     const emitted = await deps.dispatcher.emit([
       {

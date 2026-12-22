@@ -263,7 +263,6 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   const verified = await runVerify({
     ...ids,
     state: sandbox,
-    fixPass: owner.fixPass,
     timeoutSeconds,
   });
   if (!verified.ok) return exited(verified.error);
@@ -292,7 +291,7 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
     })
     .with("proceed", async () => {
       progress.enter("marking_pushed");
-      const marked = await markPushedOrFound(owner, branchSha);
+      const marked = await markPushedOrFound(owner);
       if (!marked.ok) return exited(marked.error);
       progress.enter("opening_pr");
       const opened = await openPullRequest({ ...ids, branchSha });
@@ -312,13 +311,10 @@ type MarkPushedOutcome = Awaited<ReturnType<typeof markPushed>>;
  * finds it: `pushed` under the run's token means it landed, and the run goes
  * on to the PR. Any other row takes the catch with the original failure.
  */
-async function markPushedOrFound(
-  owner: VerifyOwner,
-  branchSha: string,
-): Promise<MarkPushedOutcome> {
+async function markPushedOrFound(owner: VerifyOwner): Promise<MarkPushedOutcome> {
   const ids = ownerIds(owner);
   try {
-    return await markPushed({ ...ids, branchSha });
+    return await markPushed(ids);
   } catch (error) {
     const lost = match(causeOf(error))
       .with({ kind: P.union("lost", "failed") }, () => true)

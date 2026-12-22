@@ -420,11 +420,7 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
     expect(row?.status).toBe("pr_open");
     expect(row?.prMetadata).toMatchObject({ number: prs.length, branchSha: pushedSha });
     expect(row?.verifyOutput).not.toBeNull();
-    expect(await owedNames(taskId)).toEqual([
-      "coding/task/verify-complete",
-      "coding/task/pushed",
-      "coding/task/pr-opened",
-    ]);
+    expect(await owedNames(taskId)).toEqual(["coding/task/pr-opened"]);
 
     await deleteGiteaBranch(gitea, GITEA_REPO, branch);
   }, 120_000);
@@ -443,7 +439,7 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
     expect(row.failureDetail).toMatch(/^exit 7\n/);
     expect(await giteaBranchSha(gitea, GITEA_REPO, branch)).toBeNull();
     expect(createdBodies).toHaveLength(created);
-    expect(await owedNames(taskId)).toEqual(["coding/task/verify-complete", "coding/task/failed"]);
+    expect(await owedNames(taskId)).toEqual(["coding/task/failed"]);
 
     // The salvage committed the tree, pushed it under the WIP ref and removed it.
     const wipRef = `refs/cogmo-wip/${taskId}`;

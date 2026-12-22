@@ -7,6 +7,7 @@ import Docker from "dockerode";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Transactor } from "../db/index.js";
 import { createTestDatabase } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { sessionNetwork } from "../test/session-network.js";
 import { LocalDockerSandboxClient } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
@@ -90,7 +91,7 @@ function uniqueName(prefix: string): string {
 describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemon)", () => {
   it("creates a runc container and inspects with the right runtime", async () => {
     const inst = await tx((trx) =>
-      store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+      insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
     );
     testFileInstanceIds.push(inst.id);
     const sandbox = await LocalDockerSandboxClient.create({
@@ -126,7 +127,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
 
   it("creates a none session with no interface but loopback", async () => {
     const inst = await tx((trx) =>
-      store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+      insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
     );
     testFileInstanceIds.push(inst.id);
     const sandbox = await LocalDockerSandboxClient.create({
@@ -163,7 +164,7 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
     // non-root host user. `id -u` inside returns 0, and the container's
     // `/proc/self/uid_map` names the host uid it maps to.
     const inst = await tx((trx) =>
-      store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+      insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
     );
     testFileInstanceIds.push(inst.id);
     const sandbox = await LocalDockerSandboxClient.create({
