@@ -108,7 +108,10 @@ function spec(overrides: Partial<SessionSpec> = {}): SessionSpec {
     expiresAt: new Date(Date.now() + 60_000),
     network: "none",
     dockerSocket: false,
-    egressSocket: { targetPath: join(socketDir, "target.sock") },
+    egressSocket: {
+      targetPath: join(socketDir, "target.sock"),
+      caBundlePath: join(socketDir, "ca.pem"),
+    },
     ...overrides,
   };
 }
@@ -146,7 +149,7 @@ async function rowStatus(): Promise<string | undefined> {
 }
 
 describe("create", () => {
-  it("has the socket listening before the container is created, and mounts it read-only", async () => {
+  it("has the socket listening before the container is created, and mounts it and the CA bundle read-only", async () => {
     await sandbox.create(spec());
 
     expect(served).toEqual([
@@ -159,6 +162,12 @@ describe("create", () => {
         Type: "bind",
         Source: socketPath(),
         Target: "/run/cogmo/egress.sock",
+        ReadOnly: true,
+      },
+      {
+        Type: "bind",
+        Source: join(socketDir, "ca.pem"),
+        Target: "/run/cogmo/egress-ca.pem",
         ReadOnly: true,
       },
     ]);

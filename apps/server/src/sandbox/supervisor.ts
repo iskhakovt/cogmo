@@ -20,7 +20,7 @@ import type { ExecOptions, ExecResult, ExecStreamingHandle } from "./exec.js";
 import { type ExecBackend, type ExecSink, type ExecStarted, runExec } from "./exec-run.js";
 import type { ExecStreamName } from "./exec-state.js";
 import type { SandboxClient, SandboxSession, SandboxSessionState, SessionSpec } from "./index.js";
-import { DEPS_CACHE_VOLUME_TARGET } from "./index.js";
+import { DEPS_CACHE_VOLUME_TARGET, EGRESS_CA_BUNDLE_TARGET } from "./index.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK, MANAGED_FILTER } from "./labels.js";
 import { markContainerRunning } from "./mark-container-running.js";
@@ -324,7 +324,10 @@ export class LocalDockerSandboxClient implements SandboxClient {
     }
     const egress = opened.value;
     try {
-      return await this.#createSession({ ...spec, network: "none", dockerSocket: false }, egress);
+      return await this.#createSession(
+        { ...spec, network: "none", dockerSocket: false },
+        { socket: egress, caBundlePath: spec.egressSocket.caBundlePath },
+      );
     } catch (err) {
       // The container is gone by now, as far as the rollback could remove it.
       await egress.close().catch((closeErr: unknown) => {
@@ -335,7 +338,10 @@ export class LocalDockerSandboxClient implements SandboxClient {
   }
 
   /** `create`, with the egress socket it opened for the session, if it asked for one. */
-  async #createSession(spec: SessionSpec, egress: EgressSocket | null): Promise<SandboxSession> {
+  async #createSession(
+    spec: SessionSpec,
+    egress: { socket: EgressSocket; caBundlePath: string } | null,
+  ): Promise<SandboxSession> {
     const limits = AdmittedResourceLimitsSchema.safeParse(spec.resourceLimits);
     if (!limits.success) {
       throw new Error(
@@ -406,12 +412,20 @@ export class LocalDockerSandboxClient implements SandboxClient {
     if (egress) {
       // A mount for the same reason, which bars the container from replacing
       // or unlinking the socket. Read-only bars a `chmod`, not a connection.
-      mounts.push({
-        Type: "bind",
-        Source: egress.path,
-        Target: EGRESS_SOCKET_TARGET,
-        ReadOnly: true,
-      });
+      mounts.push(
+        {
+          Type: "bind",
+          Source: egress.socket.path,
+          Target: EGRESS_SOCKET_TARGET,
+          ReadOnly: true,
+        },
+        {
+          Type: "bind",
+          Source: egress.caBundlePath,
+          Target: EGRESS_CA_BUNDLE_TARGET,
+          ReadOnly: true,
+        },
+      );
     }
     if (spec.homeVolume) {
       mounts.push({
@@ -593,7 +607,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
       .exhaustive();
 
     if (egress) {
-      if (!egress.isListening()) {
+      if (!egress.socket.isListening()) {
         // The acceptor ended, or the task was torn down, while its container
         // was created: a session without its socket is not handed back.
         await this.#reapAbandoned(containerRow.id, container.id);
@@ -602,7 +616,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
           `task ${spec.taskId} lost its egress socket while its container was created`,
         );
       }
-      egress.onLost(() => {
+      egress.socket.onLost(() => {
         // The mount holds the socket the acceptor listened on, so a new one
         // would not reach the container.
         this.deleteByTaskId(spec.taskId).catch((err: unknown) => {

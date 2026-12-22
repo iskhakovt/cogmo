@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -172,6 +172,8 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
     // Not under `tmpdir()`: the socket's path has to fit a Unix address.
     const socketDir = mkdtempSync("/tmp/cogmo-eg-");
     const targetPath = join(socketDir, "target.sock");
+    const caBundlePath = join(socketDir, "ca.pem");
+    writeFileSync(caBundlePath, "the bundle\n", { mode: 0o444 });
     const target = net.createServer((socket) => {
       socket.on("error", () => undefined);
       socket.once("data", (line) => socket.end(`target got ${String(line)}`));
@@ -197,18 +199,21 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
         expiresAt: new Date(Date.now() + 60_000),
         network: "none",
         dockerSocket: false,
-        egressSocket: { targetPath },
+        egressSocket: { targetPath, caBundlePath },
       });
       const sh = (script: string) => handle.exec(["sh", "-c", script], { user: uid });
       const ask = () => sh("echo hello | nc local:/run/cogmo/egress.sock");
 
       expect(await ask()).toMatchObject({ exitCode: 0, stdout: "target got hello\n" });
       expect(await sessionNetwork(handle)).toEqual({ interfaces: ["lo"], defaultRoute: false });
+      expect(await sh("cat /run/cogmo/egress-ca.pem")).toMatchObject({ stdout: "the bundle\n" });
 
       for (const attempt of [
         "rm -f /run/cogmo/egress.sock",
         "touch /tmp/other && mv -f /tmp/other /run/cogmo/egress.sock",
         "chmod 0 /run/cogmo/egress.sock",
+        "echo other > /run/cogmo/egress-ca.pem",
+        "rm -f /run/cogmo/egress-ca.pem",
       ]) {
         expect((await sh(attempt)).exitCode, attempt).not.toBe(0);
       }

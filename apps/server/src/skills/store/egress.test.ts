@@ -256,6 +256,10 @@ describe("egress_ca_generations", () => {
       generation: 3,
       secretName: "ca/3",
     });
+    expect(await tx((trx) => store.listTrustedCas(trx))).toEqual([
+      { generation: 2, secretName: "ca/2", status: "retiring" },
+      { generation: 3, secretName: "ca/3", status: "active" },
+    ]);
   });
 
   it("refuses a second active generation", async () => {

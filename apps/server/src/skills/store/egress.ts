@@ -1,10 +1,11 @@
-import { and, eq, gt, max, sql } from "drizzle-orm";
+import { and, asc, eq, gt, max, sql } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { STARTED_RUN_BOUND_MS } from "../wall-clock.js";
 import {
   egressCaGenerations,
+  type egressCaStatus,
   PENDING_EGRESS,
   skillEgress,
   type skillEgressClass,
@@ -14,6 +15,7 @@ import {
 } from "./schema.js";
 
 export type SkillEgressClass = (typeof skillEgressClass.enumValues)[number];
+type EgressCaStatus = (typeof egressCaStatus.enumValues)[number];
 export type SkillEgressFailureReason = (typeof skillEgressFailureReason.enumValues)[number];
 
 /** A request, whatever becomes of it. */
@@ -47,6 +49,11 @@ export interface EgressCaGeneration {
   secretName: string;
 }
 
+/** A generation whose certificate a session still trusts: not `retired`. */
+export interface TrustedCaGeneration extends EgressCaGeneration {
+  status: Exclude<EgressCaStatus, "retired">;
+}
+
 /** What minting a generation came to. */
 export type CaInsert = ({ kind: "inserted" } & EgressCaGeneration) | { kind: "retiring_exists" };
 
@@ -75,6 +82,8 @@ export interface SkillEgressStore {
   failLostEgress(tx: Transaction): Promise<number>;
 
   getActiveCa(tx: Transaction): Promise<EgressCaGeneration | null>;
+  /** Every generation not `retired`, oldest first. */
+  listTrustedCas(tx: Transaction): Promise<TrustedCaGeneration[]>;
   /**
    * Insert the next generation as `active`, the one before it `retiring`.
    * Refused while a `retiring` one exists. The caller holds the bootstrap
@@ -164,6 +173,18 @@ export class DrizzleSkillEgressStore implements SkillEgressStore {
       .from(egressCaGenerations)
       .where(eq(egressCaGenerations.status, "active"));
     return row ?? null;
+  }
+
+  async listTrustedCas(tx: Transaction): Promise<TrustedCaGeneration[]> {
+    const rows = await tx
+      .select({
+        generation: egressCaGenerations.generation,
+        secretName: egressCaGenerations.secretName,
+        status: egressCaGenerations.status,
+      })
+      .from(egressCaGenerations)
+      .orderBy(asc(egressCaGenerations.generation));
+    return rows.flatMap(({ status, ...row }) => (status === "retired" ? [] : [{ ...row, status }]));
   }
 
   async insertCa(tx: Transaction, secretNameOf: (generation: number) => string): Promise<CaInsert> {

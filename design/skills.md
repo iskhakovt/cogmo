@@ -2353,7 +2353,7 @@ A verify sample call has no run: its recording `ctx` ([Verify stage](#verify-sta
 - Upstream, the proxy sends the hostname as SNI and verifies the destination's real certificate against that hostname and Node's root store.
 - A client that pins its own CA fails closed, as it should.
 
-**CA rotation** `[confirmed]`, but for the bundle, which S7 mounts. The unit is a CA generation: an `egress_ca_generations` row with an `egress_ca_status` (`active | retiring | retired`; at most one `active` and one `retiring`), and its key and certificate in a secrets row. mockttp signs with the generation that was `active` when its holder took the proxy lock. A worker or session mounts a bundle of the system roots plus every generation not `retired`, written to a new file per set of generations, so earlier mounts keep theirs.
+**CA rotation** `[confirmed]`. The unit is a CA generation: an `egress_ca_generations` row with an `egress_ca_status` (`active | retiring | retired`; at most one `active` and one `retiring`), and its key and certificate in a secrets row. mockttp signs with the generation that was `active` when its holder took the proxy lock. A session with an egress socket mounts a bundle of the public roots (Node's) plus every generation not `retired`, read-only at `/run/cogmo/egress-ca.pem`. It is a file of its own per set of generations, named for its content, in `${SANDBOX_PROXY_SOCKET_DIR}/egress-ca/` (`0700`), so earlier mounts keep theirs. `src/skills/egress/ca-bundle.ts` writes it, from the database and the secrets store, in the process that creates the session.
 
 | Transition | Guard | Writes |
 |-|-|-|
