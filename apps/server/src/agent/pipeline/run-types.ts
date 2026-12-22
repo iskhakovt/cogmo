@@ -12,6 +12,9 @@
 
 import { z } from "zod";
 
+/** A `json` artifact's object. Zod's record drops a `__proto__` key. */
+export const JsonArtifactValueSchema = z.record(z.string(), z.unknown());
+
 /**
  * A value an agentic stage produced, keyed by the same `kind` discriminant
  * as the definition's `StageOutput`. Stored on the run so later stages can
@@ -21,7 +24,7 @@ import { z } from "zod";
  */
 export const StageArtifactSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), text: z.string() }).strict(),
-  z.object({ kind: z.literal("json"), value: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ kind: z.literal("json"), value: JsonArtifactValueSchema }).strict(),
 ]);
 
 export type StageArtifact = z.infer<typeof StageArtifactSchema>;
