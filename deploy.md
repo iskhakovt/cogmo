@@ -11,7 +11,7 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 | Redis | 7+ | Inngest queue and state store. |
 | Inngest | latest | Self-hosted `inngest start` with an event key and signing key. `inngest dev` is for local development only — see [Securing internal services](#securing-internal-services). |
 | Temporal | Server 1.32.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
-| [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so upgrade the two together. See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
+| [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
 | Docker | latest | For pulling and running the image. |
 
@@ -659,7 +659,7 @@ Cogmo accepts Hindsight 1.3 and 1.4 from the Temporal major on. The releases bef
 
 1. Upgrade Cogmo to the major, still on Hindsight 1.3, and confirm it runs.
 2. Back up Hindsight's database.
-3. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: 1.4 changed the default model for some providers.
+3. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: the default model for some providers changed in 1.3.2.
 4. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)). It runs five migrations, all first shipped in 1.3.3. They add tables and columns and change none that hold memories.
 5. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
 

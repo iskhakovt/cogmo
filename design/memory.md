@@ -377,7 +377,7 @@ Hindsight handles deduplication and consolidation automatically after each `reta
 
 ### Observation Scoping `[confirmed]`
 
-Retain calls use `observation_scopes: "per_tag"` so Hindsight creates separate consolidated observations per network. From 1.4 a new fact is merged only into observations of exactly its own tag scope; 1.3 also considered those carrying further tags. Without this, a world fact and a personal preference about the same entity would be merged into one observation — losing the network distinction at the observation layer.
+Retain calls use `observation_scopes: "per_tag"` so Hindsight creates separate consolidated observations per network. Without this, a world fact and a personal preference about the same entity would be merged into one observation — losing the network distinction at the observation layer. From 1.3.3 a new fact is merged only into observations of exactly its own tag scope; earlier servers also considered those carrying further tags.
 
 ### Why Post-Conversation, Not Real-Time `[confirmed]`
 
@@ -408,7 +408,7 @@ Decision: **implemented** as the `memory_reflect` tool alongside `memory_recall`
 
 ### Hindsight Adapter Workarounds `[confirmed]`
 
-Three upstream behaviours the `HindsightMemoryProvider` adapter compensates for. Bypassing the adapter (calling `HindsightClient` directly) gets each of them wrong: the first surfaces as an error where the adapter returns an empty recall, the second cuts the query with no word in cogmo's log, and the third hides memories silently. The first two are pinned by integration tests against the real server in `src/test/memory.integration.test.ts`.
+Three upstream behaviours the `HindsightMemoryProvider` adapter compensates for. Bypassing the adapter (calling `HindsightClient` directly) gets each of them wrong: the first surfaces as an error where the adapter returns an empty recall, the second cuts the query with no word in cogmo's log, and the third hides memories silently. `src/test/memory.integration.test.ts` pins the first against the real server; `src/memory/hindsight.test.ts` pins the adapter's own cut for the second.
 
 **Recall on a bank that was never created is a 404.** Hindsight creates a bank on its first write; reads refuse a bank that does not exist rather than answer as if it were empty. With `bankId = userId`, that is every user who has not had a memory retained yet — a new user's first conversation, before the Observer drains anything. The adapter maps the 404 to no memories, so auto-recall, `memory_recall` and skills see an empty bank rather than an error. It matches Hindsight's exact detail, `Bank '<id>' not found`, so any other 404 (a wrong base path, a proxy prefix, a gateway echoing the request path, which carries the bank id) still fails loudly instead of reading as a forgetful agent. Operator CLIs that list a bank (`cogmo migrate-memories`, `cogmo backfill profile-class`) keep the 404: an explicitly named bank that does not exist is worth being told about. Reflect is unaffected — it creates the bank.
 
@@ -540,7 +540,7 @@ HINDSIGHT_API_SKIP_LLM_VERIFICATION=true
 
 **Production-vs-test model divergence (gpt-5-nano vs gpt-4o-mini).** Production targets `gpt-5-nano` for cost ($0.05/$0.40 per 1M tokens). Tests use `gpt-4o-mini` ($0.15/$0.60). Both are functionally equivalent for fact extraction.
 
-The reason: OpenAI deprecated `max_tokens` for the entire GPT-5 series — `max_completion_tokens` is now required. Hindsight v0.5.0 explicitly uses `max_tokens` for Mistral compatibility ([vectorize-io/hindsight#858](https://github.com/vectorize-io/hindsight/pull/858)), so any GPT-5 call returns `400 Unsupported parameter`. This affects the entire ecosystem ([vercel/ai#7863](https://github.com/vercel/ai/issues/7863), [BerriAI/litellm#13381](https://github.com/BerriAI/litellm/issues/13381), [stanfordnlp/dspy#8612](https://github.com/stanfordnlp/dspy/issues/8612)).
+The reason: OpenAI deprecated `max_tokens` for the entire GPT-5 series — `max_completion_tokens` is now required. Hindsight v0.5.0 explicitly uses `max_tokens` for Mistral compatibility ([vectorize-io/hindsight#858](https://github.com/hindsightai/hindsight/pull/858)), so any GPT-5 call returns `400 Unsupported parameter`. This affects the entire ecosystem ([vercel/ai#7863](https://github.com/vercel/ai/issues/7863), [BerriAI/litellm#13381](https://github.com/BerriAI/litellm/issues/13381), [stanfordnlp/dspy#8612](https://github.com/stanfordnlp/dspy/issues/8612)).
 
 **Implications:**
 - **Production must also use `gpt-4o-mini`** until Hindsight emits `max_completion_tokens` for GPT-5 models. Production cost rises from ~$2/mo to ~$6/mo for the LLM line item — total memory cost ~$10/mo instead of $6/mo.
