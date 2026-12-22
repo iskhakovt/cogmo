@@ -4,8 +4,8 @@
  * and a handover's for a held chat turn (design/temporal-rebuild.md).
  * `abandoned` arms no cooldown, and its settlement wake admits the turn's own
  * and deferred rows. Fail is the guarded transition, so a turn is settled
- * once, whichever caller or lane report commits first: one already terminal
- * reads `settled`.
+ * once, whichever caller or lane report commits first: one already abandoned
+ * reads `failed` again, and any other terminal turn `settled`.
  */
 
 import type { Result } from "neverthrow";

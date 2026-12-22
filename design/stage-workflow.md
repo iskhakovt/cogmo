@@ -312,7 +312,7 @@ No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys
 | Row | Re-arm |
 |-|-|
 | `running` | `pipeline/stage.due` at its cursor, recorded owed under the handover's id. Its phase is `none`, so the stage runs again: the turn opens on the existing prompt inbound, writes a user row of its own beside the last release's, and re-runs its tools under their keys ([orchestration-temporal.md → Cutover residuals](orchestration-temporal.md#cutover-residuals)) |
-| `waiting_gate` | `gate(0)` → `gate(1)` with the owed `pipeline/gate.pending` waiter 1: the waiter runs the gate's full timeout and reminders, and the prompt posts no second keyboard. A boot that re-arms again after a crash moves the gate once more, and the earlier waiter stops at its next check |
+| `waiting_gate` | `gate(0)` → `gate(1)` with the owed `pipeline/gate.pending` waiter 1: the waiter runs the gate's full timeout and reminders, and the prompt posts no second keyboard. A boot that re-arms again after a crash moves the gate once more, and the earlier waiter stops at the next check that succeeds |
 
 ## Failure modes
 

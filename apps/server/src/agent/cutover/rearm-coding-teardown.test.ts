@@ -22,8 +22,8 @@ import { rearmCodingTasks } from "./rearm-coding-tasks.js";
 
 /**
  * The step over the real `LocalDockerSandboxClient`, its rows in PGlite and a
- * fake daemon: that a superseded handover stops a teardown between two effects
- * holds only for the step and the client together.
+ * fake daemon: that a handover another boot completed stops a teardown between
+ * two effects holds only for the step and the client together.
  */
 
 const TASK_ID = "019d0000-0000-7000-8000-00000000f00e";
