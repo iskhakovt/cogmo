@@ -1,0 +1,34 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Extract facts from the following chunk.\n\nChunk: 1/1\nEvent Date: [DATE] ([TS])\nContext: none\n\nContent:\nThe user runs a three-node Proxmox cluster in their homelab.\n\nWrite each fact in the language the Content above is written in.\n\nReturn valid json only.",
+        "model": "gpt-4o-mini",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "content": "{\"facts\":[{\"what\":\"User runs a three-node Proxmox cluster in their homelab\",\"when\":\"N/A\",\"where\":\"N/A\",\"who\":\"user\",\"why\":\"N/A\",\"fact_type\":\"world\",\"fact_kind\":\"conversation\",\"entities\":[\"user\",\"Proxmox\",\"homelab\"],\"occurred_start\":null,\"occurred_end\":null}]}",
+        "usage": {
+          "prompt_tokens": 3336,
+          "completion_tokens": 76,
+          "total_tokens": 3412,
+          "prompt_tokens_details": {
+            "cached_tokens": 3200,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "d0325e24",
+        "requestHash": "07ecf79bb1822fbe"
+      }
+    }
+  ]
+}

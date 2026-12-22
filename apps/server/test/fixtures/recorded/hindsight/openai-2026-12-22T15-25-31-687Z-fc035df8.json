@@ -1,0 +1,34 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Extract facts from the following chunk.\n\nChunk: 1/1\nEvent Date: [DATE] ([TS])\nContext: none\nMetadata:\n  source: conversation\n\nContent:\nPrefers responses in plain prose sentences, not bullet points or lists.\n\nWrite each fact in the language the Content above is written in.\n\nReturn valid json only.",
+        "model": "gpt-4o-mini",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "content": "{\"facts\":[{\"what\":\"User prefers responses in plain prose sentences, not bullet points or lists.\",\"when\":\"N/A\",\"where\":\"N/A\",\"who\":\"user\",\"why\":\"N/A\",\"fact_type\":\"world\",\"entities\":[\"user\"]}]}",
+        "usage": {
+          "prompt_tokens": 3341,
+          "completion_tokens": 50,
+          "total_tokens": 3391,
+          "prompt_tokens_details": {
+            "cached_tokens": 3200,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "d0325e24",
+        "requestHash": "ccecc8b218a11ef2"
+      }
+    }
+  ]
+}
