@@ -95,6 +95,17 @@ export async function gitShow(
   }
 }
 
+/** Whether `path` is itself a git directory, as a bare repo is; one inside another repo is not. */
+export async function isGitDir(path: string): Promise<boolean> {
+  try {
+    await execFileP("git", ["rev-parse", "--resolve-git-dir", path]);
+    return true;
+  } catch (e) {
+    if (exitCodeOf(e) === 128) return false;
+    throw gitFailure("rev-parse --resolve-git-dir", e);
+  }
+}
+
 /**
  * Returns true when `ancestor` is an ancestor of `descendant`. Used to enforce
  * fast-forward semantics on register / rollback.

@@ -15,6 +15,12 @@ import {
 import type { Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { describeDenyDeployError } from "../skills/deploy/deny.js";
+import type {
+  CheckSkillsEgressError,
+  SkillEgressReport,
+  SkillReadError,
+} from "../skills/egress/check-skills-egress.js";
+import { describeEgressFinding } from "../skills/egress/egress-findings.js";
 import type { RotateEgressCaError } from "../skills/egress/rotate-egress-ca.js";
 import { describeInvokeRejection } from "../skills/invoke-rejection.js";
 import type { SkillRunAs } from "../skills/run-as.js";
@@ -32,6 +38,11 @@ export interface SkillsCliDeps {
    * once the command ends, whether it returned or threw.
    */
   close(): Promise<void>;
+}
+
+/** What `egress-check` runs on: reads alone, so it loads without the runner and its sandbox client. */
+export interface EgressCheckCliDeps {
+  checkEgress(): Promise<Result<readonly SkillEgressReport[], CheckSkillsEgressError>>;
 }
 
 /** The CLI is the operator's: a schedule it puts live runs as the owner. */
@@ -61,7 +72,11 @@ function pendingId() {
   });
 }
 
-export function skillsCli(io: CliIo, loadDeps: LoadDeps<SkillsCliDeps>) {
+export function skillsCli(
+  io: CliIo,
+  loadDeps: LoadDeps<SkillsCliDeps>,
+  loadEgressCheckDeps: LoadDeps<EgressCheckCliDeps>,
+) {
   return subcommands({
     name: "skills",
     description: "Manage and invoke skills.",
@@ -145,6 +160,13 @@ export function skillsCli(io: CliIo, loadDeps: LoadDeps<SkillsCliDeps>) {
         description: "Soft-disable a skill, keeping its audit history.",
         args: { name: skillName("The skill.") },
         handler: (args) => withDeps(loadDeps, (deps) => deregisterSkill(args, deps, io)),
+      }),
+      "egress-check": command({
+        name: "egress-check",
+        description:
+          "Report what the enabled container-tier skills would lose if the egress proxy were their only way out, which it is not yet. Reads their deployed code and changes nothing.",
+        args: {},
+        handler: async () => checkEgress(await loadEgressCheckDeps(), io),
       }),
       "rotate-egress-ca": command({
         name: "rotate-egress-ca",
@@ -277,4 +299,55 @@ async function rotateEgressCa(deps: SkillsCliDeps, io: CliIo): Promise<number> {
       return 1;
     },
   );
+}
+
+/**
+ * Findings exit 0, since the check did its job; 1 is for a skill, or a whole
+ * library, it could not read.
+ */
+async function checkEgress(deps: EgressCheckCliDeps, io: CliIo): Promise<number> {
+  const checked = await deps.checkEgress();
+  if (checked.isErr()) {
+    const why = match(checked.error)
+      .with({ kind: "repo_not_found" }, ({ path }) => `no skills repo at ${path}`)
+      .with(
+        { kind: "layout_not_recorded" },
+        () => "the skills repo is not set up; start `cogmo serve` once",
+      )
+      .exhaustive();
+    io.err(`egress-check failed: ${why}`);
+    return 1;
+  }
+  const reports = checked.value;
+  let affected = 0;
+  let unread = 0;
+  for (const { name, findings } of reports) {
+    if (findings.isErr()) {
+      unread += 1;
+      io.err(`${name}: not checked: ${describeReadError(findings.error)}`);
+    } else if (findings.value.length > 0) {
+      affected += 1;
+      io.out(name);
+      for (const finding of findings.value) io.out(`  ${describeEgressFinding(finding)}`);
+    }
+  }
+  io.out(
+    `container-tier skills: ${reports.length - unread} checked, ${affected} with findings, ${unread} unreadable`,
+  );
+  io.out(
+    "Container-tier skills are not limited to the egress proxy: the restriction is not in force yet.",
+  );
+  io.out(
+    "The code is read, not run: hosts built at run time and what a dependency does are not seen.",
+  );
+  return unread === 0 ? 0 : 1;
+}
+
+function describeReadError(error: SkillReadError): string {
+  return match(error)
+    .with({ kind: "commit_not_found" }, () => "its deployed commit is not in the skills repo")
+    .with({ kind: "missing_file" }, ({ file }) => `its deployed commit has no ${file}`)
+    .with({ kind: "read_failed" }, ({ detail }) => detail.trim().replace(/\s+/g, " "))
+    .with({ kind: "invalid_manifest" }, ({ issues }) => `invalid SKILL.md: ${issues.join("; ")}`)
+    .exhaustive();
 }
