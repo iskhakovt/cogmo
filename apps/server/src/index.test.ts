@@ -16,7 +16,6 @@ import {
 import { bootstrap } from "./index.js";
 
 vi.mock("./boot/checks.js", () => ({
-  checkInngestAuth: vi.fn(),
   checkS3Bucket: vi.fn(),
   independentProbeContext: vi.fn(),
   runBootChecks: vi.fn(),

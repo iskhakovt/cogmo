@@ -1,5 +1,5 @@
 import { ok, type Result } from "neverthrow";
-import { buildScheduledTaskFireEvent } from "../../inngest/events.js";
+import { buildScheduledTaskFireEvent } from "../../temporal/events.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
 import type { AgentStore } from "../store/index.js";
 import type { Handover } from "./handover.js";

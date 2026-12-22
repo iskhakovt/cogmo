@@ -2,7 +2,7 @@
  * `cooldown-lapse-wake` on the dev server: its checks, the wake it emits, its
  * one run per arming write, and its failure report. The check activity is a
  * fake scripted per write key; what the workflow publishes reaches the
- * harness's Inngest side.
+ * harness's publisher.
  */
 
 import { randomUUID } from "node:crypto";
@@ -102,7 +102,7 @@ async function resultOf(workflowId: string): Promise<unknown> {
   return flow.temporal.client.workflow.getHandle(workflowId).result();
 }
 
-const sentIds = () => flow.inngestSent.map((event) => event.id);
+const sentIds = () => flow.published.map((event) => event.id);
 
 describe("cooldown-lapse-wake", () => {
   it("rechecks a cooldown that still reads open, then wakes the conversation", async () => {
@@ -115,7 +115,7 @@ describe("cooldown-lapse-wake", () => {
     expect(await resultOf(wakeId)).toEqual({ kind: "woken", checks: 2 });
     expect(checkCalls.filter((call) => call === writeKey)).toHaveLength(2);
     expect(
-      flow.inngestSent.find((event) => event.id === cooldownLapseWakeEventId(writeKey)),
+      flow.published.find((event) => event.id === cooldownLapseWakeEventId(writeKey)),
     ).toMatchObject({
       name: "inbound/ready",
       data: { conversationId, triggerInboundId: null, origin: "cooldown_lapse" },
@@ -161,7 +161,7 @@ describe("cooldown-lapse-wake", () => {
     expect(checkCalls.filter((call) => call === first)).toHaveLength(1);
     expect(checkCalls.filter((call) => call === second)).toHaveLength(1);
     expect(
-      flow.inngestSent.filter((event) => event.id === cooldownLapseWakeEventId(first)),
+      flow.published.filter((event) => event.id === cooldownLapseWakeEventId(first)),
     ).toHaveLength(1);
     expect(sentIds()).toContain(cooldownLapseWakeEventId(second));
   });

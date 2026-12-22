@@ -9,10 +9,10 @@
  */
 
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { buildCodingTaskFailureNoticeEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import { buildCodingTaskFailureNoticeEvent } from "../../temporal/events.js";
 import type { CodingStore } from "./store/index.js";
 import type { CodingTaskFailureReason } from "./types.js";
 

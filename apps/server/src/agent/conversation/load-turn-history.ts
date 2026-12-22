@@ -25,12 +25,9 @@ export interface TurnHistory {
   turnContexts: (TurnContext | null)[];
   /**
    * Each row's transcript head, positionally aligned with `messages`: null
-   * for the summary entry, user rows and rows written before heads. Optional
-   * because a `load-turn-transcript` memo written before heads lacks it, and
-   * an absent field skips the across-turn check (design/prompt-caching.md →
-   * Head check → Replay safety).
+   * for the summary entry, user rows and rows written before heads.
    */
-  heads?: (TranscriptHead | null)[];
+  heads: (TranscriptHead | null)[];
   turn: { id: string; createdAt: string } | null;
 }
 

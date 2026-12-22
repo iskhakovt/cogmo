@@ -12,7 +12,7 @@ import type { ApprovePlanResult } from "./store/index.js";
  * the two from drifting apart.
  *
  * `already_approved` emits. It means an earlier attempt committed the stamp
- * and lost its follow-through: a step result Inngest never recorded, or a
+ * and lost its follow-through: a result the engine never recorded, or a
  * `send` that threw after the transaction committed. The emit is the only
  * trigger of `coding-task-execute`, so treating a present stamp as proof the
  * handoff happened leaves a task holding a plan, a stamp and no execute run —

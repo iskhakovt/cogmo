@@ -5,7 +5,6 @@ import { logger } from "../../logger.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { AttachmentStore } from "../../transport/attachment-store.js";
-import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { VoiceBundle, VoiceProviderResolver } from "../../voice/resolver.js";
 import { loadTurnHistoryUnder } from "../conversation/load-turn-history.js";
@@ -36,19 +35,16 @@ import {
   type PreparedTurn,
   type PrepareTurnError,
   settleTurnInputs,
-  silentDelivery,
 } from "./settle-turn-inputs.js";
 import type { PrepareTurnArgs } from "./turn-activities.js";
 import { viewRewriteOf } from "./view-rewrite.js";
 
 export interface PrepareTurnDeps
-  extends Omit<PrepareTurnViewDeps, "deliveryRouter" | "shouldSummarize" | "abandoned" | "isStop">,
+  extends Omit<PrepareTurnViewDeps, keyof BuildAttempt["compaction"]>,
     RecordUserMessageDeps {
   agentStore: AgentStore;
   transportStore: TransportStore;
   attachments: AttachmentStore;
-  /** Read for the reply targets' voice capability only: preparation opens no stream. */
-  deliveryRouter: Pick<DeliveryRouter, "resolveReplyTargets">;
   voiceResolver?: VoiceProviderResolver;
   /** Where the `rows_deleted` Fail records the settlement wake it owes. */
   owedEvents: Pick<OwedEventStore, "record">;
@@ -112,7 +108,6 @@ function chatBuild(deps: PrepareTurnDeps): BuildInputs {
         agentStore: attempt.agentStore,
         resolveProvider: attempt.resolveProvider,
         memory: fence.memory(failures.memory(deps.memory)),
-        deliveryRouter: preparationDelivery(deps.deliveryRouter),
         ...attempt.compaction,
       },
       attempt,
@@ -121,26 +116,11 @@ function chatBuild(deps: PrepareTurnDeps): BuildInputs {
   };
 }
 
-type BuildDeps = Omit<PrepareTurnDeps, "deliveryRouter"> & PrepareTurnViewDeps;
-
-/**
- * The delivery router as preparation reads it: the voice capability of the
- * turn's reply targets, through `resolveReplyTargets`, with no stream opened.
- */
-function preparationDelivery(
-  router: Pick<DeliveryRouter, "resolveReplyTargets">,
-): Pick<DeliveryRouter, "prepare"> {
-  return {
-    prepare: async (ctx) => {
-      const targets = await router.resolveReplyTargets(ctx);
-      return silentDelivery(targets.some((target) => target.voice));
-    },
-  };
-}
+type BuildDeps = PrepareTurnDeps & PrepareTurnViewDeps;
 
 async function build(
   deps: BuildDeps,
-  { steps, failures, fence, turnLogger }: BuildAttempt,
+  { failures, fence, turnLogger }: BuildAttempt,
   turn: Extract<Turn, { status: "open" }>,
 ): Promise<BuildOutcome> {
   const { conversationId } = turn;
@@ -176,7 +156,7 @@ async function build(
         // No speech-to-text configured is the operator's to fix, as a route's credentials are.
         .with({ kind: "no_stt" }, () => ({
           kind: "failed",
-          failure: { kind: "auth", status: null, step: null },
+          failure: { kind: "auth", status: null, firstCount: false },
         }))
         .exhaustive()
     );
@@ -197,29 +177,23 @@ async function build(
   if (history.turn === null) throw new Error("prepareTurn: the history named no turn row");
   const transcript = { history, turn: history.turn };
 
-  const { frozen, turnModel, view, compacted, finalize } = await prepareTurnView(
-    steps,
-    steps.run,
-    deps,
-    {
-      conversationId,
-      runId: turn.executionKey,
-      conversation,
-      snapshot,
-      batchSource: turn.batchSource,
-      routing: turnRouting(
-        turn.batchSource,
-        inboundMessages.map((row) => row.id),
-      ),
-      voiceBundle,
-      lastInboundContent: inboundMessages.at(-1)?.content ?? "",
-      // A re-run keeps the decision the context an earlier attempt stored shows.
-      recordedVoiceMode: recordedContext?.context.voiceMode ?? null,
-      substitutedMessages,
-      transcript,
-      turnLogger,
-    },
-  );
+  const { frozen, turnModel, view, compacted, finalize } = await prepareTurnView(deps, {
+    conversationId,
+    conversation,
+    snapshot,
+    batchSource: turn.batchSource,
+    routing: turnRouting(
+      turn.batchSource,
+      inboundMessages.map((row) => row.id),
+    ),
+    voiceBundle,
+    lastInboundContent: inboundMessages.at(-1)?.content ?? "",
+    // A re-run keeps the decision the context an earlier attempt stored shows.
+    recordedVoiceMode: recordedContext?.context.voiceMode ?? null,
+    substitutedMessages,
+    transcript,
+    turnLogger,
+  });
   // Compaction swallows a failed count or resolution into truncation; the
   // turn fails with it instead, before it settles an epoch on that view.
   if (fence.superseded()) return { kind: "superseded" };
@@ -243,13 +217,6 @@ async function build(
   if (storedContext === undefined) {
     throw new Error("prepareTurn: the turn's user row has no stored turn context");
   }
-  const { attachments, compaction, ...modelLimits } = turnModel.limits;
-  if (attachments === undefined || compaction === undefined) {
-    throw new Error(
-      "prepareTurn: the turn's frozen limits carry no attachment or compaction policy",
-    );
-  }
-
   return {
     kind: "built",
     inputs: {
@@ -258,7 +225,7 @@ async function build(
       // The stored context's, which an overlapping attempt may have decided.
       voiceMode: storedContext.context.voiceMode,
       coreMemoryScope: frozen.coreMemoryScope,
-      limits: { ...modelLimits, attachments, compaction },
+      limits: turnModel.limits,
       lastTokens: compacted.lastTokens,
       pins: {
         compactionCutoff: storedCutoff ?? summaryCutoff,

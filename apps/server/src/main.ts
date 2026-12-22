@@ -27,7 +27,7 @@ const FLUSH_BOUND_MS = 1_000;
 const BUILT_INS = {
   serve: command({
     name: "serve",
-    description: "Run the agent: Inngest and Temporal workers, channel adapters and web UI.",
+    description: "Run the agent: Temporal worker, channel adapters and web UI.",
     args: {},
     handler: serve,
   }),
@@ -217,17 +217,17 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
         catalogUrl: env.MODEL_CATALOG_URL,
       });
     },
-    // The only `model` command that publishes, so Inngest and Temporal load here.
+    // The only `model` command that publishes, so Temporal loads here.
     requestCatalogRefresh:
       env.MODEL_CATALOG_URL === "off"
         ? null
         : async () => {
             const { withPublisher } = await import("./boot/temporal.js");
             const { temporalFunctions } = await import("./boot/runtime.js");
-            const { buildModelCatalogRefreshRequested } = await import("./inngest/events.js");
+            const { buildModelCatalogRefreshRequested } = await import("./temporal/events.js");
             const event = buildModelCatalogRefreshRequested(randomUUID());
             await withPublisher({ runInTx, store: agentStore }, temporalFunctions(), (publisher) =>
-              publisher.send(event).then(() => undefined),
+              publisher.send(event),
             );
           },
   };
@@ -329,7 +329,7 @@ async function genKey(): Promise<number> {
 async function webToken(): Promise<number> {
   // Read the master key directly (with the `_FILE` convention) rather than
   // the full env — like `gen-key`, this prints standalone without a
-  // configured runtime (no DB / Inngest / Hindsight URLs needed).
+  // configured runtime (no DB / Temporal / Hindsight URLs needed).
   const { resolveEnvFile } = await import("./secrets/env-file.js");
   const masterKey = resolveEnvFile(process.env, "COGMO_MASTER_KEY");
   if (!masterKey) {
@@ -350,27 +350,17 @@ async function serve(): Promise<number> {
   // Ahead of every import that opens the pool.
   const { nameServeConnections } = await import("./db/serve-connections.js");
   nameServeConnections();
-  const { connect } = await import("inngest/connect");
-  const { createServer: createInngestServer } = await import("inngest/node");
   const { bootstrap } = await import("./index.js");
-  const { env } = await import("./env.js");
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");
   const { startTemporalWorker } = await import("./boot/temporal.js");
-  const { httpEndpoint, listenForSignals, runServe } = await import("./boot/serve.js");
+  const { listenForSignals, runServe } = await import("./boot/serve.js");
   const { logger } = await import("./logger.js");
-  const {
-    SERVE_SHUTDOWN_BOUNDS,
-    logShutdownOutcomes,
-    serveResources,
-    shutdownServe,
-    stopOwedRelay,
-  } = await import("./boot/shutdown.js");
+  const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
+    await import("./boot/shutdown.js");
 
   const boot = await bootstrap();
   await runServe<typeof boot>(boot, {
-    // `runServe` owns SIGTERM and SIGINT for its whole run, so the Inngest
-    // endpoint takes none: its close belongs to the bounded teardown.
     listenForShutdown: () => listenForSignals(process),
     startWorker: (b) =>
       startTemporalWorker(
@@ -380,24 +370,6 @@ async function serve(): Promise<number> {
       ),
     startWebUi,
     startConnectors,
-    // The endpoint serves no function: every one runs on Temporal.
-    startInngest: async (b) => {
-      if (env.INNGEST_MODE === "serve") {
-        const server = createInngestServer({ client: b.inngest, functions: [] });
-        await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
-        logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
-        return httpEndpoint(server);
-      }
-      const connection = await connect({
-        apps: [{ client: b.inngest, functions: [] }],
-        handleShutdownSignals: [],
-      });
-      logger.info({ connectionId: connection.connectionId }, "inngest connected");
-      logger.info("cogmo ready — use `pnpm console` to interact");
-      return { closed: connection.closed, close: () => connection.close() };
-    },
-    stopRelay: async (b) =>
-      logShutdownOutcomes([await stopOwedRelay(b.owedRelay, SERVE_SHUTDOWN_BOUNDS.owedRelayMs)]),
     teardown: async (b, started) =>
       logShutdownOutcomes(await shutdownServe(serveResources(b, started), SERVE_SHUTDOWN_BOUNDS)),
   });

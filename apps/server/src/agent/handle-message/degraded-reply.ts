@@ -3,11 +3,8 @@ import type { Logger } from "pino";
 import { isMatching, match, P } from "ts-pattern";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
-import type {
-  DeliveryRouter,
-  RoutingContext,
-  StreamDeliveryError,
-} from "../../transport/delivery-router.js";
+import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
+import type { StreamDeliveryError } from "../../transport/fenced-streams.js";
 import { DEFAULT_MAX_ITERATIONS } from "../loop.js";
 import { type DegradeSubtype, synthesizeDegradedReply } from "../repair.js";
 import type { AgentStore } from "../store/index.js";

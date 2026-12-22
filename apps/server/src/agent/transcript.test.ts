@@ -1,8 +1,7 @@
 import type { Logger } from "pino";
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { ContentBlock, Message, ToolDefinition } from "../llm/types.js";
-import { expectDefined } from "../test/assertions.js";
+import type { Message, ToolDefinition } from "../llm/types.js";
 import { openTranscript, type Transcript, type TranscriptPrefix } from "./transcript.js";
 import { baseDigest, TranscriptHasher } from "./transcript-head.js";
 
@@ -83,7 +82,6 @@ describe("openTranscript", () => {
       role: "user",
       content: [{ type: "text", text: "real text" }],
     });
-    expect(transcript.openedLength).toBe(3);
     expect(log.warn).toHaveBeenCalledWith(
       expect.objectContaining({ repairCount: 1 }),
       "transcript history invariants repaired",
@@ -101,7 +99,6 @@ describe("openTranscript", () => {
     expect(transcript.system).toBe("sys");
     expect(transcript.tools).toEqual(TOOLS);
     expect(transcript.base).toBe(baseDigest("sys", TOOLS));
-    expect(transcript.openedLength).toBe(2);
   });
 });
 
@@ -156,100 +153,5 @@ describe("Transcript.request", () => {
 
     expect(next.head).toEqual(fullChain(next.messages));
     expect(next.head.length).toBe(history().length + 1);
-  });
-});
-
-describe("Transcript.amendUnsent", () => {
-  it("replaces the unsent last message with the blocks appended, leaving the original untouched", () => {
-    const transcript = opened(history());
-    transcript.request();
-    const reply = assistant("partial");
-    transcript.append(reply);
-    const notice: ContentBlock = { type: "text", text: "[cut off]", harness: "truncation_notice" };
-
-    transcript.amendUnsent([notice]);
-
-    expect(transcript.messages.at(-1)).toEqual({
-      role: "assistant",
-      content: [{ type: "text", text: "partial" }, notice],
-    });
-    expect(transcript.messages.at(-1)).not.toBe(reply);
-    expect(reply).toEqual(assistant("partial"));
-  });
-
-  it("throws once a request carried the message", () => {
-    const transcript = opened(history());
-    transcript.append(assistant("reply"));
-    transcript.request();
-
-    expect(() => transcript.amendUnsent([{ type: "text", text: "late" }])).toThrow(
-      "can't amend message 2: it has been sent",
-    );
-  });
-
-  it("throws on the opened view's last message, before any request", () => {
-    const transcript = opened(history());
-    expect(() => transcript.amendUnsent([{ type: "text", text: "late" }])).toThrow(
-      "can't amend message 1: it has been sent",
-    );
-  });
-
-  it("throws on an unsent message whose content is a string", () => {
-    const transcript = opened(history());
-    transcript.append({ role: "assistant", content: "plain" });
-    expect(() => transcript.amendUnsent([{ type: "text", text: "more" }])).toThrow(
-      "can't amend a message whose content is a string",
-    );
-  });
-});
-
-describe("Transcript.discardUnsent", () => {
-  it("removes the unsent last message, and the one before it when that is unsent too", () => {
-    const transcript = opened(history());
-    transcript.request();
-    transcript.append(assistant("calls a tool"));
-    transcript.append(toolResults("t1"));
-
-    transcript.discardUnsent();
-    transcript.discardUnsent();
-
-    expect(transcript.messages).toEqual(history());
-  });
-
-  it("lets the next request extend what is left", () => {
-    const transcript = opened(history());
-    transcript.request();
-    transcript.append(assistant(""));
-    transcript.discardUnsent();
-    transcript.append({
-      role: "user",
-      content: [{ type: "text", text: "continue", harness: "continuation" }],
-    });
-
-    const request = transcript.request();
-
-    expect(request.messages).toHaveLength(3);
-    expect(request.head).toEqual(fullChain(request.messages));
-  });
-
-  it("throws once a request carried the message", () => {
-    const transcript = opened(history());
-    transcript.append(assistant("calls a tool"));
-    transcript.append(toolResults("t1"));
-    transcript.request();
-
-    expect(() => transcript.discardUnsent()).toThrow("can't discard message 3: it has been sent");
-    expect(expectDefined(transcript.messages.at(-1), "last message")).toEqual(toolResults("t1"));
-  });
-
-  it("throws on the opened view's last message, before any request", () => {
-    const transcript = opened(history());
-    expect(() => transcript.discardUnsent()).toThrow("can't discard message 1: it has been sent");
-  });
-
-  it("throws on an empty transcript", () => {
-    expect(() => opened([]).discardUnsent()).toThrow(
-      "can't discard the last message of an empty transcript",
-    );
   });
 });

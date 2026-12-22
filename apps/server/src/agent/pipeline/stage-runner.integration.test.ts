@@ -25,15 +25,15 @@ import { isMatching, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "../../db/index.js";
 import { bootstrap } from "../../index.js";
-import {
-  buildPipelineStageDueEvent,
-  buildPipelineStageResumeEvent,
-  buildTurnResumeRequestedEvent,
-} from "../../inngest/events.js";
 import { anthropicAttachmentLimits } from "../../llm/attachment-limits.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame } from "../../llm/types.js";
 import { type ActivityGroup, mergeActivityGroups } from "../../temporal/activity-groups.js";
+import {
+  buildPipelineStageDueEvent,
+  buildPipelineStageResumeEvent,
+  buildTurnResumeRequestedEvent,
+} from "../../temporal/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import {
@@ -57,7 +57,7 @@ import { channelSessions, channels, replyDeliveries } from "../../transport/stor
 import { rearmStages } from "../cutover/rearm-stages.js";
 import { turnControlUpdate } from "../handle-message/turn-control.js";
 import { turnIterations, turnToolResults } from "../store/schema/turns.js";
-import { coreMemoryBlocks, profiles, turns } from "../store/schema.js";
+import { conversations, pendingMemories, profiles, turns } from "../store/schema.js";
 import { failTurn } from "../turn/fail-turn.js";
 import { createTurnReconcileActivities } from "../turn/reconcile/create-turn-reconcile-activities.js";
 import { RECONCILE_GRACE_MS, temporalOwnerWorkflows } from "../turn/reconcile/owner-workflows.js";
@@ -318,7 +318,7 @@ async function conversation(): Promise<{ id: string; address: string }> {
         name: `stage-${suffix}`,
         basePrompt: "You run pipeline stages.",
         model: "stub-model",
-        toolSet: ["core_memory_update"],
+        toolSet: ["memory_retain"],
       })
       .then(expectOk),
   );
@@ -529,8 +529,8 @@ async function* toolThenReply(params: ChatParams): AsyncGenerator<ChatStreamFram
   yield {
     type: "tool_start",
     id: "toolu_stage_1",
-    name: "core_memory_update",
-    input: { key: "projects", content: TOOL_CONTENT },
+    name: "memory_retain",
+    input: { content: TOOL_CONTENT },
   };
   yield { type: "done", meta: { stopReason: "tool_use", model: params.model, usage } };
 }
@@ -560,11 +560,12 @@ describe("a stage's job", { timeout: 60_000 }, () => {
       .from(turnToolResults)
       .where(eq(turnToolResults.turnId, turn.id));
     expect(tools).toMatchObject([{ status: "settled", lease: 1, outcome: { kind: "ok" } }]);
-    const blocks = await db
-      .select()
-      .from(coreMemoryBlocks)
-      .where(eq(coreMemoryBlocks.userId, userId));
-    expect(blocks).toMatchObject([{ content: TOOL_CONTENT }]);
+    const retained = await db
+      .select({ content: pendingMemories.content })
+      .from(pendingMemories)
+      .innerJoin(conversations, eq(conversations.profileId, pendingMemories.profileId))
+      .where(eq(conversations.id, run.conversationId));
+    expect(retained).toEqual([{ content: TOOL_CONTENT }]);
     await recordContentFree("pipeline-stage-agentic", job);
 
     const next = jobId(buildPipelineStageDueEvent(cursorOf(run, 1)).id);

@@ -10,8 +10,6 @@ import { match, P } from "ts-pattern";
 import { mock } from "vitest-mock-extended";
 import { prepareTurn } from "../agent/handle-message/prepare-turn.js";
 import { rebuildTurnViewAt } from "../agent/handle-message/rebuild-turn-view.js";
-import type { AgentLoopResult } from "../agent/loop.js";
-import { runStreamingAgentLoop } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import type {
@@ -38,8 +36,9 @@ import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatStreamFrame, ContentBlock, ContentFrame, StopReason } from "../llm/types.js";
 import { logger } from "../logger.js";
-import { expectDefined, expectFinished, expectOk } from "./assertions.js";
-import { doneFrame, scriptedStream, TEST_PREFIX_VIOLATION } from "./factories.js";
+import { expectDefined, expectOk } from "./assertions.js";
+import { doneFrame, scriptedStream } from "./factories.js";
+import { runTurnLoop, type TurnLoopResult } from "./run-turn-loop.js";
 import {
   admitScheduledTurn,
   readOpenTurn,
@@ -96,22 +95,16 @@ export async function runLive(args: {
   tools: ToolRegistry;
   script: ReadonlyArray<ScriptStep>;
   maxIterations?: number;
-}): Promise<AgentLoopResult> {
-  return expectFinished(
-    await runStreamingAgentLoop({
-      provider: scriptProvider(args.script),
-      model: "mock-model",
-      transcript: args.transcript,
-      tools: args.tools,
-      service: mock<Service>(),
-      turnId: null,
-      turnLogger: logger,
-      onEvent: async () => {},
-      site: "iteration",
-      prefixViolation: TEST_PREFIX_VIOLATION,
-      ...(args.maxIterations !== undefined && { maxIterations: args.maxIterations }),
-    }),
-  );
+}): Promise<TurnLoopResult> {
+  return runTurnLoop({
+    provider: scriptProvider(args.script),
+    model: "mock-model",
+    transcript: args.transcript,
+    tools: args.tools,
+    service: mock<Service>(),
+    turnLogger: logger,
+    ...(args.maxIterations !== undefined && { maxIterations: args.maxIterations }),
+  });
 }
 
 /** The content a step's frames drain to: consecutive text deltas joined, each call a block. */
@@ -157,10 +150,10 @@ type IterationSpec =
     };
 
 /** The rows the script's iterations store, their heads the live loop's requests. */
-function specs(script: ReadonlyArray<ScriptStep>, result: AgentLoopResult): IterationSpec[] {
+function specs(script: ReadonlyArray<ScriptStep>, result: TurnLoopResult): IterationSpec[] {
   return script.map((step, i): IterationSpec => {
     const sent = expectDefined(result.requests.sent[i], `request ${i + 1}`);
-    const head = { length: sent.length, digest: expectDefined(sent.digest, "digest") };
+    const head = { length: sent.length, digest: sent.digest };
     const shown = step.emitted ?? emittedOf(step.frames);
     const emitted = { text: shown.text, toolUseIds: [...shown.toolUseIds] };
     if (step.partial !== undefined) {
@@ -204,7 +197,7 @@ const FIELDS = { lease: 1, createdAt: new Date(0) };
 export function scriptRows(
   turnId: string,
   script: ReadonlyArray<ScriptStep>,
-  result: AgentLoopResult,
+  result: TurnLoopResult,
 ): TurnIterationWithResults[] {
   return specs(script, result).map((spec): TurnIterationWithResults => {
     const base = { ...FIELDS, turnId, iteration: spec.iteration };
@@ -250,7 +243,7 @@ export async function writeScriptRows(
   store: DrizzleAgentStore,
   turnId: string,
   script: ReadonlyArray<ScriptStep>,
-  result: AgentLoopResult,
+  result: TurnLoopResult,
 ): Promise<void> {
   for (const spec of specs(script, result)) {
     const at = { turnId, iteration: spec.iteration, lease: 1 };

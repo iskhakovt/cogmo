@@ -13,7 +13,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { buildModelCatalogRefreshRequested } from "../../inngest/events.js";
+import { buildModelCatalogRefreshRequested } from "../../temporal/events.js";
 import {
   createRegistry,
   defineFunction,

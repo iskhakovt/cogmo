@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { EventPublisher } from "../inngest/durable.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import { liveRegisterResult, pendingRegisterResult } from "../test/skills-fixtures.js";
 import type { RegisterResult, SkillRunner } from "./runner.js";
 import { createSkillsService } from "./skills-service.js";
@@ -15,14 +15,14 @@ const ORIGIN = {
 function serviceFor(result: RegisterResult) {
   const runner = mock<SkillRunner>();
   runner.register.mockResolvedValue(result);
-  const inngest = mock<EventPublisher>();
+  const publisher = mock<EventPublisher>();
   const service = createSkillsService({
     runner,
-    inngest,
+    publisher,
     conversationId: CONV_ID,
     origin: ORIGIN,
   });
-  return { service, runner, send: inngest.send };
+  return { service, runner, send: publisher.send };
 }
 
 describe("createSkillsService.register", () => {
@@ -88,7 +88,7 @@ describe("createSkillsService.register", () => {
   it("returns the runner result when the emit fails", async () => {
     const runnerResult = pendingRegisterResult();
     const { service, send } = serviceFor(runnerResult);
-    send.mockRejectedValue(new Error("inngest unreachable"));
+    send.mockRejectedValue(new Error("publisher unreachable"));
 
     const result = await service.register({ branch: "skill/notifier" });
 

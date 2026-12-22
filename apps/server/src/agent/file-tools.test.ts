@@ -1,16 +1,10 @@
 import { GetObjectCommand, HeadObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { err, ok } from "neverthrow";
-import type { Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
-import type { LlmProvider } from "../llm/provider.js";
-import type { LlmResponse } from "../llm/types.js";
-import { mockFilesService, testTranscript, toolCallContext } from "../test/factories.js";
+import { mockFilesService, toolCallContext } from "../test/factories.js";
 import { editFile, listFiles, readFile, writeFile } from "./file-tools.js";
 import { createFileWorkspace } from "./files.js";
-import { runAgentLoop } from "./loop.js";
 import type { Service } from "./service.js";
-import { ToolRegistry } from "./tools.js";
 
 function mockService(filesOverrides?: Partial<Service["files"]>): Service {
   const files = mockFilesService({
@@ -192,59 +186,16 @@ describe("file tools in the loop", () => {
     return { send } as unknown as S3Client;
   }
 
-  function toolUse(name: string, id: string, input: unknown): LlmResponse {
-    return {
-      content: [{ type: "tool_use", id, name, input }],
-      stopReason: "tool_use",
-      model: "mock-model",
-      usage: { inputTokens: 10, outputTokens: 5 },
-    };
-  }
-
-  it("answers an edit whose old_string is missing with an is_error result and logs no bug", async () => {
-    const chat = vi
-      .fn<LlmProvider["chat"]>()
-      .mockResolvedValueOnce(toolUse("read_file", "t1", { path: "notes/n.md" }))
-      .mockResolvedValueOnce(
-        toolUse("edit_file", "t2", { path: "notes/n.md", old_string: "absent", new_string: "x" }),
-      )
-      .mockResolvedValueOnce({
-        content: [{ type: "text", text: "done" }],
-        stopReason: "end_turn",
-        model: "mock-model",
-        usage: { inputTokens: 10, outputTokens: 5 },
-      });
-    const provider = mock<LlmProvider>({ name: "mock", chat });
-    const tools = new ToolRegistry();
-    tools.register(readFile);
-    tools.register(editFile);
+  it("rejects an edit whose old_string is missing from a file it read", async () => {
     const service = mockService();
     service.files = createFileWorkspace(oneObjectClient(), "bucket").forConversation("conv-1");
-    const turnLogger = mock<Logger>();
+    expect(await readFile.handler({ path: "notes/n.md" }, service)).toEqual(ok("hello world"));
 
-    const result = await runAgentLoop({
-      provider,
-      model: "test",
+    const edited = await editFile.handler(
+      { path: "notes/n.md", old_string: "absent", new_string: "x" },
       service,
-      turnId: null,
-      turnLogger,
-      tools,
-      transcript: testTranscript({
-        system: "sys",
-        tools,
-        messages: [{ role: "user", content: "edit it" }],
-        log: turnLogger,
-      }),
-    });
+    );
 
-    expect(result.messages[4]?.content).toEqual([
-      {
-        type: "tool_result",
-        toolUseId: "t2",
-        content: "Error: Cannot edit notes/n.md: old_string not found.",
-        isError: true,
-      },
-    ]);
-    expect(turnLogger.error).not.toHaveBeenCalled();
+    expect(edited).toEqual(err({ message: "Cannot edit notes/n.md: old_string not found." }));
   });
 });

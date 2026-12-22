@@ -20,6 +20,7 @@ import {
   MessageContentSchema,
 } from "../../../llm/types.js";
 import { RequestHeadSchema } from "../../transcript-head.js";
+import { TURN_SOURCES } from "../../turn-authority.js";
 import { conversations } from "./conversations.js";
 import { messages } from "./transcript.js";
 
@@ -76,7 +77,7 @@ export type TurnFailureKindValue = (typeof turnFailureKind.enumValues)[number];
  * rows a chat turn admitted, or the `exempt` prompt of a `pipeline` stage's
  * turn (design/stage-workflow.md → Storage).
  */
-export const turnBatchSource = pgEnum("turn_batch_source", ["user", "scheduled", "pipeline"]);
+export const turnBatchSource = pgEnum("turn_batch_source", TURN_SOURCES);
 export type TurnBatchSourceValue = (typeof turnBatchSource.enumValues)[number];
 
 /**
@@ -102,7 +103,7 @@ export const turns = pgTable(
   "turns",
   {
     id: pk(),
-    // `inngest:<runId>`, or the turn workflow's id.
+    // The turn workflow's id, or `inngest:<runId>` on a turn from before the major.
     executionKey: text("execution_key").notNull().unique("uq_turns_execution_key"),
     conversationId: uuid("conversation_id")
       .notNull()

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore, CodingTaskRow } from "../agent/coding/store/index.js";
-import type { CodingTaskFailureNoticeData } from "../inngest/events.js";
+import type { CodingTaskFailureNoticeData } from "../temporal/events.js";
 import { codingTaskRow } from "../test/coding-fixtures.js";
 import { fakeRunInTx, mockTransportStore } from "../test/factories.js";
 import { captureLogLines } from "../test/telegram/harness.js";

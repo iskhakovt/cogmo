@@ -26,7 +26,7 @@ import {
   buildPipelineStageDueEvent,
   buildScheduledTaskFireEvent,
   pipelineGateKey,
-} from "../../inngest/events.js";
+} from "../../temporal/events.js";
 import { flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import { readableHistory, until } from "../../temporal/test/harness.js";

@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
-import { pipelineGateKey } from "../../inngest/events.js";
+import { pipelineGateKey } from "../../temporal/events.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { assertKind, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";

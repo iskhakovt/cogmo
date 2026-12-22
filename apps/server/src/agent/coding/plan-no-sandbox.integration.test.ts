@@ -15,7 +15,7 @@ import { type Transactor, transactor } from "../../db/transactor.js";
 import {
   buildCodingTaskPlanApprovedEvent,
   buildCodingTaskStartEvent,
-} from "../../inngest/events.js";
+} from "../../temporal/events.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { type FlowHarness, startFlowHarness, until } from "../../temporal/test/harness.js";

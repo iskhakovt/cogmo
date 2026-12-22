@@ -85,7 +85,7 @@ export type TransportError =
   | { code: "compaction_unavailable" }
   /**
    * The compaction driver threw — a misrouted summarization model, a provider
-   * error, a DB failure. The driver runs inline with no Inngest retry budget
+   * error, a DB failure. The driver runs inline with no retry budget
    * behind it, so the throw has to become a value here or it escapes the
    * `Result` contract and leaves the caller's pre-ack as the last thing the
    * user sees.

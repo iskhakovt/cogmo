@@ -33,8 +33,8 @@
 
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
-import { buildSkillCronFireEvent, type SkillCronFireData } from "../inngest/events.js";
 import { logger } from "../logger.js";
+import { buildSkillCronFireEvent, type SkillCronFireData } from "../temporal/events.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../temporal/store/index.js";

@@ -4,11 +4,11 @@ import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflect
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
-import type { EventPublisher } from "../inngest/durable.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
 import type { AttachmentStore } from "./attachment-store.js";
@@ -139,7 +139,7 @@ export interface TransportDeps {
    * `compaction_unavailable`.
    */
   compactConversation?: (conversationId: string) => Promise<CompactConversationResult>;
-  inngest: EventPublisher;
+  publisher: EventPublisher;
   /** Where the namespaces record the events they owe (design/owed-events.md), and the relay they wake after the commit. */
   owedEvents: OwedEventStore;
   owedRelay: Pick<OwedEventRelay, "wake">;
@@ -170,7 +170,7 @@ export function createTransport(deps: TransportDeps): Transport {
     transportStore: deps.transportStore,
     agentStore: deps.agentStore,
   };
-  const { inngest } = deps;
+  const { publisher } = deps;
   return {
     ...createSessions({
       ...ctx,
@@ -184,7 +184,7 @@ export function createTransport(deps: TransportDeps): Transport {
     senders: createSenders(ctx),
     boundary: createBoundary({
       ...ctx,
-      inngest,
+      publisher,
       owedEvents: deps.owedEvents,
       relay: deps.owedRelay,
       defaultProfileId: deps.defaultProfileId,
@@ -192,14 +192,14 @@ export function createTransport(deps: TransportDeps): Transport {
     conversations: createConversations({
       ...ctx,
       defaultProfileId: deps.defaultProfileId,
-      inngest,
+      publisher,
       owedEvents: deps.owedEvents,
       relay: deps.owedRelay,
       mcpRegistry: deps.mcpRegistry,
       compactConversation: deps.compactConversation,
     }),
     chats: createChats(ctx),
-    profiles: createProfiles({ ...ctx, inngest }),
+    profiles: createProfiles({ ...ctx, publisher }),
     profileClasses: createProfileClasses(ctx),
     compartments: createCompartments(ctx),
     models: createModels(ctx),
@@ -215,7 +215,7 @@ export function createTransport(deps: TransportDeps): Transport {
       owedEvents: deps.owedEvents,
       relay: deps.owedRelay,
     }),
-    pipelines: createPipelines({ ...ctx, inngest, pipelineRunStore: deps.pipelineRunStore }),
+    pipelines: createPipelines({ ...ctx, publisher, pipelineRunStore: deps.pipelineRunStore }),
     skills: createSkills({ ...ctx, skillRunner: deps.skillRunner, skillStore: deps.skillStore }),
     scheduling: createScheduling(ctx),
     mcp: createMcp({ ...ctx, mcpRegistry: deps.mcpRegistry }),

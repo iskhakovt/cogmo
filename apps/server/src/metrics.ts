@@ -95,9 +95,8 @@ export const debounceWaitMs = {
 
 /**
  * Iterations per agent loop turn, sampled once the turn's messages are
- * persisted — see the `persist-new-messages` step in `agent/handle-message/persist-turn.ts` for
- * why that is the only place a durable function can take the sample exactly
- * once. A turn whose persist fails irrecoverably therefore contributes
+ * persisted (`agent/handle-message/persist-turn.ts`), by the attempt that
+ * completes the turn. A turn whose persist fails irrecoverably therefore contributes
  * nothing, so read the histogram as "turns that produced a persisted reply",
  * not "turns the loop ran". Spotting runaway loops near the iteration limit
  * (default 20) is the main use case.
@@ -115,9 +114,7 @@ export const agentIterations = {
  *
  * Only the auto-recall path counts, because only it fails silently. The
  * `memory_recall` tool hands its failure to the model as an `is_error`
- * tool_result, which the reply usually relays in the same turn. Incremented
- * inside the `auto-recall` step body, so a re-invocation that replays the
- * cached step adds nothing.
+ * tool_result, which the reply usually relays in the same turn.
  */
 export const memoryRecallFailures = {
   add(value: number, attrs?: MetricAttributes): void {
@@ -157,9 +154,8 @@ export const attachmentPlaceholders = {
  * `input_transformations`), labeled by `type`, `reason` and `site`:
  * `iteration` for a chat turn's request, `stage` for a pipeline stage's, its
  * summarization included, and `fork` for a chat turn's summarization and
- * degraded-reply synthesis and `/compact`. Counted inside the step body that
- * sends the request, so a replay adds nothing; `/compact`, outside Inngest,
- * counts as it sends. Which ones mark the transcript head `diverged`:
+ * degraded-reply synthesis and `/compact`. Counted once per request, as it is
+ * answered. Which ones mark the transcript head `diverged`:
  * design/prompt-caching.md → Head check.
  */
 export const promptServerMismatches = {

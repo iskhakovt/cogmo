@@ -40,7 +40,6 @@ export async function startCogmo(
       ...process.env,
       HINDSIGHT_URL: inject("hindsightUrl"),
       HINDSIGHT_API_KEY: inject("hindsightApiKey"),
-      INNGEST_DEV: "true",
       MODEL_CATALOG_URL: "off",
       WEB_HOST: "127.0.0.1",
       WEB_PORT: String(await freePort()),

@@ -11,7 +11,7 @@ import {
   type BoundaryResolvedData,
   buildBoundaryPendingEvent,
   buildBoundaryResolvedEvent,
-} from "../../inngest/events.js";
+} from "../../temporal/events.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import {
   type FlowHarness,

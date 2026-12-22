@@ -12,10 +12,10 @@ import pino from "pino";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
-import type { EventPublisher } from "../inngest/durable.js";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { setupOtelHarness } from "../test/otel-harness.js";
+import type { EventPublisher } from "./event-publisher.js";
 import type { Dispatcher } from "./flow/dispatcher.js";
 import { createTemporalWorker } from "./worker.js";
 

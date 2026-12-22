@@ -5,8 +5,6 @@ import { type FrozenTurnInputsValue, turnInputs } from "./schema.js";
 
 /**
  * The `turn_inputs` rows. See design/turn-workflow.md → `turn_inputs`.
- *
- * @public Consumed by the turn's use cases from build step 4.
  */
 export interface TurnInputStore {
   /**

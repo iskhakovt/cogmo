@@ -93,7 +93,7 @@ export const messages = pgTable(
  * two orders agree in normal operation (each compaction covers strictly more
  * than the last) and diverge only when a slow `/compact` commits a narrower
  * summary after a turn already stored a wider one. The unique on (conversation_id, through_message_id) is the
- * idempotency key for the write step — an Inngest retry that re-runs a
+ * idempotency key for the write step — a retry that re-runs a
  * committed insert lands on the existing row rather than duplicating it.
  */
 export const conversationSummaries = pgTable(

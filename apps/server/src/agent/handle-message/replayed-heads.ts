@@ -1,5 +1,5 @@
 import type { Message } from "../../llm/types.js";
-import { type RequestHead, type SentRequest, TranscriptHasher } from "../transcript-head.js";
+import { type RequestHead, TranscriptHasher } from "../transcript-head.js";
 
 /**
  * The in-turn head check over rows (design/prompt-caching.md → Head check):
@@ -33,20 +33,19 @@ export function firstDivergingIteration(
  *
  * Reads no view, so it holds where the view's bytes are not rendered, and
  * every attempt over the same rows finds the same iteration. A view that
- * changes after the last request is the across-turn check's. A request
- * without a digest gets no comparison.
+ * changes after the last request is the across-turn check's.
  */
 export function firstDivergingRequest(
-  sent: ReadonlyArray<SentRequest>,
+  sent: ReadonlyArray<RequestHead>,
   appended: ReadonlyArray<Message>,
 ): number | null {
   const viewLength = sent[0]?.length ?? 0;
   const hasher = new TranscriptHasher();
   const index = sent.findIndex((request, i) => {
     const previous = sent[i - 1];
-    if (previous === undefined || previous.digest === null || request.digest === null) return false;
+    if (previous === undefined) return false;
     const extended = hasher.extend(
-      { length: previous.length, digest: previous.digest },
+      previous,
       appended.slice(0, request.length - viewLength),
       previous.length - viewLength,
     );

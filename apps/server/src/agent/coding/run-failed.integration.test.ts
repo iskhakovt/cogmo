@@ -13,7 +13,7 @@ import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
-import { buildCodingTaskStartEvent } from "../../inngest/events.js";
+import { buildCodingTaskStartEvent } from "../../temporal/events.js";
 import { defineFunction } from "../../temporal/flow/define.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";

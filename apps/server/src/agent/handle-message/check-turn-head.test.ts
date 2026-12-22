@@ -86,7 +86,7 @@ async function sentAs(rows: ReadonlyArray<Row>, snapshot: EpochSnapshot): Promis
  */
 async function args(
   rows: ReadonlyArray<Row>,
-  heads: (TranscriptHead | null)[] | undefined,
+  heads: (TranscriptHead | null)[],
   snapshot: EpochSnapshot | null,
   policy: PrefixViolationPolicy,
 ): Promise<CheckTurnHeadArgs> {
@@ -101,7 +101,7 @@ async function args(
         messages: rows.map(({ role, content }) => ({ role, content })),
         messageIds: rows.map((row) => row.id),
         turnContexts: rows.map(() => null),
-        ...(heads !== undefined && { heads }),
+        heads,
         turn,
       },
       turn,
@@ -128,7 +128,7 @@ const TWO_TURNS: Row[] = [
 
 async function verdict(
   rows: ReadonlyArray<Row>,
-  heads: (TranscriptHead | null)[] | undefined,
+  heads: (TranscriptHead | null)[],
   snapshot: EpochSnapshot | null,
 ) {
   return checkTurnHead(await args(rows, heads, snapshot, "reopen"));
@@ -141,10 +141,6 @@ describe("checkTurnHead", () => {
     it("a conversation with no epoch yet", async () => {
       const heads = await headsFor(TWO_TURNS, EPOCH, ["m2", "m4"], {});
       expect(await verdict(TWO_TURNS, heads, null)).toEqual({ kind: "skipped" });
-    });
-
-    it("a transcript memoized before heads", async () => {
-      expect(await verdict(TWO_TURNS, undefined, EPOCH)).toEqual({ kind: "skipped" });
     });
 
     it("a history with no headed row", async () => {

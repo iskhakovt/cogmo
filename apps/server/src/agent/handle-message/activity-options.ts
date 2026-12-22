@@ -107,8 +107,8 @@ export const TURN_LOCAL_ACTIVITY_OPTIONS = {
 
 /**
  * The `emit` of the turn's telemetry (`conversation/cooldown/entered`,
- * `conversation/cooldown/cleared`, `conversation/degraded`), which reaches
- * Inngest: a few attempts, after the reply or the notice, and out of
+ * `conversation/cooldown/cleared`, `conversation/degraded`), which no
+ * function consumes: a few attempts, after the reply or the notice, and out of
  * attempts it is logged and dropped.
  */
 export const TELEMETRY_EMIT_OPTIONS = {

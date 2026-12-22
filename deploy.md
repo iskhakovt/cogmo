@@ -676,6 +676,20 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis, and remove every `INNGEST_*` setting with its key files. Keep them until this step: going back needs them. The major ignores any left behind and names them in a warning at boot.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
 7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo provider remove` and `add` (or `cogmo image-provider remove` and `add`), then add its models again: removing it deletes them.
+8. Check saved prompts. A scheduled task's turn and a pipeline stage can no longer call `schedule_task`, `remove_task`, `delegate_coding`, `core_memory_update`, `register_skill`, `define_pipeline`, `activate_pipeline` or `start_pipeline` ([design](design/agents.md#turn-authority-confirmed)). The turn still runs and replies; the reply may say what was refused. Ask for the same thing in chat instead. Until pipelines have cron triggers, a pipeline can't run on a schedule. This lists the past turns that called one of these tools, newest first, each with the start of its prompt:
+
+   ```sql
+   SELECT max(m.created_at) AS called_at, i.source, call->>'name' AS tool,
+     left(i.content::text, 200) AS prompt
+   FROM messages m
+   JOIN inbound_messages i ON i.id = m.last_inbound_message_id
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE jsonb_typeof(m.content) WHEN 'array' THEN m.content ELSE '[]'::jsonb END) AS call
+   WHERE m.role = 'assistant' AND i.source <> 'user' AND call->>'type' = 'tool_use'
+     AND call->>'name' IN ('schedule_task', 'remove_task', 'delegate_coding', 'core_memory_update',
+       'register_skill', 'define_pipeline', 'activate_pipeline', 'start_pipeline')
+   GROUP BY i.id, i.source, i.content, tool ORDER BY called_at DESC;
+   ```
 
 **Going back.** Stop every instance of the major first: a boot still running can move the row to `done`. Then read the row. While it is missing or `rearming`, the major has taken no work: restore both backups, give Temporal an empty start for a later attempt (drop and set up its two databases and its namespace again, which assumes the Temporal instance serves cogmo alone, as [Temporal](#temporal) sets it up; dropping them on a shared instance takes every other namespace with them), start Redis, then Inngest, on their kept data, then the previous release. The one case needing no restore is a boot the release refused before its migrations ran, which wrote nothing: start Redis, Inngest and the previous release. Any other failed boot may have migrated the database or committed to the skills repo, so restore. From `done` on, the way out is forward only: a restore would lose work the major has taken.
 

@@ -127,6 +127,8 @@ The run and its finished stages stay, and only the current stage starts again:
 | **An `owed` reply delivery** | The reconciler, changed: an unknown owner of a row created before the current handover is lost with its Temporal, so the reply is sent, up to 50 a run, every 5 minutes. A later row's is left, as today. The scan reads only rows younger than the namespace's retention (720 h): an older reply stays in the transcript alone |
 | Boundary holds; skill runs; Observer fires; Schedules and cron ticks | `boundary-janitor`; `skill-runs-sweeper`; the next idle timer; the Schedules' reconcile at boot, and the tickers' due rows |
 
+**Skill drafts** `[proposed]`, with the draft lifecycle (todo.md → Skills autonomy S10). A tenth step, after the coding tasks', records `skills/draft.wake` for every non-terminal `skill_drafts` row under `skill-draft-wake-<draftId>:handover-<cutoverId>`. Each wake starts the draft's workflow, which reads its row and carries on; a repeat records the same ids. What each state resumes as is in [skills.md → Losing Temporal](skills.md#losing-temporal). A draft's register then runs from its row, so the registration lost below is a draftless task's alone.
+
 ## The command
 
 `cogmo temporal rebuild`, run while `serve` is stopped, once the new namespace exists. It takes no option, sends nothing, and checks in this order, from the second row under the bootstrap lock:
@@ -211,45 +213,7 @@ The restored database names an older namespace, so `serve` refuses the new one u
 
 ## Procedure
 
-The wording the build adds to `deploy.md`.
-
-**Under Temporal → Databases:**
-
-> Don't back these databases up, and never restore them from a dump: cogmo rebuilds what they hold from its own database ([Losing Temporal's databases](#losing-temporals-databases)), and an old copy resumes work cogmo has already finished. Back up cogmo's database and the skills repo (`COGMO_SKILLS_PATH`) together.
-
-**After Updating:**
-
-> ### Losing Temporal's databases
->
-> Use this when Temporal's databases are lost or damaged. After restoring Cogmo's own database, start from [the next section](#restoring-cogmos-database).
->
-> 1. Stop every `serve`, and anything that would restart it.
-> 2. Give Temporal an empty start: stop it, delete its data, and set up the databases, server and namespace again, the way your deployment creates them, whether by hand ([Temporal](#temporal)) or by the server's own start script. If other applications share a healthy Temporal, delete only Cogmo's namespace (`temporal operator namespace delete`) and create it again.
-> 3. With Temporal running, run `cogmo temporal rebuild`. It checks that the namespace is new and empty, records the rebuild, and prints how much will be re-armed. If it says the namespace doesn't exist, wait a few seconds and run it again.
-> 4. Start `serve`. It re-arms before it takes messages. Without step 3 it refuses to start on a new namespace.
-> 5. Confirm: the log has `cutover re-arm done` and `temporal worker running`, and a message is answered.
->
-> If `serve` refuses the namespace and you did not recreate Temporal, check `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`.
->
-> Expect some repeats: an answer or pipeline stage that was in progress starts again, undelivered replies younger than the namespace's retention follow, up to 50 every five minutes, and a waiting checkpoint starts its timers over. Coding tasks that were running fail and say so. A message that had waited over a day needs another message, or `cogmo turn wake <conversation-id>`. If a coding task on the skills repo had just opened its pull request and `cogmo skills list` lacks the new version, fetch its branch into the skills repo and run `cogmo skills register <branch>`, which registers it as the install's owner with the default profile.
->
-> ### Restoring Cogmo's database
->
-> 1. Stop every `serve`, and anything that would restart it.
-> 2. Restore the database and the skills repo from the same backup.
-> 3. Give Temporal an empty start, as in step 2 [above](#losing-temporals-databases), even if it is healthy: it remembers work the restored database has yet to do, and would refuse it as already done.
-> 4. If a release before the Temporal major made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
-> 5. Before starting `serve`, repeat every revocation and key change made since the backup:
->    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
->    - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL;`.
->    - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
->    - **GitHub, Claude Code, fal, voice and search keys:** `cogmo setup`.
-> 6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
-> 7. Have each Direct client poll replies from position 0, and ignore approval buttons on messages sent after the backup and before the restore.
->
-> Sent messages, pushed branches, pull requests and memories newer than the backup stay in the world. Some work runs again, including the latest run of each schedule due since the backup, and one-off tasks that already ran.
-
-**In Subcommands:** `temporal rebuild` — Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work.
+The operator's steps are in `deploy.md`: [Losing Temporal's databases](../deploy.md#losing-temporals-databases) and [Restoring Cogmo's database](../deploy.md#restoring-cogmos-database).
 
 ## Tests
 
@@ -274,7 +238,7 @@ The wording the build adds to `deploy.md`.
 
 ## Build order
 
-Each lands on `next-major` after stage PR 4, with the confirmed docs it amends.
+Both are built. Each amends the confirmed docs it changes.
 
 1. **Steps that can run again.** The steps, per-kind bounds and the fence in `agent/cutover/`; the stage restart; `spent`; the comment in `agent/store/turn-observations.ts` that no later turn answers a stage's prompt. Extends PR 4's stage re-arm. Amends:
    - stage-workflow.md: Units (a second turn can open at a cursor), States (`turn(T)` → `none`, the re-arm's `gate(w)` → `gate(w + 1)`, the diagram), Run ownership (the re-arm's row; `openStageTurn` and `failStageRun` under `spent`, in both tables), Ids and events (the handover's id), The workflow (its outline's `spent` exit), The lane report, Activities (both results), Cutover (a repeat moves a gate again), Failure modes;
@@ -282,9 +246,7 @@ Each lands on `next-major` after stage PR 4, with the confirmed docs it amends.
    - owed-events.md: the inventory's emitters of `inbound/ready`, `conversation/cooldown/lapse-armed`, `agent/scheduled-task.fire`, `pipeline/gate.pending` and `pipeline/stage.due`;
    - turn-batching.md: After a failure, the lapse wake's second emitter; coding-delegation.md: Cutover re-arm, the fence;
    - orchestration-temporal.md: Cutover, the steps and their repeat.
-2. **The rebuild.** The migration, the boot's check, the one-shot commands' check, `serve`'s connection name, the command, the reconciler's owed deliveries, which read the handover row, the integration tests. After 1. Amends orchestration-temporal.md (Cutover's unit and table), data-model.md's row, turn-workflow.md (Stranded work, the delivery scan), and `deploy.md` with the wording above. **Must be in the major**: once released, `namespace_id` would need a backfill.
-
-Slice 7, Inngest's removal, neither needs nor blocks these. Until it, functions still on Inngest are outside a rebuild.
+2. **The rebuild.** The migration, the boot's check, the one-shot commands' check, `serve`'s connection name, the command, the reconciler's owed deliveries, which read the handover row, the integration tests. After 1. Amends orchestration-temporal.md (Cutover's unit and table), data-model.md's row, turn-workflow.md (Stranded work, the delivery scan), and `deploy.md`. **Must be in the major**: once released, `namespace_id` would need a backfill.
 
 ## Open questions
 

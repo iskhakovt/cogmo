@@ -3,7 +3,7 @@ import {
   buildCodingTaskCliDoneEvent,
   buildCodingTaskPlanApprovedEvent,
   buildCodingTaskPresubmitRefusedEvent,
-} from "../../inngest/events.js";
+} from "../../temporal/events.js";
 import { createRegistry } from "../../temporal/flow/define.js";
 import { expectDefined } from "../../test/assertions.js";
 import { codingTaskFunctions } from "./task-functions.js";
