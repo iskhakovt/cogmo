@@ -233,7 +233,7 @@ export async function ensureSkillsCodingRepo(
     }
 
     // On a miss, a keyed insert, so concurrent bootstraps converge on one row
-    // (`.agents/rules/inngest.md`).
+    // (`.agents/rules/store-pattern.md` → Keyed inserts).
     const { kind, row } =
       existing === undefined
         ? await deps.codingStore.insertOrRecoverRepo(tx, {

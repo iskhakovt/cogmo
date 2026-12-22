@@ -188,8 +188,8 @@ export interface TransportStore
 
   /**
    * Keyed insert of a single-owner (`fixed`) channel of `type` on
-   * `uq_channels_fixed_type` (`.agents/rules/inngest.md`): a repeated `type`
-   * returns the stored channel's id as `recovered`.
+   * `uq_channels_fixed_type` (`.agents/rules/store-pattern.md` → Keyed inserts):
+   * a repeated `type` returns the stored channel's id as `recovered`.
    */
   insertOrRecoverFixedChannel(
     tx: Transaction,
@@ -233,9 +233,9 @@ export interface TransportStore
    * close every active row on `(channelId, platformAddress)` — at most one,
    * by `uq_sessions_active_address` — and insert the new active one, in the
    * caller's transaction. The insert is keyed on that index
-   * (`.agents/rules/inngest.md`), so a row another transaction opened after
-   * this one's snapshot raises `40001` rather than `23505`, and the
-   * transactor's retry closes it.
+   * (`.agents/rules/store-pattern.md` → Keyed inserts), so a row another
+   * transaction opened after this one's snapshot raises `40001` rather than
+   * `23505`, and the transactor's retry closes it.
    */
   swapSession(
     tx: Transaction,
@@ -706,7 +706,7 @@ export class DrizzleTransportStore implements TransportStore {
     tx: Transaction,
     type: string,
   ): Promise<{ kind: "new" | "recovered"; id: string }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(channels)
       .values({ type, credentials: {}, identityMode: "fixed" })
@@ -745,7 +745,10 @@ export class DrizzleTransportStore implements TransportStore {
     return rows[0];
   }
 
-  /** Keyed insert of the address's active row: see `.agents/rules/inngest.md`. */
+  /**
+   * Keyed insert of the address's active row: see
+   * `.agents/rules/store-pattern.md` → Keyed inserts.
+   */
   async #insertActiveSession(
     tx: Transaction,
     params: {
@@ -1472,8 +1475,9 @@ export class DrizzleTransportStore implements TransportStore {
   ): Promise<
     { kind: "claimed"; attempt: number } | { kind: "existing"; original: FinishedOriginal }
   > {
-    // Keyed insert (`.agents/rules/inngest.md`) whose conflict arm only
-    // updates a `decoding` record; a `ready` or `rejected` one returns no row.
+    // Keyed insert (`.agents/rules/store-pattern.md` → Keyed inserts) whose
+    // conflict arm only updates a `decoding` record; a `ready` or `rejected` one
+    // returns no row.
     const [claimed] = await tx
       .insert(attachmentOriginals)
       .values({ originalPath, state: "decoding", result: null, decodeAttempts: 1 })
