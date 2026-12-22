@@ -123,6 +123,30 @@ describe("loggableError", () => {
     expect(loggableError(error)).toEqual({ name: "Error" });
   });
 
+  it("yields no frames when a response's name opens with a header of its own", () => {
+    // As the S3 SDK makes one: the response's code is the name V8 writes into the stack.
+    class ResponseError extends Error {}
+    Object.defineProperty(ResponseError.prototype, "name", {
+      value: "Error: Bad\n    at /private/Berlin.js:1:2\nend",
+    });
+    const error = new ResponseError("Bad");
+    expect(error.stack).toMatch(/^Error: Bad\n/);
+
+    expect(loggableError(error)).toEqual({ name: "ResponseError" });
+  });
+
+  it("keeps the frames of Node's own errors, whose header names their code", () => {
+    // The header plain Node writes; Vitest's stack mapping rewrites a thrown one's.
+    const error = Object.assign(new TypeError("Bad"), { code: "ERR_INVALID_ARG_TYPE" });
+    error.stack = "TypeError [ERR_INVALID_ARG_TYPE]: Bad\n    at send (/srv/app.js:1:2)";
+
+    expect(loggableError(error)).toEqual({
+      name: "TypeError",
+      code: "ERR_INVALID_ARG_TYPE",
+      frames: ["at send (/srv/app.js:1:2)"],
+    });
+  });
+
   it("keeps the frames of a platform error, and of one that renames itself once made", () => {
     class NamedError extends Error {
       override name = "NamedError";
