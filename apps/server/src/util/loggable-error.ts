@@ -213,19 +213,22 @@ export function classOf(error: object): string {
 /**
  * The stack's frames below its header. V8 writes the header, `<name>: <message>`,
  * when the error is made, and both can hold a response's lines, a frame's shape
- * among them. So a stack that doesn't open with this error's own header, under
- * a name that is an identifier, yields no frames.
+ * among them. So an error whose name is no identifier, or whose stack doesn't
+ * open with its own header, yields no frames.
  */
 function framesOf(error: Error): ReadonlyArray<string> {
   const { stack, message } = error;
-  if (typeof stack !== "string") return [];
+  if (typeof stack !== "string" || identifier(error.name) === undefined) return [];
   const prototype: unknown = Object.getPrototypeOf(error);
   const inherited =
     typeof prototype === "object" && prototype !== null
       ? Reflect.get(prototype, "name", error)
       : undefined;
+  const code = "code" in error ? knownCode(error.code) : undefined;
   const header = [error.name, inherited, classOf(error), "Error"]
     .flatMap((name) => identifier(name) ?? [])
+    // Node's own errors name their code: `TypeError [ERR_INVALID_ARG_TYPE]: <message>`.
+    .flatMap((name) => (code === undefined ? [name] : [name, `${name} [${code}]`]))
     .map((name) => (message === "" ? name : `${name}: ${message}`))
     .find((candidate) => stack.startsWith(`${candidate}\n`));
   if (header === undefined) return [];
