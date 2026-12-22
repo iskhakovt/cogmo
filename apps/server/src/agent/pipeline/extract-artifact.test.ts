@@ -128,6 +128,37 @@ describe("extractStageArtifact", () => {
     expect(provider.chat).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { name: "a null character", reply: String.raw`{"title":"a\u0000b","hours":3}` },
+    { name: "a null character in a key", reply: String.raw`{"title":"a","hours":3,"\u0000":1}` },
+    { name: "an unpaired surrogate", reply: String.raw`{"title":"\ud83d","hours":3}` },
+  ])("refuses $name, which jsonb can't store, after one correction", async ({ reply }) => {
+    const provider = providerReplying(reply, reply);
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: SCHEMA },
+      provider,
+    });
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: "artifact_invalid",
+      detail: "the JSON holds a null character or an unpaired surrogate",
+    });
+    expect(provider.chat).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a surrogate pair and an escape spelled out as text", async () => {
+    const provider = providerReplying(String.raw`{"title":"\ud83d\ude00 \\u0000","hours":3}`);
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: SCHEMA },
+      provider,
+    });
+    expect(result._unsafeUnwrap()).toEqual({
+      kind: "json",
+      value: { title: "\u{1f600} \\u0000", hours: 3 },
+    });
+  });
+
   it("reports a schema that can't be compiled instead of throwing", async () => {
     const provider = providerReplying();
     const result = await extractStageArtifact({

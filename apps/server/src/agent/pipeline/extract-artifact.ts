@@ -26,6 +26,13 @@ import type { StageOutput } from "./types.js";
 /** One initial attempt plus this many feedback retries. */
 const JSON_ARTIFACT_RETRIES = 1;
 
+/**
+ * The escapes `JSON.stringify` writes for what Postgres refuses in `jsonb`: a
+ * null character, and a surrogate, which it escapes only when unpaired. An
+ * escaped backslash before the `u` is text.
+ */
+const UNSTORABLE_ESCAPE = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/;
+
 export interface ArtifactExtractionError {
   kind: "artifact_invalid";
   detail: string;
@@ -74,6 +81,9 @@ export async function extractStageArtifact(args: {
     const parsed = parseObject(text);
     if (parsed === null) {
       lastDetail = "reply was not a JSON object";
+    } else if (UNSTORABLE_ESCAPE.test(JSON.stringify(parsed))) {
+      // Ahead of the validator, whose errors can quote a key into the stored detail.
+      lastDetail = "the JSON holds a null character or an unpaired surrogate";
     } else if (validate(parsed)) {
       return ok({ kind: "json", value: parsed });
     } else {

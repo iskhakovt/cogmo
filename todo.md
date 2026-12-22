@@ -34,6 +34,8 @@
 - [ ] `p3` Give a register check that could not run a closed reason (session not started, timed out, no reply), so its log line says more than the tip's sha.
 - [ ] `p3` Open a `tool.execute` span around a chat turn's tool call (`agent/handle-message/tool-call.ts`). Only the pipeline stage's loop opens one, so a turn's tools show as `RunActivity:toolCall` with no tool name.
 - [ ] `p3` `prepareTurn`: an attempt that skips its summarization call because another attempt stored the summary logs compaction's "empty summary" line. Tell the skip apart from an empty summary.
+- [ ] `p3` `prepareTurn` and `prepareStageTurn` take no cancellation signal, so an attempt past its timeout keeps counting tokens or summarizing beside its retry, and both can bill a summary. Pass the attempt's signal through `settleTurnInputs` to the provider calls.
+- [ ] `p3` The skill catalogue logs a skill whose source can't be read by name, with the error's text (`skills/listing.ts`). Log the skill's id and the error's name and code, as the turn and stage activities do.
 - [ ] `p3` `prepareTurn`: a database error in the read that checks for another attempt's summary or inputs (`shouldSummarize`) lands in compaction's catch, so the turn truncates. Let it throw, so the activity retries.
 - [ ] `p3` `TurnRowMissingError` (`agent/conversation/load-turn-history.ts`) is an `Error` subclass told apart with `instanceof`; make it a tagged value (code-style.md → Error handling).
 - [ ] `p3` The comment in `live-tool-catalog.ts` says an empty `toolSetGlobs` offers every tool; it offers none. Correct it.

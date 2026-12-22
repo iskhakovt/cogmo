@@ -1,10 +1,11 @@
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
 import { describePipelineRunFailure } from "./run-failure.js";
 import type { NotifyStageRunArgs } from "./stage-activities.js";
 import type { PipelineRunStore, PipelineRunWithDefinition } from "./store/index.js";
+import { PIPELINE_RUN_FAILED_REASONS } from "./store/schema.js";
 
 export interface NotifyStageRunDeps {
   runInTx: Transactor;
@@ -43,10 +44,11 @@ function noticeText(
         .returnType<string | null>()
         // No failure to announce: the run is not `failed`.
         .with(null, "cancelled_by_user", "gate_timeout", () => null)
-        .otherwise((reason) => {
+        .with(P.union(...PIPELINE_RUN_FAILED_REASONS), (reason) => {
           const why = describePipelineRunFailure({ reason, detail: run.failureDetail });
           return `❌ Pipeline "${definition.name}" failed at stage "${run.currentStage}": ${why}`;
-        }),
+        })
+        .exhaustive(),
     )
     .exhaustive();
 }
