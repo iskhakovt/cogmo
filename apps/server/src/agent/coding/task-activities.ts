@@ -1,8 +1,11 @@
 /**
  * The coding runs' activities (design/coding-delegation.md → Activities):
  * each one use case with its deps bound at boot. A forward activity owned by
- * the run goes through `recordingActivity`; a long one heartbeats, and a
- * session runs under the task watch. One with a fenced effect heartbeats too,
+ * the run goes through `recordingActivity`, which ends the run on a throw; one
+ * that is safe to repeat under the run's token goes through `resultActivity`
+ * alone, so a throw is retried and the workflow records the failure once the
+ * attempts are out. A long one heartbeats, and a session runs under the task
+ * watch. One with a fenced effect heartbeats too,
  * since only a heartbeat learns that the server timed the attempt out and
  * fires its cancellation signal. The ones that touch only the database
  * are registered with or without a coding sandbox, so a run that can't plan
@@ -217,8 +220,9 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
   const recording = { ...deps, cancellationSignal: () => Context.current().cancellationSignal };
   return {
     ...createCodingTaskStoreActivities(deps),
-    checkTaskCredentials: recordingActivity("checkTaskCredentials", recording, (args) =>
-      checkTaskCredentials(deps, args),
+    checkTaskCredentials: resultActivity(
+      (args: CheckTaskCredentialsArgs) => checkTaskCredentials(deps, args),
+      RUN_EXIT_DISPOSITIONS,
     ),
     allocateTaskWorktree: recordingActivity("allocateTaskWorktree", recording, (args) =>
       heartbeating((signal) => allocateTaskWorktree(deps, args, signal)),
@@ -266,21 +270,26 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
         ),
       ),
     ),
-    handBackForFix: recordingActivity("handBackForFix", recording, (args) =>
-      handBackForFix(deps, args),
+    handBackForFix: resultActivity(
+      (args: HandBackForFixArgs) => handBackForFix(deps, args),
+      RUN_EXIT_DISPOSITIONS,
     ),
     failPresubmit: recordingActivity("failPresubmit", recording, (args) =>
       failPresubmit(deps, args),
     ),
-    markPushed: recordingActivity("markPushed", recording, (args) => markPushed(deps, args)),
+    markPushed: resultActivity(
+      (args: MarkPushedArgs) => markPushed(deps, args),
+      RUN_EXIT_DISPOSITIONS,
+    ),
     openPullRequest: recordingActivity("openPullRequest", recording, (args) =>
       heartbeating((signal) => openPullRequest(deps, args, signal)),
     ),
-    recordPrOpened: recordingActivity("recordPrOpened", recording, (args) =>
-      heartbeating((signal) => recordPrOpened(deps, args, signal)),
+    recordPrOpened: resultActivity(
+      (args: RecordPrOpenedArgs) => heartbeating((signal) => recordPrOpened(deps, args, signal)),
+      RUN_EXIT_DISPOSITIONS,
     ),
     reconcileTaskPr: (args) => heartbeating((signal) => reconcileTaskPr(deps, args, signal)),
-    parkPlan: recordingActivity("parkPlan", recording, (args) => parkPlan(deps, args)),
+    parkPlan: resultActivity((args: RunOwner) => parkPlan(deps, args), RUN_EXIT_DISPOSITIONS),
     notifyPlanFinalized: (args) => notifyPlanFinalized(deps, args),
     releaseTaskSandbox: (args) => releaseTaskSandbox(deps, args),
     teardownTaskWorktree: (args) => heartbeating(() => teardownTaskWorktree(deps, args)),

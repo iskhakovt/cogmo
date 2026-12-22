@@ -5,7 +5,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import { buildCodingTaskPlanApprovedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
@@ -15,7 +15,7 @@ import { exitOfLeft, type OwnedWriteDeps, type RunOwner } from "./fail-owned-tas
 import { planGateEmission } from "./plan-gate.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
-import { type CodingTaskRow, leftRow } from "./store/index.js";
+import { type CodingTaskRow, type CodingTaskStatus, leftRow } from "./store/index.js";
 
 const log = logger.child({ component: "coding.plan-gate" });
 
@@ -33,6 +33,9 @@ export type Gate = "human_tap" | "profile_autoapprove" | "no_interactive_gate";
  * when the gate clears here, the `plan_approved_at` stamp and
  * `plan-approved-<taskId>` owed. `approvedAt` is minted per attempt;
  * `planGateEmission` reuses a stamp already there.
+ *
+ * A repeat under the run's token whose earlier attempt committed returns its
+ * success and writes nothing ({@link parkedEarlier}).
  */
 export async function parkPlan(
   deps: OwnedWriteDeps,
@@ -52,10 +55,11 @@ export async function parkPlan(
     );
     return match(moved)
       .returnType<Promise<HandOff>>()
-      .with({ kind: "stale" }, async ({ status }) => ({
-        kind: "not_moved",
-        exit: exitOfLeft(leftRow(status)),
-      }))
+      .with({ kind: "stale" }, async (row) =>
+        parkedEarlier(row, args.token)
+          ? { kind: "parked", refused: [] }
+          : { kind: "not_moved", exit: exitOfLeft(leftRow(row.status)) },
+      )
       .with({ kind: "not_found" }, async (row) => ({ kind: "not_moved", exit: exitOfLeft(row) }))
       .with({ kind: "transitioned" }, () => clearGate(tx))
       .exhaustive();
@@ -94,6 +98,35 @@ export async function parkPlan(
       })
       .exhaustive();
   }
+}
+
+/**
+ * Whether a row that refused the move shows this run's own earlier park: at
+ * `awaiting_approval` under its token, or past it under a successor's, whose
+ * claim only the park admits. A row that ended under the run's token is the
+ * run's to clean up, so it reads as left.
+ */
+function parkedEarlier(
+  row: { status: CodingTaskStatus; claimedByRunId: string | null },
+  token: string,
+): boolean {
+  if (row.claimedByRunId === token) return row.status === "awaiting_approval";
+  return match(row.status)
+    .with("queued", "planning", "awaiting_approval", () => false)
+    .with(
+      P.union(
+        "executing",
+        "pending_verify",
+        "verifying",
+        "pending_fix",
+        "pushed",
+        "pr_open",
+        "failed",
+        "cancelled",
+      ),
+      () => row.claimedByRunId !== null,
+    )
+    .exhaustive();
 }
 
 type HandOff =

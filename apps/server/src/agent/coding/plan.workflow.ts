@@ -28,6 +28,7 @@ import {
   endUnlessCancelled,
   exitOf,
   FORWARD,
+  HAND_ON_WRITE,
   notifyAfterHandOff,
   notifyCodingStream,
   type RunState,
@@ -51,7 +52,9 @@ const { claimCodingTask, checkTaskCredentials } = proxyActivities<CodingTaskActi
   retry: { maximumAttempts: 3 },
 });
 
-const { parkPlan, notifyPlanFinalized } = proxyActivities<CodingTaskActivities>({
+const { parkPlan } = proxyActivities<CodingTaskActivities>(HAND_ON_WRITE);
+
+const { notifyPlanFinalized } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
   startToCloseTimeout: "30s",
   retry: { maximumAttempts: 1 },

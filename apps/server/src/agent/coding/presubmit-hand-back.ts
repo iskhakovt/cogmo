@@ -24,7 +24,7 @@ import {
 } from "./fail-owned-task.js";
 import { presubmitFailure } from "./presubmit-stage.js";
 import type { RunExit } from "./run-exit.js";
-import { leftRow } from "./store/index.js";
+import { type CodingTaskStatus, leftRow } from "./store/index.js";
 
 const log = logger.child({ component: "coding.presubmit-hand-back" });
 
@@ -71,7 +71,8 @@ export interface HandBackForFixArgs extends RunOwner {
  * cleared, with `presubmit-refused` for pass `fixPass + 1` owed in the
  * transaction. The run decided `hand_back` on the verdict it wrote, so a row
  * it still claims at `verifying` that refuses the move is an invariant
- * violation.
+ * violation. A repeat whose earlier attempt committed returns its success and
+ * writes nothing ({@link handedBackEarlier}).
  */
 export async function handBackForFix(
   deps: OwnedWriteDeps,
@@ -99,13 +100,29 @@ export async function handBackForFix(
           `coding task ${args.taskId} at verifying with ${fixPasses} fix passes refused this run's hand-back at pass ${args.fixPass}`,
         );
       })
-      .with({ kind: "stale" }, async ({ status }) => err(exitOfLeft(leftRow(status))))
+      .with({ kind: "stale" }, async (row) =>
+        handedBackEarlier(row, args) ? ok("handed_off") : err(exitOfLeft(leftRow(row.status))),
+      )
       .with({ kind: "not_found" }, async (row) => err(exitOfLeft(row)))
       .exhaustive();
   });
   // After the commit, so the relay finds the owed trigger.
   if (handedBack.isOk()) void deps.relay.wake();
   return handedBack;
+}
+
+/**
+ * Whether a row that refused the move shows this run's own earlier hand-back.
+ * The claim pins the count at the run's pass and only its hand-back moves it.
+ * A row that ended under the run's token, before a fix pass took it, is the
+ * run's to clean up, so it reads as left.
+ */
+function handedBackEarlier(
+  row: { status: CodingTaskStatus; fixPasses: number; claimedByRunId: string | null },
+  args: HandBackForFixArgs,
+): boolean {
+  const ended = row.claimedByRunId === args.token && row.status !== "pending_fix";
+  return row.fixPasses > args.fixPass && !ended;
 }
 
 /** The `failPresubmit` activity: the failure the row's verdict stands for, under the run's token. */

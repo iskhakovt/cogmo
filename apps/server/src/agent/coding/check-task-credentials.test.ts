@@ -49,6 +49,17 @@ describe("checkTaskCredentials", () => {
     );
   });
 
+  it("returns the failure an earlier attempt of the run recorded", async () => {
+    const d = deps(async () => err({ kind: "missing_oauth_token", message: "set the token" }));
+    d.store.failTaskIfOwned.mockResolvedValue({ kind: "ours", reason: "credentials_unavailable" });
+
+    expect((await checkTaskCredentials(d, ARGS))._unsafeUnwrapErr()).toEqual({
+      kind: "recorded",
+      reason: "credentials_unavailable",
+    });
+    expect(d.owedEvents.record).not.toHaveBeenCalled();
+  });
+
   describe("for verify", () => {
     const TOKEN_PRESENT: typeof loadCodingSandboxEnv = async () =>
       ok({ CLAUDE_CODE_OAUTH_TOKEN: "t" });

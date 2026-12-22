@@ -140,6 +140,64 @@ describe("parkPlan", () => {
 
     expect(exit._unsafeUnwrapErr()).toEqual({ kind: "left", via: "ended", status: "cancelled" });
   });
+
+  describe("repeated under the token that already parked the task", () => {
+    /** An automated task parked by `TOKEN`, as an attempt whose result was lost leaves it. */
+    async function parkedTask(): Promise<string> {
+      const taskId = await plannedTask("evolution");
+      expectOk(await parkPlan(deps(), { taskId, token: TOKEN }));
+      return taskId;
+    }
+
+    it("returns its success, keeping the stamp and the one plan-approved", async () => {
+      const taskId = await parkedTask();
+      const before = await tx((trx) => store.getTask(trx, taskId));
+      const d = deps();
+
+      expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({
+        gate: "no_interactive_gate",
+      });
+
+      expect(await tx((trx) => store.getTask(trx, taskId))).toEqual(before);
+      expect(await owedNames()).toEqual([`plan-approved-${taskId}`]);
+      expect(d.relay.wake).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["executing", "failed"] as const)(
+      "returns its success once a successor holds the task at %s",
+      async (status) => {
+        const taskId = await parkedTask();
+        const successor = "coding-task-execute-t@run-2";
+        await tx((trx) =>
+          store.transitionTaskStatus(trx, taskId, "awaiting_approval", "executing", {
+            claim: successor,
+          }),
+        );
+        if (status === "failed") {
+          await tx((trx) =>
+            store.failTaskIfOwned(trx, taskId, successor, {
+              reason: "cli_exit_error",
+              detail: "claude exit code 1",
+            }),
+          );
+        }
+
+        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toEqual({
+          gate: "no_interactive_gate",
+        });
+        expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe(status);
+      },
+    );
+
+    it("returns ended for a task cancelled before a successor took it", async () => {
+      const taskId = await parkedTask();
+      await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
+
+      const exit = await parkPlan(deps(), { taskId, token: TOKEN });
+
+      expect(exit._unsafeUnwrapErr()).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+    });
+  });
 });
 
 describe("notifyPlanFinalized", () => {

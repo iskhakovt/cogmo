@@ -42,6 +42,16 @@ export type RunState<Phase extends string> =
 /** Every forward activity's options: a cancel settles once the activity acknowledges it. */
 export const FORWARD = { cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED };
 
+/**
+ * A hand-on write's options: a short transaction, safe to repeat under the
+ * run's token. The waits between the attempts add up to 15 s.
+ */
+export const HAND_ON_WRITE = {
+  ...FORWARD,
+  startToCloseTimeout: "30s",
+  retry: { initialInterval: "1s", backoffCoefficient: 2, maximumAttempts: 5 },
+} as const;
+
 const { recordRunFailure, notifyCodingStream } = proxyActivities<CodingTaskActivities>({
   startToCloseTimeout: "30s",
   retry: { maximumAttempts: 3 },

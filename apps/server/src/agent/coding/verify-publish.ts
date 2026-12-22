@@ -8,6 +8,7 @@
  * row; only the tip's sha and the PR's number leave an activity.
  */
 
+import { CancelledFailure } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import {
@@ -32,7 +33,7 @@ import {
 import { type GitHubDeps, getPullRequest, parseRemoteUrl } from "./open-pr.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
-import { leftRow } from "./store/index.js";
+import { type CodingTaskRow, leftRow } from "./store/index.js";
 import { maskTaskFailure } from "./task-failure.js";
 import { CONTAINER_NOT_LIVE, liveRunContainer, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import { watchedWork } from "./task-watch.js";
@@ -168,7 +169,11 @@ export interface MarkPushedArgs extends RunOwner {
   branchSha: string;
 }
 
-/** The `markPushed` activity: `verifying → pushed` under the run's token, with `pushed-<taskId>` owed. */
+/**
+ * The `markPushed` activity: `verifying → pushed` under the run's token, with
+ * `pushed-<taskId>` owed. `pushed` under the same token is an earlier
+ * attempt's commit, so a repeat reads it as its own success.
+ */
 export async function markPushed(
   deps: OwnedWriteDeps,
   args: MarkPushedArgs,
@@ -187,6 +192,9 @@ export async function markPushed(
         if (refused.length > 0) log.error({ taskId: args.taskId, refused }, "pushed refused");
         return ok("advanced");
       })
+      .with({ kind: "stale", status: "pushed", claimedByRunId: args.token }, async () =>
+        ok("advanced"),
+      )
       .with({ kind: "stale" }, async ({ status }) => err(exitOfLeft(leftRow(status))))
       .with({ kind: "not_found" }, async (row) => err(exitOfLeft(row)))
       .exhaustive();
@@ -209,6 +217,11 @@ export interface RecordPrOpenedArgs extends RunOwner {
  * run's token with `pr-opened-<taskId>` owed; a task that left `pushed`
  * keeps the attached PR. A row holding another PR fails the task. Every
  * failure is `pr_open_failed`.
+ *
+ * A repeat whose earlier attempt committed returns that attempt's outcome,
+ * the advance or the failure, before it asks GitHub again. An attempt the
+ * server has timed out records no failure for the read its abort cut off:
+ * another attempt may hold the task.
  */
 export async function recordPrOpened(
   deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
@@ -216,12 +229,18 @@ export async function recordPrOpened(
   signal: AbortSignal,
 ): Promise<Result<"advanced", RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  const earlier = recordedEarlier(task, args.token);
+  if (earlier !== null) {
+    void deps.relay.wake();
+    return earlier;
+  }
   const remote = parseRemoteUrl(repo.remoteUrl);
   if (remote === null) throw new Error(`coding repo ${repo.id}'s remote URL does not parse`);
   const identity = await loadRepoIdentity(deps, repo);
   if (identity.isErr()) return failedExit(deps, args, identity.error);
   const pr = await getPullRequest(deps, identity.value, remote, args.prNumber, signal);
   if (pr.isErr()) {
+    if (timedOut(signal)) throw signal.reason;
     return failedExit(deps, args, {
       reason: "pr_open_failed",
       detail: `PR #${args.prNumber} could not be read: ${describeError(pr.error)}`,
@@ -256,6 +275,10 @@ export async function recordPrOpened(
             logRefused(task.id, refusedOf(owed));
             return { result: ok("advanced"), owed: true };
           })
+          .with({ kind: "stale", status: "pr_open", claimedByRunId: args.token }, async () => ({
+            result: ok("advanced"),
+            owed: true,
+          }))
           .with({ kind: "stale" }, async ({ status }) => ({
             result: err(exitOfLeft(leftRow(status))),
             owed: false,
@@ -295,6 +318,47 @@ export async function recordPrOpened(
   });
   if (recorded.owed) void deps.relay.wake();
   return recorded.result;
+}
+
+/** What an earlier attempt of this run committed, or null when none did. */
+function recordedEarlier(
+  task: Pick<CodingTaskRow, "status" | "claimedByRunId" | "failureReason">,
+  token: string,
+): Result<"advanced", RunExit> | null {
+  if (task.claimedByRunId !== token) return null;
+  return match(task.status)
+    .returnType<Result<"advanced", RunExit> | null>()
+    .with("pr_open", () => ok("advanced"))
+    .with("failed", () =>
+      task.failureReason === null ? null : err({ kind: "recorded", reason: task.failureReason }),
+    )
+    .with(
+      P.union(
+        "queued",
+        "planning",
+        "awaiting_approval",
+        "executing",
+        "pending_verify",
+        "verifying",
+        "pending_fix",
+        "pushed",
+        "cancelled",
+      ),
+      () => null,
+    )
+    .exhaustive();
+}
+
+/**
+ * Whether `signal` fired because the attempt is past its timeout: the
+ * worker's own deadline, or a heartbeat the server no longer knows. The
+ * reason is the `CancelledFailure` the worker names it with.
+ */
+function timedOut(signal: AbortSignal): boolean {
+  return (
+    signal.reason instanceof CancelledFailure &&
+    (signal.reason.message === "TIMED_OUT" || signal.reason.message === "NOT_FOUND")
+  );
 }
 
 function logRefused(taskId: string, refused: ReadonlyArray<unknown>): void {

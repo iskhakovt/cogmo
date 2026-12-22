@@ -56,6 +56,9 @@
 - [ ] `p3` A deploy while a coding run opens or records its pull request ends the task `pr_open_failed` or `pr_validation_failed`, not `run_terminated`: `openPullRequest` and `recordPrOpened` (`agent/coding/open-pr.ts`, `verify-publish.ts`) take the abort of their own signal for a failed request. Rethrow the signal's reason once it has aborted.
 - [ ] `p3` Remove the `<path>.partial` clone an allocation cut off mid-checkout leaves (design/coding-delegation.md → Failure modes); nothing sweeps it.
 - [ ] `p3` Coding on Temporal, crash cases without an integration test: a killed worker, which shows as a heartbeat timeout, and a shutdown mid-suite in verify.
+- [ ] `p2` Coding hand-offs: delete the recovery reads (`readHandOff`, `readVerifyHandOff`, `markPushedOrFound`). With `leftRow(row, token)` the claimant decides between ended and moved. They still cover a result lost on a hand-on write's last attempt, and `handOffToVerify`'s only one.
+- [ ] `p3` Move `handOffToVerify`'s container removal into its own activity, so its write can be retried as the hand-on writes are (design/coding-delegation.md → Not in this slice).
+- [ ] `p3` Retry a throw out of `runPresubmit`: `recordingActivity` ends the run on one, though the verdict makes a repeat safe.
 - [ ] `p3` Heartbeat the coding auto-register's activity (`agent/coding/auto-register-skill.workflow.ts`): it runs for up to 10 minutes with no heartbeat, so a dead worker shows only at that limit and a cancel never reaches it.
 - [ ] `p3` Order a fix pass's failure notice after a coding progress stream that outlived the first execute session: both render the failure, and the notice can come first.
 - [ ] `p3` Build every lease through one helper beside `leaseGeneration` (`agent/store/turn-iterations.ts`): `create-turn-activities.ts`, `attempt-keys.ts` and `stop-turn.ts` each write `10 × generation + attempt`.
