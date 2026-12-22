@@ -1277,6 +1277,7 @@ export function mockStreamHandle(overrides?: Partial<StreamHandle>): StreamHandl
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
+    setQuiet: vi.fn(),
     sentMedia: vi.fn().mockReturnValue([]),
     ...overrides,
   };
@@ -1317,6 +1318,7 @@ export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): Deliver
     prepareAppend: vi
       .fn()
       .mockResolvedValue(ok({ push: vi.fn().mockResolvedValue(ok(undefined)) })),
+    quietStream: vi.fn(),
     closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
     resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),

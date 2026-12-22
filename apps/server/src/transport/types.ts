@@ -195,6 +195,13 @@ export interface StreamHandle {
   /** Close the stream showing `error`; resolves once the stream has settled. */
   abort(error: string): Promise<Result<void, string>>;
   /**
+   * Whether the handle keeps its own progress hint, such as a typing
+   * indicator, off the chat. It changes nothing the handle shows of the
+   * stream, a push doesn't lift it, and a repeat does nothing. Local and
+   * synchronous: it waits for no platform call and never throws.
+   */
+  setQuiet(quiet: boolean): void;
+  /**
    * The object paths of the generated media the stream key delivered to the
    * chat, across the handles opened for it there, read after `finish`. Empty
    * for a stream that shows no media.

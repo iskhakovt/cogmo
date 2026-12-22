@@ -97,6 +97,11 @@ export function leaseGeneration(lease: number): number {
   return Math.floor(lease / 10);
 }
 
+/** A bound between pause generations: every lease of `generation` is above it, every earlier one below. */
+export function generationFloor(generation: number): number {
+  return 10 * generation;
+}
+
 /** A guarded write on an iteration. `stale` carries the row as found. */
 export type IterationTransition =
   | { kind: "transitioned"; iteration: TurnIteration }

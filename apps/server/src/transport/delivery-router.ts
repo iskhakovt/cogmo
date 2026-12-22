@@ -206,6 +206,15 @@ export interface DeliveryRouter {
    */
   prepareAppend(ctx: RoutingContext): Promise<Result<AppendStream, StreamClosed>>;
   /**
+   * Take the progress hints of the key's handles, such as a typing indicator,
+   * off their chats until an iteration push at `belowLease` or above. The key
+   * stays open and what it has shown stays; a push at a smaller lease, an
+   * append and a handle opened meanwhile leave the hints off. Takes effect
+   * when called, waiting for no push in flight and no platform. A repeat does
+   * nothing, nor does a call after such a push or on a closing key.
+   */
+  quietStream(streamKey: string, belowLease: number): void;
+  /**
    * End every handle the key holds and close the key, reporting each
    * session's stream. A repeat or concurrent close returns a copy of the
    * first close's report.
@@ -316,6 +325,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
   return {
     prepareIteration: fenced.prepareIteration,
     prepareAppend: fenced.prepareAppend,
+    quietStream: fenced.quietStream,
     closeStream: fenced.closeStream,
 
     async prepare(ctx: RoutingContext): Promise<DeliveryHandle> {

@@ -101,6 +101,42 @@ describe("TelegramStreamHandle", () => {
     expect(api.sendChatAction).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps typing off while quiet, whatever is pushed, and resumes it once lifted", async () => {
+    vi.useFakeTimers();
+    const { bot, api } = fakeBot();
+    const handle = openHandle(bot, { chunkChars: 4000, allowEdits: false });
+    handle.setQuiet(true);
+    await handle.push({ type: "text_delta", text: "one " });
+    await handle.push({ type: "text_delta", text: "two" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.sendChatAction).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    handle.setQuiet(false);
+    handle.setQuiet(false);
+    expect(api.sendChatAction).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(api.sendChatAction).toHaveBeenCalledTimes(2);
+
+    handle.setQuiet(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await handle.finish()).toEqual(ok(undefined));
+    handle.setQuiet(false);
+    expect(api.sendChatAction).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(api.sendMessage).toHaveBeenCalledWith(42, "one two", { parse_mode: "HTML" });
+  });
+
+  it("shows no typing when a quiet edit-mode stream is lifted", async () => {
+    const { bot, api } = fakeBot();
+    const handle = openHandle(bot);
+    await handle.push({ type: "text_delta", text: "partial" });
+    handle.setQuiet(true);
+    handle.setQuiet(false);
+
+    expect(api.sendChatAction).not.toHaveBeenCalled();
+  });
+
   describe("a take-back that empties the buffer", () => {
     it("deletes the live message at finish", async () => {
       const { bot, api } = fakeBot();

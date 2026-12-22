@@ -103,8 +103,11 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
   #state: StreamState = { kind: "idle" };
   readonly #settled = Promise.withResolvers<Result<void, string>>();
   readonly done: Promise<Result<void, string>> = this.#settled.promise;
-  /** Aborted once the stream takes no more content; the typing heartbeat stops with it. */
-  readonly #live = new AbortController();
+  /** The machine wants typing shown: from `start_typing` until `stopped`. */
+  #typingWanted = false;
+  #quiet = false;
+  /** The typing heartbeat; it runs while typing is wanted and the handle isn't quiet. */
+  #typing: NodeJS.Timeout | null = null;
   /** The write Telegram is carrying; settles once its result is back in the machine. */
   #inFlight: Promise<void> | null = null;
   readonly #sentMedia: SentMedia;
@@ -150,6 +153,11 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
     return this.done;
   }
 
+  setQuiet(quiet: boolean): void {
+    this.#quiet = quiet;
+    this.#updateTyping();
+  }
+
   sentMedia(): ReadonlyArray<string> {
     return [...(this.#sentAtSettle ?? this.#sentMedia.values())];
   }
@@ -175,8 +183,14 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
       .with({ type: "wait" }, ({ ms }) => {
         setTimeout(() => this.#input({ type: "throttle_elapsed", now: Date.now() }), ms).unref();
       })
-      .with({ type: "start_typing" }, () => this.#startTyping())
-      .with({ type: "stopped" }, () => this.#live.abort())
+      .with({ type: "start_typing" }, () => {
+        this.#typingWanted = true;
+        this.#updateTyping();
+      })
+      .with({ type: "stopped" }, () => {
+        this.#typingWanted = false;
+        this.#updateTyping();
+      })
       .with({ type: "settled" }, ({ outcome }) => {
         this.#sentAtSettle = [...this.#sentMedia.values()];
         this.#settled.resolve(outcome);
@@ -231,20 +245,27 @@ export class TelegramStreamHandle implements SettlingStreamHandle {
   }
 
   /**
+   * Start or stop the heartbeat to match what is wanted.
+   *
    * Typing is a hint, not load-bearing: a failed kick is logged at `debug`
    * (a busy Bot API produces them in bursts) and the heartbeat carries on.
    */
-  #startTyping(): void {
-    const signal = this.#live.signal;
+  #updateTyping(): void {
+    const show = this.#typingWanted && !this.#quiet;
+    if (show === (this.#typing !== null)) return;
+    if (this.#typing !== null) {
+      clearInterval(this.#typing);
+      this.#typing = null;
+      return;
+    }
     const kick = (): void => {
       this.#bot.api.sendChatAction(this.#chatId, "typing").catch((err: unknown) => {
         this.#log.debug({ err }, "telegram: sendChatAction(typing) failed; heartbeat continues");
       });
     };
     kick();
-    const timer = setInterval(kick, TELEGRAM_TYPING_REFRESH_MS);
-    timer.unref();
-    signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+    this.#typing = setInterval(kick, TELEGRAM_TYPING_REFRESH_MS);
+    this.#typing.unref();
   }
 
   /**
