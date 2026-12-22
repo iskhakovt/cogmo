@@ -31,6 +31,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
 from cogmo_skills_runtime import supervisor
 
 from .egress_upstream import Upstream, free_port
@@ -721,7 +722,7 @@ class TestTaskUser:
     def test_serves_only_in_a_session_laid_out_for_the_wipe(
         self, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], gap: str | None
     ) -> None:
-        session = {
+        session: dict[str, Any] = {
             "uid": 0,
             "root_flags": os.ST_RDONLY,
             "unmounted": None,
