@@ -4,48 +4,40 @@
       "match": {
         "userMessage": "<turn_context>\nCurrent time: [NOW]\n\nReply modality: text\n</turn_context>\n\nWhat's bitcoin at? Use the btc-spot skill.",
         "model": "claude-sonnet-5",
-        "turnIndex": 3,
-        "hasToolResult": false
+        "turnIndex": 4,
+        "hasToolResult": true
       },
       "response": {
-        "toolCalls": [
-          {
-            "name": "btc-spot",
-            "arguments": "{}",
-            "id": "toolu_01VfgLFJDYz43WcHFqx28mvV"
-          }
-        ],
+        "content": "Bitcoin is at **$64,725** right now.",
         "usage": {
           "input_tokens": 2,
-          "cache_creation_input_tokens": 14747,
-          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 209,
+          "cache_read_input_tokens": 14784,
           "cache_creation": {
             "ephemeral_5m_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 14747
+            "ephemeral_1h_input_tokens": 209
           },
-          "output_tokens": 123
+          "output_tokens": 19
         }
       },
       "recordedTimings": {
-        "ttftMs": 596,
+        "ttftMs": 647,
         "interChunkDelaysMs": [
           0,
-          1022,
           0,
           0,
-          0,
-          0,
-          0,
-          49,
-          2,
+          46,
+          39,
+          1,
+          1,
           0
         ],
-        "totalDurationMs": 1669
+        "totalDurationMs": 734
       },
       "metadata": {
         "systemHash": "e3a0c9e4",
         "toolsHash": "46deb234",
-        "requestHash": "a5349d82427419c2"
+        "requestHash": "838bce435927daa8"
       }
     }
   ]
