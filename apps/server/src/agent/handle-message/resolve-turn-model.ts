@@ -1,3 +1,4 @@
+import { NonRetriableError } from "inngest";
 import {
   type AttachmentBudget,
   type AttachmentLimits,
@@ -13,14 +14,12 @@ import {
 } from "../../llm/resolver.js";
 import { type CompactionPolicy, compactionPolicy, uncappedCompactionPolicy } from "../context.js";
 import type { StepRunner } from "../loop.js";
-import { asNonRetriable } from "../turn-step-runner.js";
 
 /**
  * Resolve a provider, rewrapping permanent config errors as
- * `NonRetriableError` so Inngest aborts on the first attempt instead of
- * burning all `retries: 2` attempts before `onFailure` notifies the user.
- * Transient errors (DB blip, network) keep their plain shape and follow
- * the default retry path.
+ * `NonRetriableError`. Transient errors (DB blip, network) keep their plain
+ * shape. A preparation returns the `auth` failure its recorder read from a
+ * config error (`provider-failure.ts`), whatever the error it is thrown as.
  */
 export async function resolveOrFail(
   resolveProvider: LlmProviderResolver,
@@ -29,7 +28,9 @@ export async function resolveOrFail(
   try {
     return await resolveProvider(model);
   } catch (err) {
-    if (err instanceof ProviderConfigError) throw asNonRetriable(err);
+    if (err instanceof ProviderConfigError) {
+      throw new NonRetriableError(err.message, { cause: err });
+    }
     throw err;
   }
 }
@@ -109,10 +110,8 @@ export function limitsPolicy(limits: FrozenLimits): {
  * JSON-serializable; the production resolver caches by model, so this is
  * one DB read + one AES decrypt the first time a model is seen, then a Map
  * lookup for the rest of the process. `resolveOrFail` rewraps permanent
- * config errors (no routing row, no secret, malformed `llm_providers` row)
- * as `NonRetriableError` so Inngest aborts immediately and `onFailure`
- * notifies the user — no point burning retries on a misconfiguration. See
- * design/providers.md → Provider dispatch.
+ * config errors (no routing row, no secret, malformed `llm_providers` row).
+ * See design/providers.md → Provider dispatch.
  *
  * Step: `freeze-model-limits`.
  */

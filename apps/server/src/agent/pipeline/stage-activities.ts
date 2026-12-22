@@ -23,8 +23,6 @@ import type { PipelineRunStatus, StageCursor } from "./store/index.js";
  * The detail of a stage activity's provider failure out of attempts, for
  * `readActivityFailure`: the kinds a turn's preparation throws, and
  * `finishStage` with it.
- *
- * @public `pipelineStageWorkflow` reads its activities' failures with it.
  */
 export const StageActivityErrorSchema = TurnProviderFailureSchema;
 

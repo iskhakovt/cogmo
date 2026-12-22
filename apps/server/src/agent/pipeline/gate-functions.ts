@@ -1,7 +1,7 @@
 /**
  * A gate checkpoint's Temporal functions and their activities
- * (design/pipelines.md → Execution Model). The stage runner parks the run and
- * emits `pipeline/gate.pending`; the waiter sleeps out its timeout and emits
+ * (design/pipelines.md → Execution Model). The stage's job parks the run and
+ * owes `pipeline/gate.pending`; the waiter sleeps out its timeout and emits
  * the timeout's `pipeline/gate.resolved`; the resolver applies taps and
  * timeouts alike, one at a time per run, and the store's conditional
  * `waiting_gate → running` flip picks the winner.

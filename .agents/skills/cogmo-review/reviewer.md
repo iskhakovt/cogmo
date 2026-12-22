@@ -137,8 +137,7 @@ the rule (`file` + a short exact quote).
   not only its slot.
 - 4d No bare-body gate on state the run's own steps mutate.
 - 4e Nothing after a parallel step group assumes a body ran in this invocation.
-- 4f `ToolSpec.durable` set and justified on both sides, and beside it
-  `ToolSpec.retry` set and justified by temporal.md → Activities.
+- 4f `ToolSpec.retry` set and justified by temporal.md → Activities.
 - 4g No broad catch around `step.run` outside the rule's carve-outs; StepError
   rethrown unwrapped.
 
@@ -174,8 +173,7 @@ the rule (`file` + a short exact quote).
   workflow id derives from durable state through the dispatcher; an event a
   Temporal function concerns carries an id; workflows emit through `emit`.
 - 5h A moved function is deleted from Inngest in the same PR, together with
-  every function sharing its concurrency key (temporal.md → On the train
-  names the one exception).
+  every function sharing its concurrency key (temporal.md → On the train).
 - 5i A new or changed workflow has an integration test on the dev server and
   a committed history replayed by `src/temporal/flow/replay.test.ts`
   (testing.md → Temporal Tests).

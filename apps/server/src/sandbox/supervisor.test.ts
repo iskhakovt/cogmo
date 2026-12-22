@@ -2120,7 +2120,7 @@ describe("LocalDockerSandboxClient — execStreaming.dispose()", () => {
  *
  * Both inspect the container against Docker; a 404 means the reaper got it,
  * the row's status was lying, or someone deleted it out-of-band — none of
- * which should crash the orchestrator. See `design/crash-recovery.md`.
+ * which should crash the orchestrator.
  */
 describe("LocalDockerSandboxClient — resume + tryResumeByTaskId (crash recovery)", () => {
   it("resume: inspect succeeds + DB row present → returns a wrapped session", async () => {

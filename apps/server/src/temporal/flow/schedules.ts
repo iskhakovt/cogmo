@@ -18,6 +18,11 @@ import type { CronArgs } from "./types.js";
 
 const PREFIX = "cron:";
 
+/** The Schedule of the cron function `functionId`. */
+export function scheduleIdOf(functionId: string): string {
+  return `${PREFIX}${functionId}`;
+}
+
 export type FlowScheduleClient = Pick<ScheduleClient, "create" | "getHandle" | "list">;
 
 export interface ReconcileSummary {
@@ -35,7 +40,7 @@ function scheduleOf(fn: RegisteredFunction, taskQueue: string): ScheduleUpdateOp
       type: "startWorkflow",
       workflowType: fn.trigger === null ? fn.workflowType : "cronTickWorkflow",
       // The server appends the scheduled time to this id.
-      workflowId: `${PREFIX}${fn.id}`,
+      workflowId: scheduleIdOf(fn.id),
       taskQueue,
       args: [args],
     },
@@ -67,7 +72,7 @@ export async function reconcileSchedules(deps: {
   const declared = new Set<string>();
   for (const fn of deps.registry.functions) {
     if (fn.cron === null) continue;
-    const scheduleId = `${PREFIX}${fn.id}`;
+    const scheduleId = scheduleIdOf(fn.id);
     declared.add(scheduleId);
     const wanted = scheduleOf(fn, deps.taskQueue);
     const handle = deps.schedules.getHandle(scheduleId);

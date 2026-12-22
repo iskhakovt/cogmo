@@ -105,6 +105,25 @@ describe("finishStage", () => {
     expect(h.chat).not.toHaveBeenCalled();
   });
 
+  it("owes the next stage's event in the advance's transaction, once", async () => {
+    const run = await h.seedState("ended");
+    const due = {
+      id: `pipeline-stage-due-${run.cursor.runId}-${PLAN_GATE.index}-0`,
+      name: "pipeline/stage.due",
+      data: {
+        runId: run.cursor.runId,
+        conversationId: run.conversationId,
+        stageIndex: PLAN_GATE.index,
+        iteration: 0,
+      },
+    };
+
+    await h.finish(run);
+    expect(await h.owed()).toEqual([due]);
+    await h.finish(run);
+    expect(await h.owed()).toEqual([due]);
+  });
+
   it("completes the run after its last stage, keeping the phase, with no output for none declared", async () => {
     const run = await h.ended(IMPLEMENT);
     const before = await h.readRun(run);
@@ -112,6 +131,7 @@ describe("finishStage", () => {
     expect((await h.finish(run))._unsafeUnwrap()).toEqual({ kind: "completed" });
 
     expect(await h.readRun(run)).toEqual({ ...before, status: "completed" });
+    expect(await h.owed()).toEqual([]);
     expect(before.stageOutputs).toEqual({});
     expect(h.chat).not.toHaveBeenCalled();
   });

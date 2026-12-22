@@ -17,7 +17,7 @@ Industry practice it follows:
 A **turn** is the set of `messages` rows in one conversation that share a `last_inbound_message_id`, the **turn cursor**. Both writers stamp every row they write for a turn with that cursor:
 
 - **Chat turns.** The turn workflow's `prepareTurn` (`src/agent/handle-message/record-user-message.ts`) and `persistTurn` (`src/agent/handle-message/persist-turn-rows.ts`) use the batch's last inbound.
-- **Pipeline stage turns.** `run-agentic-stage`'s `persist-stage-prompt` and `persist-new-messages` (`src/agent/pipeline/run-agentic-stage.ts`) use the stage's prompt inbound.
+- **Pipeline stage turns.** `prepareStageTurn` (`src/agent/pipeline/prepare-stage-turn.ts`) and `persistTurn` use the stage's prompt inbound.
 
 No other code inserts messages: `TranscriptStore.insertMessage` and `insertMessages` (`src/agent/store/transcript.ts`) are the only writers.
 
@@ -78,7 +78,7 @@ An unanswered **chat** turn's words reach the next chat turn, which admits its r
 
 ### Late replies
 
-`conversationTurnConcurrency` counts executing steps, not runs (`src/inngest/concurrency.ts`), so a failed turn's retry can run between a younger turn's steps. In history that predates `turns`, such a retry may hold a reply for inbounds the younger turn re-batched, so one user sentence sits in two turn rows; observed in both, a contradiction counted twice retires a learning rule ("any other turn retires").
+In history that predates `turns`, a failed turn's retry could run between a younger turn's steps, so it may hold a reply for inbounds the younger turn re-batched, so one user sentence sits in two turn rows; observed in both, a contradiction counted twice retires a learning rule ("any other turn retires").
 
 - **Root fix: explicit membership** ([turn-batching.md](turn-batching.md)). Admission claims rows into one `turns` row per run, so no two runs answer one batch; a run whose turn failed while it lived reads `failed` before each iteration and at persist, and writes nothing ([turn-workflow.md → Failure modes](turn-workflow.md#failure-modes)).
 - **Batch range.** A turn row that predates `turns` carries its batch range where PR 0 wrote one, which the Covered test reads.
@@ -1065,7 +1065,7 @@ Each PR is shippable and reviewable on its own. Migration numbers shift if other
    - memory.md's extraction section updated.
 
    Tests: Slice 2a's Failure Modes rows b, c, d, g, h, i, k and m, with (b), (c), (h) and (m) as replay tests; held release to both targets; each CHECK refusal; `nothing_new` planning the same steps on a replay; the migration's backfill; and the learning-loop cassette re-recorded.
-3. **Drop `contradicted_in_conversation_id`** `[confirmed]`: `0121_drop_conversation_contradiction_marker`, generated. Releases have carried 1a since 2.16.0.
+3. **Drop `contradicted_in_conversation_id`** `[confirmed]`: `0122_drop_conversation_contradiction_marker`, generated. Releases have carried 1a since 2.16.0.
 4. **Hindsight raw-retain spike**, optional, as in [Hindsight Raw Retain](#hindsight-raw-retain-proposed).
 
 When 1b merges, this document's sections move to `[confirmed]`; [Slice 1a](#slice-1a) and [Slice 2a](#slice-2a) already are.

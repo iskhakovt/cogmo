@@ -12,7 +12,6 @@
 import { readFile } from "node:fs/promises";
 import { createClient, createConfig, HindsightClient, sdk } from "@vectorize-io/hindsight-client";
 import { asc, desc, eq, inArray } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 import { compactionPolicy } from "../agent/context.js";
@@ -59,7 +58,6 @@ const PICTURE_PATH = "./test/fixtures/images/cat-in-a-hat.jpg";
 
 const ONE_HOUR = { type: "ephemeral", ttl: "1h" };
 
-let connection: Awaited<ReturnType<typeof connect>>;
 let temporalWorker: FileWorker | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let recorder: WireRecorder;
@@ -85,8 +83,7 @@ beforeAll(async () => {
       fixturePath: "./test/fixtures/fal",
     }),
   });
-  const { inngest, functions, runInTx, agentStore, transportStore } = bootstrapped;
-  connection = await connect({ apps: [{ client: inngest, functions }] });
+  const { runInTx, agentStore, transportStore } = bootstrapped;
   temporalWorker = await startFileWorker(bootstrapped);
 
   userId = await createIsolatedUser(db);
@@ -115,7 +112,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (connection) await connection.close();
   await temporalWorker?.stop();
   await bootstrapped?.orchestration.temporal.close();
 });

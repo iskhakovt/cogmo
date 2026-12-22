@@ -29,10 +29,6 @@ export const coreMemoryUpdate = defineTool({
     "value without mentioning it, a finished project is removed, and no relative time words " +
     '("recently", "last month"). Anything else, including a family member\'s details and ' +
     "what used to be true: memory_retain.",
-  // Durable: a DB write (an upsert, or deleting a restricted class's override).
-  // The overwrite is idempotent, but exactly-once keeps replays from racing a
-  // concurrent same-key update from another turn with stale content.
-  durable: true,
   // Retry safe: rewriting a block with the same content converges.
   retry: "safe",
   schema: z.object({
@@ -90,10 +86,6 @@ export const coreMemoryRead = defineTool({
     "exist and what they hold. A heading or closing tag inside a block shows with a " +
     "backslash; core_memory_update removes the backslash, so a block copied from here saves " +
     "as it was.",
-  // Durable: re-executed on a later step boundary after a same-turn
-  // `core_memory_update`, a non-durable handler would record blocks the model
-  // never saw.
-  durable: true,
   // Retry safe: a read.
   retry: "safe",
   parallelSafe: true,

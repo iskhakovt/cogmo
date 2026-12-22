@@ -460,9 +460,15 @@ const ABANDONED: Ended = { kind: "abandoned" };
  */
 export async function runTurnBody<Skip extends string>(
   parts: TurnParts<Skip>,
-  args: { conversationId: string; carried: TurnCarry | null; limits: TurnLimits },
+  args: {
+    conversationId: string;
+    carried: TurnCarry | null;
+    limits: TurnLimits;
+    /** Given the run before its first step, for a source whose own query reads its phase. */
+    onStart?: (run: TurnRun) => void;
+  },
 ): Promise<TurnResult<Skip>> {
-  const { conversationId, carried, limits } = args;
+  const { conversationId, carried, limits, onStart } = args;
   const run: Run = {
     parts,
     conversationId,
@@ -483,6 +489,7 @@ export async function runTurnBody<Skip extends string>(
     return { pending, accepting };
   });
   handleControls(run);
+  onStart?.(run);
 
   let ended: Ended | { kind: "skipped"; reason: Skip };
   try {

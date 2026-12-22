@@ -4,12 +4,15 @@
  * settlement wake no admission consumed, fails `abandoned` each held turn
  * whose workflow is closed or unknown, and delivers each `owed` reply row a
  * closed turn workflow still owes, `failDelivery` once `deliverToSession`
- * runs out. The settlement scan runs first, so the wake an abandon records
- * meets the next run's scan, not this one's. Each scan returns at most
- * `TURN_RECONCILE_SCAN_LIMIT` rows, oldest first; the rest are the next
- * run's. Every write is a guarded transition, so a run that fails or overlaps
- * a lane report changes nothing twice. History holds ids, kinds and counts
- * only. The run's phase is readable through `turnReconcileStateQuery`. */
+ * runs out. An abandon that failed a pipeline's run sends the run's notice,
+ * best-effort: nothing answers a stage's prompt again. The settlement scan
+ * runs first, so the wake an abandon records meets the next run's scan, not
+ * this one's. Each scan returns at most `TURN_RECONCILE_SCAN_LIMIT` rows,
+ * oldest first; the rest are the next run's. Every write is a guarded
+ * transition, so a run that fails or overlaps a lane report changes nothing
+ * twice. History holds ids, kinds and counts only. The run's phase is readable
+ * through `turnReconcileStateQuery`.
+ */
 
 import { defineQuery, proxyActivities, setHandler } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
@@ -20,11 +23,12 @@ import {
   TURN_RECONCILE_OPTIONS,
 } from "./handle-message/activity-options.js";
 import type {
-  FailTurnVerdict,
   OwedDelivery,
   TurnActivities,
   TurnReconcileActivities,
 } from "./handle-message/turn-activities.js";
+import { notifyRun } from "./pipeline/end-stage.js";
+import type { StageRunFailed } from "./pipeline/fail-stage-turn.js";
 
 const reconcile = proxyActivities<TurnReconcileActivities>(TURN_RECONCILE_OPTIONS);
 
@@ -81,7 +85,15 @@ export async function turnReconcileWorkflow(_args: CronArgs): Promise<TurnReconc
   const { turns } = await reconcile.listStrandedTurns({ limit });
   for (const turn of turns) {
     const outcome = await reconcile.abandonTurn(turn);
-    if (outcome.ok && isFailed(outcome.value)) summary.abandoned += 1;
+    // The conversation is gone, and its turn with it.
+    if (!outcome.ok) continue;
+    summary.abandoned += await match(outcome.value)
+      .with({ kind: "failed" }, async ({ stageRun }) => {
+        await notifyStageRunFailed(stageRun);
+        return 1;
+      })
+      .with({ kind: P.union("armed", "no_turn", "settled", "superseded") }, async () => 0)
+      .exhaustive();
   }
 
   phase = { kind: "deliveries" };
@@ -96,11 +108,11 @@ export async function turnReconcileWorkflow(_args: CronArgs): Promise<TurnReconc
   return summary;
 }
 
-/** Whether the abandon's Fail failed the turn; any other verdict found it settled or written. */
-function isFailed(verdict: FailTurnVerdict): boolean {
-  return match(verdict)
-    .with({ kind: "failed" }, () => true)
-    .with({ kind: P.union("armed", "no_turn", "settled", "superseded") }, () => false)
+/** The notice of a run an abandon failed; none for a chat turn's, or for a run the abandon left. */
+async function notifyStageRunFailed(stageRun: StageRunFailed | null): Promise<void> {
+  await match(stageRun)
+    .with({ kind: "failed" }, ({ runId }) => notifyRun({ runId, notice: "failed" }))
+    .with({ kind: "left" }, null, async () => {})
     .exhaustive();
 }
 

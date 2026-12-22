@@ -231,7 +231,7 @@ scheduled_tasks (
   lateness        JSONB NOT NULL,                -- LatenessSchema, the fire's deadline policy (Fires → Lateness)
   last_dispatched_for TIMESTAMPTZ,               -- nullable: the highest slot dispatched (Fires)
   source          schedule_source NOT NULL,      -- pgEnum: 'agent' | 'wizard' | 'manual'
-  idempotency_key TEXT UNIQUE,                   -- caller-supplied deterministic-per-request token from the tool call's ToolCallContext; null for callers with no retry semantics (wizard, CLI), which Postgres's NULL-not-equal unique semantics let coexist. A duplicate schedule fires on every tick from then on, so this is the durable tool whose crash window matters most — see design/crash-recovery.md → Tool durability policy.
+  idempotency_key TEXT UNIQUE,                   -- caller-supplied deterministic-per-request token from the tool call's ToolCallContext; null for callers with no retry semantics (wizard, CLI), which Postgres's NULL-not-equal unique semantics let coexist. A duplicate schedule fires on every tick from then on, so this is the tool whose crash window matters most — see design/crash-recovery.md → Per-tool idempotency.
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
@@ -320,7 +320,7 @@ When a fire event lands, the fire function's admission dispatches the synthetic 
 
 **Routing for scheduled turns.** `RoutingContext.kind` is `'broadcast'` when any inbound in the turn's range is `source='scheduled'`. `DeliveryRouter.prepare()` skips source routing in this mode and delivers to every reachable session on the conversation — source routing would find nothing for a synthetic inbound with no originating session. The `receive: 'all'` overlay for private conversations still applies, so Web UI tabs watching the conversation receive the response too. `broadcast` is rejected on `isPrivate=false` conversations to prevent leaking proactive context into group threads; scheduled fires only target private conversations.
 
-**Authority for scheduled turns** `[proposed]`. `source='scheduled'` also limits what the turn's tools may do ([agents.md → Turn Authority](agents.md#turn-authority-proposed)). The limit comes from the turn's inbound rows, not from who created the task: a wizard or CLI task's fire reads content no more trusted than an agent-created one's.
+**Authority for scheduled turns** `[proposed]`. `source='scheduled'` also limits what the turn's tools may do ([agents.md → Turn Authority](agents.md#turn-authority-proposed)). The limit comes from the turn's `batch_source`, not from who created the task: a wizard or CLI task's fire reads content no more trusted than an agent-created one's.
 
 ### Fires `[confirmed]`
 

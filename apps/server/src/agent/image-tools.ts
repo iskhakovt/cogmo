@@ -446,10 +446,6 @@ export function createImageTools(deps: {
     defineTool({
       name: "generate_image",
       description: buildToolDescription(deps.models, anyImageInput, anyNegativePrompt),
-      // Durable: each call bills $0.02-$0.04 and uploads to AttachmentStore.
-      // On Inngest retry the cached JSON result (path + mediaType) replays,
-      // so we neither re-bill the provider nor produce duplicate uploads.
-      durable: true,
       // Retry safe: a second generation re-bills and leaves a stray object, never a second effect the model sees.
       retry: "safe",
       parallelSafe: true,

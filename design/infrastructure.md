@@ -47,7 +47,7 @@ All application-level credentials (LLM provider API keys, channel bot tokens, we
 ```sql
 secrets (
   id            UUID v7 PK,
-  name          TEXT NOT NULL UNIQUE,    -- 'anthropic_api_key', 'tavily_api_key'
+  name          TEXT NOT NULL UNIQUE,    -- 'llm_provider:anthropic', 'tavily_api_key'
   ciphertext    TEXT NOT NULL,           -- base64-encoded (Drizzle has no built-in bytea)
   nonce         TEXT NOT NULL,           -- base64-encoded, 12 bytes random per row
   description   TEXT,
@@ -57,6 +57,16 @@ secrets (
 ```
 
 Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention). Channel credentials use **secret references**: `channels.credentials` stores `{ tokenSecretName: "telegram_bot_token" }`, and the registry resolves the reference to the actual value at adapter startup. Adapters never see secret names — they receive resolved credentials transparently.
+
+**Secret names.** `src/secrets/names.ts` builds every name a provider's key is stored under, so no provider name an operator picks can reach another row:
+
+| Row | Written by | Read |
+|-|-|-|
+| `llm_provider:<name>` | `cogmo provider add`, both setup modes | By `llm_providers.secret_id`; `web_answer` also reads `llm_provider:openrouter` by name |
+| `image_provider:<name>` | `cogmo image-provider add`, the wizard | By `image_providers.secret_id` |
+| `fal_api_key` | Setup, `FAL_API_KEY` at boot, `cogmo image-provider add fal fal` | By name in the fal seed, then by the `fal` provider's `secret_id` |
+| `tavily_api_key` | Setup | By name at boot |
+| `openrouter_api_key`, other `<name>_api_key` | Nothing. Rows from before migration 0121 stay | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
 
 ### Encryption scheme
 
@@ -193,7 +203,7 @@ Before rolling back to a build older than migration `0084_transcript_head_epoch_
 
 ### Rolling back the Observer's turn cursor
 
-Migration `0121_drop_conversation_contradiction_marker` drops `steering_rules.contradicted_in_conversation_id`, which every build before it still writes, so going back past it takes a database restore, as going back past the [cutover](orchestration-temporal.md#cutover-proposed) does.
+Migration `0122_drop_conversation_contradiction_marker` drops `steering_rules.contradicted_in_conversation_id`, which every build before it still writes, so going back past it takes a database restore, as going back past the [cutover](orchestration-temporal.md#cutover-proposed) does.
 
 Before rolling back further, to a build older than migration `0081_turn_observations`, run `UPDATE steering_rules SET contradicted_in_turn_id = NULL;` against the database. The older build graduates a rule clearing only `contradicted_in_conversation_id`, so a rule still carrying a turn marker would fail `chk_steering_rules_lifecycle` on its graduation. What the rollback costs, and what rolling forward again re-applies, is in [observation.md](observation.md#slice-1a) → Failure modes, rows l and l′. Rolling back past `0094_observation_memories` needs no further step: the older build reads only corrections rows ([observation.md](observation.md#slice-2a) → Failure modes, row o).
 
