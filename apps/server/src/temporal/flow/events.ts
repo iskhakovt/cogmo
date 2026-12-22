@@ -6,7 +6,15 @@ import { z } from "zod";
 import * as definedEvents from "../../inngest/events.js";
 import { FAILURE_REASONS } from "./types.js";
 
-const FlowEventEnvelopeSchema = z.object({ name: z.string(), id: z.string(), data: z.unknown() });
+/** The event a report embeds, its data parsed by that event's own schema. */
+const FlowEventEnvelopeSchema = z
+  .object({ name: z.string(), id: z.string(), data: z.unknown() })
+  .transform(async (event, ctx) => {
+    const data = await parseEventData(event.name, event.data);
+    if (data.isOk()) return { ...event, data: data.value };
+    ctx.addIssue({ code: "custom", message: data.error });
+    return z.NEVER;
+  });
 
 const flowSchemas: Record<string, StandardSchemaV1> = {
   "flow/function.failed": z.object({

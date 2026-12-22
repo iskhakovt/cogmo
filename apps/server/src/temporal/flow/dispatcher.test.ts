@@ -305,6 +305,24 @@ describe("emit", () => {
     expect(client.start.mock.calls.map(([, options]) => options.args)).toEqual([[plain], [plain]]);
   });
 
+  it("forwards only the declared data of the event a failure report embeds", async () => {
+    const job: FlowEvent = { name: "coding/task/start", id: "e9", data: { taskId: "t" } };
+    const report = (event: unknown) =>
+      ({
+        name: "flow/function.failed",
+        id: "f9",
+        data: { functionId: "plain", jobId: "j", event, reason: "failed", failure: null },
+      }) as unknown as FlowEvent;
+    const undeclared = { ...job, data: { ...job.data, note: "Lives in Berlin" } };
+
+    expect((await dispatcher.startRun("plain", report(undeclared))).isOk()).toBe(true);
+
+    expect(expectDefined(client.start.mock.calls[0], "start")[1].args).toEqual([report(job)]);
+    expect((await dispatcher.check([report({ ...job, data: {} })]))._unsafeUnwrapErr()).toEqual(
+      expect.objectContaining({ kind: "invalid_event", event: "flow/function.failed" }),
+    );
+  });
+
   it("lets a transient client failure through for the caller's retry", async () => {
     client.signalWithStart.mockRejectedValue(new Error("unavailable"));
     await expect(dispatcher.emit([ready("c2")])).rejects.toThrow("unavailable");
