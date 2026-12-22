@@ -17,9 +17,10 @@ const EXEC_GROUPS_BYTES = 1024 * 1024;
  * read-only root. What a task can write is a tmpfs the supervisor empties
  * after it, and refuses to start without.
  *
- * tmpfs pages count against the container's memory, so the mounts together
- * take at most five eighths of it: a task that fills them gets `ENOSPC`
- * while the supervisor still has room to run.
+ * tmpfs pages count against the container's memory, so the mounts a task can
+ * write together hold at most five eighths of it. Past that a task gets
+ * `ENOSPC`, so files alone can't use up the memory. The rest is not reserved:
+ * the task's processes compete for it with the supervisor.
  */
 export function taskIsolation(
   memoryBytes: number,

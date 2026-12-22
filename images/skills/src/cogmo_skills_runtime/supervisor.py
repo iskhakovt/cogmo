@@ -225,9 +225,9 @@ def _wait_with_timeout(pid: int, timeout_s: float) -> int:
 
 
 def _kill_and_reap(pid: int) -> None:
-    """SIGKILL the child and wait for it. Bounded by `SIGKILL_GRACE_S`
-    in case the kernel is slow to deliver — we don't want the supervisor
-    parked forever on a kill that already happened.
+    """SIGKILL the child and wait up to `SIGKILL_GRACE_S` for it. A process
+    stuck in the kernel can outlast that, and is left: a caller that needs it
+    gone fails on its own check, the sweep after a task or the wipe's verdict.
     """
     try:
         os.kill(pid, signal.SIGKILL)
@@ -242,11 +242,6 @@ def _kill_and_reap(pid: int) -> None:
         if done_pid != 0:
             return
         time.sleep(0.01)
-    # Last-ditch blocking reap — kernel almost certainly delivered by now.
-    try:
-        os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
 
 
 def _exit_detail(status: int) -> str:

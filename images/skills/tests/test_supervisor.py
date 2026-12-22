@@ -104,6 +104,23 @@ class TestKillAndReap:
         time.sleep(0.05)
         _kill_and_reap(pid)
 
+    def test_gives_up_on_a_child_the_kernel_will_not_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pid = _fork_sleeper(60.0)
+        waitpid = os.waitpid
+        blocking: list[int] = []
+
+        def never_exits(target: int, options: int) -> tuple[int, int]:
+            if not options & os.WNOHANG:
+                blocking.append(target)
+            return 0, 0
+
+        with monkeypatch.context() as patched:
+            patched.setattr(supervisor, "SIGKILL_GRACE_S", 0.05)
+            patched.setattr(os, "waitpid", never_exits)
+            _kill_and_reap(pid)
+        waitpid(pid, 0)
+        assert blocking == []
+
 
 @_pidfd_required
 class TestSweepDescendants:
