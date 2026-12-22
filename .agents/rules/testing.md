@@ -89,9 +89,10 @@ Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace 
   scripted per id and every read filters by that id, use `describe.concurrent`:
   such a test mostly waits out a production retry delay or timeout. An async
   assertion there (`.rejects`, `.resolves`) takes `expect` from the test's
-  context, since the imported one can record it on another test. A suite with
-  a shared fault switch, model or worker restart stays sequential, and so does a
-  group that counts calls at once or fills the worker's activity slots.
+  context, since the imported one can record it on another test. Three kinds
+  stay sequential: a suite with a shared fault switch, model or worker restart,
+  a group that counts calls at once or fills the worker's activity slots, and
+  a test that must beat a timer of milliseconds.
 - **An activity with a durable write has a lost-result test:** it commits, its
   result is lost, and the retry repeats no effect and returns a verdict from
   which the workflow finishes what is still owed. At one attempt, the test is
