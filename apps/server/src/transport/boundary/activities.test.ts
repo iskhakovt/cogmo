@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { BoundaryResolvedData } from "../../inngest/events.js";
+import type { BoundaryResolvedData } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";

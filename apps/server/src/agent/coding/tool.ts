@@ -34,7 +34,7 @@ export const delegateCodingTool: ToolSpec = defineTool({
     "messages. Use when the task spans many files or needs running tests.",
   // Retry safe: a retry dedups on `coding_tasks.idempotency_key`.
   retry: "safe",
-  requires: "any_turn",
+  requires: "user_turn",
   schema: DelegateCodingInput,
   handler: async ({ goal, repo }, service, ctx) => {
     if (!service.coding) {

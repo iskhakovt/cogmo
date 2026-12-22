@@ -34,6 +34,24 @@ describe("SANDBOX_RUNTIME", () => {
   });
 });
 
+describe("leftover INNGEST_* settings", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("load whatever they hold, a key file that is gone included", async () => {
+    const { env } = await loadEnv({
+      INNGEST_BASE_URL: "not a url",
+      INNGEST_MODE: "neither",
+      INNGEST_EVENT_KEY_FILE: "/nonexistent/event-key",
+      INNGEST_SIGNING_KEY_FILE: "/nonexistent/signing-key",
+    }).loaded;
+
+    expect(Object.keys(env).filter((name) => name.startsWith("INNGEST_"))).toEqual([]);
+  });
+});
+
 describe("SANDBOX_BACKEND", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -98,12 +116,12 @@ describe("ServiceUrlSchema", () => {
   it.each([
     "http://hindsight:8888",
     "https://gateway.internal/hindsight/",
-    "http://inngest:8288/?tenant=a",
+    "http://hindsight:8888/?tenant=a",
   ])("accepts %s", (value) => {
     expect(ServiceUrlSchema.safeParse(value).success).toBe(true);
   });
 
-  it.each(["http://operator:s3cret@hindsight:8888", "http://operator@inngest:8288"])(
+  it.each(["http://operator:s3cret@hindsight:8888", "http://operator@hindsight:8888"])(
     "rejects %s without echoing it in the issue",
     (value) => {
       const result = ServiceUrlSchema.safeParse(value);

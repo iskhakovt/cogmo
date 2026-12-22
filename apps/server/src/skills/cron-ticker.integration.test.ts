@@ -39,7 +39,7 @@ describe("skillCronTickerWorkflow", () => {
 
     expect(await run.result).toEqual({ picked: 1 });
     expect(advance).toHaveBeenCalledTimes(1);
-    expect(flow.inngestSent).toEqual([]);
+    expect(flow.published).toEqual([]);
     await recordHistory(flow, "skill-cron-ticker", run.workflowId, null);
   });
 

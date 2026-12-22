@@ -482,6 +482,24 @@ describe("built-in tools", () => {
     });
   });
 
+  // The table of design/agents.md → Turn Authority.
+  it("only the tools that extend the agent's own work or write standing instructions need a user turn", async () => {
+    const restricted = (await builtInSpecs())
+      .filter((spec) => spec.requires === "user_turn")
+      .map((spec) => spec.name);
+
+    expect(restricted.toSorted()).toEqual([
+      "activate_pipeline",
+      "core_memory_update",
+      "define_pipeline",
+      "delegate_coding",
+      "register_skill",
+      "remove_task",
+      "schedule_task",
+      "start_pipeline",
+    ]);
+  });
+
   // `ToolCallContext.idempotencyKey` is digested from `normalizeInput`'s
   // output and recomputed from scratch in every invocation that runs the
   // handler — no in-process memo survives a replay. A schema with a dynamic

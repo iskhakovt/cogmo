@@ -5,13 +5,14 @@ import type { Database, Transactor } from "../../db/index.js";
 import type { Dispatcher } from "../../temporal/flow/dispatcher.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
+import { cutoverAt, rebuildAt } from "../../test/handovers.js";
 import { createTestDatabase } from "../../test/pglite.js";
 import { type AgentStore, DrizzleAgentStore } from "../store/index.js";
 import { messages } from "../store/schema.js";
 import { rearmIdleTimers } from "./rearm-idle-timers.js";
 
 const HOUR = 60 * 60 * 1000;
-const cutoverAt = new Date("2026-12-08T12:00:00Z");
+const at = new Date("2026-12-08T12:00:00Z");
 
 function setup(replies: ReadonlyArray<{ conversationId: string; messageId: string }>) {
   const agentStore = mock<Pick<AgentStore, "listConversationsAnsweredSince">>();
@@ -26,7 +27,7 @@ describe("rearmIdleTimers", () => {
   it("re-arms nothing and reads nothing when nothing was written before the row", async () => {
     const { deps, agentStore, dispatcher } = setup([]);
 
-    expect(await rearmIdleTimers(deps, { stop: null, cutoverAt })).toEqual(ok(0));
+    expect(await rearmIdleTimers(deps, cutoverAt(at, null))).toEqual(ok(0));
     expect(agentStore.listConversationsAnsweredSince).not.toHaveBeenCalled();
     expect(dispatcher.emit).not.toHaveBeenCalled();
   });
@@ -35,11 +36,11 @@ describe("rearmIdleTimers", () => {
     const { deps, agentStore } = setup([]);
     const stop = new Date("2026-12-08T11:30:00Z");
 
-    await rearmIdleTimers(deps, { stop, cutoverAt });
+    await rearmIdleTimers(deps, cutoverAt(at, stop));
 
     expect(agentStore.listConversationsAnsweredSince).toHaveBeenCalledWith(expect.anything(), {
       after: new Date("2026-12-08T10:30:00Z"),
-      before: cutoverAt,
+      before: at,
     });
   });
 
@@ -48,11 +49,11 @@ describe("rearmIdleTimers", () => {
     // 23.5 hours before the row: less the hour-long timeout, past the 24-hour cap.
     const stop = new Date("2026-12-07T12:30:00Z");
 
-    await rearmIdleTimers(deps, { stop, cutoverAt });
+    await rearmIdleTimers(deps, cutoverAt(at, stop));
 
     expect(agentStore.listConversationsAnsweredSince).toHaveBeenCalledWith(expect.anything(), {
       after: new Date("2026-12-07T12:00:00Z"),
-      before: cutoverAt,
+      before: at,
     });
   });
 
@@ -60,12 +61,23 @@ describe("rearmIdleTimers", () => {
     const { deps, agentStore } = setup([]);
     const stop = new Date("2026-12-06T12:00:00Z");
 
-    await rearmIdleTimers(deps, { stop, cutoverAt });
+    await rearmIdleTimers(deps, cutoverAt(at, stop));
 
     // The bound lies after the stop, and so after every row the stop bounds.
     expect(agentStore.listConversationsAnsweredSince).toHaveBeenCalledWith(expect.anything(), {
       after: new Date("2026-12-07T12:00:00Z"),
-      before: cutoverAt,
+      before: at,
+    });
+  });
+
+  it("reads the whole day before a rebuild, whenever the stop was", async () => {
+    const { deps, agentStore } = setup([]);
+
+    await rearmIdleTimers(deps, rebuildAt(at));
+
+    expect(agentStore.listConversationsAnsweredSince).toHaveBeenCalledWith(expect.anything(), {
+      after: new Date("2026-12-07T12:00:00Z"),
+      before: at,
     });
   });
 
@@ -76,7 +88,7 @@ describe("rearmIdleTimers", () => {
     ];
     const { deps, dispatcher } = setup(replies);
 
-    const result = await rearmIdleTimers(deps, { stop: cutoverAt, cutoverAt });
+    const result = await rearmIdleTimers(deps, cutoverAt(at, at));
 
     expect(result).toEqual(ok(2));
     expect(dispatcher.emit.mock.calls).toEqual([
@@ -104,8 +116,8 @@ describe("rearmIdleTimers", () => {
   it("emits the same events on a second run over the same rows", async () => {
     const { deps, dispatcher } = setup([{ conversationId: "conv-a", messageId: "msg-1" }]);
 
-    await rearmIdleTimers(deps, { stop: cutoverAt, cutoverAt });
-    await rearmIdleTimers(deps, { stop: cutoverAt, cutoverAt });
+    await rearmIdleTimers(deps, cutoverAt(at, at));
+    await rearmIdleTimers(deps, cutoverAt(at, at));
 
     const [first, second] = dispatcher.emit.mock.calls;
     expect(first).toEqual(second);
@@ -119,7 +131,7 @@ describe("rearmIdleTimers", () => {
     const refusal = { kind: "invalid_event" as const, event: "response/ready", issues: "bad" };
     dispatcher.emit.mockResolvedValueOnce(err(refusal));
 
-    expect(await rearmIdleTimers(deps, { stop: cutoverAt, cutoverAt })).toEqual(err(refusal));
+    expect(await rearmIdleTimers(deps, cutoverAt(at, at))).toEqual(err(refusal));
     expect(dispatcher.emit).toHaveBeenCalledTimes(1);
   });
 
@@ -170,14 +182,14 @@ describe("rearmIdleTimers", () => {
         reply(atBound, "019d0000-0000-7000-8000-0000000000e2", bound),
         reply(inside, "019d0000-0000-7000-8000-0000000000e3", new Date(bound.getTime() + 1)),
         // At the cutover row's time: outside the window, so it re-arms nothing.
-        reply(atCutover, "019d0000-0000-7000-8000-0000000000e4", cutoverAt),
+        reply(atCutover, "019d0000-0000-7000-8000-0000000000e4", at),
       ]);
       const dispatcher = mock<Pick<Dispatcher, "emit">>();
       dispatcher.emit.mockResolvedValue(ok(undefined));
       const deps = { runInTx: tx, agentStore: store, dispatcher, idleTimeoutMs: HOUR };
 
-      await rearmIdleTimers(deps, { stop, cutoverAt });
-      await rearmIdleTimers(deps, { stop, cutoverAt });
+      await rearmIdleTimers(deps, cutoverAt(at, stop));
+      await rearmIdleTimers(deps, cutoverAt(at, stop));
 
       const ids = dispatcher.emit.mock.calls.map(([events]) => events.map((event) => event.id));
       const once = [

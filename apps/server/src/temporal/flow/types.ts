@@ -3,7 +3,7 @@
  * this file, so it holds types and constants only.
  */
 
-import type { DefinedEvent } from "../../inngest/durable.js";
+import type { DefinedEvent } from "../event-publisher.js";
 
 /** Why a lane job failed, as `flow/function.failed` reports it. */
 export const FAILURE_REASONS = [

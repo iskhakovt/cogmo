@@ -1,9 +1,8 @@
 /** The schema of every event the dispatcher accepts: the project's events, and the flow layer's own. */
 
-import type { StandardSchemaV1 } from "inngest";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
-import * as definedEvents from "../../inngest/events.js";
+import * as definedEvents from "../events.js";
 import { FAILURE_REASONS } from "./types.js";
 
 /** The event a report embeds, its data parsed by that event's own schema. */
@@ -16,7 +15,7 @@ const FlowEventEnvelopeSchema = z
     return z.NEVER;
   });
 
-const flowSchemas: Record<string, StandardSchemaV1> = {
+const flowSchemas: Record<string, z.ZodType> = {
   "flow/function.failed": z.object({
     functionId: z.string(),
     jobId: z.string(),
@@ -28,23 +27,21 @@ const flowSchemas: Record<string, StandardSchemaV1> = {
   "flow/cron.tick": z.object({ functionId: z.string(), scheduledTime: z.iso.datetime() }),
 };
 
-function isEventType(value: unknown): value is { name: string; schema: StandardSchemaV1 } {
+function isEventType(value: unknown): value is { name: string; schema: z.ZodType } {
   return (
     typeof value === "object" &&
     value !== null &&
     "name" in value &&
     typeof value.name === "string" &&
     "schema" in value &&
-    typeof value.schema === "object" &&
-    value.schema !== null &&
-    "~standard" in value.schema
+    value.schema instanceof z.ZodType
   );
 }
 
-const schemas = new Map<string, StandardSchemaV1>([
+const schemas = new Map<string, z.ZodType>([
   ...Object.values<unknown>(definedEvents)
     .filter(isEventType)
-    .map((type): [string, StandardSchemaV1] => [type.name, type.schema]),
+    .map((type): [string, z.ZodType] => [type.name, type.schema]),
   ...Object.entries(flowSchemas),
 ]);
 
@@ -58,7 +55,7 @@ export async function parseEventData(
 ): Promise<Result<unknown, string>> {
   const schema = schemas.get(name);
   if (schema === undefined) return err(`no event named ${name}`);
-  const result = await schema["~standard"].validate(data);
-  if (result.issues === undefined) return ok(result.value);
-  return err(result.issues.map((issue) => issue.message).join("; "));
+  const result = await schema.safeParseAsync(data);
+  if (result.success) return ok(result.data);
+  return err(result.error.issues.map((issue) => issue.message).join("; "));
 }

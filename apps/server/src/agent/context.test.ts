@@ -21,7 +21,6 @@ import {
   summarizationRequest,
   truncationMarker,
   truncations,
-  uncappedCompactionPolicy,
 } from "./context.js";
 
 /** `compactionPolicy(1000).clearToolResults`. */
@@ -264,15 +263,6 @@ describe("compactMessages", () => {
       expect(past.result.event?.strategies).toEqual(["summarize", "truncate"]);
     });
 
-    it("summarizes past 80% of the full budget on the uncapped policy", async () => {
-      const uncapped = uncappedCompactionPolicy(MILLION_WINDOW_BUDGET);
-      const at = await compactWithCounts([689_600], uncapped);
-      expect(at.summarize).not.toHaveBeenCalled();
-
-      const past = await compactWithCounts([689_601, 100_000], uncapped);
-      expect(past.result.event?.strategies).toEqual(["summarize"]);
-    });
-
     it("counts up to the full budget", async () => {
       const { countTokens } = await compactWithCounts([100_000], capped);
       expect(countTokens).toHaveBeenCalledWith(
@@ -281,12 +271,8 @@ describe("compactMessages", () => {
     });
   });
 
-  // Locks the contract documented on `ContextManagerDeps.summarize`. The
-  // hardcoded `summarize-prefix-outcome` step ID in `handle-message/compact-turn.ts` depends on
-  // this — Inngest throws on duplicate step IDs, so a future change that
-  // calls `summarize` twice (e.g., segmented summarization) would surface
-  // only at runtime under specific conversation lengths. This test catches
-  // it at unit-test time.
+  // `ContextManagerDeps.summarize`'s contract: each call bills a model request
+  // and stores one summary.
   it("calls summarize at most once even when both rewriting strategies fire", async () => {
     const messages: Message[] = [];
     for (let i = 0; i < 8; i++) {
@@ -1389,17 +1375,6 @@ describe("compactionPolicy", () => {
       summarizeAboveTokens: 360_000,
       truncateAboveTokens: 818_900,
       skipCountingBelowTokens: 225_000,
-    });
-  });
-});
-
-describe("uncappedCompactionPolicy", () => {
-  it("takes every fraction of the full budget", () => {
-    expect(uncappedCompactionPolicy(MILLION_WINDOW_BUDGET)).toEqual({
-      clearToolResults: { triggerTokens: 517_200, keep: 5, clearAtLeastTokens: 86_200 },
-      summarizeAboveTokens: 689_600,
-      truncateAboveTokens: 818_900,
-      skipCountingBelowTokens: 431_000,
     });
   });
 });

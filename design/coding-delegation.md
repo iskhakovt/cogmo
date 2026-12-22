@@ -194,7 +194,7 @@ Wiring this into `DefaultPromptSource` is P2 — P1 prompts are hardcoded templa
 ```sql
 -- Enumerated types (Drizzle pgEnum in the store schema)
 CREATE TYPE coding_backend AS ENUM ('claude', 'codex');
-CREATE TYPE coding_trigger_source AS ENUM ('user', 'evolution', 'signal_pipeline');  -- [proposed] + 'skill_draft' (skills.md → Skill lifecycle)
+CREATE TYPE coding_trigger_source AS ENUM ('user', 'evolution', 'signal_pipeline');  -- [proposed] + 'skill_draft' (Draft tasks)
 -- Naming convention: `awaiting_X` = waiting on a human gate;
 -- `pending_X` = automatic transient (queued for the orchestrator, no human in the loop).
 CREATE TYPE coding_task_status AS ENUM (
@@ -842,7 +842,7 @@ The Telegram adapter's `act` keeps one subscriber per task and chat: a second `f
 
 ### Cutover re-arm
 
-Each orchestrator's PR adds the re-arm rows of the statuses it moves ([temporal.md](../.agents/rules/temporal.md) → On the train), in `agent/cutover/rearm-coding-tasks.ts` over `CodingStore.listTasksForCutover` (rows created before the cutover row), after the gate re-arm. The re-arm runs before the adapters start, so it acts on a channel only through a workflow the worker runs later. A parked task first gets the cleanup its Inngest predecessor ran after its hand-off. Every item uses its normal path's id, so a re-run lands once; the claims, conditional on status and pass, make each trigger safe. A failure write records `task-failed-<taskId>` owed, which the relay sends once the cutover is `done`.
+Each orchestrator's PR adds the re-arm rows of the statuses it moves ([temporal.md](../.agents/rules/temporal.md) → On the train), in `agent/cutover/rearm-coding-tasks.ts` over `CodingStore.listTasksForCutover` (rows created before the cutover row), after the gate re-arm. The re-arm runs before the adapters start, so it acts on a channel only through a workflow the worker runs later. A parked task first gets the cleanup its Inngest predecessor ran after its hand-off. Every item uses its normal path's id, so a re-run lands once; the claims, conditional on status and pass, make each trigger safe. A failure write records `task-failed-<taskId>` owed, which the relay sends once the cutover is `done`. The steps run behind the handover's [fence](temporal-rebuild.md#the-steps): each transaction, dispatch, kill, container, network or volume removal and askpass release first checks that its row is still `rearming`. `deleteByTaskId` takes the fence and passes it to every step of the teardown, so a boot another has overtaken stops at its next effect. Residual: the one effect already past its check runs, and can take one object, or the askpass dir, of a run the other boot started.
 
 | Status at the cutover | Re-arm | PR |
 |-|-|-|
@@ -1008,7 +1008,7 @@ The lockfile compile is not among them. The toolchain pins `python-version`, `ge
 
 The pre-submit runs register's own checks as a dry run on the task's pushed tip, before the PR opens, and hands a refusal to a fresh execute session for a fix pass, at most twice per task. The checks are register's code, run on the commit register will read, so they match register by construction. Nothing is delivered into the sandbox: the CLI receives the findings as prompt text.
 
-It applies to the repo named `skills`, which runs on the built-in sandbox. Once `coding_repos.connector_id` lands ([connectors.md](connectors.md)), `chk_coding_repos_skills_on_sandbox` (`name <> 'skills' OR connector_id IS NULL`) keeps that row off a connector, and its tasks copy the null. No other repo's verify run changes.
+It applies to the repo named `skills`, which runs on the built-in sandbox. Once `coding_repos.connector_id` lands ([connectors.md](connectors.md)), `chk_coding_repos_skills_on_sandbox` (`name <> 'skills' OR connector_id IS NULL`) keeps that row off a connector, and its tasks copy the null. No other repo's verify run changes (`[proposed]`: [Tests without credentials](#tests-without-credentials-proposed) changes every repo's).
 
 **Alternatives.** A copy of register's checks shipped into the sandbox drifts from register: every check register adds must ship again, and the server-side checks need the server's code; a trial copy kept missing checks register makes (its path rules, a deleted skill, a stale lockfile). An endpoint the CLI calls from inside its loop needs a route from the sandbox to Cogmo, and a credential for it in a session that runs the repo's code. Resuming the same CLI session ties the fix to the session file on the task's home volume. A fresh execute session, seeded with the goal, the approved plan and the findings, needs none of that: the branch carries the work, and the size gate keeps a skill small enough for a fresh session to read.
 
@@ -1150,7 +1150,7 @@ Every run reaps its own sandbox: execute at its hand-off, verify in `releaseVeri
 | The verify run dies after `handBackForFix` commits, before it returns | `executing` under the fix pass | the lane's report fails a task only under the dead run's token, which the fix pass's claim replaced, so it leaves the task alone |
 | A trigger from an earlier pass, redelivered or replayed | unchanged | its claim matches the pass and loses, before any failure machinery |
 | `releaseVerifySandbox` fails to remove the sandbox | unchanged: `verifying`, and the run goes on | the failure is logged; the fix pass's `createTaskSandbox`, or the reaper, removes the container by the task's label, and the create refuses until it is gone |
-| A fix pass breaks the suite | `failed: verify_failed`, announced | `runVerify` keeps the no-retry rule |
+| A fix pass breaks the suite | `failed: verify_failed`, announced | `runVerify` keeps the no-retry rule (`[proposed]`: a failed suite gets a fix pass, [Tests without credentials](#tests-without-credentials-proposed)) |
 | A fix pass leaves more or other findings, edits outside the skill (`owned_paths`), or deletes it (`nothing_to_register`) | `pending_fix` again, or `failed: presubmit_refused` with the last findings | each is a finding of the next dry run, and the cap ends the loop |
 | A fix pass changes nothing | `failed: presubmit_refused` | the refused verdict an earlier pass stored has the same tip sha and release, so `runPresubmit` decides `fail` from it, writes nothing, and no pass repeats it. Under a new release the tip gets a fresh dry run |
 | A fix pass amends or rebases commits already pushed | `failed: branch_conflict`, announced | no push forces; the `fix` prompt says to commit on top |
@@ -1196,6 +1196,60 @@ An `unavailable` verdict judged nothing.
 
 That is 1.11k to 1.32k production lines. Tests run two to three times that: replay tests on both orchestrators, PGlite tests of the guards and CHECKs, a migration test, and a test that a tip the dry run passes registers. The skill-authoring e2e dry-runs the commit its task container pushes ([testing.md](testing.md#skill-authoring-integration-confirmed) → What runs and what replays). Slice 3 holds together, since a `pending_fix` with no claimant strands the task; `cogmo coding cancel` is the owner's way out, as for a task stuck at `pending_verify`. Nothing here is new infrastructure.
 
+## Draft tasks `[proposed]`
+
+A skill draft authors each attempt through a coding task of its own ([skills.md → The coding task](skills.md#the-coding-task)). The draft's workflow starts the task and reads its row until it is terminal, so the coding workflows, their events and their cancel stay as they are. What this module adds (todo.md → Skills autonomy S9, which designs each with its CHECKs and failure rows before building):
+
+| Addition | Why |
+|-|-|
+| `skill_draft` in `coding_trigger_source`, the draft's id in `trigger_ref` | The plan run clears its own gate ([Plan gate](#plan-gate-confirmed)); the re-arm and the rebuild treat the task as `evolution`'s |
+| Admission that takes the caller's transaction | The task, its owed `coding/task/start` and the draft's attempt row commit together, so neither exists without the other. A refusal is a value: the draft retries it every five minutes |
+| `baseRef` on the task | An attempt starts from the previous attempt's tip with local `main` merged in on the host and pushed with the task, in a fresh session seeded with the findings |
+| `closeTaskPr(taskId)`, idempotent | The draft closes the PR of an attempt it superseded |
+| The auto-register and the failure announcer skip a `skill_draft` task | The draft registers and reports its own attempts |
+| [Tests without credentials](#tests-without-credentials-proposed), a prerequisite | A draft's code is written from a spec nobody reads as code, so it must never run beside a credential |
+
+Not added: draft ids in `coding/task/*` events, since the draft reads the row and a Cancel emits none; and a per-source quota, failure backoff or priority ([Admission & Rate Limiting](#admission--rate-limiting-proposed)), since a draft starts from a user turn and its rounds and attempts bound it.
+
+A draft's Abandon cancels its task through `cancelTaskIfActive` in the Abandon's transaction, and a task not terminal 8 h after its insert is cancelled the same way by the draft.
+
+## Tests without credentials `[proposed]`
+
+The verify container runs the repo's suite and then Cogmo's commit and push, so the suite runs holding the Claude token (container environment), the git identity's PAT and the signing key (the askpass mount), on the sandbox's network with the task's Docker socket. The author's session holds the Claude token and runs what it wrote: the prompt asks it to run the verify command. A coding task's tests are code the task just wrote, and for a skill draft nobody reads that code before it runs. Skill drafting is not enabled until this section is built (todo.md → Skills autonomy).
+
+**The rule.** Verify runs code a task wrote only in a session that holds no credential and cannot write what a later session with one will read, and the session that holds the push identity runs no code from the worktree. On a repo whose author runs no code, the skills repo, no session holding the Claude token runs any either. On every other repo the author keeps its shell, so what it runs there runs beside the Claude token, as today: a residual.
+
+| Session | Runs | Holds | Mounts | Network |
+|-|-|-|-|-|
+| Author (plan, execute, fix) | the CLI | the Claude token | the worktree, the task's home | the sandbox's |
+| Stage | the repo's install command, when it has one; Cogmo's staging commit and checkout | nothing | the worktree, a scratch volume | the sandbox's |
+| Suite | the repo's verify command | nothing: no token in its environment, no askpass mount | the scratch volume and a home of its own, never the worktree | none for a repo with an install command, else the sandbox's; no Docker socket in the first case |
+| Publish | Cogmo's git commands, in a repository it created | the PAT and the signing key | the worktree, read-only | the sandbox's |
+
+**Order.** Verify runs the stage session (`stageTree`), the suite session (`runVerify`), the publish session (`publishTree`), each released before the next, then the pre-submit and the PR as today.
+
+- **`stageTree`** runs the install command, then `git add -A` and an unsigned commit with hooks off (`core.hooksPath=/dev/null`), and returns the commit's sha. It then checks that sha out into the scratch volume, in a clone carrying none of the worktree's git config. A filter or attribute the task wrote cannot make the files the suite reads differ from the tree that is published.
+- **`runVerify`** runs the suite in that checkout. Nothing it writes reaches the worktree a later author session opens, or the repository `publishTree` reads.
+- **`publishTree`** never runs git inside the worktree's repository, whose config and hooks the task could write. In a scratch repository of its own it fetches the staged sha from the worktree, checks that what arrived is that sha, writes the signed commit over the same tree, its parent the task's last published commit or else the base, and pushes it, so each push descends from the one before whatever history the worktree holds: the failure salvage's path, with its fetch hardening.
+- **A failed suite gets a fix pass.** `runVerify`'s failure hands the task back to a fresh execute session with the suite's output tail as findings, through `pending_fix`; a suite failure and a pre-submit refusal share `presubmit_fix_passes` and its cap of two. Past the cap the task fails `verify_failed` or `verify_timed_out` as today. `pending_fix` today requires a refused pre-submit verdict (`chk_coding_tasks_fix_owed`) and holds no suite output.
+
+**A repo whose author runs no code.** Two `coding_repos` settings, both set for the skills repo:
+
+| Column | Effect |
+|-|-|
+| `author_runs_code BOOLEAN NOT NULL` | `false`: every author session is started with `--tools "Read,Edit,Write,Grep,Glob"`, `--setting-sources user` and `--strict-mcp-config`, so it has no shell and loads no hook, setting or MCP server from the worktree; its file tools are confined to the worktree by permission rules, so it cannot write the CLI's own settings in its home; the prompt drops the instruction to run the verify command. The author learns a test's result from a fix pass |
+| `verify_install_command TEXT`, nullable: null leaves the suite on the sandbox's network | set: the stage session runs it, into the scratch volume, and the suite session is created with no network and no Docker socket |
+
+For the skills repo the install command syncs the locked toolchain, writes `requirements.lock` for a skill whose dependencies changed, with register's compile command, since an author without a shell cannot, and fetches every changed skill's locked dependencies. Compile and fetch take wheels only (`--only-binary :all:`), so no package's build code runs, with the same flags at register, which makes that todo.md entry part of this slice. Its tests then run with no credential, no network and no Docker socket, whoever asked for them.
+
+**Scope.** The three sessions and the fix pass apply to every repo, since no repo's suite needs the token or the push identity and one commit path is simpler than two; `author_runs_code = false` and the install command to the skills repo only, since coding on any other repo needs a shell and its owner reads the PR. **Cost:** two more container starts per verify; on the skills repo a failing test costs a fix pass, a fresh session of minutes and tokens, where the author's own loop would have run it in seconds, and two such passes are all a task gets.
+
+**Residuals.** The stage session, and the suite of a repo with no install command, can read the task's files and reach whatever the sandbox's network reaches, as an author with a shell can; the egress proxy narrows that for the skills repo ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)).
+
+**Test.** An integration test plants a marker token in the author's environment and marker files in the askpass directory and the task's home volume, and runs a task whose test file, run by `runVerify` in the suite session, searches its environment, `/proc` and its mounts for them and, on a repo with an install command, tries the network and the Docker socket: it finds none, on a repo of either setting. A second task's suite plants a settings file and a hook in its checkout and its home and tries the worktree's path, which it does not have; the fix pass that follows runs neither. A unit test pins the author's flags per setting.
+
+**Design owed before code** ([state-machines.md](../.agents/rules/state-machines.md)): the verify transition rows for a failed suite, with `chk_coding_tasks_fix_owed` and the verify-output CHECK changed and a column for the suite's findings; failure reasons and failure-mode rows for the install command, `stageTree`, a crash in the suite session or between two sessions, and a `publishTree` that pushes and loses its result; the published commit's lineage on the row, and teardown's `needs_push` read against it, since the worktree's HEAD is never the pushed commit; the scratch volume's identity, its cleanup and a fresh checkout when `runVerify` retries; the activities' budgets; and the backfill, `author_runs_code = true` and a null install command for every existing row but `skills`.
+
 ## Autonomy Gates `[proposed]`
 
 Two gates remain: plan approval (human reviews + approves the plan before execute) and merge (human reviews + merges the PR). The execute phase runs unattended inside the sandbox container — there is no per-tool-call runtime permission gate.
@@ -1209,7 +1263,7 @@ Gating depends on `trigger_source`:
 - **`user`** — Plan posted to Telegram with inline keyboard: **Approve**, **Revise** (cancels the task and asks the user to describe what should change; the agent's next turn issues a fresh `delegate_coding`), **Cancel**. No edits happen until approved. Approval writes `plan_approved_at` and records `coding/task/plan-approved` owed in the same transaction, which triggers the execute orchestrator. Identity check: `callback.from.id` resolves via `transportStore.resolveUser` to a Cogmo `userId` and must match the conversation owner — another allowlisted user in the same chat gets `identity_rejected`, and a stranger's tap never reaches the handler ([transport/identity.md](transport/identity.md) → Allowlist enforcement).
 - **`evolution` / `signal_pipeline`** — No interactive gate exists: there is no conversation to render a keyboard into and nobody to tap it. The plan run therefore clears the gate itself on the same code path as per-profile auto-approve — `parkPlan`'s transaction stamps `plan_approved_at` (`approvePlanIfPending`) and records `coding/task/plan-approved` owed — and the task parks at `awaiting_approval` for the microseconds until `coding-task-execute` claims it. The PR merge gate remains the single human checkpoint. `plan_approved_at` records when the gate cleared, not that a human cleared it; `trigger_source` is what distinguishes the two.
 
-- **`skill_draft`** `[proposed]` — the user already approved the skill's spec card ([skills.md → Spec phase](skills.md#spec-phase)), so the plan run clears the gate as for `evolution`.
+- **`skill_draft`** `[proposed]` — the owner already approved the skill's spec card or tapped Repair, or a panel reviews the edit ([skills.md → Two taps](skills.md#two-taps)), so the plan run clears the gate as for `evolution`.
 
 This keeps automated self-improvement flows non-blocking while preserving a human veto where it matters — at PR review. An automated task that produces a bad plan wastes its own tokens and parks a PR; it cannot modify the system without the human reviewer.
 
@@ -1256,7 +1310,7 @@ No deny list, no auto-approve, no decision log, no Telegram inline keyboard, no 
 
 ### Merge gate `[confirmed]`
 
-The final artifact is a **ready-for-review PR**. Cogmo never pushes to `main` and never merges — the merge is the human-approval gate. The skills repo is the exception: its PR is a record, and register advances `main` once the draft's reviewers pass ([skills.md → Authoring pipeline](skills.md#authoring-pipeline-proposed)). The PR opens ready rather than as a draft: creation is already gated on the verify step passing, the sole reviewer is the user, and the draft state would only add a manual "ready for review" click (and suppress review-request notifications and some CI configurations) without guarding anything the merge gate doesn't. The user reviews the diff in GitHub Mobile (or desktop) using their normal review flow — branch protection, required checks, and reviewers apply.
+The final artifact is a **ready-for-review PR**. Cogmo never pushes to `main` and never merges — the merge is the human-approval gate. The skills repo is the exception: its PR is a record, and register advances `main` once the draft's reviewers pass or its owner approves the deploy ([skills.md → Authoring pipeline](skills.md#authoring-pipeline-proposed)). The PR opens ready rather than as a draft: creation is already gated on the verify step passing, the sole reviewer is the user, and the draft state would only add a manual "ready for review" click (and suppress review-request notifications and some CI configurations) without guarding anything the merge gate doesn't. The user reviews the diff in GitHub Mobile (or desktop) using their normal review flow — branch protection, required checks, and reviewers apply.
 
 ## Git Identity `[confirmed]`
 

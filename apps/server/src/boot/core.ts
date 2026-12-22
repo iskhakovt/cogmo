@@ -23,7 +23,7 @@ import { createObjectStorage } from "./storage.js";
 import { createStores } from "./stores.js";
 
 /**
- * Constructs no sandbox, registers no Inngest functions, starts no background
+ * Constructs no sandbox, registers no functions, starts no background
  * work — concurrent invocations with `cogmo serve` can't reap each other's
  * sandboxes, which is the specific race this stage was carved out to prevent.
  * Migrations and the skills-repo bootstrap run under the bootstrap lock

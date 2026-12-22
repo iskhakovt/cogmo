@@ -6,7 +6,7 @@
  */
 
 import type { Transaction } from "../../db/index.js";
-import { buildCodingTaskStartEvent } from "../../inngest/events.js";
+import { buildCodingTaskStartEvent } from "../../temporal/events.js";
 import {
   type OwedEventRefusal,
   type OwedEventStore,

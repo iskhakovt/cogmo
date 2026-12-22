@@ -1,7 +1,6 @@
 import { PassThrough } from "node:stream";
 import { err, ok, type Result } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildCodingTaskVerifyCompleteEvent } from "../../inngest/events.js";
 import {
   ExecError,
   type ExecExit,
@@ -10,6 +9,10 @@ import {
   type ExecStreamingHandle,
   execFailureError,
 } from "../../sandbox/index.js";
+import {
+  buildCodingTaskVerifyCompleteEvent,
+  codingTaskVerifyComplete,
+} from "../../temporal/events.js";
 import { expectOk } from "../../test/assertions.js";
 import {
   fakeExecHandle,
@@ -328,17 +331,16 @@ describe("runVerifyStreaming", () => {
       });
       expect(Number.isInteger(result.durationMs)).toBe(true);
       expect(result.durationMs).toBeGreaterThanOrEqual(0);
-      await expect(
-        buildCodingTaskVerifyCompleteEvent(
-          {
-            taskId: "task-1",
-            ok: result.ok,
-            exitCode: result.exitCode,
-            durationMs: result.durationMs,
-          },
-          0,
-        ).validate(),
-      ).resolves.toBeUndefined();
+      const event = buildCodingTaskVerifyCompleteEvent(
+        {
+          taskId: "task-1",
+          ok: result.ok,
+          exitCode: result.exitCode,
+          durationMs: result.durationMs,
+        },
+        0,
+      );
+      expect(codingTaskVerifyComplete.schema.safeParse(event.data).success).toBe(true);
     } finally {
       wallClock.mockRestore();
     }

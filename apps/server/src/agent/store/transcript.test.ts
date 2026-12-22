@@ -258,7 +258,7 @@ describe("DrizzleTranscriptStore", () => {
     // `z.unknown()`) and reaches JSON.stringify, which escapes it as `\udXXX`
     // — a form Postgres rejects with 22P02. The turn's tool side effects have
     // already run by then, so the rejection repeats identically on every
-    // Inngest retry.
+    // retry.
     it("insertMessages persists tool_use input carrying a lone surrogate", async () => {
       const { conversationId, stamp } = await seedConversation(tx);
 

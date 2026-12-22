@@ -1,9 +1,9 @@
 /**
  * The agent loop's decisions as pure functions over plain data: no I/O, no
- * clock, no randomness. `runStreamingAgentLoop` holds a {@link LoopControl}
- * and advances it through {@link decideIteration} and {@link closeIteration};
- * {@link replayLoopControl} rebuilds the same state from the turn's stored
- * iterations and tool results (design/turn-workflow.md → Activities).
+ * clock, no randomness. {@link decideIteration} and
+ * {@link closeIteration} advance a {@link LoopControl}, and
+ * {@link replayLoopControl} rebuilds one from the turn's stored iterations and
+ * tool results (design/turn-workflow.md → Activities).
  */
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -38,7 +38,7 @@ import type {
   TurnToolResult,
 } from "../store/turn-iterations.js";
 import { DEFAULT_INVOCATION_BUDGET, type ToolRegistry } from "../tools.js";
-import { isDivergingTransformation, type SentRequest } from "../transcript-head.js";
+import { isDivergingTransformation, type RequestHead } from "../transcript-head.js";
 
 /** Where the loop looks a call's spec up: the registry it dispatches on. */
 type ToolLookup = Pick<ToolRegistry, "get">;
@@ -69,7 +69,7 @@ export interface LoopControl {
   budgets: Readonly<RepairBudgets>;
   classD: ClassDState;
   streamed: StreamedLedger;
-  sent: ReadonlyArray<SentRequest>;
+  sent: ReadonlyArray<RequestHead>;
   diverged: boolean;
 }
 
@@ -86,7 +86,7 @@ export function initialLoopControl(): LoopControl {
 
 /** What a request that reached the provider adds: its head, its reported transformations, what it streamed. */
 interface SentIteration {
-  head: SentRequest;
+  head: RequestHead;
   transformations: ReadonlyArray<InputTransformation>;
   emitted: StreamedLedger;
 }
@@ -368,8 +368,6 @@ type ClosedToolResult = Exclude<TurnToolResult, { status: "started" }>;
 /**
  * A stored tool result, as {@link replayLoopControl} reads it: a row of
  * `turn_tool_results` past `started`.
- *
- * @public Built from `turn_tool_results` rows by the turn's use cases, build step 4.
  */
 export type ReplayedToolResult =
   | Pick<Extract<ClosedToolResult, { status: "settled" }>, "position" | "status" | "outcome">
@@ -381,8 +379,6 @@ export type ReplayedToolResult =
 /**
  * What the model reads for a call no attempt settled: the effect may or may
  * not have happened.
- *
- * @public Read by the turn's use cases, build step 4.
  */
 export const UNKNOWN_TOOL_RESULT =
   "Error: the call was interrupted before its result was recorded. It may or may not have taken effect; check before repeating it.";
@@ -391,8 +387,6 @@ export const UNKNOWN_TOOL_RESULT =
  * The `tool_result` block a stored tool result stands for, as the loop
  * appended it: a handler's content, a rejection or a throw as `Error: …`, an
  * intercepted position's content.
- *
- * @public Read by the turn's use cases, build step 4.
  */
 export function toolResultBlock(toolUseId: string, row: ReplayedToolResult): ToolResultBlock {
   return match(row)
@@ -432,8 +426,6 @@ export function toolResultBlock(toolUseId: string, row: ReplayedToolResult): Too
 /**
  * The loop's control state after the stored iterations, and the messages it
  * appended to the transcript over them.
- *
- * @public Returned by {@link replayLoopControl}.
  */
 export interface LoopReplay {
   control: LoopControl;
@@ -457,9 +449,9 @@ export interface LoopReplay {
  * Class D ending follows the stored status, not that recount: an iteration an
  * interrupt closed `completed` keeps its pair.
  *
- * @public Called by `llmIteration` and `completeIteration` over iterations
+ * Called by `llmIteration` and `completeIteration` over iterations
  * `1..n-1`, and by `persistTurn` over the turn's iterations up to its last
- * `completed` or stuck-loop one, build step 4.
+ * `completed` or stuck-loop one.
  */
 export function replayLoopControl(
   iterations: ReadonlyArray<TurnIterationWithResults>,

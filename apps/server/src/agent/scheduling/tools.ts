@@ -145,7 +145,7 @@ export const scheduleTask = defineTool({
     "Tell the user this if a reminder time is at risk of being offline.",
   // Retry safe: a retry dedups on `scheduled_tasks.idempotency_key`.
   retry: "safe",
-  requires: "any_turn",
+  requires: "user_turn",
   schema: scheduleTaskSchema,
   handler: async (input, service, ctx) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);
@@ -222,7 +222,7 @@ export const removeTask = defineTool({
     "belongs to another user.",
   // Retry safe: removing the same task converges.
   retry: "safe",
-  requires: "any_turn",
+  requires: "user_turn",
   schema: removeTaskSchema,
   handler: async (input, service) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);

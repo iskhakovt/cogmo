@@ -1,9 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
-import type { StreamEvent } from "../llm/types.js";
 import { logger } from "../logger.js";
-import { describeError } from "../util/describe-error.js";
 import { loggableError } from "../util/loggable-error.js";
 import type {
   OutboundDocument,
@@ -19,16 +17,8 @@ import {
   type StreamClosed,
   type StreamEnding,
 } from "./fenced-streams.js";
-import { isReplyContent } from "./reply-content.js";
 import type { Session, TransportStore } from "./store/index.js";
-import {
-  type Adapter,
-  type DeliveryContext,
-  isStreamingAdapter,
-  type StreamHandle,
-  type StreamingAdapter,
-  type StreamOpts,
-} from "./types.js";
+import type { Adapter, DeliveryContext, StreamingAdapter, StreamOpts } from "./types.js";
 
 /**
  * How a turn's primary target sessions are picked. `reply` is source routing:
@@ -94,98 +84,14 @@ export interface NothingToSend {
 /** Why `sendToSession` sent nothing. */
 export type SendRefusal = SessionRefused | NothingToSend;
 
-/** Whether a stream carried the reply to one of its sessions. */
-export interface StreamCoverage {
-  sessionId: string;
-  /**
-   * The session's handle received content in this process, and replaced no
-   * earlier handle of the run: positive evidence the session saw the reply as
-   * it streamed. A handle opened after the iterations ran elsewhere, or after
-   * an earlier one failed, carries nothing.
-   */
-  carried: boolean;
-  /** The generated media the session's stream delivered, as its handle reports them. */
-  mediaSent: ReadonlyArray<string>;
-}
-
-/** A stream target a fan-out could not reach. */
-export interface StreamFailure {
-  sessionId: string;
-  reason: string;
-}
-
-/** The stream targets a fan-out could not reach, each with its reason. */
-export interface StreamDeliveryError {
-  readonly failures: ReadonlyArray<StreamFailure>;
-}
-
 /**
- * Handle to an in-progress delivery — fans out to both streaming and batch targets.
- *
- * The orchestrator calls push() during streaming, finish()/abort() at the end,
- * and deliverBatch() after persisting the final message.
- *
- * `push`, `finish` and `abort` reach every stream target, concurrently,
- * whichever of them fail; they err with every target that failed.
- */
-export interface DeliveryHandle {
-  push(event: StreamEvent): Promise<Result<void, StreamDeliveryError>>;
-  finish(): Promise<Result<void, StreamDeliveryError>>;
-  abort(error: string): Promise<Result<void, StreamDeliveryError>>;
-  /** The sessions this delivery streams to, with what each stream carried. */
-  streamCoverage(): ReadonlyArray<StreamCoverage>;
-  /**
-   * Whether this delivery has any non-streaming targets.
-   *
-   * Lets callers skip expensive pre-delivery work (e.g., S3 downloads for
-   * outbound images) when all sessions use streaming adapters that already
-   * handled delivery mid-loop. Pure-Telegram setups return false.
-   */
-  hasBatchTargets(): boolean;
-  /**
-   * Deliver final content to batch (non-streaming) adapters after persist,
-   * as the persisted message `context` names, or as a notice with none.
-   * No-op for sessions handled by streaming adapters — those receive content
-   * via `push` events during the loop.
-   */
-  deliverBatch(
-    content: string,
-    context: DeliveryContext | null,
-    images?: readonly OutboundImage[],
-    documents?: readonly OutboundDocument[],
-  ): Promise<void>;
-  /**
-   * Deliver the reply to sessions whose stream failed at finish, through
-   * their adapter's batch `deliver`, after persist. Such a stream may have
-   * shown nothing (append-only mode writes only at chunk boundaries and at
-   * finish) or a cut-short preview. Media went out mid-stream, so only the
-   * text goes. A session whose adapter has no `deliver` is skipped. Rejects
-   * once every session has been tried, if any delivery failed.
-   */
-  deliverUnstreamed(sessionIds: ReadonlyArray<string>, content: string): Promise<void>;
-  /**
-   * Whether any active routing target supports voice delivery. Lets the
-   * orchestrator skip TTS work entirely when no session can render voice
-   * (e.g., Direct CLI conversations, future text-only adapters).
-   */
-  canDeliverVoice(): boolean;
-}
-
-/**
- * Unified delivery for both streaming and batch.
- *
- * prepare() resolves source routing targets, partitions by adapter type,
- * opens stream handles for StreamingAdapters, and returns a DeliveryHandle.
- *
- * notifyConversation() is the off-path notification surface — used by the
- * orchestrator's `onFailure` handler (and future recovery paths) to send a
- * one-shot text to every active session on a conversation. Bypasses source
- * routing entirely because there's no in-flight turn whose inbound cursor
- * we could anchor against; we just need to reach the user.
+ * Delivery to a conversation's sessions: a turn's fenced streams
+ * (`fenced-streams.ts`), one part of a reply to one session
+ * (`sendToSession`), and `notifyConversation`, which sends a one-shot text to
+ * every active session. A notice has no turn whose inbounds would route it, so
+ * it resolves no reply targets.
  */
 export interface DeliveryRouter {
-  /** An unfenced handle for one caller's pushes; a turn's preparation takes `silentDelivery` in its place. */
-  prepare(ctx: RoutingContext): Promise<DeliveryHandle>;
   /**
    * The process's stream for `ctx.streamKey`, fenced to one iteration and
    * lease (`fenced-streams.ts`); `stream_closed` once the key is closing.
@@ -222,7 +128,7 @@ export interface DeliveryRouter {
    */
   closeStream(streamKey: string, ending: StreamEnding): Promise<ClosedStream>;
   notifyConversation(conversationId: string, text: string): Promise<void>;
-  /** The sessions `prepare` would reach for this routing, each with its voice capability. */
+  /** The sessions the turn's reply goes to for this routing, each with what its adapter can take. */
   resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>>;
   /**
    * Send one part to one session through its adapter's batch `deliver` or
@@ -248,31 +154,9 @@ export interface DeliveryRouterDeps {
   transportStore: TransportStore;
 }
 
-/**
- * Create a delivery router that resolves routing targets via source routing
- * and partitions them into streaming (real-time) and batch (after persist) paths.
- */
+/** Create a delivery router over the running adapters, by channel id. */
 export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
   const { runInTx, adapters, transportStore } = deps;
-  /**
-   * What each run's streams carried in this process, by session. A run's
-   * invocations reuse the adapter's handle, so this outlives the
-   * `DeliveryHandle` each one prepares; the least recently prepared run
-   * goes first past {@link MAX_CARRIED_RUNS}.
-   */
-  const carriedByRun = new Map<string, Map<string, StreamCarried>>();
-
-  function carriedFor(streamKey: string): Map<string, StreamCarried> {
-    const carried = carriedByRun.get(streamKey) ?? new Map<string, StreamCarried>();
-    carriedByRun.delete(streamKey);
-    carriedByRun.set(streamKey, carried);
-    for (const oldest of carriedByRun.keys()) {
-      if (carriedByRun.size <= MAX_CARRIED_RUNS) break;
-      carriedByRun.delete(oldest);
-    }
-    return carried;
-  }
-
   /** The routing's sessions: its primary sessions and the receive-all overlay, deduplicated. */
   async function resolveSessions(ctx: ReplyRouting): Promise<ReadonlyArray<Session>> {
     if (ctx.routing.kind === "broadcast" && !ctx.isPrivate) {
@@ -326,115 +210,6 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
     prepareAppend: fenced.prepareAppend,
     quietStream: fenced.quietStream,
     closeStream: fenced.closeStream,
-
-    async prepare(ctx: RoutingContext): Promise<DeliveryHandle> {
-      const sessions = await resolveSessions(ctx);
-      const carried = carriedFor(ctx.streamKey);
-
-      const streamTargets: StreamTarget[] = [];
-      const batchTargets: Array<{
-        platformAddress: string;
-        adapter: Adapter;
-        renderOutput?: ((markdown: string) => RenderedMessage) | undefined;
-      }> = [];
-      // Whether any target's adapter implements `sendVoice`, streaming or batch.
-      let voiceCapable = false;
-
-      for (const session of sessions) {
-        const entry = adapters.get(session.channelId);
-        if (!entry) continue;
-
-        if (isStreamingAdapter(entry.adapter)) {
-          const handle = await entry.adapter.openStream(
-            session.platformAddress,
-            ctx.streamKey,
-            ctx.streamOpts,
-          );
-          streamTargets.push({
-            sessionId: session.id,
-            platformAddress: session.platformAddress,
-            entry,
-            handle,
-          });
-          const prior = carried.get(session.id);
-          if (prior === undefined || prior.handle !== handle) {
-            carried.set(session.id, { handle, content: false, replaced: prior !== undefined });
-          }
-        } else {
-          batchTargets.push({
-            platformAddress: session.platformAddress,
-            adapter: entry.adapter,
-            renderOutput: entry.renderOutput,
-          });
-        }
-        if (entry.adapter.sendVoice !== undefined) voiceCapable = true;
-      }
-
-      // (notifyConversation is defined below at the router level — it doesn't
-      // share session state with prepare(), since failure notification can
-      // arrive long after the turn that triggered it.)
-      return {
-        async push(event) {
-          const pushed = await fanOut(streamTargets, (handle) => handle.push(event));
-          if (isReplyContent(event)) {
-            const failed = pushed.match(
-              (): ReadonlyArray<string> => [],
-              ({ failures }) => failures.map((failure) => failure.sessionId),
-            );
-            for (const { sessionId } of streamTargets) {
-              const stream = carried.get(sessionId);
-              if (stream !== undefined && !failed.includes(sessionId)) stream.content = true;
-            }
-          }
-          return pushed;
-        },
-        finish: () => fanOut(streamTargets, (handle) => handle.finish()),
-        abort: (error) => fanOut(streamTargets, (handle) => handle.abort(error)),
-        streamCoverage: () =>
-          streamTargets.map(({ sessionId, handle }) => {
-            const stream = carried.get(sessionId);
-            return {
-              sessionId,
-              carried: stream === undefined ? false : stream.content && !stream.replaced,
-              mediaSent: handle.sentMedia(),
-            };
-          }),
-        async deliverUnstreamed(sessionIds, content): Promise<void> {
-          const targets = streamTargets.filter((target) => sessionIds.includes(target.sessionId));
-          const settled = await Promise.allSettled(
-            targets.map(async ({ sessionId, platformAddress, entry }) => {
-              if (!hasDeliver(entry.adapter)) {
-                logger.warn({ sessionId }, "deliverUnstreamed: adapter has no batch deliver");
-                return;
-              }
-              await entry.adapter.deliver(
-                platformAddress,
-                entry.renderOutput ? entry.renderOutput(content) : content,
-              );
-            }),
-          );
-          const rejected = settled.flatMap((outcome) =>
-            outcome.status === "rejected" ? [outcome.reason] : [],
-          );
-          if (rejected.length === 1) throw rejected[0];
-          if (rejected.length > 1) throw new AggregateError(rejected, "deliverUnstreamed failed");
-        },
-        hasBatchTargets(): boolean {
-          return batchTargets.length > 0;
-        },
-        async deliverBatch(content, context, images, documents): Promise<void> {
-          for (const { platformAddress, adapter, renderOutput } of batchTargets) {
-            const rendered = renderReply(renderOutput, content, images, documents);
-            await (context === null
-              ? adapter.deliver(platformAddress, rendered)
-              : adapter.deliver(platformAddress, rendered, context));
-          }
-        },
-        canDeliverVoice(): boolean {
-          return voiceCapable;
-        },
-      };
-    },
 
     async resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>> {
       const sessions = await resolveSessions(ctx);
@@ -522,17 +297,6 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
 }
 
 /**
- * Push `event`, throwing when a target failed.
- */
-export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent): Promise<void> {
-  const pushed = await delivery.push(event);
-  if (pushed.isErr()) {
-    const reasons = pushed.error.failures.map((f) => f.reason).join("; ");
-    throw new Error(`stream delivery failed: ${reasons}`);
-  }
-}
-
-/**
  * How long one adapter call on a fenced stream may take before its handle is
  * quarantined. It bounds each call, not an operation: a prepare opens its
  * sessions one after another, and a push sends a handle the take-back it owes
@@ -543,44 +307,6 @@ export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent):
  * call frees the key within one attempt.
  */
 const STREAM_CALL_DEADLINE_MS = 45_000;
-
-/** The runs whose stream coverage a router keeps. */
-const MAX_CARRIED_RUNS = 256;
-
-/** One session's stream in a run: the handle it holds now, and what that handle received. */
-interface StreamCarried {
-  handle: StreamHandle;
-  content: boolean;
-  /** The handle replaced an earlier one, which may hold part of the reply. */
-  replaced: boolean;
-}
-
-/** An open stream, and the session and adapter it delivers to. */
-interface StreamTarget {
-  sessionId: string;
-  platformAddress: string;
-  entry: AdapterEntry;
-  handle: StreamHandle;
-}
-
-/**
- * Call every handle at once and collect the failures. A handle that rejects
- * rather than returning its failure counts as failed all the same.
- */
-async function fanOut(
-  targets: ReadonlyArray<StreamTarget>,
-  call: (handle: StreamHandle) => Promise<Result<void, string>>,
-): Promise<Result<void, StreamDeliveryError>> {
-  const settled = await Promise.allSettled(targets.map(({ handle }) => call(handle)));
-  const failures = settled.flatMap((outcome, i): StreamFailure[] => {
-    const sessionId = targets[i]?.sessionId ?? "";
-    if (outcome.status === "rejected") {
-      return [{ sessionId, reason: describeError(outcome.reason) }];
-    }
-    return outcome.value.isErr() ? [{ sessionId, reason: outcome.value.error }] : [];
-  });
-  return failures.length === 0 ? ok(undefined) : err({ failures });
-}
 
 function hasDeliver(adapter: AdapterEntry["adapter"]): adapter is Adapter {
   return "deliver" in adapter;

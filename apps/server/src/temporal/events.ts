@@ -1,6 +1,6 @@
-import { eventType } from "inngest";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
+import { eventType } from "./event-type.js";
 
 /**
  * Fired when an adapter has persisted an inbound message.
@@ -18,7 +18,7 @@ export const inboundArrived = eventType("inbound/arrived", {
 export type InboundArrivedData = z.infer<typeof inboundArrived.schema>;
 
 /**
- * Build an `inbound/arrived` event payload with a bus-dedup `id` keyed on
+ * Build an `inbound/arrived` event payload with an `id` keyed on
  * the inbound message, `inbound-arrived-<inboundMessageId>`
  * (design/orchestration-temporal.md → Event fan-out). `resolveBoundary`
  * owes one per drained inbound, and the relay may publish one more than once
@@ -122,9 +122,8 @@ export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
 /**
  * Fires after each Fail that writes `cooldown_state` (initial arm or
  * doubled-on-half-open-failure), with id `cooldown-entered-<writeKey>`
- * (`cooldownEnteredEventId`). Subscribers: evolution
- * failure-reflector, future alerting / metrics sinks. Pairs with
- * `conversation/cooldown/cleared`.
+ * (`cooldownEnteredEventId`). Pairs with `conversation/cooldown/cleared`. No
+ * function consumes either.
  *
  * See `design/agent-resilience.md` → Telemetry.
  */
@@ -202,12 +201,8 @@ export const conversationCooldownCleared = eventType("conversation/cooldown/clea
 export type ConversationCooldownClearedData = z.infer<typeof conversationCooldownCleared.schema>;
 
 /**
- * Build a `conversation/cooldown/cleared` event payload with a
- * required bus-dedup `id`. The dedup contract is the same across all
- * `conversation/*` events, and a missing id is
- * always a bug in the caller (Inngest's at-least-once delivery on
- * `Durable.sendEvent` would otherwise produce duplicate events; same risk
- * for caller-side retries through `inngest.send`).
+ * Build a `conversation/cooldown/cleared` event payload under a required
+ * `id`, so a caller's retry sends the same event.
  *
  * Canonical id: `cooldownClearedEventId` (`agent/cooldown.ts`), keyed on the
  * specific cooldown being cleared. Two paths attempting
@@ -551,7 +546,7 @@ export function buildCodingTaskPresubmitRefusedEvent(data: { taskId: string; fix
 
 /**
  * Coding delegation — the verify suite's verdict, owed with `runVerify`'s
- * write on either verdict. Observability only.
+ * write on either verdict. No function consumes it.
  */
 export const codingTaskVerifyComplete = eventType("coding/task/verify-complete", {
   schema: z.object({
@@ -577,8 +572,8 @@ export function buildCodingTaskVerifyCompleteEvent(
 
 /**
  * Coding delegation — the verified branch is pushed and the task reads
- * `pushed`, owed with that transition. `branchSha` is the pushed tip.
- * Observability only.
+ * `pushed`, owed with that transition. `branchSha` is the pushed tip. No
+ * function consumes it.
  */
 export const codingTaskPushed = eventType("coding/task/pushed", {
   schema: z.object({
@@ -691,53 +686,6 @@ export function buildCodingTaskFailureNoticeEvent(data: CodingTaskFailureNoticeD
 }
 
 /**
- * Inngest system event — fires environment-wide on every terminal-failed
- * function run. The shape mirrors `FailureEventPayload` from `inngest`
- * (kept as a parallel Zod declaration here so we can name it as a trigger
- * without depending on the SDK's `internalEvents` constants at the
- * trigger callsite).
- *
- * Cogmo subscribes to this in `handle-message-reconcile` — see
- * design/agent-resilience.md → Triggers. `onFailure`
- * is not a reliable substitute on Inngest connect-mode worker death
- * ([inngest/inngest#3549](https://github.com/inngest/inngest/issues/3549));
- * this system event fires regardless of how the worker exited.
- *
- * Schema is permissive (`passthrough()` for the inner event payload and
- * the error blob) because the inner shape varies by triggering function.
- * Subscribers narrow on `function_id` and the inner `data` fields they
- * need: coding reconcile reads `data.event.data.taskId`; the
- * `handle-message` reconcile reads `data.event.data.conversationId` and
- * `data.event.data.triggerInboundId`. Each consumer's declared fields
- * stay optional here so the schema accepts every triggering event shape
- * without dropping anything to passthrough.
- */
-export const inngestFunctionFailed = eventType("inngest/function.failed", {
-  schema: z.object({
-    function_id: z.string(),
-    run_id: z.string(),
-    error: z
-      .object({
-        message: z.string().optional(),
-        name: z.string().optional(),
-      })
-      .passthrough(),
-    event: z
-      .object({
-        name: z.string(),
-        data: z
-          .object({
-            taskId: z.string().optional(),
-            conversationId: z.string().optional(),
-            triggerInboundId: z.string().nullable().optional(),
-          })
-          .passthrough(),
-      })
-      .passthrough(),
-  }),
-});
-
-/**
  * A register's deploy, `live` or `pending_approval`, to post in the
  * conversation that asked for it (design/skills.md → Notifications and undo).
  * `skill-deploy-outcome` reads what the message shows from the deploy's row
@@ -787,8 +735,8 @@ export function buildModelCatalogRefreshRequested(requestId: string) {
  *
  * The event `id` is `${taskId}:${scheduledFor}`, the fire's key
  * (`buildScheduledTaskFireEvent`): the ticker owes it with the advance, on
- * the fire's insert arm only (design/owed-events.md), and both engines
- * dedupe a republish on it.
+ * the fire's insert arm only (design/owed-events.md), and a republish
+ * lands on the same run.
  *
  * `scheduledFor` is the slot, not the wall clock at emit time, so the
  * synthetic inbound can say how late the turn runs.
@@ -815,7 +763,7 @@ export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
  *
  * The event `id` is `${skillId}:${scheduledFor}`, from the row
  * (`buildSkillCronFireEvent`): the ticker owes it with the advance
- * (design/owed-events.md), and both engines dedupe a republish on it.
+ * (design/owed-events.md), and a republish lands on the same run.
  *
  * `gitSha` is the deploy pinned at lock time. The fire handler does not
  * enforce it against the current row's `git_sha` — `runner.invoke` reads
@@ -885,6 +833,19 @@ export function buildPipelineStageResumeEvent(data: PipelineStageDueData & { res
   return { ...due, id: `${due.id}:resume-${resumeId}` };
 }
 
+/**
+ * {@link buildPipelineStageDueEvent} for a handover's re-arm, whose job is
+ * another than any the cursor had: `handoverId` is the
+ * `orchestration_cutovers` row's.
+ */
+export function buildPipelineStageHandoverEvent(
+  data: PipelineStageDueData & { handoverId: string },
+) {
+  const { handoverId, ...cursor } = data;
+  const due = buildPipelineStageDueEvent(cursor);
+  return { ...due, id: `${due.id}:handover-${handoverId}` };
+}
+
 /** Identifies one gate checkpoint: `<runId>:<stageIndex>:<iteration>`. */
 export function pipelineGateKey(runId: string, stageIndex: number, iteration: number): string {
   return `${runId}:${stageIndex}:${iteration}`;
@@ -909,7 +870,7 @@ export function pipelineGateWaiterKey(gateKey: string, waiter: number): string {
  * keyboard through the run conversation's channels, for waiter 0 alone.
  *
  * `waiter` is the generation in the run's `gate` checkpoint: 0 at the park,
- * one more for each `cogmo pipeline resume` and for the cutover's re-arm.
+ * one more for each `cogmo pipeline resume` and each pass of a handover's re-arm.
  */
 export const pipelineGatePending = eventType("pipeline/gate.pending", {
   schema: z.object({

@@ -10,8 +10,8 @@
 
 import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
-import { buildCodingTaskFailedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { buildCodingTaskFailedEvent } from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import type { OwnedWriteDeps } from "./fail-owned-task.js";
 import type { CodingRunFunction } from "./run-exit.js";

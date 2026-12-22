@@ -79,11 +79,11 @@ export type CompactConversationResult =
  * same split immediately, on demand, and stores the result — so the next turn
  * starts from a summary it did not have to wait for.
  *
- * Sidesteps Inngest for the same reasons `triggerReflection` does: the user is
+ * Runs inline for the same reasons `triggerReflection` does: the user is
  * waiting on the reply, single-user scale means there is no concurrent fire to
  * race, and an LLM or DB error surfaces to the caller rather than disappearing
  * into a retry log. A `/compact` racing an in-flight turn is safe by
- * construction — the turn froze its history inside `load-turn-transcript`, and
+ * construction — the turn pins the history it loaded (`turn_inputs`), and
  * this only ever covers a prefix of what that turn already read.
  */
 export async function compactConversation(

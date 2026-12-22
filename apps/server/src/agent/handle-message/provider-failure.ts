@@ -1,11 +1,11 @@
 /**
  * What a turn activity's provider calls fail with, as a kind the workflow
  * pauses or fails on (design/turn-workflow.md → Activities). A recorder wraps
- * the calls: it records each failure as its kind, HTTP status and the step
- * that made the call, and the call rethrows a plain error naming only the
- * kind and status, so a catch that swallows it, or a line that logs it,
- * carries nothing the provider said. The use case reads the record and
- * returns it as a value, once.
+ * the calls: it records each failure as its kind and HTTP status and whether
+ * it was the turn's first count of its view, and the call rethrows a plain
+ * error naming only the kind and status, so a catch that swallows it, or a
+ * line that logs it, carries nothing the provider said. The use case reads the
+ * record and returns it as a value, once.
  */
 
 import { extractStatus, isRetriableProviderError } from "../../llm/fallback.js";
@@ -24,12 +24,12 @@ import type { VoiceBundle } from "../../voice/resolver.js";
  */
 export type ProviderFailureKind = "provider_unavailable" | "auth" | "billing" | "bad_request";
 
-/** A provider call's failure: its kind, its HTTP status, and the step that made the call. */
+/** A provider call's failure: its kind, its HTTP status, and whether it counted the turn's view first. */
 export interface ProviderFailure {
   kind: ProviderFailureKind;
   status: number | null;
-  /** The step id the call ran under; null outside a step. */
-  step: string | null;
+  /** The failed request was the turn's first count of its view. */
+  firstCount: boolean;
 }
 
 export interface ProviderFailures {
@@ -44,19 +44,23 @@ export interface ProviderFailures {
   voice(bundle: VoiceBundle | undefined): VoiceBundle | undefined;
   /** `memory`, whose failures are rethrown plain and not recorded: recall degrades to none. */
   memory(memory: MemoryProvider): MemoryProvider;
+  /** Run the turn's `n`th count of its view, from 1; a failure of the first records as one. */
+  viewCount(n: number, count: () => Promise<number>): Promise<number>;
   /** The first failure recorded, if any. */
   first(): ProviderFailure | null;
   /** Whether `error` is one the recorder threw for a failure it recorded. */
   owns(error: unknown): boolean;
 }
 
-/** A recorder of provider failures; `currentStep` names the step a failing call ran under. */
-export function recordProviderFailures(currentStep: () => string | null): ProviderFailures {
+/** A recorder of one build's provider failures. */
+export function recordProviderFailures(): ProviderFailures {
+  /** Whether the call running now is the turn's first count of its view. */
+  let firstCount = false;
   let first: ProviderFailure | null = null;
   const recorded = new WeakSet<Error>();
 
   const fail = (err: unknown, record: boolean): Error => {
-    const failure = { ...classifyProviderFailure(err), step: currentStep() };
+    const failure = { ...classifyProviderFailure(err), firstCount };
     const thrown = plain(failure);
     if (record) {
       if (first === null) first = failure;
@@ -101,6 +105,14 @@ export function recordProviderFailures(currentStep: () => string | null): Provid
       recall: (...args) => call(() => memory.recall(...args), false),
       reflect: (...args) => call(() => memory.reflect(...args), false),
     }),
+    viewCount: async (n, count) => {
+      firstCount = n === 1;
+      try {
+        return await count();
+      } finally {
+        firstCount = false;
+      }
+    },
     first: () => first,
     owns: (error) => error instanceof Error && recorded.has(error),
   };
@@ -122,7 +134,7 @@ export function withPlainFailures(provider: LlmProvider): LlmProvider {
 }
 
 /** The error a wrapped call rethrows: its kind and status, nothing the provider said. */
-function plain({ kind, status }: Omit<ProviderFailure, "step">): Error {
+function plain({ kind, status }: Omit<ProviderFailure, "firstCount">): Error {
   return new ClassifiedError(
     `provider call failed: ${kind}${status === null ? "" : ` (HTTP ${status})`}`,
     kind,
@@ -146,7 +158,7 @@ function wrapProvider(
 }
 
 /** The kind and status of a provider call's error. */
-export function classifyProviderFailure(err: unknown): Omit<ProviderFailure, "step"> {
+export function classifyProviderFailure(err: unknown): Omit<ProviderFailure, "firstCount"> {
   if (err instanceof ProviderConfigError) return { kind: "auth", status: null };
   const status = err instanceof Error ? (extractStatus(err) ?? null) : null;
   if (status === 401 || status === 403) return { kind: "auth", status };

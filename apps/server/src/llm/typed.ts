@@ -11,7 +11,7 @@
  *
  * - Budget is per-call (per callsite), not per-turn.
  * - Exhausted retries throw to the caller. There is no `conversation/degraded`
- *   off-ramp — these calls happen in Inngest background steps (evolution
+ *   off-ramp — these calls happen in background activities (evolution
  *   drains, etc.) where no user-facing conversation exists in the failure path.
  * - Synthetic feedback turns are fully ephemeral: they live in the local
  *   `messages` array for the duration of the call only, never persisted to
@@ -60,7 +60,7 @@ export interface ChatTypedRepair {
    * quotes are recovered without consuming a retry. If `jsonrepair` also
    * fails, a {@link ProviderProtocolError} propagates to the caller — these
    * out-of-loop callsites have no degrade off-ramp, so the error surfaces as
-   * a thrown exception that the wrapping Inngest step handles.
+   * a thrown exception that the calling activity handles.
    *
    * Default: `true`.
    */
@@ -137,7 +137,7 @@ const DEFAULT_REPAIR: Required<ChatTypedRepair> = {
  * {@link ProviderProtocolError} (returned by {@link parseProviderJson} when
  * `jsonrepair` also fails) propagates immediately — no feedback retry, no
  * additional call. The in-loop classifier owns that recovery path for
- * in-loop callsites; for out-of-loop callsites the wrapping Inngest step
+ * in-loop callsites; for out-of-loop callsites the calling activity
  * handles the throw. A reply that is not the model's whole answer throws
  * the same way before it is parsed: {@link OutputCutOffError} for one cut
  * off by the output cap or the context window, {@link RefusalError} for a

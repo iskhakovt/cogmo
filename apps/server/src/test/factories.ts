@@ -3,7 +3,6 @@
  * Every store interface method is mocked — tests override what they need.
  */
 
-import type { Inngest } from "inngest";
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
 import * as R from "remeda";
@@ -35,7 +34,7 @@ import type { MemoryProvider } from "../memory/provider.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { DispatchGate } from "../skills/protocol.js";
 import { type AttachmentStore, mediaTypeToExt } from "../transport/attachment-store.js";
-import type { DeliveryHandle, DeliveryRouter } from "../transport/delivery-router.js";
+import type { DeliveryRouter } from "../transport/delivery-router.js";
 import type {
   ReplyDeliveryRow,
   ReplyDeliveryStore,
@@ -522,6 +521,11 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     }),
     completeCutover: vi.fn().mockResolvedValue({ kind: "transitioned" }),
     findCutoverStop: vi.fn().mockResolvedValue(null),
+    shareCutoverStatus: vi.fn().mockResolvedValue("rearming"),
+    listHeldChatTurns: vi.fn().mockResolvedValue([]),
+    listUnconsumedSettlements: vi.fn().mockResolvedValue([]),
+    listWaitingCooldowns: vi.fn().mockResolvedValue([]),
+    listOwedFires: vi.fn().mockResolvedValue([]),
     lockConversationForTurn: vi.fn(async (_tx: unknown, conversationId: string) => ({
       conversationId,
       cooldownState: null,
@@ -1062,7 +1066,7 @@ export function mockFileWorkspace(): FileWorkspace {
   return { forConversation: () => files, forRun: () => files };
 }
 
-/** A tool call's context: `idempotencyKey`, a signal nothing aborts, no turn and no attempt. */
+/** The context of a turn's first call: `idempotencyKey` and a signal nothing aborts. */
 export function toolCallContext(
   idempotencyKey: string,
   overrides?: Partial<ToolCallContext>,
@@ -1070,8 +1074,8 @@ export function toolCallContext(
   return {
     idempotencyKey,
     signal: new AbortController().signal,
-    turnId: null,
-    attempt: null,
+    turnId: "turn-1",
+    attempt: { iteration: 1, position: 0, lease: 1 },
     ...overrides,
   };
 }
@@ -1213,23 +1217,8 @@ export function mockStreamingAdapter(overrides?: Partial<StreamingAdapter>): Str
   };
 }
 
-export function mockDeliveryHandle(overrides?: Partial<DeliveryHandle>): DeliveryHandle {
-  return {
-    push: vi.fn().mockResolvedValue(ok(undefined)),
-    finish: vi.fn().mockResolvedValue(ok(undefined)),
-    abort: vi.fn().mockResolvedValue(ok(undefined)),
-    streamCoverage: vi.fn().mockReturnValue([]),
-    hasBatchTargets: vi.fn().mockReturnValue(true),
-    deliverBatch: vi.fn().mockResolvedValue(undefined),
-    deliverUnstreamed: vi.fn().mockResolvedValue(undefined),
-    canDeliverVoice: vi.fn().mockReturnValue(false),
-    ...overrides,
-  };
-}
-
 export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): DeliveryRouter {
   return {
-    prepare: vi.fn().mockResolvedValue(mockDeliveryHandle()),
     prepareIteration: vi.fn().mockResolvedValue(
       ok({
         push: vi.fn().mockResolvedValue(ok(undefined)),
@@ -1329,28 +1318,6 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
     deleteAllSecrets: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
-}
-
-/**
- * Spy on Inngest's private `_send` method so an emit inside a function
- * under test, through a publisher that is the client, doesn't reach a real
- * Inngest dev server (which would burn ~2s per test on ECONNREFUSED retry).
- *
- * The cast is the minimum-overhead workaround:
- *   - `declare module "inngest"` augmentation fails — the SDK declares
- *     `_send` internally as private, TS rejects with "Duplicate
- *     identifier";
- *   - `vi.mock("../../inngest/client.js")` is heavy and brittle to
- *     SDK internals;
- *   - skipping the spy entirely hangs the function under test.
- *
- * Returns the MockInstance so callers can chain `.mockResolvedValue` /
- * `.toHaveBeenCalledWith` etc. The cast is contained here — call-sites
- * have no `as` of any kind.
- */
-export function spyOnInngestSend(client: Inngest) {
-  type InngestSendShape = { _send(args: unknown): Promise<{ ids: string[] }> };
-  return vi.spyOn(client as unknown as InngestSendShape, "_send");
 }
 
 /** A `CliIo` that records every line, for asserting on a CLI's output. */

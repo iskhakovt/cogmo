@@ -17,7 +17,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { mock } from "vitest-mock-extended";
 import * as schema from "../../db/schemas.js";
 import { type Transaction, type Transactor, transactor } from "../../db/transactor.js";
-import { buildCodingTaskCliDoneEvent, buildCodingTaskStartEvent } from "../../inngest/events.js";
+import { buildCodingTaskCliDoneEvent, buildCodingTaskStartEvent } from "../../temporal/events.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";

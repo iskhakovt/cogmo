@@ -23,7 +23,7 @@ export interface CheckTurnHeadArgs {
   transcript: TurnTranscript;
   /** The turn's rendered view: its rows as sent, when its cutoff is the epoch's. */
   view: TurnView;
-  /** The conversation's epoch, as `load-system-prompt` returned it; null before its first. */
+  /** The conversation's epoch, as `loadSystemPrompt` returned it; null before its first. */
   snapshot: EpochSnapshot | null;
   /** The frozen tool definitions every request of the turn sends. */
   toolDefs: ReadonlyArray<ToolDefinition>;
@@ -53,11 +53,7 @@ interface HeadedRow {
  *
  * Under `throw`, a `violated` verdict throws {@link PrefixViolationError}.
  *
- * Bare body, on every invocation. Its inputs are memoized, or the view
- * rendered from them — `load-turn-transcript`'s rows and heads,
- * `load-system-prompt`'s snapshot and the frozen tool table — so every
- * invocation reaches the same verdict; the hash re-runs each time.
- * `open-system-prompt-epoch` counts and logs a violation.
+ * `finalizeTurnContext` counts and logs a violation.
  */
 export function checkTurnHead(args: CheckTurnHeadArgs): HeadVerdict {
   const verdict = turnHeadVerdict(args);
@@ -81,7 +77,7 @@ export function checkTurnHead(args: CheckTurnHeadArgs): HeadVerdict {
 function turnHeadVerdict(args: CheckTurnHeadArgs): HeadVerdict {
   const { snapshot } = args;
   const { history } = args.transcript;
-  if (snapshot === null || history.heads === undefined) return { kind: "skipped" };
+  if (snapshot === null) return { kind: "skipped" };
   const openerIndex = history.messageIds.indexOf(snapshot.openedBy);
   const headed = epochRows(history.messageIds, history.heads, openerIndex);
   const latest = headed.at(-1);

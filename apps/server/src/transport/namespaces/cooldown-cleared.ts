@@ -1,11 +1,11 @@
 import { calculateElapsedCooldown, cooldownClearedEventId } from "../../agent/cooldown.js";
 import type { CooldownState } from "../../agent/store/schema.js";
-import type { EventPublisher } from "../../inngest/durable.js";
+import { logger } from "../../logger.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import {
   buildConversationCooldownClearedEvent,
   type CooldownClearedBy,
-} from "../../inngest/events.js";
-import { logger } from "../../logger.js";
+} from "../../temporal/events.js";
 import { loggableError } from "../../util/loggable-error.js";
 
 /**
@@ -17,18 +17,15 @@ import { loggableError } from "../../util/loggable-error.js";
  * tx's `clearCooldown !== null` gate — only emit when a clear
  * actually happened.
  *
- * Explicit bus-dedup `id` keyed on `(conversationId, lastErroredAt)`
- * — the specific cooldown being cleared. Transport methods aren't
- * wrapped in Inngest's retry harness, but the explicit id is
- * belt-and-braces against a caller-side retry (e.g. a Telegram
- * command retried by the user) double-firing downstream consumers.
- * See design/agent-resilience.md → Telemetry.
+ * The `id` is keyed on `(conversationId, lastErroredAt)`, the specific
+ * cooldown being cleared, so a caller-side retry (e.g. a Telegram command
+ * retried by the user) sends the same event. See design/agent-resilience.md → Telemetry.
  *
  * A failed send is logged, not thrown: the clear has committed, so the
  * caller's command succeeded.
  */
 export async function emitCooldownClearedIfAny(
-  inngest: EventPublisher,
+  publisher: EventPublisher,
   priorState: CooldownState | null,
   conversationId: string,
   clearedBy: CooldownClearedBy,
@@ -43,7 +40,7 @@ export async function emitCooldownClearedIfAny(
     cooldownClearedEventId(conversationId, priorState.lastErroredAt),
   );
   try {
-    await inngest.send(event);
+    await publisher.send(event);
   } catch (error) {
     logger.warn(
       { conversationId, clearedBy, err: loggableError(error) },

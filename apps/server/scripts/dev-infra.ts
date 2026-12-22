@@ -56,10 +56,8 @@ async function main() {
     });
   }
 
-  const [pg, _rd, inn, rfs, tmp] = await Promise.all([
+  const [pg, rfs, tmp] = await Promise.all([
     startWithProgress("Postgres", () => c.postgres(network).withReuse().start()),
-    startWithProgress("Redis", () => c.redis(network).withReuse().start()),
-    startWithProgress("Inngest", () => c.inngest(network).withReuse().start()),
     startWithProgress("RustFS", () => c.rustfs(network).withReuse().start()),
     // The dev server keeps its state in memory: recreating the container drops it.
     startWithProgress("Temporal", () => c.temporal([TEMPORAL_NAMESPACE]).withReuse().start()),
@@ -77,12 +75,6 @@ async function main() {
 
   // Build env vars
   const databaseUrl = `postgresql://cogmo@${pg.getHost()}:${pg.getMappedPort(5432)}/cogmo`;
-  const inngestBaseUrl = `http://${inn.getHost()}:${inn.getMappedPort(8288)}`;
-  // Inngest dev server exposes the connect WebSocket gateway on a separate
-  // port (8289). The Inngest SDK's `connect()` reads this env var; without
-  // it the SDK falls back to a default that doesn't match the local
-  // container, manifesting as "Reconnecting after failure" in a loop.
-  const inngestConnectGatewayUrl = `ws://${inn.getHost()}:${inn.getMappedPort(8289)}/v0/connect`;
   const hindsightUrl = `http://${hindsightContainer.getHost()}:${hindsightContainer.getMappedPort(8888)}`;
   const s3Endpoint = `http://${rfs.getHost()}:${rfs.getMappedPort(9000)}`;
   const temporalAddress = `${tmp.getHost()}:${tmp.getMappedPort(7233)}`;
@@ -140,7 +132,6 @@ async function main() {
       // setup command (which doesn't talk to either) needs these infra URLs.
       HINDSIGHT_URL: hindsightUrl,
       HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
-      INNGEST_BASE_URL: inngestBaseUrl,
       TEMPORAL_ADDRESS: temporalAddress,
     },
   });
@@ -165,10 +156,6 @@ async function main() {
     ...process.env,
     COGMO_MASTER_KEY: masterKey,
     DATABASE_URL: databaseUrl,
-    INNGEST_BASE_URL: inngestBaseUrl,
-    INNGEST_CONNECT_GATEWAY_URL: inngestConnectGatewayUrl,
-    // Dev mode — connect to the local Inngest dev server without a signing key.
-    INNGEST_DEV: "true",
     HINDSIGHT_URL: hindsightUrl,
     HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
     TEMPORAL_ADDRESS: temporalAddress,
@@ -189,8 +176,6 @@ async function main() {
   // Includes the Hindsight key: no Hindsight call works without it.
   const sidecarKeys = [
     "DATABASE_URL",
-    "INNGEST_BASE_URL",
-    "INNGEST_CONNECT_GATEWAY_URL",
     "HINDSIGHT_URL",
     "HINDSIGHT_API_KEY",
     "TEMPORAL_ADDRESS",

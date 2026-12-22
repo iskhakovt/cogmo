@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type CompactionPolicy, compactionPolicy, uncappedCompactionPolicy } from "../context.js";
+import { type CompactionPolicy, compactionPolicy } from "../context.js";
 import { type FrozenLimits, freezeLimits, limitsPolicy } from "./resolve-turn-model.js";
 
 /** A 1M-token window with a 128K output cap: a budget of 862,000. */
@@ -8,6 +8,8 @@ const LIMITS: FrozenLimits = {
   maxOutputTokens: 128_000,
   contextWindowSource: "db",
   maxOutputTokensSource: "db",
+  attachments: { requestBytes: 32_000_000, images: 100 },
+  compaction: compactionPolicy(862_000),
 };
 
 describe("freezeLimits", () => {
@@ -22,7 +24,7 @@ describe("freezeLimits", () => {
 });
 
 describe("limitsPolicy", () => {
-  it("takes the compaction policy the memo froze", () => {
+  it("takes the frozen compaction policy", () => {
     const frozen: CompactionPolicy = {
       clearToolResults: { triggerTokens: 400_000, keep: 3, clearAtLeastTokens: 50_000 },
       summarizeAboveTokens: 700_000,
@@ -30,12 +32,5 @@ describe("limitsPolicy", () => {
       skipCountingBelowTokens: 600_000,
     };
     expect(limitsPolicy({ ...LIMITS, compaction: frozen }).compaction).toEqual(frozen);
-  });
-
-  it("takes the uncapped policy for a memo without one", () => {
-    expect(limitsPolicy(LIMITS)).toMatchObject({
-      budget: 862_000,
-      compaction: uncappedCompactionPolicy(862_000),
-    });
   });
 });

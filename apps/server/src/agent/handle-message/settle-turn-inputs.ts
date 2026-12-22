@@ -9,10 +9,8 @@ import { err, ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { Durable } from "../../inngest/durable.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
-import type { DeliveryHandle } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
@@ -71,16 +69,14 @@ type OpenTurn = Extract<Turn, { status: "open" }>;
 
 /** One build's bounds: the deps it writes and calls through, and what it reads to stop. */
 export interface BuildAttempt {
-  /** Runs each body inline, naming it for the failure its calls record. */
-  steps: Pick<Durable, "run">;
   failures: ProviderFailures;
   fence: PreparationFence;
   /** The store, its preparation writes guarded. */
   agentStore: AgentStore;
   /** The resolver, its providers' failures recorded and their counts fenced. */
   resolveProvider: LlmProviderResolver;
-  /** `compactTurn`'s stops. */
-  compaction: Pick<CompactTurnDeps, "shouldSummarize" | "abandoned" | "isStop">;
+  /** `compactTurn`'s stops, and the recorder its counts run through. */
+  compaction: Pick<CompactTurnDeps, "viewCount" | "shouldSummarize" | "abandoned" | "isStop">;
   turnLogger: Logger;
 }
 
@@ -220,19 +216,18 @@ export async function attemptBuild(
   turn: OpenTurn,
   build: BuildInputs,
 ): Promise<Result<BuiltTurn, PrepareTurnError>> {
-  const steps = stepTracker();
-  const failures = recordProviderFailures(steps.current);
+  const failures = recordProviderFailures();
   const turnLogger = logger.child({ turnId: turn.id, conversationId: turn.conversationId });
   const fence = preparationFence(deps, turn);
   try {
     const built = await build(turn, {
-      steps,
       failures,
       // The fence wraps the recorder, so a stop is never recorded as a provider's failure.
       fence,
       agentStore: fence.guardWrites(deps.agentStore),
       resolveProvider: fence.resolver(failures.resolver(deps.resolveProvider)),
       compaction: {
+        viewCount: failures.viewCount,
         shouldSummarize: fence.shouldSummarize,
         abandoned: fence.superseded,
         isStop: (error) => error === fence.stop,
@@ -254,21 +249,6 @@ export async function attemptBuild(
     if (!failures.owns(error)) throw error;
     return failed(deps, fence, turn, expectFailure(failures), turnLogger);
   }
-}
-
-/** A step runner that runs each body inline and names the step whose body is running. */
-function stepTracker(): Pick<Durable, "run"> & { current: () => string | null } {
-  let current: string | null = null;
-  const run: Durable["run"] = async (id, body) => {
-    const outer = current;
-    current = id;
-    try {
-      return await body();
-    } finally {
-      current = outer;
-    }
-  };
-  return { run, current: () => current };
 }
 
 function expectFailure(failures: ProviderFailures): ProviderFailure {
@@ -294,8 +274,8 @@ async function failed(
   turnLogger: Logger,
 ): Promise<Result<BuiltTurn, PrepareTurnError>> {
   const rejection =
-    failure.kind === "bad_request" && failure.status !== null && failure.step !== null
-      ? rejectionOf({ status: failure.status, step: failure.step })
+    failure.kind === "bad_request" && failure.status !== null
+      ? rejectionOf({ status: failure.status, first: failure.firstCount })
       : null;
   const settled = await deps.runInTx(async (tx) => {
     if (await fence.settledUnderLock(tx)) return { kind: "superseded" } as const;
@@ -314,7 +294,7 @@ async function failed(
     .with({ kind: "superseded" }, (superseded) => ok(superseded))
     .with({ kind: "failed" }, ({ marked }) => {
       turnLogger.warn(
-        { kind: failure.kind, status: failure.status, step: failure.step },
+        { kind: failure.kind, status: failure.status, firstCount: failure.firstCount },
         "the turn's preparation failed",
       );
       if (marked > 0) {
@@ -323,26 +303,4 @@ async function failed(
       return err({ kind: failure.kind });
     })
     .exhaustive();
-}
-
-/**
- * A delivery handle that shows nothing: preparation opens no stream, and what
- * compaction pushes, the summarization banner, is dropped (design/turn-workflow.md
- * → Streaming and delivery).
- */
-export function silentDelivery(voice: boolean): DeliveryHandle {
-  const nothing = async () => ok(undefined);
-  const delivers = async () => {
-    throw new Error("a turn's preparation delivers nothing");
-  };
-  return {
-    push: nothing,
-    finish: nothing,
-    abort: nothing,
-    streamCoverage: () => [],
-    hasBatchTargets: () => false,
-    deliverBatch: delivers,
-    deliverUnstreamed: delivers,
-    canDeliverVoice: () => voice,
-  };
 }

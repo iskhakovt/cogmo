@@ -15,13 +15,7 @@ import type {
 } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { promptServerMismatches } from "../../metrics.js";
-import {
-  assertKind,
-  assertStatus,
-  expectDefined,
-  expectFinished,
-  expectOk,
-} from "../../test/assertions.js";
+import { assertKind, assertStatus, expectDefined, expectOk } from "../../test/assertions.js";
 import {
   doneFrame,
   mockDeliveryRouter,
@@ -30,7 +24,9 @@ import {
   mockStreamingAdapter,
   scriptedStream,
 } from "../../test/factories.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { runTurnLoop } from "../../test/run-turn-loop.js";
 import {
   makePipelineTurn,
   offerEveryTool,
@@ -42,11 +38,10 @@ import {
 import { createFencedStreams, isStreamCovered } from "../../transport/fenced-streams.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { replayLoopControl } from "../loop/control.js";
-import { runStreamingAgentLoop } from "../loop.js";
 import type { Service } from "../service.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { messages, type TurnIterationOutcomeValue } from "../store/schema.js";
-import { ToolRegistry } from "../tools.js";
+import { DEFAULT_INVOCATION_BUDGET, ToolRegistry } from "../tools.js";
 import { PrefixViolationError } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
@@ -213,23 +208,17 @@ describe("llmIteration", () => {
     const prep = await turnPreparation(tx);
     const { turnId, inputs, transcript } = await preparedTurn(db, tx, prep, "question");
     const live = scripted(calls("tool_a"), says("done"));
-    expectFinished(
-      await runStreamingAgentLoop({
-        provider: live.provider,
-        model: inputs.snapshot.model,
-        transcript,
-        tools: bindFrozenTools(inputs.toolTable, prep.deps.tools),
-        service: mock<Service>(),
-        maxTokens: inputs.limits.maxOutputTokens,
-        onEvent: async () => undefined,
-        cache: turnCacheIntent(prep.conversationId, "chat"),
-        clearToolResults: inputs.limits.compaction.clearToolResults,
-        turnId,
-        site: "iteration",
-        prefixViolation: "throw",
-        turnLogger: logger,
-      }),
-    );
+    await runTurnLoop({
+      provider: live.provider,
+      model: inputs.snapshot.model,
+      transcript,
+      tools: bindFrozenTools(inputs.toolTable, prep.deps.tools),
+      service: mock<Service>(),
+      maxTokens: inputs.limits.maxOutputTokens,
+      cache: turnCacheIntent(prep.conversationId, "chat"),
+      clearToolResults: inputs.limits.compaction.clearToolResults,
+      turnLogger: logger,
+    });
     const rows = scripted(calls("tool_a"), says("done"));
     const d = deps(prep, rows.provider, streams().router);
 
@@ -889,6 +878,66 @@ describe("llmIteration", () => {
     expect(expectDefined(s.append.mock.invocationCallOrder[0], "append")).toBeLessThan(
       expectDefined(s.seal.mock.invocationCallOrder[0], "seal"),
     );
+  });
+
+  it.each<{ name: string; turn: Turn; line: Record<string, unknown> }>([
+    {
+      name: "the repair of an empty reply",
+      turn: { frames: [], stopReason: "end_turn" },
+      line: {
+        event: "agent.repair",
+        subtype: "empty_end_turn",
+        instructions: { kind: "continuation_prompt" },
+      },
+    },
+    {
+      name: "the degrade of a refusal",
+      turn: { frames: [], stopReason: "refusal" },
+      line: {
+        event: "agent.degrade",
+        subtype: "refusal",
+        reason: "model returned a policy refusal",
+      },
+    },
+    {
+      name: "a reply cut off at the output cap",
+      turn: { frames: [{ type: "text_delta", text: "cut off" }], stopReason: "max_tokens" },
+      line: { event: "agent.truncated", maxTokens: expect.any(Number) },
+    },
+  ])("logs $name", async ({ turn, line }) => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const warned = captureLogLines("warn");
+
+    expectOk(await run(deps(prep, scripted(turn).provider, streams().router), turnId, 1, 11));
+
+    expect(warned()).toEqual([expect.objectContaining(line)]);
+  });
+
+  it("logs one line for a batch past its tool's budget of iterations", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const rounds = Array.from({ length: DEFAULT_INVOCATION_BUDGET }, (_, i) => i + 1);
+    const { provider } = scripted(...rounds.map(() => calls("tool_a")), calls("tool_a", "tool_a"));
+    const d = deps(prep, provider, streams().router);
+    for (const iteration of rounds) {
+      expectOk(await run(d, turnId, iteration, 11));
+      await closeToolRound(turnId, iteration, 1, `round ${iteration}`);
+    }
+    const warned = captureLogLines("warn");
+
+    expectOk(await run(d, turnId, rounds.length + 1, 11));
+
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        event: "agent.repair",
+        subtype: "volume_cluster",
+        batchCount: rounds.length + 1,
+        callCount: rounds.length + 2,
+        blocksInBatch: 2,
+        budget: DEFAULT_INVOCATION_BUDGET,
+      }),
+    ]);
   });
 
   it("stores a stream that failed into a degrade as a partial outcome", async () => {

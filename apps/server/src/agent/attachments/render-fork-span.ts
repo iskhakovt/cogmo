@@ -39,7 +39,6 @@ export async function renderForkSpan(
           end: args.messages.length,
           current: args.cutoff,
           budget: attachmentBudget(args.limits),
-          extra: { bytes: 0, images: 0 },
         });
   if (fixed.kind === "kept" && args.sent !== undefined) return [...args.sent];
   const rendered = await renderStoredMessages(args.messages, args.messageIds, reader, fixed.cutoff);

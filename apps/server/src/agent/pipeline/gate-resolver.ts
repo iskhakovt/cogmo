@@ -17,7 +17,7 @@
  */
 
 import { match } from "ts-pattern";
-import type { PipelineGateDecision, PipelineGateTimeoutDecision } from "../../inngest/events.js";
+import type { PipelineGateDecision, PipelineGateTimeoutDecision } from "../../temporal/events.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { GateNotice } from "./notify-gate.js";
 import type { FailedResolutionInspection, ResolveGateOutcome } from "./resolve-gate.js";

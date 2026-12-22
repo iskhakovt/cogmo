@@ -57,7 +57,7 @@ describe("stringifyWellFormedJson", () => {
   // Postgres rejects an escaped lone surrogate with 22P02 ("Unicode low
   // surrogate must follow a high surrogate"). The write happens after the
   // turn's tool side effects have run, so an unsanitized value is a poison
-  // pill: every Inngest retry fails identically.
+  // pill: every retry fails identically.
   it("replaces a lone surrogate in a string value with U+FFFD", () => {
     const encoded = stringifyWellFormedJson({ q: "bad\uD800end" }, COLUMN);
     expect(encoded).not.toMatch(/\\ud[89a-f]/i);
@@ -210,7 +210,7 @@ describe("jsonbZod against a jsonb column", () => {
   // The rejection this encoding exists to prevent. Postgres raises 22P02 on the
   // escaped lone surrogate, and because the write happens after the turn's tool
   // side effects have run, that rejection is a poison pill — identical on every
-  // Inngest retry.
+  // retry.
   it("rejects an escaped lone surrogate that reached the wire unsanitized", async () => {
     const raw = JSON.stringify({ input: new SelfEncoding() });
     expect(raw).toMatch(/\\ud800/i);

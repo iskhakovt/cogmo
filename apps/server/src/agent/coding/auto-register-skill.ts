@@ -15,7 +15,6 @@
 
 import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import { runGit, withGitAskpass } from "../../secrets/git-askpass.js";
 import { describeResolveIdentityError, resolveGitHubIdentity } from "../../secrets/github.js";
@@ -23,6 +22,7 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { announceDeployOutcome } from "../../skills/deploy/announce-outcome.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { RegisterResult, SkillDeployOrigin, SkillRunner } from "../../skills/runner.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { finishesWithin } from "../../util/finishes-within.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { AgentStore } from "../store/index.js";

@@ -8,7 +8,10 @@
  * the same bound the compiler's one-year park ceiling is checked against.
  */
 
-import type { PipelineGatePendingData, PipelineGateTimeoutDecision } from "../../inngest/events.js";
+import type {
+  PipelineGatePendingData,
+  PipelineGateTimeoutDecision,
+} from "../../temporal/events.js";
 
 export function reminderCount(onTimeout: PipelineGatePendingData["onTimeout"]): number {
   return onTimeout.kind === "remind" ? onTimeout.maxReminders : 0;

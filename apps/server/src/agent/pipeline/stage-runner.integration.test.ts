@@ -20,20 +20,22 @@ import { randomUUID } from "node:crypto";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import { ApplicationFailure } from "@temporalio/common";
 import { asc, eq } from "drizzle-orm";
+import { ok } from "neverthrow";
 import { isMatching, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "../../db/index.js";
 import { bootstrap } from "../../index.js";
-import {
-  buildPipelineStageDueEvent,
-  buildPipelineStageResumeEvent,
-  buildTurnResumeRequestedEvent,
-} from "../../inngest/events.js";
 import { anthropicAttachmentLimits } from "../../llm/attachment-limits.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { ChatOptions, ChatParams, ChatStreamFrame } from "../../llm/types.js";
 import { type ActivityGroup, mergeActivityGroups } from "../../temporal/activity-groups.js";
+import {
+  buildPipelineStageDueEvent,
+  buildPipelineStageResumeEvent,
+  buildTurnResumeRequestedEvent,
+} from "../../temporal/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
+import type { OwedEvent } from "../../temporal/owed/events.js";
 import {
   type FlowHarness,
   readableHistory,
@@ -49,11 +51,13 @@ import {
   FeedReader,
   type TestDirectClient,
 } from "../../test/direct-client.js";
+import { HANDOVER_ID, handoverAfter } from "../../test/handovers.js";
 import { createIsolatedUser } from "../../test/isolated-user.js";
 import { channelSessions, channels, replyDeliveries } from "../../transport/store/schema.js";
+import { rearmStages } from "../cutover/rearm-stages.js";
 import { turnControlUpdate } from "../handle-message/turn-control.js";
 import { turnIterations, turnToolResults } from "../store/schema/turns.js";
-import { coreMemoryBlocks, profiles, turns } from "../store/schema.js";
+import { conversations, pendingMemories, profiles, turns } from "../store/schema.js";
 import { failTurn } from "../turn/fail-turn.js";
 import { createTurnReconcileActivities } from "../turn/reconcile/create-turn-reconcile-activities.js";
 import { RECONCILE_GRACE_MS, temporalOwnerWorkflows } from "../turn/reconcile/owner-workflows.js";
@@ -313,7 +317,7 @@ async function conversation(): Promise<{ id: string; address: string }> {
         name: `stage-${suffix}`,
         basePrompt: "You run pipeline stages.",
         model: "stub-model",
-        toolSet: ["core_memory_update"],
+        toolSet: ["memory_retain"],
       })
       .then(expectOk),
   );
@@ -524,8 +528,8 @@ async function* toolThenReply(params: ChatParams): AsyncGenerator<ChatStreamFram
   yield {
     type: "tool_start",
     id: "toolu_stage_1",
-    name: "core_memory_update",
-    input: { key: "projects", content: TOOL_CONTENT },
+    name: "memory_retain",
+    input: { content: TOOL_CONTENT },
   };
   yield { type: "done", meta: { stopReason: "tool_use", model: params.model, usage } };
 }
@@ -555,11 +559,12 @@ describe("a stage's job", { timeout: 60_000 }, () => {
       .from(turnToolResults)
       .where(eq(turnToolResults.turnId, turn.id));
     expect(tools).toMatchObject([{ status: "settled", lease: 1, outcome: { kind: "ok" } }]);
-    const blocks = await db
-      .select()
-      .from(coreMemoryBlocks)
-      .where(eq(coreMemoryBlocks.userId, userId));
-    expect(blocks).toMatchObject([{ content: TOOL_CONTENT }]);
+    const retained = await db
+      .select({ content: pendingMemories.content })
+      .from(pendingMemories)
+      .innerJoin(conversations, eq(conversations.profileId, pendingMemories.profileId))
+      .where(eq(conversations.id, run.conversationId));
+    expect(retained).toEqual([{ content: TOOL_CONTENT }]);
     await recordContentFree("pipeline-stage-agentic", job);
 
     const next = jobId(buildPipelineStageDueEvent(cursorOf(run, 1)).id);
@@ -1223,6 +1228,124 @@ describe("a stage whose reply fails its run", { timeout: 60_000 }, () => {
     });
     expect((await sentTo(run))[0]).toBe(REPLY);
     await recordContentFree("pipeline-stage-invalid", job);
+  });
+});
+
+describe("a stage restarted by a handover", { timeout: 60_000 }, () => {
+  /** A job lost with its turn open, and its stage restarted; the job's id, and the event the restart owes. */
+  async function restarted(stages = TWO_STAGES) {
+    const run = await seedRun(stages);
+    const preparation = held();
+    faults.set("prepareStageTurn", preparation.fault);
+    // Outside the lane, so no report follows its termination.
+    const lost = await runAlone(run, "pipelineStageWorkflow");
+    await until(preparation.reached, 20_000);
+    await handleOf(lost).terminate("test");
+    preparation.release();
+    faults.clear();
+    started = [];
+
+    const { runInTx, agentStore: turnStore, pipelineRunStore } = app;
+    const owed: OwedEvent[] = [];
+    const rearmed = await rearmStages(
+      {
+        runInTx,
+        turnStore,
+        stageRuns,
+        // This run alone, whatever the file's other tests left running.
+        runStore: {
+          listRunningRuns: async (tx, args) =>
+            (await pipelineRunStore.listRunningRuns(tx, args)).filter(({ id }) => id === run.runId),
+        },
+        // Held back from the relay, so the test says when the new job runs.
+        owedEvents: {
+          findRecorded: async () => new Map(),
+          record: async (_tx, events) => {
+            owed.push(...events);
+            return [];
+          },
+        },
+      },
+      handoverAfter(HANDOVER_ID),
+    );
+    expect(rearmed).toEqual(ok(1));
+    return {
+      run,
+      lost,
+      due: expectDefined(
+        owed.find(({ name }) => name === "pipeline/stage.due"),
+        "the restart's event",
+      ),
+    };
+  }
+
+  it("ends the lost job's repeat stale, and finishes the stage from the new job's turn", async () => {
+    const { run, lost, due } = await restarted();
+
+    expect(await resultOf(await runAlone(run, "pipelineStageWorkflow"))).toBe("stale");
+    await recordContentFree("pipeline-stage-spent", lost);
+    const other = await chatTurn(run.conversationId);
+    expect(await resultOf(await runAlone(run, "pipelineStageWorkflow"))).toBe("stale");
+    await endChatTurn(other);
+    expect(started).not.toContain("failStageRun");
+    expect(await readRun(run)).toMatchObject({ status: "running", stagePhase: "none" });
+
+    await app.orchestration.publisher.send(due);
+    expect(await resultOf(jobId(due.id))).toBe("advanced");
+    await until(async () => (await readRun(run)).status === "completed", 30_000);
+    expect(model.calls.stream).toBe(2);
+  });
+
+  it("is finished once when the lost job's repeat meets the new turn's reply", async () => {
+    const { run, due } = await restarted();
+    const delivery = held();
+    faults.set("deliverToSession", delivery.fault);
+    await app.orchestration.publisher.send(due);
+    await until(delivery.reached, 20_000);
+    expect((await readRun(run)).stagePhase).toBe("ended");
+
+    expect(await resultOf(await runAlone(run, "pipelineStageWorkflow"))).toBe("advanced");
+    faults.clear();
+    delivery.release();
+
+    expect(await resultOf(jobId(due.id))).toBe("advanced");
+    // The notice follows the commit that completes the run.
+    await until(async () => (await sentTo(run)).includes(COMPLETED_NOTICE), 30_000);
+    expect(await sentTo(run)).toEqual([REPLY, REPLY, COMPLETED_NOTICE]);
+    expect(model.calls.stream).toBe(2);
+  });
+
+  it("completes the run once when both jobs convert the last stage's reply, each sending the notice", async () => {
+    const { run, due } = await restarted([agentic(FIRST, JSON_OK)]);
+    const delivery = held();
+    faults.set("deliverToSession", delivery.fault);
+    // Each conversion waits for its turn to answer, the lost job's with `true`.
+    const answers: Array<() => void> = [];
+    model.convert = () => {
+      const ok = answers.length === 0;
+      return new Promise((resolve) => answers.push(() => resolve(JSON.stringify({ ok }))));
+    };
+    await app.orchestration.publisher.send(due);
+    await until(delivery.reached, 20_000);
+    const lost = await runAlone(run, "pipelineStageWorkflow");
+    await until(() => answers.length === 1, 20_000);
+    faults.clear();
+    delivery.release();
+    await until(() => answers.length === 2, 20_000);
+    const [first, second] = answers;
+
+    expectDefined(first, "the lost job's conversion")();
+    expect(await resultOf(lost)).toBe("completed");
+    const completed = await readRun(run);
+    expect(completed).toMatchObject({
+      status: "completed",
+      stageOutputs: { [FIRST]: { kind: "json", value: { ok: true } } },
+    });
+    expectDefined(second, "the new job's conversion")();
+
+    expect(await resultOf(jobId(due.id))).toBe("completed");
+    expect(await readRun(run)).toEqual(completed);
+    expect(await sentTo(run)).toEqual([REPLY, COMPLETED_NOTICE, COMPLETED_NOTICE]);
   });
 });
 

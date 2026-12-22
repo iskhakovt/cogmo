@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { pipelineGateKey } from "../../inngest/events.js";
+import { pipelineGateKey } from "../../temporal/events.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import { loadGatePrompt } from "./load-gate-prompt.js";
 import type {

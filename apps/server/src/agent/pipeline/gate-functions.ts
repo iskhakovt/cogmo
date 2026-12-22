@@ -13,7 +13,7 @@ import {
   buildPipelineGatePendingEvent,
   pipelineGateKey,
   pipelineGateWaiterKey,
-} from "../../inngest/events.js";
+} from "../../temporal/events.js";
 import { defineFunction, type RegisteredFunction } from "../../temporal/flow/define.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";

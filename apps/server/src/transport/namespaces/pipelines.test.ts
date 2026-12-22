@@ -2,10 +2,9 @@
  * `Transport.pipelines.resolveGate` — the pipeline gate keyboard's entry
  * point. Identity before existence, the gate token against the gate the run
  * is actually parked on, and the emitted decision are the contracts; the run
- * store and Inngest client are mocked.
+ * store and publisher are mocked.
  */
 
-import type { Inngest } from "inngest";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { gateToken, type ParsedPipelineGateCallback } from "../../agent/pipeline/gate-keyboard.js";
@@ -21,6 +20,7 @@ import {
   validPipelineDefinition,
 } from "../../agent/pipeline/test-fixtures.js";
 import type { Transactor } from "../../db/index.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockTransportStore } from "../../test/factories.js";
 import { createPipelines } from "./pipelines.js";
@@ -68,15 +68,13 @@ function makePipelines(opts: { runStore?: PipelineRunStore } = {}) {
     if (handle === OTHER_HANDLE) return { userId: OTHER_ID };
     return undefined;
   });
-  // A plain spy for `send`: typing the whole client as a MockProxy<Inngest>
-  // exceeds the compiler's instantiation depth.
-  const send = vi.fn().mockResolvedValue({ ids: [] });
-  const inngest = mock<Inngest>({ send });
+  const send = vi.fn().mockResolvedValue(undefined);
+  const publisher = mock<EventPublisher>({ send });
   const pipelines = createPipelines({
     channelId: "ch-1",
     runInTx: fakeRunInTx,
     transportStore,
-    inngest,
+    publisher,
     pipelineRunStore: opts.runStore,
   });
   return { pipelines, send };

@@ -19,7 +19,6 @@ import {
   checkHindsightAuth,
   checkHindsightClientVersion,
   checkHindsightVersion,
-  checkInngestAuth,
   checkS3Bucket,
   checkS3KeyPair,
   checkTemporal,
@@ -458,10 +457,10 @@ describe("runBootChecks", () => {
       runBootChecks(parent(), [
         sibling,
         async () => {
-          throw new BootCheckError("inngest not keyed");
+          throw new BootCheckError("hindsight not keyed");
         },
       ]),
-    ).rejects.toThrow("inngest not keyed");
+    ).rejects.toThrow("hindsight not keyed");
     expect(siblingStopped).toBe(true);
   });
 
@@ -668,7 +667,7 @@ describe("boot check cancellation", () => {
 
   it("does not probe at all when already cancelled", async () => {
     const siblings = new AbortController();
-    siblings.abort(new Error("inngest check failed"));
+    siblings.abort(new Error("hindsight check failed"));
     const fetchFn = probeFetch(() => 200);
 
     await expect(
@@ -683,172 +682,6 @@ describe("boot check cancellation", () => {
     controller.abort(new Error("cancelled"));
 
     await expect(waiting).rejects.toThrow();
-  });
-});
-
-describe("checkInngestAuth", () => {
-  const keyed = {
-    baseUrl: "http://inngest:8288",
-    dev: false,
-    eventKey: "evt",
-    signingKey: "abcd",
-  };
-
-  /** A keyed server: API needs the signing key, `/e/<key>` needs the event key. */
-  function keyedServer(signingKey: string, eventKey: string) {
-    return probeFetch((u, init) => {
-      if (u.includes("/e/")) return u.endsWith(`/e/${eventKey}`) ? 200 : 401;
-      return bearer(init) === `Bearer ${signingKey}` ? 200 : 401;
-    });
-  }
-
-  it("passes against a server enforcing the keys we hold, probing with an empty batch", async () => {
-    const fetchFn = keyedServer("abcd", "evt");
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).resolves.toBeUndefined();
-
-    const eventCall = expectDefined(
-      fetchFn.mock.calls.find(([u]) => u.includes("/e/")),
-      "event probe",
-    );
-    expect(eventCall[0]).toBe("http://inngest:8288/e/evt");
-    // An empty batch is accepted without creating an event.
-    expect(eventCall[1]).toMatchObject({ method: "POST", body: "[]" });
-  });
-
-  it("skips every probe under INNGEST_DEV", async () => {
-    const fetchFn = probeFetch(() => 200);
-
-    await checkInngestAuth(deps(fetchFn), { ...keyed, dev: true, eventKey: undefined });
-
-    expect(fetchFn).not.toHaveBeenCalled();
-  });
-
-  it("hard-fails before any request when a key is missing outside dev mode", async () => {
-    const fetchFn = probeFetch(() => 200);
-
-    await expect(
-      checkInngestAuth(deps(fetchFn), { ...keyed, signingKey: undefined }),
-    ).rejects.toThrow(/INNGEST_EVENT_KEY and INNGEST_SIGNING_KEY are required/);
-    expect(fetchFn).not.toHaveBeenCalled();
-  });
-
-  it("hard-fails at once against a server that answers without a signing key", async () => {
-    const clock = fakeClock();
-    const fetchFn = probeFetch(() => 200);
-
-    await expect(checkInngestAuth(deps(fetchFn, clock), keyed)).rejects.toThrow(
-      /not enforcing keys/,
-    );
-    expect(clock.sleeps).toEqual([]);
-  });
-
-  it("hard-fails when the signing key is wrong", async () => {
-    const fetchFn = keyedServer("other", "evt");
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-      /rejected INNGEST_SIGNING_KEY/,
-    );
-  });
-
-  it("hard-fails when the event key is wrong", async () => {
-    const fetchFn = keyedServer("abcd", "other");
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-      /rejected INNGEST_EVENT_KEY/,
-    );
-  });
-
-  it("keeps a path prefix on the base URL for both the API and event probes", async () => {
-    const fetchFn = keyedServer("abcd", "evt");
-
-    await checkInngestAuth(deps(fetchFn), {
-      ...keyed,
-      baseUrl: "https://gateway.internal/inngest",
-    });
-
-    expect(fetchFn.mock.calls.map(([u]) => u)).toEqual([
-      "https://gateway.internal/inngest/v1/events",
-      "https://gateway.internal/inngest/v1/events",
-      "https://gateway.internal/inngest/e/evt",
-    ]);
-  });
-
-  it("retries an unreachable server and passes once it comes up keyed", async () => {
-    const clock = fakeClock();
-    let up = false;
-    const server = keyedServer("abcd", "evt");
-    const fetchFn = vi.fn<ProbeFetch>(async (u, init) => {
-      if (!up) {
-        up = true;
-        throw new Error("ECONNREFUSED");
-      }
-      return server(u, init);
-    });
-
-    await expect(checkInngestAuth(deps(fetchFn, clock), keyed)).resolves.toBeUndefined();
-    expect(clock.sleeps).toEqual([1_000]);
-  });
-
-  it("fails closed when the server stays unreachable", async () => {
-    const fetchFn = probeFetch(() => new Error("ECONNREFUSED"));
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-      /inngest auth check could not reach a conclusive answer within 60s/,
-    );
-  });
-
-  it("times out a request that never answers and fails closed exactly at the deadline", async () => {
-    const clock = fakeClock();
-
-    await expect(checkInngestAuth(deps(hangingFetch(clock), clock), keyed)).rejects.toThrow(
-      /within 60s.*timeout/,
-    );
-    expect(clock.now()).toBe(BOOT_PROBE_DEADLINE_MS);
-  });
-
-  it.each([404, 502, 503])(
-    "retries, then fails closed, when the anonymous request keeps getting HTTP %i",
-    async (status) => {
-      const fetchFn = probeFetch(() => status);
-
-      await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-        new RegExp(`HTTP ${status}`),
-      );
-      expect(
-        fetchFn.mock.calls.every(([u, init]) => !u.includes("/e/") && bearer(init) === null),
-      ).toBe(true);
-    },
-  );
-
-  it("never sends the event probe while the signed probe is unreachable", async () => {
-    const fetchFn = probeFetch((_, init) =>
-      bearer(init) === null ? 401 : new Error("socket hang up"),
-    );
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(/socket hang up/);
-    expect(fetchFn.mock.calls.some(([u]) => u.includes("/e/"))).toBe(false);
-  });
-
-  it("keeps the event key out of logs and the failure when the event probe is inconclusive", async () => {
-    const secretKey = "event-key-secret-7f3a";
-    const warn = spyOnWarn();
-    const fetchFn = probeFetch((u, init) => {
-      if (u.includes("/e/")) return 404;
-      return bearer(init) === "Bearer abcd" ? 200 : 401;
-    });
-
-    const err = await checkInngestAuth(deps(fetchFn), { ...keyed, eventKey: secretKey }).catch(
-      (e: unknown) => e,
-    );
-
-    expect(err).toBeInstanceOf(BootCheckError);
-    expect(String(err)).toMatch(/\/e\/REDACTED → HTTP 404/);
-    expect(String(err)).not.toContain(secretKey);
-    expect(warn).toHaveBeenCalled();
-    expect(JSON.stringify(warn.mock.calls)).not.toContain(secretKey);
-    // The request itself still goes to the real key.
-    expect(fetchFn.mock.calls.some(([u]) => u.endsWith(`/e/${secretKey}`))).toBe(true);
   });
 });
 

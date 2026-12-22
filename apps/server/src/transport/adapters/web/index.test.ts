@@ -66,15 +66,12 @@ describe("WebUiAdapter", () => {
     ]);
   });
 
-  it("emits turn-end exactly once per run per tab across boundary re-finishes", async () => {
-    // Inngest re-invokes handle-message at every step boundary and each
-    // invocation calls delivery.finish(). After the first real finish
-    // releases the dedup slot, every later boundary opens a fresh handle
-    // and finishes it again — a turn-end frame from those phantom
-    // finishes would reset the tab's running indicator for the NEXT
-    // queued turn. The first finish per (runId, tab) closes the turn;
-    // the rest are silent. Abort stays unconditional (a failure must
-    // always reset the tab's UI).
+  it("emits turn-end exactly once per run per tab across repeated finishes", async () => {
+    // A retried close opens a fresh handle under the finished run's key and
+    // finishes it again; a second turn-end frame would reset the tab's
+    // running indicator for the NEXT queued turn. The first finish per
+    // (runId, tab) closes the turn; the rest are silent. Abort stays
+    // unconditional (a failure must always reset the tab's UI).
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
 
@@ -82,7 +79,7 @@ describe("WebUiAdapter", () => {
     await live.push({ type: "text_delta", text: "hello" });
     await live.finish();
 
-    // Post-finish boundary re-invocations: fresh handles, no pushes.
+    // Repeated finishes: fresh handles, no pushes.
     await (await adapter.openStream("tab-1", "run-1")).finish();
     await (await adapter.openStream("tab-1", "run-1")).finish();
 
@@ -100,9 +97,8 @@ describe("WebUiAdapter", () => {
   it("retries turn-end on later finishes when the tab was disconnected for the first", async () => {
     // The dedup key is recorded only after a DELIVERED send. A tab that is
     // away when the real finish fires must not lose its lifecycle frame
-    // forever — the boundary re-invocations' phantom finishes serve as the
-    // retry budget until a live connection takes the frame, after which
-    // further finishes are suppressed as usual.
+    // forever: each later finish retries it until a live connection takes the
+    // frame, after which further finishes are suppressed as usual.
     const { adapter, connect } = setup();
 
     // First finish: nobody connected — nothing delivered, nothing recorded.

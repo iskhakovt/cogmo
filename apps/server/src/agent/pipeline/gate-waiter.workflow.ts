@@ -16,8 +16,8 @@
 
 import { log, proxyActivities, sleep } from "@temporalio/workflow";
 import { match } from "ts-pattern";
-import type { PipelineGateTimeoutDecision } from "../../inngest/events.js";
 import { rethrowUnlessActivityFailure } from "../../temporal/activity-failure.js";
+import type { PipelineGateTimeoutDecision } from "../../temporal/events.js";
 import type { FlowActivities } from "../../temporal/flow/activities.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { PipelineGateActivities } from "./gate-functions.js";
