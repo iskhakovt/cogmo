@@ -293,16 +293,18 @@ describe("a task's credentials", () => {
     const lines = captureLogLines("debug");
     const worker = await leased();
     await worker.invoke(params());
-    const half = form.length / 2;
-    stderr.write(`proxy is ${form.slice(0, half)}`);
+    // Far enough from its end that each part holds enough of the MAC to be masked.
+    const cut = form.length - 20;
+    stderr.write(`proxy is ${form.slice(0, cut)}`);
     await new Promise((read) => setImmediate(read));
     await worker.invoke(params());
 
-    stderr.write(`${form.slice(half)}, sorry\n`);
+    stderr.write(`${form.slice(cut)}, sorry\n`);
     await vi.waitFor(() => expect(JSON.stringify(lines())).toContain("sorry"));
 
-    expect(JSON.stringify(lines())).not.toContain(form.slice(half));
-    if (half > 41) expect(lines().map(({ msg }) => msg)).toContain("proxy is [egress credential]");
+    const logged = lines().map(({ msg }) => msg);
+    expect(logged).toContain("proxy is [egress credential]");
+    expect(logged).toContain("[egress credential], sorry");
   });
 
   it("are masked in a failed install's message", async () => {

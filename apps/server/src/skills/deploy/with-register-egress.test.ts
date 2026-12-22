@@ -38,6 +38,13 @@ beforeEach(() => {
 const run = (checks: (egress: RegisterEgress) => Promise<Result<string, string>>) =>
   withRegisterEgress(deps, TIP, ({ kind }) => `unavailable: ${kind}`, checks);
 
+/** Has the proxy answer, once `change` has happened. */
+const answersAfter = (change: () => void) =>
+  containers.healthy.mockImplementation(async () => {
+    change();
+    return true;
+  });
+
 describe("withRegisterEgress", () => {
   it("gives each phase its own credential, and ends the session once the checks have", async () => {
     const seen: unknown[] = [];
@@ -60,6 +67,22 @@ describe("withRegisterEgress", () => {
   it.each([
     ["has no CA yet", () => containers.activeCaGeneration.mockResolvedValue(null), "no_active_ca"],
     ["does not answer", () => containers.healthy.mockResolvedValue(false), "no_answer"],
+    ["has no live listener", () => listenerId.mockResolvedValue(null), "no_listener"],
+    [
+      "is taken over as it answers",
+      () => answersAfter(() => listenerId.mockResolvedValue("listener-2")),
+      "proxy_replaced",
+    ],
+    [
+      "loses its listener as it answers",
+      () => answersAfter(() => listenerId.mockResolvedValue(null)),
+      "proxy_replaced",
+    ],
+    [
+      "has its CA rotated as it answers",
+      () => answersAfter(() => containers.activeCaGeneration.mockResolvedValue(2)),
+      "ca_rotated",
+    ],
   ])("starts no check while the proxy %s", async (_what, arrange, kind) => {
     arrange();
     const checks = vi.fn(async () => ok("passed"));
@@ -88,6 +111,11 @@ describe("withRegisterEgress", () => {
     [
       "another process took over",
       () => listenerId.mockResolvedValue("listener-2"),
+      "proxy_replaced",
+    ],
+    [
+      "another process takes over as it answers",
+      () => answersAfter(() => listenerId.mockResolvedValue("listener-2")),
       "proxy_replaced",
     ],
   ])(
@@ -136,6 +164,15 @@ describe("withRegisterEgress", () => {
 
     store.endRegisterSession.mockRejectedValue(new Error("database down"));
     expect((await run(async () => ok("passed")))._unsafeUnwrap()).toBe("passed");
+  });
+
+  it.each([
+    ["passed", ok("passed")],
+    ["refused the tip", err("lint_failed")],
+  ])("keeps the outcome of checks that %s when the session had ended", async (_what, outcome) => {
+    store.endRegisterSession.mockResolvedValue(false);
+
+    expect(await run(async () => outcome)).toEqual(outcome);
   });
 
   it("gives the checks no credential without the proxy, and keeps no session", async () => {

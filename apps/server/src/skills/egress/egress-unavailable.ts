@@ -5,9 +5,11 @@ import type { CaBundleError } from "./ca-bundle.js";
 export type EgressUnavailable =
   | CaBundleError
   | { kind: "no_answer" }
-  /** The active CA is not the one the register began under, which its sessions trust. */
+  /** Its socket may answer, but no process is recorded as serving it. */
+  | { kind: "no_listener" }
+  /** The active CA is not the one the register, or a check of the proxy, began under. */
   | { kind: "ca_rotated" }
-  /** Another process's proxy serves than when the register began. */
+  /** Another process's proxy serves than when the register, or a check of the proxy, began. */
   | { kind: "proxy_replaced" }
   /** The register's row no longer admits the credential of its phase. */
   | { kind: "credential_refused" }
@@ -21,6 +23,7 @@ export function describeEgressUnavailable(error: EgressUnavailable): string {
       () => "the egress proxy has no CA yet: cogmo serve mints it when it starts one",
     )
     .with({ kind: "no_answer" }, () => "the egress proxy does not answer")
+    .with({ kind: "no_listener" }, () => "no cogmo serve has the egress proxy listening")
     .with({ kind: "ca_rotated" }, () => "the egress proxy's CA was replaced during the checks")
     .with({ kind: "proxy_replaced" }, () => "the egress proxy was replaced during the checks")
     .with({ kind: "credential_refused" }, () => "the register's egress credential ran out")

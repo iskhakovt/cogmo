@@ -15,6 +15,8 @@ const OTHER = "0190a5f0-0000-7000-8000-000000000002";
 const minted = mintEgressCredential(KEY, { class: "run", runId: RUN });
 const mac = minted.slice(minted.lastIndexOf(".") + 1);
 
+const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
 const basic = (text: string) => `Basic ${Buffer.from(text).toString("base64")}`;
 const metadata = (value: unknown) =>
   basic(`metadata:${Buffer.from(JSON.stringify(value)).toString("base64url")}`);
@@ -142,11 +144,12 @@ describe("egressMask, on text", () => {
     );
   });
 
-  const forms = [
-    minted,
-    new URL(proxyUrl(minted, 3128)).password,
-    proxyAuthorization(minted).slice("Basic ".length),
+  const formsOf = (credential: string) => [
+    credential,
+    new URL(proxyUrl(credential, 3128)).password,
+    proxyAuthorization(credential).slice("Basic ".length),
   ];
+  const forms = formsOf(minted);
   const everyCharacter = (text: string) => text.replace(/./g, (c) => escaped(c));
   const escaped = (c: string) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`;
 
@@ -189,6 +192,10 @@ describe("egressMask, on text", () => {
     ["as it is", (text: string) => text],
     ["percent-encoded", everyCharacter],
     ["percent-encoded twice", (text: string) => encodeURIComponent(everyCharacter(text))],
+    [
+      "percent-encoded nine times",
+      (text: string) => everyCharacter(text).replaceAll("%", `%${"25".repeat(8)}`),
+    ],
   ])(
     "leaves no part of a form, %s, that holds its MAC when a text is cut inside it",
     (_name, encode) => {
@@ -199,20 +206,22 @@ describe("egressMask, on text", () => {
         );
         const hidden = egressMask(credential);
         const claim = credential.slice(0, credential.lastIndexOf(".") + 1);
-        const written = [
-          [credential, claim.length] as const,
-          [new URL(proxyUrl(credential, 3128)).password, 15] as const,
-          [proxyAuthorization(credential).slice("Basic ".length), 15] as const,
-        ];
-        for (const [plain, open] of written) {
+        const others = Array.from(BASE64URL, (c) => formsOf(claim + c.repeat(mac.length)));
+        for (const [index, plain] of formsOf(credential).entries()) {
+          // How much of the form is the same whatever the MAC.
+          const open = Array.from(plain).findIndex((c, at) =>
+            others.some((other) => other[index]?.[at] !== c),
+          );
           const form = encode(plain);
           const width = form.length / plain.length;
           for (let at = 1; at < form.length; at += 1) {
             const start = form.slice(0, at);
             for (const mark of ["", "…"]) {
               const kept = hidden.text(`saw ${start}${mark}`);
-              // A claim is public, and 15 characters of base64 end before the MAC begins.
               if (at >= (open + 1) * width) expect(kept).toMatch(/^saw \[egress credential\]/);
+              // What comes before the MAC is no secret, and other text can end in it.
+              // The character it begins in may be the same for every MAC.
+              if (at <= (open - 1) * width) expect(kept).toBe(`saw ${start}${mark}`);
             }
             // Short of 16 characters of the form, and its padding, it is left.
             if (form.length - at >= 18 * width) {

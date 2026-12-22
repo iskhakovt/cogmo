@@ -27,17 +27,25 @@ export type RegisterEgressSubject = Extract<EgressSubject, { registerSessionId: 
 /** The proxy as a register finds it. */
 export interface ServingProxy {
   caGeneration: number;
-  listenerId: string | null;
+  listenerId: string;
 }
 
-/** The proxy that could serve a register now, or why none could. */
+/**
+ * The proxy that could serve a register now, or why none could. Its CA and
+ * listener are read on both sides of its answer, so the answer is theirs.
+ */
 export async function servingProxy(
   deps: Pick<RegisterEgressDeps, "containers" | "listenerId">,
 ): Promise<Result<ServingProxy, EgressUnavailable>> {
   const caGeneration = await deps.containers.activeCaGeneration();
   if (caGeneration === null) return err({ kind: "no_active_ca" });
   const listenerId = await deps.listenerId();
+  if (listenerId === null) return err({ kind: "no_listener" });
   if (!(await deps.containers.healthy())) return err({ kind: "no_answer" });
+  if ((await deps.listenerId()) !== listenerId) return err({ kind: "proxy_replaced" });
+  if ((await deps.containers.activeCaGeneration()) !== caGeneration) {
+    return err({ kind: "ca_rotated" });
+  }
   return ok({ caGeneration, listenerId });
 }
 

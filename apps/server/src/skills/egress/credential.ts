@@ -100,8 +100,12 @@ export function verifyEgressCredential(
   return timingSafeEqual(given, expected) ? ok(subject) : err("invalid");
 }
 
+function metadataJson(credential: string): string {
+  return JSON.stringify({ tags: [credential] });
+}
+
 function metadataOf(credential: string): string {
-  return Buffer.from(JSON.stringify({ tags: [credential] })).toString("base64url");
+  return Buffer.from(metadataJson(credential)).toString("base64url");
 }
 
 /** The `Proxy-Authorization` that carries `credential`, in mockttp's metadata form. */
@@ -139,11 +143,13 @@ function spellings(text: string): string[] {
   });
 }
 
-/**
- * The part of a form cut from a text's edge that is masked. A shorter one
- * holds none of the MAC at the text's end, and at its start 15 characters.
- */
+/** The shortest end of a form, its padding not counted, that is masked at a text's start. */
 const MIN_CUT_CHARS = 16;
+
+/** Where in base64 the first character is that holds any of the byte at `offset`. */
+function base64Index(offset: number): number {
+  return Math.floor((offset * 8) / 6);
+}
 
 /**
  * A form's first characters, at least `min`, where the text ends or was cut
@@ -157,7 +163,8 @@ function cutAtEnd(characters: ReadonlyArray<string>, min: number): string {
 /** A form's last characters where the text begins, maybe inside a percent-encoded character. */
 function cutAtStart(characters: ReadonlyArray<string>): string {
   const before = characters.slice(0, -MIN_CUT_CHARS).reduce((more, c) => `(?:${more}${c})?`, "");
-  const inside = "5?(?:25){0,3}[\\da-fA-F]{0,2}?";
+  // `(?!25)` leaves one way to read a run of `25`s, so a long one costs no more than its length.
+  const inside = "(?:5?(?:25)*(?!25)[\\da-fA-F]{0,2})?";
   return `^${inside}${before}${characters.slice(-MIN_CUT_CHARS).join("")}`;
 }
 
@@ -167,18 +174,22 @@ function cutAtStart(characters: ReadonlyArray<string>): string {
  * It looks for these exact values and never for their shape, so nothing else
  * is masked and what stands beside one stays as it is. Whatever wrote or read
  * the text may have cut it inside a form, so the part left at either edge is
- * masked too.
+ * masked too: at the end once it reaches the MAC, since what comes before is
+ * no secret and other text can end in it, and at the start from
+ * `MIN_CUT_CHARS` up.
  */
 export function egressMask(credential: string): EgressMask {
   const password = metadataOf(credential);
   const payload = Buffer.from(`${METADATA_USER}:${password}`).toString("base64");
   const [unpadded = payload] = payload.split("=");
   const padding = `${spellings("=").join("")}{0,${payload.length - unpadded.length}}`;
+  const macAt = credential.lastIndexOf(".") + 1;
+  const macAtInPassword = base64Index(metadataJson(credential).indexOf(credential) + macAt);
+  const macAtInPayload = base64Index(`${METADATA_USER}:`.length + macAtInPassword);
   const forms = [
-    // Up to its MAC, the credential is a claim anyone can write.
-    { characters: spellings(credential), end: "", min: credential.lastIndexOf(".") + 2 },
-    { characters: spellings(password), end: "", min: MIN_CUT_CHARS },
-    { characters: spellings(unpadded), end: padding, min: MIN_CUT_CHARS },
+    { characters: spellings(credential), end: "", min: macAt + 1 },
+    { characters: spellings(password), end: "", min: macAtInPassword + 1 },
+    { characters: spellings(unpadded), end: padding, min: macAtInPayload + 1 },
   ];
   const pattern = new RegExp(
     [
