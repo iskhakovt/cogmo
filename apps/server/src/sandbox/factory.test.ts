@@ -24,7 +24,7 @@ beforeEach(() => {
 
 describe("createSandboxBackend", () => {
   describe("local-docker", () => {
-    it("threads docker / store / runInTx / instanceId / proxy / askpassBaseDir", async () => {
+    it("threads docker / store / runInTx / instanceId / proxy / askpassBaseDir / socketDir", async () => {
       localDockerCreate.mockResolvedValue(mock<SandboxClient>());
       // mock<T>() returns a typed Proxy that satisfies the deps interface
       // without casts. The factory dispatch test never invokes any of these
@@ -42,6 +42,7 @@ describe("createSandboxBackend", () => {
         volumeNameLock,
         proxy,
         askpassBaseDir: "/var/lib/cogmo/askpass",
+        socketDir: "/var/lib/cogmo/sockets",
       });
       expect(localDockerCreate).toHaveBeenCalledTimes(1);
       const callArg = localDockerCreate.mock.calls[0]?.[0] as Record<string, unknown>;
@@ -53,10 +54,11 @@ describe("createSandboxBackend", () => {
         volumeNameLock,
         proxy,
         askpassBaseDir: "/var/lib/cogmo/askpass",
+        socketDir: "/var/lib/cogmo/sockets",
       });
     });
 
-    it("omits proxy + askpassBaseDir from the call when not supplied", async () => {
+    it("omits proxy, askpassBaseDir and socketDir from the call when not supplied", async () => {
       localDockerCreate.mockClear();
       localDockerCreate.mockResolvedValue(mock<SandboxClient>());
       const runInTx: Transactor = vi.fn();
@@ -72,6 +74,7 @@ describe("createSandboxBackend", () => {
       // missing — these keys must be absent.
       expect(callArg).not.toHaveProperty("proxy");
       expect(callArg).not.toHaveProperty("askpassBaseDir");
+      expect(callArg).not.toHaveProperty("socketDir");
     });
   });
 });

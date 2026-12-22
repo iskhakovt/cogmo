@@ -1,3 +1,6 @@
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type Docker from "dockerode";
 import { sql } from "drizzle-orm";
 import { err } from "neverthrow";
@@ -5,6 +8,7 @@ import { match } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
+import { expectDefined } from "../test/assertions.js";
 import {
   fakeAbortSignalTimeout,
   type HungDaemonCall,
@@ -34,10 +38,12 @@ let tx: Transactor;
 let close: () => Promise<void>;
 let store: DrizzleSandboxStore;
 let instanceId: string;
+let socketDir: string;
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
   store = new DrizzleSandboxStore();
+  socketDir = await mkdtemp(join(tmpdir(), "cogmo-reaper-"));
 });
 
 beforeEach(async () => {
@@ -51,6 +57,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   await close();
+  await rm(socketDir, { recursive: true, force: true });
 });
 
 const TASK_ID = "019d0000-0000-7000-8000-000000000001";
@@ -216,7 +223,7 @@ const LONG_AGO = createdAgo(60 * 60_000);
 /** One tick with this file's store, instance and clock. */
 function reap(docker: DockerFacade, opts: { volumeNameLock?: VolumeNameLock } = {}) {
   const volumeNameLock = opts.volumeNameLock ?? new InMemoryVolumeNameLock();
-  return runReap({ docker, store, runInTx: tx, instanceId, volumeNameLock, now: NOW });
+  return runReap({ docker, store, runInTx: tx, instanceId, volumeNameLock, socketDir, now: NOW });
 }
 
 /** A daemon whose container listing fails and whose every other call succeeds empty. */
@@ -1661,6 +1668,56 @@ describe("runReap — network and volume transitions", () => {
   });
 });
 
+describe("runReap — egress sockets", () => {
+  afterEach(async () => {
+    await rm(join(socketDir, "egress"), { recursive: true, force: true });
+  });
+
+  it("removes a closed instance's directory and leaves a live one's and an unknown one's", async () => {
+    const closed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
+    await tx((trx) => store.closeInstance(trx, closed.id));
+    const unknown = "019d0000-0000-7000-8000-00000000dead";
+    for (const id of [closed.id, instanceId, unknown]) {
+      await mkdir(join(socketDir, "egress", id), { recursive: true });
+      await writeFile(join(socketDir, "egress", id, "task.sock"), "");
+    }
+
+    await reap(fakeDocker().docker);
+
+    expect((await readdir(join(socketDir, "egress"))).sort()).toEqual([instanceId, unknown].sort());
+  });
+
+  // Root passes the mode that keeps the file from being removed.
+  it.skipIf(process.getuid?.() === 0)(
+    "goes on to the next instance when one's directory cannot be removed",
+    async () => {
+      const [stuck, removable] = await Promise.all(
+        [2, 3].map((pid) => tx((trx) => insertSandboxInstance(trx, { host: "h", pid }))),
+      ).then((rows) => rows.map(({ id }) => id).sort());
+      for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
+        await tx((trx) => store.closeInstance(trx, id));
+        await mkdir(join(socketDir, "egress", id), { recursive: true });
+        await writeFile(join(socketDir, "egress", id, "task.sock"), "");
+      }
+      const kept = join(socketDir, "egress", expectDefined(stuck, "an instance"));
+      await chmod(kept, 0o500);
+      try {
+        await reap(fakeDocker().docker);
+
+        expect(await readdir(join(socketDir, "egress"))).toEqual([stuck]);
+      } finally {
+        await chmod(kept, 0o700);
+      }
+    },
+  );
+
+  it("finishes the tick when the directory cannot be read", async () => {
+    await writeFile(join(socketDir, "egress"), "not a directory");
+
+    expect(await reap(fakeDocker().docker)).toMatchObject({ orphansReaped: 0 });
+  });
+});
+
 describe("sandbox-reaper", () => {
   it("is a cron alone, every minute", () => {
     expect(sandboxReaperFunction).toMatchObject({
@@ -1687,6 +1744,7 @@ describe("sandbox-reaper", () => {
       runInTx: tx,
       instanceId,
       volumeNameLock: new InMemoryVolumeNameLock(),
+      socketDir,
       now: NOW,
     });
 

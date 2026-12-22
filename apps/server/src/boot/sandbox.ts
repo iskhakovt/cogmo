@@ -269,6 +269,7 @@ async function bootstrapLocalDocker(
     volumeNameLock,
     proxy,
     askpassBaseDir: env.SANDBOX_ASKPASS_DIR,
+    socketDir: env.SANDBOX_PROXY_SOCKET_DIR,
   });
   const codingSandbox = localDocker;
   scheduleReconcileCrashedInstances(localDocker, instance.id);
