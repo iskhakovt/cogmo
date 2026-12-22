@@ -67,17 +67,36 @@ async function readAll(socket: net.Socket): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** Open the task's socket, which works. */
+async function openSocket(): Promise<EgressSocket> {
+  return (await sockets.open(TASK, targetPath))._unsafeUnwrap();
+}
+
 /** Open the task's socket, and hand back the acceptor's own server with it. */
 async function openWithServer(): Promise<{ socket: EgressSocket; server: net.Server }> {
   const servers = spyOnServers();
-  const socket = await sockets.open(TASK, targetPath);
+  const socket = await openSocket();
   return { socket, server: expectDefined(servers()[0], "the acceptor's server") };
 }
 
 describe("a connection", () => {
+  it("never reaches a TCP port, whatever the target's name", async () => {
+    const reached = vi.fn();
+    const tcp = net.createServer(reached).listen(0, "127.0.0.1");
+    await once(tcp, "listening");
+    cleanups.push(() => tcp.close());
+    const address = tcp.address();
+    if (address === null || typeof address === "string") throw new Error("no port");
+    targetPath = String(address.port);
+    const { path } = await openSocket();
+
+    expect(await readAll(connect(path))).toHaveLength(0);
+    expect(reached).not.toHaveBeenCalled();
+  });
+
   it("is piped to the target and back, unchanged", async () => {
     await startTarget((socket) => socket.pipe(socket));
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
     const sent = Buffer.alloc(2 * 1024 * 1024, "0123456789abcdef");
 
     const client = connect(path);
@@ -97,7 +116,7 @@ describe("a connection", () => {
     await startTarget((socket) => {
       socket.once("data", (size) => socket.end(Buffer.alloc(Number(size))));
     });
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
     // Around what the kernel buffers, where the acceptor holds the answer's tail as the target closes.
     const sizes = Array.from({ length: 12 }, (_, i) => (160 + i * 20) * 1024);
 
@@ -123,7 +142,7 @@ describe("a connection", () => {
       },
       { allowHalfOpen: true },
     );
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
     const client = connect(path);
     await once(client, "data");
 
@@ -133,7 +152,7 @@ describe("a connection", () => {
   });
 
   it("ends when nothing listens on the target, and the acceptor serves the next one", async () => {
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
     expect(await readAll(connect(path))).toHaveLength(0);
 
     await startTarget((socket) => socket.end("up"));
@@ -143,7 +162,7 @@ describe("a connection", () => {
 
   it("holds the client back while the target does not read", async () => {
     await startTarget((socket) => socket.pause());
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
     const client = connect(path);
     let flushed = 0;
     const chunk = Buffer.alloc(256 * 1024);
@@ -163,7 +182,7 @@ describe("a connection", () => {
 
   it("past the 32nd is closed, until one of them ends", async () => {
     await startTarget((socket) => socket.write("hi"));
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
     const held = Array.from({ length: 32 }, () => connect(path));
     await Promise.all(held.map((socket) => once(socket, "data")));
 
@@ -180,7 +199,7 @@ describe("a connection", () => {
 
 describe("open", () => {
   it("lets any uid connect to the socket, and only this user reach it on the host", async () => {
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
 
     expect(path).toBe(join(socketDir, "egress", INSTANCE, `${TASK}.sock`));
     const modeOf = async (p: string) => (await stat(p)).mode & 0o777;
@@ -191,7 +210,7 @@ describe("open", () => {
 
   it("refuses a second socket for a task, leaving the first serving", async () => {
     await startTarget((socket) => socket.end("first"));
-    const { path } = await sockets.open(TASK, targetPath);
+    const { path } = await openSocket();
 
     await expect(sockets.open(TASK, targetPath)).rejects.toThrow("already has an egress socket");
     expect((await readAll(connect(path))).toString()).toBe("first");
@@ -201,22 +220,24 @@ describe("open", () => {
     await expect(sockets.open("../../escape", targetPath)).rejects.toThrow("must be a UUID");
   });
 
-  it("rejects when the socket cannot be bound, and holds nothing for the task", async () => {
+  it("fails when the socket cannot be bound, and holds nothing for the task", async () => {
     const taken = join(socketDir, "egress", INSTANCE, `${TASK}.sock`);
     await mkdir(taken, { recursive: true });
-    await expect(sockets.open(TASK, targetPath)).rejects.toThrow("EADDRINUSE");
+    expect((await sockets.open(TASK, targetPath))._unsafeUnwrapErr()).toMatchObject({
+      kind: "bind_failed",
+      error: { code: "EADDRINUSE" },
+    });
     await rm(taken, { recursive: true });
 
-    expect((await sockets.open(TASK, targetPath)).isListening()).toBe(true);
+    expect((await openSocket()).isListening()).toBe(true);
   });
 
-  it("rejects when every socket is closed during the bind, and from then on", async () => {
+  it("fails when every socket is closed during the bind, and from then on", async () => {
     const opening = sockets.open(TASK, targetPath);
-    const refused = expect(opening).rejects.toThrow("was closed");
     await sockets.closeAll();
-    await refused;
 
-    await expect(sockets.open(TASK, targetPath)).rejects.toThrow("sockets are closed");
+    expect((await opening)._unsafeUnwrapErr()).toEqual({ kind: "closed" });
+    expect((await sockets.open(TASK, targetPath))._unsafeUnwrapErr()).toEqual({ kind: "closed" });
     await expect(access(join(socketDir, "egress", INSTANCE))).rejects.toThrow("ENOENT");
   });
 });
@@ -224,13 +245,13 @@ describe("open", () => {
 describe("close", () => {
   it("cuts the connections and removes the file, and is no loss", async () => {
     await startTarget((socket) => socket.write("hi"));
-    const socket = await sockets.open(TASK, targetPath);
+    const socket = await openSocket();
     const lost = vi.fn();
     socket.onLost(lost);
     const client = connect(socket.path);
     await once(client, "data");
 
-    await Promise.all([sockets.close(TASK), socket.close()]);
+    await Promise.all([sockets.current(TASK)?.close(), socket.close()]);
 
     await vi.waitFor(() => expect(client.destroyed).toBe(true));
     await expect(access(socket.path)).rejects.toThrow("ENOENT");
@@ -239,26 +260,25 @@ describe("close", () => {
   });
 
   it("frees the task for another socket, which a late close of the first leaves alone", async () => {
-    const first = await sockets.open(TASK, targetPath);
+    const first = await openSocket();
+    const current = sockets.current(TASK);
     await first.close();
-    const second = await sockets.open(TASK, targetPath);
+    const second = await openSocket();
 
     await first.close();
+    await current?.close();
 
     expect(second.isListening()).toBe(true);
     await access(second.path);
-    await sockets.close(TASK);
+    await sockets.current(TASK)?.close();
     expect(second.isListening()).toBe(false);
-  });
-
-  it("does nothing for a task without a socket", async () => {
-    await sockets.close(TASK);
+    expect(sockets.current(TASK)).toBeNull();
   });
 
   it("of every socket removes the instance's directory and no other's", async () => {
     const other = join(socketDir, "egress", "019d0000-0000-7000-8000-0000000000a2");
     await mkdir(other, { recursive: true });
-    await sockets.open(TASK, targetPath);
+    await openSocket();
 
     await sockets.closeAll();
 
@@ -301,7 +321,7 @@ describe("an acceptor that ends by itself", () => {
 describe("another instance's directory", () => {
   it("is listed by its instance, and removed", async () => {
     expect(await listEgressSocketInstances(socketDir)).toEqual([]);
-    await sockets.open(TASK, targetPath);
+    await openSocket();
     await mkdir(join(socketDir, "egress", "not-an-instance"));
     expect(await listEgressSocketInstances(socketDir)).toEqual([INSTANCE]);
 

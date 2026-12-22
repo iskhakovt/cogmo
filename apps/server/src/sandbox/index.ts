@@ -117,7 +117,7 @@ export interface SessionSpec {
   /**
    * Gives the session a Unix socket at `/run/cogmo/egress.sock`, mounted
    * read-only and listening before the container exists. `create` refuses it
-   * with `network: "bridge"`, and rejects when the socket cannot be had. The
+   * with `network: "bridge"` or a `dockerSocket`, and rejects when the socket cannot be had. The
    * session is torn down if the socket stops accepting while it lives.
    */
   egressSocket?: EgressSocketSpec;

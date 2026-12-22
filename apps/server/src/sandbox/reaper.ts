@@ -454,10 +454,15 @@ async function removeClosedEgressSockets(deps: ReaperDeps): Promise<void> {
     for (const id of await listEgressSocketInstances(deps.socketDir)) {
       const instance = await deps.runInTx((tx) => deps.store.getInstance(tx, id));
       if (instance === undefined || instance.stoppedAt === null) continue;
-      await removeEgressSocketInstance(deps.socketDir, id);
+      await removeEgressSocketInstance(deps.socketDir, id).catch((err: unknown) => {
+        log.warn(
+          { err, instanceId: id },
+          "reaper orphan pass: egress sockets not removed, retrying next tick",
+        );
+      });
     }
   } catch (err) {
-    log.warn({ err }, "reaper orphan pass: egress sockets not removed, retrying next tick");
+    log.warn({ err }, "reaper orphan pass: egress sockets not listed, retrying next tick");
   }
 }
 

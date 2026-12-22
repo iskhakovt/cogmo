@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import * as net from "node:net";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -128,6 +128,12 @@ async function answers(): Promise<boolean> {
   return answer === "target";
 }
 
+/** Puts a directory where the session's socket is, which its removal refuses. */
+async function blockRemoval(): Promise<void> {
+  await rm(socketPath());
+  await mkdir(socketPath());
+}
+
 async function expectRemoved(): Promise<void> {
   await expect(access(socketPath())).rejects.toThrow("ENOENT");
 }
@@ -166,6 +172,13 @@ describe("create", () => {
 
   it("refuses the socket beside a network", async () => {
     await expect(sandbox.create(spec({ network: "bridge" }))).rejects.toThrow("beside a network");
+    expect(docker.createContainer).not.toHaveBeenCalled();
+  });
+
+  it("refuses the socket beside the Docker API, whose containers may have a network", async () => {
+    await expect(sandbox.create(spec({ dockerSocket: true }))).rejects.toThrow(
+      "beside the Docker API",
+    );
     expect(docker.createContainer).not.toHaveBeenCalled();
   });
 
@@ -218,6 +231,15 @@ describe("create", () => {
     await expectRemoved();
   });
 
+  it("rejects with the daemon's error when the socket cannot be removed either", async () => {
+    docker.createContainer.mockImplementation(async () => {
+      await blockRemoval();
+      throw new Error("no such image");
+    });
+
+    await expect(sandbox.create(spec())).rejects.toThrow("no such image");
+  });
+
   it("removes the container and rejects when the acceptor ends meanwhile", async () => {
     const servers = spyOnServers();
     container.start.mockImplementation(async () => {
@@ -258,6 +280,35 @@ describe("teardown", () => {
     await expectRemoved();
   });
 
+  it("reaps the container when the socket cannot be removed", async () => {
+    const session = await sandbox.create(spec());
+    await blockRemoval();
+
+    await sandbox.delete(session);
+
+    expect(await rowStatus()).toBe("reaped");
+  });
+
+  it("leaves the socket of a session created for the task meanwhile", async () => {
+    const session = await sandbox.create(spec());
+    // Holds the first delete until the second has finished and a new session is made.
+    const second = Promise.withResolvers<void>();
+    const checks = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce()
+      .mockImplementation(() => second.promise);
+    const slow = sandbox.deleteByTaskId(TASK_ID, { runInTx: tx, check: checks });
+    await vi.waitFor(() => expect(checks.mock.calls.length).toBeGreaterThan(1));
+    await sandbox.delete(session);
+    Object.defineProperty(container, "id", { value: "docker-egress-2" });
+    await sandbox.create(spec());
+
+    second.resolve();
+    await slow;
+
+    expect(await answers()).toBe(true);
+  });
+
   it("leaves the socket serving when its caller lost the task", async () => {
     await sandbox.create(spec());
     const check = vi.fn(async () => {
@@ -268,6 +319,13 @@ describe("teardown", () => {
       "lost the task",
     );
     expect(await answers()).toBe(true);
+  });
+
+  it("of the client finishes when a socket cannot be removed", async () => {
+    await sandbox.create(spec());
+    await blockRemoval();
+
+    await expect(sandbox.shutdown()).resolves.toBeUndefined();
   });
 
   it("of the client removes every socket with the instance's directory", async () => {
@@ -303,5 +361,21 @@ describe("reconcileCrashedInstances", () => {
 
     expect(await readdir(join(socketDir, "egress"))).toEqual([instanceId]);
     expect(await answers()).toBe(true);
+  });
+
+  it("finishes when a crashed instance's sockets cannot be removed", async () => {
+    const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
+    const dir = join(socketDir, "egress", crashed.id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "task.sock"), "");
+    await chmod(dir, 0o500);
+    try {
+      await expect(sandbox.reconcileCrashedInstances(instanceId)).resolves.toEqual({
+        orphansReaped: 0,
+      });
+      expect(await readdir(dir)).toEqual(["task.sock"]);
+    } finally {
+      await chmod(dir, 0o700);
+    }
   });
 });

@@ -303,12 +303,28 @@ export class LocalDockerSandboxClient implements SandboxClient {
     if (spec.network !== "none") {
       throw new Error(`task ${taskId} asks for an egress socket beside a network`);
     }
+    if (spec.dockerSocket) {
+      // A child container may have a network, which the session could use.
+      throw new Error(`task ${taskId} asks for an egress socket beside the Docker API`);
+    }
     if (this.#egressSockets === undefined) {
       throw new Error(`task ${taskId} asks for an egress socket and no socket directory is set`);
     }
-    const egress = await this.#egressSockets.open(taskId, spec.egressSocket.targetPath);
+    const opened = await this.#egressSockets.open(taskId, spec.egressSocket.targetPath);
+    if (opened.isErr()) {
+      // `create`'s contract is a rejection.
+      throw match(opened.error)
+        .with(
+          { kind: "bind_failed" },
+          ({ error }) =>
+            new Error(`task ${taskId}'s egress socket could not be bound`, { cause: error }),
+        )
+        .with({ kind: "closed" }, () => new Error(`task ${taskId}'s egress socket was closed`))
+        .exhaustive();
+    }
+    const egress = opened.value;
     try {
-      return await this.#createSession(spec, egress);
+      return await this.#createSession({ ...spec, network: "none", dockerSocket: false }, egress);
     } catch (err) {
       // The container is gone by now, as far as the rollback could remove it.
       await egress.close().catch((closeErr: unknown) => {
@@ -388,8 +404,8 @@ export class LocalDockerSandboxClient implements SandboxClient {
       mounts.push({ Type: "bind", Source: registration.socketPath, Target: DOCKER_SOCKET_TARGET });
     }
     if (egress) {
-      // A mount for the same reason. Read-only bars the container from
-      // replacing or unlinking the socket, not from connecting to it.
+      // A mount for the same reason, which bars the container from replacing
+      // or unlinking the socket. Read-only bars a `chmod`, not a connection.
       mounts.push({
         Type: "bind",
         Source: egress.path,
@@ -662,6 +678,8 @@ export class LocalDockerSandboxClient implements SandboxClient {
   async deleteByTaskId(taskId: string, fence?: TeardownFence): Promise<void> {
     const deps = this.#reapDeps(fence);
     await fence?.check();
+    // The one these containers have: a later session of the task has its own.
+    const egress = this.#egressSockets?.current(taskId);
     // The proxy goes first: it stops taking requests, then waits for the
     // container creates in flight, so a child the daemon has created has
     // its row before the cascade below lists the task's rows. A failure is
@@ -723,7 +741,7 @@ export class LocalDockerSandboxClient implements SandboxClient {
       }
       // After the containers. One the cascade could not remove loses its
       // egress all the same: nothing holds its session any longer.
-      await this.#egressSockets?.close(taskId).catch((err: unknown) => {
+      await egress?.close().catch((err: unknown) => {
         log.warn({ err, taskId }, "closing the egress socket failed during delete");
       });
     }
