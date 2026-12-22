@@ -412,7 +412,7 @@ Orchestrator, after the reply persists: each session the stream didn't cover, or
 
 | What | Where | Notes |
 |-|-|-|
-| Provider credentials | `secrets` table | Encrypted (AES-256-GCM). One row per provider — `fal_api_key`, `venice_api_key`, etc. |
+| Provider credentials | `secrets` table | Encrypted (AES-256-GCM). One row per provider: `image_provider:<name>`, and `fal_api_key` for the built-in fal provider ([infrastructure.md](infrastructure.md#encrypted-db-storage) → Secret names). |
 | Provider routing | `image_providers` table | `(name, type, base_url, secret_id, attrs)`. `type` is `pgEnum image_provider_type`. CHECK constraint pins the `base_url` invariant: `openai_compatible ↔ NOT NULL`, `venice ↔ NOT NULL`, `fal ↔ NULL`. `attrs.imageGenerationDefaults` carries provider-level call defaults (`safe_mode`, `cfg_scale`, etc. — see ImageGenerationDefaultsSchema). |
 | Model catalog | `image_models` table | `(name, model_string, description, capabilities, user_selectable, provider_id)`. `name` is the LLM-facing key (`UNIQUE`), `model_string` is the API-facing identifier, `description` is read by the LLM at every turn, `capabilities` validated by `ImageModelCapabilitiesSchema` at the store boundary. |
 | fal defaults | `ensureFalImageDefaults` (`src/setup/seed.ts`) | Idempotent (`ON CONFLICT (name) DO NOTHING`). Wizard calls it after `fal_api_key` is provided; manually re-runnable. User edits to existing rows are preserved on re-run. |

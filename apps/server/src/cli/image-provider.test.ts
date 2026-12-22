@@ -164,6 +164,10 @@ describe("cogmo image-provider add", () => {
         attrs: { imageGenerationDefaults: { safe_mode: false } },
       }),
     );
+    expect(deps.secretsStore.putSecret).toHaveBeenCalledWith(
+      FAKE_TX,
+      expect.objectContaining({ name: "image_provider:venice", plaintext: "sk-venice" }),
+    );
     expect(out.join("\n")).toMatch(/Added image provider "venice"/);
   });
 
