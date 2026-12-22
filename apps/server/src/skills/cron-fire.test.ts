@@ -36,7 +36,6 @@ import { skills } from "./store/schema.js";
 
 const FIRE = {
   skillId: "skill-1",
-  skillName: "morning-brief",
   scheduledFor: "2026-06-01T09:00:00.000Z",
 };
 
@@ -250,9 +249,16 @@ describe("dispatchSkillCronFire", () => {
   ])("skips a $rejection.kind rejection as '$reason'", async ({ rejection, reason, detail }) => {
     const runner = runnerReturning(err(rejection));
 
-    const result = await dispatchSkillCronFire(deps(runner), FIRE, SIGNAL);
+    const d = deps(runner);
 
-    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason, detail });
+    const result = await dispatchSkillCronFire(d, FIRE, SIGNAL);
+
+    // The detail can quote the skill: it goes to the tombstone, never to history.
+    expect(result._unsafeUnwrap()).toEqual({ status: "skipped", reason });
+    expect(d.store.skipKeyedRun).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ skipReason: reason, message: detail }),
+    );
   });
 
   it("returns a wasm package failure a retry may clear as the error, for the activity to retry", async () => {
@@ -268,8 +274,7 @@ describe("dispatchSkillCronFire", () => {
 
     expect(result._unsafeUnwrapErr()).toEqual({
       kind: "wasm_packages_unavailable",
-      detail:
-        "skill 'morning-brief' cannot run: its wasm packages are unavailable (prefetch_failed: cdn down)",
+      failure: "prefetch_failed",
     });
   });
 
@@ -503,7 +508,6 @@ describe("dispatchSkillCronFire, when a run starts under its key after the fire 
     expect(result._unsafeUnwrap()).toEqual({
       status: "skipped",
       reason: "skill_disabled",
-      detail: "skill is disabled: morning-brief",
     });
     expect(runner.invoke).not.toHaveBeenCalled();
   });
@@ -566,7 +570,7 @@ describe("fenceSkillCronFire", () => {
 
     const fenced = await fenceSkillCronFire(
       d,
-      { ...FIRE, reason: "wasm_packages_unavailable", detail: "cdn down" },
+      { ...FIRE, reason: "wasm_packages_unavailable", failure: "network_failed" },
       SIGNAL,
     );
 
@@ -574,7 +578,10 @@ describe("fenceSkillCronFire", () => {
     expect(d.sleep).toHaveBeenCalledOnce();
     expect(d.store.skipKeyedRun).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ skipReason: "wasm_packages_unavailable", message: "cdn down" }),
+      expect.objectContaining({
+        skipReason: "wasm_packages_unavailable",
+        message: "wasm packages unavailable: network_failed",
+      }),
     );
   });
 });

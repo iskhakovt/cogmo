@@ -10,7 +10,11 @@ import { CancellationScope, isCancellation, log, proxyActivities } from "@tempor
 import { match } from "ts-pattern";
 import { readActivityFailure, rethrowUnlessActivityFailure } from "../temporal/activity-failure.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import type { SkillCronFireActivities, SkillCronFireArgs, SkillCronSkip } from "./cron-fire.js";
+import type {
+  SkillCronFenceSkip,
+  SkillCronFireActivities,
+  SkillCronFireArgs,
+} from "./cron-fire.js";
 import { SkillCronFireErrorSchema, type SkillCronFireResult } from "./cron-fire-outcome.js";
 
 const { dispatchSkillCronFire } = proxyActivities<SkillCronFireActivities>({
@@ -39,7 +43,7 @@ const { fenceSkillCronFire } = proxyActivities<SkillCronFireActivities>({
  * fence that fails its attempts is logged, and the caller's outcome stands:
  * the fire ended as it did, and only the fence is missing.
  */
-async function fence(args: SkillCronFireArgs, skip: SkillCronSkip): Promise<void> {
+async function fence(args: SkillCronFireArgs, skip: SkillCronFenceSkip): Promise<void> {
   try {
     const fenced = await CancellationScope.nonCancellable(() =>
       fenceSkillCronFire({ ...args, ...skip }),
@@ -71,9 +75,9 @@ async function dispatch(args: SkillCronFireArgs): Promise<SkillCronFireResult> {
     }
     return match(readActivityFailure(error, SkillCronFireErrorSchema))
       .returnType<Promise<SkillCronFireResult>>()
-      .with({ kind: "wasm_packages_unavailable" }, async ({ detail }) => {
-        await fence(args, { reason: "wasm_packages_unavailable", detail });
-        return { status: "skipped", reason: "wasm_packages_unavailable", detail };
+      .with({ kind: "wasm_packages_unavailable" }, async ({ failure }) => {
+        await fence(args, { reason: "wasm_packages_unavailable", failure });
+        return { status: "skipped", reason: "wasm_packages_unavailable" };
       })
       .with({ kind: "internal" }, async () => {
         await fence(args, { reason: "handler_failed" });
@@ -86,12 +90,12 @@ async function dispatch(args: SkillCronFireArgs): Promise<SkillCronFireResult> {
 export async function skillCronFireWorkflow(
   event: FlowEventOf<"skills/cron.fire">,
 ): Promise<SkillCronFireResult> {
-  const { skillId, skillName, scheduledFor } = event.data;
-  const result = await dispatch({ skillId, skillName, scheduledFor });
-  const context = { skillId, skillName, scheduledFor };
+  const { skillId, scheduledFor } = event.data;
+  const context = { skillId, scheduledFor };
+  const result = await dispatch(context);
   match(result)
-    .with({ status: "skipped" }, ({ reason, detail }) =>
-      log.warn("skill cron fire skipped", { ...context, reason, detail }),
+    .with({ status: "skipped" }, ({ reason }) =>
+      log.warn("skill cron fire skipped", { ...context, reason }),
     )
     .with({ status: "completed" }, ({ runId, runStatus }) =>
       log.info("skill cron fire dispatched", { ...context, runId, runStatus }),

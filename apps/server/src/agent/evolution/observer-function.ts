@@ -3,7 +3,7 @@
  * Steps). `observerWorkflow` runs a fire on `conversation/idle`, one at a time
  * per conversation; `/reflect` runs the same fire over `createObserverCalls`
  * in-process. Each call loads what it needs by id, so no message text,
- * compartment description or memory content passes through workflow history.
+ * profile class, custom compartment name or description, or memory content passes through workflow history.
  */
 
 import { ApplicationFailure, CancelledFailure } from "@temporalio/common";
@@ -26,8 +26,8 @@ import {
   loadPendingBatch,
   type ObserverFire,
   retainClassifiedPending,
+  type StoredCompartment,
 } from "./drain-pending-memories.js";
-import type { CompartmentDefinition } from "./memory-extraction-schema.js";
 import { discoverTurns } from "./observation/discover-turns.js";
 import { observeTurnCorrections } from "./observation/observe-turn-corrections.js";
 import { observeTurnMemories } from "./observation/observe-turn-memories.js";
@@ -102,17 +102,26 @@ async function loadForTurn<T>(
   }
 }
 
-/** The user's compartments as the prompts take them. */
+/** The user's compartments as the prompts take them, with their ids. */
 function loadCompartments(
   deps: ObserverDeps,
   userId: string,
-): Promise<ReadonlyArray<CompartmentDefinition>> {
+): Promise<ReadonlyArray<StoredCompartment>> {
   return deps.runInTx(async (tx) =>
     (await deps.agentStore.listCustomCompartments(tx, userId)).map((c) => ({
+      id: c.id,
       name: c.name,
       description: c.description,
     })),
   );
+}
+
+/** The profile's class: a `profile_class:<class>` tag on every fact a turn retains. */
+async function loadProfileClass(deps: ObserverDeps, profileId: string): Promise<string | null> {
+  const profile = await deps.runInTx((tx) => deps.agentStore.getProfile(tx, profileId));
+  // Untagged facts would escape the class's isolation, so a missing profile is no class of null.
+  if (!profile) throw new Error(`profile ${profileId} is missing`);
+  return profile.profileClass;
 }
 
 /**
@@ -146,7 +155,6 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
             kind: "fire",
             fire,
             model: profile.extractionModel ?? profile.model,
-            profileClass: profile.profileClass,
             activeChannelTypes: await deps.transportStore.getActiveChannelTypes(tx, conversationId),
           } as const;
         });
@@ -190,12 +198,14 @@ function observerCalls(deps: ObserverDeps, cancel: Cancel): ObserverCalls {
           (await providerFor(deps, model, cancel)).asyncMap(async (provider) => ({
             provider,
             customCompartments: await loadCompartments(deps, args.fire.userId),
+            profileClass: await loadProfileClass(deps, args.fire.profileId),
           })),
         );
         if (inputs.isErr()) return err(inputs.error);
+        const { profileClass, ...loaded } = inputs.value;
         return observeTurnMemories(
-          { ...inputs.value, model, runInTx, store, memory: deps.memory },
-          args,
+          { ...loaded, model, runInTx, store, memory: deps.memory },
+          { ...args, profileClass },
         );
       },
       OBSERVER_STEP_DISPOSITIONS,

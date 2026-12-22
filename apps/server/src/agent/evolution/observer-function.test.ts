@@ -173,7 +173,6 @@ describe("a turn step's inputs", () => {
           seesUserRules: true,
         },
         model: "m",
-        profileClass: null,
         runId: "run-1",
       })
       .catch((e: unknown) => e);

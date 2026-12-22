@@ -55,7 +55,10 @@ slice that moves it.
   results, signal payloads, failure messages and details, and so every event
   that triggers a Temporal function or that a workflow emits. Workflow state
   is rebuilt from that history, and a query hands what its handler returns
-  to any client of the namespace, so neither holds any.
+  to any client of the namespace, so neither holds any. A label the user
+  chose (a skill's name, a compartment, a profile class) passes as its row's
+  id. `src/temporal/history-content.test.ts` fails on a recorded history with
+  a field that names such text.
 - **Every `proxyActivities` sets `startToCloseTimeout` and
   `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`,
   `startRun`, `failTurnAndArm` and `interruptTurn` keep. `emit` and
