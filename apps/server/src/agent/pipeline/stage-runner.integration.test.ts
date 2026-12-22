@@ -53,7 +53,7 @@ import { createIsolatedUser } from "../../test/isolated-user.js";
 import { channelSessions, channels, replyDeliveries } from "../../transport/store/schema.js";
 import { turnControlUpdate } from "../handle-message/turn-control.js";
 import { turnIterations, turnToolResults } from "../store/schema/turns.js";
-import { coreMemoryBlocks, profiles, turns } from "../store/schema.js";
+import { pendingMemories, profiles, turns } from "../store/schema.js";
 import { failTurn } from "../turn/fail-turn.js";
 import { createTurnReconcileActivities } from "../turn/reconcile/create-turn-reconcile-activities.js";
 import { RECONCILE_GRACE_MS, temporalOwnerWorkflows } from "../turn/reconcile/owner-workflows.js";
@@ -313,7 +313,7 @@ async function conversation(): Promise<{ id: string; address: string }> {
         name: `stage-${suffix}`,
         basePrompt: "You run pipeline stages.",
         model: "stub-model",
-        toolSet: ["core_memory_update"],
+        toolSet: ["memory_retain"],
       })
       .then(expectOk),
   );
@@ -524,8 +524,8 @@ async function* toolThenReply(params: ChatParams): AsyncGenerator<ChatStreamFram
   yield {
     type: "tool_start",
     id: "toolu_stage_1",
-    name: "core_memory_update",
-    input: { key: "projects", content: TOOL_CONTENT },
+    name: "memory_retain",
+    input: { content: TOOL_CONTENT },
   };
   yield { type: "done", meta: { stopReason: "tool_use", model: params.model, usage } };
 }
@@ -555,11 +555,11 @@ describe("a stage's job", { timeout: 60_000 }, () => {
       .from(turnToolResults)
       .where(eq(turnToolResults.turnId, turn.id));
     expect(tools).toMatchObject([{ status: "settled", lease: 1, outcome: { kind: "ok" } }]);
-    const blocks = await db
+    const retained = await db
       .select()
-      .from(coreMemoryBlocks)
-      .where(eq(coreMemoryBlocks.userId, userId));
-    expect(blocks).toMatchObject([{ content: TOOL_CONTENT }]);
+      .from(pendingMemories)
+      .where(eq(pendingMemories.userId, userId));
+    expect(retained).toMatchObject([{ content: TOOL_CONTENT }]);
     await recordContentFree("pipeline-stage-agentic", job);
 
     const next = jobId(buildPipelineStageDueEvent(cursorOf(run, 1)).id);

@@ -20,7 +20,7 @@ export interface ValidationIssue {
 }
 
 export interface ValidationContext {
-  /** Tool names registered for the turn — stage tool globs must match at least one. */
+  /** The turn's tools a stage may use, by name — stage tool globs must match at least one. */
   availableTools: ReadonlyArray<string>;
   /**
    * Event names external sources publish on the bus. Empty until slice 4b
