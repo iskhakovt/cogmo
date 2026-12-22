@@ -218,7 +218,7 @@ export function createCodingTaskStoreActivities(
  *   attempts are out.
  *
  * A long one runs under `heartbeating`, and so does a short one that acts on
- * its cancellation signal, since a cancel reaches it only through a heartbeat.
+ * its cancellation signal, since the server's cancel arrives only on a heartbeat.
  */
 export function createCodingTaskActivities(deps: CodingTaskActivityDeps): CodingTaskActivities {
   const recording = { ...deps, cancellationSignal: () => Context.current().cancellationSignal };
