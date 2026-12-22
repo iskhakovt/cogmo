@@ -23,6 +23,7 @@ import { expectDefined } from "../../test/assertions.js";
 import type { HandOffDisposition } from "./execute-outcomes.js";
 import type { PresubmitDecision } from "./presubmit-stage.js";
 import type { RunExit } from "./run-exit.js";
+import type { StageDecision } from "./stage-tree.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 import { codingTaskFunctions } from "./task-functions.js";
 import { codingVerifyStateQuery } from "./verify.workflow.js";
@@ -48,6 +49,8 @@ type ActivityName = keyof CodingTaskActivities;
 
 interface Script {
   steps: Partial<Record<ActivityName, Step>>;
+  /** What `stageTree` decides, when not a commit staged. */
+  stage?: StageDecision;
   /** What `runVerify` decides of a suite that ran. */
   suite?: VerifyDecision;
   /** What `runPresubmit` decides. */
@@ -126,7 +129,8 @@ const activities: CodingTaskActivities = {
   checkTaskCredentials: (args) => scripted("checkTaskCredentials", args, "present" as const),
   ensureTaskImage: (args) => plain("ensureTaskImage", args, undefined),
   createTaskSandbox: (args) => scripted("createTaskSandbox", args, sessionState(args.phase)),
-  stageTree: (args) => scripted("stageTree", args, { sha: STAGED_SHA }),
+  stageTree: (args) =>
+    scripted("stageTree", args, scripts.get(args.taskId)?.stage ?? { sha: STAGED_SHA }),
   runVerify: (args) => scripted("runVerify", args, scripts.get(args.taskId)?.suite ?? "passed"),
   publishTree: (args) => scripted("publishTree", args, { branchSha: BRANCH_SHA }),
   commitAndPush: notCalled("commitAndPush"),
@@ -279,7 +283,11 @@ describe("codingVerifyWorkflow", () => {
       { ...owner, phase: "suite" },
       { ...owner, phase: "publish" },
     ]);
-    expect(argsOf(taskId, "stageTree")).toEqual({ ...owner, state: sessionState("stage") });
+    expect(argsOf(taskId, "stageTree")).toEqual({
+      ...owner,
+      state: sessionState("stage"),
+      fixPass: 0,
+    });
     expect(argsOf(taskId, "runVerify")).toEqual({
       ...owner,
       state: sessionState("suite"),
@@ -319,6 +327,18 @@ describe("codingVerifyWorkflow", () => {
     const owner = { taskId, token: await token() };
     expect(argsOf(taskId, "claimCodingTask")).toEqual({ ...owner, claim: "verify", fixPass: 1 });
     expect(argsOf(taskId, "handBackForFix")).toEqual({ ...owner, fixPass: 1 });
+  });
+
+  it("hands a failed install back for a fix, its container released and no suite run", async () => {
+    const { taskId, workflowId, token } = await start(1, {}, { stage: "hand_back" });
+
+    expect(await result(workflowId)).toBe("pending_fix");
+
+    expect(names(taskId)).toEqual([...upTo("stageTree"), "releaseVerifySandbox", "handBackForFix"]);
+    const owner = { taskId, token: await token() };
+    expect(argsOf(taskId, "stageTree")).toMatchObject({ fixPass: 1 });
+    expect(argsOf(taskId, "handBackForFix")).toEqual({ ...owner, fixPass: 1 });
+    await recordHistory(flow, "coding-task-verify-install-hand-back", workflowId, null);
   });
 
   it("hands a failed suite back for a fix, its container released and nothing published", async () => {
