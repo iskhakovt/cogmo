@@ -25,15 +25,15 @@
     "@cogmo/contracts": "workspace:*",
     "@orpc/contract": "1.17.3",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "@vitest/browser": "^5.1.2",
     "@vitest/browser-playwright": "^5.1.2",
-    "playwright": "^1.65.1",
+    "playwright": "^1.66.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "8.4.2",
+    "vite": "8.4.3",
     "vitest": "^5.1.2",
     "vitest-browser-react": "^2.3.0"
   }
