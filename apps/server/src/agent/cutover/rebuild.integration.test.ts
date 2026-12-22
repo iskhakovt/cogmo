@@ -17,7 +17,7 @@ import { withDatabase } from "../../../test/integration-database.js";
 import { bootstrapCore } from "../../boot/core.js";
 import { temporalFunctions } from "../../boot/runtime.js";
 import type { CoreDeps } from "../../boot/stages.js";
-import { createOrchestration } from "../../boot/temporal.js";
+import { createOrchestration, type Orchestration } from "../../boot/temporal.js";
 import { type Database, db } from "../../db/index.js";
 import * as schema from "../../db/schemas.js";
 import {
@@ -206,8 +206,8 @@ const GATE: Stage = {
   gate: { timeout: "1d", onTimeout: { kind: "abort" } },
 };
 
-/** A running run on its first stage, whose event is `owed`; its id. */
-async function startRun(at: Seat, stages: [Stage, ...Stage[]]): Promise<string> {
+/** A running run on its first stage, whose event no one owes; its id. */
+async function createRun(at: Seat, stages: [Stage, ...Stage[]]): Promise<string> {
   const run = await core.runInTx(async (tx) => {
     const definition = await core.pipelineStore.insertDefinition(tx, {
       userId: at.userId,
@@ -222,12 +222,18 @@ async function startRun(at: Seat, stages: [Stage, ...Stage[]]): Promise<string> 
       originTurnId: null,
     });
   });
-  await owe([stageDue(run.id, at)]);
   return run.id;
 }
 
-const stageDue = (runId: string, { conversationId }: Seat) =>
-  buildPipelineStageDueEvent({ runId, conversationId, stageIndex: 0, iteration: 0 });
+const stageDue = (runId: string, { conversationId }: Seat, stageIndex: number) =>
+  buildPipelineStageDueEvent({ runId, conversationId, stageIndex, iteration: 0 });
+
+/** A running run on its first stage, whose event is `owed`; its id. */
+async function startRun(at: Seat, stages: [Stage, ...Stage[]]): Promise<string> {
+  const runId = await createRun(at, stages);
+  await owe([stageDue(runId, at, 0)]);
+  return runId;
+}
 
 /** An `owed` fire, its event lost unless the caller owes it; the event. */
 async function owedFire(at: Seat) {
@@ -343,20 +349,33 @@ async function holds(namespace: string): Promise<{ workflows: number; schedules:
   }
 }
 
-/** Tap the gate's approval, as a channel's edge publishes it. */
-async function approve(namespace: string, runId: string): Promise<void> {
+/** Publish `events` to `namespace`, leaving no owed row. */
+async function publish(
+  namespace: string,
+  events: Parameters<Orchestration["publisher"]["send"]>[0],
+): Promise<void> {
   const temporal = await connectNamespace(namespace);
   try {
     const { publisher } = createOrchestration(
       { ...temporal, namespaceId: expectDefined(ids[namespace], "namespace id") },
       temporalFunctions(),
     );
-    const gateKey = pipelineGateKey(runId, 0, 0);
-    await publisher.send(buildPipelineGateTapEvent({ runId, gateKey, decision: "approved" }));
+    await publisher.send(events);
   } finally {
     await temporal.close();
   }
 }
+
+/** Tap the gate's approval, as a channel's edge publishes it. */
+const approve = (namespace: string, runId: string) =>
+  publish(
+    namespace,
+    buildPipelineGateTapEvent({
+      runId,
+      gateKey: pipelineGateKey(runId, 0, 0),
+      decision: "approved",
+    }),
+  );
 
 const WAIT = 60_000;
 
@@ -499,13 +518,17 @@ describe("a lost Temporal", { timeout: 600_000 }, () => {
 });
 
 describe("a restored database", { timeout: 600_000 }, () => {
-  it("runs again, on a new namespace, the stage and fire ids the work since the backup used", async () => {
+  it("re-arms work published before the backup, and runs again the stage and fire ids used since", async () => {
     await expectDefined(processes.at(-1), "serve").kill();
     const stageSeat = await seat();
-    const runId = await startRun(stageSeat, [agentic("work", AFTER_GATE)]);
+    const runId = await createRun(stageSeat, [
+      agentic("work", AFTER_GATE),
+      agentic("more", AFTER_GATE),
+    ]);
     const fireSeat = await seat();
     const fire = await owedFire(fireSeat);
-    await owe([fire]);
+    // Their workflows wait on C for a worker, so the backup owes neither event.
+    await publish(C, [stageDue(runId, stageSeat, 0), fire]);
     copyUrl = await copyDatabase();
 
     const ahead = await serving(C);
@@ -521,14 +544,15 @@ describe("a restored database", { timeout: 600_000 }, () => {
       expect(await fireStatus(db, fire.data.taskId)).toBe("dispatched");
       await until(runIs(copy, runId, "completed"), WAIT);
       await until(async () => (await replies(copy, fireSeat)) > 0, WAIT);
-      expect(await replies(copy, stageSeat)).toBe(1);
+      expect(await replies(copy, stageSeat)).toBe(2);
       expect(await replies(copy, fireSeat)).toBe(1);
     } finally {
       await sql.end();
     }
 
+    // The first stage's re-arm has an id of the handover's; the second's recurs.
     const recurring = [
-      flowWorkflowId("pipeline-stage-runner", stageDue(runId, stageSeat).id),
+      flowWorkflowId("pipeline-stage-runner", stageDue(runId, stageSeat, 1).id),
       flowWorkflowId("scheduled-task-fire", fire.id),
     ];
     for (const namespace of [C, D]) {

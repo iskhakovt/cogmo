@@ -1,8 +1,8 @@
+import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { RecordRebuildDeps } from "../agent/cutover/record-rebuild.js";
+import type { RebuildNamespace, RecordRebuildDeps } from "../agent/cutover/record-rebuild.js";
 import type { CurrentCutover, Cutover } from "../agent/store/index.js";
-import { BootCheckError } from "../boot/checks.js";
 import { captureIo, fakeRunInTx } from "../test/factories.js";
 import { type CliIo, type LoadDeps, runCli } from "./run.js";
 import { type TemporalCliDeps, temporalCli } from "./temporal.js";
@@ -37,12 +37,14 @@ function setup() {
       namespaceId: NEW,
     }),
   );
-  const contents = vi.fn(async () => ({ workflows: 0, schedules: 0 }));
+  const contents = vi
+    .fn<RebuildNamespace["contents"]>()
+    .mockResolvedValue(ok({ workflows: 0, schedules: 0 }));
   const rebuild: RecordRebuildDeps = {
     bootstrapLock: (fn) => fn(),
     runInTx: fakeRunInTx,
     store,
-    withNamespace: (use) => use({ id: NEW, contents }),
+    withNamespace: async (use) => ok(await use({ id: NEW, contents })),
     countServeConnections: vi.fn(async () => 0),
     countWork: vi.fn(async () => [
       { step: "held-turn", count: 2 },
@@ -73,7 +75,7 @@ describe("temporalCli", () => {
   });
 
   it("records, and prints the ids, the counts and the next step", async () => {
-    const { io, out, err } = captureIo();
+    const { io, out, err: errors } = captureIo();
 
     expect(await run(setup().deps, io)).toBe(0);
 
@@ -84,7 +86,7 @@ describe("temporalCli", () => {
       "  coding-task: 0",
       "start serve to re-arm",
     ]);
-    expect(err).toEqual([]);
+    expect(errors).toEqual([]);
   });
 
   it("answers a rebuild recorded already with exit 0", async () => {
@@ -100,11 +102,11 @@ describe("temporalCli", () => {
 
   it("refuses a database never handed over before loading, and so migrating, anything", async () => {
     const { deps } = setup();
-    const { io, err } = captureIo();
+    const { io, err: errors } = captureIo();
 
     expect(await run({ ...deps, hasHandover: async () => false }, io)).toBe(1);
 
-    expect(err.join("\n")).toMatch(/Nothing was handed to Temporal yet.*Start `serve`/);
+    expect(errors.join("\n")).toMatch(/Nothing was handed to Temporal yet.*Start `serve`/);
     expect(deps.loadRebuild).not.toHaveBeenCalled();
   });
 
@@ -113,8 +115,8 @@ describe("temporalCli", () => {
       "Temporal can't be used",
       /has no namespace/,
       ({ rebuild }) => {
-        rebuild.withNamespace = () =>
-          Promise.reject(new BootCheckError('Temporal has no namespace "cogmo".'));
+        rebuild.withNamespace = async () =>
+          err({ kind: "temporal_unusable", reason: 'Temporal has no namespace "cogmo".' });
       },
     ],
     [
@@ -138,16 +140,22 @@ describe("temporalCli", () => {
     [
       "the namespace is not empty",
       /not empty: 3 workflows and 1 Schedules/,
-      ({ contents }) => contents.mockResolvedValue({ workflows: 3, schedules: 1 }),
+      ({ contents }) => contents.mockResolvedValue(ok({ workflows: 3, schedules: 1 })),
+    ],
+    [
+      "the namespace can't be counted yet",
+      /couldn't count.*not found.*run this again/,
+      ({ contents }) =>
+        contents.mockResolvedValue(err({ kind: "namespace_unreadable", reason: "not found" })),
     ],
   ])("refuses with exit 1 and writes nothing when %s", async (_label, message, arrange) => {
     const arranged = setup();
     arrange(arranged);
-    const { io, out, err } = captureIo();
+    const { io, out, err: errors } = captureIo();
 
     expect(await run(arranged.deps, io)).toBe(1);
 
-    expect(err.join("\n")).toMatch(message);
+    expect(errors.join("\n")).toMatch(message);
     expect(out).toEqual([]);
     expect(arranged.store.supersedeCutover).not.toHaveBeenCalled();
     expect(arranged.store.insertRebuild).not.toHaveBeenCalled();

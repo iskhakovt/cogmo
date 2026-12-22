@@ -174,6 +174,9 @@ async function loadTurnControlDeps(): Promise<TurnControlCliDeps> {
 }
 
 async function loadRebuildDeps(): Promise<TemporalCliDeps> {
+  // Ahead of every import that opens the pool: `DATABASE_URL` may carry `serve`'s name.
+  const { nameConnections, REBUILD_CONNECTIONS } = await import("./db/connection-name.js");
+  nameConnections(REBUILD_CONNECTIONS);
   const { hasHandover } = await import("./agent/cutover/has-handover.js");
   const { db } = await import("./db/index.js");
   return {
@@ -182,9 +185,9 @@ async function loadRebuildDeps(): Promise<TemporalCliDeps> {
     hasHandover: () => hasHandover(db),
     loadRebuild: async () => {
       const { countHandoverWork } = await import("./agent/cutover/count-handover-work.js");
-      const { rebuildNamespace, withTemporalClient } = await import("./boot/temporal.js");
+      const { withRebuildNamespace } = await import("./boot/temporal.js");
       const { sessionTiming } = await import("./boot/transport.js");
-      const { countServeConnections } = await import("./db/serve-connections.js");
+      const { countServeConnections } = await import("./db/connection-name.js");
       const { bootstrapLock, runInTx, agentStore, pipelineRunStore, codingStore } =
         await loadCore();
       const { idleTimeoutMs } = sessionTiming();
@@ -193,7 +196,7 @@ async function loadRebuildDeps(): Promise<TemporalCliDeps> {
         bootstrapLock,
         runInTx,
         store: agentStore,
-        withNamespace: (use) => withTemporalClient((temporal) => use(rebuildNamespace(temporal))),
+        withNamespace: withRebuildNamespace,
         countServeConnections: () => countServeConnections(db),
         countWork: (tx, handover) => countHandoverWork(tx, work, handover),
       };
@@ -348,8 +351,8 @@ async function webToken(): Promise<number> {
 
 async function serve(): Promise<number> {
   // Ahead of every import that opens the pool.
-  const { nameServeConnections } = await import("./db/serve-connections.js");
-  nameServeConnections();
+  const { nameConnections, SERVE_CONNECTIONS } = await import("./db/connection-name.js");
+  nameConnections(SERVE_CONNECTIONS);
   const { bootstrap } = await import("./index.js");
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");

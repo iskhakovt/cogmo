@@ -141,19 +141,22 @@ The run and its finished stages stay, and only the current stage starts again:
 | The current row names N, `rearming` | `already recorded; start serve` | 0 |
 | The current row names N, `done` | Refused: this namespace holds this database's live work. If the database was restored, or Temporal is not trusted, create the namespace again first ([Procedure](#procedure)) | 1 |
 | A `superseded` row names N | Refused: an earlier rebuild left this namespace; create it again | 1 |
+| The server can't count what N holds yet | Refused, with why: run it again | 1 |
 | N holds any workflow or Schedule | Refused, with the counts: another deployment's namespace, or one that has taken work | 1 |
 | Otherwise | The row; the steps' item counts; `start serve to re-arm` | 0 |
 
 The counts are taken in the transaction that writes the row, under each step's name; the settlements leave out those the held turns will owe. Ids and counts only, here and in the boot's `cutover re-arm done` line, which gains the kind. There is no `--force`: a re-arm beside live workflows abandons running turns and answers twice.
 
 - **Emptiness** needs two reads, `countWorkflowExecutions` with no filter and a Schedule list, since a plain count leaves Schedules' own workflows out (`converter.go`, v1.32.2, filters on `TemporalNamespaceDivision`). It is checked only at the insert. Residual: visibility "can briefly return stale results" ([docs](https://docs.temporal.io/visibility)), so a workflow started seconds before goes unseen.
-- **A running `serve`** is found in Postgres, whichever Temporal it polls: it names its connections (`application_name`), and the command looks for one in `pg_stat_activity` on its database, which a role can read for its own sessions ([PostgreSQL](https://www.postgresql.org/docs/18/monitoring-stats.html)). postgres.js lets a name in the URL win over its options, so `serve` drops that parameter from `DATABASE_URL` first. It is a check, not a lock. Residual: a `serve` idle and holding no connection (the relay opens one every 30 s), behind a pooler that hides the name, on the database a restore replaced, or started just after.
+- **A running `serve`** is found in Postgres, whichever Temporal it polls: it names its connections (`application_name`), and the command looks for one in `pg_stat_activity` on its database, which a role can read for its own sessions ([PostgreSQL](https://www.postgresql.org/docs/18/monitoring-stats.html)). postgres.js lets a name in the URL win over its options, so `serve` drops that parameter from `DATABASE_URL` first, and the command names its own connections the same way, never `serve`'s. It is a check, not a lock. Residual: a `serve` idle and holding no connection (the relay opens one every 30 s), behind a pooler that hides the name, on the database a restore replaced, or started just after.
 
 ## Failure modes
 
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
 | The command dies before or after its commit | The old current row, or `rearming` on N | Run it again; after the commit it answers `already recorded` |
+| The command's lock connection dies, and a `serve` boots | The rows moved, or not | A write that misses decides again, looking for a `serve` first. One that starts after that look is the check's residual |
+| `cogmo model refresh` checks the namespace, then a rebuild commits | A refresh workflow in the namespace left behind | Lost: the catalog's own Schedule refreshes it every six hours |
 | Two commands at once | One row | The lock, then the unique indexes; the second reads `rearming` |
 | `serve` boots on an empty Temporal, no rebuild | The old current row; no handover written, nothing sent. Migrations and the skills toolchain's commit may have run | The message names the command |
 | The boot dies in or between steps, or before writing `done` | `rearming`; some items re-armed | [Repeats](#the-steps) |
@@ -196,7 +199,7 @@ The counts are taken in the transaction that writes the row, under each step's n
 
 **It needs an empty Temporal first, and nothing more from the mechanism.** The empty start is required: ids derived from rows recur. After a restore the same run reaches `pipeline-stage-due-<runId>-…`, the same task `task-start-<taskId>`, the same schedule `<taskId>:<slot>`, and a Temporal that kept them refuses each for the 720 hours of retention (`REJECT_DUPLICATE`), silently. Its open workflows would write from positions the rows don't have.
 
-The restored database names an older namespace, so `serve` refuses the new one until the rebuild, which re-arms the state as of the backup. The world outside is ahead of it. [The procedure](#procedure) covers access, repeated runs, approval buttons (which name a run or task, not the message, so a newer one decides on text the user may not have read) and Direct clients (which poll past their own last position). The rest is:
+The restored database names an older namespace, so `serve` refuses the new one until the rebuild, which re-arms the state as of the backup. The world outside is ahead of it. [The procedure](#procedure) covers access, what had been switched off, repeated runs, approval buttons (which name a run or task, not the message, so a newer one decides on text the user may not have read) and Direct clients (which poll past their own last position). The rest is:
 
 | Ahead | After the rebuild |
 |-|-|

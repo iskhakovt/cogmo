@@ -11,7 +11,6 @@ import {
   type RecordRebuildDeps,
   recordRebuild,
 } from "../agent/cutover/record-rebuild.js";
-import { BootCheckError } from "../boot/checks.js";
 import type { CliIo, LoadDeps } from "./run.js";
 
 export interface TemporalCliDeps {
@@ -39,18 +38,11 @@ export function temporalCli(io: CliIo, loadDeps: LoadDeps<TemporalCliDeps>) {
 
 async function rebuild(deps: TemporalCliDeps, io: CliIo): Promise<number> {
   if (!(await deps.hasHandover())) return refuse({ kind: "never_handed_over" }, io);
-  try {
-    const outcome = await recordRebuild(await deps.loadRebuild());
-    return outcome.match(
-      (recorded) => report(recorded, io),
-      (refusal) => refuse(refusal, io),
-    );
-  } catch (error) {
-    // The boot check's own account of a Temporal it can't use.
-    if (!(error instanceof BootCheckError)) throw error;
-    io.err(error.message);
-    return 1;
-  }
+  const outcome = await recordRebuild(await deps.loadRebuild());
+  return outcome.match(
+    (recorded) => report(recorded, io),
+    (refusal) => refuse(refusal, io),
+  );
 }
 
 function report(outcome: RebuildOutcome, io: CliIo): number {
@@ -103,6 +95,13 @@ function refuse(refusal: RebuildRefusal, io: CliIo): number {
           "TEMPORAL_ADDRESS and TEMPORAL_NAMESPACE, or create the namespace again " +
           "(deploy.md → Losing Temporal's databases).",
       )
+      .with(
+        { kind: "namespace_unreadable" },
+        ({ reason }) =>
+          `Temporal couldn't count what the namespace holds (${reason}). A namespace created ` +
+          "moments ago takes a few seconds to answer: run this again.",
+      )
+      .with({ kind: "temporal_unusable" }, ({ reason }) => reason)
       .exhaustive(),
   );
   return 1;

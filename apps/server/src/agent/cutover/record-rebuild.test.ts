@@ -49,7 +49,7 @@ function setup(namespaceId: string) {
   };
   const contents = vi
     .fn<RebuildNamespace["contents"]>()
-    .mockResolvedValue({ workflows: 0, schedules: 0 });
+    .mockResolvedValue(ok({ workflows: 0, schedules: 0 }));
   const countServeConnections = vi
     .fn<RecordRebuildDeps["countServeConnections"]>()
     .mockResolvedValue(0);
@@ -58,10 +58,10 @@ function setup(namespaceId: string) {
     bootstrapLock,
     runInTx: tx,
     store,
-    withNamespace: (use) => {
+    withNamespace: async (use) => {
       expect(held.lock).toBe(true);
       connect();
-      return use({ id: namespaceId, contents });
+      return ok(await use({ id: namespaceId, contents }));
     },
     countServeConnections,
     countWork: vi.fn(async () => COUNTS),
@@ -99,7 +99,7 @@ describe("recordRebuild", () => {
     const { deps, contents } = setup(NEW);
     await recordRebuild(deps);
     // Whatever visibility says of a namespace the row names already.
-    contents.mockResolvedValue({ workflows: 1, schedules: 0 });
+    contents.mockResolvedValue(ok({ workflows: 1, schedules: 0 }));
     const before = await rows();
 
     expect(await recordRebuild(deps)).toEqual(ok({ kind: "already_recorded", namespaceId: NEW }));
@@ -165,7 +165,7 @@ describe("recordRebuild", () => {
   ])("refuses a namespace that holds %j", async (held) => {
     await handedOver("done");
     const { deps, contents } = setup(NEW);
-    contents.mockResolvedValue(held);
+    contents.mockResolvedValue(ok(held));
     const before = await rows();
 
     expect(await recordRebuild(deps)).toEqual(
@@ -174,14 +174,18 @@ describe("recordRebuild", () => {
     expect(await rows()).toEqual(before);
   });
 
-  it("writes nothing when Temporal can't be used", async () => {
+  it("writes nothing when Temporal can't count the namespace, or can't be used", async () => {
     await handedOver("done");
-    const { deps } = setup(NEW);
+    const { deps, contents } = setup(NEW);
+    const unreadable = { kind: "namespace_unreadable" as const, reason: "not found" };
+    contents.mockResolvedValue(err(unreadable));
+    const unusable = { kind: "temporal_unusable" as const, reason: "unreachable" };
     const before = await rows();
 
-    await expect(
-      recordRebuild({ ...deps, withNamespace: () => Promise.reject(new Error("unreachable")) }),
-    ).rejects.toThrow("unreachable");
+    expect(await recordRebuild(deps)).toEqual(err(unreadable));
+    expect(await recordRebuild({ ...deps, withNamespace: async () => err(unusable) })).toEqual(
+      err(unusable),
+    );
     expect(await rows()).toEqual(before);
   });
 
@@ -202,12 +206,50 @@ describe("recordRebuild", () => {
     // Another process, past a lost lock, finishes the re-arm meanwhile.
     contents.mockImplementationOnce(async () => {
       await db.update(orchestrationCutovers).set({ status: "done" });
-      return { workflows: 0, schedules: 0 };
+      return ok({ workflows: 0, schedules: 0 });
     });
 
     expect((await recordRebuild(deps))._unsafeUnwrap().kind).toBe("recorded");
 
     expect(contents).toHaveBeenCalledTimes(2);
     expect((await rows()).map(({ status }) => status)).toEqual(["superseded", "rearming"]);
+  });
+
+  it("keeps the old row current and decides again when another row took the namespace after the read", async () => {
+    await handedOver("done");
+    const { deps, contents } = setup(NEW);
+    // Another process, past a lost lock, records a rebuild onto it and leaves it.
+    contents.mockImplementationOnce(async () => {
+      await db
+        .insert(orchestrationCutovers)
+        .values({ kind: "temporal_rebuild", status: "superseded", namespaceId: NEW });
+      return ok({ workflows: 0, schedules: 0 });
+    });
+
+    expect(await recordRebuild(deps)).toEqual(
+      err({ kind: "namespace_superseded", namespaceId: NEW }),
+    );
+
+    expect(await rows()).toEqual([
+      { kind: "inngest_to_temporal", status: "done", namespaceId: OLD },
+      { kind: "temporal_rebuild", status: "superseded", namespaceId: NEW },
+    ]);
+    expect(deps.countWork).not.toHaveBeenCalled();
+  });
+
+  it("refuses when a serve took over a lost lock and finished the re-arm", async () => {
+    await handedOver("rearming");
+    const { deps, contents, countServeConnections } = setup(NEW);
+    contents.mockImplementationOnce(async () => {
+      await db.update(orchestrationCutovers).set({ status: "done" });
+      countServeConnections.mockResolvedValue(1);
+      return ok({ workflows: 0, schedules: 0 });
+    });
+
+    expect(await recordRebuild(deps)).toEqual(err({ kind: "serve_running" }));
+
+    expect(await rows()).toEqual([
+      { kind: "inngest_to_temporal", status: "done", namespaceId: OLD },
+    ]);
   });
 });

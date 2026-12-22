@@ -15,7 +15,7 @@
 
 ## Local Development `[confirmed]`
 
-Testcontainers via `scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), Redis, Inngest, Temporal and Hindsight as reusable containers, applies migrations, then spawns the app with injected env vars. No Docker Compose files needed. Temporal is the CLI's dev server with the `cogmo` namespace; it keeps its state in memory, so recreating its container drops every workflow.
+Testcontainers via `scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), Redis, Inngest, Temporal and Hindsight as reusable containers, applies migrations, then spawns the app with injected env vars. No Docker Compose files needed. Temporal is the CLI's dev server with the `cogmo` namespace; it keeps its state in memory, so restarting its container drops every workflow, and the script then runs `cogmo temporal rebuild` ([temporal-rebuild.md](temporal-rebuild.md)).
 
 ```bash
 pnpm dev:infra          # start infra + app

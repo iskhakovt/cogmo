@@ -51,6 +51,21 @@ describe("the cutover namespace migration", { timeout: 30_000 }, () => {
     expect(await tx((trx) => store.findCurrentCutover(trx))).toEqual(rebuild);
   });
 
+  it("takes a second rebuild once the first is superseded, and refuses a second current row", async () => {
+    await migrate();
+    const row = (status: "superseded" | "done", namespaceId: string) =>
+      db
+        .insert(schema.orchestrationCutovers)
+        .values({ kind: "temporal_rebuild", status, namespaceId });
+
+    await row("superseded", "namespace-1");
+    await row("done", "namespace-2");
+
+    await expect(row("done", "namespace-3")).rejects.toMatchObject({
+      cause: { constraint: "uq_orchestration_cutovers_current" },
+    });
+  });
+
   it("fails whole on a database that holds a row", async () => {
     await db.execute(
       sql`INSERT INTO orchestration_cutovers (kind, status) VALUES ('inngest_to_temporal', 'done')`,

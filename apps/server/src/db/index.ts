@@ -2,9 +2,9 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
+import { connectionTarget } from "./connection-name.js";
 import { pinoNoticeHandler } from "./helpers.js";
 import * as schema from "./schemas.js";
-import { connectionTarget } from "./serve-connections.js";
 
 // Re-export the env-free type + helper trio. Stores import only the
 // type, and the minimal-env entrypoints (`seed`, `setup/*`) import

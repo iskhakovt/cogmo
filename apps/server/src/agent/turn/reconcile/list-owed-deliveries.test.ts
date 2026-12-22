@@ -107,4 +107,15 @@ describe("listOwedDeliveries", () => {
     expect(deliveries.map(({ deliveryId }) => deliveryId)).toEqual(["delivery-1"]);
     expect(cutoverStore.findCurrentCutover).toHaveBeenCalledTimes(1);
   });
+
+  it("leaves a row of an unknown owner when no handover is recorded, and returns a closed owner's", async () => {
+    const { deps, cutoverStore } = setup([row(1), row(2)], {
+      "handle-message:wake-2": { kind: "closed", closedAt: ago(RECONCILE_GRACE_MS + 1) },
+    });
+    cutoverStore.findCurrentCutover.mockResolvedValue(undefined);
+
+    const { deliveries } = await listOwedDeliveries(deps, { limit: 10 });
+
+    expect(deliveries.map(({ deliveryId }) => deliveryId)).toEqual(["delivery-2"]);
+  });
 });

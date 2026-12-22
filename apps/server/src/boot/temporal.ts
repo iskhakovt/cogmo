@@ -5,12 +5,17 @@
  */
 
 import { readFileSync } from "node:fs";
+import { err, ok, type Result, ResultAsync } from "neverthrow";
 import {
   type CheckNamespaceDeps,
   checkNamespace,
   describeOtherNamespace,
 } from "../agent/cutover/check-namespace.js";
-import type { RebuildNamespace } from "../agent/cutover/record-rebuild.js";
+import type {
+  NamespaceUnreadable,
+  RebuildNamespace,
+  TemporalUnusable,
+} from "../agent/cutover/record-rebuild.js";
 import { turnAttemptKeys } from "../agent/handle-message/attempt-keys.js";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -159,24 +164,40 @@ export async function withTemporalClient<T>(
 
 /**
  * The namespace `cogmo temporal rebuild` is connected to. A frontend can
- * describe a namespace seconds before it serves it, so a failed count reads as
- * a refusal that says to run again.
+ * describe a namespace seconds before it serves it, so a count can fail there.
  */
 export function rebuildNamespace(temporal: CheckedTemporal): RebuildNamespace {
   return {
     id: temporal.namespaceId,
-    contents: async () => {
-      try {
-        return await readNamespaceContents(temporal, BOOT_PROBE_ATTEMPT_TIMEOUT_MS);
-      } catch (err) {
-        throw new BootCheckError(
-          `Temporal couldn't count what namespace "${temporal.namespace}" holds ` +
-            `(${describeError(err)}). A namespace created moments ago takes a few seconds to ` +
-            "answer: run `cogmo temporal rebuild` again.",
-        );
-      }
-    },
+    contents: async () =>
+      ResultAsync.fromPromise(
+        readNamespaceContents(temporal, BOOT_PROBE_ATTEMPT_TIMEOUT_MS),
+        (error): NamespaceUnreadable => ({
+          kind: "namespace_unreadable",
+          reason: describeError(error),
+        }),
+      ),
   };
+}
+
+/** {@link withTemporalClient} for `cogmo temporal rebuild`, the boot check's refusal as a value. */
+export async function withRebuildNamespace<T>(
+  use: (namespace: RebuildNamespace) => Promise<T>,
+): Promise<Result<T, TemporalUnusable>> {
+  const connected = await connectOrchestration(temporalTarget(), independentProbeContext()).then(
+    (temporal) => ok(temporal),
+    (error: unknown) => {
+      if (!(error instanceof BootCheckError)) throw error;
+      return err({ kind: "temporal_unusable" as const, reason: error.message });
+    },
+  );
+  if (connected.isErr()) return err(connected.error);
+  const temporal = connected.value;
+  try {
+    return ok(await use(rebuildNamespace(temporal)));
+  } finally {
+    await temporal.close();
+  }
 }
 
 /**

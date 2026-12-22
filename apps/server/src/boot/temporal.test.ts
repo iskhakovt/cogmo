@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mock, mockDeep } from "vitest-mock-extended";
 import type { CheckNamespaceDeps } from "../agent/cutover/check-namespace.js";
@@ -18,6 +19,7 @@ import {
   rebuildNamespace,
   startTemporalWorker,
   withPublisher,
+  withRebuildNamespace,
   withTemporalClient,
 } from "./temporal.js";
 
@@ -129,14 +131,44 @@ describe("withPublisher on a namespace", () => {
 });
 
 describe("rebuildNamespace", () => {
-  it("reads as a refusal to run again when the server can't count yet", async () => {
+  it("answers a count the server can't take yet as unreadable, with why", async () => {
     const temporal = Object.assign(temporalConnection(), { namespaceId: "namespace-1" });
     temporal.client.withDeadline.mockRejectedValue(new Error("Namespace cogmo is not found."));
 
-    await expect(rebuildNamespace(temporal).contents()).rejects.toThrow(BootCheckError);
-    await expect(rebuildNamespace(temporal).contents()).rejects.toThrow(
-      /Namespace cogmo is not found.*run `cogmo temporal rebuild` again/,
+    expect(await rebuildNamespace(temporal).contents()).toEqual(
+      err({
+        kind: "namespace_unreadable",
+        reason: expect.stringContaining("Namespace cogmo is not found"),
+      }),
     );
+  });
+});
+
+describe("withRebuildNamespace", () => {
+  it("hands over the namespace and closes the connection after the callback", async () => {
+    const temporal = temporalConnection();
+    vi.mocked(connectTemporal).mockResolvedValue(temporal);
+
+    expect(await withRebuildNamespace(async ({ id }) => id)).toEqual(ok("namespace-1"));
+    expect(temporal.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the boot check's refusal as a value, and lets the callback's error through", async () => {
+    vi.mocked(connectTemporal).mockRejectedValue(new Error("received fatal alert: UnknownCA"));
+    const use = vi.fn();
+    const refused = await withRebuildNamespace(use);
+    expect(refused._unsafeUnwrapErr()).toEqual({
+      kind: "temporal_unusable",
+      reason: expect.stringContaining("failed the TLS handshake"),
+    });
+    expect(use).not.toHaveBeenCalled();
+
+    const temporal = temporalConnection();
+    vi.mocked(connectTemporal).mockResolvedValue(temporal);
+    await expect(
+      withRebuildNamespace(() => Promise.reject(new Error("callback failed"))),
+    ).rejects.toThrow("callback failed");
+    expect(temporal.close).toHaveBeenCalledTimes(1);
   });
 });
 
