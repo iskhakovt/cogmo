@@ -235,6 +235,7 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 | `COGMO_REPOS_DIR` | `/var/lib/cogmo/repos` | Host root for git clones registered via `/repo add`. Bind-mount this for persistence. |
 | `COGMO_WORKTREES_DIR` | `/var/lib/cogmo/worktrees` | Host root for per-task git worktrees. Regenerable. |
 | `COGMO_DEVBASE_IMAGE` | `ghcr.io/iskhakovt/cogmo-devbase:<VERSION>` | Base image for task containers when a repo has no `.devcontainer/`. Defaults to the matched-version image inside the cogmo container, or `:latest` outside. Override at deploy time to pin or roll back. |
+| `CODING_CLAUDE_MODEL` | `opus` | Claude Code model for coding tasks: an alias or a full model id. A `model` in the target repo's `.claude/settings.json` wins over it. Set `sonnet` for an account without Opus, or to use up a Claude plan more slowly. For Haiku, use the full id: the CLI ignores the alias as a default. |
 | `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Idle TTL after which a task container is reaped. |
 | `CODING_TASK_GRACE_SECONDS` | `120` | Grace period after a task reaches a terminal status before container teardown. |
 

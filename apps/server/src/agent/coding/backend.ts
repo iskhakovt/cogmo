@@ -16,7 +16,14 @@ export type CodingEvent =
   | { kind: "tool_call"; tool: string; input: unknown }
   | { kind: "tool_result"; tool: string; ok: boolean; summary?: string }
   | { kind: "plan_ready"; plan: string }
-  | { kind: "complete"; exitCode: number; usage?: BackendUsage; isError: boolean };
+  | {
+      kind: "complete";
+      exitCode: number;
+      usage?: BackendUsage;
+      isError: boolean;
+      /** What the CLI said went wrong, when it said. */
+      errorText?: string;
+    };
 
 export interface BackendUsage {
   /** Aggregate input tokens across all turns of this CLI run. */

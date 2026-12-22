@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ConnectorLeaseSecondsSchema, ModelCatalogUrlSchema, ServiceUrlSchema } from "./env.js";
+import {
+  CodingClaudeModelSchema,
+  ConnectorLeaseSecondsSchema,
+  ModelCatalogUrlSchema,
+  ServiceUrlSchema,
+} from "./env.js";
 
 describe("ServiceUrlSchema", () => {
   it.each([
@@ -42,6 +47,26 @@ describe("ModelCatalogUrlSchema", () => {
     ["something that isn't a URL", "not a url"],
   ])("rejects %s", (_label, value) => {
     expect(ModelCatalogUrlSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("CodingClaudeModelSchema", () => {
+  it.each(["opus", "sonnet", "opus[1m]", "claude-opus-5-6", "claude-haiku-5-5"])(
+    "accepts %s",
+    (value) => {
+      expect(CodingClaudeModelSchema.safeParse(value).success).toBe(true);
+    },
+  );
+
+  it.each(["default", "inherit", "opusplan", "haiku"])(
+    "refuses %s, which the CLI would silently ignore",
+    (value) => {
+      expect(CodingClaudeModelSchema.safeParse(value).success).toBe(false);
+    },
+  );
+
+  it.each(["", "opus --verbose"])("refuses %j, which is no model name", (value) => {
+    expect(CodingClaudeModelSchema.safeParse(value).success).toBe(false);
   });
 });
 

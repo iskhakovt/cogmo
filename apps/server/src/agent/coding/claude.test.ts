@@ -140,7 +140,7 @@ const FIXTURE = [
 describe("ClaudeCodeBackend.plan", () => {
   it("emits session_started, text_deltas, plan_ready, complete in order", async () => {
     const { container } = fakeContainer(FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     const events = await collect(backend.plan({ task, repo, container }));
 
     const kinds = events.map((e) => e.kind);
@@ -170,7 +170,7 @@ describe("ClaudeCodeBackend.plan", () => {
 
   it("writes the prompt as a stream-json user message on stdin", async () => {
     const { container, stdinChunks } = fakeContainer(FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     await collect(backend.plan({ task, repo, container }));
 
     const written = stdinChunks.join("");
@@ -184,7 +184,7 @@ describe("ClaudeCodeBackend.plan", () => {
 
   it("invokes claude with the plan flag set", async () => {
     const { container, execStreaming } = fakeContainer(FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     await collect(backend.plan({ task, repo, container }));
 
     expect(execStreaming).toHaveBeenCalledTimes(1);
@@ -205,7 +205,7 @@ describe("ClaudeCodeBackend.plan", () => {
     // see design/coding-delegation.md → Per-callsite exec timeouts.
     expect(opts).toEqual({
       attachStdin: true,
-      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", ANTHROPIC_DEFAULT_MODEL: "opus" },
       timeoutMs: 30 * 60 * 1000,
       idleTimeoutMs: 5 * 60 * 1000,
     });
@@ -218,7 +218,7 @@ describe("ClaudeCodeBackend.plan", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture, 2);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     const events = await collect(backend.plan({ task, repo, container }));
     const complete = events.at(-1);
     assertKind(complete, "complete");
@@ -228,6 +228,38 @@ describe("ClaudeCodeBackend.plan", () => {
     expect(events.find((e) => e.kind === "plan_ready")).toBeUndefined();
   });
 
+  it("carries the CLI's own error text when the account can't use the model", async () => {
+    const text = "There's an issue with the selected model (claude-opus-5).";
+    const fixture = [
+      '{"type":"system","subtype":"init","session_id":"sess-m","model":"claude-opus-5-6"}',
+      '{"type":"system","subtype":"model_fallback","original_model":"claude-opus-5-6","fallback_model":"claude-opus-5","content":"Switched to Opus 5 because Opus 5.6 is not available"}',
+      JSON.stringify({ type: "result", subtype: "success", is_error: true, result: text }),
+      "",
+    ].join("\n");
+    const { container } = fakeContainer(fixture, 1);
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
+    expect(events.at(-1)).toMatchObject({
+      kind: "complete",
+      exitCode: 1,
+      isError: true,
+      errorText: text,
+    });
+  });
+
+  it("leaves a successful session's closing text out of the error text", async () => {
+    const fixture = [
+      '{"type":"result","subtype":"success","is_error":false,"result":"All done."}',
+      "",
+    ].join("\n");
+    const { container } = fakeContainer(fixture);
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
+    expect(events.at(-1)).toEqual({ kind: "complete", exitCode: 0, isError: false, usage: {} });
+  });
+
   it("does not emit plan_ready when the result arrives with empty plan text", async () => {
     const fixture = [
       '{"type":"system","subtype":"init","session_id":"sess-y","model":"m"}',
@@ -235,7 +267,7 @@ describe("ClaudeCodeBackend.plan", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     const events = await collect(backend.plan({ task, repo, container }));
     expect(events.find((e) => e.kind === "plan_ready")).toBeUndefined();
     expect(events.at(-1)?.kind).toBe("complete");
@@ -250,7 +282,7 @@ describe("ClaudeCodeBackend.plan", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     const events = await collect(backend.plan({ task, repo, container }));
     const text = events.find((e) => e.kind === "text_delta");
     assertKind(text, "text_delta");
@@ -266,7 +298,7 @@ describe("ClaudeCodeBackend.plan", () => {
     // EOF in time.
     it("closes stdin immediately after writing the prompt", async () => {
       const { container, execStreaming } = fakeContainer(FIXTURE);
-      await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+      await collect(new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }));
 
       const handlePromise = execStreaming.mock.results[0];
       if (handlePromise?.type !== "return") {
@@ -278,7 +310,7 @@ describe("ClaudeCodeBackend.plan", () => {
 
     it("writes exactly one stdin frame — the user prompt", async () => {
       const { container, stdinChunks } = fakeContainer(FIXTURE);
-      await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+      await collect(new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }));
 
       const frames = stdinChunks
         .join("")
@@ -333,7 +365,7 @@ describe("ClaudeCodeBackend.execute", () => {
 
   it("emits session, text, tool_call, tool_result, complete — no plan_ready", async () => {
     const { container } = fakeContainer(EXECUTE_FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     const events = await collect(
       backend.execute({ task: taskWithSession, repo, container }, sessionId),
     );
@@ -372,7 +404,7 @@ describe("ClaudeCodeBackend.execute", () => {
 
   it("invokes claude with --resume <sid> and bypassPermissions", async () => {
     const { container, execStreaming } = fakeContainer(EXECUTE_FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     await collect(backend.execute({ task: taskWithSession, repo, container }, sessionId));
 
     expect(execStreaming).toHaveBeenCalledTimes(1);
@@ -391,13 +423,13 @@ describe("ClaudeCodeBackend.execute", () => {
 
   it("runs with background tasks disabled and the timeout pair", async () => {
     const { container, execStreaming } = fakeContainer(EXECUTE_FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     await collect(backend.execute({ task: taskWithSession, repo, container }, sessionId));
 
     const [, opts] = expectDefined(execStreaming.mock.calls[0], "execStreaming call");
     expect(opts).toEqual({
       attachStdin: true,
-      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", ANTHROPIC_DEFAULT_MODEL: "opus" },
       timeoutMs: 30 * 60 * 1000,
       idleTimeoutMs: 5 * 60 * 1000,
     });
@@ -405,7 +437,7 @@ describe("ClaudeCodeBackend.execute", () => {
 
   it("sends the execute prompt (not the plan prompt) on stdin", async () => {
     const { container, stdinChunks } = fakeContainer(EXECUTE_FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     await collect(backend.execute({ task: taskWithSession, repo, container }, sessionId));
 
     const written = stdinChunks.join("");
@@ -421,7 +453,10 @@ describe("ClaudeCodeBackend.execute", () => {
   it("closes stdin immediately after writing the prompt", async () => {
     const { container, execStreaming } = fakeContainer(EXECUTE_FIXTURE);
     await collect(
-      new ClaudeCodeBackend().execute({ task: taskWithSession, repo, container }, sessionId),
+      new ClaudeCodeBackend({ model: "opus" }).execute(
+        { task: taskWithSession, repo, container },
+        sessionId,
+      ),
     );
 
     const handlePromise = execStreaming.mock.results[0];
@@ -445,7 +480,7 @@ describe("ClaudeCodeBackend.execute", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     const events = await collect(
       backend.execute({ task: taskWithSession, repo, container }, sessionId),
     );
@@ -457,7 +492,7 @@ describe("ClaudeCodeBackend.execute", () => {
 
   it("rejects empty sessionId", async () => {
     const { container } = fakeContainer(EXECUTE_FIXTURE);
-    const backend = new ClaudeCodeBackend();
+    const backend = new ClaudeCodeBackend({ model: "opus" });
     expect(() => backend.execute({ task: taskWithSession, repo, container }, "")).toThrow(
       /without a session id/,
     );
@@ -471,13 +506,17 @@ describe("ClaudeCodeBackend.fix", () => {
   it("starts a fresh execute session, no --resume, with the fix prompt on stdin", async () => {
     const { container, execStreaming, stdinChunks } = fakeContainer(EXECUTE_FIXTURE);
     const events = await collect(
-      new ClaudeCodeBackend().fix({ task: planned, repo, container }, fix),
+      new ClaudeCodeBackend({ model: "opus" }).fix({ task: planned, repo, container }, fix),
     );
 
     const [cmd, opts] = expectDefined(execStreaming.mock.calls[0], "execStreaming call");
     expect(cmd).not.toContain("--resume");
     expect(cmd[cmd.indexOf("--permission-mode") + 1]).toBe("bypassPermissions");
-    expect(opts).toMatchObject({ timeoutMs: 30 * 60 * 1000, idleTimeoutMs: 5 * 60 * 1000 });
+    expect(opts).toMatchObject({
+      env: { ANTHROPIC_DEFAULT_MODEL: "opus" },
+      timeoutMs: 30 * 60 * 1000,
+      idleTimeoutMs: 5 * 60 * 1000,
+    });
     const firstFrame = stdinChunks
       .join("")
       .split("\n")
@@ -505,7 +544,9 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const events = await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
     expect(events.map((e) => e.kind)).toEqual([
       "session_started",
       "text_delta",
@@ -522,7 +563,9 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const events = await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
     // Only the well-formed system event surfaces session_started.
     const sessions = events.filter((e) => e.kind === "session_started");
     expect(sessions).toHaveLength(1);
@@ -538,7 +581,9 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const events = await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
     expect(events.find((e) => e.kind === "session_started")).toBeUndefined();
   });
 
@@ -549,7 +594,9 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const events = await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
     expect(events.find((e) => e.kind === "session_started")).toBeUndefined();
   });
 
@@ -565,7 +612,9 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const events = await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
     const sessions = events.filter((e) => e.kind === "session_started");
     expect(sessions).toHaveLength(1);
     const first1 = sessions[0];
@@ -588,7 +637,7 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
     ].join("\n");
     const { container } = fakeContainer(fixture);
     const events = await collect(
-      new ClaudeCodeBackend().execute(
+      new ClaudeCodeBackend({ model: "opus" }).execute(
         { task: { ...task, sessionId: "sess-tu" }, repo, container },
         "sess-tu",
       ),
@@ -616,7 +665,7 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
     ].join("\n");
     const { container } = fakeContainer(fixture);
     const events = await collect(
-      new ClaudeCodeBackend().execute(
+      new ClaudeCodeBackend({ model: "opus" }).execute(
         { task: { ...task, sessionId: "sess-tr" }, repo, container },
         "sess-tr",
       ),
@@ -641,7 +690,9 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const events = await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
     const complete = events.at(-1);
     assertKind(complete, "complete");
     expect(complete.usage?.inputTokens).toBeUndefined();
@@ -666,7 +717,7 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
     ].join("\n");
     const { container } = fakeContainer(fixture);
     const events = await collect(
-      new ClaudeCodeBackend().execute(
+      new ClaudeCodeBackend({ model: "opus" }).execute(
         { task: { ...task, sessionId: "sess-oo" }, repo, container },
         "sess-oo",
       ),
@@ -690,7 +741,9 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
       "",
     ].join("\n");
     const { container } = fakeContainer(fixture);
-    const events = await collect(new ClaudeCodeBackend().plan({ task, repo, container }));
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
     const kinds = events.map((e) => e.kind);
     expect(kinds).toEqual([
       "text_delta",

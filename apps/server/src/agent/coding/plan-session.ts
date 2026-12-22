@@ -8,7 +8,7 @@ import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../s
 import type { CodingBackend } from "./backend.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
-import { fromSessionResult, type SessionResult } from "./session-result.js";
+import { cliExitFailure, fromSessionResult, type SessionResult } from "./session-result.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import type { TaskFailure } from "./types.js";
 
@@ -74,7 +74,7 @@ async function streamPlan(
       })
       .with({ kind: "complete" }, (e) => {
         if (e.isError) {
-          failure = { reason: "cli_exit_error", detail: `claude exit code ${e.exitCode}` };
+          failure = cliExitFailure(e);
         }
       })
       // tool_call / tool_result are no-ops — the CLI emits an `ExitPlanMode`

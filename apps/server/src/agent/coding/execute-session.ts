@@ -10,7 +10,7 @@ import type { BackendUsage, CodingBackend, CodingEvent } from "./backend.js";
 import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
 import { loadFixContext } from "./fix-pass.js";
 import type { ExecuteStreamHandle } from "./progress-stream.js";
-import { fromSessionResult, type SessionResult } from "./session-result.js";
+import { cliExitFailure, fromSessionResult, type SessionResult } from "./session-result.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import type { SessionUsage, TaskFailure } from "./types.js";
 
@@ -129,7 +129,7 @@ async function streamExecute(
       .with({ kind: "complete" }, (e) => {
         if (e.usage) usage = e.usage;
         if (e.isError) {
-          failure = { reason: "cli_exit_error", detail: `claude exit code ${e.exitCode}` };
+          failure = cliExitFailure(e);
         }
       })
       // Execute mode never presents a plan; a stray `plan_ready` carries nothing to stream.

@@ -1,7 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { fromSessionResult } from "./session-result.js";
+import { cliExitFailure, fromSessionResult } from "./session-result.js";
 
 const failure = { reason: "cli_exit_error" as const, detail: "claude exit code 2" };
+
+describe("cliExitFailure", () => {
+  it("gives the exit code alone when the CLI said nothing", () => {
+    expect(cliExitFailure({ exitCode: 2 })).toEqual(failure);
+    expect(cliExitFailure({ exitCode: 2, errorText: " \n" })).toEqual(failure);
+  });
+
+  it("adds the CLI's error text, cut to a bounded length", () => {
+    expect(cliExitFailure({ exitCode: 1, errorText: "no access to the model\n" }).detail).toBe(
+      "claude exit code 1: no access to the model",
+    );
+    expect(cliExitFailure({ exitCode: 1, errorText: "x".repeat(5_000) }).detail).toBe(
+      `claude exit code 1: ${"x".repeat(500)}`,
+    );
+  });
+
+  it("masks a secret the cut would split", () => {
+    const secret = `ghp_${"a1B2".repeat(9)}`;
+    const { detail } = cliExitFailure({ exitCode: 1, errorText: `${"x ".repeat(245)}${secret}` });
+    expect(detail).not.toContain("ghp_a1B2");
+  });
+});
 
 describe("fromSessionResult", () => {
   it("reads an errored memo as its failure", () => {
