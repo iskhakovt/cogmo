@@ -46,6 +46,17 @@ describe("postCodingFailure", () => {
     );
   });
 
+  it("has no branch line when nothing was pushed", async () => {
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    await postCodingFailure({
+      action: { ...ACTION, reason: "verify_failed", detail: "exit 1", branch: null },
+      sendMessage,
+    });
+    const [, text] = expectDefined(sendMessage.mock.calls[0], "the send");
+    expect(text).toContain("exit 1");
+    expect(text).not.toContain("Branch:");
+  });
+
   it("names the branch a stale base's owner merges main into", async () => {
     const detail = `main is at ${"e".repeat(40)}, and the pushed tip ${"a".repeat(40)} does not contain it. Merge main into the branch and register it by hand.`;
     expect(await postedText(detail, "presubmit_stale_base")).toBe(

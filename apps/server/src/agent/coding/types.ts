@@ -217,12 +217,12 @@ export const ResourceUsageSchema = z
      * USD spend reported by the CLI's `result` event, when available. It is
      * the session's running total, and the execute run resumes the plan
      * session, so it covers both phases; `tokens_input`/`tokens_output` are
-     * the execute run's alone. Each skills-repo fix pass adds its fresh
+     * the execute run's alone. Each fix pass adds its fresh
      * session's to all three.
      */
     cost_usd: z.number().nonnegative().optional(),
     /**
-     * The latest skills-repo fix pass whose session the three counters above
+     * The latest fix pass whose session the three counters above
      * include, so `addTaskResourceUsage` counts each pass once.
      */
     counted_fix_pass: z.number().int().positive().optional(),

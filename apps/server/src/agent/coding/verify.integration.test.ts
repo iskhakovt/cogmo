@@ -404,7 +404,7 @@ describe("codingVerifyWorkflow", () => {
   );
 
   it("stages and publishes once: a lost result fails the run", async () => {
-    for (const name of ["stageTree", "publishTree"] as const) {
+    for (const name of ["stageTree", "runVerify", "publishTree"] as const) {
       const { taskId, workflowId } = await start(0, { [name]: { kind: "throw" } });
 
       expect(await result(workflowId)).toBe("failed");
@@ -412,6 +412,7 @@ describe("codingVerifyWorkflow", () => {
       expect(argsOf(taskId, "recordRunFailure")).toMatchObject({
         cause: { kind: "failed", activity: name },
       });
+      expect(count(taskId, "handBackForFix")).toBe(0);
     }
   });
 

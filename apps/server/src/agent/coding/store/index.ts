@@ -603,7 +603,8 @@ export interface CodingStore {
   /**
    * `verifying → pending_fix`, moving `presubmit_fix_passes` to `fixPass + 1`
    * and clearing `verify_output`, iff the task is `verifying` at `fixPass`,
-   * claimed by `runId`, with a refused verdict keyed to `runId` at that pass.
+   * claimed by `runId`, with a refused verdict or `verify_findings` keyed to
+   * `runId` at that pass.
    * `stale` carries what the row holds.
    */
   transitionTaskPendingFix(

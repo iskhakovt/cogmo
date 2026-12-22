@@ -284,8 +284,17 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   const released = await releaseVerifySandbox(ids);
   if (!released.ok) return exited(released.error);
   progress.released();
-  if (published.value.kind === "hand_back") return handBack(owner, progress);
-  const { branchSha } = published.value;
+  return match(published.value)
+    .returnType<Promise<Forward>>()
+    .with({ kind: "hand_back" }, () => handBack(owner, progress))
+    .with({ kind: "published" }, ({ branchSha }) => openPr(owner, branchSha, progress))
+    .exhaustive();
+}
+
+/** The pre-submit on the published tip, then the PR, a hand-back or a failure. */
+async function openPr(owner: VerifyOwner, branchSha: string, progress: Progress): Promise<Forward> {
+  const exited = (exit: RunExit): Forward => ({ kind: "exit", exit });
+  const ids = ownerIds(owner);
   progress.enter("presubmit");
   const decision = await runPresubmit({ ...ids, fixPass: owner.fixPass, branchSha });
   if (!decision.ok) return exited(decision.error);
@@ -353,17 +362,24 @@ async function verifyInSessions(
     fixPass: owner.fixPass,
   });
   if (!verified.ok) return verified;
-  if (verified.value === "hand_back") return { ok: true, value: { kind: "hand_back" } };
+  return match(verified.value)
+    .returnType<Promise<Published>>()
+    .with("hand_back", async () => ({ ok: true, value: { kind: "hand_back" } }))
+    .with("passed", () => publishStaged(ids, staged.value.sha, progress))
+    .exhaustive();
+}
 
+/** The staged commit pushed from a session of its own. */
+async function publishStaged(
+  ids: RunOwner,
+  stagedSha: string,
+  progress: Progress,
+): Promise<Published> {
   progress.enter("creating_sandbox");
   const publish = await createTaskSandbox({ ...ids, phase: "publish" });
   if (!publish.ok) return publish;
   progress.running("publishing", publish.value);
-  const published = await publishTree({
-    ...ids,
-    state: publish.value,
-    stagedSha: staged.value.sha,
-  });
+  const published = await publishTree({ ...ids, state: publish.value, stagedSha });
   return published.ok
     ? { ok: true, value: { kind: "published", branchSha: published.value.branchSha } }
     : published;

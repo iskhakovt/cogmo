@@ -21,6 +21,7 @@ const ROW = codingTaskRow({
   id: TASK_ID,
   failureDetail: "PLANTED-DETAIL",
   worktreeAssignment: { type: "host-path", branch: "cogmo/abc12345", worktreePath: "/w" },
+  publishedCommit: { commitSha: "a".repeat(40), treeSha: "b".repeat(40) },
 });
 const POSTED = { kind: "performed", action: "post_coding_failure", outcome: "posted" } as const;
 
@@ -63,6 +64,20 @@ describe("codingFailureNoticeFunction", () => {
 });
 
 describe("postCodingFailureNotice", () => {
+  it("names no branch for a task that never pushed one", async () => {
+    const { activities, channelActions } = setup([{ channelId: "tg", platformAddress: "42" }], {
+      ...ROW,
+      publishedCommit: null,
+    });
+
+    await activities.postCodingFailureNotice({ ...NOTICE, reason: "verify_failed" });
+
+    expect(channelActions.perform).toHaveBeenCalledWith(
+      "tg",
+      expect.objectContaining({ kind: "post_coding_failure", branch: null }),
+    );
+  });
+
   it("posts the reason, with the row's detail and branch, to every chat of a channel", async () => {
     const { activities, transportStore, codingStore, channelActions } = setup(
       [

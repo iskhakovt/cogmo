@@ -234,7 +234,9 @@ export function buildFixPrompt(task: CodingTaskRow, repo: CodingRepoRow, fix: Fi
     repo.verifyCommand,
     "",
     "# Budget",
-    `About ${fix.tokenBudgetLeft} tokens of the task's budget are left. ` +
-      "Narrow scope rather than run over.",
+    fix.tokenBudgetLeft > 0
+      ? `About ${fix.tokenBudgetLeft} tokens of the task's budget are left. ` +
+        "Narrow scope rather than run over."
+      : "The task's token budget is spent. Make the fix, and nothing beyond it.",
   ].join("\n");
 }

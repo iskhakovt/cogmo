@@ -123,6 +123,12 @@ describe("buildFixPrompt", () => {
     expect(out).toContain(ENTRYPOINT_RULE);
   });
 
+  it("asks for the fix alone, with no count, once the budget is spent", () => {
+    const out = buildFixPrompt(planned(), repo(), { ...fix, tokenBudgetLeft: 0 });
+    expect(out).toContain("The task's token budget is spent. Make the fix");
+    expect(out).not.toContain("0 tokens");
+  });
+
   it("fences the findings one backtick longer than the longest run inside them", () => {
     const ticked = ["skill.py:3: ````python is not closed", "a `x` b ```"];
     const out = buildFixPrompt(planned(), repo(), refused(ticked));

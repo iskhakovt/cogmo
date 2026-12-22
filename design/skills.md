@@ -1532,7 +1532,7 @@ The commit carries Cogmo's identity, as author and committer, and a `Cogmo-Toolc
 | Compare-and-swap lost to a concurrent deploy | nothing committed | retried from a fresh `main`, so the deploy that just landed is kept; five losses fail the boot |
 | A register of a branch cut before the commit | that register rejected | `non_fast_forward`; a draft merges `main` at its next attempt |
 | A coding task whose checkout lacks the toolchain, or whose sessions lack `COGMO_VERIFY_BASE`: one in flight across the release (its row has no `baseSha`) | `runVerify` fails, naming the missing script or variable | **Residual**: that attempt spends a round; the next attempt merges `main` (S9 merges local `main` into its start ref) |
-| `uv` in the task cannot reach PyPI | `runVerify` fails | **Residual**: the round is spent, as for any verify failure, until the verify outcome separates an environment fault (todo.md → Skills autonomy) |
+| `uv` in the task cannot reach PyPI | `runVerify` fails | **Residual**: the round is spent once its fix passes are, as for any verify failure, until the verify outcome separates an environment fault (todo.md → Skills autonomy) |
 | A `main` whose `.cogmo/paths` names a refused entry (an operator's edit; an adopt refuses one before its swap) | the boot fails, naming the entry | only the operator can repair it, as for the layout move's refusals |
 | Two boots, or a boot and an adopt, at once | one commit | the bootstrap lock serializes them; the second finds the entries equal |
 | A boot of an older release after a newer one committed | `main` at the older release's toolchain | the toolchain follows the running release: the commit deletes the entries only the newer list names, and the newer release's next boot commits its own again |

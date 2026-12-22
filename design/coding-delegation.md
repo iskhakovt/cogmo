@@ -81,7 +81,7 @@ type CodingEvent =
   | { kind: "complete"; exitCode: number; usage?: BackendUsage; isError: boolean };
 ```
 
-Two concrete impls: `ClaudeCodeBackend` (slices 1+2), `CodexBackend` (later). Selection per-task via `coding_tasks.backend`. Both `plan(ctx)` and `execute(ctx, sessionId)` return `AsyncIterable<CodingEvent>` directly — there is no bidirectional control-channel handle. `execute` resumes a prior session via `claude --resume <sid>`; session id is captured during the plan phase. `fix` starts a fresh execute-mode session with no `--resume`, for a skills-repo fix pass: the backend builds the `fix` prompt from the task's goal and approved plan and the findings ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed) → The fix pass). Neither runner passes `--permission-prompt-tool stdio`, so the CLI resolves every tool decision locally and emits no `control_request` frames. Both runners write the prompt as a single stream-json `user` frame and immediately close stdin — the CLI treats stdin EOF as the graceful-shutdown signal under `--input-format stream-json`. See [Sandbox isolation](#sandbox-isolation-confirmed) for the security-boundary rationale.
+Two concrete impls: `ClaudeCodeBackend` (slices 1+2), `CodexBackend` (later). Selection per-task via `coding_tasks.backend`. Both `plan(ctx)` and `execute(ctx, sessionId)` return `AsyncIterable<CodingEvent>` directly — there is no bidirectional control-channel handle. `execute` resumes a prior session via `claude --resume <sid>`; session id is captured during the plan phase. `fix` starts a fresh execute-mode session with no `--resume`, for a fix pass: the backend builds the `fix` prompt from the task's goal and approved plan and what failed, a refused pre-submit's findings ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed) → The fix pass) or a failed suite's output ([Tests without credentials](#tests-without-credentials-proposed)). Neither runner passes `--permission-prompt-tool stdio`, so the CLI resolves every tool decision locally and emits no `control_request` frames. Both runners write the prompt as a single stream-json `user` frame and immediately close stdin — the CLI treats stdin EOF as the graceful-shutdown signal under `--input-format stream-json`. See [Sandbox isolation](#sandbox-isolation-confirmed) for the security-boundary rationale.
 
 A repo with a `connector_id` runs its tasks on a connector instead of the sandbox: the stages that touch the execution environment dispatch jobs. The statuses and transitions are unchanged; `coding_task_failure_reason` gains four connector reasons. See [connectors.md](connectors.md) `[proposed]`.
 
@@ -303,7 +303,7 @@ verifying → pending_fix → executing, a fix pass after a failed suite (Tests 
 | `pending_verify → verifying` | verify run, `claimCodingTask` | conditional on `pending_verify` and the pass; stamps the run token in `claimed_by_run_id` |
 | `verifying → pushed` | verify run, `markPushed` | conditional on `verifying` and the run's token |
 | `pushed → pr_open` | verify run, `recordPrOpened` | conditional on `pushed` and the run's token; `attachTaskPr` in the same transaction, and `pr-opened-<taskId>` owed |
-| `verifying → pending_fix`, `pending_fix → executing`, `verifying → failed` on a refusal, and the pass-keyed claims `[confirmed]` | verify and execute | the skills repo's pre-submit: [Skills-repo pre-submit → State machine](#state-machine) |
+| `verifying → pending_fix`, `pending_fix → executing`, `verifying → failed` on a refusal, and the pass-keyed claims `[confirmed]` | verify and execute | a failed suite on any repo, and the skills repo's pre-submit: [Skills-repo pre-submit → State machine](#state-machine) and [Tests without credentials](#tests-without-credentials-proposed) → State machine |
 | a run's live status, or its trigger's pending state, → `failed` `[confirmed]` | the runs and the lane's report | conditional on the run's token or the exact pending state: [Transitions the move changes](#transitions-the-move-changes) |
 | non-terminal → `cancelled` | the plan keyboard's Cancel / Revise and `cogmo coding cancel`, `cancelCodingTask` → `cancelTaskIfActive` | conditional on non-terminal; writes `user_cancelled` / `user_requested_revisions`, `failure_detail` null `[confirmed]` |
 
@@ -371,7 +371,7 @@ Each orchestrator is a sequence of named stages, one module per stage:
 |-|-|
 | `coding-task-start` (`plan.workflow.ts` → `codingPlanWorkflow`) | `claimCodingTask` → `checkTaskCredentials` → `allocateTaskWorktree` → `ensureTaskImage` → `createTaskSandbox` → `runPlanSession` → `parkPlan` → `notifyPlanFinalized` ([The workflows](#the-workflows)) |
 | `coding-task-execute`, `coding-task-execute-fix` (`execute.workflow.ts` → `codingExecuteWorkflow`) | `claimCodingTask` → `checkExecutable` → `tryResumeTaskSandbox`, or on a miss and on a fix pass `checkTaskCredentials` → `ensureTaskImage` → `createTaskSandbox` → `runExecuteSession` → `handOffToVerify` ([The workflows](#the-workflows)) |
-| `coding-task-verify` (`verify.workflow.ts` → `codingVerifyWorkflow`) | `claimCodingTask` → `readVerifyTimeout` → `checkTaskCredentials` → `ensureTaskImage` → `createTaskSandbox` (`stage`) → `stageTree` → `createTaskSandbox` (`suite`) → `runVerify` → `createTaskSandbox` (`publish`) → `publishTree` → `releaseVerifySandbox` → `runPresubmit`, then `failPresubmit`, `handBackForFix`, or `markPushed` → `openPullRequest` → `recordPrOpened` ([The workflows](#the-workflows)) |
+| `coding-task-verify` (`verify.workflow.ts` → `codingVerifyWorkflow`) | `claimCodingTask` → `readVerifyTimeout` → `checkTaskCredentials` → `ensureTaskImage` → `createTaskSandbox` (`stage`) → `stageTree` → `createTaskSandbox` (`suite`) → `runVerify` → `createTaskSandbox` (`publish`) → `publishTree` → `releaseVerifySandbox` → `runPresubmit`, or from a failed suite with a fix pass left straight to `releaseVerifySandbox` → `handBackForFix`; then `failPresubmit`, `handBackForFix`, or `markPushed` → `openPullRequest` → `recordPrOpened` ([The workflows](#the-workflows)) |
 
 Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.ts` (the owned failure write and the exits it maps to), `task-failure.ts` (masking and labels), `task-watch.ts` (the ownership watch), `run-workflow.ts` (the exit's shared steps) and `task-sandbox.ts` (session spec, the live-container check, the release).
 
@@ -492,7 +492,7 @@ When the user sends a follow-up ("also add X", "now do Y"), Cogmo resolves to re
 
 | Prior task state | Default resolution |
 |-|-|
-| Non-terminal (`planning` / `executing` / `pending_verify` / `verifying`; `[proposed]` `pending_fix`) | Resume — same task, same branch, same session |
+| Non-terminal (`planning` / `executing` / `pending_verify` / `verifying` / `pending_fix`) | Resume — same task, same branch, same session |
 | `pr_open`, PR open unmerged | Ask — follow-up commit on the branch (resume) vs new task |
 | `pr_open`, PR merged | New task, new branch; repo-knowledge from Hindsight carries context |
 | `pr_open`, PR closed unmerged | Ask — retry on the same branch vs new task |
@@ -748,6 +748,7 @@ verify:  claim ─lost→ skipped
          read timeout → credentials → image
          → create sandbox (stage) → stage tree
          → create sandbox (suite) → run verify
+             ─hand_back→ release verify sandbox → hand back for fix  ── hand-off committed
          → create sandbox (publish) → publish tree
          → release verify sandbox → presubmit
              ─fail→ fail presubmit → exit
@@ -940,7 +941,7 @@ stateDiagram-v2
 | An approval arrives late (days) | `executing` | Nothing holds the task while it waits; `tryResumeTaskSandbox` misses and the create path runs. |
 | `coding-progress` starts after the plan finalized | Keyboard shown | The snapshot renders it ([Telegram coding progress](#telegram-coding-progress)). Other progress events before the subscription are lost ([Progress stream](#progress-stream-confirmed)). |
 | `followCodingTask` meets `no_channel` or exhausts its attempts | No keyboard for an unstamped `user` plan | **Residual:** the task waits in `awaiting_approval` until the user asks again or an operator cancels it. |
-| A failure no live subscriber renders (`run_terminated` from the report, `cutover_abandoned`, any reason after a restart) | `failed`, its `coding/task/failed` sent | The announcer posts only a skills-repo task's failures: its pre-submit's, and any after a fix pass ([Announcing](#skills-repo-pre-submit-proposed)). **Residual:** the user learns of it by asking ([Not in this slice](#not-in-this-slice)). |
+| A failure no live subscriber renders (`run_terminated` from the report, `cutover_abandoned`, any reason after a restart) | `failed`, its `coding/task/failed` sent | The announcer posts only a skills-repo task's failures: its pre-submit's, and any after a fix pass ([Announcing](#skills-repo-pre-submit-proposed)). On another repo that includes a fix session's own failure, since the task's progress ends with its first execute session. **Residual:** the user learns of it by asking ([Not in this slice](#not-in-this-slice)). |
 | The process restarts while a task runs | Progress lost for that task | Subscribers are in process. |
 | The process restarts while `parkPlan` runs or waits for its next attempt, or before the notice after it | `awaiting_approval` | The next worker parks the plan, but a channel follows a task only on `coding/task/start`, so `notifyPlanFinalized` publishes to no subscriber. **Residual:** an unstamped `user` plan shows no keyboard and holds its admission slot until `cogmo coding cancel`. |
 | The cutover lands mid-run | Re-armed, or `cutover_abandoned` | [Cutover re-arm](#cutover-re-arm). **Residual:** an abandoned task's tree stays on the host. |
@@ -958,7 +959,7 @@ stateDiagram-v2
 | Unit | `bundle.test.ts`, `define.test.ts`, `task-functions.test.ts` | The workflow files bundle with no forbidden import; the execute functions share one scope and limit (`task-functions.test.ts`); `where` keeps a non-coding report from starting `coding-task-run-failed`; `CodingRunReportSchema` refuses a failure other than `coding_run_failed`; the lane's report carries the child's run id and its id. |
 | Unit, replay | `temporal/flow/replay.test.ts` | Histories `coding-task-start`, `coding-task-start-cancelled`, `coding-task-start-shutdown`, `coding-task-start-left`, `coding-task-start-kept-worktree`, `coding-task-start-lost-hand-off`, `coding-task-execute`, `coding-task-execute-fix`, `coding-task-execute-shutdown`, `coding-task-execute-lost-hand-off`, `coding-task-verify`, `coding-task-verify-hand-back`, `coding-task-verify-presubmit-failed`, `coding-task-verify-pr-failed`, `coding-task-verify-lost-push-mark`, `coding-task-verify-unrecorded-failure`, `coding-task-run-failed`, `coding-progress`, recorded with `RECORD=1` by the integration files below. |
 | Integration | `plan.integration.test.ts`, `execute.integration.test.ts`, `verify.integration.test.ts` | With stubbed activities on the file's task queue: a lost claim; each `RunExit`; `left` moved touches nothing; an exhausted exit activity fails the run with one exit; a cancel during the exit or answered by a mapped failure ends it cancelled; the workflow's own cancel waits for the activity, runs `recordRunFailure` and the exit in `nonCancellable` and rethrows. |
-| Integration | `verify-orchestrator.integration.test.ts` | The real verify activities through the flow harness, from `pending_verify`, against Gitea and a sandbox that runs the suite and git on the host: a passing suite ends `pr_open` with the branch pushed; a failing one ends `failed: verify_failed`, pushes the WIP ref and removes the tree; a Cancel mid-suite stops it within the poll. Run with their peers ([testing.md](../.agents/rules/testing.md)). The Local-Docker flow from start to `pr_open` is a manual check. |
+| Integration | `verify-orchestrator.integration.test.ts` | The real verify activities through the flow harness, from `pending_verify`, against Gitea and a sandbox that runs the suite and git on the host: a passing suite ends `pr_open` with the branch pushed; a failing one with a fix pass left ends `pending_fix` with its output in `verify_findings` and nothing pushed; one with none left ends `failed: verify_failed`, pushes the WIP ref and removes the tree; a Cancel mid-suite stops it within the poll. Run with their peers ([testing.md](../.agents/rules/testing.md)). The Local-Docker flow from start to `pr_open` is a manual check. |
 | Integration | `plan-no-sandbox.integration.test.ts` | On a worker registered as boot registers it with no coding sandbox, a plan run fails its task at its first sandbox activity and its exit still sends the notice. |
 | Integration | `run-failed.integration.test.ts` | A terminated run fails its task `run_terminated` once; a job that failed before its claim fails its parked task; a predecessor's report leaves the successor's task alone. |
 | Integration | `coding-shutdown.integration.test.ts` | A worker shut down mid-plan and mid-execute, and a second worker on the queue: the session's activity fails typed `WorkerShutdown`, the task ends `failed: run_terminated` once, its container and tree are removed, no second session starts, and the lane runs its next job. |
@@ -1250,7 +1251,7 @@ stageTree, runVerify ──failed, a pass left──▶ release → hand back fo
 
 **`SessionSpec`** gains a read-only flag on the worktree and the scratch mounts; `network: "none"` and `dockerSocket: false` exist.
 
-**`stageTree`** `{ taskId, token, fixPass, state }` → `staged { sha }` \| `hand_back` \| `RunExit`:
+**`stageTree`** `{ taskId, token, state }` → `staged { sha }` \| `RunExit`; `[proposed]` with `fixPass`, and `hand_back` when the install command fails:
 
 1. Run the install command, if the repo has one, as `bash -lc` in `/workspace` with `COGMO_VERIFY_BASE` and `COGMO_VERIFY_CACHE=/cogmo-verify/cache`.
 2. `git add -A` and, on a dirty tree, an unsigned commit with a fixed author and hooks and fsmonitor off, as `runWipCommit` makes; a clean tree keeps its HEAD. The sha is HEAD's.
@@ -1323,10 +1324,12 @@ The unit, its passes and its statuses are the [Skills-repo pre-submit's](#state-
 
 | Transition | Writer (activity) | Guard | Writes |
 |-|-|-|-|
-| `verifying`, no status change | verify, `stageTree` when the install command fails, `runVerify` when the suite fails | `verifying` under the run's token, `fixPass < 2`, and no exit 78 from the install command | `verify_findings`, keyed by the run and the pass; `runVerify` also `verify_output` |
+| `verifying`, no status change `[confirmed]` | verify, `runVerify` when the suite fails | `verifying` under the run's token, `fixPass < 2` | `verify_findings`, keyed by the run and the pass, and `verify_output` |
+| `verifying`, no status change `[proposed]` | verify, `stageTree` when the install command fails | `verifying` under the run's token, `fixPass < 2`, and no exit 78 from the install command | `verify_findings`, keyed by the run and the pass |
 | `verifying`, no status change `[confirmed]` | verify, `publishTree` | `verifying` under the run's token | `published_commit` |
 | `verifying → pending_fix` `[confirmed]` | verify, `handBackForFix` | as the pre-submit's, on either a `refused` verdict or `verify_findings` keyed to this run at pass `$n` | `presubmit_fix_passes = $n + 1`, `verify_output` cleared; `coding/task/presubmit-refused` owed, under its per-pass id |
-| `verifying → failed` | verify, `stageTree`, `runVerify` | `verifying` under the run's token, and either `fixPass = 2` or an exit 78 from the install command | `install_failed`, `verify_failed` or `verify_timed_out`, with the output's tail |
+| `verifying → failed` `[confirmed]` | verify, `runVerify` | `verifying` under the run's token, `fixPass = 2` | `verify_failed` or `verify_timed_out`, with the output's tail |
+| `verifying → failed` `[proposed]` | verify, `stageTree` | `verifying` under the run's token, and either `fixPass = 2` or an exit 78 from the install command | `install_failed`, with the output's tail |
 | `verifying → failed` `[confirmed]` | verify, `stageTree` | `verifying` under the run's token | `stage_failed`, git's output |
 | `verifying → failed` `[confirmed]` | verify, `publishTree` | `verifying` under the run's token | `branch_conflict`, `auth_failed` or `push_failed`, git's output |
 
@@ -1335,7 +1338,7 @@ The unit, its passes and its statuses are the [Skills-repo pre-submit's](#state-
 | `verify_findings` `[confirmed]`, `install_failed` `[proposed]` | `JSONB`, `VerifyFindingsSchema`: `{ runId, fixPass, reason: "install_failed" \| "verify_failed" \| "verify_timed_out", output }`, the output the exit code, then what the command printed, masked, its last 8 KiB | by the pass whose install command or suite failed; kept until a later one overwrites it |
 | `published_commit` `[confirmed]` | `JSONB`, `PublishedCommitSchema`: `{ commitSha, treeSha }` | by each `publishTree`, after its push |
 
-- `chk_coding_tasks_fix_owed`: `status <> 'pending_fix' OR (presubmit_fix_passes >= 1 AND (COALESCE(presubmit_verdict->>'kind' = 'refused' AND (presubmit_verdict->>'fixPass')::int = presubmit_fix_passes - 1, false) OR COALESCE((verify_findings->>'fixPass')::int = presubmit_fix_passes - 1, false)))`. Every row at `pending_fix` satisfies the keyed refusal arm, since the hand-back matches the verdict to its pass.
+- `chk_coding_tasks_fix_owed`: `status <> 'pending_fix' OR (presubmit_fix_passes >= 1 AND (COALESCE(presubmit_verdict->>'kind' = 'refused' AND (presubmit_verdict->>'fixPass')::int = presubmit_fix_passes - 1, false) OR COALESCE((verify_findings->>'fixPass')::int = presubmit_fix_passes - 1, false)))`. Every row at `pending_fix` before the migration satisfies the keyed refusal arm, since that hand-back matched the verdict to its pass.
 - `chk_coding_tasks_queued_bare` adds both columns as null. A new `chk_coding_tasks_published_after_gate` keeps `published_commit` null at `planning` and `awaiting_approval`, and `verify_findings` with it.
 - `chk_coding_tasks_verify_output_with_verify` holds as written: the hand-back clears `verify_output`, and the fix session reads the findings.
 - `install_failed` and `stage_failed` join `coding_task_failure_reason`, the `coding/task/failed` schema, the labels and the announcer's table. No CHECK names them, so each shares its slice's migration file.
@@ -1385,7 +1388,7 @@ Each slice's migration adds its own columns ([Slices](#slices-1)). `author_runs_
 | A create cannot confirm the earlier containers gone | `failed: sandbox_not_released` | no session starts beside the one before it. The reaper removes them |
 | `releaseVerifySandbox` cannot confirm them gone | unchanged: the run goes on, the scratch directory kept | logged. A fix pass's create refuses until they are gone |
 | A verify trigger repeated after the hand-back | `skipped` | the claim matches the pass |
-| The scratch directory cannot be emptied at `stage` | `failed: unexpected_error` | the suite never runs in a stale tree. **Residual:** the directory stays until an operator removes it |
+| The scratch directory cannot be emptied at `stage`, as when a suite left a read-only directory in its checkout | `failed: unexpected_error` | the suite never runs in a stale tree. **Residual:** the directory stays until an operator removes it, and a fix pass before this verify was for nothing |
 | The scratch directory's best-effort removal fails, or a run dies with no exit | unchanged | the task's next stage create empties it. **Residual:** with no later run it stays, as a kept tree does, and nothing sweeps it |
 | A task cut from an empty repo finds a branch there at `publishTree` | `failed: push_failed` | the assignment records no base to descend from; the user re-delegates |
 | The worktree's HEAD is not `stagedSha` at `publishTree` | `failed: push_failed` | nothing the suite did not pass is published |
@@ -1641,7 +1644,7 @@ A task awaiting approval keeps its stream, so the execute phase edits the messag
 | Plan LLM output unparseable | Retry once with clarification; if still failing, post raw output to Telegram and fail task |
 | Subscription rate-limited | Detect from CLI error; mark task `failed` with informative reason; the failure counts toward the source's backoff window (see *Admission & Rate Limiting → Failure backoff*). User can retry manually once the subscription window resets. |
 | Tool approval denied | Feed the denial back into the session so the CLI can try a different approach; if it keeps trying denied tools, fail task |
-| Tests fail in post-hoc verify | Mark task `failed` with the verify output. No Cogmo-side retry — the CLI's own agent loop had its iteration budget during execute (see *Prompt Construction → Self-verify clause*). User sees the failing output and decides whether to resume, file a fix as a new task, or merge as-is. |
+| Tests fail in post-hoc verify | Hand the output to a fix pass, two per task at most ([Tests without credentials](#tests-without-credentials-proposed)); with none left, mark task `failed` with the verify output. User sees the failing output and decides whether to resume, file a fix as a new task, or merge as-is. |
 | Register would refuse a skills-repo tip `[confirmed]` | The pre-submit's dry run finds it before the PR opens and hands the findings to a fresh execute session, at most twice; then the task fails `presubmit_refused` ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed)) |
 | Git push rejected (non-ff, protected) | Report error, do not force — user decides how to reconcile |
 | Task container crash | Mark task `failed`; sandbox reaper cleans up orphans; `session_id` preserved so the user can explicitly resume |
