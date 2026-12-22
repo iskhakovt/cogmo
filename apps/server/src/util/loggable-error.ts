@@ -3,6 +3,11 @@
  * failed statement's message and `params` hold the row's text, a provider's
  * echoes the request, a channel library's error holds the message it was
  * sending. The message, the cause's message and every other field stay out.
+ *
+ * An SDK can copy any field of a response onto the error it throws, so a field
+ * counts for who set it, not for how its value looks: a class for its
+ * prototype, a constraint for its `PostgresError`, a code for being one of a
+ * closed set.
  */
 
 import { ApplicationFailure } from "@temporalio/common";
@@ -11,10 +16,9 @@ import { ApplicationFailure } from "@temporalio/common";
 const MAX_CAUSE_DEPTH = 4;
 const MAX_FRAMES = 12;
 
-/** A class name, an `ApplicationFailure` type or a constraint name: identifiers written in code. */
+/** A class name, a failure's type or a constraint name: identifiers written in code. */
 const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
-/** A SQLSTATE: five characters, a digit among them. */
-const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
+const SQLSTATE = /^[0-9A-Z]{5}$/;
 /** The codes Node, undici and postgres-js set on a socket, a lookup, a file call or a bad argument. */
 const SYSTEM_CODES: ReadonlySet<unknown> = new Set([
   "EACCES",
@@ -73,12 +77,27 @@ const PLATFORM_NAMES: ReadonlySet<unknown> = new Set(["AbortError", "TimeoutErro
 const FRAME =
   /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s:\d+:\d+\)?$/;
 
+/**
+ * An error that replaces another by a classification: a kind and an HTTP
+ * status this codebase read off the original, with none of its text.
+ */
+export class ClassifiedError extends Error {
+  readonly type: string;
+  readonly httpStatus: number | null;
+
+  constructor(message: string, type: string, httpStatus: number | null) {
+    super(message);
+    this.type = type;
+    this.httpStatus = httpStatus;
+  }
+}
+
 export interface LoggableError {
-  /** The error's class. An own `name` can be a response's, as an S3 error's is, so it counts only for an abort or a timeout. */
+  /** The error's class, or `AbortError` or `TimeoutError` where a platform error names itself so. */
   name: string;
-  /** An `ApplicationFailure`'s kind. A provider's own `type` comes from its response, so it stays out. */
+  /** An `ApplicationFailure`'s or a `ClassifiedError`'s kind. A provider's own `type` comes from its response. */
   type?: string;
-  /** A SQLSTATE, a Node error code, or a gRPC or Bot API number; any other code may be a response's text. */
+  /** A `PostgresError`'s SQLSTATE, a known Node code, a gRPC code, or the Bot API's `error_code`. */
   code?: string | number;
   /** The HTTP status. */
   status?: number;
@@ -97,21 +116,18 @@ export function loggableError(error: unknown): LoggableError {
   try {
     const chain = causeChain(error);
     const type = first(
-      chain.filter((link) => link instanceof ApplicationFailure),
+      chain.filter((link) => link instanceof ApplicationFailure || link instanceof ClassifiedError),
       ["type"],
       identifier,
     );
-    // An SDK's API error copies `code` from the response body beside its `status`.
-    const own = chain.filter(
-      (link) => link instanceof Error && !("status" in link || "statusCode" in link),
-    );
-    const code = first(own, ["code", "error_code"], (v) => integer(v) ?? knownCode(v));
-    const status = first(chain, ["status", "statusCode"], integer);
-    const constraint = first(
-      own.filter((link) => "code" in link && matches(SQLSTATE, link.code)),
-      ["constraint_name", "constraint"],
-      identifier,
-    );
+    const errors = chain.filter((link) => link instanceof Error);
+    const statements = errors.filter((link) => classOf(link) === "PostgresError");
+    const code =
+      first(statements, ["code"], sqlstate) ??
+      first(errors, ["code"], knownCode) ??
+      first(errors, ["error_code"], httpStatus);
+    const status = first(chain, ["status", "statusCode", "httpStatus"], httpStatus);
+    const constraint = first(statements, ["constraint_name"], identifier);
     const frames = error instanceof Error ? framesOf(error) : [];
     return {
       name: nameOf(error),
@@ -160,36 +176,61 @@ function identifier(value: unknown): string | undefined {
   return matches(IDENTIFIER, value) ? value : undefined;
 }
 
-function knownCode(value: unknown): string | undefined {
-  return matches(SQLSTATE, value) || (typeof value === "string" && SYSTEM_CODES.has(value))
-    ? value
-    : undefined;
+function sqlstate(value: unknown): string | undefined {
+  return matches(SQLSTATE, value) ? value : undefined;
 }
 
-function integer(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+/** A code of `SYSTEM_CODES`, or one of gRPC's (0 to 16). */
+function knownCode(value: unknown): string | number | undefined {
+  if (typeof value === "string") return SYSTEM_CODES.has(value) ? value : undefined;
+  return integerIn(value, 0, 16);
+}
+
+function httpStatus(value: unknown): number | undefined {
+  return integerIn(value, 100, 599);
+}
+
+function integerIn(value: unknown, min: number, max: number): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : undefined;
 }
 
 function nameOf(error: unknown): string {
   if (typeof error !== "object" || error === null) return typeof error;
   const own = "name" in error ? error.name : undefined;
-  if (typeof own === "string" && PLATFORM_NAMES.has(own)) return own;
-  return identifier(error.constructor?.name) ?? "Error";
+  return typeof own === "string" && PLATFORM_NAMES.has(own) ? own : classOf(error);
+}
+
+/** The name of `error`'s class, read off its prototype: an own `constructor` field is a response's. */
+export function classOf(error: object): string {
+  const prototype: unknown = Object.getPrototypeOf(error);
+  if (typeof prototype !== "object" || prototype === null) return "Error";
+  const made: unknown = Reflect.get(prototype, "constructor", error);
+  return (typeof made === "function" && identifier(made.name)) || "Error";
 }
 
 /**
- * The stack's frames below its message. A message can span lines, and the
- * stack may quote one the error no longer has, so a line counts only as a
- * whole V8 frame in a script, and a stack that doesn't quote the current
- * message yields none.
+ * The stack's frames below its header. V8 writes the header, `<name>: <message>`,
+ * when the error is made, and both can hold a response's lines, a frame's shape
+ * among them. So a stack that doesn't open with this error's own header, under
+ * a name that is an identifier, yields no frames.
  */
 function framesOf(error: Error): ReadonlyArray<string> {
   const { stack, message } = error;
   if (typeof stack !== "string") return [];
-  const at = stack.indexOf(message);
-  if (at === -1) return [];
+  const prototype: unknown = Object.getPrototypeOf(error);
+  const inherited =
+    typeof prototype === "object" && prototype !== null
+      ? Reflect.get(prototype, "name", error)
+      : undefined;
+  const header = [error.name, inherited, classOf(error), "Error"]
+    .flatMap((name) => identifier(name) ?? [])
+    .map((name) => (message === "" ? name : `${name}: ${message}`))
+    .find((candidate) => stack.startsWith(`${candidate}\n`));
+  if (header === undefined) return [];
   return stack
-    .slice(at + message.length)
+    .slice(header.length)
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => FRAME.test(line))

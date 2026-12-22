@@ -163,9 +163,13 @@ describe("scrubActivityFailures", () => {
     expect(linesOf(logged.mock.calls)).not.toContain(MARKER);
   });
 
-  it.each(["constructor", "name"])(
+  it.each([
+    // An own `constructor` is never read: the class comes from the prototype.
+    ["constructor", "activity failed"],
+    ["name", "activity failed with an error that can't be read"],
+  ])(
     "fails a throw whose %s accessor throws generically, and logs it without text",
-    async (accessor) => {
+    async (accessor, line) => {
       const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
       const hostile = Object.defineProperty(new Error("x"), accessor, {
         get: () => {
@@ -178,10 +182,7 @@ describe("scrubActivityFailures", () => {
       expect(thrown).toBeInstanceOf(ApplicationFailure);
       expect(thrown).toMatchObject({ type: "Error", nonRetryable: false });
       expect(String(thrown)).not.toContain(MARKER);
-      expect(logged).toHaveBeenLastCalledWith(
-        expect.objectContaining(IDS),
-        "activity failed with an error that can't be read",
-      );
+      expect(logged).toHaveBeenLastCalledWith(expect.objectContaining(IDS), line);
       expect(linesOf(logged.mock.calls)).not.toContain(MARKER);
     },
   );

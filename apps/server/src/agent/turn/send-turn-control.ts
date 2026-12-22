@@ -267,7 +267,7 @@ export async function withinDeadline<T>(
   }
 }
 
-/** An error's name, never its message, which can carry request content. */
+/** An error's class, or a platform error's own name, never its message, which can carry request content. */
 export function errorName(error: unknown): string {
   return loggableError(error).name;
 }

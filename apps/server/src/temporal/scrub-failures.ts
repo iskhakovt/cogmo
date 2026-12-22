@@ -25,10 +25,9 @@ import { ApplicationFailure, CancelledFailure, CompleteAsyncError } from "@tempo
 import { isAbortError } from "@temporalio/common/lib/type-helpers";
 import type { ActivityInterceptorsFactory } from "@temporalio/worker";
 import type { Logger } from "pino";
-import { loggableError } from "../util/loggable-error.js";
+import { classOf, loggableError } from "../util/loggable-error.js";
 
 const UNTYPED_MESSAGE = "activity failed; the worker logged its error";
-const CLASS_NAME = /^[A-Za-z_$][\w$]{0,63}$/;
 
 export function scrubActivityFailures(logger: Logger): ActivityInterceptorsFactory {
   return (ctx) => ({
@@ -113,8 +112,7 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
 
 /** The thrown value's class name, as the SDK types an untyped throw; `Error` when it has none fit to record. */
 function className(error: unknown): string {
-  const name = error instanceof Error ? error.constructor.name : "";
-  return CLASS_NAME.test(name) ? name : "Error";
+  return error instanceof Error ? classOf(error) : "Error";
 }
 
 function withoutStack<E extends Error>(error: E): E {

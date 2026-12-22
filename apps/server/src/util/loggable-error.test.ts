@@ -1,13 +1,16 @@
 import { ApplicationFailure } from "@temporalio/common";
 import { DrizzleQueryError } from "drizzle-orm/errors";
 import { describe, expect, it } from "vitest";
-import { loggableError } from "./loggable-error.js";
+import { ClassifiedError, loggableError } from "./loggable-error.js";
 
 const MARKER = "Lives in Berlin";
 
+/** Named as postgres-js's: the class is what marks a SQLSTATE and a constraint as the server's. */
+class PostgresError extends Error {}
+
 describe("loggableError", () => {
   it("reduces a failed statement to its class, SQLSTATE, constraint and frames", () => {
-    const driver = Object.assign(new Error(`duplicate key (text)=(${MARKER})`), {
+    const driver = Object.assign(new PostgresError(`duplicate key (text)=(${MARKER})`), {
       code: "23505",
       detail: MARKER,
       constraint_name: "messages_key",
@@ -88,8 +91,13 @@ describe("loggableError", () => {
 
   it.each([
     ["an errno-shaped word", { code: "ELIZABETH" }],
-    ["a code beside a response's status", { status: undefined, code: "ERR_BERLIN" }],
-    ["a numeric code beside a response's status", { status: 400, code: 123456789 }],
+    ["a number no known code has", { code: 123456789 }],
+    [
+      "a SQLSTATE and a constraint off a database error",
+      { code: "AB123", constraint_name: "Berlin" },
+    ],
+    ["a status outside HTTP's", { status: 123456789 }],
+    ["a class a response chose", { constructor: { name: "Berlin" } }],
     ["a code outside the known ones", { code: "ERR_BERLIN" }],
     ["a code on a cause that is no error", { cause: { code: "ECONNRESET" } }],
     ["a name a response chose", { name: "BerlinError" }],
@@ -107,21 +115,43 @@ describe("loggableError", () => {
     expect(reduced).toEqual({ name: "Error" });
   });
 
+  it("yields no frames when a response's name put lines in the stack's header", () => {
+    const error = new Error("Bad");
+    error.name = "Bad\n    at /private/Berlin.js:1:2\nend";
+    error.stack = `${error.name}: Bad\n    at real (/srv/app.js:1:2)`;
+
+    expect(loggableError(error)).toEqual({ name: "Error" });
+  });
+
+  it("keeps the frames of a platform error, and of one that renames itself once made", () => {
+    class NamedError extends Error {
+      override name = "NamedError";
+    }
+
+    for (const error of [new DOMException(MARKER, "AbortError"), new NamedError(MARKER)])
+      expect(loggableError(error).frames?.[0]).toContain("loggable-error.test");
+  });
+
+  it("keeps a classified error's kind and status", () => {
+    expect(
+      loggableError(new ClassifiedError("provider call failed", "provider_unavailable", 429)),
+    ).toMatchObject({ name: "ClassifiedError", type: "provider_unavailable", status: 429 });
+  });
+
   it.each(["AbortError", "TimeoutError"])("names a platform's %s", (name) => {
     expect(loggableError(new DOMException(MARKER, name)).name).toBe(name);
   });
 
-  it.each([
-    "23505",
-    "40P01",
-    "ECONNRESET",
-    "ERR_INVALID_URL",
-    "UND_ERR_SOCKET",
-    "CONNECT_TIMEOUT",
-    14,
-  ])("keeps the code %s", (code) => {
-    expect(loggableError(Object.assign(new Error("x"), { code }))).toMatchObject({ code });
+  it.each(["23505", "40P01"])("keeps a database error's SQLSTATE %s", (code) => {
+    expect(loggableError(Object.assign(new PostgresError("x"), { code }))).toMatchObject({ code });
   });
+
+  it.each(["ECONNRESET", "ERR_INVALID_URL", "UND_ERR_SOCKET", "CONNECT_TIMEOUT", 14])(
+    "keeps the code %s",
+    (code) => {
+      expect(loggableError(Object.assign(new Error("x"), { code }))).toMatchObject({ code });
+    },
+  );
 
   it("ignores a name, type or code that is prose", () => {
     const error = Object.assign(new Error("x"), { name: MARKER, type: MARKER, code: MARKER });
