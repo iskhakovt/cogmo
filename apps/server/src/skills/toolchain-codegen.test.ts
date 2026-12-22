@@ -247,10 +247,6 @@ describe("renderToolchainClaudeMd", () => {
     expect(rendered).toContain("- `effects`: a list of effects; default `[]`.");
   });
 
-  it("states which ports a network entry stands for", () => {
-    expect(rendered).toContain("An entry stands for ports 80 and 443; name any other");
-  });
-
   it("states SkillError, the idempotency key, the read-only entries and no uv add or uv lock", () => {
     expect(rendered).toContain("`SkillError(kind, message)`");
     expect(rendered).toContain('`ctx.run()["key"]` as its `Idempotency-Key` header');
@@ -272,6 +268,10 @@ describe("renderSkillManifestSchema", () => {
       required: ["name", "description", "tier"],
       properties: { effects: { items: { enum: [...SKILL_EFFECTS] } } },
     });
+  });
+
+  it("says which ports a network entry stands for", () => {
+    expect(renderSkillManifestSchema()).toContain("An entry stands for ports 80 and 443");
   });
 
   it("takes a network entry in either case, as the manifest does", () => {
