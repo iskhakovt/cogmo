@@ -4,7 +4,8 @@
  * branch pushed from the run's container under the task watch; `markPushed`,
  * `verifying → pushed`; and `recordPrOpened`, the opened PR attached to the
  * task and `pushed → pr_open` with `coding/task/pr-opened` owed. Push output
- * and GitHub's messages stay on the row; only the tip's sha and the PR's number leave an activity.
+ * and GitHub's messages stay on the row; only the tip's sha and the PR's number
+ * leave an activity.
  */
 
 import { err, ok, type Result } from "neverthrow";

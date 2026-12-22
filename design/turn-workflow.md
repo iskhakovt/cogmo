@@ -686,7 +686,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 | A paused turn on Telegram | The stream key open, its handles quiet | No typing indicator until the resumed turn streams ([Pauses](#pauses)). After a restart no handle is left, and the resumed activity opens one |
 | A late attempt of the generation before the pause pushes after it | The stream key open, its handles quiet | Its lease is below the pause's, so the handles stay quiet; the resumed lease takes its text back |
 | A terminal kind, the ceiling | `failed`, cooldown armed, lapse wake owed | One transaction |
-| `failTurnAndArm` committed, result lost | `failed` | The keyed write returns the recorded blob |
+| `failTurnAndArm` committed, result lost | `failed` | The keyed write writes nothing and returns `armed` with the turn's id |
 | `failTurnAndArm` or `interruptTurn` during a database outage | Held turn, the workflow `failing` or `interrupting` | Retried without limit; the lane waits for Postgres, as everything on it does |
 | Object storage unreachable during `interruptTurn` | The exit commits | It reads Postgres only. The heads hash `base`, the view's length, its history start and the kept rows; a ref renders as one block whatever its bytes, so a placeholder leaves all four as the attachment would, and no rendered block reaches a stored row |
 | A bug in one of them | As above | Residual: the lane held until the build that fixes it; each attempt fails the same way |

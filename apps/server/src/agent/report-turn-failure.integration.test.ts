@@ -8,7 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildTurnWakeEvent } from "../temporal/events.js";
 import { FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import {
@@ -18,6 +18,7 @@ import {
   startFlowHarness,
   until,
 } from "../temporal/test/harness.js";
+import { TURN_ACTIVITY_OPTIONS } from "./handle-message/activity-options.js";
 import { createTurnReportActivities } from "./handle-message/report-turn-failure.js";
 import type {
   ConversationNotFound,
@@ -133,6 +134,20 @@ describe("reportTurnFailureWorkflow", () => {
     expect(publishedFor(job.conversationId)).toEqual([]);
     expect(notices(job.conversationId)).toEqual([{ conversationId: job.conversationId, turnId }]);
     await recordHistory(flow, "report-turn-failure", workflowId, null);
+  });
+
+  it("returns Fail's verdict when the notice runs out of attempts", async () => {
+    const armed: FailTurnVerdict = { kind: "armed", turnId: randomUUID() };
+    notifyTurnFailure.mockRejectedValue(new Error("notice failed"));
+    onTestFinished(() => {
+      notifyTurnFailure.mockResolvedValue(undefined);
+    });
+    const job = await startTurn(armed, "auth");
+
+    expect((await report(job)).result).toEqual(armed);
+    expect(notices(job.conversationId)).toHaveLength(
+      TURN_ACTIVITY_OPTIONS.notifyTurnFailure.retry.maximumAttempts,
+    );
   });
 
   it("fails a turn whose workflow died with a type that is no kind as internal", async () => {

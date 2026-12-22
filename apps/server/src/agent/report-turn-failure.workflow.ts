@@ -52,30 +52,18 @@ export async function reportTurnFailureWorkflow(
   const reported = await reportTurnFailure({ conversationId, jobId, reason, failureType });
   if (!reported.ok) return reported.error;
   const verdict = reported.value;
-  const ids = { conversationId, jobId };
   const turnId = match(verdict)
     .returnType<string | null>()
     .with({ kind: "armed" }, { kind: "failed" }, { kind: "settled" }, (written) => written.turnId)
     .with({ kind: "no_turn" }, { kind: "superseded" }, () => null)
     .exhaustive();
   if (reportOwesNotice(verdict.kind, reason, reportFailKind(reason, failureType))) {
-    await bestEffort("notifyTurnFailure", { ...ids, turnId }, () =>
-      notifyTurnFailure({ conversationId, turnId }),
-    );
+    try {
+      await notifyTurnFailure({ conversationId, turnId });
+    } catch (error) {
+      rethrowUnlessActivityFailure(error);
+      log.error("turn report: failure notice out of attempts", { conversationId, jobId, turnId });
+    }
   }
   return verdict;
-}
-
-/** A best-effort activity: out of attempts it is logged by ids and dropped. */
-async function bestEffort(
-  what: string,
-  ids: { conversationId: string; jobId: string; turnId: string | null },
-  call: () => Promise<unknown>,
-): Promise<void> {
-  try {
-    await call();
-  } catch (error) {
-    rethrowUnlessActivityFailure(error);
-    log.error("turn report: best-effort activity out of attempts", { what, ...ids });
-  }
 }

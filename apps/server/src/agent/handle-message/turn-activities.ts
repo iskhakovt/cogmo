@@ -120,8 +120,9 @@ export type ConversationNotFound = { kind: "conversation_not_found" };
  * Fail's outcome (design/turn-workflow.md → `turns`, Failure exit).
  * `armed`: the turn failed with an arming kind and this write armed the
  * cooldown, now or when it first committed. `failed`: the turn failed with a
- * kind that arms nothing. Both carry the failed turn's id, on a replay of a committed write too, which is what a
- * caller holding only the execution key passes to `notifyTurnFailure`.
+ * kind that arms nothing. Both carry the failed turn's id, on a replay of a
+ * committed write too, which is what a caller holding only the execution key
+ * passes to `notifyTurnFailure`.
  * `failed` carries what the Fail of a pipeline stage's turn did to its run in
  * `stageRun`, null for a chat turn's.
  * `no_turn`: no turn holds the execution key, so nothing was written.

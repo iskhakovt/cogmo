@@ -56,9 +56,9 @@ export const conversationIdle = eventType("conversation/idle", {
 
 /**
  * A streak's first failure armed a cooldown (design/turn-batching.md → After
- * a failure): the Fail emits it when its keyed write returns
- * `consecutiveFailures` 1, and `cooldown-lapse-wake` runs once per arming
- * write on it. `writeKey` is that write's key, which the epoch's blob holds; `maxChecks` and
+ * a failure): recorded with the arming write that sets `consecutiveFailures`
+ * to 1, and `cooldown-lapse-wake` runs once per arming write on it. `writeKey`
+ * is that write's key, which the epoch's blob holds; `maxChecks` and
  * `minRecheckMs` are the run's caps, fixed when it is armed. Id
  * `cooldown-lapse-armed-<writeKey>`.
  */

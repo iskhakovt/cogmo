@@ -19,7 +19,6 @@
 - [ ] `p3` Reword the `cooldown_state` column comment in `agent/store/schema/conversations.ts` that names the deleted `conversation/errored` id.
 - [ ] `p3` Record a failed turn's notice obligation in Fail's transaction and drain it from the relay, so the notice survives a workflow terminated around its cancel exit and a turn a late `admitTurn` attempt opened (design/turn-workflow.md → Failure modes). The notice is sent by the workflow or its lane report, best-effort.
 - [ ] `p3` Test thinking being stripped when the epoch's opening row is outside the loaded history (`rebuild-turn-view.ts`, the `openerIndex === -1` branch), with a race test in `prepare-turn.test.ts`.
-- [ ] `p3` Bound the telemetry emits of the debounce, idle-timer, cooldown-lapse-wake and gate workflows the way the turn's are (`TELEMETRY_EMIT_OPTIONS`), where the event has no consumer the workflow's outcome depends on.
 - [ ] `p3` `prepareTurn` retried after its user row committed skips transcription, so its recall query lacks the voice transcripts the first attempt had (design/turn-workflow.md → Failure modes). Read the transcript back from the stored user row.
 - [ ] `p3` Turn view over rows: byte-identity tests for a view with attachments (the attachment cutoff, rendered refs and images) and for a summary whose write failed (`agent/handle-message/rebuild-turn-view.test.ts`).
 - [ ] `p3` Count a stage turn whose history changes after its last request: stage turns skip the across-turn head check, so nothing reports it ([design/prompt-caching.md](design/prompt-caching.md) → Head check).

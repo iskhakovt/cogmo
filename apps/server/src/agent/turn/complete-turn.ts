@@ -57,9 +57,9 @@ export interface CompleteTurnArgs {
 
 /**
  * `completed`: this call wrote the reply. `already_completed`: an earlier
- * attempt's commit stands, and its reply is the turn's. `stage` is what Complete did to the run
- * of a pipeline stage's turn, read back from the run by a later attempt; null
- * for a chat turn.
+ * attempt's commit stands, and its reply is the turn's. `stage` is what
+ * Complete did to the run of a pipeline stage's turn, read back from the run by
+ * a later attempt; null for a chat turn.
  */
 export type CompleteTurnOutcome =
   | {
