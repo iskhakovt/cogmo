@@ -77,21 +77,15 @@ const audit: EgressAudit = {
   },
 };
 
-const ALLOW = [
-  "upstream.test",
-  "wrong-cert.test",
-  "private.test",
-  "mixed.test",
-  "unresolvable.test",
-  "*.zone.test",
-];
+/** The run's `network.allow`, set once the upstreams' ports are known. */
+let allow: string[] = [];
 
 const admit = async (subject: EgressSubject): Promise<EgressAdmission> => {
   await waits.admit;
   if (admission.fails) throw new Error("database down");
   return subject.runId === ENDED
     ? { kind: "revoked", subject }
-    : { kind: "admitted", subject, allow: ALLOW, shadow: subject.runId === SHADOW };
+    : { kind: "admitted", subject, allow, shadow: subject.runId === SHADOW };
 };
 
 /** The one address the tunnel under test takes for public: where the upstreams listen. */
@@ -101,7 +95,7 @@ const ADDRESSES: Record<string, string[]> = {
   "wrong-cert.test": [PUBLIC],
   "private.test": ["10.0.0.5"],
   "mixed.test": [PUBLIC, "192.168.1.1"],
-  "a.zone.test": [PUBLIC],
+  "bare.test": [PUBLIC],
 };
 
 let ca: { key: string; cert: string };
@@ -182,6 +176,18 @@ beforeAll(async () => {
   plainPort = await listen(plain);
   tlsPort = await listen(good);
   wrongPort = await listen(wrong);
+  allow = [
+    `upstream.test:${plainPort}`,
+    `upstream.test:${tlsPort}`,
+    `wrong-cert.test:${wrongPort}`,
+    `private.test:${plainPort}`,
+    `private.test:${tlsPort}`,
+    `mixed.test:${plainPort}`,
+    "unresolvable.test",
+    "bare.test",
+    "tls-only.test:443",
+    "plain-only.test:80",
+  ];
   proxy = await startEgressProxy({
     port: 0,
     ca,
@@ -543,6 +549,85 @@ describe("the destination", () => {
 
     expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("403") });
     expect(rows).toEqual([expect.objectContaining({ refused: "host_not_allowed" })]);
+  });
+
+  it("denies a tunnel to a port no entry admits, before any handshake", async () => {
+    for (const authority of [`bare.test:22`, `bare.test:${tlsPort}`, "upstream.test:443"]) {
+      expect(await tunnelTo(authority)).toMatchObject({
+        kind: "refused",
+        head: expect.stringContaining("x-cogmo-egress: host_not_allowed"),
+      });
+      expect(rows.pop()).toMatchObject({ origin: authority, refused: "host_not_allowed" });
+    }
+    expect(resolved).toEqual([]);
+  });
+
+  it("opens a tunnel to a host listed without a port on 443 and 80", async () => {
+    for (const authority of ["bare.test:443", "bare.test:80", "bare.test"]) {
+      (await openTunnel(authority)).destroy();
+    }
+    expect(rows).toEqual([]);
+  });
+
+  it("reads a tunnel without a port as one to 443", async () => {
+    (await openTunnel("tls-only.test")).destroy();
+
+    expect(await tunnelTo("plain-only.test")).toMatchObject({
+      kind: "refused",
+      head: expect.stringContaining("x-cogmo-egress: host_not_allowed"),
+    });
+  });
+
+  it("denies a tunnel whose target does not parse", async () => {
+    for (const authority of ["bare.test:0", "bare.test:99999", "user@bare.test:443"]) {
+      expect(await tunnelTo(authority)).toMatchObject({
+        kind: "refused",
+        head: expect.stringContaining("x-cogmo-egress: host_not_allowed"),
+      });
+    }
+    expect(resolved).toEqual([]);
+  });
+
+  it("forwards an absolute url inside a tunnel to the admitted destination it names", async () => {
+    const tls = await tlsOver(await openTunnel("bare.test:443"), "bare.test");
+    const got = await exchange(
+      tls,
+      `GET http://upstream.test:${plainPort}/ HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\n\r\n`,
+    );
+
+    expect(got).toContain("HTTP/1.1 200");
+    expect(resolved).toEqual(["upstream.test"]);
+  });
+
+  it("denies a plain request to a port no entry admits, without resolving it", async () => {
+    for (const url of [`http://bare.test:${plainPort}/`, "http://upstream.test/"]) {
+      expect(await send(url)).toMatchObject({ status: 403, reason: "host_not_allowed" });
+    }
+    expect(resolved).toEqual([]);
+    expect(seen.connections).toBe(0);
+  });
+
+  it("denies an absolute url to another port inside an admitted tunnel", async () => {
+    const tls = await tlsOver(await openTunnel("bare.test:443"), "bare.test");
+    const got = await exchange(
+      tls,
+      `GET http://bare.test:${plainPort}/ HTTP/1.1\r\nhost: bare.test:${plainPort}\r\n\r\n`,
+    );
+
+    expect(got).toContain("x-cogmo-egress: host_not_allowed");
+    expect(seen.connections).toBe(0);
+  });
+
+  it("denies a Host that names another port than the one connected to", async () => {
+    const got = await send(`http://upstream.test:${plainPort}/`, {
+      headers: { host: `upstream.test:${tlsPort}` },
+    });
+    const tls = await tlsOver(await openTunnel(`upstream.test:${tlsPort}`), "upstream.test");
+    const tunnelled = await exchange(tls, "GET / HTTP/1.1\r\nhost: upstream.test\r\n\r\n");
+
+    expect(got).toMatchObject({ status: 403, reason: "host_not_allowed" });
+    expect(tunnelled).toContain("x-cogmo-egress: host_not_allowed");
+    expect(seen.requests).toEqual([]);
   });
 
   it.each(["private.test", "mixed.test"])("refuses %s, which resolves inward", async (host) => {
