@@ -3,6 +3,7 @@ import { match, P } from "ts-pattern";
 import type { Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { agentIterations } from "../../metrics.js";
+import { reportInTurnViolation } from "../in-turn-violation.js";
 import type { AgentStore } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
@@ -12,11 +13,13 @@ import { type LoopRequests, rowHeads } from "../transcript-head.js";
 import { type CompleteTurnDeps, completeTurn } from "../turn/complete-turn.js";
 import { type RebuildTurnViewDeps, rebuildTurnViewAt } from "./rebuild-turn-view.js";
 import { frozenTools, replayTurnEnding, replyMediaPaths, replyText } from "./replay-turn-ending.js";
+import { firstDivergingRequest } from "./replayed-heads.js";
 import {
   planReplyDeliveries,
   type ReplyTargetParts,
   type SessionStream,
 } from "./reply-deliveries.js";
+import { requestClass } from "./request-class.js";
 
 export interface PersistTurnRowsDeps
   extends Omit<RebuildTurnViewDeps, "agentStore" | "transportStore"> {
@@ -127,8 +130,7 @@ async function completeOpenTurn(
     historyLength: transcript.messages.length,
     sent: replayed.control.sent,
     diverged: replayed.control.diverged,
-    // No in-turn head check runs here: a head's status follows the reported transformations and the rewrite.
-    violatedAt: null,
+    violatedAt: firstDivergingRequest(replayed.control.sent, replayed.appended),
   };
   const text = replyText(replayed, apology);
   const media = replyMediaPaths({ kept: messages });
@@ -185,6 +187,7 @@ async function completeOpenTurn(
           agentIterations.record(replayed.iterations, {
             model: replayed.model ?? inputs.snapshot.model,
           });
+          reportInTurnViolation(requests, requestClass(open.batchSource).site, turnLogger);
           return { kind: "persisted", replyMessageId, clearedCooldownEpoch };
         })
         .with({ kind: "already_completed" }, ({ replyMessageId }) => ({

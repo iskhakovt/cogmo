@@ -171,9 +171,9 @@ export const promptServerMismatches = {
 /**
  * Unexplained prefix violations, labeled by `site`: `turn` when a turn's
  * history no longer has the transcript head its latest assistant row stored,
- * counted by `open-system-prompt-epoch`; `iteration` or `stage` when a replay
- * rebuilt a request other than the one its `llm-iter<N>` memo recorded,
- * counted by the persist step. Each step counts once, whatever its replays.
+ * counted by the write that opens the epoch; `iteration` or `stage` when a
+ * request of the turn failed the in-turn head check, counted by the write
+ * that ends the turn. Each counts once, whatever its replays.
  * Design: design/prompt-caching.md → Head check.
  */
 export const promptPrefixViolations = {
