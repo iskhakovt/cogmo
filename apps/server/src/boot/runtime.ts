@@ -1,6 +1,6 @@
 /**
- * Stage 4: the agent runtime `cogmo serve` runs — every Inngest function and
- * Temporal activity, the channel adapters, the liveness registry, and the long-lived bookkeeping a
+ * Stage 4: the agent runtime `cogmo serve` runs — every Temporal activity, the
+ * channel adapters, the liveness registry, and the long-lived bookkeeping a
  * one-shot CLI must not start. The order below is the construction order:
  * the model catalog loads before the channels start, the runtime defaults are
  * seeded before `startChannels` matches the web channel's adapter, and the
@@ -21,12 +21,14 @@ import {
 import { rearmGateWaiters } from "../agent/cutover/rearm-gate-waiters.js";
 import { rearmIdleTimers } from "../agent/cutover/rearm-idle-timers.js";
 import { rearmInbound } from "../agent/cutover/rearm-inbound.js";
+import { rearmStages } from "../agent/cutover/rearm-stages.js";
 import { runCutover } from "../agent/cutover/run-cutover.js";
 import { createDebounceRouterActivities, debounceRouterFunction } from "../agent/debounce.js";
 import { observerFunction } from "../agent/evolution/index.js";
 import { createIdleTimerActivities, idleTimerFunction } from "../agent/idle-timer.js";
 import { pipelineGateFunctions } from "../agent/pipeline/gate-functions.js";
 import { loadGatePrompt } from "../agent/pipeline/load-gate-prompt.js";
+import { pipelineStageFunctions } from "../agent/pipeline/stage-functions.js";
 import { scheduledTaskFireFunction } from "../agent/scheduling/scheduled-task-fire.js";
 import { scheduledTaskTickerFunction } from "../agent/scheduling/ticker.js";
 import { turnFunctions } from "../agent/turn-functions.js";
@@ -105,6 +107,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     skillDeployOutcomeFunction,
     idleTimerFunction(sessionTiming().idleTimeoutMs),
     debounceRouterFunction(sessionTiming().debounceConfig),
+    ...pipelineStageFunctions(),
     ...pipelineGateFunctions(),
     pipelineGatePromptFunction,
     observerFunction(),
@@ -122,7 +125,7 @@ async function cutoverAtBoot(
   octokitFactory: BootstrapOptions["octokitFactory"],
 ): Promise<void> {
   const deps = { runInTx: core.runInTx, agentStore: core.agentStore, dispatcher, idleTimeoutMs };
-  const gateDeps = {
+  const pipelineDeps = {
     runInTx: core.runInTx,
     runStore: core.pipelineRunStore,
     owedEvents: core.owedEventStore,
@@ -144,7 +147,8 @@ async function cutoverAtBoot(
         { name: "idle-timer", rearm: (bounds) => rearmIdleTimers(deps, bounds) },
         // After the idle timers, so a re-armed inbound above a re-armed reply cancels its window.
         { name: "debounce-router", rearm: (bounds) => rearmInbound(deps, bounds) },
-        { name: "pipeline-gate-waiter", rearm: (bounds) => rearmGateWaiters(gateDeps, bounds) },
+        { name: "pipeline-gate-waiter", rearm: (bounds) => rearmGateWaiters(pipelineDeps, bounds) },
+        { name: "pipeline-stage-runner", rearm: (bounds) => rearmStages(pipelineDeps, bounds) },
         { name: "coding-task", rearm: (bounds) => rearmCodingTasks(codingDeps, bounds) },
       ],
     },
@@ -296,8 +300,6 @@ export async function bootstrapRuntime(
     },
   };
 
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  const functions: any[] = [agent.pipelineStageRunner];
   // The activities of `temporalFunctions()`, by the group that defines them.
   const temporalActivities: RuntimeDeps["temporalActivities"] = [
     ...agent.activities,
@@ -349,7 +351,6 @@ export async function bootstrapRuntime(
   ];
 
   return {
-    functions,
     temporalActivities,
     adapters: transport.adapters,
     liveness,

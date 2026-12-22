@@ -1,39 +1,28 @@
 /**
- * What `pipeline-gate-resolver` does once a resolution has an outcome: the
- * next stage it emits and the kind of notice the run's conversation hears.
- * Pure, so its workflow bundles it (`gate-resolver.workflow.ts`).
+ * What the run's conversation hears once `pipeline-gate-resolver` has a
+ * resolution's outcome. Pure, so its workflow bundles it
+ * (`gate-resolver.workflow.ts`). The events a resolution causes are owed in
+ * its own transaction (`resolve-gate.ts`), so a notice is all it can lose.
  *
  * A stale outcome whose recorded claim is this resolution's own is a re-run
- * after the commit: it re-sends what the first attempt may have lost, while
- * the run still sits where its effect left it. Otherwise another resolution
- * won and sent its own follow-ups; this one stays silent, except to tell a
- * tap its decision didn't take.
+ * after the commit: it repeats the notice the first attempt may have lost,
+ * while the run still sits where its effect left it. Otherwise another
+ * resolution won and sent its own; this one stays silent, except to tell a tap
+ * its decision didn't take.
  *
  * A resolution that failed for good is inspected under its own claim. Still
  * parked on its own waiter means nothing committed: a tap is told the gate
  * resolves on its timeout, and a timeout, with no waiter left, has failed the
- * run. Moved on, it sends the follow-ups the stale path would, so a failure
- * never stops a moving run.
+ * run. Moved on, it says what the stale path would.
  */
 
 import { match } from "ts-pattern";
-import type { DefinedEvent } from "../../inngest/durable.js";
-import { pipelineStageDueId } from "../../inngest/event-ids.js";
 import type { PipelineGateDecision, PipelineGateTimeoutDecision } from "../../inngest/events.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { GateNotice } from "./notify-gate.js";
 import type { FailedResolutionInspection, ResolveGateOutcome } from "./resolve-gate.js";
 
 type StaleOutcome = Extract<ResolveGateOutcome, { kind: "stale" }>;
-
-/** A follow-up event, keyed: every workflow id it reaches derives from its id. */
-export type GateFollowUpEvent = DefinedEvent & { id: string };
-
-/** What a resolution sends once its outcome is known. */
-export interface GateFollowUps {
-  events: GateFollowUpEvent[];
-  notice: GateNotice | null;
-}
 
 function isTimeout(decision: PipelineGateDecision): decision is PipelineGateTimeoutDecision {
   return decision === "timeout_proceed" || decision === "timeout_abort";
@@ -72,7 +61,7 @@ function decisionReflected(decision: PipelineGateDecision, outcome: StaleOutcome
  * The outcome this resolution produced, if the run still sits exactly where
  * it left it — cancelled or completed at the gate, or on the next stage at
  * the gate's iteration. Null once the run has moved on, or when the run's
- * claim isn't this resolution's: a notice or re-send then would describe
+ * claim isn't this resolution's: a notice then would describe
  * something this resolution didn't do.
  */
 function effectInPlace(
@@ -121,49 +110,15 @@ export function gateNotice(
     .exhaustive();
 }
 
-/**
- * Send the next stage when this resolution advanced the run (or, as its own
- * re-run or its failure's inspection, finds it still `running` there), and the
- * notice.
- */
-export function gateFollowUps(
-  event: FlowEventOf<"pipeline/gate.resolved">,
-  outcome: ResolveGateOutcome,
-): GateFollowUps {
-  const { runId, conversationId, decision } = event.data;
-  const due =
-    outcome.kind !== "stale"
-      ? outcome
-      : outcome.status === "running"
-        ? effectInPlace(decision, outcome)
-        : null;
-  const events: GateFollowUpEvent[] =
-    due?.kind === "advanced"
-      ? [
-          {
-            name: "pipeline/stage.due",
-            id: pipelineStageDueId(runId, due),
-            data: {
-              runId,
-              stageIndex: due.stageIndex,
-              iteration: due.iteration,
-              conversationId,
-            },
-          },
-        ]
-      : [];
-  return { events, notice: gateNotice(decision, outcome) };
-}
-
-/** The follow-ups of a resolution that failed for good, from where its inspection found the run. */
-export function failedResolutionFollowUps(
-  event: FlowEventOf<"pipeline/gate.resolved">,
+/** The notice of a resolution that failed for good, from where its inspection found the run. */
+export function failedResolutionNotice(
+  decision: PipelineGateDecision,
   inspection: FailedResolutionInspection,
-): GateFollowUps {
+): GateNotice | null {
   return match(inspection)
-    .returnType<GateFollowUps>()
-    .with({ kind: "parked" }, () => ({ events: [], notice: { kind: "tap_failed" } }))
-    .with({ kind: "failed" }, () => ({ events: [], notice: { kind: "timeout_failed" } }))
-    .with({ kind: "stale" }, { kind: "not_found" }, (outcome) => gateFollowUps(event, outcome))
+    .returnType<GateNotice | null>()
+    .with({ kind: "parked" }, () => ({ kind: "tap_failed" }))
+    .with({ kind: "failed" }, () => ({ kind: "timeout_failed" }))
+    .with({ kind: "stale" }, { kind: "not_found" }, (outcome) => gateNotice(decision, outcome))
     .exhaustive();
 }

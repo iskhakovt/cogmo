@@ -62,6 +62,26 @@ const EXPECTED = [
   "pipeline-gate-resolver-failed",
   "pipeline-gate-waiter-left-gate",
   "pipeline-gate-waiter-timeout",
+  "pipeline-stage-abandoned",
+  "pipeline-stage-agentic",
+  "pipeline-stage-cancelled-delivering",
+  "pipeline-stage-cancelled-finishing",
+  "pipeline-stage-cancelled-streaming",
+  "pipeline-stage-cancelled-waiting",
+  "pipeline-stage-completed",
+  "pipeline-stage-continue-as-new",
+  "pipeline-stage-continued",
+  "pipeline-stage-failed",
+  "pipeline-stage-gate",
+  "pipeline-stage-held",
+  "pipeline-stage-invalid",
+  "pipeline-stage-open-lost",
+  "pipeline-stage-paused",
+  "pipeline-stage-persist-lost",
+  "pipeline-stage-resumed",
+  "pipeline-stage-truncated",
+  "report-stage-failure",
+  "report-stage-failure-held",
   "report-turn-failure",
   "resume-paused-turn",
   "route-wake",
@@ -107,7 +127,12 @@ function history(name: string) {
   const json: unknown = JSON.parse(readFileSync(new URL(`${name}.history.json`, FIXTURES), "utf8"));
   const history = historyFromJSON(json);
   const started = history.events?.[0]?.workflowExecutionStartedEventAttributes;
-  return { name, workflowId: expectDefined(started?.workflowId, `${name}'s workflow id`), history };
+  return {
+    name,
+    workflowId: expectDefined(started?.workflowId, `${name}'s workflow id`),
+    runId: expectDefined(started?.originalExecutionRunId, `${name}'s run id`),
+    history,
+  };
 }
 
 describe("workflow replay", () => {
@@ -123,10 +148,11 @@ describe("workflow replay", () => {
       logger,
     });
     const histories = NAMES.map(history);
-    const names = new Map(histories.map(({ name, workflowId }) => [workflowId, name]));
+    // By run: a continued workflow's runs share one id.
+    const names = new Map(histories.map(({ name, runId }) => [runId, name]));
     const results: Array<{ name: string | undefined; error: unknown }> = [];
     for await (const result of Worker.runReplayHistories({ workflowBundle }, histories))
-      results.push({ name: names.get(result.workflowId), error: result.error });
+      results.push({ name: names.get(result.runId), error: result.error });
     expect(results).toEqual(NAMES.map((name) => ({ name, error: undefined })));
   });
 });

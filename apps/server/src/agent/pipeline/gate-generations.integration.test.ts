@@ -5,6 +5,7 @@
  * is lost, and what a gate's logs and histories hold.
  */
 
+import { randomUUID } from "node:crypto";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -144,7 +145,7 @@ afterAll(async () => {
 
 type Gate = NonNullable<Stage["gate"]>;
 
-/** A run parked at its gate with waiter 0's event emitted, as the stage runner leaves it. */
+/** A run parked at its gate with waiter 0's event emitted, as a stage's job leaves it. */
 async function parkedRun(gate: Gate) {
   const { userId, conversationId } = owner;
   const compiled: PipelineDefinition = {
@@ -206,7 +207,10 @@ const timeoutResolverId = (gateKey: string, waiter: number) =>
   );
 
 async function resume(runId: string) {
-  const next = await resumePipelineRun({ runInTx: tx, runStore, owedEvents }, { runId });
+  const next = await resumePipelineRun(
+    { runInTx: tx, runStore, owedEvents },
+    { runId, resumeId: randomUUID() },
+  );
   await relay.wake();
   return next;
 }
@@ -225,9 +229,7 @@ const settlements = (gateKey: string) =>
     .map((e) => e.id);
 
 const stagesDue = (runId: string) =>
-  flow.inngestSent
-    .filter((e) => e.name === "pipeline/stage.due" && e.id?.includes(runId))
-    .map((e) => e.id);
+  relayed.filter((e) => e.name === "pipeline/stage.due" && e.id?.includes(runId)).map((e) => e.id);
 
 /** 1.8 s, long enough to act beside the waiter. */
 const SHORT: Gate = { timeout: "0.03m", onTimeout: { kind: "proceed" } };
@@ -315,7 +317,7 @@ describe("a resumed gate", () => {
 });
 
 describe("a resolution whose every result is lost", () => {
-  it("has its next stage emitted by the inspection, which names its claim", async () => {
+  it("still has its next stage emitted, and the inspection names its claim", async () => {
     const { runId, conversationId, gateKey } = await parkedRun({
       timeout: "1d",
       onTimeout: { kind: "abort" },
@@ -342,8 +344,9 @@ describe("a resolution whose every result is lost", () => {
       pastGate: true,
       appliedByThis: true,
     });
+    // The claim owed both events in its own transaction.
+    await until(() => stagesDue(runId).length > 0, 10_000);
     expect(stagesDue(runId)).toEqual([`pipeline-stage-due-${runId}-1-0`]);
-    // The claim owed its settlement in its own transaction.
     await until(async () => (await statusOf(waiterId(gateKey, 0))) === "CANCELLED", 45_000);
   }, 90_000);
 });
@@ -378,7 +381,7 @@ describe("what a gate leaves behind", () => {
         readableHistory(await flow.temporal.client.workflow.getHandle(id).fetchHistory()),
       ),
     );
-    const events = JSON.stringify([...relayed, ...flow.inngestSent]);
+    const events = JSON.stringify(relayed);
     for (const log of [lines, workerLines]) expect(log.join("")).toContain(runId);
     const logged = [...lines, ...workerLines].join("");
     for (const content of [...PLANTED, "⏳"]) {

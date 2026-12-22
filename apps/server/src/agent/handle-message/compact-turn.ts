@@ -110,13 +110,13 @@ export interface CompactedTurn {
  *
  * `compactMessages` orchestration runs on every invocation — the threshold
  * decisions are pure functions, and the history carries resolved image
- * payloads that must not land in Inngest step state, so the pipeline itself
+ * payloads that must not land in step state, so the pipeline itself
  * can't be a step. Its expensive or decision-bearing inputs ARE steps:
  * history, auto-recall, the frozen tool table, `load-last-tokens` (freezes the
  * skip decision persist-new-messages would otherwise flip mid-run), each
  * `count-tokens-<n>` round-trip, and the `summarize-prefix-outcome` LLM call.
- * Every replay therefore walks the same decision tree over cached values. See
- * design/crash-recovery.md.
+ * A step runner that memoizes therefore walks the same decision tree over
+ * cached values on a replay.
  *
  * Steps, in order: `load-last-tokens`, `count-tokens-<n>` (as compaction
  * counts), `summarize-prefix-outcome` and `persist-summary` (when Strategy 2

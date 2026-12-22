@@ -337,7 +337,7 @@ The hard cap `DEFAULT_MAX_ITERATIONS = 20` remains as the backstop. Hitting it a
 
 ### Prerequisite: tool side-effect classification
 
-The side-effect gate requires every `ToolSpec` to declare `sideEffectful: boolean`. The field doesn't exist today (`tools.ts:18-48` carries `name`, `description`, `inputSchema`, `handler`, `durable?`, `parallelSafe?`).
+The side-effect gate requires every `ToolSpec` to declare `sideEffectful: boolean`. The field doesn't exist today (`tools.ts` carries `name`, `description`, `inputSchema`, `handler`, `parallelSafe?`).
 
 **Default:** `true` (fail-safe). A read-only tool is the surprising case, not the default; a missing flag should never cause Class D to wrongly trip on a tool that genuinely makes progress. Tools opt in to `sideEffectful: false`:
 
@@ -347,9 +347,9 @@ The side-effect gate requires every `ToolSpec` to declare `sideEffectful: boolea
 - Scheduling reads: `list_tasks`
 - Clock: `get_current_time`
 
-`memory_reflect` is read-only despite being billable and `durable: true` — its synthesis writes nothing, and a stuck loop calling it with identical args is exactly what Class D should catch. `core_memory_read` reads agent-owned state (blocks the agent itself writes via `core_memory_update`); identical repeat calls also make no progress and should trip the gate.
+`memory_reflect` is read-only despite being billable — its synthesis writes nothing, and a stuck loop calling it with identical args is exactly what Class D should catch. `core_memory_read` reads agent-owned state (blocks the agent itself writes via `core_memory_update`); identical repeat calls also make no progress and should trip the gate.
 
-**Field shape.** `sideEffectful?: boolean` on `ToolSpec`, with consumers reading `spec.sideEffectful ?? true`. Optional-plus-consumer-default matches the existing `durable?` / `parallelSafe?` convention on the same interface and keeps the migration trivial — third-party / plugin tools added later inherit the fail-safe default without touching their spec.
+**Field shape.** `sideEffectful?: boolean` on `ToolSpec`, with consumers reading `spec.sideEffectful ?? true`. Optional-plus-consumer-default matches the existing `parallelSafe?` convention on the same interface and keeps the migration trivial — third-party / plugin tools added later inherit the fail-safe default without touching their spec.
 
 Adding the field is a one-shot migration: extend `ToolSpec` in `src/agent/tools.ts`, default to `true` at the consumer level, mark the read-only set above as `false`. Without this migration, the side-effect gate defaults to "always trip" and Class D never fires — so the migration is a precondition for shipping Class D detection, not an optional follow-up.
 
@@ -379,7 +379,7 @@ The batch counter persists across the whole turn regardless of per-call outcome.
 
 #### Per-tool budgets on `ToolSpec`
 
-`ToolSpec` grows an optional `invocationBudget?: number`. Consumers read `spec.invocationBudget ?? DEFAULT_INVOCATION_BUDGET` (default `5`), matching the existing optional-plus-consumer-default convention for `durable?`, `parallelSafe?`, `sideEffectful?`.
+`ToolSpec` grows an optional `invocationBudget?: number`. Consumers read `spec.invocationBudget ?? DEFAULT_INVOCATION_BUDGET` (default `5`), matching the existing optional-plus-consumer-default convention for `parallelSafe?`, `sideEffectful?`.
 
 Budgets cap **iterations**, not individual calls. A budget of `B` admits the first `B` iterations in which the model emits any tool_use for `T`; the `(B+1)`th iteration's whole same-tool batch intercepts.
 

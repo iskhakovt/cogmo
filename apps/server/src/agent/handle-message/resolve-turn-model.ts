@@ -1,3 +1,4 @@
+import { NonRetriableError } from "inngest";
 import {
   type AttachmentBudget,
   type AttachmentLimits,
@@ -13,7 +14,6 @@ import {
 } from "../../llm/resolver.js";
 import { type CompactionPolicy, compactionPolicy, uncappedCompactionPolicy } from "../context.js";
 import type { StepRunner } from "../loop.js";
-import { asNonRetriable } from "../turn-step-runner.js";
 
 /**
  * Resolve a provider, rewrapping permanent config errors as
@@ -29,7 +29,9 @@ export async function resolveOrFail(
   try {
     return await resolveProvider(model);
   } catch (err) {
-    if (err instanceof ProviderConfigError) throw asNonRetriable(err);
+    if (err instanceof ProviderConfigError) {
+      throw new NonRetriableError(err.message, { cause: err });
+    }
     throw err;
   }
 }

@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildPipelineStageDueEvent, type PipelineGateDecision } from "../../inngest/events.js";
+import type { PipelineGateDecision } from "../../inngest/events.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
-import {
-  failedResolutionFollowUps,
-  gateFollowUps,
-  gateNotice,
-  timeoutWaiterOf,
-} from "./gate-resolver.js";
+import { failedResolutionNotice, gateNotice, timeoutWaiterOf } from "./gate-resolver.js";
 import type { ResolveGateOutcome } from "./resolve-gate.js";
 
 const advanced: ResolveGateOutcome = { kind: "advanced", stageIndex: 2, iteration: 0 };
@@ -56,9 +51,6 @@ function resolvedEvent(decision: PipelineGateDecision): FlowEventOf<"pipeline/ga
         : { ...gate, decision, waiter: 0 },
   };
 }
-
-const names = (followUps: { events: ReadonlyArray<{ name: string }> }) =>
-  followUps.events.map((event) => event.name);
 
 describe("timeoutWaiterOf", () => {
   it("is a timeout's waiter, 0 included, and null for a tap", () => {
@@ -118,167 +110,30 @@ describe("gateNotice", () => {
   });
 });
 
-describe("gateFollowUps", () => {
-  it("sends the next stage, and stays quiet on a tapped approval", () => {
-    const followUps = gateFollowUps(resolvedEvent("approved"), advanced);
-
-    expect(followUps.events).toEqual([
-      {
-        name: "pipeline/stage.due",
-        id: "pipeline-stage-due-run-1-2-0",
-        data: { runId: "run-1", conversationId: "conv-1", stageIndex: 2, iteration: 0 },
-      },
-    ]);
-    expect(followUps.notice).toBeNull();
-  });
-
-  it("keys the next stage on the run cursor, as the stage runner's own emits are", () => {
-    const [due] = gateFollowUps(resolvedEvent("approved"), advanced).events;
-    const runnerEvent = buildPipelineStageDueEvent({
-      runId: "run-1",
-      conversationId: "conv-1",
-      stageIndex: 2,
-      iteration: 0,
-    });
-
-    expect(due).toEqual({ name: runnerEvent.name, id: runnerEvent.id, data: runnerEvent.data });
-  });
-
-  it("notifies the conversation when a timeout cancels the run, without sending a stage", () => {
-    const followUps = gateFollowUps(resolvedEvent("timeout_abort"), { kind: "cancelled" });
-
-    expect(names(followUps)).toEqual([]);
-    expect(followUps.notice).toEqual({ kind: "cancelled", timedOut: true });
-  });
-
-  it("tells a tap that lost the race it was not applied", () => {
-    const followUps = gateFollowUps(resolvedEvent("approved"), staleCancelled);
-
-    expect(names(followUps)).toEqual([]);
-    expect(followUps.notice).toEqual(TOO_LATE);
-  });
-
-  it("stays silent when a timeout lost to a tap with the same effect", () => {
-    // The tap advanced the run (silently, as taps do); the queued timeout must
-    // not then announce that the checkpoint timed out.
-    expect(gateFollowUps(resolvedEvent("timeout_proceed"), staleAdvanced).notice).toBeNull();
-  });
-
-  it("re-sends the next stage when this resolution's own claim already stands", () => {
-    const followUps = gateFollowUps(resolvedEvent("approved"), ownAdvanced);
-
-    expect(followUps.events.map((event) => event.id)).toContain("pipeline-stage-due-run-1-2-0");
-    expect(followUps.notice).toBeNull();
-  });
-
-  it("leaves the next stage to the resolution that claimed the gate", () => {
-    expect(names(gateFollowUps(resolvedEvent("approved"), staleAdvanced))).toEqual([]);
-  });
-
-  it("doesn't re-send a next stage that has already parked", () => {
-    const parked = staleAt({ status: "waiting_gate", appliedByThis: true });
-    expect(names(gateFollowUps(resolvedEvent("approved"), parked))).toEqual([]);
-  });
-
-  it("sends the lost notice when its own cancellation had already been applied", () => {
-    expect(gateFollowUps(resolvedEvent("timeout_abort"), ownCancelled).notice).toEqual({
-      kind: "cancelled",
-      timedOut: true,
-    });
-  });
-
-  it("doesn't re-send a stage the run has already moved beyond", () => {
-    const beyond = staleAt({ stageIndex: 3, appliedByThis: true });
-    expect(names(gateFollowUps(resolvedEvent("timeout_proceed"), beyond))).toEqual([]);
-  });
-
-  it("neither sends nor notifies for a run that does not exist", () => {
-    expect(gateFollowUps(resolvedEvent("timeout_abort"), { kind: "not_found" })).toEqual({
-      events: [],
-      notice: null,
-    });
-  });
-});
-
-describe("failedResolutionFollowUps", () => {
-  it("tells the user a tapped decision didn't apply while the gate is still parked", () => {
-    const followUps = failedResolutionFollowUps(resolvedEvent("approved"), { kind: "parked" });
-
-    expect(followUps.events).toEqual([]);
-    expect(followUps.notice).toEqual({ kind: "tap_failed" });
-  });
-
-  it("says the run has stopped when a timeout couldn't be applied and failed it", () => {
-    const followUps = failedResolutionFollowUps(resolvedEvent("timeout_proceed"), {
-      kind: "failed",
-    });
-
-    expect(followUps.events).toEqual([]);
-    expect(followUps.notice).toEqual({ kind: "timeout_failed" });
-  });
-
-  it("finishes a resolution that committed before a later step failed", () => {
-    // The flip and advance committed under this resolution's claim; a
-    // follow-up then failed. Re-sending is safe: the next stage is keyed on
-    // the run cursor.
-    const followUps = failedResolutionFollowUps(resolvedEvent("approved"), ownAdvanced);
-
-    expect(followUps.events.map((event) => event.id)).toEqual(["pipeline-stage-due-run-1-2-0"]);
-    expect(followUps.notice).toBeNull();
-  });
-
-  it("doesn't re-send a next stage that has already parked, but still delivers the lost notice", () => {
-    const followUps = failedResolutionFollowUps(
-      resolvedEvent("timeout_proceed"),
+describe("failedResolutionNotice", () => {
+  it.each([
+    // Still parked: a tap hears its decision didn't apply; a timeout that
+    // couldn't be applied has failed the run.
+    ["approved", { kind: "parked" }, { kind: "tap_failed" }],
+    ["timeout_proceed", { kind: "failed" }, { kind: "timeout_failed" }],
+    // This resolution committed and lost its result, its notice with it. A
+    // next stage that has parked meanwhile still leaves the notice true.
+    ["approved", ownAdvanced, null],
+    [
+      "timeout_proceed",
       staleAt({ status: "waiting_gate", appliedByThis: true }),
-    );
-
-    expect(names(followUps)).toEqual([]);
-    expect(followUps.notice).toEqual({ kind: "timeout_proceeding" });
-  });
-
-  it("delivers the notice of a committed cancellation whose follow-up failed", () => {
-    const followUps = failedResolutionFollowUps(resolvedEvent("timeout_abort"), ownCancelled);
-
-    expect(followUps.notice).toEqual({ kind: "cancelled", timedOut: true });
-  });
-
-  it("leaves a run another resolution moved alone", () => {
-    // The timeout advanced the run; the tap queued behind it failed. Its
-    // failure says nothing about the run, which is healthy.
-    const followUps = failedResolutionFollowUps(resolvedEvent("approved"), staleAdvanced);
-
-    expect(names(followUps)).not.toContain("pipeline/stage.due");
-    expect(followUps.notice).toBeNull();
-  });
-
-  it("tells a tap that another resolution's opposite decision stands", () => {
-    const followUps = failedResolutionFollowUps(resolvedEvent("cancelled"), staleAdvanced);
-
-    expect(followUps.notice).toEqual(TOO_LATE);
-  });
-
-  it("says nothing for a timeout another waiter of the same gate has replaced", () => {
-    const followUps = failedResolutionFollowUps(
-      resolvedEvent("timeout_proceed"),
-      staleAt({ status: "waiting_gate", stageIndex: 1, pastGate: false }),
-    );
-
-    expect(followUps).toEqual({ events: [], notice: null });
-  });
-
-  it("doesn't treat a run parked on a later gate as this gate still open", () => {
-    const followUps = failedResolutionFollowUps(
-      resolvedEvent("approved"),
-      staleAt({ status: "waiting_gate", stageIndex: 3 }),
-    );
-
-    expect(followUps.notice).toBeNull();
-  });
-
-  it("does nothing for a run that no longer exists", () => {
-    expect(
-      failedResolutionFollowUps(resolvedEvent("timeout_abort"), { kind: "not_found" }),
-    ).toEqual({ events: [], notice: null });
+      { kind: "timeout_proceeding" },
+    ],
+    ["timeout_abort", ownCancelled, { kind: "cancelled", timedOut: true }],
+    // Another resolution moved the run, which is healthy.
+    ["approved", staleAdvanced, null],
+    ["cancelled", staleAdvanced, TOO_LATE],
+    // Another waiter of the same gate has replaced the timeout's.
+    ["timeout_proceed", staleAt({ status: "waiting_gate", stageIndex: 1, pastGate: false }), null],
+    // A run parked on a later gate is not this gate still open.
+    ["approved", staleAt({ status: "waiting_gate", stageIndex: 3 }), null],
+    ["timeout_abort", { kind: "not_found" }, null],
+  ] as const)("%s + %o → %s", (decision, inspection, expected) => {
+    expect(failedResolutionNotice(decision, inspection)).toEqual(expected);
   });
 });

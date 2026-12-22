@@ -354,19 +354,8 @@ export type NextGateWaiter =
   | { kind: "not_found" };
 
 /**
- * Result of failing a run from a stage execution. `already_failed` is the
- * failure this execution committed before its step result was lost: the run
- * is `failed` with the same reason, cursor unmoved.
- */
-export type StageFailure =
-  | { kind: "failed"; conversationId: string; stageId: string }
-  | { kind: "already_failed"; conversationId: string; stageId: string }
-  | ({ kind: "stale" } & RunCursor)
-  | { kind: "not_found" };
-
-/**
  * Run-state access for the pipeline run engine. Separate interface from
- * {@link PipelineStore} (definitions) so the stage runner mocks a tight
+ * {@link PipelineStore} (definitions) so the stage's use cases mock a tight
  * surface — definitions and runs have different consumers (compiler/tools
  * vs. the orchestrator).
  */
@@ -406,6 +395,12 @@ export interface PipelineRunStore {
     tx: Transaction,
     args: { createdBefore: Date },
   ): Promise<PipelineRunWithDefinition[]>;
+
+  /**
+   * Every `running` run created before `createdBefore`, oldest first: the
+   * cutover's re-arm of the stages (design/stage-workflow.md → Cutover).
+   */
+  listRunningRuns(tx: Transaction, args: { createdBefore: Date }): Promise<PipelineRunRow[]>;
 
   /**
    * Park the run on the gate stage at `cursor`: `running` → `waiting_gate`,
@@ -465,19 +460,6 @@ export interface PipelineRunStore {
     | { kind: "already_terminal"; status: PipelineRunStatus }
     | { kind: "not_found" }
   >;
-
-  /**
-   * {@link failRun} from a stage execution: fails the run only while it is
-   * `running` at `cursor`, so a delivery the run has moved past cannot fail
-   * it, and a run the execution parked outlives it. A run already `failed`
-   * there with the same reason is this execution's own earlier commit
-   * (`already_failed`).
-   */
-  failRunAt(
-    tx: Transaction,
-    cursor: StageCursor,
-    failure: PipelineRunFailure,
-  ): Promise<StageFailure>;
 
   /** Cancel if not already terminal (user/abort path). */
   cancelRunIfActive(
@@ -586,6 +568,16 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
           eq(pipelineRuns.status, "waiting_gate"),
           lt(pipelineRuns.createdAt, args.createdBefore),
         ),
+      )
+      .orderBy(asc(pipelineRuns.createdAt), asc(pipelineRuns.id));
+  }
+
+  async listRunningRuns(tx: Transaction, args: { createdBefore: Date }): Promise<PipelineRunRow[]> {
+    return tx
+      .select()
+      .from(pipelineRuns)
+      .where(
+        and(eq(pipelineRuns.status, "running"), lt(pipelineRuns.createdAt, args.createdBefore)),
       )
       .orderBy(asc(pipelineRuns.createdAt), asc(pipelineRuns.id));
   }
@@ -734,23 +726,6 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
     | { kind: "not_found" }
   > {
     return this.#terminate(tx, id, "failed", failure);
-  }
-
-  async failRunAt(
-    tx: Transaction,
-    cursor: StageCursor,
-    failure: PipelineRunFailure,
-  ): Promise<StageFailure> {
-    const row = await this.#lockForEnd(tx, cursor.runId);
-    if (!row) return { kind: "not_found" as const };
-    const atCursor = isAt(row, cursor);
-    const run = { conversationId: row.conversationId, stageId: row.currentStage };
-    if (atCursor && row.status === "failed" && row.failureReason === failure.reason) {
-      return { kind: "already_failed" as const, ...run };
-    }
-    if (!atCursor || row.status !== "running") return { kind: "stale" as const, ...cursorOf(row) };
-    await this.#end(tx, cursor.runId, "failed", failure);
-    return { kind: "failed" as const, ...run };
   }
 
   async cancelRunIfActive(

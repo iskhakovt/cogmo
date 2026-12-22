@@ -125,14 +125,8 @@ export function buildSkillToolSpec(
   return {
     name: def.name,
     description: def.description,
-    // Durable: a skill run executes arbitrary Python with side effects
-    // (network writes via ctx, Hindsight retains) and, for a container skill, spins up a
-    // sandbox. Non-durable it would re-invoke once per remaining step
-    // boundary of the turn. The step caches the outcome the model saw,
-    // output or rejection, so the persisted tool_result stays stable. When
-    // the tool-call context supplies a key, the runner executes the skill
+    // When the tool-call context supplies a key, the runner executes the skill
     // body at most once per key; without one, each call is a fresh run.
-    durable: true,
     // Retry safe: a retry resumes from the `skill_runs` recovery point under the same key.
     retry: "safe",
     // `SkillInputs` is structurally `JsonSchema` — both pin `type: "object"`
@@ -148,9 +142,8 @@ export function buildSkillToolSpec(
         inputs: input,
         trigger: "manual",
         runAs: { userId: turn.userId, profileId: turn.profileId, service },
-        // Durability covers replay; the key covers the crash between the
-        // skill's side effects committing and Inngest recording the step
-        // result. `runner.invoke` routes it to the `recovery_point` state
+        // The key covers the crash between the skill's side effects committing
+        // and the call's result being stored. `runner.invoke` routes it to the `recovery_point` state
         // machine, which replays or finalizes instead of re-executing.
         ...(ctx !== undefined && {
           idempotencyKey: `skill-tool:${ctx.idempotencyKey}`,

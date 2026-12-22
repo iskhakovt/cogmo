@@ -26,7 +26,6 @@
 import { randomUUID } from "node:crypto";
 import { historyToJSON } from "@temporalio/common/proto-utils";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, type MockInstance, vi } from "vitest";
 import { z } from "zod";
@@ -290,7 +289,6 @@ function linesOf(turnId: string, activityType: string, msg: "started" | "ended")
 }
 
 let app: Awaited<ReturnType<typeof bootstrap>>;
-let connection: Awaited<ReturnType<typeof connect>>;
 /** The worker polling the file's task queue; a scenario that stops it starts the next. */
 let worker: FileWorker | undefined;
 let userId: string;
@@ -305,7 +303,6 @@ let directDeliver: MockInstance<Adapter["deliver"]>;
 beforeAll(async () => {
   expect(env.TURN_BUSY_POLICY).toBe("interrupt");
   app = await bootstrap({ providerOverride: stubProvider });
-  connection = await connect({ apps: [{ client: app.inngest, functions: app.functions }] });
   worker = await startFileWorker(app, { logger: workerLogger });
 
   userId = await createIsolatedUser(db);
@@ -350,7 +347,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   coreMemoryLock?.release();
-  if (connection) await connection.close();
   await worker?.stop();
   await app?.orchestration.temporal.close();
 });

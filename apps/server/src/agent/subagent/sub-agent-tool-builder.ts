@@ -78,10 +78,6 @@ export function buildSubAgentTools(
       sideEffectful: false,
       // Cap runaway delegation within a single turn.
       invocationBudget: 3,
-      // One-shot and non-streaming, so the loop can wrap it in `step.run` — a
-      // handle-message retry replays the cached result instead of re-billing
-      // the specialist call.
-      durable: true,
       // Retry safe: a read, billed: the specialist writes nothing.
       retry: "safe",
       handler: async (input, _service, ctx) => {

@@ -31,6 +31,10 @@ const CONTENT_FIELDS: ReadonlySet<string> = new Set([
   "title",
 ]);
 
+/** A stage failure's `detail` in an argument is one of a closed set of kinds, unlike a validator's text. */
+const CLOSED_DETAIL =
+  /^(?:(?:load|origin|park|open|finish|report)_[a-z_]+|cancelled|conversation_held)$/;
+
 const Payload = z.object({ metadata: z.unknown(), data: z.base64() });
 
 /** Every JSON payload in a history, decoded. */
@@ -48,9 +52,13 @@ function payloadsOf(node: unknown): unknown[] {
 function contentFields(value: unknown): string[] {
   if (typeof value !== "object" || value === null) return [];
   return Object.entries(value).flatMap(([key, held]) => [
-    ...(CONTENT_FIELDS.has(key) && holdsText(held) ? [key] : []),
+    ...(CONTENT_FIELDS.has(key) && holdsText(held) && !isClosedDetail(key, held) ? [key] : []),
     ...contentFields(held),
   ]);
+}
+
+function isClosedDetail(key: string, value: unknown): boolean {
+  return key === "detail" && typeof value === "string" && CLOSED_DETAIL.test(value);
 }
 
 /** Messages a thrown failure may carry besides its type: the scrub's own, the SDK's for a worker shutdown, and a test handler's. */
@@ -99,6 +107,11 @@ describe("recorded histories", () => {
     expect(
       writtenMessages({ events: [{ failure: { message: "Activity task failed", cause } }] }),
     ).toEqual(["no skill brief"]);
+  });
+
+  it("takes a stage failure's closed detail, and no other", () => {
+    expect(contentFields({ failure: { detail: "finish_out_of_attempts" } })).toEqual([]);
+    expect(contentFields({ failure: { detail: "/ok must be boolean" } })).toEqual(["detail"]);
   });
 
   it("decodes the payloads it checks", () => {

@@ -35,7 +35,7 @@ The run reads its trigger in the `newestInboundTrigger` activity ([The window's 
 |-|-|-|-|
 | `inbound/arrived` | conversationId, inboundMessageId; id `inbound-arrived-<inboundMessageId>` | The inbound edge and a scheduled fire, owed in the committing transaction ([owed-events.md](../owed-events.md)) | The debounce router's window; the idle timer's cancel |
 | `inbound/ready` | conversationId, triggerInboundId (nullable), origin (`window`, `settlement`; absent reads as `window`), turnId (a settlement wake's) | The router's run; a turn's Complete (settlement wake, [turn-batching.md](../turn-batching.md#admission)) | handle-message |
-| `response/ready` | conversationId, messageId | orchestrator | the idle timer, the pipeline stage runner |
+| `response/ready` | conversationId, messageId | orchestrator | the idle timer |
 
 ### Debounce Config
 
@@ -61,7 +61,7 @@ What happens to a message that arrives while a turn runs is the busy policy, `TU
 
 ### handle-message (orchestrator)
 
-This single function runs a turn end to end: admit a batch, run the agent, persist the response, emit delivery events. All within `conversationTurnConcurrency` — a limit of 1 on an env-scoped key per conversation, shared with `pipeline-stage-runner` — so one turn, chat batch or pipeline stage, runs at a time per conversation and no two of its steps run in parallel. Ordering is best-effort by run age: a step retried after an error can run between two steps of a younger turn (see `src/inngest/concurrency.ts`).
+This single function runs a turn end to end: admit a batch, run the agent, persist the response, emit delivery events. It runs on the `conversation-turn` lane, one job at a time per conversation in arrival order, shared with `pipeline-stage-runner`: a chat turn or a pipeline stage runs to its end before the next starts (`conversationTurnLane`, `src/agent/turn-functions.ts`).
 
 Admission decides in one transaction whether the wake opens a turn and which pending rows it claims, with explicit outcomes: `admitted`, `none` (nothing the wake may admit is pending), `deferred` (a turn is open and takes the rows for its settlement wake) and `cooldown`. Membership is explicit: the turn's `turns` row names its rows, so a row is answered once whatever order ids commit in ([turn-batching.md → Admission](../turn-batching.md#admission)). Nothing runs after the reply for messages that arrived during the turn: their own wakes, queued behind the turn or woken by its Complete, admit them.
 

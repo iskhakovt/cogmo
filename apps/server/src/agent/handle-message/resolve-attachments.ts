@@ -9,8 +9,7 @@ import type { SubstitutedInbound } from "./inbound-batch.js";
  * flattening through `contentToBlocks` produces a block stream with text in
  * place of voice — no voice_ref branch needed here.
  *
- * Bare body, on every invocation: the payloads must stay out of step state
- * (design/crash-recovery.md → Adding a new durable boundary).
+ * Outside any step: the payloads must stay out of step state.
  */
 export async function resolveInboundAttachments(
   attachments: Pick<AttachmentStore, "download">,

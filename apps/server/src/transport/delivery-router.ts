@@ -185,7 +185,7 @@ export interface DeliveryHandle {
  * we could anchor against; we just need to reach the user.
  */
 export interface DeliveryRouter {
-  /** An unfenced handle for one invocation's pushes: the Inngest turn's and a pipeline stage's. */
+  /** An unfenced handle for one caller's pushes; a turn's preparation takes `silentDelivery` in its place. */
   prepare(ctx: RoutingContext): Promise<DeliveryHandle>;
   /**
    * The process's stream for `ctx.streamKey`, fenced to one iteration and

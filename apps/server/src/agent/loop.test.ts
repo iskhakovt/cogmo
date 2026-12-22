@@ -896,7 +896,6 @@ describe("runStreamingAgentLoop", () => {
         name: "generate_image",
         description: "draws",
         schema: z.object({ prompt: z.string(), aspectRatio: z.enum(["1:1", "16:9"]).optional() }),
-        durable: true,
         handler: async (input) => ok(`drew ${input.prompt} at ${input.aspectRatio}`),
       }),
     );
@@ -1516,8 +1515,8 @@ describe("runStreamingAgentLoop", () => {
   });
 });
 
-describe("tool durability (stepRun)", () => {
-  it("wraps a durable tool in stepRun with a deterministic step id", async () => {
+describe("tool steps (stepRun)", () => {
+  it("wraps a tool call in stepRun with a deterministic step id", async () => {
     const provider = mockProvider([
       toolUseResponse("paid", "toolu_01ABC", { q: "hi" }),
       textResponse("done"),
@@ -1530,7 +1529,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async () => {
         handlerCalls++;
         return ok("paid-result");
@@ -1570,7 +1568,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       parallelSafe: true,
       handler: async (_input, _service, ctx) => {
         seen.push(ctx?.idempotencyKey);
@@ -1614,7 +1611,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async (_input, _service, ctx) => {
         if (ctx) seenKeys.push(ctx.idempotencyKey);
         return ok("ok");
@@ -1651,7 +1647,6 @@ describe("tool durability (stepRun)", () => {
         name: "paid",
         description: "expensive",
         inputSchema: { type: "object" },
-        durable: true,
         handler: async (_input, _service, ctx) => {
           key = ctx?.idempotencyKey;
           return ok("ok");
@@ -1688,7 +1683,6 @@ describe("tool durability (stepRun)", () => {
           name: "paid",
           description: "expensive",
           schema,
-          durable: true,
           handler: async (_input, _service, ctx) => {
             key = ctx?.idempotencyKey;
             return ok("ok");
@@ -1719,7 +1713,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async (_input, _service, ctx) => {
         seen.push(ctx);
         return ok("ok");
@@ -1757,7 +1750,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async (_input, _service, ctx) => {
         seen.push(ctx);
         return ok("ok");
@@ -1774,7 +1766,7 @@ describe("tool durability (stepRun)", () => {
     expect(seen).toEqual([undefined]);
   });
 
-  it("runs a durable tool directly when no stepRun is provided", async () => {
+  it("runs a tool directly when no stepRun is provided", async () => {
     const provider = mockProvider([toolUseResponse("paid", "toolu_02", {}), textResponse("done")]);
 
     let handlerCalls = 0;
@@ -1784,7 +1776,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async () => {
         handlerCalls++;
         return ok("paid-result");
@@ -1804,38 +1795,7 @@ describe("tool durability (stepRun)", () => {
     ]);
   });
 
-  it("does not invoke stepRun for non-durable tools", async () => {
-    const provider = mockProvider([toolUseResponse("cheap", "toolu_03", {}), textResponse("done")]);
-
-    const tools = new ToolRegistry();
-    tools.register({
-      retry: "safe",
-      name: "cheap",
-      description: "free",
-      inputSchema: { type: "object" },
-      // durable omitted — defaults to not durable
-      handler: async () => ok("cheap-result"),
-    });
-
-    // `vi.fn<StepRunner>` can't carry StepRunner's generic signature, so
-    // record invocations by hand.
-    const stepRunIds: string[] = [];
-    const stepRun: StepRunner = async (id, fn) => {
-      stepRunIds.push(id);
-      return fn();
-    };
-
-    await testRunAgentLoop({
-      provider,
-      messages: [{ role: "user", content: "go" }],
-      tools,
-      stepRun,
-    });
-
-    expect(stepRunIds).toEqual([]);
-  });
-
-  it("uses distinct step ids when the same durable tool is called twice", async () => {
+  it("uses distinct step ids when the same tool is called twice", async () => {
     const provider = mockProvider([
       {
         content: [
@@ -1855,7 +1815,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async () => ok("ok"),
     });
 
@@ -1891,7 +1850,6 @@ describe("tool durability (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async () => ok("stream-result"),
     });
 
@@ -1910,8 +1868,7 @@ describe("tool durability (stepRun)", () => {
     });
 
     // Each LLM iteration is its own durable step, as is the iteration's
-    // tool_result emission, alongside the durable tool handler — see
-    // design/crash-recovery.md → Durable LLM iterations.
+    // tool_result emission, alongside the tool handler.
     expect(stepRunCalls).toEqual([
       "llm-iter1",
       "tool-iter1-0",
@@ -1937,7 +1894,6 @@ describe("tool durability (stepRun)", () => {
         name: "paid",
         description: "expensive",
         inputSchema: { type: "object" },
-        durable: true,
         handler: async () => ok("paid-result"),
       });
       return tools;
@@ -1979,14 +1935,13 @@ describe("tool durability (stepRun)", () => {
     // block; the *content* is from the prior tool. This pins the
     // behavior so a future change that silently restores LLM-driven
     // step ids — and accidentally "fixes" this mismatch by deadlocking
-    // on retry — fails here. See design/crash-recovery.md.
+    // on retry — fails here.
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
       name: "read_a",
       description: "read A",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async () => ok("contents-of-A"),
     });
     tools.register({
@@ -1994,7 +1949,6 @@ describe("tool durability (stepRun)", () => {
       name: "read_b",
       description: "read B",
       inputSchema: { type: "object" },
-      durable: true,
       handler: async () => ok("contents-of-B"),
     });
 
@@ -2206,7 +2160,7 @@ describe("durable LLM iterations (stepRun)", () => {
   });
 
   it("suppresses tool_result re-emission when the iteration's emission step is cached", async () => {
-    // Replay shape: iteration 1's drain, its durable tool, AND the
+    // Replay shape: iteration 1's drain, its tool, AND the
     // iteration's emission step are all cached; iteration 2 runs live. No
     // tool_result event may re-reach the delivery layer (a generate_image
     // card would re-send its photo), while the live iteration streams
@@ -2235,7 +2189,6 @@ describe("durable LLM iterations (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       handler,
     });
     // Only iteration 2 streams live.
@@ -2266,7 +2219,7 @@ describe("durable LLM iterations (stepRun)", () => {
     expect(result.text).toBe("done");
   });
 
-  it("delivers tool_result events for durable tools executed via parallel fan-out", async () => {
+  it("delivers tool_result events for tools executed via parallel fan-out", async () => {
     // Inngest refuses in-request execution when a Promise.all group plans
     // two or more steps (engine getEarlyExecRunStep: exactly one
     // unfulfilled step) — each body runs in a targeted request whose
@@ -2303,7 +2256,6 @@ describe("durable LLM iterations (stepRun)", () => {
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
-      durable: true,
       parallelSafe: true,
       handler,
     });
@@ -2328,59 +2280,6 @@ describe("durable LLM iterations (stepRun)", () => {
       { type: "tool_result", name: "paid", output: "result-a" },
       { type: "tool_result", name: "paid", output: "result-b" },
     ]);
-  });
-
-  it("does not re-emit a non-durable tool_result when the emission step is cached", async () => {
-    // Non-durable handlers re-execute on every invocation by design, but
-    // their tool_result events must not re-reach the delivery layer — the
-    // web adapter forwards every frame, so a bare-body emission would
-    // duplicate the card once per re-invocation.
-    const cache = new Map<string, unknown>([
-      [
-        "llm-iter1",
-        {
-          kind: "drained",
-          content: [{ type: "tool_use", id: "toolu_1", name: "echo", input: { text: "hi" } }],
-          stopReason: "tool_use",
-          model: "mock-model",
-          usage: { inputTokens: 10, outputTokens: 5 },
-          repaired: null,
-          emitted: { text: "", toolUseIds: ["toolu_1"] },
-        },
-      ],
-      ["emit-tool-results-iter1", null],
-    ]);
-    const { stepRun } = cachingStepRun(cache);
-    const handler = vi.fn(async (input: { text: string }) => ok(`pong from ${input.text}`));
-    const tools = new ToolRegistry();
-    tools.register(
-      defineTool({
-        retry: "safe",
-        name: "echo",
-        description: "echo",
-        schema: z.object({ text: z.string() }),
-        handler,
-      }),
-    );
-    const provider = mockStreamProvider([
-      { events: [{ type: "text_delta", text: "done" }], stopReason: "end_turn" },
-    ]);
-    const collected: StreamEvent[] = [];
-
-    await testRunStreamingAgentLoop({
-      provider,
-      messages: [{ role: "user", content: "go" }],
-      tools,
-      onEvent: async (e) => {
-        collected.push(e);
-      },
-      stepRun,
-    });
-
-    // The handler genuinely re-ran (at-least-once by design)...
-    expect(handler).toHaveBeenCalledTimes(1);
-    // ...but its event did not re-reach the delivery layer.
-    expect(collected).toEqual([{ type: "text_delta", text: "done" }]);
   });
 
   it("recomputes repair budgets deterministically from cached outcomes", async () => {
@@ -4954,7 +4853,6 @@ describe("tool rejections", () => {
       name: "writer",
       description: "writes",
       schema: z.object({ path: z.string() }),
-      durable: true,
       sideEffectful: true,
       handler,
     });
@@ -5032,7 +4930,7 @@ describe("tool rejections", () => {
     expect(JSON.stringify(lines())).not.toContain("PLANTED-TEXT");
   });
 
-  it("returns a durable tool's rejection as its step result rather than failing the step", async () => {
+  it("returns a tool's rejection as its step result rather than failing the step", async () => {
     const tools = new ToolRegistry();
     tools.register(writer(async () => reject(REJECTION)));
     const memos: unknown[] = [];
@@ -5467,7 +5365,7 @@ describe("transcript heads", () => {
       ]);
     }
 
-    /** A non-durable read whose output changes on every invocation. */
+    /** A read whose output changes on every call. */
     function clockTools(): ToolRegistry {
       let calls = 0;
       const tools = new ToolRegistry();
@@ -5520,7 +5418,8 @@ describe("transcript heads", () => {
       const history: Message[] = [{ role: "user", content: "echo hi" }];
       await run(cache, { messages: [...history], tools, prefixViolation: "throw" });
 
-      // The tool's output differs on the replay, so iteration 2's request does.
+      // The tool's result was lost and its output differs, so iteration 2's request does.
+      expect(cache.delete("tool-iter1-0")).toBe(true);
       await expect(
         run(cache, { messages: [...history], tools, prefixViolation: "throw" }),
       ).rejects.toThrow(PrefixViolationError);
@@ -5533,6 +5432,7 @@ describe("transcript heads", () => {
       const live = await run(cache, { messages: [...history], tools, prefixViolation: "reopen" });
       expect(live.requests.violatedAt).toBeNull();
 
+      expect(cache.delete("tool-iter1-0")).toBe(true);
       const replayed = await run(cache, {
         messages: [...history],
         tools,

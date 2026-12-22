@@ -90,6 +90,7 @@ async function parkedRun(stage: "approve" | "sign-off") {
   );
   return {
     runId: run.id,
+    conversationId: conversation.id,
     gateKey: pipelineGateKey(run.id, GATE_INDEX[stage], 0),
   };
 }
@@ -111,8 +112,8 @@ const resume = (runId: string) =>
   tx((trx) => runStore.nextGateWaiter(trx, { runId, stageIndex: 1, iteration: 0, waiter: 0 }));
 
 describe("resolveGate", () => {
-  it("approval advances a mid-pipeline gate to the next stage", async () => {
-    const { runId, gateKey } = await parkedRun("approve");
+  it("approval advances a mid-pipeline gate to the next stage, whose event it owes", async () => {
+    const { runId, conversationId, gateKey } = await parkedRun("approve");
 
     const outcome = await resolveGate(deps(), {
       runId,
@@ -132,6 +133,10 @@ describe("resolveGate", () => {
     });
     expect(await owed()).toEqual([
       { eventId: `pipeline-gate-settled-${gateKey}:w0`, data: { gateKey, waiter: 0 } },
+      {
+        eventId: `pipeline-stage-due-${runId}-2-0`,
+        data: { runId, conversationId, stageIndex: 2, iteration: 0 },
+      },
     ]);
   });
 
@@ -276,6 +281,7 @@ describe("resolveGate", () => {
       expect(await timeout(gate, 1)).toMatchObject({ kind: "advanced" });
       expect((await owed()).map((e) => e.eventId)).toEqual([
         `pipeline-gate-settled-${gate.gateKey}:w1`,
+        `pipeline-stage-due-${gate.runId}-2-0`,
       ]);
     });
 

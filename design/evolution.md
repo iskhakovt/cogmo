@@ -322,7 +322,7 @@ Every instruction row carries the conversation's user (`user_id`); the channel a
 
 ### Tools
 
-`rule_set` and `rule_remove` are built-ins, gated by the profile's `tool_set` like any other and by [Scope](#scope), `durable: true` (DB writes) and not `parallelSafe`. Skills' `ctx` and sub-agents have no rules namespace.
+`rule_set` and `rule_remove` are built-ins, gated by the profile's `tool_set` like any other and by [Scope](#scope), and not `parallelSafe`. Skills' `ctx` and sub-agents have no rules namespace.
 
 | Argument | Tool | Meaning |
 |-|-|-|

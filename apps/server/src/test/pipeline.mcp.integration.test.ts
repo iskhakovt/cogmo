@@ -1,7 +1,6 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 import { and, desc, eq } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { conversations, messages } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
@@ -39,7 +38,6 @@ import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
  * structure, the model, or the test's MCP tool surface.
  */
 
-let connection: Awaited<ReturnType<typeof connect>>;
 let temporalWorker: FileWorker | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let mcpServerId: string | undefined;
@@ -54,17 +52,13 @@ beforeAll(async () => {
 
   await transactor(db)(pinOrgProfileToCassetteModel);
   bootstrapped = await bootstrap({ providerOverride: provider });
-  const { inngest, functions } = bootstrapped;
 
-  // Connect this worker so the app's Inngest functions are reachable from
-  // the gateway; the turn runs on the file's Temporal worker. No test capture
-  // function: the assertion polls `messages` directly (see the file header).
-  connection = await connect({ apps: [{ client: inngest, functions }] });
+  // The turn runs on the file's Temporal worker; the assertion polls
+  // `messages` directly (see the file header).
   temporalWorker = await startFileWorker(bootstrapped);
 });
 
 afterAll(async () => {
-  if (connection) await connection.close();
   await temporalWorker?.stop();
   // Stop the registry before the test orchestrator tears down the shared
   // MCP HTTP server so the client-side pool closes its connections cleanly.
