@@ -70,8 +70,8 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
 
 /**
  * The `sandbox.create` spec for a task container. Call it inside the
- * `create-container` step body: `expiresAt` is stamped from the clock, and
- * the Claude token in `env` must never reach a step's return value. Its env
+ * `createTaskSandbox` activity: `expiresAt` is stamped from the clock, and
+ * the Claude token in `env` must never reach an activity's result. Its env
  * disables testcontainers' Ryuk and adds `COGMO_VERIFY_BASE` when the
  * assignment has a base; every exec in the session inherits both, as it does
  * the Claude token.

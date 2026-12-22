@@ -12,7 +12,7 @@ The Direct channel's door: an HTTP edge on cogmo's own server where registered c
 
 **Direct is a channel with its edge on the web server.** Routes under `/api/direct/` on the existing listener ([web-ui.md → Topology](../web-ui.md#topology)), which `serve` always starts; an absent SPA build affects only static routes (`web/static.ts:20`).
 
-**The request writes the inbound row; no event carries it.** The route accepts the message in one transaction, as the Web channel does, and `inbound/arrived` takes its id from the row ([Event fan-out](../orchestration-temporal.md#event-fan-out)). Direct has no Inngest or Temporal function and no `adapter/direct/inbound` event.
+**The request writes the inbound row; no event carries it.** The route accepts the message in one transaction, as the Web channel does, and `inbound/arrived` takes its id from the row ([Event fan-out](../orchestration-temporal.md#event-fan-out)). Direct has no function of its own and no `adapter/direct/inbound` event.
 
 **Each client has its own revocable token.** The client is the actor: its addresses, keys, statuses and feed are its own.
 
@@ -166,7 +166,7 @@ Cost bounds: an accept is one transaction of up to three attempts and no model c
 
 1. **Ingress.** `direct_clients` and its CLI, the routes, `acceptKeyed` with the CHECK migration, the delivery context, `direct_replies` and its sweep. [deploy.md](../../deploy.md) has the CLI, the retention setting and the routes' exposure: they answer wherever the web port does.
 2. **Clients.** The console uses the routes. `pipeline`, `pipeline-run` and `skill-authoring` seed client-scoped addresses and read the feed; `pipeline-run` sends its chat turn through `acceptKeyed`, and `pipeline` drives one turn over HTTP. `smoke.e2e` adds a client, sends its turn over HTTP and asserts a feed entry.
-3. **No Inngest path.** Direct has no Inngest function or event, and its adapter sends nothing to Inngest. A delivery to an unprefixed session goes nowhere, logged at debug. `turn-faults` seeds client-scoped addresses and reads the feed.
+3. **No Inngest path.** Direct has no Inngest function or event. A delivery to an unprefixed session goes nowhere, logged at debug. `turn-faults` seeds client-scoped addresses and reads the feed.
 
 Breaking, in the major: an external client that posts `adapter/direct/inbound` or consumes `adapter/direct/outbound` is stopped before the upgrade, and once the major runs is registered with `cogmo direct-client add` and pointed at the routes. A post to Inngest's event API after the upgrade is lost.
 

@@ -367,7 +367,7 @@ export interface PipelineRunStore {
    * {@link createRun} keyed on the durable tool call that requested it. A
    * retry of that call, whose result was lost after the commit, returns the
    * existing row as `recovered` instead of opening a second run. Keyed insert
-   * (`.agents/rules/inngest.md`).
+   * (`.agents/rules/store-pattern.md` → Keyed inserts).
    */
   insertOrRecoverRun(
     tx: Transaction,
@@ -514,7 +514,7 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
     tx: Transaction,
     params: OpenRunParams & { idempotencyKey: string },
   ): Promise<{ kind: "new" | "recovered"; row: PipelineRunRow }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(pipelineRuns)
       .values({ ...newRun(params), idempotencyKey: params.idempotencyKey })

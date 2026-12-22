@@ -30,8 +30,8 @@ export interface DelegateInput {
   /**
    * Deterministic-per-submission token from the tool call's
    * `ToolCallContext`. Makes the submission recoverable: the tool runs
-   * inside a durable step, so a crash between this row committing and the
-   * step result being recorded re-runs the body, and without a key that
+   * inside an activity, so a crash between this row committing and the
+   * activity's result being recorded re-runs the body, and without a key that
    * mints a second task and a second sandbox. Omitted by callers with no
    * retry semantics (CLI, tests).
    */

@@ -52,7 +52,7 @@ The coding orchestrators record their emits, since the write's commit consumes t
 
 ## Consumer guards
 
-A relayed event can arrive twice, late, or after a newer one. Ids absorb only part of that: a window knows its newest order only while it is open, a lane forgets a job once it completes, Temporal blocks a closed id only for the namespace's retention, and Inngest dedups an id for 24 hours (inngest.com → Handling idempotency). So each consumer of an owed event carries a domain guard that makes a duplicate, late or superseded delivery a no-op:
+A relayed event can arrive twice, late, or after a newer one. Ids absorb only part of that: a window knows its newest order only while it is open, a lane forgets a job once it completes, and Temporal blocks a closed id only for the namespace's retention. So each consumer of an owed event carries a domain guard that makes a duplicate, late or superseded delivery a no-op:
 
 | Event | Consumer | Guard |
 |-|-|-|
@@ -115,7 +115,7 @@ stateDiagram-v2
 
 | From | To | Guard | Writes |
 |-|-|-|-|
-| — | `pending` | `record(tx, events)` in the owing transaction | `INSERT … ON CONFLICT (event_id) DO UPDATE` with a no-op SET, `RETURNING`, the keyed-insert shape in [inngest.md](../.agents/rules/inngest.md). On the conflict arm the store compares the stored event with the recorded one by `canonicalJsonAsSent` (`util/canonical-json.ts`); a different name or data under one id is an invariant violation, thrown, rolling the owing transaction back. |
+| — | `pending` | `record(tx, events)` in the owing transaction | `INSERT … ON CONFLICT (event_id) DO UPDATE` with a no-op SET, `RETURNING`, the keyed-insert shape in [store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts). On the conflict arm the store compares the stored event with the recorded one by `canonicalJsonAsSent` (`util/canonical-json.ts`); a different name or data under one id is an invariant violation, thrown, rolling the owing transaction back. |
 | `pending` | deleted | The publisher accepted the event | `DELETE … WHERE id = ANY($ids) AND status = 'pending' RETURNING id`, in its own transaction |
 | `pending` | `pending` | The publisher threw anything but `PublishRefusedError` | — |
 | `pending` | `refused` | A check error, `PublishRefusedError`, or an unparseable row | `UPDATE … SET status = 'refused', refusal_reason, refusal_issues WHERE id = $1 AND status = 'pending'`, returning whether it happened |
@@ -132,7 +132,7 @@ Illegal: any write outside these guards; each conditional statement reports zero
 export const OWED_EVENT_TYPES = [inboundArrived, boundaryResolvedEvent, codingTaskPlanApproved,
   codingTaskStart, pipelineStageDue, scheduledTaskFire, skillCronFire] as const;
 export type OwedEventName = (typeof OWED_EVENT_TYPES)[number]["name"];
-/** An event that may be owed, as the builders in `inngest/events.ts` return it, with its id. */
+/** An event that may be owed, as the builders in `temporal/events.ts` return it, with its id. */
 export type OwedEvent = Extract<DefinedEvent, { name: OwedEventName }> & { id: string };
 
 // temporal/store/index.ts
@@ -188,7 +188,7 @@ A `refused` outcome means an earlier record under the same id was refused and is
 
 1. An `unparseable` row is refused `unparseable`.
 2. Each event the dispatcher concerns goes through `dispatcher.check([event])`; an error refuses that row `invalid_event` and logs at error.
-3. The rest go to `EventPublisher.send` as one batch, each call under a 10 s deadline: the dual publisher on the train, so each event reaches Inngest and, for a Temporal consumer, the dispatcher. Success settles the batch.
+3. The rest go to `EventPublisher.send` as one batch, each call under a 10 s deadline. Success settles the batch.
 4. If the batch throws, the pass publishes its rows one by one: a success settles the row; `isPublishRefused` refuses it `invalid_event`; any other throw leaves it `pending`. A one-row batch was that row's single publish and is not sent again. The streak counts single-publish outcomes, a one-row batch's included: three failures in a row end the pass, as an engine is down.
 
 **The 45 s bound** stops a pass from starting a publish, a batch or a single, once 45 s have passed since it began, with two exceptions that keep the cursor moving: a pass always makes its first publish, and a failed batch always gets its first single publish. A publish in flight at the bound runs to its own 10 s deadline. Store calls are not bounded by the pass: a hung database holds the pass in its read or write, which shows as the `events:owed` check going stale.
@@ -205,7 +205,7 @@ A `refused` outcome means an earlier record under the same id was refused and is
 
 **An engine unreachable.** When every publish fails, a pass makes at most five: three failed singles and the failed publish of each multi-row batch they came from, which is two batches when the first holds only two rows to send, after refusals or at a wrap. One multi-row batch makes four; a lone row, one. The edge's commit stands and its call succeeds. The timer retries every 30 s.
 
-**Shutdown.** `serve` stops the relay first at a shutdown request, before the Inngest drain (`stopRelay` in `boot/serve.ts`), and `boot/shutdown.ts` runs `stop()` again as its first teardown step, so no pass starts a publish during the drain or after the Inngest endpoint or the Temporal connection closes. `stop()` clears the timer and awaits the pass in flight, which starts no publish after `stop()`, under a 3 s bound. Waiting longer buys nothing: an abandoned publish leaves its rows `pending` unless it succeeds while the process is still up, and the guards absorb a copy that landed. Only the first `stop()` waits; the teardown's returns at once, whether the first finished or timed out, so a stuck pass costs the shutdown 3 s once. A pass cut off, a publish mid-flight included, leaves its rows `pending` for the next process's first pass unless its publish succeeds late, as do rows recorded after it.
+**Shutdown.** `boot/shutdown.ts` runs `stop()` as its first teardown step, so no pass starts a publish after the Temporal connection closes. `stop()` clears the timer and awaits the pass in flight, which starts no publish after `stop()`, under a 3 s bound. Waiting longer buys nothing: an abandoned publish leaves its rows `pending` unless it succeeds while the process is still up, and the guards absorb a copy that landed. Only the first `stop()` waits; the teardown's returns at once, whether the first finished or timed out, so a stuck pass costs the shutdown 3 s once. A pass cut off, a publish mid-flight included, leaves its rows `pending` for the next process's first pass unless its publish succeeds late, as do rows recorded after it.
 
 **What watches it:** the `events:owed` check. A loop that stopped shows as the oldest pending row ageing.
 
@@ -219,7 +219,6 @@ A `refused` outcome means an earlier record under the same id was refused and is
 | The publisher throws after accepting (lost response), or fans out partially | `pending` | As above. |
 | Two processes' loops race | One deletes, the other `0`, or `40001` then `0` | Both publish; as above. |
 | A republish after the consumer's window closed or its lane forgot the job | A run under an id that never ran | The consumer guard skips it. |
-| A republish on the train, past Inngest's 24 h dedup | A second Inngest run | The consumer guard skips it. |
 | The dispatcher refuses an event, before or inside the publish | `refused`, reason recorded | Not retried; the rows behind it proceed; the check warns until an operator retries or discards it. |
 | A row the running build can't parse | `refused`, `unparseable` | As above; retried once a build that knows it runs. |
 | The publisher keeps throwing untyped on one row | `pending`, ageing | Two failed publishes a cycle, its batch published row by row; warns `stale` after 5 min. |

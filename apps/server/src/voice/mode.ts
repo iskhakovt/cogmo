@@ -5,7 +5,7 @@ import type { VoiceMode } from "./types.js";
  *
  * The four boolean gates and the 3-value preference enums combine to a
  * single boolean: "should this turn be voiced?". Resolved once at
- * turn-start (durable step) and consumed in two places — prompt
+ * turn-start, frozen in `turn_inputs`, and consumed in two places — prompt
  * assembly (voice-style hint) and delivery (TTS branch). See
  * design/voice.md.
  */

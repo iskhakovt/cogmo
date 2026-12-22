@@ -129,7 +129,7 @@ Both CLIs share their domain functions with the wizard (`src/agent/provider/add-
 
 - **Write `.env` or any file.** All output goes to the encrypted DB via the secrets and transport stores.
 - **Collect user facts.** Name, timezone, preferences come from the agent-led `ONBOARDING` flow during the first conversation.
-- **Replace env for infrastructure.** `DATABASE_URL`, `COGMO_MASTER_KEY`, `INNGEST_*`, ports — these stay as env vars. The wizard reads them but doesn't set them.
+- **Replace env for infrastructure.** `DATABASE_URL`, `COGMO_MASTER_KEY`, `TEMPORAL_*`, ports — these stay as env vars. The wizard reads them but doesn't set them.
 - **Provide a web UI.** CLI only. A future web settings page would read/write the same stores.
 
 ## Persistence

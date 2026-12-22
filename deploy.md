@@ -6,10 +6,8 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 
 | Component | Version | Notes |
 |-|-|-|
-| PostgreSQL | **18 recommended** (14+ accepted via SQL polyfill, but dev-only) | One instance shared by Cogmo and Hindsight. CI tests against PG 18 (`pgvector/pgvector:pg18`). PG 18 ships native, monotonic `uuidv7()`; older versions get a `plpgsql` fallback from `apps/server/scripts/init-db.sql` that is non-monotonic and lower quality — fine for local experiments, avoid in production. |
+| PostgreSQL | **18 recommended** (14+ accepted via SQL polyfill, but dev-only) | One instance shared by Cogmo and Hindsight; Temporal's databases can sit on it too. CI tests against PG 18 (`pgvector/pgvector:pg18`). PG 18 ships native, monotonic `uuidv7()`; older versions get a `plpgsql` fallback from `apps/server/scripts/init-db.sql` that is non-monotonic and lower quality — fine for local experiments, avoid in production. |
 | pgvector | latest | Postgres extension for vector storage. The `pgvector/pgvector:pg18` image bundles it. |
-| Redis | 7+ | Inngest queue and state store. |
-| Inngest | latest | Self-hosted `inngest start` with an event key and signing key. `inngest dev` is for local development only — see [Securing internal services](#securing-internal-services). |
 | Temporal | Server 1.32.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
 | [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
@@ -141,22 +139,11 @@ All configuration is via environment variables. The schema is in [`apps/server/s
 | `COGMO_MASTER_KEY` | 32-byte base64 master key. Encrypts every credential at rest (AES-256-GCM, HKDF-derived per purpose). Generate with `cogmo gen-key`. Also accepts `COGMO_MASTER_KEY_FILE` for Docker secrets. **Losing it means re-entering every credential.** |
 | `HINDSIGHT_URL` | Hindsight server URL (e.g. `http://hindsight.internal:8888`). |
 | `HINDSIGHT_API_KEY` | Bearer token for the Hindsight API; must equal the server's `HINDSIGHT_API_TENANT_API_KEY`. Boot refuses a Hindsight that answers without it — see [Securing internal services](#securing-internal-services). Also accepts `HINDSIGHT_API_KEY_FILE`. |
-| `INNGEST_BASE_URL` | Inngest server URL (e.g. `http://inngest.internal:8288`). |
 | `TEMPORAL_ADDRESS` | Temporal frontend's gRPC address as `host:port`, with no scheme (e.g. `temporal:7233`). |
 
 ### Optional
 
 Defaults below match the in-image expectations: every host-state path sits under `/var/lib/cogmo/`, which the shipping image pre-creates and chowns to the runtime user. `/run/<app>/` would be FHS-canonical on a bare-metal systemd host but requires a `RuntimeDirectory=` equivalent that OCI runtimes do not provide — non-root containers cannot create subdirs under the root-owned `/run` tmpfs without it. Override these only when bind-mounts or runtime configuration demand it; the cogmo bootstrap probes each one at startup and fails loudly if the runtime user can't write to it.
-
-#### Inngest
-
-| Variable | Default | Purpose |
-|-|-|-|
-| `INNGEST_MODE` | `connect` | `connect` (long-poll, recommended) or `serve` (HTTP). |
-| `INNGEST_SERVE_PORT` | `3000` | HTTP port the SDK listens on when `INNGEST_MODE=serve`. Ignored in `connect` mode. |
-| `INNGEST_EVENT_KEY` | — | **Required unless `INNGEST_DEV` is set.** An event key the server was started with (`inngest start --event-key`). Also accepts `INNGEST_EVENT_KEY_FILE`. |
-| `INNGEST_SIGNING_KEY` | — | **Required unless `INNGEST_DEV` is set.** The server's `--signing-key` (hex). Also accepts `INNGEST_SIGNING_KEY_FILE`. |
-| `INNGEST_DEV` | — | `true` / `1` for local development against `inngest dev`, which has no keys. Skips the key check and puts the SDK in dev mode — never set it in production. |
 
 #### Temporal
 
@@ -272,17 +259,17 @@ See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + container) ex
 | `MCP_CALL_TIMEOUT_MS` | `30000` | Per-call timeout for MCP tool dispatch. |
 | `MCP_IDLE_EVICTION_MS` | `600000` (10 min) | A live MCP connection unused this long is closed. To keep connections open indefinitely, set a very large value, e.g. `31536000000` (a year). |
 
-LLM provider keys, Telegram bot tokens and similar credentials are **not** env vars — they live encrypted in the DB after `cogmo setup`. `TAVILY_API_KEY`, `OPENROUTER_API_KEY` and `FAL_API_KEY` are read as fallbacks when the DB has no key (`FAL_API_KEY` is copied into the DB at boot); prefer `cogmo setup`. Putting secrets in env files is explicitly discouraged; use host secret management ([sops-nix](https://github.com/Mic92/sops-nix), [Vault](https://www.vaultproject.io/), systemd `LoadCredential`, Docker secrets via `_FILE`, etc.) for `COGMO_MASTER_KEY`, `DATABASE_URL`, `HINDSIGHT_API_KEY`, `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` — each accepts a `_FILE` variant.
+LLM provider keys, Telegram bot tokens and similar credentials are **not** env vars — they live encrypted in the DB after `cogmo setup`. `TAVILY_API_KEY`, `OPENROUTER_API_KEY` and `FAL_API_KEY` are read as fallbacks when the DB has no key (`FAL_API_KEY` is copied into the DB at boot); prefer `cogmo setup`. Putting secrets in env files is explicitly discouraged; use host secret management ([sops-nix](https://github.com/Mic92/sops-nix), [Vault](https://www.vaultproject.io/), systemd `LoadCredential`, Docker secrets via `_FILE`, etc.) for `COGMO_MASTER_KEY`, `DATABASE_URL` and `HINDSIGHT_API_KEY` — each accepts a `_FILE` variant.
 
 ## Securing internal services
 
-Hindsight, Inngest and Temporal answer anything that can reach them unless they are keyed. For Hindsight that means reading and writing every memory bank. For Inngest it means reading the events Cogmo sends it, which hold ids; no function of Cogmo's runs there. For Temporal it means starting, signalling or cancelling any of Cogmo's background work. A private network is not enough on its own, because skills make HTTP requests from inside Cogmo's process and so share its network position.
+Hindsight and Temporal answer anything that can reach them unless they are keyed. For Hindsight that means reading and writing every memory bank. For Temporal it means starting, signalling or cancelling any of Cogmo's background work. A private network is not enough on its own, because skills make HTTP requests from inside Cogmo's process and so share its network position.
 
-`cogmo serve` probes Hindsight and Inngest at boot and refuses to start if either answers an unauthenticated request or rejects Cogmo's key. Temporal's credential is a TLS client certificate, which mutual TLS checks in the handshake: see [Temporal](#temporal).
+`cogmo serve` probes Hindsight at boot and refuses to start if it answers an unauthenticated request or rejects Cogmo's key. Temporal's credential is a TLS client certificate, which mutual TLS checks in the handshake: see [Temporal](#temporal).
 
 A dependency that can't be reached or answers inconclusively (a 404 from a wrong base path, a 502 from a restarting proxy) is retried for up to 60 seconds, then boot fails. The Hindsight version, S3 bucket and Temporal namespace checks behave the same way. The checks run concurrently, so a dependency that stays down shows up within about a minute as a restart loop with the reason logged.
 
-`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, and `cogmo model refresh` the Temporal check when a Temporal function concerns an event it publishes; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` or `INNGEST_BASE_URL` containing `user:password@`, and a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
+`cogmo migrate-memories` and `cogmo backfill` run the Hindsight checks too, and `cogmo model refresh` the Temporal check before it publishes an event a function concerns; other one-shot commands skip them. Every command that loads the runtime env refuses a `HINDSIGHT_URL` containing `user:password@`, and a half-set `S3_ACCESS_KEY` / `S3_SECRET_KEY` pair.
 
 ### Hindsight
 
@@ -305,39 +292,9 @@ HINDSIGHT_API_ENABLE_KB=false
 HINDSIGHT_API_ENABLE_SESSIONS=false   # new in 1.3.3
 ```
 
-### Inngest
-
-Run `inngest start`, not `inngest dev`. The dev server accepts any key, so the boot check refuses it unless `INNGEST_DEV` is set.
-
-Generate the keys once and store them in your secret manager:
-
-```bash
-openssl rand -hex 32   # → INNGEST_EVENT_KEY
-openssl rand -hex 32   # → INNGEST_SIGNING_KEY
-```
-
-Start Inngest with those stored values, and give Cogmo the same ones:
-
-```bash
-inngest start \
-  --event-key "$INNGEST_EVENT_KEY" \
-  --signing-key "$INNGEST_SIGNING_KEY" \
-  --redis-uri redis://:<password>@redis:6379 \
-  --postgres-uri postgres://inngest:<password>@postgres:5432/inngest \
-  --no-ui
-```
-
-`inngest start` itself refuses to run without both keys, and the signing key must be hex. Regenerating them on a restart breaks Cogmo's boot until its values are updated to match.
-
-Keys cover events, the REST API and app sync. They do **not** cover everything on the server (verified on v1.44.0):
-
-- **Dashboard and GraphQL API (port 8288).** Both are served with no auth, and GraphQL can `invokeFunction` and `rerun`. Pass `--no-ui`, which removes both; you lose the Inngest dashboard. If you need the dashboard, keep port 8288 reachable only from Cogmo and an authenticating proxy.
-- **`/metrics` and `/debug/pprof`.** Also open.
-- **Connect gateway (port 8289).** Worker session tokens are signed with a fixed secret in the open-source build. Never expose 8289 beyond the network Cogmo is on.
-
 ### Temporal
 
-Cogmo's functions run on Temporal, beside Inngest, which still receives the events ([`design/orchestration-temporal.md`](design/orchestration-temporal.md)). Run the server image, `temporalio/server`, with every service role in one container. The `temporalio/auto-setup` image is deprecated; `temporalio/admin-tools` creates the schema and the namespace instead. Pin both images to the same server version, e.g. `1.32.2`.
+Cogmo's background work and every turn run on Temporal ([`design/orchestration-temporal.md`](design/orchestration-temporal.md)). Run the server image, `temporalio/server`, with every service role in one container. The `temporalio/auto-setup` image is deprecated; `temporalio/admin-tools` creates the schema and the namespace instead. Pin both images to the same server version, e.g. `1.32.2`.
 
 **Databases.** Temporal keeps its state in two databases, `temporal` and `temporal_visibility`, which can sit on the Postgres Cogmo uses. Give them a role of their own, then create and migrate both from `admin-tools`:
 
@@ -388,7 +345,7 @@ docker run --rm temporalio/admin-tools:1.32.2 \
   temporal operator namespace create --address temporal:7233 --namespace cogmo --retention 720h
 ```
 
-Retention is how long the server keeps a closed workflow, and so how long it refuses a second run of the same event: keep it at 24 h or more, the window Inngest dedupes events over. `serve` refuses to start when the namespace is missing, and names the command above. With TLS on, mount the certificates into that container (`-v ./temporal-tls:/certs:ro`) and add `--tls-ca-path`, `--tls-server-name` when the address isn't on the server's certificate, and, when the server requires a client certificate, `--tls-cert-path` and `--tls-key-path`.
+Retention is how long the server keeps a closed workflow, and so how long it refuses a second run of the same event: keep it no shorter than the longest an event may be sent again. `serve` refuses to start when the namespace is missing, and names the command above. With TLS on, mount the certificates into that container (`-v ./temporal-tls:/certs:ro`) and add `--tls-ca-path`, `--tls-server-name` when the address isn't on the server's certificate, and, when the server requires a client certificate, `--tls-cert-path` and `--tls-key-path`.
 
 **TLS.** Mutual TLS is the recommended setup. Without it the frontend (gRPC, port 7233) authenticates nothing: anything that reaches it can start, signal and terminate Cogmo's workflows and read their histories, and that includes requests skills make from inside Cogmo's process. With it, the frontend admits only a holder of a certificate from its client CA.
 
@@ -415,13 +372,11 @@ The server's roles reach each other by IP, so the two `SERVER_NAME` variables na
 
 Set `TEMPORAL_TLS_SERVER_NAME` too when the host in `TEMPORAL_ADDRESS` isn't on the server's certificate. `serve` refuses to start, without retrying, on a file it can't read, a certificate without its key, and a handshake either side rejects: a certificate the other side's CA didn't sign, a server name the certificate doesn't carry, a plaintext frontend. A plaintext Cogmo meeting a TLS frontend sees only dropped connections, retried until the 60-second deadline. The server has no authorizer in this setup, so any certificate the CA signs reaches every namespace: keep the CA to these two certificates.
 
-TLS without a client certificate, or none at all, is allowed. Then keep the frontend reachable only from Cogmo, as with Inngest's connect gateway. The web UI, `temporalio/ui`, has no authentication of its own either; Cogmo doesn't need it, and if you run it, keep it on the private network or behind an authenticating proxy.
+TLS without a client certificate, or none at all, is allowed. Then keep the frontend reachable only from Cogmo. The web UI, `temporalio/ui`, has no authentication of its own either; Cogmo doesn't need it, and if you run it, keep it on the private network or behind an authenticating proxy.
 
-### Redis and Postgres
+### Postgres
 
-Neither is probed by Cogmo, so key them yourself:
-- **Redis:** enable `requirepass` on the Redis that Inngest uses, and pass the password in `--redis-uri` as above.
-- **Postgres:** use password authentication for Cogmo's `DATABASE_URL`, Hindsight's `HINDSIGHT_API_DATABASE_URL`, Inngest's `--postgres-uri` and Temporal's `POSTGRES_PWD`. Never use `trust` outside local development.
+Cogmo doesn't check how Postgres authenticates, so key it yourself: use password authentication for Cogmo's `DATABASE_URL`, Hindsight's `HINDSIGHT_API_DATABASE_URL` and Temporal's `POSTGRES_PWD`. Never use `trust` outside local development.
 
 ## Bootstrap sequence
 
@@ -445,9 +400,6 @@ Set up Temporal's databases, server and namespace first ([Temporal](#temporal)):
      -e COGMO_MASTER_KEY=... \
      -e HINDSIGHT_URL=http://hindsight:8888 \
      -e HINDSIGHT_API_KEY=... \
-     -e INNGEST_BASE_URL=http://inngest:8288 \
-     -e INNGEST_EVENT_KEY=... \
-     -e INNGEST_SIGNING_KEY=... \
      -e TEMPORAL_ADDRESS=temporal:7233 \
      ghcr.io/iskhakovt/cogmo:<version> setup
    ```
@@ -464,9 +416,6 @@ Set up Temporal's databases, server and namespace first ([Temporal](#temporal)):
      -e COGMO_MASTER_KEY=... \
      -e HINDSIGHT_URL=http://hindsight:8888 \
      -e HINDSIGHT_API_KEY=... \
-     -e INNGEST_BASE_URL=http://inngest:8288 \
-     -e INNGEST_EVENT_KEY=... \
-     -e INNGEST_SIGNING_KEY=... \
      -e TEMPORAL_ADDRESS=temporal:7233 \
      -e S3_ENDPOINT=... -e S3_BUCKET=... -e S3_ACCESS_KEY=... -e S3_SECRET_KEY=... \
      -v /var/lib/cogmo:/var/lib/cogmo \
@@ -474,7 +423,7 @@ Set up Temporal's databases, server and namespace first ([Temporal](#temporal)):
      ghcr.io/iskhakovt/cogmo:<version>
    ```
 
-   The default `CMD` is `serve`. The process applies pending migrations, checks Temporal's namespace, starts each configured channel adapter (e.g. Telegram long-polling), starts the Temporal worker (`temporal worker running` in the log), serves the web UI and `/health` on `0.0.0.0:9090` inside the container, and connects to Inngest.
+   The default `CMD` is `serve`. The process applies pending migrations, checks Temporal's namespace, starts each configured channel adapter (e.g. Telegram long-polling), starts the Temporal worker (`temporal worker running` in the log), and serves the web UI and `/health` on `0.0.0.0:9090` inside the container.
 
 ## Subcommands
 
@@ -528,7 +477,7 @@ A request with a valid web UI session also gets `checks`: entries keyed by check
 
 ## Stopping
 
-On `SIGTERM`, `serve` stops publishing owed events (up to 3 s; an unfinished publish is left to the next process), then stops taking Inngest work and waits for the function runs in flight, with no deadline of its own, keeping the Temporal worker, the web UI and the channel adapters up for them. Then it stops the Temporal worker, giving its activities in flight 5 s, and tears down its own connections, in at most 45 s together. With a 60 s stop timeout, a drain of up to 12 s leaves the teardown all of its 45 s. A longer one eats into the teardown, and whatever is still running at 60 s is killed: a cut run fails as in a worker death, and its function's retries take it from there. If the Temporal worker fails, `serve` gives in-flight runs 5 s instead, tears down, and exits non-zero; otherwise it exits 0 even when a teardown step failed, and logs which ([`design/infrastructure.md` → Shutdown](design/infrastructure.md#shutdown-confirmed)). Docker's default stop grace is 10 s before `SIGKILL`, which can cut that teardown short and have Telegram redeliver the last batch of messages. Give the container 60 s with `--stop-timeout 60` on `docker run`, `stop_grace_period: 60s` in compose, `terminationGracePeriodSeconds: 60` in Kubernetes, or `TimeoutStopSec=60` for a systemd unit.
+On `SIGTERM`, `serve` stops publishing owed events (up to 3 s; an unfinished publish is left to the next process), then stops the Temporal worker, giving its activities in flight 5 s, and tears down its own connections. The whole stop takes at most 48 s. An activity cut short runs again under its retry policy once a worker is back, and a workflow resumes from its history. If the Temporal worker fails, `serve` tears down and exits non-zero; otherwise it exits 0 even when a teardown step failed, and logs which ([`design/infrastructure.md` → Shutdown](design/infrastructure.md#shutdown-confirmed)). Docker's default stop grace is 10 s before `SIGKILL`, which can cut that teardown short and have Telegram redeliver the last batch of messages. Give the container 60 s with `--stop-timeout 60` on `docker run`, `stop_grace_period: 60s` in compose, `terminationGracePeriodSeconds: 60` in Kubernetes, or `TimeoutStopSec=60` for a systemd unit.
 
 A step that fails is logged and the rest still run. When a container teardown doesn't finish, the instance row is left open so the next boot reaps what it left.
 
@@ -589,9 +538,7 @@ docker run -d --name cogmo \
   -e COGMO_MASTER_KEY=... \
   -e HINDSIGHT_URL=http://hindsight:8888 \
   -e HINDSIGHT_API_KEY=... \
-  -e INNGEST_BASE_URL=http://inngest:8288 \
-  -e INNGEST_EVENT_KEY=... \
-  -e INNGEST_SIGNING_KEY=... \
+  -e TEMPORAL_ADDRESS=temporal:7233 \
   -e OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 \
   -e OTEL_SERVICE_NAME=cogmo \
   -p 127.0.0.1:9090:9090 \
@@ -616,9 +563,7 @@ docker run -d --name cogmo \
   -e COGMO_MASTER_KEY=... \
   -e HINDSIGHT_URL=http://hindsight:8888 \
   -e HINDSIGHT_API_KEY=... \
-  -e INNGEST_BASE_URL=http://inngest:8288 \
-  -e INNGEST_EVENT_KEY=... \
-  -e INNGEST_SIGNING_KEY=... \
+  -e TEMPORAL_ADDRESS=temporal:7233 \
   -e OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-eu-west-2.grafana.net/otlp \
   -e OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic $(printf '%s' '<instance-id>:<token>' | base64)" \
   -e OTEL_SERVICE_NAME=cogmo \

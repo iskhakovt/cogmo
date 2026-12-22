@@ -365,7 +365,7 @@ Phase A only needs server-level approval. Per-call is deferred until a concrete 
 |-|-|
 | `mcp__<server>__<tool>` naming | Claude Code convention. Glob-friendly. Escape-safe through existing Telegram plain-text path. |
 | Per-request tool merge, not registry mutation | Stateless per invocation. Profile filtering composes naturally. |
-| Process-singleton lazy-connect pool | Per-Inngest-step factory pays full cold-start every call (~100-500ms stdio). Singleton matches Claude Code, Cursor, Cline. |
+| Process-singleton lazy-connect pool | A factory per activity pays full cold-start every call (~100-500ms stdio). Singleton matches Claude Code, Cursor, Cline. |
 | Trust as code-level allowlist, not DB column | Auditable in PR; can't be flipped at runtime. |
 | Schema-hash pinning per tool | Defends against rug-pull. CyberArk MCPTox: Claude 3.7-Sonnet refused <3% of attacks ([practical-devsecops.com](https://www.practical-devsecops.com/mcp-security-vulnerabilities/)). |
 | Tools-only in v1 | 80% of real servers are tools-only. Resources / prompts deferred until concrete use case. |

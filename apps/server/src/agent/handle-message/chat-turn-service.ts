@@ -58,7 +58,7 @@ export interface ChatTurnServiceArgs {
 /**
  * The scoped `Service` a turn's tools run against, with every namespace a chat
  * turn exposes; a pipeline stage's turn defines, activates and starts no
- * pipeline (design/pipelines.md → Safety). Bare body, on every invocation: services hold handlers,
+ * pipeline (design/pipelines.md → Safety). Each activity builds its own: services hold handlers,
  * not state.
  */
 export async function buildChatTurnService(

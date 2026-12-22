@@ -1,27 +1,27 @@
-# Orchestration on Temporal `[proposed]`
+# Orchestration on Temporal
 
-The plan for moving cogmo's orchestration from Inngest to Temporal.
+How cogmo's orchestration runs on Temporal: the engine choice, the flow layer, the step model and the deployment. The [Migration plan](#migration-plan-proposed) and the [Cutover](#cutover-proposed) cover the move from Inngest.
 
 ## Decision
 
-Decided by the owner ([decisions.md](decisions.md) → Orchestration); the plan below stays `[proposed]`.
+Decided by the owner ([decisions.md](decisions.md) → Orchestration).
 
-- **Cogmo moves to Temporal**, keeping function configuration declarative through a flow layer ([The flow layer](#the-flow-layer-confirmed)).
+- **Cogmo runs on Temporal alone**, keeping function configuration declarative through a flow layer ([The flow layer](#the-flow-layer-confirmed)).
 - **It ships in one major release** with the other breaking changes, built on the release-train branch `next-major`, which merges into `main` once complete. Operators upgrade once: stop the last Inngest release, start the major. The major takes over what Inngest held by the [Cutover](#cutover-proposed): a boot re-arm from Postgres instead of a drain, under its loss policy.
 - **The official SDK, `@temporalio/*`, is approved as a runtime dependency.** It is the only TypeScript SDK, and it ships the native bridge its worker needs.
 - **The data-model changes the plan needs are approved:** the three turn tables and the columns slice 6 adds to `turns`, `reply_deliveries`, the `pipeline_runs` columns slice 6b adds (`stage_index`, `origin_turn_id`, `stage_checkpoint`), the user row's unique index, slice 4's keyed cooldown write, the `orchestration_cutovers` table, `cutover_abandoned` in the coding failure-reason enum, and `coding_tasks.verify_output` with its CHECK. The turn's exact shape is [turn-workflow.md → Storage](turn-workflow.md#storage).
-- **The cost of moving is the turn pipeline.** About half of the 179 step call sites port mechanically. `handle-message` needs the redesign in [turn-workflow.md](turn-workflow.md).
+- **The cost of moving was the turn pipeline.** About half of the 179 step call sites ported mechanically. `handle-message` took the redesign in [turn-workflow.md](turn-workflow.md).
 
-## Why move `[proposed]`
+## Why move `[confirmed]`
 
-Inngest re-runs the whole function body at every step boundary. Of the 14 rules in [inngest.md](../.agents/rules/inngest.md), 8 exist only for that model; on Temporal, workflow code replays deterministically and an activity runs once per attempt. The other reasons, second-class self-hosting and flow control cogmo owns, are in [decisions.md](decisions.md) → Orchestration.
+Inngest re-runs the whole function body at every step boundary. Of the 14 rules cogmo wrote for it, 8 existed only for that model; on Temporal, workflow code replays deterministically and an activity runs once per attempt. The other reasons are second-class self-hosting (SSPL, no self-hosted realtime, no dashboard auth, a Redis to run) and flow control cogmo owns and can test.
 
-| Rule in inngest.md | On Temporal |
+| Inngest rule | On Temporal |
 |-|-|
 | Count your replays; side effects in `step.run` fire live and are suppressed on replay; step results come back with sorted keys; never gate the bare body on state your own steps mutate; the continuation after a parallel group; step ids from model output; the `ToolSpec.durable` policy; bare-body wall-clocks | Retired |
 | A memoized result is a contract with runs in flight | `patched()`, and additive argument schemas ([Versioning](#versioning)) |
 | Non-determinism upstream of a step | Enforced by the sandbox and the Replayer, not by review |
-| A step boundary abandons the function | Workflows unwind: `finally` runs ([The step model](#the-step-model-proposed)) |
+| A step boundary abandons the function | Workflows unwind: `finally` runs ([The step model](#the-step-model-confirmed)) |
 | Expensive work goes in a step; `durable` is not exactly-once (idempotency keys); no broad catch | Unchanged, over activities |
 
 **What it costs:**
@@ -30,21 +30,21 @@ Inngest re-runs the whole function body at every step boundary. Of the 14 rules 
 - per-step latency: 15 ms per activity against Inngest's 2.6 ms, unless a step is a local activity ([Measurements](#measurements));
 - a runtime dependency with a native bridge, `@temporalio/worker`;
 - Node 26, which the SDK's CI runs but its supported list (20, 22, 24) doesn't yet name ([sdk-typescript#2750](https://github.com/temporalio/sdk-typescript/issues/2750)); 1.26 is the floor, since it gives native `Temporal` deterministic workflow time. Each SDK bump re-runs the flow tests on cogmo's Node before it merges;
-- rewriting the replay-test tier and the rule files ([Migration plan](#migration-plan-proposed)).
+- the rewrite of the replay-test tier and the rule files.
 
-## Engine choice `[proposed]`
+## Engine choice `[confirmed]`
 
 | Engine | Licence, gating | Fit | Verdict |
 |-|-|-|-|
-| **Temporal** | MIT, nothing gated | Signals, updates, queries, `signalWithStart`, Schedules, child workflows, continue-as-new, `patched()`; a history replayer. No event bus, debounce or per-key limits: the flow layer builds them. Workflow code runs in a deterministic sandbox, so all I/O moves into activities. | **Target** |
+| **Temporal** | MIT, nothing gated | Signals, updates, queries, `signalWithStart`, Schedules, child workflows, continue-as-new, `patched()`; a history replayer. No event bus, debounce or per-key limits: the flow layer builds them. Workflow code runs in a deterministic sandbox, so all I/O moves into activities. | **Chosen** |
 | Hatchet | MIT | Its durable tasks may only sleep, wait for events or spawn children ([durable tasks](https://docs.hatchet.run/v1/durable-tasks)), so every LLM and tool call becomes a child task with a queue hop, and nothing enforces their determinism. No debounce, no event-based cancel. | Out on the execution model |
 | DBOS | Library MIT | No event-triggered functions. Conductor, its recovery and dashboard layer, needs a paid key in production ([licence](https://dbos.dev/conductor-license)). | Out on gating |
 | Restate | BSL | No built-in cron. | Out on licence |
 | Absurd | Apache-2.0 | A SQL file and a thin SDK: no concurrency, debounce or throttle. | Too thin |
 
-## What cogmo uses from Inngest
+## What cogmo used of Inngest
 
-About 40 `createFunction` call sites. Paths are under `apps/server/src/`, and line numbers are of the Inngest code the train starts from.
+The requirements the flow layer was built to: about 40 `createFunction` call sites. Paths and line numbers are of the Inngest code the train started from, under `apps/server/src/`.
 
 | Feature | Users |
 |-|-|
@@ -60,7 +60,7 @@ About 40 `createFunction` call sites. Paths are under `apps/server/src/`, and li
 | System event | `inngest/function.failed`, for worker-death reconciliation |
 | Not used | Throttle, rate limit, priority, singleton |
 
-## Where state lives `[proposed]`
+## Where state lives `[confirmed]`
 
 [state-machines.md](../.agents/rules/state-machines.md) assumes a unit's state is a Postgres row. The flow layer's units (lane, debounce window, fan-out) hold theirs in Temporal workflow history. The rule maps as follows:
 
@@ -80,7 +80,7 @@ Unions in workflow code are matched with ts-pattern's `.exhaustive()`: ts-patter
 
 ## The flow layer `[confirmed]`
 
-Inngest's declarative flow control gives one line for a single writer per key, queued runs that hold no worker slot, queues that span functions, and short runs that fit event decoupling. Its costs are a fixed menu whose semantics the vendor owns, engine-internal state nothing can query, and lock-in; cogmo's tests cover a function's config and its handler, and nothing tests that the engine debounces or serializes. The flow layer keeps the declarative surface and builds it from Temporal primitives cogmo owns and can test. It lives in `src/temporal/flow/`.
+A function declares its flow control: one line gives a single writer per key, queued runs that hold no worker slot, queues that span functions, and short runs that fit event decoupling. The flow layer builds that surface, which Inngest offered as a fixed menu, from Temporal primitives, so cogmo owns its semantics, can query its state and can test it. It lives in `src/temporal/flow/`.
 
 No native feature gives a per-key FIFO queue whose slot is held for a whole run, or a restartable debounce. Temporal's own per-key serialization pattern, the `mutex` sample in `samples-typescript`, is the lane's shape: a workflow per resource id, reached by `signalWithStart`, that serves requests in order and continues as new when the server suggests it.
 
@@ -114,13 +114,13 @@ defineFunction({
 | `concurrency` | A [lane](#lane) workflow per key, id `lane:<scope>:<value>`. The scope is the function id unless functions share a lane by naming one scope (`conversation-turn`); functions sharing a lane declare the same limit, checked at boot. A limit with no key is one lane for the function. |
 | `debounce` | A [debounce window](#debounce-window) workflow per key |
 | `idempotency` | The run's workflow id is `<functionId>:<key>`, started with `REJECT_DUPLICATE`. The key function receives the event, so it can include the event's name. |
-| `cancelOn` with `idempotency`: a one-shot waiter | `cancelOn.key`, a function over the cancelling event's data, names the value the idempotency key does. The dispatcher cancels the run id when the event arrives; the run never restarts (`pipeline/gate-waiter.ts:51-52`, `transport/boundary/waiter.ts:38-39`). |
+| `cancelOn` with `idempotency`: a one-shot waiter | `cancelOn.key`, a function over the cancelling event's data, names the value the idempotency key does. The dispatcher cancels the run id when the event arrives; the run never restarts (`pipeline-gate-waiter`, `boundary-waiter`). |
 | `cancelOn` with `debounce`: a restartable timer | The event sends the function's window a `cancel` signal. `idle-timer` is `debounce: { key: conversationId, order: messageId, periodMs: idleTimeoutMs }` on `response/ready`, cancelled by `inbound/arrived`. |
 | none of these | The run's workflow id is `<functionId>:<event id>`, started with `REJECT_DUPLICATE` |
-| `cron` alone | A Temporal Schedule `cron:<functionId>` that starts the function's workflow directly with overlap policy `SKIP`; the server suffixes the started run's workflow id with the scheduled time. The run's trigger id, which its emits derive from, is `cron:<functionId>:<scheduled time, ISO 8601 with milliseconds>`, read from the `TemporalScheduledStartTime` search attribute. `SKIP` is the single flight, so the global limits on today's cron functions need no lane. |
-| `cron` with a `trigger` | Both paths enqueue into the function's one unkeyed lane; a tick due while the previous tick workflow is still handing its event over is skipped (`SKIP`). The Schedule starts `cronTickWorkflow`, which hands the lane a `flow/cron.tick` event whose id is the tick's trigger id. The tick's job id is `<functionId>:#cron:<scheduled time>`, a namespace no trigger key reaches, since a key starting with `#` is hashed; the declared trigger's job is named by the function's idempotency key, or else the event's id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts:32-33`). |
+| `cron` alone | A Temporal Schedule `cron:<functionId>` that starts the function's workflow directly with overlap policy `SKIP`; the server suffixes the started run's workflow id with the scheduled time. The run's trigger id, which its emits derive from, is `cron:<functionId>:<scheduled time, ISO 8601 with milliseconds>`, read from the `TemporalScheduledStartTime` search attribute. `SKIP` is the single flight, so a cron function needs no lane. |
+| `cron` with a `trigger` | Both paths enqueue into the function's one unkeyed lane; a tick due while the previous tick workflow is still handing its event over is skipped (`SKIP`). The Schedule starts `cronTickWorkflow`, which hands the lane a `flow/cron.tick` event whose id is the tick's trigger id. The tick's job id is `<functionId>:#cron:<scheduled time>`, a namespace no trigger key reaches, since a key starting with `#` is hashed; the declared trigger's job is named by the function's idempotency key, or else the event's id. The model-catalog refresh is the one user (`agent/model-catalog/refresh-function.ts`). |
 
-`defineFunction` rejects, at boot, `cancelOn` in any other combination: alone, or with `concurrency`. A cancel can't reach a job queued in a lane, and a restart by workflow id lets a stale trigger destroy a newer run. `idle-timer` has `cancelOn` and `concurrency` today (`agent/idle-timer.ts:18-19`) and becomes a window.
+`defineFunction` rejects, at boot, `cancelOn` in any other combination: alone, or with `concurrency`. A cancel can't reach a job queued in a lane, and a restart by workflow id lets a stale trigger destroy a newer run. `idle-timer`, which needs a cancel, is therefore a window.
 
 Boot reconciles Schedules with the function registry: it creates the missing, updates the changed and deletes those no function declares. A declaration may start its Schedule paused.
 
@@ -173,7 +173,7 @@ Illegal: two open runs for one key and a job running twice. The server's workflo
 | A backlog, or a storm of signals, while a long job runs | `open`, queue and history growing | The lane continues as new only while its input serializes to at most 1.5 MB, since an oversized input fails the workflow task (`PAYLOADS_TOO_LARGE`); otherwise it keeps draining in its current history and continues once the queue fits. `laneAlarm` (an error log and the `cogmo.flow.lane_alarms` counter) fires at the backlog threshold and when a continue-as-new is skipped; an alarm out of attempts is logged and the lane carries on. |
 | 10,000 signals in one run | `open`, enqueues refused | Residual: the server refuses enqueues until the lane continues as new; `emit` retries through it, an edge's direct emit doesn't ([Event fan-out](#event-fan-out)). |
 | The history limit (50 MB or 51,200 events) | Terminated | Residual: the queue is lost, as when an operator terminates the lane. |
-| An enqueue races the lane's completion or its continue-as-new | `open`, or a new run | The server fails the workflow task with `UNHANDLED_COMMAND` while a signal is buffered and hands the signal to a new task. The buffered-signal test in [Testing](#testing-proposed) pins it. |
+| An enqueue races the lane's completion or its continue-as-new | `open`, or a new run | The server fails the workflow task with `UNHANDLED_COMMAND` while a signal is buffered and hands the signal to a new task. The buffered-signal test in [Testing](#testing-confirmed) pins it. |
 | The lane is terminated by an operator | The queue lost; the running child terminated with it; nothing reported | Operator action only. The lane's reporting path dies with it, so domain rows are the backstop: the turn's `turns` row stays `open` with its rows `claimed` until the reconciler fails it `abandoned` ([turn-batching.md → The reconciler](turn-batching.md#the-reconciler-confirmed)), and the sweepers find the rest. |
 
 Queued jobs are entries in the lane's state and hold no worker slot.
@@ -241,7 +241,7 @@ Every event has an id from durable state where a row exists; a request edge with
 | Emitter | Event id |
 |-|-|
 | An edge announcing a committed row | The row: `inbound-arrived-<inboundMessageId>` |
-| A workflow | `<trigger event id>:<functionId>:<emit name>`, or a row id where one exists (`fire:<inboundId>`; `[proposed]` owed with the fire's claim instead, [scheduling.md → Admission](scheduling.md#admission)). A cron run's trigger id is `cron:<functionId>:<scheduled time>` (`cron` alone, in [Surface](#surface)). |
+| A workflow | `<trigger event id>:<functionId>:<emit name>`, or a row id where one exists. A cron run's trigger id is `cron:<functionId>:<scheduled time>` (`cron` alone, in [Surface](#surface)). |
 | A debounce hand-off | The window's newest event id |
 | A run an orderless window named | `<run id>:<emit name>` |
 | A lane's failure report | `failed:<jobId>@<childRunId>`, or `failed:<jobId>` for a child that never started |
@@ -279,7 +279,7 @@ A workflow emits through the `emit` activity, since a workflow can't start arbit
 | Two emits of one event id | One run per function | Every id derives from the event. |
 | Redelivery after the namespace's retention period | A second run | Residual: a closed workflow blocks its id only while the server retains it, so retention is the idempotency window. Set it no shorter than the longest redelivery horizon; domain keys (`scheduled_tasks.idempotency_key`, `skill_runs.idempotency_key`) are unaffected. |
 
-`waitForEvent` has one user, whose wait is bounded at 30 seconds and whose timeout proceeds anyway. It becomes a bounded poll: a loop of a read activity and a workflow sleep.
+No workflow waits on an event. A stage waits for its origin turn's reply by a bounded poll, a loop of a read activity and a workflow sleep ([stage-workflow.md](stage-workflow.md)).
 
 ### Versioning
 
@@ -294,39 +294,31 @@ Cogmo is one process, so a deploy replays every open workflow on the new code; w
 
 | Behaviour | Inngest | Flow layer |
 |-|-|-|
-| Debounce granularity | 1 s minimum; cogmo's sub-second debounce state machine has a cancel-listener race | Any period, sub-second included ([transport/debounce.md](transport/debounce.md)). |
+| Debounce granularity | 1 s minimum; a sub-second debounce needs a state machine of cancelled timers, with a race | Any period, sub-second included ([transport/debounce.md](transport/debounce.md)). |
 | Order within a key | Not promised | FIFO by arrival at the server |
-| What a concurrency slot holds | An executing step; a sleeping run frees it, and a retried step can run between a younger run's steps (`inngest/concurrency.ts:13-17`) | A whole run, sleeps and retries included |
+| What a concurrency slot holds | An executing step; a sleeping run frees it, and a retried step can run between a younger run's steps | A whole run, sleeps and retries included |
 | `cancelOn` | Any function; a second trigger queues another run | A one-shot waiter, or a debounce window that order protects from stale triggers and cancels |
 | Idempotency window | 24 h | The namespace's retention ([Event fan-out](#event-fan-out)) |
 | Fan-out | Atomic in the event bus | Not atomic; idempotent by id |
 | Worker death | Fails the run; `onFailure` may not fire | The workflow waits: an activity times out and retries when a worker returns |
-| A failed run | `onFailure`, and `inngest/function.failed` | The lane's `flow/function.failed` event. Every function with an `onFailure` or a reconciler today is laned; each worker-death reconciler is deleted in the slice that moves the functions it watches. The event fires for every laned function's failure, so a consumer narrows it with `where` before its run starts: `coding-task-run-failed` ([coding-delegation.md → The lane's report](coding-delegation.md#the-lanes-report)). |
+| A failed run | `onFailure`, and `inngest/function.failed` | The lane's `flow/function.failed` event. The event fires for every laned function's failure, so a consumer narrows it with `where` before its run starts: `coding-task-run-failed` ([coding-delegation.md → The lane's report](coding-delegation.md#the-lanes-report)). |
 
-## The step model `[proposed]`
+## The step model `[confirmed]`
 
-`Durable.run(id, closure)` (`inngest/durable.ts:126`) memoizes a closure that captures whatever the function body built. Temporal has no equivalent: workflow code is sandboxed and deterministic, and I/O runs in **activities**, named functions registered on the worker that take serializable arguments.
+Workflow code is sandboxed and deterministic, and I/O runs in **activities**, named functions registered on the worker that take serializable arguments.
 
-- **An activity is a use case with its deps bound at boot:** `createScheduledTaskFireActivities(deps)` returns `{ admitScheduledFire: (args) => admitScheduledFire(deps, args) }`. A use case that plans one step moves unchanged.
-- **A use case that plans several steps splits:** each step body stays a use-case file and becomes an activity, and the planning becomes workflow code in the owning domain module (`src/agent/scheduling/scheduled-task-fire.workflow.ts`). `src/temporal/` holds the client, the worker, the flow layer, the event definitions and one bundle entry that re-exports every workflow, as `src/inngest/` holds infrastructure today.
-- **The `Durable` port is replaced** by one typed activities interface per domain module, reached through `proxyActivities`. `sendEvent` becomes the `emit` activity, `sleep` the workflow's `sleep`. The compile-time check that a result survives JSON (`inngest/durable.ts:91`) moves to those interfaces.
+- **An activity is a use case with its deps bound at boot:** `createScheduledTaskFireActivities(deps)` returns `{ admitScheduledFire: (args) => admitScheduledFire(deps, args) }`.
+- **Work of several steps splits:** each step is a use-case file and an activity, and the planning is workflow code in the owning domain module (`src/agent/scheduling/scheduled-task-fire.workflow.ts`). `src/temporal/` holds the client, the worker, the flow layer, the event definitions and one bundle entry that re-exports every workflow.
+- **A module has one typed activities interface**, reached through `proxyActivities`. A workflow emits through the `emit` activity and waits with the workflow's `sleep`.
 - **Workflow files import only** `@temporalio/workflow`, `@temporalio/common`, types, and pure modules. `node:crypto`, pino and the stores can't enter the sandbox; a unit test that bundles the workflows fails on a violation. Workflow logging uses `@temporalio/workflow`'s `log`.
-
-All 179 non-test step call sites, classified:
-
-| Class | Sites | What it needs |
-|-|-|-|
-| **A. Mechanical** | 91 | Worker deps plus serializable inputs: the turn's admit, record, load, compact and persist bodies; most coding plan, execute and verify transitions and teardowns (29 sites, which need the worker's filesystem); observer loads and persists; pipeline run transitions; crons, tickers, reapers, sweepers |
-| **B. Per-run state rebuilt in the activity** | 50 | The body closes over something the bare body built, which the activity rebuilds from ids and reads: a logger (6); the `LlmProvider`, through `resolveProvider(model)`; the scoped `Service`; the `DeliveryHandle`; the live tool catalog (`agent/handle-message/freeze-turn-inputs.ts:118`); the voice bundle; tool handlers bound to the live registry; coding container closures; class instances with private state (the askpass lease, the pre-submit hand-back); output through closure mutation (`agent/coding/allocate-task-worktree.ts:72-78`) |
-| **C. Engine semantics** | 38 | 31 event emits relying on bus dedup or triggers, covered by the dispatcher; 6 cancellable sleeps and waits, covered by `cancelOn` and workflow timers; and `llm-iter<N>`, covered below |
 
 Rules every activity follows:
 
-- **Idempotent on durable state.** An activity runs at least once: a crash after its commit and before Temporal records the result re-runs it. The keyed-insert shape and its three constraints in [inngest.md](../.agents/rules/inngest.md) carry over unchanged.
+- **Idempotent on durable state.** An activity runs at least once: a crash after its commit and before Temporal records the result re-runs it. The keyed-insert shape and its three constraints are in [store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts).
 - **Ids in, verdicts out.** Arguments and results live in history, in the clear, under a 2 MB payload limit. Content stays in Postgres and object storage.
-- **No secrets in arguments or results.** A credential the bare body loads today, such as the GitHub PAT, is loaded inside the activity that uses it ([scheduling.md](scheduling.md) → Don't return secrets through `step.run`).
+- **No secrets in arguments or results.** A credential, such as the GitHub PAT, is loaded inside the activity that uses it ([scheduling.md → No secrets in activity results](scheduling.md#no-secrets-in-activity-results-confirmed)).
 - **Timeouts are explicit, and don't stop work.** Every activity sets `startToCloseTimeout`. One that streams or runs for minutes sets `heartbeatTimeout` and heartbeats on a timer, and aborts its work when the heartbeat reports cancellation.
-- **I/O in `catch` and `finally` is an activity.** A workflow unwinds, where an Inngest function is abandoned at a boundary. The coding orchestrators clean up outside steps (`agent/coding/orchestrator.ts:285-296`, `:575-584`); that cleanup becomes activities inside `CancellationScope.nonCancellable`, so a cancelled workflow still runs it.
+- **I/O in `catch` and `finally` is an activity.** A workflow unwinds, so cleanup is activities inside `CancellationScope.nonCancellable`, and a cancelled workflow still runs it.
 
 ### Errors
 
@@ -341,30 +333,20 @@ Use cases keep returning `Result`. It converts once, in the wrapper that registe
 
 **A failure an activity throws carries no text of its own.** History records a failure's message, stack and cause chain, and a thrown error can carry content: a failed statement's message lists its bound parameters. An activity interceptor on the worker (`scrubActivityFailures`, `src/temporal/scrub-failures.ts`) logs the class, codes and stack frames of each throw out of an activity's execution (`loggableError`, `src/util/loggable-error.ts`), with the workflow, run and activity ids and none of the error's text, and rethrows a failure that holds only an `ApplicationFailure`'s type (also its message), retry flags and details, or, for an untyped throw, its class name as the type and a generic message, retryable. The type and details pass unchanged, so they must be content-free: kinds, ids, counts and statuses. Once the activity's cancellation has fired, a `CancelledFailure` it throws (the signal's reason among them) is rethrown as a `CancelledFailure`, and an abort error (the SDK's `isAbortError`) as an `AbortError`, each with a generic message, so the worker reports the cancellation, pause or reset it would have; any other throw fails as itself. The Observer's heartbeating steps report an untyped throw after their cancellation as a `CancelledFailure` themselves (`heartbeatingStep`, `agent/evolution/observer-function.ts`), since a model call or a statement cut off by the abort throws as itself. Every throw but an asynchronous completion is logged this way at warn or above. A failure the SDK raises outside the interceptor, an argument that fails to decode before it runs or a result that fails to encode after the activity returns, is outside it, and quotes only the malformed value. A typed error's details reach history as `resultActivity` sets them, so its error unions hold kinds, ids and counts: a refresh's text is logged where the activity returns it, and a contract error's schema issues, which can quote the data they reject, reach neither history nor the log. A workflow's own failures carry only its state and arguments, which hold ids and verdicts. A failure converter with `encodeCommonAttributes` moves the message into a payload a codec could encrypt, but it stays in history, and the converter runs where the activity's ids aren't known.
 
-A workflow that handles an activity failure reads `ActivityFailure.cause.type` and parses `details` with Zod; it catches only where the conversion target is the designed failure channel, as [inngest.md](../.agents/rules/inngest.md) requires of `step.run`. A cancellation is never swallowed.
+A workflow that handles an activity failure reads `ActivityFailure.cause.type` and parses `details` with Zod; it catches only where the conversion target is the designed failure channel ([temporal.md](../.agents/rules/temporal.md#errors)). A cancellation is never swallowed.
 
-Attempts belong to each workflow's `proxyActivities`: a ported function's `retries: n` becomes `maximumAttempts: n + 1`, and one that declares none has Inngest's default of 4 retries (`DefaultRetryCount`, server v1.53.0) and takes 5. Every activity sets its attempts: Temporal's default is unlimited, which only `emit`, `startRun` and the turn's exit writes `failTurnAndArm` and `interruptTurn` keep, on purpose ([turn-workflow.md → Activities](turn-workflow.md#activities)). A tool handler's failure is non-retryable.
+Attempts belong to each workflow's `proxyActivities`, and every activity sets them: Temporal's default is unlimited, which only `emit`, `startRun` and the turn's exit writes `failTurnAndArm` and `interruptTurn` keep, on purpose ([turn-workflow.md → Activities](turn-workflow.md#activities)). A tool handler's failure is non-retryable.
 
 ## handle-message on Temporal `[confirmed]`
 
 The loop holds, across iterations, the provider, budgets, counters, an opened transcript with a head-hash chain hashed with `node:crypto`, and `DeliveryHandle`s in process-local adapter maps; it reads the profile, the live tool catalog and the voice bundle outside any step. Workflow code can do none of that, and the messages can't ride in history. So the turn's state moves to Postgres, one row per turn, frozen inputs, iteration and tool call, and every activity rebuilds what it needs from them by id. The design, with its tables, state machines, activities, pauses, delivery, interrupt and failure modes, is [turn-workflow.md](turn-workflow.md).
 
-## Inngest-specific contracts `[proposed]`
+## Testing `[confirmed]`
 
-What the Inngest functions relied on and no section above replaces:
-
-| Contract | On Temporal |
-|-|-|
-| The durability map's bare-body rows, which run on every invocation | Each read moves into the activity that uses it. |
-| `step-not-found` when a deploy adds a step to a run that planned a parallel group | Gone: nothing looks a step up by name. |
-| State serialization: binary fields in `ContentBlock` must be strings before a step returns them | Content reaches Postgres, not history, so the JSONB rules apply instead. |
-
-## Testing `[proposed]`
-
-| Tier | Today | On Temporal |
+| Tier | On Inngest | On Temporal |
 |-|-|-|
 | Unit, use cases | Fake `Durable` | An activity's use case is a plain function over fake deps. No orchestration fake. |
-| Workflows and flow control | `@inngest/test` with memoized `steps:`; for flow control, path selection, config shape and the handler (`agent/debounce.test.ts`), with nothing running the engine's debounce or concurrency | Integration tier: the workflows, with mocked or real activities, and the flow layer's lanes, windows, cancels and Schedules run against the server in real time, with short periods (a 300 ms debounce). Slice 1 amends [testing.md](../.agents/rules/testing.md) to say so. |
+| Workflows and flow control | `@inngest/test` with memoized `steps:`; for flow control, path selection, config shape and the handler (`agent/debounce.test.ts`), with nothing running the engine's debounce or concurrency | Integration tier: the workflows, with mocked or real activities, and the flow layer's lanes, windows, cancels and Schedules run against the server in real time, with short periods (a 300 ms debounce). |
 | Replay safety | One test per memoized step | `Worker.runReplayHistories` runs recorded histories against the current workflow code and fails on a non-determinism error. One history per workflow and per flow-layer mechanism is committed and re-recorded when a change is deliberate. Replay tests run in the unit tier on Node 26, in a file of their own: the replayer installs a promise hook on the host process and never removes it ([sdk-typescript#2521](https://github.com/temporalio/sdk-typescript/issues/2521)). |
 | Integration | An Inngest dev server per worker slot | One `temporalio/temporal` dev-server container from `dev/containers.ts` (`server start-dev --headless`, one `--namespace` per worker slot), reached through the app's own `connectTemporal`, and a task queue per file; `@temporalio/testing` isn't a dependency. The dev server's visibility store rejects `ORDER BY`, so tests don't list workflows in order. |
 
@@ -380,26 +362,25 @@ The time-skipping test server isn't used: it is a separate Java binary, unsuppor
 | Server | `temporalio/server`, one container running every service role, configured from the environment (`DB=postgres12`, `POSTGRES_SEEDS`, …). It refuses to start without a dynamic config file, read from `DYNAMIC_CONFIG_FILE_PATH` (default `/etc/temporal/config/dynamicconfig/docker.yaml`). |
 | Postgres | Two databases, `temporal` and `temporal_visibility`, on the instance cogmo already uses. Upstream documents v12 and later, its CI runs 13 and its sample 16; 18 rests on the spike alone ([Measurements](#measurements)) `[research]`. `temporalio/admin-tools` creates and migrates them: `temporal-sql-tool create-database`, `setup-schema -v 0.0`, `update-schema -d …/postgresql/v12/{temporal,visibility}/versioned`. A server upgrade re-runs `update-schema` first. `temporalio/auto-setup` is deprecated and not used. |
 | Namespace | One per deployment, created with `temporal operator namespace create`: Schedule, lane, window and run ids are namespace-wide, and the Schedule reconcile deletes every `cron:` Schedule the registry doesn't declare. Retention 720 h ([Event fan-out](#event-fan-out)). |
-| Redis | Not needed |
-| Network | The frontend's gRPC port is reachable by cogmo only, as Inngest and Hindsight are today (deploy.md → Securing internal services). |
+| Network | The frontend's gRPC port is reachable by cogmo only, as Hindsight's API is (deploy.md → Securing internal services). |
 | Authentication | Mutual TLS, recommended: the frontend requires a client certificate from a CA kept to cogmo's certificate and the server's own (`TEMPORAL_TLS_REQUIRE_CLIENT_AUTH`, `TEMPORAL_TLS_CLIENT1_CA_CERT`), and cogmo presents one (`TEMPORAL_TLS_CERT_FILE`, `TEMPORAL_TLS_KEY_FILE`, `src/temporal/tls.ts`). Plain network isolation stays allowed. No authorizer: any holder of an admitted certificate has the whole server. |
 | UI | Optional and off by default. `temporalio/ui` supports OAuth SSO (`TEMPORAL_AUTH_ENABLED`); without it, it stays on a private network. It stays on 2.56.x while the server is 1.32: 2.57 and later need an API version 1.32 doesn't support. |
-| Worker | In the cogmo process, started by `serve` after bootstrap and before the web UI and the Inngest endpoint; `serve` owns the shutdown signals, and a worker failure ends it non-zero after the teardown ([infrastructure.md](infrastructure.md#shutdown-confirmed) → Shutdown). Still one process and one image. |
+| Worker | In the cogmo process, started by `serve` after bootstrap and before the web UI; `serve` owns the shutdown signals, and a worker failure ends it non-zero after the teardown ([infrastructure.md](infrastructure.md#shutdown-confirmed) → Shutdown). Still one process and one image. |
 
 ## Migration plan `[proposed]`
 
 ### On the train
 
-- **A slice moves its functions wholesale.** The PR that adds a function's Temporal version deletes its Inngest version. Functions sharing a concurrency key move together: the two engines' limits don't see each other.
+- **A slice moves its functions wholesale.** The PR that adds a function's Temporal version deletes its Inngest version. Functions sharing a concurrency key move together: the two engines' limits don't see each other. An event that triggers or cancels a Temporal function carries a stable id, added to its emitters in the slice that moves its first consumer ([Event fan-out](#event-fan-out)).
 - **Train commits are for tests only.** A build between two of them hands nothing over: work Inngest admitted for a consumer a later commit moves is stranded. Only `main` before the train merges and the finished major are deployed.
-- **The engines run side by side only between train commits.** One publisher sends every event to Inngest, as today, and the events a Temporal function concerns to the dispatcher as well, and each engine runs what it hosts; a workflow's `emit` activity sends through it too. A batch with no event a Temporal function concerns goes to Inngest alone; any other batch needs a non-empty id on every event, and its routed events pass the dispatcher's schema check, before either engine is sent anything. A one-shot CLI command connects to Temporal only for such a batch. Inside an Inngest function the publisher call sits in a step. An event that triggers or cancels a Temporal function carries a stable id, from durable state where a row exists, else minted once per intent ([Event fan-out](#event-fan-out)), added to its emitters in the slice that moves its first consumer.
-- **`Durable.sendEvent` is that step**: `fromStepTools` takes the publisher, and `sendEvent` runs `publisher.send` in a step under its id. Every emit from an Inngest function reaches Inngest, and the dispatcher too when a Temporal function concerns the event, so a slice that moves a consumer re-routes none of its emitters; it still gives them ids. A bare `step.sendEvent` reaches Inngest only, and no function calls it.
 - **A slice adds the boot re-arm of what it moves** ([Cutover](#cutover-proposed)).
 - **The Daytona backend and its `git-remote` transport leave before slice 5**, in the same major ([sandbox.md](sandbox.md#operator-upgrade-confirmed) → Daytona Removal). Slice 5 ports the coding orchestrators without the transport's steps; verify's `provision-askpass` stays. Run-branch cleanup (`coding-cleanup-run-branch`) and the two run-branch sweeps go with the transport; no release shipped them as workflows, so none stays registered.
 
+The slices name three classes of step call site: **A**, mechanical, needing only the worker's deps and serializable inputs (91 sites); **B**, closing over per-run state the activity rebuilds from ids (50); **C**, relying on engine semantics the flow layer covers (38).
+
 | Slice | Content |
 |-|-|
-| 1 | `src/temporal/`: client, the worker `serve` starts, the flow layer with its tests, the publisher, the container factory, deployment docs, and the image-size cost in [Measurements](#measurements). A Temporal rule file in `.agents/rules/` with its AGENTS.md section and `CLAUDE.md` import, an amendment to state-machines.md for workflow-internal units ([Where state lives](#where-state-lives-proposed)), the testing.md amendment, and a Temporal section in the reviewer's checklist. No function moves. |
+| 1 | `src/temporal/`: client, the worker `serve` starts, the flow layer with its tests, the publisher, the container factory, deployment docs, and the image-size cost in [Measurements](#measurements). A Temporal rule file in `.agents/rules/` with its AGENTS.md section and `CLAUDE.md` import, an amendment to state-machines.md for workflow-internal units ([Where state lives](#where-state-lives-confirmed)), the testing.md amendment, and a Temporal section in the reviewer's checklist. No function moves. |
 | 2 | Class-A leaves, each in its own PR with the functions that share its trigger: the crons, tickers, reapers and sweepers; `idle-timer`; the boundary waiter and janitor with `boundary-prompt-edit`, Telegram's boundary function rebuilt over the transport's channel action port (`design/transport/adapters.md` → Channel actions, which lands with the boundary slice); the coding leaf functions; the model-catalog refresh; then `scheduled-task-fire`, after the tickers. Telegram's other per-channel functions each move as an action of that port: the pipeline gate and coding progress with the slice that moves their trigger; the coding failure notice as `coding-failure-notice`, one function for every channel, on `coding/task/failure-notice`; the deploy outcome as `skill-deploy-outcome`, on `skills/deploy/outcome`, which carries the conversation and the deploy's id, while the auto-register's activity posts a rejection itself. Last, before slice 3 and in a PR of its own: the cutover runner (`orchestration_cutovers` and the re-arm) with the idle re-arm, and the operator's cutover steps (backup, stop order, restore) in [deploy.md](../deploy.md). `direct-inbound` is not ported: slice 7 replaces it with an HTTP edge, since Direct clients are external and only cogmo reaches Temporal's frontend. |
 | 3 | The debounce router, with the inbound re-arm. The sub-second debounce state machine and its events are deleted. Tests that post `inbound/arrived` straight to Inngest's event API (`smoke.e2e`, and the `learning-loop`, `pipeline`, `pipeline.mcp`, `prompt-caching` and `skill-authoring` integration files) move to the publisher. |
 | 4 | The Observer; the keyed cooldown write, so a write retried after its commit doesn't advance the cooldown twice; the skills cron fire; the pipeline gate resolver and gate waiter, which share `pipeline/gate.pending`, with Telegram's gate prompt as a channel action and the gate re-arm. `learning-loop.integration.test.ts`'s direct `conversation/idle` post and `pipeline-run.integration.test.ts`'s `pipeline/gate.resolved` sends move to the publisher. |
@@ -517,8 +498,6 @@ Per step, sequential steps inside one run:
 | Temporal activity | 15 / 32 |
 | Temporal local activity | 0.8 / 1.0 |
 
-Inngest's figure matches the "~2ms per step" in [decisions.md](decisions.md) → Orchestration.
-
 Across workflows, p50:
 
 | Path | Temporal | Inngest |
@@ -540,7 +519,7 @@ Image: the worker's native bridge and SDK grow cogmo's image from 991 to 1,074 M
 
 ## Open questions and residuals
 
-- **Durable edge emits.** [owed-events.md](owed-events.md) `[proposed]`: the edge records the event in its row's transaction, and a relay publishes it. Its decision rule says when an emit uses that, the `emit` activity, a reconcile from Postgres, or catch-and-log.
+- **Durable edge emits.** [owed-events.md](owed-events.md): the edge records the event in its row's transaction, and a relay publishes it. Its decision rule says when an emit uses that, the `emit` activity, a reconcile from Postgres, or catch-and-log.
 - **Pausing the provider.** `auth` and `billing` are account-wide, so pausing the provider across conversations fits them better than pausing each turn that meets them.
 - **One trace per turn.** The worker opens a span per activity attempt (`src/temporal/trace-activities.ts`), so a turn's traces are joined by `temporalWorkflowId`. One trace across the turn needs the workflow half of `@temporalio/interceptors-opentelemetry-v2`, which is not used: it puts every turn of a lane in the lane's trace, since the lane starts them as children; it samples every workflow's trace whatever `OTEL_TRACES_SAMPLER` says; its exporter copies the workflow's whole info onto each span; and it adds a header to every activity in history.
 - **A second worker.** Stream handles and the coding worktrees pin activities to one process. More than one worker needs a task queue per process.

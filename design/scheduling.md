@@ -1,218 +1,37 @@
 # Scheduling & Orchestration
 
-## Decision: Inngest (Self-Hosted) `[confirmed]`
+## Decision: Temporal (Self-Hosted) `[confirmed]`
 
-Event-driven durable execution platform. Handles queues, scheduling, durable workflows, human-in-the-loop, and observability in one tool.
+Background work and every turn run on Temporal, in one namespace on a self-hosted server. A flow layer cogmo owns (`src/temporal/flow/`) adds declarative triggers, per-key concurrency, debounce, cancellation and cron on top. This doc covers when work runs and how agents schedule their own. The engine choice, the flow layer and the step model are in [orchestration-temporal.md](orchestration-temporal.md); what a crash costs a turn is in [crash-recovery.md](crash-recovery.md).
 
-| Attribute | Detail |
-|-|-|
-| Package | `inngest` (npm SDK) |
-| Server | `inngest-cli` (single Go binary, self-hosted) |
-| License | SDK: Apache 2.0, Server: SSPL (fine for personal use) |
-| Architecture | Event-driven — send events, functions trigger. Connect mode uses persistent WebSocket (no inbound ports needed) |
-| Durability | Each `step.run()` checkpoints. Crash between steps → resume from last completed step |
-| Dependencies | PostgreSQL + Redis (or SQLite + in-memory for dev) |
-| Performance | Connect + Checkpointing: ~2ms per step transition |
-| Dashboard | Built-in observability UI with step-level traces |
+## Patterns `[confirmed]`
 
-## Why Inngest
+A function is a `defineFunction` declaration in the module that owns its work, a workflow in `<name>.workflow.ts` beside it, and activities that are use cases with their deps bound at boot ([temporal.md](../.agents/rules/temporal.md)).
 
-Inngest is purpose-built for durable, event-driven workflows. It provides everything an agent runtime needs in a single tool:
-
-| Feature | What Inngest provides |
-|-|-|
-| Durable execution | Each `step.run()` checkpoints — crash between steps resumes from last completed step |
-| Event-driven | Core design — send events, functions trigger automatically |
-| Human-in-the-loop | `step.waitForEvent()` suspends with zero resources while waiting |
-| Observability | Built-in dashboard with step-level traces |
-| AI features | `step.ai.infer()`, AgentKit for multi-agent |
-| Cron/scheduling | Native cron triggers on any function |
-| Queues/concurrency | Built-in concurrency control and rate limiting |
-
-## Core Patterns `[proposed]`
-
-### Message handling (event-driven pipeline)
-
-```typescript
-const handleMessage = inngest.createFunction(
-  { id: "handle-message", triggers: [{ event: "inbound/ready" }] },
-  async ({ event, step }) => {
-    const context = await step.run("load-context", () =>
-      loadConversation(event.data.conversationId)
-    );
-
-    const memories = await step.run("recall-memories", () =>
-      hindsight.recall(event.data.text)
-    );
-
-    // Agentic loop — each Claude call is a durable step
-    let messages = context.messages;
-    let i = 0;
-    while (true) {
-      const response = await step.run(`claude-${i}`, () =>
-        claude.messages.create({ model: "claude-sonnet-4-20250514", messages, tools })
-      );
-
-      if (response.stop_reason === "end_turn") {
-        await step.run("respond", () => sendToUser(response));
-        break;
-      }
-
-      const results = await step.run(`tools-${i}`, () =>
-        executeTools(response.content)
-      );
-      messages.push(...results);
-      i++;
-    }
-
-    await step.run("save", () => saveConversation(messages));
-  }
-);
-```
-
-### Scheduled jobs (cron)
-
-```typescript
-const morningBriefing = inngest.createFunction(
-  { id: "morning-briefing", triggers: [{ cron: "30 7 * * *" }] },
-  async ({ step }) => {
-    const summary = await step.run("generate", () => generateBriefing());
-    await step.run("send", () => sendToTelegram(summary));
-  }
-);
-```
-
-### Post-conversation extraction (delayed)
-
-```typescript
-const extractMemories = inngest.createFunction(
-  { id: "extract-memories", triggers: [{ event: "conversation/idle" }] },
-  async ({ event, step }) => {
-    // Wait 5 min after idle detected (debounce)
-    await step.sleep("wait-for-silence", "5m");
-
-    const transcript = await step.run("load", () =>
-      loadMessages(event.data.conversationId)
-    );
-
-    const facts = await step.run("extract", () =>
-      extractFacts(transcript)
-    );
-
-    await step.run("retain", () => retainAll(facts));
-  }
-);
-```
-
-### Human-in-the-loop (approval)
-
-```typescript
-const reviewSkill = inngest.createFunction(
-  { id: "review-skill", triggers: [{ event: "skill/created" }] },
-  async ({ event, step }) => {
-    await step.run("notify", () =>
-      sendToTelegram(`New skill: ${event.data.name}. Approve?`)
-    );
-
-    const approval = await step.waitForEvent("skill/reviewed", {
-      match: "data.skillId",
-      timeout: "24h",
-    });
-
-    if (approval?.data.approved) {
-      await step.run("activate", () => activateSkill(event.data.skillId));
-    }
-  }
-);
-```
-
-### Long-running Claude Code tasks (async)
-
-```typescript
-const codingTask = inngest.createFunction(
-  { id: "coding-task", triggers: [{ event: "coding-task/requested" }] },
-  async ({ event, step }) => {
-    await step.run("prepare", () =>
-      createWorktree(event.data.branch)
-    );
-
-    await step.run("spawn", () =>
-      spawnClaudeSession(event.data.prompt, event.data.worktreePath)
-    );
-
-    // Claude session runs independently — wait for completion event
-    const result = await step.waitForEvent("coding-task/completed", {
-      match: "data.taskId",
-      timeout: "2h",
-    });
-
-    if (result?.data.success) {
-      await step.run("review", () => reviewDiff(event.data.branch));
-    }
-
-    await step.run("cleanup", () => cleanupWorktree(event.data.branch));
-  }
-);
-```
+| Work | Shape | Example |
+|-|-|-|
+| React to an event | `trigger`; the run's id derives from the event's, so a redelivery starts nothing | `skill-deploy-outcome` |
+| One at a time per key, in order | `concurrency: { key, limit: 1 }`, a lane; functions that share one name a `scope` | `handle-message` and `pipeline-stage-runner`, on `conversation-turn` |
+| Act once a burst settles | `debounce` with a period and a ceiling | `debounce-router`; `idle-timer`, cancelled by `inbound/arrived` |
+| Wait for a person | A workflow that sleeps until the deadline, with `cancelOn` the answer's event; the answer itself is a row | `pipeline-gate-waiter`, `boundary-waiter` |
+| Run on a clock | `cron`, a Temporal Schedule with overlap `SKIP` | `sandbox-reaper`, `skill-runs-sweeper` |
+| React to a run that failed | `trigger: "flow/function.failed"` with a `where` naming the functions it concerns | `report-turn-failure` |
 
 ### Fan-out cron (per-item retry lanes) `[confirmed]`
 
-For crons that touch N independent items (sweep N repos, reconcile N user accounts), fan out via `Durable.sendEvent` (an emit step through the publisher) to a per-item handler instead of a serial loop. Each per-item run gets its own retry budget and lane in the dashboard, and per-item failures don't block siblings.
+A cron that touches N independent items emits one event per item instead of looping: each item's run has its own retry budget, and one item's failure doesn't block the others. An event a database write owes is recorded in that write's transaction and published by the relay ([owed-events.md](owed-events.md)). The scheduled-task ticker ([Agent Self-Scheduling](#agent-self-scheduling-proposed)) owes one `agent/scheduled-task.fire` per due task, id `${taskId}:${scheduledFor}`, and each fire runs on a lane of one per task, so a failed admission retries alone.
 
-```typescript
-// Cron emits one event per repo
-const sweepCron = inngest.createFunction(
-  { id: "sweep-cron", retries: 2, triggers: [{ cron: "0 4 * * 0" }] },
-  async ({ step }) => {
-    const repos = await step.run("list-repos", () => listRepos());
-    if (repos.length === 0) return { repos: 0 };
-    await fromStepTools(step, publisher).sendEvent("fan-out",
-      repos.map((r) => sweepRepoEvent.create({ repoId: r.id })));
-    return { repos: repos.length };
-  },
-);
+### No secrets in activity results `[confirmed]`
 
-// Per-repo handler with its own concurrency cap + default retries
-const perRepo = inngest.createFunction(
-  { id: "sweep-repo", concurrency: { limit: 2 }, triggers: [sweepRepoEvent] },
-  async ({ event, step }) => {
-    // ... per-repo work, each item in its own step.run ...
-  },
-);
-```
-
-Concrete example, on Temporal ([orchestration-temporal.md](orchestration-temporal.md)): the scheduled-task ticker ([Agent Self-Scheduling](#agent-self-scheduling-proposed)) owes one `agent/scheduled-task.fire` per due task, id `${taskId}:${scheduledFor}`, and each fire runs on a lane of one per task, so a failed admission retries alone.
-
-### Don't return secrets through `step.run` `[confirmed]`
-
-Inngest persists every `step.run` return value into its internal state store (necessary for replay-correctness). A step body that decrypts a secret and returns it leaks the plaintext into Inngest's database and logs.
-
-Pattern: load secrets **outside** `step.run`. Either at function-load time (top-level await), or inline before the step that consumes them. Inside step bodies you can decrypt + use a secret freely — just don't return it.
-
-```typescript
-// ❌ leaks the PAT into Inngest state
-const identity = await step.run("load-identity", () =>
-  resolveGitHubIdentity(secretsStore, name));
-
-// ✓ uses the PAT but doesn't return it
-const identity = await resolveGitHubIdentity(secretsStore, name);  // outside step.run
-const sessionState = await step.run("create-container", async () => {
-  const session = await sandbox.create({
-    worktree: { ..., auth: { username: "x-access-token", password: identity.pat } },
-  });
-  return session.state;  // sessionState carries no PAT
-});
-```
-
-The inline DB read is itself idempotent (a secret decrypt has no side effects), so re-running it on replay is safe even though it's not checkpointed. A verdict that gates the body belongs in a step: a secret deleted mid-run would change the next replay's path. Temporal records activity arguments and results in workflow history in the clear, so the same rule holds there: `src/agent/coding/auto-register-skill.ts` and verify's activities (`loadRepoIdentity`, `src/agent/coding/repo-identity.ts`) take the task's id and resolve the identity inside the activity.
+Temporal records activity arguments and results in workflow history in the clear, so neither carries a secret. An activity takes ids, resolves the credential inside its body, uses it and returns a verdict: `src/agent/coding/auto-register-skill.ts` and verify's activities (`loadRepoIdentity`, `src/agent/coding/repo-identity.ts`) take the task's id and resolve the identity themselves.
 
 ## Agent Self-Scheduling `[proposed]`
 
-One primitive — `scheduled_tasks` — covers both agent-authored reminders ("remind me to take meds at 9am every day") and user/wizard-authored recurring jobs (morning briefing, ingestion polling). Morning briefings, calendar/email polling, and "every weekday at 9am check X" are all instances of the same primitive, not special-cased Inngest cron functions.
+One primitive — `scheduled_tasks` — covers both agent-authored reminders ("remind me to take meds at 9am every day") and user/wizard-authored recurring jobs (morning briefing, ingestion polling). Morning briefings, calendar/email polling, and "every weekday at 9am check X" are all instances of the same primitive, not cron functions of their own.
 
-### Why not a runtime `inngest.createFunction`
+### Why not a Temporal Schedule per task
 
-Inngest cron triggers are declared statically on `createFunction` and registered at SDK boot. There is no SDK call, REST endpoint, or `step.cron` primitive for adding/removing cron triggers at runtime; Inngest's REST API exposes run reads, not function CRUD. Open issues (`inngest/inngest` #3219, #2631) confirm cron handling is still a moving target. So dynamic schedules must live in our DB and be dispatched by a static ticker, not in Inngest's function registry.
+A Schedule can be created at runtime, but it would hold the task's state outside Postgres: the task list, its cap, the fire's lateness and its supersession would each need a second system kept in step with the row. Boot also deletes every `cron:` Schedule that no function declares ([orchestration-temporal.md → Surface](orchestration-temporal.md#surface)). So tasks are rows, and one static Schedule runs the ticker that dispatches them.
 
 ### Pattern: DB-backed registry + 1-min ticker + fan-out
 
@@ -276,9 +95,9 @@ export async function scheduledTaskFireWorkflow(event) {
 }
 ```
 
-Why not pure per-row `step.sleepUntil`: it works for one-offs but is awkward for recurring tasks (each task needs a self-restarting workflow; edit/delete require cancellation tokens via `step.waitForEvent`). Why not `pg_cron`: SQL-only, can't re-enter the agent loop, requires superuser. Why not `pg_boss` / `BullMQ`: adding a second queue duplicates the durability we already get from Inngest.
+Why not a sleeping workflow per row: a recurring task needs a self-restarting workflow, and every edit or delete has to signal it. Why not `pg_cron`: SQL-only, can't re-enter the agent loop, requires superuser. Why not `pg_boss` / `BullMQ`: a second queue duplicates the durability Temporal gives.
 
-The fan-out shape is the documented "Fan-out cron" pattern above — per-row failures don't block siblings, each fire gets its own retry budget and dashboard lane.
+The fan-out shape is the "Fan-out cron" pattern above: per-row failures don't block siblings, and each fire gets its own retry budget.
 
 ### One-offs
 
@@ -496,20 +315,6 @@ ChatGPT Tasks (Jan 2025), Hermes Agent's `cron_create`, AnythingLLM scheduled ag
 
 Schedulers separate three choices for a late run. Coalescing: Quartz's default for a cron trigger fires once, now; Airflow's `catchup` is off by default and runs the most recent interval; APScheduler coalesces by default (3.x `coalesce`, 4.x `CoalescePolicy.latest`); a systemd timer with `Persistent=true` activates once. A deadline: Kubernetes `startingDeadlineSeconds` is unset by default; APScheduler's `misfire_grace_time` is one second in 3.x and `None` in 4.x; Temporal's catchup window is one year. Overlap is a third, separate setting (Kubernetes `concurrencyPolicy`, Temporal's overlap policy). Coalescing with a configurable grace is the common shape; a cutoff at the next occurrence is Cogmo's own default.
 
-## Connection Modes `[confirmed]`
-
-| Mode | How | Latency | Use when |
-|-|-|-|-|
-| **Connect (WebSocket)** | App dials out to Inngest server, persistent bidirectional | ~10-50ms/step | Self-hosted, long-running process (our case) |
-| **Connect + Checkpointing** | WebSocket + local step execution, async persistence | ~2ms/step | Default for us |
-| **HTTP serve** | Inngest calls your HTTP endpoints per step | 100-500ms/step | Serverless platforms |
-
-We use Connect + Checkpointing. No inbound ports needed.
-
 ## Why Not Other Options `[confirmed]`
 
-See `decisions.md` for the full eliminated options table. Key points:
-- **BullMQ:** No durable execution, no events, no HITL. Building durability on top is a known trap.
-- **Temporal:** not eliminated. It is the decided replacement for Inngest, shipping in the next major release ([orchestration-temporal.md](orchestration-temporal.md)).
-- **DBOS Transact:** Library approach (no extra service), MIT, PostgreSQL-only, with queues, a debouncer and cron. No event-triggered functions, and its Conductor recovery layer needs a paid key in production.
-- **Restate:** Clean API, light binary, but no cron/scheduling. Would need a separate scheduler.
+[orchestration-temporal.md → Engine choice](orchestration-temporal.md#engine-choice-confirmed) compares the engines, and [decisions.md](decisions.md) lists what was eliminated and why.

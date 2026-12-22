@@ -5,16 +5,14 @@ re-runs its code from the start against the recorded history. A different
 command, or a different order, fails the workflow task, and the server retries
 it indefinitely: the workflow, and every job queued behind it, stalls until a
 deploy fixes it. Activities run once per attempt and at least once overall.
-The plan is [design/orchestration-temporal.md](../../design/orchestration-temporal.md).
-No function is left on Inngest; [inngest.md](inngest.md) holds the replay
-model its rules below refer to.
+The design is [design/orchestration-temporal.md](../../design/orchestration-temporal.md).
 
 ## Where code lives
 
 - **A domain workflow is `<name>.workflow.ts` in the module that owns its
   work**, beside the use cases it calls, re-exported from
   `src/temporal/workflows.ts`: the worker registers only what that entry
-  exports. `src/temporal/` holds infrastructure only, as `src/inngest/` does.
+  exports. `src/temporal/` holds infrastructure only.
 - **An activity is a use case with its deps bound at boot:**
   `createXActivities(deps)` returns `{ name: (args) => useCase(deps, args) }`,
   and the workflow reaches it through `proxyActivities<XActivities>()` over an
@@ -32,9 +30,11 @@ model its rules below refer to.
   `src/temporal/bundle.test.ts` bundles the production entry and fails on a
   violation.
 - **No I/O, in `catch` and `finally` too:** every read and write is an
-  activity, since a workflow unwinds where an Inngest function is abandoned.
-  Cleanup runs as activities inside `CancellationScope.nonCancellable`, so a
-  cancelled workflow still releases what it holds. Log through the SDK's `log`.
+  activity. So is anything expensive, billable or non-deterministic, an LLM
+  call above all. An activity's body may stream to a channel or post a banner:
+  only its result is recorded. Cleanup runs as activities inside
+  `CancellationScope.nonCancellable`, so a cancelled workflow still releases
+  what it holds. Log through the SDK's `log`.
 - **Time and randomness come from the sandbox**, where `Date`, `Math.random`,
   `uuid4()`, `sleep` and `condition`'s timeout are deterministic. A value the
   code branches on (a period, a limit) is an argument, never read mid-history:
@@ -44,10 +44,9 @@ model its rules below refer to.
 ## Activities
 
 - **Idempotent on durable state.** A crash after the commit and before
-  Temporal records the result re-runs the activity. The keyed-insert shape and
-  the three constraints on its key in [inngest.md](inngest.md) apply
-  unchanged, with the workflow id and a position in workflow state as
-  coordinates.
+  Temporal records the result re-runs the activity. A write that isn't
+  idempotent by itself is a keyed insert
+  ([store-pattern.md](store-pattern.md) → Keyed inserts).
 - **Ids in, verdicts out, no secrets.** Arguments and results are stored in
   history in the clear, each payload under the server's 2 MB limit. Content
   and credentials stay in Postgres, object storage and the secrets store; the
@@ -55,7 +54,7 @@ model its rules below refer to.
   memory content, names, addresses and anything else a user wrote or that
   describes them. History records workflow and activity arguments, activity
   results, signal payloads, failure messages and details, and so every event
-  that triggers a Temporal function or that a workflow emits. Workflow state
+  that triggers a function or that a workflow emits. Workflow state
   is rebuilt from that history, and a query hands what its handler returns
   to any client of the namespace, so neither holds any. A label the user
   chose (a skill's name, a compartment, a profile class) passes as its row's
@@ -69,8 +68,8 @@ model its rules below refer to.
   `CancellationScope.nonCancellable`, is one transaction whose every
   outcome, a turn already terminal included, is a value, and opens with `SET
   LOCAL lock_timeout` and `statement_timeout` as per-statement safeguards
-  (design/turn-workflow.md → Activities). A function ported from Inngest keeps its budget, `retries: n` as
-  `maximumAttempts: n + 1` and none declared as 5.
+  (design/turn-workflow.md → Activities). An activity whose repeat could
+  duplicate an effect no key dedups takes 1.
 - **Long work heartbeats.** An activity that streams or runs for minutes sets
   `heartbeatTimeout`, calls `heartbeat()` (`@temporalio/activity`) on a timer
   and aborts on `cancellationSignal()`, except teardown work run only inside
@@ -113,8 +112,9 @@ model its rules below refer to.
   failure once the attempts are out.
 - **A workflow reads a failure with `readActivityFailure(error, Schema)`**
   (`src/temporal/activity-failure.ts`): the error union the schema parses, or
-  `{ kind: "internal" }`, for an exhaustive match. It catches only where that is the designed failure channel,
-  as [inngest.md](inngest.md) requires of `step.run`.
+  `{ kind: "internal" }`, for an exhaustive match. It catches only
+  where the value it maps to is the designed failure channel for everything
+  the activity can throw; any other broad catch swallows the failure.
 - **An activity's error union holds kinds, ids, counts and statuses only.**
   The worker's activity interceptor (`src/temporal/scrub-failures.ts`) logs
   the class, codes and stack frames of what an activity's execution threw,
@@ -202,12 +202,11 @@ model its rules below refer to.
 - **Retention is the idempotency window.** `REJECT_DUPLICATE` blocks a closed
   id only while the namespace retains it; dedup past that is a domain key.
 - **An edge or an activity emits through the publisher, a workflow through
-  the `emit` activity.** `createDualPublisher` (`src/temporal/publisher.ts`)
-  refuses an event a Temporal function concerns without a non-empty id;
-  inside an Inngest function its call sits in a step. Outside the flow layer's
-  own failure report, the one emit through the dispatcher alone is the boot's
-  cutover re-arm (`src/agent/cutover/`), so that it wakes no Inngest listener
-  of the event.
+  the `emit` activity.** `createPublisher` (`src/temporal/publisher.ts`)
+  drops an event no function concerns and refuses any other without a
+  non-empty id. An emit whose loss a retry can't repair is recorded in the
+  committing transaction instead
+  ([owed-events.md](../../design/owed-events.md) → Decision rule).
 
 ## Functions
 
@@ -219,16 +218,3 @@ model its rules below refer to.
 - **A cancellable function decides from domain state when it fires.** Cancels
   and starts are separate, retried operations, so the ordered cancel is an
   optimization and the fire-time check is the source of truth.
-
-## On the train
-
-- **A function lives on one engine.** The PR that adds its Temporal version
-  deletes its Inngest version, and functions sharing a concurrency key move
-  together: the engines' limits don't see each other.
-- **An Inngest function emits through `Durable.sendEvent`**, a step whose body
-  sends through the publisher, so a Temporal consumer sees every emit. A bare
-  `step.sendEvent` reaches Inngest only.
-- **The slice that moves an event's first Temporal consumer gives every
-  emitter of that event an id**, and every other event in a batch it travels
-  in, and adds the boot re-arm of what it moves. The publisher refuses a batch with a
-  missing id inside the emit step, a non-retriable failure of the function.

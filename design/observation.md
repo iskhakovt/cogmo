@@ -42,7 +42,7 @@ No other code inserts messages: `TranscriptStore.insertMessage` and `insertMessa
 - `pipeline` gives a `pipeline` turn;
 - a missing inbound row gives `chat`. Rows go missing in fixtures, before inbound buffering, and when `TransportStore.removeChannel` (`src/transport/store/index.ts`) or `cogmo setup` reset (`src/setup/reset.ts`) deletes a channel's sessions with their inbounds, which are all `user` inbounds.
 
-**Answered.** A turn is answered when at least one assistant row carries its cursor. `persist-new-messages` writes all of a turn's assistant rows in one transaction, so a turn becomes answered atomically. The only rows that can join an answered turn later are duplicate replies (edge case 3), from history before PR 0 or before `turns` (Late replies): `completeTurn` writes a turn's reply once ([turn-batching.md](turn-batching.md)).
+**Answered.** A turn is answered when at least one assistant row carries its cursor. `persistTurn` writes all of a turn's assistant rows in one transaction, so a turn becomes answered atomically. The only rows that can join an answered turn later are duplicate replies (edge case 3), from history before PR 0 or before `turns` (Late replies): `completeTurn` writes a turn's reply once ([turn-batching.md](turn-batching.md)).
 
 **Batch range.** A turn admitted under [turn-batching.md](turn-batching.md) names its rows in its `turns` row, and a row is in at most one completed turn, so its words reach one answered turn. A failed chat turn's user row is no unit of its own: its rows return to `pending`, and the turn that later answers them observes the words ([turn-batching.md → What reads the turn](turn-batching.md#what-reads-the-turn)). The range below applies to `handle-message` turn rows that predate `turns`: `messages.first_inbound_message_id` is the batch's first inbound and the cursor its last, so `[first_inbound_message_id, last_inbound_message_id]` holds the inbounds that turn re-read. Nothing writes the column for a turn with a `turns` row; it is NULL on every other row (assistant, tool and harness rows, pipeline stage prompts) and on turn rows written before PR 0.
 
@@ -107,7 +107,7 @@ Pipeline stage turns need neither: admission never claims `pipeline` inbounds (`
 5. **Continuation prompt and volume nudge.** They belong to the turn and are not rendered. A continuation prompt never becomes a turn row: `isTurnRowContent` rejects it.
 6. **Cooldown reply.** Writes no `messages` row, so it is no turn.
 7. **Summaries.** `conversation_summaries` rows are context, never turns. A summary whose `through_message_id` falls inside a turn doesn't split it.
-8. **Turn in flight at discovery.** If the turn row has committed but `persist-new-messages` hasn't, the turn is unanswered and last, so it is not discovered. Discovery is an anti-join, not a cursor, so the next fire finds it however late its transaction commits.
+8. **Turn in flight at discovery.** If the turn row has committed but `persistTurn` hasn't, the turn is unanswered and last, so it is not discovered. Discovery is an anti-join, not a cursor, so the next fire finds it however late its transaction commits.
 9. **Mixed profiles in one conversation.** Each turn is observed under its own profile. A fire may resolve several extraction models.
 10. **Deletion.** No code deletes conversations or messages. `messages.conversation_id` has no `ON DELETE` action, and `turn_observations.conversation_id` follows it. A future delete path removes a conversation's observation rows with its messages.
 
@@ -188,7 +188,7 @@ stateDiagram-v2
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
-| — | `pending` / `skipped` | `discoverTurns` | `INSERT … ON CONFLICT (conversation_id, turn_cursor, phase) DO UPDATE SET updated_at = turn_observations.updated_at RETURNING (xmax = 0)`, the no-op-SET shape from [inngest.md](../.agents/rules/inngest.md) | Row, `attempts = 0` |
+| — | `pending` / `skipped` | `discoverTurns` | `INSERT … ON CONFLICT (conversation_id, turn_cursor, phase) DO UPDATE SET updated_at = turn_observations.updated_at RETURNING (xmax = 0)`, the no-op-SET shape from [store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts) | Row, `attempts = 0` |
 | `skipped` (`unanswered`) | `pending`, or `skipped` (`superseded`, or `not_user_speech` for a non-chat corrections row) | `discoverTurns` | `WHERE id = ANY($1) AND status = 'skipped' AND skip_reason = 'unanswered'`, for turns now answered. The target follows the disposition table, as at insert; a turn covered by an unanswered last turn stays `unanswered` until a later fire. | `status`, `skip_reason` |
 | `pending` | `held` | `extractTurn` (memories) | `WHERE id = $1 AND status = 'pending'` | — |
 | `extracted` | `held_extracted` | `retainTurnMemories` | `WHERE id = $1 AND status = 'extracted'` | — (extraction kept) |
@@ -338,7 +338,7 @@ type AttemptOutcome =
   | { readonly kind: "stale" };                                 // the row moved since `seen`
 
 // What an extract or apply step returns; the workflow branches only on it.
-// Zod-parsed on every invocation, like a durable tool's memo.
+// Zod-parsed on every read.
 type StepResult<T> =
   | { readonly kind: "ok"; readonly value: T }
   | { readonly kind: "err"; readonly error: ObservationFailure };
@@ -1054,7 +1054,7 @@ Each PR is shippable and reviewable on its own. Migration numbers shift if other
    - `0081_turn_observations`, generated, with the corrections backfill inline: the enums, the table, `steering_rules.contradicted_in_turn_id`;
    - `turn_observations` in [data-model.md](data-model.md)'s table index, pointing here.
 
-   Tests: the premise (two fires over one transcript reinforce once), Failure Modes rows a, b, e, e″, f and h as tests, (b) and (h) as replay tests with `@inngest/test` `steps:`, the classification matrix, the migration's backfill, and the learning-loop cassette re-recorded.
+   Tests: the premise (two fires over one transcript reinforce once), Failure Modes rows a, b, e, e″, f and h as tests, (b) and (h) as lost-result tests, the classification matrix, the migration's backfill, and the learning-loop cassette re-recorded.
 
    1b. **The rest of the corrections phase**: `ConversationObservation`, `superseded` and `unanswered`; separate extract, apply and attempt steps; `PhasePause` and `callExtractionModel`; the turn's profile and channel types; the context budget; the `observer/backlog` trigger, follow-ups, chain and daily budgets (`EvolutionEventStore.countTurnCallsSince`); `turns.corrections` in the audit row, `/learned`, `/reflect` and the web table; `follow_up` added to the `evolution_trigger` pgEnum and `EvolutionTriggerSchema`, and the corrections variant of `extraction`, with a CHECK that exempts the corrections rows applied before it, in a generated migration; the memories variant keeps parsing 2a's rows. Tests: each remaining Failure Modes row that applies to corrections as a replay test, each `TurnFailure` and `PhasePause` to its transition, `/reflect`'s throw, and a concurrent-apply test on the real driver.
 2. **Memories by turn**, as [Slice 2a](#slice-2a) specifies, ahead of 1b:
