@@ -8,7 +8,7 @@ import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
 import { runUntraced } from "../../util/untraced.js";
-import { hostAllowed } from "../http-destination.js";
+import { type Destination, destinationAllowed } from "../http-destination.js";
 import {
   credentialOfAuthorization,
   type EgressSubject,
@@ -17,10 +17,10 @@ import {
 import { currentExchange, type EgressExchange } from "./exchange.js";
 import { listenOnSocket } from "./listen.js";
 import {
+  destinationOfAuthority,
   type EgressAdmission,
   type EgressTarget,
   egressTarget,
-  hostOfAuthority,
 } from "./policy.js";
 import {
   EGRESS_REASON_HEADER,
@@ -120,7 +120,8 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     return true;
   };
 
-  const judge = async (request: IncomingMessage, host: string | null): Promise<Verdict> => {
+  /** `tunnel` is where a `CONNECT` leads; a plain request's destination is the policy's to judge. */
+  const judge = async (request: IncomingMessage, tunnel: Destination | null): Promise<Verdict> => {
     const [authorization, ...others] = headerValues(request, "proxy-authorization");
     const credential =
       authorization === undefined || others.length > 0
@@ -141,7 +142,7 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
       }))
       .with({ kind: "revoked" }, () => ({ kind: "refuse", reason: "credential_revoked", subject }))
       .with({ kind: "admitted" }, ({ allow }) => {
-        if (host !== null && !hostAllowed(host, allow)) {
+        if (tunnel !== null && !destinationAllowed(tunnel, allow, "web")) {
           return { kind: "refuse", reason: "host_not_allowed", subject };
         }
         const socket = connectionUnder(request.socket);
@@ -155,8 +156,8 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
   };
 
   /** `judge`, with a failure to decide refused. */
-  const judged = (request: IncomingMessage, host: string | null): Promise<Verdict> =>
-    judge(request, host).catch((e: unknown) => {
+  const judged = (request: IncomingMessage, tunnel: Destination | null): Promise<Verdict> =>
+    judge(request, tunnel).catch((e: unknown) => {
       log.error({ err: loggableError(e) }, "egress admission failed; refusing the request");
       return { kind: "refuse", reason: "unavailable", subject: null };
     });
@@ -223,16 +224,21 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
   replaceListeners<[IncomingMessage, Duplex, Buffer]>(http, "connect", (inner, ...args) => {
     const [request, socket] = args;
     const authority = request.url ?? "";
-    const host = hostOfAuthority(authority);
+    // A tunnel is for TLS, whose default port mockttp takes too.
+    const destination = destinationOfAuthority(authority, 443);
     socket.on("error", () => socket.destroy());
     if (used.has(socket) || tunnelOf(socket) !== undefined) {
       drop(socket);
       return;
     }
-    void judged(request, host ?? "").then((verdict) =>
+    void judged(request, destination ?? NOWHERE).then((verdict) =>
       match(verdict)
         .with({ kind: "refuse" }, (refusal) =>
-          refuse(socket, refusal, { method: "CONNECT", origin: host ?? "", path: "" }),
+          refuse(socket, refusal, {
+            method: "CONNECT",
+            origin: destination === null ? "" : authority,
+            path: "",
+          }),
         )
         .with({ kind: "pass" }, ({ subject }) => {
           const connection = connectionUnder(socket);
@@ -325,6 +331,9 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
 }
 
 const TLS_HANDSHAKE = 0x16;
+
+/** The destination of a `CONNECT` that names none, which no allowlist admits. */
+const NOWHERE: Destination = { host: "", port: 0 };
 
 /** Cuts the connection under `socket`; a body under way stays without the end its framing gives it (`framed`). */
 function drop(socket: Duplex): void {

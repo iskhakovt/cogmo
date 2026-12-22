@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { portOf } from "../http-destination.js";
 import {
   decideEgress,
+  destinationOfAuthority,
   type EgressAdmission,
   type EgressRequest,
-  hostOfAuthority,
 } from "./policy.js";
 
 const subject = { class: "run", runId: "0190a5f0-0000-7000-8000-000000000001" } as const;
@@ -11,18 +12,18 @@ const admitted: EgressAdmission = {
   kind: "admitted",
   subject,
   shadow: false,
-  allow: ["api.test", "*.zone.test", "xn--bcher-kva.test"],
+  allow: ["api.test", "*.zone.test", "xn--bcher-kva.test", "ported.test:8443"],
 };
 const CAP = 100;
 
 function request(over: Partial<EgressRequest> = {}): EgressRequest {
   const url = over.url ?? "https://api.test/a";
-  const { hostname, host } = new URL(url, "https://api.test");
+  const parsed = new URL(url, "https://api.test");
   return {
     method: "GET",
     url,
-    destinationHost: hostname,
-    headers: [["Host", host]],
+    destination: { host: parsed.hostname, port: portOf(parsed) },
+    headers: [["Host", parsed.host]],
     heldBodyBytes: 0,
     ...over,
   };
@@ -33,11 +34,11 @@ const decide = (over: Partial<EgressRequest> = {}, admission: EgressAdmission = 
 
 describe("decideEgress", () => {
   it("forwards to an allowed host, and records no query", () => {
-    expect(decide({ url: "https://api.test:8443/a/b?token=x#frag" })).toEqual({
+    expect(decide({ url: "https://ported.test:8443/a/b?token=x#frag" })).toEqual({
       kind: "forward",
       subject,
-      target: { method: "GET", origin: "https://api.test:8443", path: "/a/b" },
-      url: "https://api.test:8443/a/b?token=x",
+      target: { method: "GET", origin: "https://ported.test:8443", path: "/a/b" },
+      url: "https://ported.test:8443/a/b?token=x",
     });
   });
 
@@ -52,7 +53,7 @@ describe("decideEgress", () => {
     expect(
       decide({
         url: "https://API.test./",
-        destinationHost: "api.TEST.",
+        destination: { host: "api.TEST.", port: 443 },
         headers: [["host", "Api.test:443"]],
       }),
     ).toMatchObject({ kind: "forward", url: "https://api.test/" });
@@ -64,7 +65,20 @@ describe("decideEgress", () => {
   it.each([
     ["a host off the allowlist", { url: "https://other.test/" }],
     ["a wildcard's apex", { url: "https://zone.test/" }],
-    ["a tunnel to another destination", { destinationHost: "10.0.0.1" }],
+    ["a tunnel to another destination", { destination: { host: "10.0.0.1", port: 443 } }],
+    ["a port no entry names", { url: "https://api.test:8443/" }],
+    ["a port no entry names, over http", { url: "http://a.zone.test:22/" }],
+    ["443 on an entry with another port", { url: "https://ported.test/" }],
+    ["a tunnel to another port", { destination: { host: "api.test", port: 22 } }],
+    [
+      "an allowed url in a tunnel to a refused port",
+      { url: "https://ported.test:8443/", destination: { host: "ported.test", port: 443 } },
+    ],
+    ["a Host with another port", { headers: [["Host", "api.test:80"]] as const }],
+    [
+      "a Host without the url's port",
+      { url: "https://ported.test:8443/", headers: [["Host", "ported.test"]] as const },
+    ],
     ["a Host that names another", { headers: [["Host", "other.test"]] as const }],
     ["a Host that names nothing", { headers: [["Host", "a b"]] as const }],
     [
@@ -78,6 +92,14 @@ describe("decideEgress", () => {
     ],
   ])("denies %s", (_name, over) => {
     expect(decide(over)).toMatchObject({ kind: "refuse", reason: "host_not_allowed" });
+  });
+
+  it.each([
+    ["https on 80", "https://api.test:80/"],
+    ["http on 443", "http://api.test:443/"],
+    ["http on its default port", "http://a.zone.test/"],
+  ])("forwards %s to a host listed without a port", (_name, url) => {
+    expect(decide({ url })).toMatchObject({ kind: "forward", url });
   });
 
   it.each(["ftp://api.test/", "/relative", "ws://api.test/"])("refuses %s", (url) => {
@@ -130,15 +152,18 @@ describe("decideEgress", () => {
   });
 });
 
-describe("hostOfAuthority", () => {
+describe("destinationOfAuthority", () => {
   it.each([
-    ["Api.Test.:443", "api.test"],
-    ["[::1]:443", "::1"],
-    ["api.test", "api.test"],
+    ["Api.Test.:8443", { host: "api.test", port: 8443 }],
+    ["[::1]:443", { host: "::1", port: 443 }],
+    ["api.test", { host: "api.test", port: 80 }],
+    ["api.test:0", null],
+    ["api.test:65536", null],
+    ["api.test:", null],
     ["user@api.test", null],
     ["api.test/x", null],
     ["", null],
-  ])("reads %j as %j", (authority, host) => {
-    expect(hostOfAuthority(authority)).toBe(host);
+  ])("reads %j as %j", (authority, destination) => {
+    expect(destinationOfAuthority(authority, 80)).toEqual(destination);
   });
 });

@@ -207,7 +207,8 @@ const FIELD_NOTES: Readonly<Record<string, string>> = {
   effects: "Every effect the code has, from the list below.",
   secrets: "The names the code reads with `ctx.secrets.get`.",
   dependencies: "Direct dependencies, each pinned exactly.",
-  network: "The hosts `ctx.http` may reach; none when absent.",
+  network:
+    "The hosts `ctx.http` may reach; none when absent. An entry stands for ports 80 and 443; name any other, as in `api.example.com:8443`, which admits that port alone.",
 };
 
 function code(value: string): string {
@@ -329,7 +330,7 @@ export function renderToolchainClaudeMd(): string {
     `- At most ${SKILL_BODY_MAX_LINES} lines and ${SKILL_BODY_MAX_CHARACTERS} characters.`,
     `- ${ENTRYPOINT_RULE}`,
     "- No code built at run time: no `exec`, `eval`, `compile` or `__import__`, no `importlib.import_module`, and no `getattr` on an imported module by a computed name.",
-    "- Each `ctx.memory` and `ctx.files` call's effect declared. A literal URL's host is in `network.allow`, and a literal secret name in `secrets`.",
+    "- Each `ctx.memory` and `ctx.files` call's effect declared. A literal URL's host, on its port, is in `network.allow`, and a literal secret name in `secrets`.",
     "",
     "## test_skill.py",
     "",

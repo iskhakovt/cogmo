@@ -38,7 +38,7 @@ const proxy = await startEgressProxy({
   admit: async (subject) => ({
     kind: "admitted",
     subject,
-    allow: ["upstream.test"],
+    allow: [`upstream.test:${upstream}`],
     shadow: false,
   }),
   gate: { connections: 10, connectionsPerCredential: 5, unauthenticatedMs: 5_000 },

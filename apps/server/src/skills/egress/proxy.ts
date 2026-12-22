@@ -182,7 +182,7 @@ async function judge(
       {
         method: request.method,
         url: request.url,
-        destinationHost: request.destination.hostname,
+        destination: { host: request.destination.hostname, port: request.destination.port },
         headers: request.rawHeaders,
         heldBodyBytes: request.body.buffer.byteLength,
       },

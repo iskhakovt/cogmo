@@ -6,7 +6,7 @@ import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
 import { type CappedBody, readCapped } from "../util/read-capped.js";
 import type { CtxErrorKind, CtxResultOf } from "./ctx-contract.js";
-import { hostAllowed } from "./http-destination.js";
+import { describeNotAllowed, destinationAllowed, hostListed, portOf } from "./http-destination.js";
 
 /**
  * How `ctx.http` reaches the network: straight from the host, or as the
@@ -134,13 +134,14 @@ async function sendDirect(
   // produce a DNS query, and this is the check that bounds where a secret
   // the skill is holding can travel. The address guard below answers a
   // different question — whether a permitted name points somewhere internal.
-  if (!hostAllowed(url.hostname, deps.allow)) {
+  const destination = { host: url.hostname, port: portOf(url) };
+  if (!destinationAllowed(destination, deps.allow, "any")) {
     return err({
       kind: "blocked_destination",
       message:
         deps.allow.length === 0
           ? `http.request refused ${target}: this skill declares no 'network:' block, so it has no network access`
-          : `http.request refused ${target}: '${url.hostname}' is not in this skill's network.allow list`,
+          : `http.request refused ${hostListed(url.hostname, deps.allow) ? url.origin : target}: ${describeNotAllowed(destination, deps.allow)}`,
       auditAs: "not_in_allowlist",
     });
   }
