@@ -16,13 +16,6 @@ export interface Span {
 /** The shortest end of a form, its padding not counted, that is found at a text's start. */
 const MIN_CUT_CHARS = 16;
 
-/** A text with its percent-encoded characters decoded. */
-interface Decoded {
-  text: string;
-  /** Where in the source the character at `index` begins, or the source's end. */
-  sourceAt(index: number): number;
-}
-
 /**
  * Where any of `forms` stands in `source`, in order and apart from each other.
  * Each character may be percent-encoded, however many times over: `%`, any
@@ -33,80 +26,115 @@ interface Decoded {
  */
 export function findWrittenForms(source: string, forms: ReadonlyArray<WrittenForm>): Span[] {
   const end = source.endsWith("…") ? source.length - 1 : source.length;
-  const partial = /%(?:25)*([\da-f]?)$/i.exec(source.slice(0, end));
-  const { text, sourceAt } = decode(source.slice(0, partial?.index ?? end));
-  const mapped = ({ start, end }: Span): Span => ({ start: sourceAt(start), end: sourceAt(end) });
+  const lefts = leftsOfCut(source);
   return forms
-    .flatMap((form) => [
-      ...[...wholeForms(text, form), ...cutAtStart(text, form)].map(mapped),
-      ...cutAtEnd(text, form, partial?.[1]?.toLowerCase()).map((start) => ({
-        start: sourceAt(start),
-        end,
-      })),
-    ])
+    .flatMap((form) => [...cutAtStart(source, lefts, form), ...fromTheirStart(source, end, form)])
     .sort((a, b) => a.start - b.start);
 }
 
-function decode(source: string): Decoded {
-  if (!source.includes("%")) return { text: source, sourceAt: (index) => index };
-  const starts = new Uint32Array(source.length + 1);
-  const parts: string[] = [];
-  let length = 0;
-  let read = 0;
-  const copyUntil = (end: number) => {
-    parts.push(source.slice(read, end));
-    for (; read < end; read += 1) starts[length++] = read;
-  };
-  for (const encoded of source.matchAll(/%(?:25)*([\da-f]{2})/gi)) {
-    copyUntil(encoded.index);
-    parts.push(String.fromCharCode(Number.parseInt(encoded[1] ?? "", 16)));
-    starts[length++] = read;
-    read += encoded[0].length;
-  }
-  copyUntil(source.length);
-  starts[length] = source.length;
-  return { text: parts.join(""), sourceAt: (index) => starts[index] ?? source.length };
-}
-
-function wholeForms(text: string, form: WrittenForm): Span[] {
+/**
+ * The whole forms, and the one cut where the text ends at `end`. It looks from
+ * each place one may begin, and never decodes ahead of it: in `%2` and then a
+ * form, the form's first character reads as the escape's second digit.
+ */
+function fromTheirStart(source: string, end: number, form: WrittenForm): Span[] {
   const spans: Span[] = [];
-  let start = text.indexOf(form.text);
-  while (start !== -1) {
-    const end = paddingEnd(text, start + form.text.length, form);
-    spans.push({ start, end });
-    start = text.indexOf(form.text, end);
+  const [first] = form.text;
+  for (let start = 0; start < end; start += 1) {
+    if (source[start] !== first && source[start] !== "%") continue;
+    const read = readForm(source, start, form.text, 0);
+    if (read.index === form.text.length) {
+      const span = { start, end: paddingEnd(source, read.end, form) };
+      spans.push(span);
+      start = span.end - 1;
+    } else if (read.index >= form.macAt && endsInside(source.slice(read.end, end), read, form)) {
+      spans.push({ start, end });
+      break;
+    }
   }
   return spans;
 }
 
-function paddingEnd(text: string, from: number, { padding }: WrittenForm): number {
-  let end = from;
-  while (end < from + padding && text[end] === "=") end += 1;
-  return end;
+/** How far a text spells a form: up to its character `index`, which would begin at `end`. */
+interface FormRead {
+  index: number;
+  end: number;
 }
 
-/** A form's last characters at the text's start, behind what is left of one cut inside it. */
-function cutAtStart(text: string, form: WrittenForm): Span[] {
-  const shortest = form.text.slice(-MIN_CUT_CHARS);
-  // What is left has no `%`, so it decoded to itself.
-  const lefts = [
+function readForm(source: string, start: number, form: string, from: number): FormRead {
+  let index = from;
+  let end = start;
+  while (index < form.length) {
+    const character = characterAt(source, end);
+    if (character.text !== form[index]) break;
+    index += 1;
+    end = character.end;
+  }
+  return { index, end };
+}
+
+const ESCAPE = /%(?:25)*([\da-f]{2})/iy;
+
+/** The character that begins at `at`, decoded, and where it ends. */
+function characterAt(source: string, at: number): { text: string; end: number } {
+  if (source[at] === "%") {
+    ESCAPE.lastIndex = at;
+    const [, digits] = ESCAPE.exec(source) ?? [];
+    if (digits !== undefined) {
+      return { text: String.fromCharCode(Number.parseInt(digits, 16)), end: ESCAPE.lastIndex };
+    }
+  }
+  return { text: source.charAt(at), end: at + 1 };
+}
+
+/** Whether a text that ends in `rest`, after what `read` read, was cut inside the form. */
+function endsInside(rest: string, { index }: FormRead, form: WrittenForm): boolean {
+  if (rest === "") return index > form.macAt;
+  const partial = /^%(?:25)*([\da-f]?)$/i.exec(rest);
+  if (partial === null) return false;
+  const digit = partial[1]?.toLowerCase() ?? "";
+  if (digit === hexOf(form.text.charCodeAt(index)).charAt(0)) return true;
+  // No digit may begin any character, and a `2` one more `25`.
+  return index > form.macAt && (digit === "" || digit === "2");
+}
+
+/** The padding may be percent-encoded too. */
+function paddingEnd(source: string, from: number, { padding }: WrittenForm): number {
+  return readForm(source, from, "=".repeat(padding), 0).end;
+}
+
+/**
+ * What a cut inside an encoded character can leave of it at the text's start:
+ * nothing, its last digit, or some of its `25`s and both digits.
+ */
+function leftsOfCut(source: string): string[] {
+  return [
     "",
-    text.slice(0, 1),
+    source.slice(0, 1),
     // `(?!25)` leaves one way to read a run of `25`s, so a long one costs no more than its length.
-    /^(?:25)*(?!25)[\da-f]{2}/i.exec(text)?.[0] ?? "",
-    /^5(?:25)*(?!25)[\da-f]{2}/i.exec(text)?.[0] ?? "",
+    /^(?:25)*(?!25)[\da-f]{2}/i.exec(source)?.[0] ?? "",
+    /^5(?:25)*(?!25)[\da-f]{2}/i.exec(source)?.[0] ?? "",
   ];
+}
+
+/** A form's last characters at the text's start, behind what is left of the one cut inside. */
+function cutAtStart(source: string, lefts: ReadonlyArray<string>, form: WrittenForm): Span[] {
+  const last = form.text.length - MIN_CUT_CHARS;
   for (const left of lefts) {
-    const at = text.slice(left.length, left.length + form.text.length).indexOf(shortest);
-    const first = form.text.length - at - MIN_CUT_CHARS;
-    // A whole form is `wholeForms`' to find.
-    if (at === -1 || first < 1) continue;
-    const cut = hexOf(form.text.charCodeAt(first - 1));
-    if (
-      text.startsWith(form.text.slice(first), left.length) &&
-      cut.endsWith(left.slice(-2).toLowerCase())
+    const digits = left.slice(-2).toLowerCase();
+    const next = characterAt(source, left.length).text;
+    if (next === "") continue;
+    // From the second character on: a whole form is `fromTheirStart`'s to find.
+    for (
+      let i = form.text.indexOf(next, 1);
+      i !== -1 && i <= last;
+      i = form.text.indexOf(next, i + 1)
     ) {
-      return [{ start: 0, end: paddingEnd(text, left.length + at + MIN_CUT_CHARS, form) }];
+      if (!hexOf(form.text.charCodeAt(i - 1)).endsWith(digits)) continue;
+      const read = readForm(source, left.length, form.text, i);
+      if (read.index === form.text.length) {
+        return [{ start: 0, end: paddingEnd(source, read.end, form) }];
+      }
     }
   }
   return [];
@@ -114,20 +142,4 @@ function cutAtStart(text: string, form: WrittenForm): Span[] {
 
 function hexOf(code: number): string {
   return code.toString(16).padStart(2, "0");
-}
-
-/**
- * Where a form's first characters begin that end the text. `digit` is the
- * hex digit, or none, that is left of an encoded character cut behind them.
- */
-function cutAtEnd(text: string, form: WrittenForm, digit: string | undefined): number[] {
-  const tail = text.slice(-form.text.length);
-  const at = tail.lastIndexOf(form.text.slice(0, form.macAt));
-  const length = tail.length - at;
-  if (at === -1 || length >= form.text.length || !form.text.startsWith(tail.slice(at))) return [];
-  const isNext = digit === hexOf(form.text.charCodeAt(length)).charAt(0);
-  // No digit may begin any character, and a `2` one more `25`.
-  const mayBeNext = isNext || digit === undefined || digit === "" || digit === "2";
-  const reachesMac = length > form.macAt ? mayBeNext : isNext;
-  return reachesMac ? [text.length - length] : [];
 }
