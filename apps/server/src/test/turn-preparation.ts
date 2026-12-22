@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { count, eq } from "drizzle-orm";
+import { count, eq, inArray } from "drizzle-orm";
 import { ok } from "neverthrow";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -23,6 +23,7 @@ import {
   systemPromptSnapshots,
   turnContexts,
   turnInputs,
+  turns,
 } from "../agent/store/schema.js";
 import type { Turn } from "../agent/store/turns.js";
 import type { StoredContent } from "../agent/stored-content.js";
@@ -178,6 +179,33 @@ export async function admitScheduledTurn(
     ),
   );
   return turn.id;
+}
+
+/**
+ * Make the admitted scheduled turn `turnId` a pipeline turn, which admission
+ * never opens: its own row a stage prompt's, `exempt` and claimed by no turn.
+ */
+export async function makePipelineTurn(db: Database, turnId: string): Promise<void> {
+  const [turn] = await db
+    .update(turns)
+    .set({ batchSource: "pipeline" })
+    .where(eq(turns.id, turnId))
+    .returning({ inboundIds: turns.inboundIds });
+  await db
+    .update(inboundMessages)
+    .set({ source: "pipeline", batchStatus: "exempt", turnId: null })
+    .where(inArray(inboundMessages.id, expectDefined(turn, "turn").inboundIds));
+}
+
+/** An open pipeline turn over one `exempt` prompt row. */
+export async function openPipelineTurn(
+  db: Database,
+  tx: Transactor,
+  conversationId: string,
+): Promise<Extract<Turn, { status: "open" }>> {
+  const turnId = await admitScheduledTurn(db, tx, conversationId, "stage prompt");
+  await makePipelineTurn(db, turnId);
+  return readOpenTurn(tx, turnId);
 }
 
 /** A pending `user` row holding `content`, arrived on `sessionId`; returns its id. */

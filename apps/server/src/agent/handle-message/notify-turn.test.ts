@@ -5,7 +5,7 @@ import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockDeliveryRouter } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { admitScheduledTurn } from "../../test/turn-preparation.js";
+import { admitScheduledTurn, makePipelineTurn } from "../../test/turn-preparation.js";
 import { buildInCooldownReply } from "../cooldown.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { conversations, type TurnFailureKindValue } from "../store/schema.js";
@@ -170,6 +170,17 @@ describe("notifyTurnFailure", () => {
       expect(d.notified).not.toHaveBeenCalled();
     },
   );
+
+  it("sends nothing for a failed pipeline turn", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const turnId = await failedTurn(conversationId, "internal");
+    await makePipelineTurn(db, turnId);
+    const d = deps();
+
+    await notifyTurnFailure(d, { conversationId, turnId });
+
+    expect(d.notified).not.toHaveBeenCalled();
+  });
 
   it("sends nothing for a turn still open", async () => {
     const { conversationId } = await seedConversation(tx);

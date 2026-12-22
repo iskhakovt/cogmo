@@ -21,6 +21,7 @@ import { countServerMismatches } from "../server-mismatches.js";
 import type { AgentStore } from "../store/index.js";
 import type { StoredMessage } from "../stored-content.js";
 import type { TranscriptView } from "../transcript.js";
+import type { RequestClass } from "./request-class.js";
 import { resolveOrFail, type TurnModel } from "./resolve-turn-model.js";
 
 /** The id of the durable step that makes the turn's `count`th token count, from 1. */
@@ -72,6 +73,8 @@ export interface CompactTurnArgs {
   attachmentCutoff: string | null;
   /** The characters this turn adds that no earlier request's usage counted. */
   newContentChars: number;
+  /** The site the summarization's server mismatches count under. */
+  forkSite: RequestClass["forkSite"];
   /** The status banner a summarizing turn shows goes here. */
   delivery: DeliveryHandle;
   turnLogger: Logger;
@@ -246,6 +249,7 @@ function prefixSummarizer(
     | "turnModel"
     | "summarizationModel"
     | "toolDefs"
+    | "forkSite"
     | "delivery"
     | "turnLogger"
     | "storedMessages"
@@ -323,7 +327,7 @@ function prefixSummarizer(
       );
       // Counted in the body, so a replay adds nothing. No later request
       // replays a fork, so it changes no head.
-      countServerMismatches(response.inputTransformations ?? [], "fork");
+      countServerMismatches(response.inputTransformations ?? [], args.forkSite);
       const text = extractSummaryText(response.content);
       if (response.stopReason === "max_tokens") {
         // Logged from the step body so replay suppresses it. In the

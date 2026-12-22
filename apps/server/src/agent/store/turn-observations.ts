@@ -9,10 +9,23 @@ import {
   type ObservationPhaseValue,
   type ObservationSkipReasonValue,
   type ObservationStatusValue,
+  type TurnBatchSourceValue,
   type TurnKindValue,
+  turnBatchSource,
   turnObservations,
   turns,
 } from "./schema.js";
+
+/**
+ * Whether a later turn answers the inbounds of a failed turn of the source
+ * again; a new source takes a side here. A stage's prompt runs once.
+ */
+const REANSWERED: { readonly [S in TurnBatchSourceValue]: boolean } = {
+  user: true,
+  scheduled: true,
+  pipeline: false,
+};
+const REANSWERED_SOURCES = turnBatchSource.enumValues.filter((source) => REANSWERED[source]);
 
 /** An answered turn with no observation row for a phase yet. */
 export interface UndiscoveredTurn {
@@ -240,7 +253,8 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
     // Each turn's oldest row: one per cursor, the lowest id first. A failed
     // turn's user row is no row of the turn that later answers its inbounds
     // (design/turn-batching.md → What reads the turn), though it shares their
-    // cursor, so it starts no turn.
+    // cursor, so it starts no turn. A failed pipeline turn's does: no later
+    // turn answers a stage's prompt.
     const turnStarts = tx
       .selectDistinctOn([messages.lastInboundMessageId], {
         cursor: messages.lastInboundMessageId,
@@ -254,7 +268,13 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
             tx
               .select({ id: turns.id })
               .from(turns)
-              .where(and(eq(turns.userMessageId, messages.id), eq(turns.status, "failed"))),
+              .where(
+                and(
+                  eq(turns.userMessageId, messages.id),
+                  eq(turns.status, "failed"),
+                  inArray(turns.batchSource, REANSWERED_SOURCES),
+                ),
+              ),
           ),
         ),
       )

@@ -1,0 +1,1 @@
+ALTER TYPE "public"."turn_batch_source" ADD VALUE 'pipeline';

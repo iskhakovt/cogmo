@@ -7,6 +7,7 @@ import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import type { InboundContent } from "../conversation/inbound-content.js";
 import type { StepRunner } from "../loop.js";
 import type { Service } from "../service.js";
+import type { TurnBatchSource } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
 import type { PrefixViolationPolicy } from "../transcript-head.js";
 import type { AdmittedConversation, TurnSnapshot } from "./admit-turn.js";
@@ -23,6 +24,7 @@ import {
 import type { SubstitutedInbound } from "./inbound-batch.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
 import { renderTurnView, type TurnView } from "./render-turn-view.js";
+import { requestClass } from "./request-class.js";
 import { resolveTurnModel, type TurnModel } from "./resolve-turn-model.js";
 
 export interface PrepareTurnViewDeps extends FreezeTurnInputsDeps, ChatTurnServiceDeps {
@@ -40,6 +42,7 @@ export interface PrepareTurnViewArgs {
   runId: string;
   conversation: Pick<AdmittedConversation, "userId" | "profileId" | "isPrivate" | "voiceMode">;
   snapshot: TurnSnapshot;
+  batchSource: TurnBatchSource;
   routing: RoutingContext["routing"];
   voiceBundle: VoiceBundle | undefined;
   /** The batch's most recent inbound: the voice decision mirrors its modality. */
@@ -102,6 +105,7 @@ export async function prepareTurnView(
   const { profile, coreMemoryScope, delivery, loadedSystemPrompt } = frozen;
 
   const service = await buildChatTurnService(deps, {
+    batchSource: args.batchSource,
     conversationId,
     userId,
     profileId,
@@ -157,6 +161,7 @@ export async function prepareTurnView(
     newContentChars:
       storedChars(transcript.history.messages[view.turnIndex]?.content ?? "") +
       context.provisionalTurnContext.length,
+    forkSite: requestClass(args.batchSource).forkSite,
     delivery,
     turnLogger,
   });

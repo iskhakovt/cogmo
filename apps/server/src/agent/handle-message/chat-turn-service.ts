@@ -1,3 +1,4 @@
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { EventPublisher } from "../../inngest/durable.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
@@ -15,6 +16,7 @@ import { PIPELINE_TOOL_NAMES } from "../pipeline/tools.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import type { Service } from "../service.js";
 import type { AgentStore, Profile } from "../store/index.js";
+import type { TurnBatchSource } from "../store/turns.js";
 import { buildTurnService, type RetainWriter } from "../turn-service.js";
 
 export interface ChatTurnServiceDeps {
@@ -35,6 +37,8 @@ export interface ChatTurnServiceDeps {
 }
 
 export interface ChatTurnServiceArgs {
+  /** The turn's source: a `pipeline` turn gets no `pipelines` namespace. */
+  batchSource: TurnBatchSource;
   conversationId: string;
   userId: string;
   profileId: string;
@@ -49,8 +53,9 @@ export interface ChatTurnServiceArgs {
 }
 
 /**
- * The scoped `Service` a chat turn's tools run against, with every namespace a
- * chat turn exposes. Bare body, on every invocation: services hold handlers,
+ * The scoped `Service` a turn's tools run against, with every namespace a chat
+ * turn exposes; a pipeline stage's turn defines, activates and starts no
+ * pipeline (design/pipelines.md → Safety). Bare body, on every invocation: services hold handlers,
  * not state.
  */
 export async function buildChatTurnService(
@@ -84,10 +89,14 @@ export async function buildChatTurnService(
   // pipeline tools themselves are excluded — a run defining/activating
   // pipelines mid-run is a self-modification surface the
   // preview/confirm gate exists to prevent.
-  const pipelinesService = deps.pipelineStore
+  const pipelineStore = match(args.batchSource)
+    .with("user", "scheduled", () => deps.pipelineStore)
+    .with("pipeline", () => undefined)
+    .exhaustive();
+  const pipelinesService = pipelineStore
     ? createPipelinesService({
         runInTx: deps.runInTx,
-        store: deps.pipelineStore,
+        store: pipelineStore,
         userId,
         resolveProvider: deps.resolveProvider,
         model: args.model,
@@ -101,7 +110,7 @@ export async function buildChatTurnService(
           run: {
             deps: {
               runInTx: deps.runInTx,
-              pipelineStore: deps.pipelineStore,
+              pipelineStore,
               runStore: deps.pipelineRunStore,
               agentStore: deps.agentStore,
               transportStore: deps.transportStore,

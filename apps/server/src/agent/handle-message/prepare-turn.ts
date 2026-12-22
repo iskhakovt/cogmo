@@ -447,6 +447,7 @@ async function build(
       runId: turn.executionKey,
       conversation,
       snapshot,
+      batchSource: turn.batchSource,
       routing: turnRouting(
         turn.batchSource,
         inboundMessages.map((row) => row.id),
@@ -503,7 +504,7 @@ async function build(
       pins: {
         compactionCutoff: storedCutoff ?? summaryCutoff,
         attachmentCutoff: view.cutoff.cutoff,
-        systemPromptSnapshotId: epoch.id,
+        prompt: { kind: "epoch", snapshotId: epoch.id },
         viewRewrite: viewRewriteOf({
           rewrite: compacted.rewrite,
           messageIds: history.messageIds,

@@ -7,6 +7,7 @@ import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import type { StreamEvent } from "../../llm/types.js";
 import { logger } from "../../logger.js";
+import { promptServerMismatches } from "../../metrics.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import {
   mockDeliveryRouter,
@@ -15,7 +16,7 @@ import {
 } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { endedTurn, type ScriptStep } from "../../test/turn-ending.js";
-import { summaryResponse } from "../../test/turn-preparation.js";
+import { makePipelineTurn, summaryResponse } from "../../test/turn-preparation.js";
 import type { RoutingContext } from "../../transport/delivery-router.js";
 import { createFencedStreams } from "../../transport/fenced-streams.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
@@ -43,6 +44,8 @@ afterEach(async () => {
 afterAll(async () => {
   await close();
 });
+
+const MISMATCH = { type: "thinking_dropped", reason: "prefix_binding_mismatch" } as const;
 
 const APOLOGY = "I couldn't finish that; try rephrasing.";
 
@@ -246,6 +249,26 @@ describe("degradedReply", () => {
     expect(telegram.pushed()).toEqual([{ type: "retract", ...retraction }]);
     expect(telegram.buffer()).toBe("Looking.");
   });
+
+  it.each([
+    { source: "scheduled", site: "fork" },
+    { source: "pipeline", site: "stage" },
+  ] as const)(
+    "counts the mismatches of a $source turn's synthesis under $site",
+    async ({ source, site }) => {
+      const { deps, prep, turnId } = await setup([REFUSAL]);
+      if (source === "pipeline") await makePipelineTurn(db, turnId);
+      prep.chat.mockResolvedValue({
+        ...summaryResponse(APOLOGY, "end_turn"),
+        inputTransformations: [{ ...MISMATCH, path: "messages[0]" }],
+      });
+      const add = vi.spyOn(promptServerMismatches, "add");
+
+      await degradedReply(deps, { turnId, reason: "refusal", lease: 1 });
+
+      expect(add.mock.calls).toEqual([[1, { ...MISMATCH, site }]]);
+    },
+  );
 
   it("appends the apology alone when the degraded iteration streamed nothing", async () => {
     const { deps, turnId, telegram } = await setup([

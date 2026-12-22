@@ -21,6 +21,9 @@ import {
 } from "./schema.js";
 
 export type TurnBatchSource = TurnBatchSourceValue;
+
+/** The class of a chat turn's batch: what a wake admits, never a pipeline stage's prompt. */
+type ChatBatchSource = Exclude<TurnBatchSource, "pipeline">;
 export type TurnFailureKind = TurnFailureKindValue;
 
 interface TurnFields {
@@ -130,20 +133,20 @@ export interface LockedConversation {
 /** A chat inbound waiting for a turn. */
 export interface PendingInbound {
   id: string;
-  source: TurnBatchSource;
+  source: ChatBatchSource;
 }
 
 /** An admitted inbound row, as the turn reads it. */
 export interface TurnInboundRow {
   id: string;
   content: InboundContent;
-  source: TurnBatchSource;
+  source: ChatBatchSource;
 }
 
 /** What Admit writes, on the locked conversation. */
 export interface NewTurn {
   executionKey: string;
-  batchSource: TurnBatchSource;
+  batchSource: ChatBatchSource;
   /** Pending rows of the conversation, every one of `batchSource`; never empty. */
   inboundIds: ReadonlyArray<string>;
   deferredIds: ReadonlyArray<string>;
@@ -275,8 +278,8 @@ export interface TurnStore {
   ): Promise<TurnStateTransition>;
 
   /**
-   * Complete: `open` → `completed` with its reply, its rows `claimed` →
-   * `answered`, and `settlement_wake` `owed` when rows were deferred to it.
+   * Complete: `open` → `completed` with its reply, a chat turn's rows
+   * `claimed` → `answered`, and `settlement_wake` `owed` when rows were deferred to it.
    */
   completeTurn(
     tx: Transaction,
@@ -312,8 +315,8 @@ export interface TurnStore {
 
   /**
    * Fail: a held turn (`open` or `paused`) → `failed`, its pause reason
-   * cleared, its rows back to `pending`, and `settlement_wake` `owed` when
-   * rows were deferred to it or the kind is `abandoned`.
+   * cleared, a chat turn's rows back to `pending`, and `settlement_wake`
+   * `owed` when rows were deferred to it or the kind is `abandoned`.
    */
   failTurn(
     tx: Transaction,
@@ -429,7 +432,7 @@ function rowToTurn(row: TurnRow): Turn {
 }
 
 /** A chat row's source: pending and claimed rows are never a pipeline's (chk_inbound_batch_exempt). */
-function chatSource(id: string, source: TurnBatchSource | "pipeline"): TurnBatchSource {
+function chatSource(id: string, source: InboundMessageSource): ChatBatchSource {
   if (source === "pipeline") throw new Error(`inbound ${id}: a pipeline row in a chat batch`);
   return source;
 }
@@ -782,19 +785,11 @@ export class DrizzleTurnStore implements TurnStore {
       .returning();
     const outcome = await this.#outcome(tx, turnId, rows);
     if (outcome.kind !== "transitioned") return outcome;
-    const left = await this.#countRows(tx, found.inboundIds);
-    const answered = await tx
-      .update(inboundMessages)
-      .set({ batchStatus: "answered" })
-      .where(
-        and(
-          inArray(inboundMessages.id, [...found.inboundIds]),
-          eq(inboundMessages.turnId, turnId),
-          eq(inboundMessages.batchStatus, "claimed"),
-        ),
-      )
-      .returning({ id: inboundMessages.id });
-    assertRowCount(answered.length, left, `complete turn ${turnId}`);
+    await match(found.batchSource)
+      .with("user", "scheduled", () => this.#answerRows(tx, found, "complete"))
+      // Its own row is a stage prompt, `exempt` whatever the turn does.
+      .with("pipeline", async () => undefined)
+      .exhaustive();
     return outcome;
   }
 
@@ -826,20 +821,25 @@ export class DrizzleTurnStore implements TurnStore {
       .returning();
     const outcome = await this.#outcome(tx, turnId, rows);
     if (outcome.kind !== "transitioned") return outcome;
-    const left = await this.#countRows(tx, found.inboundIds);
+    await this.#answerRows(tx, found, "interrupt");
+    return outcome;
+  }
+
+  /** The turn's own rows that are left, `claimed` → `answered`. */
+  async #answerRows(tx: Transaction, turn: Turn, by: "complete" | "interrupt"): Promise<void> {
+    const left = await this.#countRows(tx, turn.inboundIds);
     const answered = await tx
       .update(inboundMessages)
       .set({ batchStatus: "answered" })
       .where(
         and(
-          inArray(inboundMessages.id, [...found.inboundIds]),
-          eq(inboundMessages.turnId, turnId),
+          inArray(inboundMessages.id, [...turn.inboundIds]),
+          eq(inboundMessages.turnId, turn.id),
           eq(inboundMessages.batchStatus, "claimed"),
         ),
       )
       .returning({ id: inboundMessages.id });
-    assertRowCount(answered.length, left, `interrupt turn ${turnId}`);
-    return outcome;
+    assertRowCount(answered.length, left, `${by} turn ${turn.id}`);
   }
 
   async releaseTurn(
@@ -871,7 +871,7 @@ export class DrizzleTurnStore implements TurnStore {
 
   /**
    * Fail on a held turn, `WHERE id AND status IN ('open', 'paused')` and
-   * `guard` when given: its rows back to `pending`.
+   * `guard` when given: a chat turn's rows back to `pending`.
    */
   async #failHeld(
     tx: Transaction,
@@ -913,20 +913,29 @@ export class DrizzleTurnStore implements TurnStore {
       .returning();
     const row = rows[0];
     if (row === undefined) return this.#outcome(tx, found.id, rows);
-    const left = await this.#countRows(tx, row.inboundIds);
+    await match(row.batchSource)
+      .with("user", "scheduled", () => this.#releaseRows(tx, found))
+      // Its own row is a stage prompt, `exempt` whatever the turn does.
+      .with("pipeline", async () => undefined)
+      .exhaustive();
+    return { kind: "transitioned", turn: rowToTurn(row) };
+  }
+
+  /** The turn's own rows that are left, `claimed` → `pending`. */
+  async #releaseRows(tx: Transaction, turn: Turn): Promise<void> {
+    const left = await this.#countRows(tx, turn.inboundIds);
     const released = await tx
       .update(inboundMessages)
       .set({ batchStatus: "pending", turnId: null })
       .where(
         and(
-          inArray(inboundMessages.id, [...row.inboundIds]),
-          eq(inboundMessages.turnId, row.id),
+          inArray(inboundMessages.id, [...turn.inboundIds]),
+          eq(inboundMessages.turnId, turn.id),
           eq(inboundMessages.batchStatus, "claimed"),
         ),
       )
       .returning({ id: inboundMessages.id });
-    assertRowCount(released.length, left, `fail turn ${row.id}`);
-    return { kind: "transitioned", turn: rowToTurn(row) };
+    assertRowCount(released.length, left, `fail turn ${turn.id}`);
   }
 
   async consumeSettlementWake(

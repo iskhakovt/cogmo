@@ -27,8 +27,8 @@ export interface EndingTurn {
 /**
  * The turn's reply targets (design/turn-workflow.md → Streaming and delivery):
  * the sessions the router resolves for the turn's routing (the `inbound_ids`
- * sessions with the receive-all overlay, or broadcast for a `scheduled`
- * batch), each with `text`, and `voice` where the frozen voice mode asks and
+ * sessions with the receive-all overlay, or broadcast for a `scheduled` or
+ * `pipeline` batch), each with `text`, and `voice` where the frozen voice mode asks and
  * the session's adapter has `sendVoice`. A read: it writes nothing.
  */
 export async function resolveReplyTargets(

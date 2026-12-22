@@ -395,6 +395,35 @@ describe("DrizzleTurnObservationStore", () => {
       ]);
     });
 
+    it.each([
+      { batchSource: "user", planned: 0 },
+      { batchSource: "scheduled", planned: 0 },
+      { batchSource: "pipeline", planned: 1 },
+    ] as const)(
+      "starts $planned turns at a failed $batchSource turn's user row",
+      async ({ batchSource, planned: starts }) => {
+        const conv = await seedConversation(tx);
+        const cursor = await seedTurn(conv, ["user"]);
+        const [userRow] = await db.select({ id: messages.id }).from(messages);
+        await db.insert(turns).values({
+          executionKey: `turn-${randomUUID()}`,
+          conversationId: conv.conversationId,
+          status: "failed",
+          failureKind: "internal",
+          batchSource,
+          inboundIds: [cursor],
+          deferredIds: [],
+          settlementWake: "none",
+          probedCooldownEpoch: null,
+          userMessageId: expectDefined(userRow, "user row").id,
+          pauses: 0,
+        });
+        await insert(conv, [pending(cursor)]);
+
+        expect(await planned(conv)).toHaveLength(starts);
+      },
+    );
+
     it("lists extracted turns between pending ones in turn order, each with its status, and no held ones", async () => {
       const conv = await seedConversation(tx);
       const first = await memoriesTurn(conv);
