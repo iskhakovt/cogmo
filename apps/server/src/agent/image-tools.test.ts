@@ -1182,36 +1182,32 @@ describe("createImageTools", () => {
     });
     mockGenerateImage.mockRejectedValueOnce(apiError);
     const warned = captureLogLines("warn");
-    try {
-      const [tool] = createImageTools({
-        models: [falModel()],
-        providers: new Map([["provider-1", fakeFalProvider().provider]]),
-        attachments: fakeAttachments(),
-      });
-      const outcome = await expectDefined(tool, "generate_image").handler(
-        { prompt: "x", model: "flux-dev" },
-        FAKE_SERVICE,
-      );
-      expect(outcome._unsafeUnwrapErr().message).toBe("auth failed: SENTINEL");
-      expect(mockGenerateImage).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(warned())).not.toContain("SENTINEL");
-      expect(warned()).toEqual([
-        expect.objectContaining({
-          msg: "image provider rejected the request",
-          provider: "fal",
-          err: expect.objectContaining({ name: "FakeAPICallError", status: 401 }),
-          providerCode: "invalid_api_key",
-        }),
-        expect.objectContaining({
-          msg: "image generation failed",
-          kind: "provider_error",
-          provider: "fal",
-          httpStatus: 401,
-        }),
-      ]);
-    } finally {
-      vi.mocked(logger.warn).mockRestore();
-    }
+    const [tool] = createImageTools({
+      models: [falModel()],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments: fakeAttachments(),
+    });
+    const outcome = await expectDefined(tool, "generate_image").handler(
+      { prompt: "x", model: "flux-dev" },
+      FAKE_SERVICE,
+    );
+    expect(outcome._unsafeUnwrapErr().message).toBe("auth failed: SENTINEL");
+    expect(mockGenerateImage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warned())).not.toContain("SENTINEL");
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        msg: "image provider rejected the request",
+        provider: "fal",
+        err: expect.objectContaining({ name: "FakeAPICallError", status: 401 }),
+        providerCode: "invalid_api_key",
+      }),
+      expect.objectContaining({
+        msg: "image generation failed",
+        kind: "provider_error",
+        provider: "fal",
+        httpStatus: 401,
+      }),
+    ]);
   });
 
   it("surfaces a venice-thrown ImageGenerationFailedError through surfaceFailure (symmetry)", async () => {

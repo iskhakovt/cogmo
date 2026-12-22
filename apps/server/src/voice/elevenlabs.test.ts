@@ -122,7 +122,7 @@ describe("ElevenLabsTtsProvider", () => {
     logger.warn({ err: error }, "raw");
     expect(JSON.stringify(warned())).not.toContain("SENTINEL");
     expect(error).toMatchObject({ message: "ElevenLabs TTS failed (401)" });
-    expect(loggableError(error)).toMatchObject({ name: "TtsRequestError", status: 401 });
+    expect(loggableError(error)).toMatchObject({ name: "ElevenLabsRequestError", status: 401 });
     expect(error).toHaveProperty("reply", '{"detail":"SENTINEL"}');
   });
 });

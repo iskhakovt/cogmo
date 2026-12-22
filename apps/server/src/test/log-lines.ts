@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { createLogger, logger } from "../logger.js";
 
@@ -6,9 +6,10 @@ const LogLineSchema = z.record(z.string(), z.unknown());
 
 type Level = "debug" | "info" | "warn" | "error";
 
-/** What `logger` and its children log at `level` until the test's spies are restored, as written lines. */
+/** What `logger` and its children log at `level` until the running test ends, as written lines. */
 export function captureLogLines(level: Level): () => ReadonlyArray<Record<string, unknown>> {
   const spy = vi.spyOn(logger, level).mockImplementation(() => undefined);
+  onTestFinished(() => spy.mockRestore());
   return () =>
     spy.mock.calls.map((args) => {
       const written: string[] = [];

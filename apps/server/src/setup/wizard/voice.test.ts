@@ -7,7 +7,7 @@ import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import type { ReleaseToolchain } from "../../skills/toolchain.js";
 import type { TransportStore } from "../../transport/store/index.js";
-import { TtsRequestError } from "../../voice/tts-request-error.js";
+import { ElevenLabsRequestError } from "../../voice/elevenlabs-request-error.js";
 
 // Sentinel-tx token — fakeRunInTx passes it through to every store call so
 // assertions on call args can use it directly (vs. `expect.anything()`).
@@ -268,7 +268,7 @@ describe("stepConfigureVoice", () => {
     vi.mocked(p.password).mockResolvedValueOnce("sk-openai-key");
     vi.mocked(p.text).mockResolvedValueOnce("gpt-4o-mini-transcribe");
     elevenlabsTtsProbe.mockRejectedValueOnce(
-      new TtsRequestError("ElevenLabs", 404, '{"detail":"voice_not_found"}'),
+      new ElevenLabsRequestError(404, '{"detail":"voice_not_found"}'),
     );
     vi.mocked(p.confirm).mockResolvedValueOnce(false); // save anyway
 

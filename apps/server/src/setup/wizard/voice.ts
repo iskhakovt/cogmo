@@ -6,8 +6,8 @@
 import * as p from "@clack/prompts";
 import type { SttProviderTypeValue, TtsProviderTypeValue } from "../../agent/store/schema.js";
 import { ElevenLabsTtsProvider } from "../../voice/elevenlabs.js";
+import { ElevenLabsRequestError } from "../../voice/elevenlabs-request-error.js";
 import { OpenAIVoiceProvider } from "../../voice/openai.js";
-import { TtsRequestError } from "../../voice/tts-request-error.js";
 import type { TtsProvider } from "../../voice/types.js";
 import { cancelGuard, type WizardDeps } from "./step.js";
 
@@ -322,7 +322,7 @@ export async function stepConfigureVoice(deps: WizardDeps): Promise<void> {
 
 /** The probe's failure for the operator, with what the provider said of it. */
 function describeProbeFailure(err: unknown): string {
-  if (err instanceof TtsRequestError) return `${err.message}: ${err.reply}`;
+  if (err instanceof ElevenLabsRequestError) return `${err.message}: ${err.reply}`;
   return err instanceof Error ? err.message : String(err);
 }
 

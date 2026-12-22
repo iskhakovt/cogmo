@@ -234,8 +234,8 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
 
 /**
  * What a log line may record of a rejected answer: each issue's code and path.
- * A message or a key of the answer's own can quote the conversation, so a path
- * names only the schema's properties and shows any other key as `*`.
+ * A message or a key can quote the conversation, so a path shows only names the
+ * schema declares, wherever it declares them, and any other key as `*`.
  */
 function loggableIssues(
   error: ZodError,

@@ -1,5 +1,7 @@
+import { APICallError, RetryError } from "ai";
 import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
+import { RefusalError } from "./fallback.js";
 import { providerErrorCode } from "./provider-error-code.js";
 
 describe("providerErrorCode", () => {
@@ -16,6 +18,36 @@ describe("providerErrorCode", () => {
     ],
     ["a type alone", { type: "overloaded_error" }, "overloaded_error"],
     ["the AI SDK's parsed body", { data: { error: { code: "invalid_value" } } }, "invalid_value"],
+    [
+      "the error a refusal wraps",
+      new RefusalError(
+        "refused",
+        new OpenAI.APIError(
+          400,
+          { code: "content_policy_violation", type: "invalid_request_error" },
+          undefined,
+          new Headers(),
+        ),
+      ),
+      "content_policy_violation",
+    ],
+    [
+      "the last error the AI SDK retried",
+      new RetryError({
+        message: "failed after 3 attempts",
+        reason: "maxRetriesExceeded",
+        errors: [
+          new APICallError({
+            message: "slow down",
+            url: "https://provider.test/images",
+            requestBodyValues: {},
+            statusCode: 429,
+            data: { error: { code: "rate_limit_exceeded" } },
+          }),
+        ],
+      }),
+      "rate_limit_exceeded",
+    ],
     [
       "a documented type beside an unknown code",
       { code: "SENTINEL", type: "server_error" },

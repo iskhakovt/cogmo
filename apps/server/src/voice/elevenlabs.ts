@@ -1,4 +1,4 @@
-import { TtsRequestError } from "./tts-request-error.js";
+import { ElevenLabsRequestError } from "./elevenlabs-request-error.js";
 import type { TtsParams, TtsProvider, TtsResult } from "./types.js";
 
 const DEFAULT_BASE_URL = "https://api.elevenlabs.io";
@@ -61,7 +61,7 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw new TtsRequestError("ElevenLabs", response.status, body || response.statusText);
+      throw new ElevenLabsRequestError(response.status, body || response.statusText);
     }
 
     const arrayBuffer = await response.arrayBuffer();

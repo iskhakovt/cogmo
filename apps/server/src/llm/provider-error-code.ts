@@ -1,3 +1,5 @@
+import { causeChain } from "../util/loggable-error.js";
+
 /** The error types and codes the Anthropic and OpenAI APIs document. */
 const PROVIDER_ERROR_CODES: ReadonlySet<unknown> = new Set([
   // Anthropic's `error.type`.
@@ -33,20 +35,29 @@ const PROVIDER_ERROR_CODES: ReadonlySet<unknown> = new Set([
 ]);
 
 /**
- * The code, or failing that the type, a provider gave `error`, when it is a
- * documented one: the field comes from the response, so any other value could
- * be text. An error event in a stream has no HTTP status, and only this names
- * its cause. The provider SDKs put both on the error; the AI SDK, under
- * `data.error`.
+ * The code, or failing that the type, a provider gave `error` or the first
+ * error down its chain of causes that has one, when it is a documented one:
+ * the field comes from the response, so any other value could be text. An
+ * error event in a stream has no HTTP status, and only this names its cause.
+ * The provider SDKs put both on the error; the AI SDK, under `data.error`.
+ * Total: undefined for an error whose accessors throw.
  */
 export function providerErrorCode(error: unknown): string | undefined {
-  const body = fieldOf(fieldOf(error, "data"), "error");
-  return [
-    fieldOf(error, "code"),
-    fieldOf(body, "code"),
-    fieldOf(error, "type"),
-    fieldOf(body, "type"),
-  ].find(isProviderErrorCode);
+  try {
+    return causeChain(error)
+      .flatMap((link) => {
+        const body = fieldOf(fieldOf(link, "data"), "error");
+        return [
+          fieldOf(link, "code"),
+          fieldOf(body, "code"),
+          fieldOf(link, "type"),
+          fieldOf(body, "type"),
+        ];
+      })
+      .find(isProviderErrorCode);
+  } catch {
+    return undefined;
+  }
 }
 
 function isProviderErrorCode(value: unknown): value is string {
