@@ -20,11 +20,11 @@ A function is a `defineFunction` declaration in the module that owns its work, a
 
 ### Fan-out cron (per-item retry lanes) `[confirmed]`
 
-A cron that touches N independent items emits one event per item instead of looping: each item's run has its own retry budget, and one item's failure doesn't block the others. A lane with a `key` per item caps that item's runs; one with no `key` caps the function's runs across every item. An event a database write owes is recorded in that write's transaction and published by the relay ([owed-events.md](owed-events.md)). The scheduled-task ticker ([Agent Self-Scheduling](#agent-self-scheduling-proposed)) owes one `agent/scheduled-task.fire` per due task, id `${taskId}:${scheduledFor}`, and each fire runs on a lane of one per task, so a failed admission retries alone.
+A cron that touches N independent items emits one event per item instead of looping: each item's run has its own retry budget, and one item's failure doesn't block the others. A lane with a `key` per item caps that item's runs; one with no `key` caps the function's runs across every item. An event a database write owes is recorded in that write's transaction and published by the relay ([owed-events.md](owed-events.md)). The scheduled-task ticker ([Agent Self-Scheduling](#agent-self-scheduling-proposed)) owes one `agent/scheduled-task.fire` per due task whose slot hasn't expired, id `${taskId}:${scheduledFor}`, and each fire runs on a lane of one per task, so a failed admission retries alone.
 
 ### No secrets in activity results `[confirmed]`
 
-Temporal records activity arguments and results in workflow history in the clear, so neither carries a secret. An activity takes ids, resolves the credential inside its body, uses it and returns a verdict: `src/agent/coding/auto-register-skill.ts` and verify's activities take the task's id and resolve the identity themselves, through `loadRepoIdentity` (`src/agent/coding/repo-identity.ts`).
+Temporal records activity arguments and results in workflow history in the clear, so neither carries a secret. An activity takes ids, resolves the credential inside its body, uses it and returns a verdict: `src/agent/coding/auto-register-skill.ts` and verify's activities take the task's id and resolve the identity themselves.
 
 ## Agent Self-Scheduling `[proposed]`
 

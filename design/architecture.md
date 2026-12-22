@@ -104,7 +104,7 @@ Orchestration is Temporal ([orchestration-temporal.md](orchestration-temporal.md
 | Workflows | `<name>.workflow.ts` beside the use cases it calls | Temporal's workflow SDK, and pure modules and types |
 | Use cases | One file per action in the domain module, bound to an activity at boot | No engine: plain functions over injected deps, and `EventPublisher` (`send`) or the owed-event store where they emit |
 
-An event is typed by `src/temporal/events.ts` and sent through the publisher (`createPublisher`, `src/temporal/publisher.ts`), which starts or signals every function the event concerns and drops one that concerns none.
+An event is typed by `src/temporal/events.ts` and sent through the publisher (`createPublisher`, `src/temporal/publisher.ts`), which starts, signals or cancels every function the event concerns and drops one that concerns none.
 
 A fully engine-neutral layer is not built. Replacing the engine means re-deciding function configuration, failure handling and replay semantics, not swapping an adapter, and a wrapper doesn't change that ([decisions.md](decisions.md) → Decision Table: Orchestration abstraction).
 

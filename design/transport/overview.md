@@ -138,11 +138,11 @@ Four boundary events connect adapters to the agent pipeline. The debounce window
 | Event | Payload | Emitter | Consumers |
 |-|-|-|-|
 | `inbound/arrived` | conversationId, inboundMessageId | Adapter | Debounce layer; the idle timer's cancel |
-| `inbound/ready` | conversationId, triggerInboundId (nullable), origin | Debounce layer; a settled turn; a lapsed cooldown | `route-wake` |
-| `turn/wake` | conversationId, wakeEventId, origin, triggerInboundId (nullable) | `route-wake` | Orchestrator |
+| `inbound/ready` | conversationId, triggerInboundId (nullable), origin; a settlement's turnId | Debounce layer; a settled turn; a lapsed cooldown | `route-wake` |
+| `turn/wake` | conversationId, wakeEventId, origin, triggerInboundId (nullable); a settlement's turnId | `route-wake` | Orchestrator |
 | `response/ready` | conversationId, messageId | Orchestrator | Idle timer |
 
-Events carry IDs only. Consumers derive what they need from their own tables.
+Events carry ids and what kind of wake it is, never content. Consumers derive what they need from their own tables.
 
 `inbound_messages` exists because of debounce. Without debounce, every inbound message IS a conversation turn — one table suffices. With debounce, raw messages need a staging area before batching into turns. See [debounce.md](debounce.md) for the full design.
 

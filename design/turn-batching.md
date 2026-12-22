@@ -124,7 +124,7 @@ One activity, one transaction, explicit outcomes. "May this wake start a turn" i
 
 1. **Replay.** A `turns` row with this execution key: while it holds the conversation, `admitted` with its recorded `inbound_ids` and probed epoch, whatever its rows hold since; once terminal, `settled`, claiming nothing, so a duplicate start after the namespace's retention can't revive it.
 2. **Authority**: the rows this wake may admit.
-   - A settlement wake names a settled turn: the still-`pending` rows among that turn's `deferred_ids`, and for an `abandoned` or `released` turn among its `inbound_ids` too, if Consume transitions. The admission runs Consume first in its transaction, whatever its outcome, so the authority is used once: a duplicate's Consume reads `stale` and the wake ends `none`, even after a turn it admitted failed and released the rows.
+   - A settlement wake names a settled turn: the still-`pending` rows among that turn's `deferred_ids`, and for an `abandoned` or `released` turn among its `inbound_ids` too, if Consume transitions. The admission runs Consume in its transaction, before it decides and whatever its outcome, so the authority is used once: a duplicate's Consume reads `stale` and the wake ends `none`, even after a turn it admitted failed and released the rows.
    - Any other wake (`origin` `window`, the debounce router's, or `cooldown_lapse`, [After a failure](#after-a-failure)): every pending chat row, with no time guard. Residual: a row that commits during an open window, or a lower-id row committing late, can be taken before its own window fires; it is answered early, with its neighbours, and its own wake finds nothing.
    - No authorised row: `none`. A duplicate settlement wake ends here, as does a late one whose rows another wake took; a late first delivery whose rows are still `pending` goes on to step 3 like any wake.
 3. **Open owner.** A turn holds the conversation (`open` or `paused`): Defer, `deferred`.
@@ -269,7 +269,7 @@ The wake knows its epoch by the write that armed it, not by `lastErroredAt`, whi
 | `loadTurnHistoryUnder` | The row `user_message_id` names |
 | Reply routing | The sessions of `inbound_ids`, with the live session filters, the receive-all overlay and the scheduled broadcast unchanged |
 | `markTurnOriginals` (`src/agent/handle-message/mark-rejected-attachments.ts`) | The user rows after the last reply up to the failed turn's `user_message_id` by row id, not by cursor |
-| Tool call key (`toolCallKey`, `src/agent/loop.ts`) | The batch's first inbound, the iteration and position, and the request digest. It names a retry, not an effect; nothing dedups across memberships. |
+| Tool call key (`toolCallKey`, `src/agent/loop.ts`) | The batch's first inbound, the iteration and position, and the request digest. It names a request, so a later turn whose batch starts at the same inbound and makes the same call at the same position gets the same key, and a keyed write recovers the first; any other membership dedups nothing. |
 | Failure notice (`report-turn-failure`) | No "try again" for a turn already `completed` |
 | Idle check, cutover re-arm | Waiting rows |
 | `newestTrigger` (`src/agent/debounce/newest-trigger.ts`) | Unchanged. Its id is the wake's trigger, which the cooldown notice reads. |
@@ -298,7 +298,7 @@ Nothing writes or reads `messages.first_inbound_message_id` for a turn with a `t
 | An obsolete probe completes after a newer cooldown was armed | Cooldown kept | The clear names its epoch |
 | An inbound commits after the admission's snapshot | `pending` | Its own arrival event goes through Admission |
 | The settlement wake is published twice, or its first delivery is late | `settlement_wake = 'consumed'` | A duplicate's Consume reads `stale`: `none`. A late first delivery goes through Admission. |
-| `40001` three times in one activity | As before it | The attempt fails, and the activity's next one runs |
+| `40001` three times in one activity | As before it | The attempt fails, and the activity's next one runs if it has attempts left |
 | A later turn holds a failed turn's rows | A new turn, its own user row | Residual: a keyed tool effect of the failed turn repeats unless the call lands at the same coordinates with the same arguments |
 | `deliverToSession`'s send succeeds and the attempt dies before it settles the row | `completed`, the row still `owed` | Residual: the retry sends that row's part again, to that session alone (`reply_deliveries`, [turn-workflow.md](turn-workflow.md#reply_deliveries)), so its recipient can get it twice. |
 | A build without the columns inserts inbound rows after the migration | Its inserts fail: `batch_status` is NOT NULL with no default | The deploy order prevents it: the last Inngest release stops before the major starts and migrates ([orchestration-temporal.md](orchestration-temporal.md)). Broken, those inbounds are refused at insert. |
@@ -310,7 +310,7 @@ A Schedule reads, every 5 minutes, the turns that hold the conversation (`open` 
 
 ## Steps
 
-Admission is `admitTurn` and returns its outcome; `notifyInCooldown` runs on a `cooldown` outcome that owes the [notice](#admission); `prepareTurn` (`writeTurnUserRow`, `loadTurnHistoryUnder`), `llmIteration` and `persistTurn` read the turn as [What reads the turn](#what-reads-the-turn) says; Fail runs in the turn's exit and the lane report ([turn-workflow.md → Activities](turn-workflow.md#activities)). Every outcome comes from committed rows, so a retried activity returns what the first attempt committed.
+Admission is `admitTurn` and returns its outcome; `notifyInCooldown` runs on a `cooldown` outcome that owes the [notice](#admission); `prepareTurn` (`writeTurnUserRow`, `loadTurnHistoryUnder`), `llmIteration` and `persistTurn` read the turn as [What reads the turn](#what-reads-the-turn) says; Fail runs in the turn's exit and the lane report ([turn-workflow.md → Activities](turn-workflow.md#activities)). Every outcome comes from committed rows, so a retry reads what the first attempt committed: an admission that opened a turn returns that turn, or `settled` once it has ended, and one that opened none decides again.
 
 ## Backfill
 

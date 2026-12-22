@@ -128,10 +128,10 @@ Rules:
 
 Two events, each emitted under an id:
 
-- **`conversation/cooldown/entered`** — fires whenever `cooldown_state` is set or doubled. Payload: `{ conversationId, lastErroredAt, cooldownSeconds, consecutiveFailures, causeClass, runId }` where `causeClass: "A" | "B" | "invariant" | "bug"` matches the [Failure taxonomy](#failure-taxonomy-confirmed) (Class A transient that exhausted its retries, Class B non-retriable, history-invariant violation, programmer-bug exception). Class C and D don't appear — neither triggers cooldown. No function consumes it; the proposed consumers are the evolution failure-reflector and alerting or metrics sinks.
+- **`conversation/cooldown/entered`** — fires whenever `cooldown_state` is set or doubled. Payload: `{ conversationId, lastErroredAt, cooldownSeconds, consecutiveFailures, causeClass, runId }` where `causeClass: "A" | "B" | "invariant" | "bug"` matches the [Failure taxonomy](#failure-taxonomy-confirmed) (Class A transient that exhausted its retries, Class B non-retriable, history-invariant violation, programmer-bug exception). No failure kind maps to `invariant` today: a violation arms as `bug`. Class C and D don't appear — neither triggers cooldown. No function consumes it; the proposed consumers are the evolution failure-reflector and alerting or metrics sinks.
 - **`conversation/cooldown/cleared`** — fires on clear. Payload: `{ conversationId, clearedBy: "success" | "model_switch" | "profile_switch" | "user_repair" | "secrets_rotated", elapsedCooldownSeconds }`.
 
-Structured logs at each transition use the per-turn `turnLogger` so `turnId` + `conversationId` are bound — matching the existing `agent.repair` / `agent.degrade` shape (see [Telemetry](#telemetry-confirmed)).
+Logs a turn writes use the per-turn `turnLogger`, so `turnId` + `conversationId` are bound — matching the existing `agent.repair` / `agent.degrade` shape (see [Telemetry](#telemetry-confirmed)).
 
 ### Where this composes `[confirmed]`
 
@@ -296,7 +296,7 @@ Single event name, `ok: boolean` for outcome — no separate `synthesis_failed` 
 |-|-|-|
 | Budget | Per-turn, per-subtype (continuation: 1, stream-replay: 1, refusal: 0); tool-arg feedback unbounded via the existing `is_error: true` channel | Per-call, per-callsite (default 1; tunable) |
 | Repair channel | Append continuation / feedback turn to next iteration; replay non-streaming for stream truncation | Wrap the call in a single retry: parse → on `ZodError`, re-request with validation message appended as a user turn |
-| Exhaustion | Degraded reply to user, `conversation/degraded` event | Throw to caller; the activity that owns the callsite uses its own retries. No `conversation/degraded` — there's no user-facing conversation in the failure path. |
+| Exhaustion | Degraded reply to user, `conversation/degraded` event | Throw to the caller, which decides: summarization falls through to truncation, a failure that is the observed turn's own counts an attempt on its row, and anything else fails the activity, which uses its own retries. No `conversation/degraded` — there's no user-facing conversation in the failure path. |
 | Persistence | Continuation prompt persisted with the harness tag (above) | Fully ephemeral — the entire call lives inside one activity, no `messages` rows involved |
 
 A reply cut off at the output cap is re-requested once at a higher cap; one cut off again or at the context window, or a refusal, throws before the parse and spends no retry. A tool-path reply that makes no tool call spends the feedback retry on a re-ask. A schema past Anthropic's grammar compile limits is re-sent once on the tool path inside the adapter, spending no retry. See [providers.md](providers.md) → Structured output.

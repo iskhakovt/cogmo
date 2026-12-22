@@ -14,7 +14,7 @@ Paths are relative to `apps/server/src/`. The publisher, dispatcher and `emit` a
 | A notice whose loss the user recovers from another surface, named disposable in the owning doc | Catch and log |
 | No commit precedes the emit: the event is the command (a gate tap) | Send; a failure fails the caller, who retries |
 
-The test for the first row is the activity's retry, not the workflow: an `advanceDueScheduledTasks` that commits and then loses its result returns an empty list on retry, so a workflow that emitted the fires from that result would lose them.
+The test for the first row is a lost result, not the workflow: `advanceDueSkillSchedules` that commits and then loses its result no longer finds the rows it advanced, and `advanceDueScheduledTasks` has one attempt, so a workflow that emitted the fires from either's result would lose them.
 
 ## Inventory
 
@@ -22,14 +22,14 @@ Post-commit emits, classified by the rule.
 
 | Event | Emitter | How | Mechanism |
 |-|-|-|-|
-| `inbound/arrived` | `sessions.emit` (`transport/namespaces/sessions.ts`), with `persistInbound`; called by every adapter's inbound path | Recorded in the inbound's transaction; the adapter's call succeeds whatever the publisher does | Owed |
+| `inbound/arrived` | `sessions.emit` (`transport/namespaces/sessions.ts`), with `persistInbound`, called by the adapters' inbound path; `acceptKeyed` (`transport/direct/accept-keyed.ts`) for direct ingress | Recorded in the inbound's transaction; the adapter's call succeeds whatever the publisher does | Owed |
 | `inbound/arrived` per drained inbound, `conversation/boundary/resolved` | `resolveBoundary` (`transport/boundary/resolve-boundary.ts`), with the hold's delete; called by the tap edge, the waiter and the janitor | Recorded in the resolve's transaction; a retry after the commit finds `boundary_not_found` | Owed |
 | `coding/task/plan-approved` (the Approve tap) | `approvePlan` (`transport/namespaces/coding.ts`), with `approvePlanIfPending` | Recorded in the approval's transaction; a second tap records it again with the stored stamp (`planGateEmission`, `agent/coding/plan-gate.ts`) | Owed |
 | `coding/task/start` | `admitCodingTask` (`agent/coding/admit-coding-task.ts`) in the `delegate_coding` tool, a recovered `queued` task included | Recorded in the admission's transaction: a `queued` row always has its start | Owed |
 | `skills/draft.wake` `[proposed]` | Every edge transition of a skill draft, every write to the deploys of a skill with an open draft, and the hourly `skill-draft-sweep` for every open draft ([skills.md → The wake](skills.md#the-wake)) | Not built (S10) | Owed |
 | `skills/review.calibrate` `[proposed]` | Boot's and a drift's writes to the `skills.review_panel` flag ([skills.md → Review-panel flag](skills.md#review-panel-flag)) | Not built (S11) | Owed |
 | `pipeline/stage.due` | `agent/pipeline/start-run.ts`, in the `start_pipeline` tool | Recorded with `insertOrRecoverRun`; a recovered run records none, since its start's transaction did | Owed |
-| `agent/scheduled-task.fire`, `skills/cron.fire` | The tickers' advance activities (`agent/scheduling/ticker.ts`, `skills/cron-ticker.ts`), with the advance | Recorded in the advance's transaction; a retry after the commit finds nothing due. A handover's re-arm (`agent/cutover/rearm-scheduled-fires.ts`) records a scheduled task's fire still `owed` again under the same id | Owed, recorded with the advance |
+| `agent/scheduled-task.fire`, `skills/cron.fire` | The tickers' advance activities (`agent/scheduling/ticker.ts`, `skills/cron-ticker.ts`), with the advance | Recorded in the advance's transaction, so a lost result loses none; a later advance no longer finds those rows due. A handover's re-arm (`agent/cutover/rearm-scheduled-fires.ts`) records a scheduled task's fire still `owed` again under the same id | Owed, recorded with the advance |
 | `conversation/boundary/pending` | `boundary.start` (`transport/namespaces/boundary.ts`), after the hold row commits | `start` logs a failed send and returns the committed hold, so Telegram keeps the hold instead of its fallback (`transport/adapters/telegram/inbound-dispatch.ts`) opening a fresh conversation beside it | Reconcile: the janitor resolves the hold past expiry and grace |
 | `coding/task/plan-approved` (in run) | `parkPlan` (`agent/coding/plan-gate-stage.ts`) | Recorded with the plan's hand-off ([coding-delegation.md → Ownership](coding-delegation.md#ownership)) | Owed |
 | `coding/task/failed` | `failOwnedTask` (`agent/coding/fail-owned-task.ts`), `reconcileCodingRun`, the coding re-arm | Recorded with the failure | Owed |

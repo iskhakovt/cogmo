@@ -10,7 +10,7 @@ Decided by the owner ([decisions.md](decisions.md) → Orchestration).
 - **It ships in one major release** with the other breaking changes, built on the release-train branch `next-major`, which merges into `main` once complete. Operators upgrade once: stop the last Inngest release, start the major. The major takes over what Inngest held by the [Cutover](#cutover-proposed): a boot re-arm from Postgres instead of a drain, under its loss policy.
 - **The official SDK, `@temporalio/*`, is approved as a runtime dependency.** It is the only TypeScript SDK, and it ships the native bridge its worker needs.
 - **The data-model changes the plan needs are approved:** the three turn tables and the columns slice 6 adds to `turns`, `reply_deliveries`, the `pipeline_runs` columns slice 6b adds (`stage_index`, `origin_turn_id`, `stage_checkpoint`), the user row's unique index, slice 4's keyed cooldown write, the `orchestration_cutovers` table, `cutover_abandoned` in the coding failure-reason enum, and `coding_tasks.verify_output` with its CHECK. The turn's exact shape is [turn-workflow.md → Storage](turn-workflow.md#storage).
-- **The cost of moving was the turn pipeline.** About half of the 179 step call sites ported mechanically. `handle-message` took the redesign in [turn-workflow.md](turn-workflow.md).
+- **The cost of moving was the turn pipeline.** `handle-message` took the redesign in [turn-workflow.md](turn-workflow.md).
 
 ## Why move `[confirmed]`
 
@@ -302,15 +302,15 @@ Cogmo is one process, so a deploy replays every open workflow on the new code; w
 | Idempotency window | 24 h | The namespace's retention ([Event fan-out](#event-fan-out)) |
 | Fan-out | Atomic in the event bus | Not atomic; idempotent by id |
 | Worker death | Fails the run; `onFailure` may not fire | The workflow waits. When a worker returns, an activity that timed out is retried if it has attempts left, and fails to its workflow otherwise |
-| A failed run | `onFailure`, and `inngest/function.failed` | The lane's `flow/function.failed` event. The event fires for every laned function's failure, so each consumer narrows it with `where` before its run starts: `report-turn-failure`, `report-stage-failure` and `coding-task-run-failed` ([coding-delegation.md → The lane's report](coding-delegation.md#the-lanes-report)). |
+| A failed run | `onFailure`, and `inngest/function.failed` | The lane's `flow/function.failed` event. The lane sends it for any of its functions' failures, best effort within the emit's attempts, so each consumer narrows it with `where` before its run starts: `report-turn-failure`, `report-stage-failure` and `coding-task-run-failed` ([coding-delegation.md → The lane's report](coding-delegation.md#the-lanes-report)). |
 
 ## The step model `[confirmed]`
 
 Workflow code is sandboxed and deterministic, and I/O runs in **activities**, named functions registered on the worker that take serializable arguments.
 
-- **An activity is a use case with its deps bound at boot:** `createScheduledTaskFireActivities(deps)` returns `{ admitScheduledFire: (args) => admitScheduledFire(deps, args) }`.
+- **An activity is a use case with its deps bound at boot:** `createScheduledTaskFireActivities(deps)` returns an `admitScheduledFire` that runs the use case over `deps` and wakes the relay for what it owed.
 - **Work of several steps splits:** each step is a use-case file and an activity, and the planning is workflow code in the owning domain module (`src/agent/scheduling/scheduled-task-fire.workflow.ts`). `src/temporal/` holds the client, the worker, the flow layer, the event definitions and one bundle entry that re-exports every workflow.
-- **A module has one typed activities interface**, reached through `proxyActivities`. A workflow emits through the `emit` activity and waits with the workflow's `sleep`.
+- **Each activity group has a typed interface**, reached through `proxyActivities`. A workflow emits through the `emit` activity and waits with the workflow's `sleep`.
 - **Workflow files import only** `@temporalio/workflow`, `@temporalio/common`, types, and pure modules. `node:crypto`, pino and the stores can't enter the sandbox; a unit test that bundles the workflows fails on a violation. Workflow logging uses `@temporalio/workflow`'s `log`.
 
 Rules every activity follows:

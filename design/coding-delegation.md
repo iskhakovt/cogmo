@@ -473,7 +473,7 @@ The PR branch `cogmo/<idShort>` stays on the remote until the PR merges or close
 
 ### Identity loading
 
-Identity bundles (PAT + SSH private key) follow [scheduling.md → No secrets in activity results](scheduling.md#no-secrets-in-activity-results-confirmed): no activity returns the PAT. Verify's activities load it by task id (`loadRepoIdentity`) inside the activity that uses it (`checkTaskCredentials`, `createTaskSandbox`, `commitAndPush`, `runPresubmit`, `openPullRequest`, `recordPrOpened`, `reconcileTaskPr`); teardown loads it in `safeTeardownWorktree`, for the WIP push.
+Identity bundles (PAT + SSH private key) follow [scheduling.md → No secrets in activity results](scheduling.md#no-secrets-in-activity-results-confirmed): no activity returns the PAT. Verify's activities load it by task id inside the activity that uses it (`checkTaskCredentials`, `createTaskSandbox`, `commitAndPush`, `runPresubmit`, `openPullRequest`, `recordPrOpened`, `reconcileTaskPr`); teardown loads it in `safeTeardownWorktree`, for the WIP push.
 
 ### Resume procedure `[confirmed]`
 
@@ -740,7 +740,7 @@ plan:    claim ─lost→ skipped
          ── hand-off committed ── notify finalized
 execute: claim ─lost→ skipped
          check executable (outside the failure path)
-         [resume] try-resume ─hit→ session
+         [resume] try resume ─hit→ session
          credentials → image → create sandbox → session → hand off to verify
          ── hand-off committed ── notify handed_off
 verify:  claim ─lost→ skipped
@@ -1156,7 +1156,7 @@ Every run reaps its own sandbox: execute at its hand-off, verify in `releaseVeri
 | A fix pass amends or rebases commits already pushed | `failed: branch_conflict`, announced | no push forces; the `fix` prompt says to commit on top |
 | A fix session ends in error, or a fix-pass activity throws | `failed: cli_exit_error` or `unexpected_error`, announced | as for execute |
 | Cancel during the dry run or during a fix pass | `cancelled` | as a Cancel during the suite or during `runExecuteSession`: the watch stops the work within its poll, the next transition reads `left`, and the Cancel's run reclaims |
-| Cancel at `pending_fix`, when no run holds the task | `cancelled` | the next claim skips it. No sandbox is left, since `releaseVerifySandbox` removed it before the hand-back. **Residual:** as at `pending_verify`, a bind-mount worktree stays |
+| Cancel at `pending_fix`, when no run holds the task | `cancelled` | the next claim skips it. `releaseVerifySandbox` removed the sandbox before the hand-back; one whose removal failed waits for the reaper. **Residual:** as at `pending_verify`, a bind-mount worktree stays |
 | Two dry runs at once | — | a task has one verify run (concurrency 1, and the claim keyed on the pass), and the skills repo admits one task. Within a run, an attempt the server timed out can still be judging when its retry starts: each fetches into its own ref, qualified by run, pass and attempt ([Placement](#placement)), and the verdict write is first-write-wins for the run and pass, so the later write changes nothing and both attempts return the decision of the verdict that landed. The previous task's auto-register, or this task's own once a dry run past its deadline is left running, can register beside the dry run; they share only the venv populate, which `.ready` serializes, and the dry run takes no lock |
 | The migrations | migrated | the enum value commits in its own file before the CHECKs that name it. No row is at `pending_fix`, and every row backfills a count of 0 and a null verdict, which the CHECKs accept |
 

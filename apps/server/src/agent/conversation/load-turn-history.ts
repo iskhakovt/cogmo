@@ -71,8 +71,9 @@ export class TurnRowMissingError extends Error {
  *
  * `turn` is the row the running turn leads with ({@link TurnRowRef}), read in
  * the same transaction: its id keys the turn context and its `created_at`, as
- * an ISO string, is the time the context shows. `null` when the caller names no row, as `/compact` does; a named row
- * the conversation lacks throws `TurnRowMissingError`.
+ * an ISO string, is the time the context shows. `null` when the caller names
+ * no row, as `/compact` does; a named row the conversation lacks throws
+ * `TurnRowMissingError`.
  */
 export async function loadTurnHistory(
   deps: LoadTurnHistoryDeps,

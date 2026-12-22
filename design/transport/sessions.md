@@ -135,7 +135,7 @@ The waiter alone can't cover two failure modes:
 
 A crash after a resolve commits needs no janitor: its events are owed in that transaction, and the next process's relay publishes them.
 
-The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window), at most 100 per tick, oldest first, so its activity result and history stay bounded, and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and owes its events under the same ids, so when waiter and janitor both fire, the second finds the hold gone and owes nothing. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
+The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows whose `expires_at` is before `now() − 2 × promptTimeoutMs` (a grace past the waiter's window), at most 100 per tick, oldest first, so its activity result and history stay bounded, and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and owes its events under the same ids, so when waiter and janitor both fire, the second finds the hold gone and owes nothing. Without a backlog, an orphan is recovered within three prompt timeouts and a tick of its creation: about 150 s at the default 30 s.
 
 ### `expires_at`
 

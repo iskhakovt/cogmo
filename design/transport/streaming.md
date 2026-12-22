@@ -288,11 +288,11 @@ Targets are known before the response exists: the turn's inbound rows and the co
 | Streaming | `StreamingAdapter` | Before persist (real-time) | `openStream()` → `push()` → `finish()` |
 | Batch | `Adapter` | After persist | `deliver(content)` |
 
-A session on a streaming adapter gets the batch path too, for the text its stream failed to show in full and the media its handle didn't send. Voice always goes after persist, through `sendVoice`.
+A session on a streaming adapter that also has `deliver` gets the batch path too, for the text its stream failed to show in full and the media its handle didn't send. The web adapter has none, so such a row settles `skipped` and the tab reads the reply from history. Voice always goes after persist, through `sendVoice`.
 
 ### Error case: the turn fails
 
-A model call that fails mid-stream is retried, and the retry takes back what the failed attempt showed. When the turn itself fails, `finishStream` calls `abort()` on every handle, and the adapter appends an error indicator to the partial message. No reply is persisted, so no delivery row exists and nothing is sent in batch.
+A model call that fails mid-stream is replayed without streaming, degraded, or retried by its activity or after a pause, by its cause ([agent-resilience.md](../agent-resilience.md)); a retry takes back what the failed attempt showed. When the turn itself fails, `finishStream` calls `abort()` on every handle, and the adapter appends an error indicator to the partial message. No reply is persisted, so no delivery row exists and nothing is sent in batch.
 
 ### `response/ready` is a notification
 
