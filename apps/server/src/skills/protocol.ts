@@ -18,7 +18,15 @@ import { SkillSuppressionSchema } from "./types.js";
  * `images/skills/src/cogmo_skills_runtime/supervisor.py` on a protocol
  * change, and when the host comes to run something new in the image.
  */
-export const SUPERVISOR_PROTOCOL_VERSION = 7;
+export const SUPERVISOR_PROTOCOL_VERSION = 8;
+
+/**
+ * The loopback port the egress bridge listens on inside a skills session,
+ * which a session's proxy variables name (design/skills.md → Session socket).
+ *
+ * @public `protocol.test.ts` holds it equal to the bridge's own constant.
+ */
+export const EGRESS_BRIDGE_PORT = 3128;
 
 /** Container tier only: the supervisor's first frame, announcing its protocol version. */
 export const SupervisorReadySchema = z.object({
