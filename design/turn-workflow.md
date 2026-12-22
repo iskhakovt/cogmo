@@ -132,7 +132,7 @@ CHECK chk_turn_iterations_apology: apology IS NULL OR status IN ('degraded')
 | `lease` | integer NOT NULL, `CHECK (lease >= 1)` | The [lease](#units) that last claimed the row |
 | `tool_use_id`, `tool_name` | text NOT NULL | From the stored content, for pairing and Class D |
 | `status` | `turn_tool_result_status` NOT NULL: `started`, `settled`, `synthetic` | |
-| `outcome` | JSONB, `TurnToolOutcomeSchema`, discriminated on `kind`: `ok { content }`, `rejected { message }`, `error { message }`, `unknown`, `synthetic { content }` | `unknown`: no attempt settled, so the effect may or may not have happened, and the model is told so |
+| `outcome` | JSONB, `TurnToolOutcomeSchema`, discriminated on `kind`: `ok { content }`, `rejected { message, reason? }`, `error { message }`, `unknown`, `synthetic { content }` | `unknown`: no attempt settled, so the effect may or may not have happened, and the model is told so. `reason` is `needs_user_turn` where the turn's authority refused the call ([agents.md → Turn Authority](agents.md#turn-authority-proposed)) |
 | `synthetic_reason` | `turn_tool_synthetic_reason`: `volume_nudge`, `cut_off`, `unknown_tool`, `not_started`, `call_cap` | |
 
 ```sql

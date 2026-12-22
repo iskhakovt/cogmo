@@ -31,6 +31,7 @@ export const coreMemoryUpdate = defineTool({
     "what used to be true: memory_retain.",
   // Retry safe: rewriting a block with the same content converges.
   retry: "safe",
+  requires: "any_turn",
   schema: z.object({
     key: z
       .string()
@@ -88,6 +89,7 @@ export const coreMemoryRead = defineTool({
     "as it was.",
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   // Reads agent-owned state (blocks written via `core_memory_update`), not
   // external state — but a stuck loop calling this with identical args makes

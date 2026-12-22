@@ -1,0 +1,1 @@
+Every tool declares whose turn may call it: `any_turn` or `user_turn`. `toolCall` refuses a `user_turn` tool in a scheduled task's turn or a pipeline stage before its handler runs, records the refusal on the call's row (`reason: "needs_user_turn"`) and logs `agent.tool_refused` with ids and the source only. No tool is declared `user_turn`.

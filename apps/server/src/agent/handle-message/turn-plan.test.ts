@@ -42,7 +42,11 @@ describe("planCallGroups", () => {
   });
 
   it("carries each call's retry class through", () => {
-    const once: IterationCall = { position: 0, parallelSafe: true, retry: "once" };
+    const once: IterationCall = {
+      position: 0,
+      parallelSafe: true,
+      retry: "once",
+    };
     expect(planCallGroups([once], 50)).toEqual([[once]]);
   });
 });

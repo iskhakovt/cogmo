@@ -12,6 +12,7 @@ export const readFile = defineTool({
     "Reading a file is also the prerequisite for editing or overwriting it.",
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate exploration of a workspace touches many files.
@@ -34,6 +35,7 @@ export const writeFile = defineTool({
     "part of an existing file — overwriting is for fresh files or full rewrites.",
   // Retry safe: a write of the same content converges.
   retry: "safe",
+  requires: "any_turn",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     content: z.string().describe("Content to write"),
@@ -55,6 +57,7 @@ export const editFile = defineTool({
     "Fails if the file has been modified since you read it.",
   // Retry once: a second edit applies to the first's result, so it does not converge.
   retry: "once",
+  requires: "any_turn",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     old_string: z
@@ -85,6 +88,7 @@ export const listFiles = defineTool({
     "Use to see what files exist before reading or to find a specific file.",
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate codebase exploration touches many prefixes.

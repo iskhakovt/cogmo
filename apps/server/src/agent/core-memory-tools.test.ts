@@ -225,6 +225,7 @@ describe("offeredBuiltIns", () => {
 function toolNamed(name: string): ToolSpec {
   return defineTool({
     retry: "safe",
+    requires: "any_turn",
     name,
     description: name,
     schema: z.object({}),

@@ -7,7 +7,8 @@
  * `skipped` (`backfilled`), any other answered turn older than 30 days is
  * `skipped` (`aged_out`), and every other turn gets no row. Rebuilds the table
  * as 0081 created it (the table, its enums and the steering rule marker
- * dropped, the rule CHECK as it stood before 0081 restored, then 0081's SQL),
+ * dropped, the conversation marker put back, the rule CHECK as it stood before
+ * 0081 restored, then 0081's SQL),
  * seeds rows in that shape, and applies 0093 and 0094 one transaction per
  * file, as `migratePerFile` does.
  */
@@ -86,6 +87,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
+  await db.execute(sql`
+    ALTER TABLE steering_rules ADD COLUMN IF NOT EXISTS contradicted_in_conversation_id uuid
+      REFERENCES conversations(id) ON DELETE SET NULL
+  `);
   await db.execute(
     sql`ALTER TABLE steering_rules DROP CONSTRAINT IF EXISTS chk_steering_rules_lifecycle`,
   );

@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { err } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
@@ -1027,38 +1027,6 @@ describe("the Observer's rule reads", () => {
       expect(await contradict(id, turnA)).toBe("reset");
       expect(await contradict(id, turnB)).toBe("retired");
       expect(await reasonOf(id)).toEqual({ retiredReason: "contradicted", contradictedIn: turnB });
-    });
-
-    it("clears a conversation marker an earlier build wrote, on every marker write", async () => {
-      const [legacyConv, turnA] = [await conversation(), await turn()];
-      const learning = await row({ rule: "Learning", source: "correction", status: "learning" });
-      const graduating = await row({
-        rule: "Graduating",
-        source: "correction",
-        status: "learning",
-        observationCount: 1,
-      });
-      await db
-        .update(steeringRules)
-        .set({ contradictedInConversationId: legacyConv })
-        .where(inArray(steeringRules.id, [learning, graduating]));
-
-      expect(await contradict(learning, turnA)).toBe("reset");
-      expect(
-        await tx((trx) =>
-          store.upsertCorrection(trx, {
-            rule: "Graduating",
-            category: "style",
-            profileId: null,
-            existingRuleId: graduating,
-          }),
-        ),
-      ).toEqual({ kind: "promoted", id: graduating });
-      const legacy = await db
-        .select({ id: steeringRules.id, conv: steeringRules.contradictedInConversationId })
-        .from(steeringRules)
-        .where(inArray(steeringRules.id, [learning, graduating]));
-      expect(legacy.map((r) => r.conv)).toEqual([null, null]);
     });
 
     it("resets a learning rule's count on a first contradiction, and keeps it learning", async () => {

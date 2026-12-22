@@ -69,6 +69,7 @@ function registry(): ToolRegistry {
   for (const name of ["read_file", "start_pipeline", "web_search"]) {
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name,
       description: `The ${name} tool.`,
       inputSchema: { type: "object", properties: { q: { type: "string" } } },
