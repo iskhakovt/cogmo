@@ -16,7 +16,7 @@
  * the sysbox-e2e workflow's bake step in CI.
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Docker from "dockerode";
@@ -464,11 +464,16 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
         ctx.skip(skipReason);
         return;
       }
-      if (!workspaceTmp) throw new Error("workspaceTmp not initialized — beforeAll skipped?");
+      const workspace = plantWorkspace();
       const taskId = "019e5000-0000-7000-8000-000000000003";
-      const { sandbox, session } = await sandboxResolvingModel(taskId, workspaceTmp);
+      const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
       try {
-        const task = makeTask(taskId);
+        const base = makeTask(taskId);
+        // The CLI names a plan file at random, so a recorded write to one can't replay.
+        const task = {
+          ...base,
+          goal: `${base.goal} Give the plan only in your reply; don't write a plan file.`,
+        };
         const planned = await collect(
           new ClaudeCodeBackend({ model: "claude-sonnet-5-5" }).plan({
             task,
@@ -488,9 +493,10 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
           ),
         );
         expect(executed.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
-        expect(executed.some((e) => e.kind === "tool_call")).toBe(true);
+        expect(readFileSync(join(workspace, "greet.ts"), "utf8")).toContain("/**");
       } finally {
         await sandbox.deleteByTaskId(taskId);
+        rmSync(workspace, { recursive: true, force: true });
       }
     },
     6 * 60_000,
