@@ -113,10 +113,28 @@ describe("migration 0121 — provider secret names", () => {
     expect((await keyOf(llmProviders, "fal")).name).toBe("llm_provider:fal");
   });
 
-  it("leaves a provider pointed at a row of another name", async () => {
-    await llm("work", (await put("shared-gateway", "key-gateway")).id);
+  it("leaves a provider pointed at a row of another name, even where its new name exists", async () => {
+    const shared = (await put("shared-gateway", "key-gateway")).id;
+    await llm("work", shared);
+    await image("fal", "fal", shared);
+    await put("llm_provider:work", "key-other");
+    await put("image_provider:fal", "key-other");
+
     await migrate();
-    expect((await keyOf(llmProviders, "work")).name).toBe("shared-gateway");
-    expect(await db.select().from(secrets)).toHaveLength(1);
+
+    expect((await keyOf(llmProviders, "work")).key).toBe("key-gateway");
+    expect((await keyOf(imageProviders, "fal")).key).toBe("key-gateway");
+    expect(await db.select().from(secrets)).toHaveLength(3);
+  });
+
+  it("keeps each provider's own key where an old row already has the new name", async () => {
+    // A provider named `llm_provider:work` stored its key under the name `work_api_key` now takes.
+    await llm("llm_provider:work", (await put("llm_provider:work_api_key", "key-odd")).id);
+    await llm("work_api_key", (await put("work_api_key_api_key", "key-plain")).id);
+
+    await migrate();
+
+    expect((await keyOf(llmProviders, "llm_provider:work")).key).toBe("key-odd");
+    expect((await keyOf(llmProviders, "work_api_key")).key).toBe("key-plain");
   });
 });

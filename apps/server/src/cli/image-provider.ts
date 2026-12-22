@@ -75,7 +75,7 @@ export function imageProviderCli(io: CliIo, loadDeps: LoadDeps<ImageProviderCliD
       add: command({
         name: "add",
         description:
-          "Register an image provider, storing its API key as the secret <name>_api_key. The venice-only options pin its generation defaults.",
+          "Register an image provider, storing its API key as the secret image_provider:<name> (fal_api_key for the built-in fal provider). The venice-only options pin its generation defaults.",
         args: {
           type: positional({
             type: providerType,

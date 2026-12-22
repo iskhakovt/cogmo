@@ -1,5 +1,5 @@
 /**
- * Names of the `secrets` rows cogmo looks up by a name it chose
+ * Names of the `secrets` rows that hold provider and web-tool keys
  * (design/infrastructure.md → Secret names). A provider's row carries its kind
  * as a prefix, so no provider name an operator picks can reach another row.
  */

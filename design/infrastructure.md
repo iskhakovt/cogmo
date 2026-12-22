@@ -66,7 +66,7 @@ Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention)
 | `image_provider:<name>` | `cogmo image-provider add`, the wizard | By `image_providers.secret_id` |
 | `fal_api_key` | Setup, `FAL_API_KEY` at boot, `cogmo image-provider add fal fal` | By name in the fal seed, then by the `fal` provider's `secret_id` |
 | `tavily_api_key` | Setup | By name at boot |
-| `openrouter_api_key`, other `<name>_api_key` | Nothing any more: migration 0121 copied each provider's row to its new name | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
+| `openrouter_api_key`, other `<name>_api_key` | Nothing. Rows from before migration 0121 stay | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
 
 ### Encryption scheme
 

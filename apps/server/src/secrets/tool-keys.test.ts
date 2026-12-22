@@ -6,9 +6,9 @@ const FAKE_TX = { __mockTx: true } as never;
 const runInTx: Transactor = (cb) => cb(FAKE_TX);
 const ENV = { tavilyKey: "env-tavily", openrouterKey: "env-openrouter" };
 
-function resolve(rows: Record<string, string>, fallback = ENV) {
+function resolve(rows: Record<string, string>) {
   const getSecret = vi.fn(async (_tx: unknown, name: string) => rows[name]);
-  return resolveToolKeys({ runInTx, secretsStore: { getSecret } }, fallback);
+  return resolveToolKeys({ runInTx, secretsStore: { getSecret } }, ENV);
 }
 
 describe("resolveToolKeys", () => {
