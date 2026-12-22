@@ -1,4 +1,4 @@
-import { and, eq, lt, max } from "drizzle-orm";
+import { and, eq, lt, max, ne } from "drizzle-orm";
 import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -10,24 +10,53 @@ import {
   orchestrationCutovers,
 } from "./schema.js";
 
-/** A deployment's move between orchestration engines (design/orchestration-temporal.md → Cutover). */
+/** A handover of this database's work to a Temporal namespace (design/temporal-rebuild.md → The unit). */
 export interface Cutover {
   id: string;
+  kind: CutoverKindValue;
   status: CutoverStatusValue;
+  namespaceId: string;
   createdAt: Date;
 }
 
-/** Whether `completeCutover` moved the row, or the status it found instead. */
+/** The handover in force: the one row in `rearming` or `done`. */
+export interface CurrentCutover extends Cutover {
+  status: Exclude<CutoverStatusValue, "superseded">;
+}
+
+/** Whether a conditional move of a row happened, or the status it found instead. */
 export type CutoverTransition =
   { kind: "transitioned" } | { kind: "stale"; status: CutoverStatusValue };
 
 export interface CutoverStore {
   /**
-   * The row of `kind`, inserted in `rearming` when there is none. A keyed
-   * insert (`.agents/rules/store-pattern.md` → Keyed inserts), so a concurrent
-   * boot lands on the winner's row.
+   * The current row, inserted in `rearming` as the `inngest_to_temporal`
+   * handover to `namespaceId` when the table is empty. A concurrent boot lands
+   * on the winner's row.
    */
-  insertOrReadCutover(tx: Transaction, kind: CutoverKindValue): Promise<Cutover>;
+  insertOrReadCutover(tx: Transaction, namespaceId: string): Promise<CurrentCutover>;
+
+  /** The current row; undefined on a database whose work no boot has handed over. */
+  findCurrentCutover(tx: Transaction): Promise<CurrentCutover | undefined>;
+
+  /** The row that names `namespaceId`, whatever its status. */
+  findCutoverTo(tx: Transaction, namespaceId: string): Promise<Cutover | undefined>;
+
+  /**
+   * `from → superseded`, conditional on the row still being `from`. The
+   * transaction that supersedes a row inserts the next.
+   */
+  supersedeCutover(
+    tx: Transaction,
+    id: string,
+    from: CurrentCutover["status"],
+  ): Promise<CutoverTransition>;
+
+  /**
+   * A `temporal_rebuild` row in `rearming` that names `namespaceId`; undefined,
+   * with nothing written, when a row names it already or another is current.
+   */
+  insertRebuild(tx: Transaction, namespaceId: string): Promise<Cutover | undefined>;
 
   /**
    * The row's status, held `FOR SHARE`: the row can't leave it before this
@@ -46,20 +75,67 @@ export interface CutoverStore {
   findCutoverStop(tx: Transaction, before: Date): Promise<Date | null>;
 }
 
+const CUTOVER = {
+  id: orchestrationCutovers.id,
+  kind: orchestrationCutovers.kind,
+  status: orchestrationCutovers.status,
+  namespaceId: orchestrationCutovers.namespaceId,
+  createdAt: orchestrationCutovers.createdAt,
+};
+
 export class DrizzleCutoverStore implements CutoverStore {
-  async insertOrReadCutover(tx: Transaction, kind: CutoverKindValue): Promise<Cutover> {
-    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts. The
-    // no-op SET leaves the status a previous boot wrote.
+  async insertOrReadCutover(tx: Transaction, namespaceId: string): Promise<CurrentCutover> {
+    await this.#insert(tx, "inngest_to_temporal", namespaceId);
+    const current = await this.findCurrentCutover(tx);
+    // Every move out of current inserts the next row in its transaction.
+    if (current === undefined) throw new Error("orchestration_cutovers has rows and none current");
+    return current;
+  }
+
+  async findCurrentCutover(tx: Transaction): Promise<CurrentCutover | undefined> {
     const rows = await tx
+      .select(CUTOVER)
+      .from(orchestrationCutovers)
+      .where(ne(orchestrationCutovers.status, "superseded"));
+    return rows.find((row): row is CurrentCutover => row.status !== "superseded");
+  }
+
+  async findCutoverTo(tx: Transaction, namespaceId: string): Promise<Cutover | undefined> {
+    const [row] = await tx
+      .select(CUTOVER)
+      .from(orchestrationCutovers)
+      .where(eq(orchestrationCutovers.namespaceId, namespaceId));
+    return row;
+  }
+
+  async supersedeCutover(
+    tx: Transaction,
+    id: string,
+    from: CurrentCutover["status"],
+  ): Promise<CutoverTransition> {
+    return this.#move(tx, id, from, "superseded");
+  }
+
+  async insertRebuild(tx: Transaction, namespaceId: string): Promise<Cutover | undefined> {
+    return this.#insert(tx, "temporal_rebuild", namespaceId);
+  }
+
+  /**
+   * A `rearming` row, or nothing on a conflict. `DO NOTHING` names no target,
+   * so it takes each of the table's unique indexes; a conflict with a row
+   * committed since the snapshot raises `40001`, which the transactor retries.
+   */
+  async #insert(
+    tx: Transaction,
+    kind: CutoverKindValue,
+    namespaceId: string,
+  ): Promise<Cutover | undefined> {
+    const [row] = await tx
       .insert(orchestrationCutovers)
-      .values({ kind, status: "rearming" })
-      .onConflictDoUpdate({ target: orchestrationCutovers.kind, set: { kind } })
-      .returning({
-        id: orchestrationCutovers.id,
-        status: orchestrationCutovers.status,
-        createdAt: orchestrationCutovers.createdAt,
-      });
-    return single(rows);
+      .values({ kind, status: "rearming", namespaceId })
+      .onConflictDoNothing()
+      .returning(CUTOVER);
+    return row;
   }
 
   async shareCutoverStatus(tx: Transaction, id: string): Promise<CutoverStatusValue> {
@@ -72,10 +148,19 @@ export class DrizzleCutoverStore implements CutoverStore {
   }
 
   async completeCutover(tx: Transaction, id: string): Promise<CutoverTransition> {
+    return this.#move(tx, id, "rearming", "done");
+  }
+
+  async #move(
+    tx: Transaction,
+    id: string,
+    from: CurrentCutover["status"],
+    to: CutoverStatusValue,
+  ): Promise<CutoverTransition> {
     const moved = await tx
       .update(orchestrationCutovers)
-      .set({ status: "done" })
-      .where(and(eq(orchestrationCutovers.id, id), eq(orchestrationCutovers.status, "rearming")))
+      .set({ status: to })
+      .where(and(eq(orchestrationCutovers.id, id), eq(orchestrationCutovers.status, from)))
       .returning({ id: orchestrationCutovers.id });
     if (moved.length > 0) return { kind: "transitioned" };
     const rows = await tx

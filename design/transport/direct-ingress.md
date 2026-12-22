@@ -1,6 +1,6 @@
 # Direct ingress `[confirmed]`
 
-The Direct channel's door: an HTTP edge on cogmo's own server where registered clients send a user turn under an idempotency key, read its status from durable rows, and read replies from a feed. It is the first part of slice 7 in [orchestration-temporal.md → Migration plan](../orchestration-temporal.md#migration-plan-proposed).
+The Direct channel's door: an HTTP edge on cogmo's own server where registered clients send a user turn under an idempotency key, read its status from durable rows, and read replies from a feed. It is the first part of slice 7 in [orchestration-temporal.md → Migration record](../orchestration-temporal.md#migration-record-confirmed).
 
 ## Today
 

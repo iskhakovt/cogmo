@@ -359,14 +359,11 @@ The proxy lives in `src/sandbox/proxy/` and runs inside `cogmo serve` `[confirme
 
 #### Enforced today `[confirmed]`
 
-- The image routes of the route table are forwarded under their canonical path without their own checks (slice 5): no registry-host rule on pulls or `/distribution` lookups. `POST /images/create` is a pull only: an import is denied, and a create's body is dropped.
+- Container, exec, network and volume routes are checked against the task's ownership, and creates against their policies and caps (Authorization boundary, below). A path the route table doesn't list is denied.
+- `POST /images/create` is a pull only: an import is denied, and a create's body is dropped. A pull or `/distribution` lookup passes the registry-host rule; the other image reads are forwarded, since images are shared across tasks.
 - Only a session created with `dockerSocket: true` gets a socket: a coding task's (Which sessions get a socket, below).
 
-This is not yet an authorization boundary:
-
-- A task can pull from or look up any registry host (pulls or `/distribution` lookups).
-
-The spec below replaces this.
+What this leaves open is listed as residuals below, among them pulls from any registry with a public name.
 
 #### Authorization boundary
 
@@ -1004,7 +1001,7 @@ Local-Docker is the only sandbox backend: the Daytona backend is removed, and `S
 
 ### Release `[confirmed]`
 
-The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration plan). Its PRs target `next-major`, and the title of the one that removes the backend carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
+The removal ships in the next major, built on the release-train branch `next-major` with the sysbox removal and the move to Temporal ([orchestration-temporal.md](orchestration-temporal.md) → Migration record). Its PRs target `next-major`, and the title of the one that removes the backend carries the `!`. `main` keeps the backend, the SDK hold and the `tar` floor until the train merges.
 
 - **No drain.** Only the finished major is deployed, and it hosts no Inngest function, so no run that began on Daytona resumes on a build without it.
 - **Order.** The `git-remote` transport leaves `next-major` ahead of Temporal's slice 5, which ports the coding orchestrators without its steps.

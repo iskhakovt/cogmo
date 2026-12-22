@@ -400,6 +400,10 @@ export class DrizzleAgentStore implements AgentStore {
   readonly deleteSubAgent = this.#subAgents.deleteSubAgent.bind(this.#subAgents);
 
   readonly insertOrReadCutover = this.#cutovers.insertOrReadCutover.bind(this.#cutovers);
+  readonly findCurrentCutover = this.#cutovers.findCurrentCutover.bind(this.#cutovers);
+  readonly findCutoverTo = this.#cutovers.findCutoverTo.bind(this.#cutovers);
+  readonly supersedeCutover = this.#cutovers.supersedeCutover.bind(this.#cutovers);
+  readonly insertRebuild = this.#cutovers.insertRebuild.bind(this.#cutovers);
   readonly completeCutover = this.#cutovers.completeCutover.bind(this.#cutovers);
   readonly shareCutoverStatus = this.#cutovers.shareCutoverStatus.bind(this.#cutovers);
   readonly findCutoverStop = this.#cutovers.findCutoverStop.bind(this.#cutovers);

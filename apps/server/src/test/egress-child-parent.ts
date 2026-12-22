@@ -1,5 +1,6 @@
 import {
   bundleEgressChild,
+  EgressCalls,
   forkEgressChild,
   runOnEgressChild,
 } from "../skills/egress/child-host.js";
@@ -30,6 +31,7 @@ await runOnEgressChild(child, {
     shadowed: async () => undefined,
   },
   admit: async () => ({ kind: "missing" }),
+  calls: new EgressCalls(10),
   timing: { startMs: 20_000, callMs: 1_000, stopMs: 1_000 },
   signal: new AbortController().signal,
 });

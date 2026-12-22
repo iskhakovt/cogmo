@@ -137,7 +137,7 @@ type JobRunError =
 
 ## Jobs `[proposed]`
 
-The unit is the job, keyed on (connector, `job_id`). The connector owns the job's durable state (rule 4). cogmo's view of the job lives in process memory. It sits inside one activity's execution, which has one attempt (Open questions), so a process that loses a job also loses the activity, and the run records `run_terminated` and takes its exit. No row would outlive the activity that reads it. The durable outcome is the `coding_tasks` row.
+The unit is the job, keyed on (connector, `job_id`). The connector owns the job's durable state (rule 4). cogmo's view of the job lives in process memory. It sits inside one activity's execution, which has one attempt, so a process that loses a job also loses the activity, and the run records `run_terminated` and takes its exit. No row would outlive the activity that reads it. The durable outcome is the `coding_tasks` row.
 
 ```text
 dispatched ──► accepted ──► completed | failed | cancelled | invalid_result
@@ -203,7 +203,7 @@ The `coding_tasks` state machine and its claims are unchanged, along with the pl
 | `openPullRequest`, `recordPrOpened`, the other transitions and owed events | unchanged; verify resolves the GitHub identity for `openPullRequest` only |
 | the exit's `releaseTaskSandbox` and `teardownTaskWorktree` | one activity dispatches `release` |
 
-Each dispatch is an activity of its own, since workflow code does no I/O. Before the exit, a dispatch heartbeats, watches the task row and has one attempt (Open questions), as the session activities do.
+Each dispatch is an activity of its own, since workflow code does no I/O. Before the exit, a dispatch heartbeats, watches the task row and has one attempt, as the session activities do. A job does not survive a cogmo restart: the next process has no record of it, so a second attempt would find the job stopped (rule 5), or run it twice on a connector that has forgotten it (rule 2).
 
 **Failure reasons.** `coding_task_failure_reason` gains four values: `connector_unavailable`, `connector_job_lost`, `connector_job_timed_out` and `connector_job_failed`. Every reason ends the task, as every coding failure reason does. `connector_unavailable` and `auth_failed` are pause-class failures, so they belong to the pausing-state follow-up in coding-delegation.md → Failure reasons. The table maps every job's outcome except `release`'s, which is only logged.
 
@@ -282,6 +282,5 @@ A channel connector exposes the per-channel `Transport` from [operator-facade.md
 
 ## Open questions
 
-- Should a dispatch get more than one attempt, so a job survives a cogmo restart? A repeat in the same process joins the wait or gets the stored outcome. Another process has no record of the job: the restarted hub would have to name it in `awaited_job_ids`, or the connector stops it (rule 5), and a connector that has forgotten it (rule 2) runs it twice.
 - Should the Paseo connector ship as a subcommand of the cogmo image (`cogmo connector run paseo`), or as its own image?
 - `PlanSpec.agent` and `ExecuteSpec.agent` carry `coding_tasks.backend` (`claude`, `codex`). Should a repo be able to name a model too, or is that the connector's config?

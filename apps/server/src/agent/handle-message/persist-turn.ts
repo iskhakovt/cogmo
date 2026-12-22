@@ -22,14 +22,13 @@ export async function persistTurn(
   const persisted = await persistTurnRows(deps, args);
   return match(persisted)
     .returnType<Promise<PersistTurnVerdict>>()
-    .with({ kind: "persisted" }, async ({ replyMessageId, clearedCooldownEpoch, stage }) => {
+    .with({ kind: "persisted" }, async ({ replyMessageId, stage }) => {
       const owed = await deps.runInTx((tx) =>
         deps.transportStore.listOwedReplyDeliveries(tx, replyMessageId),
       );
       return {
         kind: "persisted",
         replyMessageId,
-        clearedCooldownEpoch,
         owedDeliveryIds: owed.map(({ id }) => id),
         stage,
       };

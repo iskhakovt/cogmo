@@ -54,7 +54,7 @@ The **current** row is the one in `rearming` or `done`. N is the namespace the p
 | `rearming` | `rearming` | The boot | The current row names N | The steps again |
 | `rearming` | `done` | The boot, once the steps return | `WHERE id = $1 AND status = 'rearming'` | `status` |
 
-The supersede comes first, for the current-row index. A guard that misses, or an insert that finds a row naming N, throws and rolls both back, and the command reads again and answers. Every transition runs under the bootstrap lock. Any other is illegal; `superseded` is terminal.
+The insert is `ON CONFLICT DO NOTHING` with no target, so each of the three unique indexes stops it. The supersede comes first, for the current-row index. A guard that misses, or an insert that finds a row naming N, throws and rolls both back, and the command reads again and answers. Every transition runs under the bootstrap lock. Any other is illegal; `superseded` is terminal.
 
 **What the boot does**, checked after the core stage (migrations, the skills repo's bootstrap) and before the sandbox stage, and again under the lock before the steps:
 
@@ -65,7 +65,7 @@ The supersede comes first, for the current-row index. A guard that misses, or an
 | Names N, `done` | Starts |
 | Names another namespace | Refuses, with both ids and the two causes: the address or namespace is wrong, or Temporal was created again and needs `cogmo temporal rebuild`. No handover row is written and nothing is sent |
 
-A one-shot command that publishes to Temporal (`withPublisher`) refuses the last case the same way, so it can't start a workflow in a namespace waiting for its rebuild.
+A one-shot command that publishes to Temporal (`withPublisher`) refuses the last case the same way, so it can't start a workflow in a namespace waiting for its rebuild. `cogmo turn resume` and `turn abandon` make no check: they update a workflow by id and start none.
 
 ## The steps
 
@@ -141,19 +141,22 @@ The run and its finished stages stay, and only the current stage starts again:
 | The current row names N, `rearming` | `already recorded; start serve` | 0 |
 | The current row names N, `done` | Refused: this namespace holds this database's live work. If the database was restored, or Temporal is not trusted, create the namespace again first ([Procedure](#procedure)) | 1 |
 | A `superseded` row names N | Refused: an earlier rebuild left this namespace; create it again | 1 |
+| The server can't count what N holds yet | Refused, with why: run it again | 1 |
 | N holds any workflow or Schedule | Refused, with the counts: another deployment's namespace, or one that has taken work | 1 |
 | Otherwise | The row; the steps' item counts; `start serve to re-arm` | 0 |
 
-Ids and counts only, here and in the boot's `cutover re-arm done` line, which gains the kind. There is no `--force`: a re-arm beside live workflows abandons running turns and answers twice.
+The counts are taken in the transaction that writes the row, under each step's name; the settlements leave out those the held turns will owe. Ids and counts only, here and in the boot's `cutover re-arm done` line, which gains the kind. There is no `--force`: a re-arm beside live workflows abandons running turns and answers twice.
 
 - **Emptiness** needs two reads, `countWorkflowExecutions` with no filter and a Schedule list, since a plain count leaves Schedules' own workflows out (`converter.go`, v1.32.2, filters on `TemporalNamespaceDivision`). It is checked only at the insert. Residual: visibility "can briefly return stale results" ([docs](https://docs.temporal.io/visibility)), so a workflow started seconds before goes unseen.
-- **A running `serve`** is found in Postgres, whichever Temporal it polls: it names its connections (`application_name`), and the command looks for one in `pg_stat_activity` on its database, which a role can read for its own sessions ([PostgreSQL](https://www.postgresql.org/docs/18/monitoring-stats.html)). postgres.js lets a name in the URL win over its options, so `serve` drops that parameter from `DATABASE_URL` first. It is a check, not a lock. Residual: a `serve` idle and holding no connection (the relay opens one every 30 s), behind a pooler that hides the name, on the database a restore replaced, or started just after.
+- **A running `serve`** is found in Postgres, whichever Temporal it polls: it names its connections (`application_name`), and the command looks for one in `pg_stat_activity` on its database, which a role can read for its own sessions ([PostgreSQL](https://www.postgresql.org/docs/18/monitoring-stats.html)). postgres.js lets a name in the URL win over its options, so `serve` drops that parameter from `DATABASE_URL` first, and the command names its own connections the same way, never `serve`'s. It is a check, not a lock. Residual: a `serve` idle and holding no connection (the relay opens one every 30 s), behind a pooler that hides the name, on the database a restore replaced, or started just after.
 
 ## Failure modes
 
 | Crash point | State left | Why it is safe, or the residual |
 |-|-|-|
 | The command dies before or after its commit | The old current row, or `rearming` on N | Run it again; after the commit it answers `already recorded` |
+| The command's lock connection dies, and a `serve` boots | The rows moved, or not | A write that misses decides again, looking for a `serve` first. One that starts after that look is the check's residual |
+| `cogmo model refresh` checks the namespace, then a rebuild commits | A refresh workflow in the namespace left behind | Lost: the catalog's own Schedule refreshes it every six hours |
 | Two commands at once | One row | The lock, then the unique indexes; the second reads `rearming` |
 | `serve` boots on an empty Temporal, no rebuild | The old current row; no handover written, nothing sent. Migrations and the skills toolchain's commit may have run | The message names the command |
 | The boot dies in or between steps, or before writing `done` | `rearming`; some items re-armed | [Repeats](#the-steps) |
@@ -190,13 +193,13 @@ Ids and counts only, here and in the boot's `cutover re-arm done` line, which ga
 | **A skill's registration** after its coding task reached `pr_open` | Until `cogmo skills register <branch>` by hand, whose schedule runs as the install's owner with the default profile, not as the task's user and profile |
 | A failure or skill deploy notice, or a boundary prompt's edit, published and not run | The row says what happened |
 
-`cutover_abandoned` keeps its name; its user-facing text changes from "The upgrade abandoned the run" to one true of both kinds.
+`cutover_abandoned` keeps its name; its user-facing text, "An upgrade or a recovery abandoned the run", is true of both kinds.
 
 ## A restored cogmo database
 
 **It needs an empty Temporal first, and nothing more from the mechanism.** The empty start is required: ids derived from rows recur. After a restore the same run reaches `pipeline-stage-due-<runId>-…`, the same task `task-start-<taskId>`, the same schedule `<taskId>:<slot>`, and a Temporal that kept them refuses each for the 720 hours of retention (`REJECT_DUPLICATE`), silently. Its open workflows would write from positions the rows don't have.
 
-The restored database names an older namespace, so `serve` refuses the new one until the rebuild, which re-arms the state as of the backup. The world outside is ahead of it. [The procedure](#procedure) covers access, repeated runs, approval buttons (which name a run or task, not the message, so a newer one decides on text the user may not have read) and Direct clients (which poll past their own last position). The rest is:
+The restored database names an older namespace, so `serve` refuses the new one until the rebuild, which re-arms the state as of the backup. The world outside is ahead of it. [The procedure](#procedure) covers access, what had been switched off, repeated runs, approval buttons (which name a run or task, not the message, so a newer one decides on text the user may not have read) and Direct clients (which poll past their own last position). The rest is:
 
 | Ahead | After the rebuild |
 |-|-|
@@ -213,45 +216,7 @@ The restored database names an older namespace, so `serve` refuses the new one u
 
 ## Procedure
 
-The wording the build adds to `deploy.md`.
-
-**Under Temporal → Databases:**
-
-> Don't back these databases up, and never restore them from a dump: cogmo rebuilds what they hold from its own database ([Losing Temporal's databases](#losing-temporals-databases)), and an old copy resumes work cogmo has already finished. Back up cogmo's database and the skills repo (`COGMO_SKILLS_PATH`) together.
-
-**After Updating:**
-
-> ### Losing Temporal's databases
->
-> Use this when Temporal's databases are lost or damaged. After restoring Cogmo's own database, start from [the next section](#restoring-cogmos-database).
->
-> 1. Stop every `serve`, and anything that would restart it.
-> 2. Give Temporal an empty start: stop it, delete its data, and set up the databases, server and namespace again, the way your deployment creates them, whether by hand ([Temporal](#temporal)) or by the server's own start script. If other applications share a healthy Temporal, delete only Cogmo's namespace (`temporal operator namespace delete`) and create it again.
-> 3. With Temporal running, run `cogmo temporal rebuild`. It checks that the namespace is new and empty, records the rebuild, and prints how much will be re-armed. If it says the namespace doesn't exist, wait a few seconds and run it again.
-> 4. Start `serve`. It re-arms before it takes messages. Without step 3 it refuses to start on a new namespace.
-> 5. Confirm: the log has `cutover re-arm done` and `temporal worker running`, and a message is answered.
->
-> If `serve` refuses the namespace and you did not recreate Temporal, check `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`.
->
-> Expect some repeats: an answer or pipeline stage that was in progress starts again, undelivered replies younger than the namespace's retention follow, up to 50 every five minutes, and a waiting checkpoint starts its timers over. Coding tasks that were running fail and say so. A message that had waited over a day needs another message, or `cogmo turn wake <conversation-id>`. If a coding task on the skills repo had just opened its pull request and `cogmo skills list` lacks the new version, fetch its branch into the skills repo and run `cogmo skills register <branch>`, which registers it as the install's owner with the default profile.
->
-> ### Restoring Cogmo's database
->
-> 1. Stop every `serve`, and anything that would restart it.
-> 2. Restore the database and the skills repo from the same backup.
-> 3. Give Temporal an empty start, as in step 2 [above](#losing-temporals-databases), even if it is healthy: it remembers work the restored database has yet to do, and would refuse it as already done.
-> 4. If a release before the Temporal major made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
-> 5. Before starting `serve`, repeat every revocation and key change made since the backup:
->    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
->    - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL;`.
->    - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
->    - **GitHub, Claude Code, voice and search keys:** `cogmo setup`.
-> 6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
-> 7. Have each Direct client poll replies from position 0, and ignore approval buttons on messages sent after the backup and before the restore.
->
-> Sent messages, pushed branches, pull requests and memories newer than the backup stay in the world. Some work runs again, including the latest run of each schedule due since the backup, and one-off tasks that already ran.
-
-**In Subcommands:** `temporal rebuild` — Record that a new, empty Temporal namespace replaces the last one; the next `serve` re-arms unfinished work.
+The operator's steps are in `deploy.md`: [Losing Temporal's databases](../deploy.md#losing-temporals-databases) and [Restoring Cogmo's database](../deploy.md#restoring-cogmos-database).
 
 ## Tests
 
@@ -276,7 +241,7 @@ The wording the build adds to `deploy.md`.
 
 ## Build order
 
-Each lands on `next-major` after stage PR 4, with the confirmed docs it amends.
+Both are built. Each amends the confirmed docs it changes.
 
 1. **Steps that can run again.** The steps, per-kind bounds and the fence in `agent/cutover/`; the stage restart; `spent`; the comment in `agent/store/turn-observations.ts` that no later turn answers a stage's prompt. Extends PR 4's stage re-arm. Amends:
    - stage-workflow.md: Units (a second turn can open at a cursor), States (`turn(T)` → `none`, the re-arm's `gate(w)` → `gate(w + 1)`, the diagram), Run ownership (the re-arm's row; `openStageTurn` and `failStageRun` under `spent`, in both tables), Ids and events (the handover's id), The workflow (its outline's `spent` exit), The lane report, Activities (both results), Cutover (a repeat moves a gate again), Failure modes;
@@ -284,9 +249,7 @@ Each lands on `next-major` after stage PR 4, with the confirmed docs it amends.
    - owed-events.md: the inventory's emitters of `inbound/ready`, `conversation/cooldown/lapse-armed`, `agent/scheduled-task.fire`, `pipeline/gate.pending` and `pipeline/stage.due`;
    - turn-batching.md: After a failure, the lapse wake's second emitter; coding-delegation.md: Cutover re-arm, the fence;
    - orchestration-temporal.md: Cutover, the steps and their repeat.
-2. **The rebuild.** The migration, the boot's check, the one-shot commands' check, `serve`'s connection name, the command, the reconciler's owed deliveries, which read the handover row, the integration tests. After 1. Amends orchestration-temporal.md (Cutover's unit and table), data-model.md's row, turn-workflow.md (Stranded work, the delivery scan), and `deploy.md` with the wording above. **Must be in the major**: once released, `namespace_id` would need a backfill.
-
-Slice 7, Inngest's removal, neither needs nor blocks these. Until it, functions still on Inngest are outside a rebuild.
+2. **The rebuild.** The migration, the boot's check, the one-shot commands' check, `serve`'s connection name, the command, the reconciler's owed deliveries, which read the handover row, the integration tests. After 1. Amends orchestration-temporal.md (Cutover's unit and table), data-model.md's row, turn-workflow.md (Stranded work, the delivery scan), and `deploy.md`. **Must be in the major**: once released, `namespace_id` would need a backfill.
 
 ## Open questions
 

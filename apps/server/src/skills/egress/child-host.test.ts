@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, fork, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
@@ -17,6 +17,7 @@ import type { CtxHttpAnswer } from "../ctx-http.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
 import {
   bundleEgressChild,
+  EgressCalls,
   type EgressChildOptions,
   forkEgressChild,
   runOnEgressChild,
@@ -124,6 +125,7 @@ function optionsWith(over: Partial<EgressChildOptions>): EgressChildOptions {
       allow: ["upstream.test", "crash.test", "print.test"].map((host) => `${host}:${port}`),
       shadow: false,
     }),
+    calls: new EgressCalls(80),
     timing: { startMs: START_MS, callMs: 5_000, stopMs: 5_000 },
     signal: new AbortController().signal,
     ...over,
@@ -369,6 +371,45 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
     expect((await cut).result._unsafeUnwrapErr().kind).toBe("network_error");
   });
 
+  it("completes the row begun while it stops, and sends its request nowhere", async () => {
+    const begin = vi.fn<EgressAudit["begin"]>(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return "late";
+    });
+    const complete = vi.fn<EgressAudit["complete"]>().mockResolvedValue();
+    const { child, proxy } = await running({ audit: auditing({ begin, complete }) });
+    const cut = send("/");
+    await expect.poll(() => begin.mock.calls.length).toBe(1);
+    await proxy.close();
+    await cut;
+
+    expect(complete.mock.calls).toEqual([
+      ["late", { kind: "failed", reason: "client_aborted", status: null, responseBytes: 0 }],
+    ]);
+    expect(asked).toEqual([]);
+    expect(child.exitCode).toBe(0);
+  });
+
+  it("refuses a request without asking once too many calls are open", async () => {
+    const stuck = Promise.withResolvers<void>();
+    const admit = vi.fn<EgressChildOptions["admit"]>(async () => {
+      await stuck.promise;
+      return { kind: "missing" };
+    });
+    const { child } = await running({ admit, calls: new EgressCalls(2) });
+    const asks = vi.fn();
+    child.on("message", asks);
+    const waiting = [send("/"), send("/")];
+    await expect.poll(() => admit.mock.calls.length).toBe(2);
+
+    expect(await refusal("/")).toContain("could not check or record it");
+    expect(asks).toHaveBeenCalledTimes(2);
+    stuck.resolve();
+    await Promise.all(waiting);
+    expect(await refusal("/")).not.toContain("could not check or record it");
+    expect(asks).toHaveBeenCalledTimes(3);
+  });
+
   it("cuts a run's request in flight when the run ends", async () => {
     const complete = vi.fn<EgressAudit["complete"]>().mockResolvedValue();
     await running({ audit: auditing({ complete }) });
@@ -382,6 +423,25 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
     await expect
       .poll(() => complete.mock.calls)
       .toEqual([["row", expect.objectContaining({ reason: "client_aborted" })]]);
+  });
+
+  it("goes on serving after a malformed message to it", async () => {
+    const failed = captureLogLines("error");
+    const { child } = await running();
+    child.send({ type: "answer", id: "planted" });
+
+    expect((await send("/")).result.isOk()).toBe(true);
+    expect(failed().map(({ msg }) => msg)).toEqual(["skills egress proxy got a malformed message"]);
+  });
+
+  it("does not start when it cannot be forked", async () => {
+    const node = process.execPath;
+    process.execPath = join(dir, "absent");
+    try {
+      await expect(forkEgressChild(entry, socketPath)).rejects.toThrow("ENOENT");
+    } finally {
+      process.execPath = node;
+    }
   });
 
   it("leaves a signal to its process group to the process that forked it", async () => {
@@ -470,5 +530,123 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
       { msg: "skills egress proxy printed text, which is withheld", bytes: expect.any(Number) },
     ]);
     expect(JSON.stringify([warned(), failed()])).not.toContain("planted");
+  });
+});
+
+describe("a process that does not behave", { timeout: 60_000 }, () => {
+  /** Runs `script` in the proxy's place, once it has been sent its start. */
+  async function misbehaving(script: string, over: Partial<EgressChildOptions> = {}) {
+    const file = join(dir, "misbehaving.cjs");
+    await writeFile(
+      file,
+      `const call = (id) => process.send({ type: "call", id, call: { method: "admit", subject: { class: "run", runId: "${RUN}" } } });
+       process.once("message", () => { process.send({ type: "listening" }); ${script} });`,
+    );
+    const child = fork(file, [], { execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    children.push(child);
+    const sent = vi.spyOn(child, "send");
+    return { child, sent, proxy: await runOnEgressChild(child, optionsWith(over)) };
+  }
+
+  it("has a bounded number of calls answered, those of the process before it included", async () => {
+    const stuck = Promise.withResolvers<void>();
+    const admit = vi.fn<EgressChildOptions["admit"]>(async () => {
+      await stuck.promise;
+      return { kind: "missing" };
+    });
+    const failed = captureLogLines("error");
+    const calls = new EgressCalls(80);
+    // Exits once as many calls failed as it is told to expect.
+    const flood = (failures: number) => `
+      let failed = 0;
+      process.on("message", ({ type }) => {
+        if (type === "failed" && ++failed === ${failures}) process.exit(0);
+      });
+      for (let id = 1; id <= 500; id++) call(id);`;
+    try {
+      const first = await misbehaving(flood(420), { admit, calls });
+      await first.proxy.ended;
+      const second = await misbehaving(flood(500), { admit, calls });
+      await second.proxy.ended;
+
+      expect(admit).toHaveBeenCalledTimes(80);
+      expect(failed().map(({ msg, max }) => ({ msg, max }))).toEqual(
+        // Once for each process.
+        Array(2).fill({ msg: "skills egress proxy's calls pile up; failing more", max: 80 }),
+      );
+    } finally {
+      stuck.resolve();
+    }
+  });
+
+  it("is still asked to stop while it does not read", async () => {
+    const allow = Array.from({ length: 5_000 }, (_, i) => `host-${i}.example.test`);
+    const admit = vi.fn<EgressChildOptions["admit"]>(async (subject) => ({
+      kind: "admitted",
+      subject,
+      allow,
+      shadow: false,
+    }));
+    const { child, proxy } = await misbehaving(
+      `process.on("message", ({ type }) => { if (type === "stop") process.exit(0); });
+       for (let id = 1; id <= 50; id++) call(id);
+       setTimeout(() => process.kill(process.pid, "SIGSTOP"), 0);`,
+      { admit },
+    );
+    await expect.poll(() => admit.mock.calls.length).toBe(50);
+    const closed = proxy.close();
+    child.kill("SIGCONT");
+    await closed;
+
+    expect(child.exitCode).toBe(0);
+  });
+
+  it("is sent no more while it does not read", async () => {
+    const allow = Array.from({ length: 5_000 }, (_, i) => `host-${i}.example.test`);
+    const admit = vi.fn<EgressChildOptions["admit"]>(async (subject) => ({
+      kind: "admitted",
+      subject,
+      allow,
+      shadow: false,
+    }));
+    const { sent } = await misbehaving(
+      `for (let id = 1; id <= 50; id++) call(id);
+       setTimeout(() => process.kill(process.pid, "SIGSTOP"), 0);`,
+      { admit },
+    );
+    await expect.poll(() => admit.mock.calls.length).toBe(50);
+
+    expect(sent.mock.calls.length).toBeLessThan(25);
+  });
+
+  it("has only the proxy's own log lines logged, and one line for all its malformed messages", async () => {
+    const failed = captureLogLines("error");
+    const warned = captureLogLines("warn");
+    const line = { level: 50, component: "skills.egress", msg: "skills egress proxy crashed" };
+    const lines = [
+      { ...line, pad: "planted".repeat(10_000) },
+      { ...line, msg: "planted" },
+      { ...line, err: { name: "planted text" } },
+      { ...line, err: { name: "Error", code: "PLANTED" } },
+      { ...line, err: { name: "Error", frames: ["planted"] } },
+      { ...line, err: { name: "RangeError" } },
+    ].map((entry) => `${JSON.stringify(entry)}\n`);
+    const { child } = await misbehaving(
+      `process.send("planted"); process.send("planted");
+       process.stdout.write(${JSON.stringify(lines.join(""))}, () => process.disconnect());`,
+    );
+    await once(child, "close");
+
+    expect(failed().map(({ msg, err }) => ({ msg, err }))).toEqual(
+      expect.arrayContaining([
+        { msg: "skills egress proxy's process sent a malformed message", err: undefined },
+        { msg: line.msg, err: { name: "RangeError" } },
+      ]),
+    );
+    expect(failed()).toHaveLength(2);
+    expect(warned()).toMatchObject([
+      { bytes: lines.slice(0, -1).reduce((total, text) => total + text.length - 1, 0) },
+    ]);
+    expect(JSON.stringify([warned(), failed()])).not.toContain("lanted");
   });
 });

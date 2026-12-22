@@ -8,7 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildTurnWakeEvent } from "../temporal/events.js";
 import { FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import {
@@ -18,6 +18,7 @@ import {
   startFlowHarness,
   until,
 } from "../temporal/test/harness.js";
+import { TURN_ACTIVITY_OPTIONS } from "./handle-message/activity-options.js";
 import { createTurnReportActivities } from "./handle-message/report-turn-failure.js";
 import type {
   ConversationNotFound,
@@ -104,25 +105,19 @@ function notices(conversationId: string): NotifyTurnFailureArgs[] {
   );
 }
 
-function entered(conversationId: string) {
-  return flow.published.filter(
-    (event) =>
-      event.name === "conversation/cooldown/entered" &&
-      event.data.conversationId === conversationId,
+/** The names of the events published for a conversation. */
+function publishedFor(conversationId: string): string[] {
+  return flow.published.flatMap((event) =>
+    "conversationId" in event.data && event.data.conversationId === conversationId
+      ? [event.name]
+      : [],
   );
 }
 
 describe("reportTurnFailureWorkflow", () => {
-  it("fails a turn whose workflow died held with the failure's kind, arms, emits and notifies once", async () => {
+  it("fails a turn whose workflow died held with the failure's kind, arms, notifies once and publishes nothing", async () => {
     const turnId = randomUUID();
-    const armed: FailTurnVerdict = {
-      kind: "armed",
-      turnId,
-      lastErroredAt: "2026-12-21T10:00:00.000Z",
-      cooldownSeconds: 30,
-      consecutiveFailures: 1,
-      causeClass: "B",
-    };
+    const armed: FailTurnVerdict = { kind: "armed", turnId };
     const job = await startTurn(armed, "auth");
 
     const { workflowId, result } = await report(job);
@@ -136,61 +131,28 @@ describe("reportTurnFailureWorkflow", () => {
         writeKey: `failed:${job.jobId}`,
       },
     ]);
-    expect(entered(job.conversationId)).toEqual([
-      {
-        name: "conversation/cooldown/entered",
-        id: `cooldown-entered-failed:${job.jobId}`,
-        data: {
-          conversationId: job.conversationId,
-          runId: job.jobId,
-          lastErroredAt: armed.lastErroredAt,
-          cooldownSeconds: 30,
-          consecutiveFailures: 1,
-          causeClass: "B",
-        },
-      },
-    ]);
+    expect(publishedFor(job.conversationId)).toEqual([]);
     expect(notices(job.conversationId)).toEqual([{ conversationId: job.conversationId, turnId }]);
     await recordHistory(flow, "report-turn-failure", workflowId, null);
   });
 
-  it("notifies and returns while the entered emit runs out of attempts", async () => {
-    const turnId = randomUUID();
-    flow.publishFaults.remaining = 1_000;
-    try {
-      const job = await startTurn(
-        {
-          kind: "armed",
-          turnId,
-          lastErroredAt: "2026-12-21T10:00:00.000Z",
-          cooldownSeconds: 30,
-          consecutiveFailures: 1,
-          causeClass: "B",
-        },
-        "auth",
-      );
+  it("returns Fail's verdict when the notice runs out of attempts", async () => {
+    const armed: FailTurnVerdict = { kind: "armed", turnId: randomUUID() };
+    notifyTurnFailure.mockRejectedValue(new Error("notice failed"));
+    onTestFinished(() => {
+      notifyTurnFailure.mockResolvedValue(undefined);
+    });
+    const job = await startTurn(armed, "auth");
 
-      expect((await report(job)).result).toMatchObject({ kind: "armed", turnId });
-      expect(notices(job.conversationId)).toEqual([{ conversationId: job.conversationId, turnId }]);
-      expect(entered(job.conversationId)).toEqual([]);
-    } finally {
-      flow.publishFaults.remaining = 0;
-    }
+    expect((await report(job)).result).toEqual(armed);
+    expect(notices(job.conversationId)).toHaveLength(
+      TURN_ACTIVITY_OPTIONS.notifyTurnFailure.retry.maximumAttempts,
+    );
   });
 
   it("fails a turn whose workflow died with a type that is no kind as internal", async () => {
     const turnId = randomUUID();
-    const job = await startTurn(
-      {
-        kind: "armed",
-        turnId,
-        lastErroredAt: "2026-12-21T10:00:00.000Z",
-        cooldownSeconds: 30,
-        consecutiveFailures: 2,
-        causeClass: "bug",
-      },
-      "TypeError",
-    );
+    const job = await startTurn({ kind: "armed", turnId }, "TypeError");
 
     await report(job);
 
@@ -206,7 +168,7 @@ describe("reportTurnFailureWorkflow", () => {
     expect(notices(job.conversationId)).toEqual([
       { conversationId: job.conversationId, turnId: null },
     ]);
-    expect(entered(job.conversationId)).toEqual([]);
+    expect(publishedFor(job.conversationId)).toEqual([]);
   });
 
   it("fails a terminated job's held turn terminated and notifies its turn", async () => {
@@ -218,7 +180,7 @@ describe("reportTurnFailureWorkflow", () => {
     expect((await report(job)).result).toEqual({ kind: "failed", turnId, stageRun: null });
     expect(failCalls(job.conversationId).map((call) => call.kind)).toEqual(["terminated"]);
     expect(notices(job.conversationId)).toEqual([{ conversationId: job.conversationId, turnId }]);
-    expect(entered(job.conversationId)).toEqual([]);
+    expect(publishedFor(job.conversationId)).toEqual([]);
   });
 
   it("fails a cancelled job's turn cancelled and sends no notice: the workflow's cancel exit sent it", async () => {
@@ -257,7 +219,7 @@ describe("reportTurnFailureWorkflow", () => {
 
     for (const job of [settled, deleted]) {
       expect(notices(job.conversationId)).toEqual([]);
-      expect(entered(job.conversationId)).toEqual([]);
+      expect(publishedFor(job.conversationId)).toEqual([]);
     }
   });
 

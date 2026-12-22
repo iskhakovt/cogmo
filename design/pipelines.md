@@ -64,7 +64,7 @@ interface Stage {
   };
   wait?: {                            // kind: "wait" — external event, e.g. PR review submitted
     event: string;
-    filter?: string;                  // CEL expression, evaluated with @marcbachmann/cel-js (zero-dep, actively maintained), against the event a parked wait receives
+    filter?: string;                  // [proposed] CEL expression, evaluated with @marcbachmann/cel-js (zero-dep, actively maintained), against the event a parked wait receives
     timeout: string;                  // same duration grammar as gate.timeout
     onTimeout: TimeoutAction;
   };

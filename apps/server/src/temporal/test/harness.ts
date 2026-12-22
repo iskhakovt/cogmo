@@ -50,8 +50,6 @@ export interface FlowHarness {
   refusedReports: Set<string>;
   /** What workflows published, whether or not a function concerns it. */
   published: DefinedEvent[];
-  /** Publishes still to reject, one per send, before any is accepted. */
-  publishFaults: { remaining: number };
   close(): Promise<void>;
 }
 
@@ -98,14 +96,9 @@ export async function startFlowHarness(
     },
   };
   const published: DefinedEvent[] = [];
-  const publishFaults = { remaining: 0 };
   const dispatching = createPublisher({ dispatcher: workerDispatcher });
   const publisher: EventPublisher = {
     send: async (events) => {
-      if (publishFaults.remaining > 0) {
-        publishFaults.remaining--;
-        throw new Error("publisher unreachable (test fault)");
-      }
       published.push(...(Array.isArray(events) ? events : [events]));
       await dispatching.send(events);
     },
@@ -159,7 +152,6 @@ export async function startFlowHarness(
     holds,
     refusedReports,
     published,
-    publishFaults,
     async close() {
       worker.shutdown();
       await running;

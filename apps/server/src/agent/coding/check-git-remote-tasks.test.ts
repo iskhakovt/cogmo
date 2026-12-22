@@ -104,7 +104,9 @@ describe("checkNoUnfinishedGitRemoteTasks", { timeout: 30_000 }, () => {
   ])("passes once the major has migrated, with %s cutover row", async (_label, status) => {
     await insertCodingTaskAt(tx, codingStore, "executing", GIT_REMOTE);
     if (status !== null) {
-      await db.insert(orchestrationCutovers).values({ kind: "inngest_to_temporal", status });
+      await db
+        .insert(orchestrationCutovers)
+        .values({ kind: "inngest_to_temporal", status, namespaceId: "namespace-1" });
     }
 
     await expect(checkNoUnfinishedGitRemoteTasks(db)).resolves.toBeUndefined();

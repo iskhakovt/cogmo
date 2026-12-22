@@ -143,35 +143,3 @@ Reference: `claude-code-telegram` uses `claude-agent-sdk` Python SDK, which driv
 TypeScript equivalent: `@anthropic-ai/claude-agent-sdk` — verify maturity before adopting.
 
 Architecture: `Our app → claude-agent-sdk → claude CLI process → Anthropic API`
-
-### Async pattern for long-running tasks
-
-Long-running Claude Code sessions (coding tasks, 30+ min) should NOT hold an activity open. Instead, decouple:
-
-1. Spawn Claude Code session as detached process
-2. The workflow waits for a completion signal, with a timeout
-3. A wrapper or hook sends the signal when the session finishes
-4. Workflow resumes, collects results
-
-### Session isolation for coding tasks `[research]`
-
-Only coding tasks need filesystem isolation (chat, extraction, ingestion don't touch the filesystem).
-
-| Approach | Isolation | Overhead | When to use |
-|-|-|-|-|
-| **Git worktrees** | Branch-level, shared .git | Instant, minimal disk | Coding tasks on own repo |
-| **Claude Code sandbox** | Process-level (seccomp/namespace) | Minimal | Always for subprocess tasks |
-| **Container per session** | Full filesystem + process | Slower startup, more RAM | Untrusted code execution |
-
-Recommended combo: **git worktree + Claude Code sandbox**. Worktree prevents main branch corruption, sandbox prevents process escape. No containers needed for personal use.
-
-Workflow pattern:
-```
-event: coding-task/requested
-  → activity: create worktree + branch
-  → activity: spawn claude-agent-sdk session (cwd = worktree)
-  → wait for the completion signal
-  → activity: review results (diff, test output)
-  → activity: merge or request human approval
-  → activity: cleanup worktree
-```

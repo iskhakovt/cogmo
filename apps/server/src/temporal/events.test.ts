@@ -1,16 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { CODING_TASK_FAILURE_REASONS } from "../agent/coding/types.js";
 import { MAX_GATE_REMINDERS } from "../agent/pipeline/types.js";
-import { turnDegradeReason } from "../agent/store/schema.js";
 import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js";
 import {
   boundaryResolvedEvent,
-  buildConversationCooldownClearedEvent,
   buildSkillsDeployOutcomeEvent,
   buildTurnResumeRequestedEvent,
   buildTurnWakeEvent,
   codingTaskFailed,
-  conversationDegraded,
   inboundArrived,
   inboundReady,
   parsePipelineGateKey,
@@ -151,21 +148,6 @@ describe("responseReady", () => {
   });
 });
 
-describe("buildConversationCooldownClearedEvent", () => {
-  it("bakes in the required dedup id", () => {
-    const event = buildConversationCooldownClearedEvent(
-      {
-        conversationId: "conv-1",
-        clearedBy: "success",
-        elapsedCooldownSeconds: 42,
-      },
-      "cooldown-cleared-conv-1-2026-05-19T12:00:00.000Z",
-    );
-    expect(event.name).toBe("conversation/cooldown/cleared");
-    expect(event.id).toBe("cooldown-cleared-conv-1-2026-05-19T12:00:00.000Z");
-  });
-});
-
 describe("pipeline gate keys", () => {
   it("splits a key back into the stage and iteration it names", () => {
     const runId = "019d0000-0000-7000-8000-0000000000aa";
@@ -214,25 +196,6 @@ describe("pipeline/gate.pending bounds", () => {
 describe("conversation/boundary/resolved", () => {
   it("accepts exactly the reasons a hold resolves with", () => {
     expect(boundaryResolvedEvent.schema.shape.reason.options).toEqual([...boundaryResolvedReason]);
-  });
-});
-
-describe("conversation/degraded", () => {
-  const degraded = (reason: string) => ({
-    conversationId: "c",
-    runId: "handle-message:w",
-    triggerInboundId: null,
-    subtype: null,
-    reason,
-  });
-
-  it("accepts each reason turn_iterations.degrade_reason stores, and no free text", () => {
-    for (const reason of turnDegradeReason.enumValues) {
-      expect(conversationDegraded.schema.safeParse(degraded(reason)).success).toBe(true);
-    }
-    expect(
-      conversationDegraded.schema.safeParse(degraded("the model looped on a tool")).success,
-    ).toBe(false);
   });
 });
 

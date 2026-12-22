@@ -77,6 +77,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   });
   const inFlight = new Map<string, InFlight>();
   let gate: Gate | null = null;
+  let closing = false;
   const ended = Promise.withResolvers<EgressProxyEnd>();
 
   const complete = async (rowId: string, completion: EgressCompletion) => {
@@ -98,6 +99,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   };
 
   const close = async () => {
+    closing = true;
     try {
       await gate?.close();
       await server.stop().catch((e: unknown) => {
@@ -144,7 +146,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       .thenPassThrough({
         proxyConfig: () => ({ proxyUrl: proxyUrlOf(currentExchange.getStore()) }),
         additionalTrustedCAs: (options.upstreamCas ?? []).map((cert) => ({ cert })),
-        beforeRequest: (request) => judge({ ...options, tunnel, inFlight }, request),
+        beforeRequest: (request) =>
+          judge({ ...options, tunnel, inFlight, complete, closing: () => closing }, request),
       });
     const missing = refusalReply("credential_missing");
     await server
@@ -180,6 +183,8 @@ async function judge(
   options: Pick<EgressProxyOptions, "audit" | "admit" | "credentialKey"> & {
     tunnel: PinTunnel;
     inFlight: Map<string, InFlight>;
+    complete(rowId: string, completion: EgressCompletion): Promise<void>;
+    closing(): boolean;
   },
   request: CompletedRequest,
 ) {
@@ -215,6 +220,16 @@ async function judge(
           target,
           requestBytes: request.body.buffer.byteLength,
         });
+        if (options.closing()) {
+          // Its connection is cut, and `close` may have completed the rows in flight already.
+          await options.complete(rowId, {
+            kind: "failed",
+            reason: "client_aborted",
+            status: null,
+            responseBytes: 0,
+          });
+          return refuse("unavailable");
+        }
         exchange.ticket = options.tunnel.issue(known.class);
         options.inFlight.set(request.id, { rowId, ticket: exchange.ticket });
         const headers = { ...request.headers };

@@ -64,7 +64,7 @@ async function verifyingTask(token: string): Promise<string> {
 /** A task the verify run `TOKEN` moved to `pushed`. */
 async function pushedTask(): Promise<string> {
   const taskId = await verifyingTask(TOKEN);
-  expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }));
+  expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN }));
   return taskId;
 }
 
@@ -120,52 +120,54 @@ const row = async (taskId: string) =>
   expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
 
 describe("markPushed", () => {
-  it("moves verifying → pushed under the run's token with pushed owed", async () => {
+  it("moves verifying → pushed under the run's token, owing nothing", async () => {
     const taskId = await verifyingTask(TOKEN);
 
-    expect(expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))).toBe(
-      "advanced",
-    );
+    expect(expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN }))).toBe("advanced");
 
     expect((await row(taskId)).status).toBe("pushed");
-    expect(await owed()).toEqual([`pushed-${taskId}`]);
+    expect(await owed()).toEqual([]);
   });
 
   it("leaves a task another run claimed, owing nothing", async () => {
     const taskId = await verifyingTask(OTHER);
 
-    expect(
-      (await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))._unsafeUnwrapErr(),
-    ).toEqual({ kind: "left", via: "moved", status: "verifying" });
+    expect((await markPushed(writeDeps(), { taskId, token: TOKEN }))._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "moved",
+      status: "verifying",
+    });
     expect((await row(taskId)).status).toBe("verifying");
     expect(await owed()).toEqual([]);
   });
 
-  it("a repeat after its own commit returns its success, owing nothing more", async () => {
+  it("a repeat after its own commit returns its success", async () => {
     const taskId = await pushedTask();
 
-    expect(expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))).toBe(
-      "advanced",
-    );
+    expect(expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN }))).toBe("advanced");
     expect((await row(taskId)).status).toBe("pushed");
-    expect(await owed()).toEqual([`pushed-${taskId}`]);
+    expect(await owed()).toEqual([]);
   });
 
   it("a repeat after its own commit and a Cancel returns ended", async () => {
     const taskId = await pushedTask();
     await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
 
-    expect(
-      (await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))._unsafeUnwrapErr(),
-    ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+    expect((await markPushed(writeDeps(), { taskId, token: TOKEN }))._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "cancelled",
+    });
   });
 
   it("a repeat under another run's token leaves the pushed task alone", async () => {
     const taskId = await pushedTask();
 
-    expect(
-      (await markPushed(writeDeps(), { taskId, token: OTHER, branchSha: SHA }))._unsafeUnwrapErr(),
-    ).toEqual({ kind: "left", via: "moved", status: "pushed" });
+    expect((await markPushed(writeDeps(), { taskId, token: OTHER }))._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "moved",
+      status: "pushed",
+    });
   });
 });
 
@@ -200,7 +202,7 @@ describe("recordPrOpened", () => {
       branchSha: SHA,
       openedAt: "2026-12-21T10:00:00Z",
     });
-    expect(await owed()).toEqual([`pushed-${taskId}`, `pr-opened-${taskId}`]);
+    expect(await owed()).toEqual([`pr-opened-${taskId}`]);
   });
 
   it("advances a pushed row the reconcile or the cutover already attached the PR to", async () => {
@@ -251,7 +253,7 @@ describe("recordPrOpened", () => {
     const task = await row(taskId);
     expect(task.status).toBe("pr_open");
     expect(task.claimedByRunId).toBe(TOKEN);
-    expect(await owed()).toEqual([`pushed-${taskId}`, `pr-opened-${taskId}`]);
+    expect(await owed()).toEqual([`pr-opened-${taskId}`]);
   });
 
   it("a repeat after its own failure returns that failure, though the PR now reads", async () => {
@@ -267,7 +269,7 @@ describe("recordPrOpened", () => {
     );
 
     expect(repeated._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
-    expect(await owed()).toEqual([`pushed-${taskId}`, `task-failed-${taskId}`]);
+    expect(await owed()).toEqual([`task-failed-${taskId}`]);
   });
 
   it("another run's token advances nothing", async () => {
@@ -280,7 +282,7 @@ describe("recordPrOpened", () => {
       via: "moved",
       status: "pushed",
     });
-    expect(await owed()).toEqual([`pushed-${taskId}`]);
+    expect(await owed()).toEqual([]);
   });
 
   it.each(["TIMED_OUT", "NOT_FOUND", "CANCELLED", "WORKER_SHUTDOWN"])(
@@ -299,7 +301,7 @@ describe("recordPrOpened", () => {
         ),
       ).rejects.toBe(cancelled);
       expect((await row(taskId)).status).toBe("pushed");
-      expect(await owed()).toEqual([`pushed-${taskId}`]);
+      expect(await owed()).toEqual([]);
     },
   );
 
@@ -321,7 +323,7 @@ describe("recordPrOpened", () => {
       ),
     ).rejects.toBe(cancelled);
     expect((await row(taskId)).status).toBe("pushed");
-    expect(await owed()).toEqual([`pushed-${taskId}`]);
+    expect(await owed()).toEqual([]);
   });
 
   it("an attempt aborted as GitHub answers with another head records no failure", async () => {
@@ -343,7 +345,7 @@ describe("recordPrOpened", () => {
       ),
     ).rejects.toBe(cancelled);
     expect((await row(taskId)).status).toBe("pushed");
-    expect(await owed()).toEqual([`pushed-${taskId}`]);
+    expect(await owed()).toEqual([]);
   });
 
   it("an attempt aborted as the PR reads attaches nothing", async () => {
@@ -505,7 +507,7 @@ describe("recordPrOpened", () => {
       `PR #${PARKED_PR_METADATA.number} is attached; #9 not recorded`,
     );
     expect(task.prMetadata?.number).toBe(PARKED_PR_METADATA.number);
-    expect(await owed()).toEqual([`pushed-${taskId}`, `task-failed-${taskId}`]);
+    expect(await owed()).toEqual([`task-failed-${taskId}`]);
   });
 
   it("keeps the PR on a task cancelled after the push, advancing nothing", async () => {
@@ -531,7 +533,7 @@ describe("recordPrOpened", () => {
     const task = await row(taskId);
     expect(task.status).toBe("cancelled");
     expect(task.prMetadata?.number).toBe(9);
-    expect(await owed()).toEqual([`pushed-${taskId}`]);
+    expect(await owed()).toEqual([]);
   });
 });
 
