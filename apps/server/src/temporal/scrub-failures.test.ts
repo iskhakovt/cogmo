@@ -68,7 +68,11 @@ describe("scrubActivityFailures", () => {
       stack: "",
       cause: undefined,
     });
-    expect(logged).toHaveBeenCalledWith({ err: error, ...IDS }, "activity failed");
+    expect(logged).toHaveBeenCalledWith(
+      { err: expect.objectContaining({ name: "TypeError" }), ...IDS },
+      "activity failed",
+    );
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(MARKER);
   });
 
   it("keeps a typed failure's type, retry flags, delay, category and details, drops its message and cause, and logs it", async () => {
@@ -96,7 +100,11 @@ describe("scrubActivityFailures", () => {
       cause: undefined,
       stack: "",
     });
-    expect(warned).toHaveBeenCalledWith({ err: typed, ...IDS }, "activity failed");
+    expect(warned).toHaveBeenCalledWith(
+      { err: expect.objectContaining({ name: "ApplicationFailure", type: "config" }), ...IDS },
+      "activity failed",
+    );
+    expect(JSON.stringify(warned.mock.calls)).not.toContain(MARKER);
   });
 
   it("passes a cancellation thrown after the abort on as its own class, without its text, and logs it", async () => {
@@ -114,7 +122,11 @@ describe("scrubActivityFailures", () => {
       expect(thrown).toBeInstanceOf(expected);
       expect(thrown).toHaveProperty("name", error.name);
       expect(String(thrown)).not.toContain(MARKER);
-      expect(warned).toHaveBeenCalledWith({ err: error, ...IDS }, "activity cancelled");
+      expect(warned).toHaveBeenCalledWith(
+        { err: expect.objectContaining({ name: error.name }), ...IDS },
+        "activity cancelled",
+      );
+      expect(JSON.stringify(warned.mock.calls)).not.toContain(MARKER);
     }
   });
 
@@ -132,7 +144,11 @@ describe("scrubActivityFailures", () => {
       message: "activity failed; the worker logged its error",
       nonRetryable: false,
     });
-    expect(logged).toHaveBeenCalledWith({ err: error, ...IDS }, "activity failed");
+    expect(logged).toHaveBeenCalledWith(
+      { err: expect.objectContaining({ name: "Error" }), ...IDS },
+      "activity failed",
+    );
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(MARKER);
   });
 
   it("passes an async completion unchanged", async () => {

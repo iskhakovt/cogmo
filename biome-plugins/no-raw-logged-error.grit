@@ -1,0 +1,27 @@
+// A log line in the Temporal worker's code records a thrown error through
+// `loggableError` (src/util/loggable-error.ts), never the error object.
+//
+// pino's `err` serializer writes the message, the stack, the cause chain and
+// every enumerable field, and a thrown error can carry content: a failed
+// statement's bound parameters, the request a provider or a channel echoes
+// back (.agents/rules/temporal.md → Errors).
+//
+// Flags an object member named `err` whose value isn't a `loggableError(...)`
+// call, the shorthand `{ err }` included. The plugin sees no types, so it goes
+// by the key alone, which this codebase uses for log fields only. `biome.json`
+// scopes it to the directories whose errors reach the worker's log.
+//
+// An error whose text must be logged keeps it with
+// `// biome-ignore lint/plugin/no-raw-logged-error: <why it holds no content>`.
+
+language js
+
+or {
+  JsShorthandPropertyObjectMember(name=$name) as $member where { $name <: `err` },
+  JsPropertyObjectMember(name=$name, value=$value) as $member where {
+    $name <: `err`,
+    $value <: not `loggableError($_)`
+  }
+} where {
+  register_diagnostic(span=$member, message="Log `err: loggableError(error)`: a thrown error can carry message content, and this reaches the worker's log.")
+}

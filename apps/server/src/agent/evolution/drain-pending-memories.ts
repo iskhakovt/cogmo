@@ -27,6 +27,7 @@ import type { LlmProvider } from "../../llm/provider.js";
 import { chatTyped } from "../../llm/typed.js";
 import { logger } from "../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../memory/provider.js";
+import { loggableError } from "../../util/loggable-error.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
@@ -468,7 +469,10 @@ async function classifyOne(
     }
     return { row, withhold };
   } catch (err) {
-    logger.warn({ err, pendingId: p.id }, "pending classification failed — row left in table");
+    logger.warn(
+      { err: loggableError(err), pendingId: p.id },
+      "pending classification failed — row left in table",
+    );
     return null;
   }
 }

@@ -25,7 +25,9 @@ const LEVELS: Record<LogLevel, "trace" | "debug" | "info" | "warn" | "error"> = 
 export function temporalLogger(logger: Logger): TemporalLogger {
   const log = (level: LogLevel, message: string, meta?: LogMetadata) => {
     const { error, ...rest } = meta ?? {};
-    logger[LEVELS[level]](error === undefined ? rest : { ...rest, err: error }, message);
+    if (error === undefined) return logger[LEVELS[level]](rest, message);
+    // biome-ignore lint/plugin/no-raw-logged-error: the SDK's own errors (a connection, a workflow task's nondeterminism) need their text, and an activity's throw reaches it scrubbed
+    logger[LEVELS[level]]({ ...rest, err: error }, message);
   };
   return {
     log,

@@ -264,9 +264,10 @@ describe("deliverToSession", () => {
     await deliverToSession(deps, args);
 
     expect(warn).toHaveBeenCalledWith(
-      { err: { name: "Error", code: "40P01" } },
+      { err: expect.objectContaining({ name: "Error", code: "40P01" }) },
       "voice over-cap note failed; the text reply stands",
     );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret notice text");
     warn.mockRestore();
   });
 

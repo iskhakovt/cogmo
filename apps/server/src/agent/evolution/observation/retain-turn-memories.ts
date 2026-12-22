@@ -10,6 +10,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../../db/index.js";
 import { logger } from "../../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../../memory/provider.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import { type AgentStore, bindsUnseenUserRule, type OpenTurn } from "../../store/index.js";
 import type { ObservationStatusValue } from "../../store/schema.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
@@ -104,7 +105,11 @@ async function retain(
       await beforeDeadline(deps.memory.retainBatch(fire.userId, batch), RETAIN_DEADLINE_MS);
     } catch (error) {
       logger.warn(
-        { err: error, conversationId: fire.conversationId, observationId: turn.observationId },
+        {
+          err: loggableError(error),
+          conversationId: fire.conversationId,
+          observationId: turn.observationId,
+        },
         "observer: retain unavailable",
       );
       return err({ kind: "retain_unavailable" });

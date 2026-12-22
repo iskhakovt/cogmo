@@ -18,6 +18,7 @@ import { resultActivity } from "../../temporal/activity.js";
 import { defineFunction, type RegisteredFunction } from "../../temporal/flow/define.js";
 import { heartbeating } from "../../temporal/heartbeat.js";
 import type { TransportStore } from "../../transport/store/index.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { admitsFirstParty } from "../core-memory/scope.js";
 import type { AgentStore } from "../store/index.js";
 import { consolidateRules } from "./consolidate-rules.js";
@@ -97,7 +98,10 @@ async function loadForTurn<T>(
   try {
     return await load();
   } catch (error) {
-    logger.error({ err: error, conversationId }, "observer: a turn step's inputs didn't load");
+    logger.error(
+      { err: loggableError(error), conversationId },
+      "observer: a turn step's inputs didn't load",
+    );
     return err({ kind: "extraction_unavailable" });
   }
 }
@@ -298,7 +302,10 @@ function heartbeatingStep<T>(step: string, work: (signal: AbortSignal) => Promis
     } catch (error) {
       const passes = error instanceof ApplicationFailure || error instanceof CancelledFailure;
       if (!signal.aborted || passes) throw error;
-      logger.warn({ err: error, step }, "observer: step threw after its cancellation");
+      logger.warn(
+        { err: loggableError(error), step },
+        "observer: step threw after its cancellation",
+      );
       throw new CancelledFailure(`${step} cancelled`);
     }
   });

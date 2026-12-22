@@ -4,8 +4,9 @@
  * failure with its message, stack and cause chain, and a thrown error can
  * carry content: a failed statement's message lists its bound parameters, a
  * provider's echoes the request. This activity interceptor, on every activity
- * the worker runs, logs the error as thrown with the activity's ids and
- * rethrows a failure that holds only:
+ * the worker runs, logs the error's class, codes and stack frames
+ * (`loggableError`) with the activity's ids, and rethrows a failure that
+ * holds only:
  *
  * - an `ApplicationFailure`'s type, retry flags and details, which
  *   `resultActivity` sets to the error's kind and the typed error;
@@ -24,6 +25,7 @@ import { ApplicationFailure, CancelledFailure, CompleteAsyncError } from "@tempo
 import { isAbortError } from "@temporalio/common/lib/type-helpers";
 import type { ActivityInterceptorsFactory } from "@temporalio/worker";
 import type { Logger } from "pino";
+import { loggableError } from "../util/loggable-error.js";
 
 const UNTYPED_MESSAGE = "activity failed; the worker logged its error";
 const CLASS_NAME = /^[A-Za-z_$][\w$]{0,63}$/;
@@ -58,17 +60,17 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
   // error becomes a cancellation with no failure of its own. The same class
   // goes on, carrying no text, so the verdict is the worker's.
   if (ctx.cancellationSignal.aborted && error instanceof CancelledFailure) {
-    logger.warn({ err: error, ...ids }, "activity cancelled");
+    logger.warn({ err: loggableError(error), ...ids }, "activity cancelled");
     return withoutStack(new CancelledFailure(`${activityType} cancelled`));
   }
   if (ctx.cancellationSignal.aborted && isAbortError(error)) {
-    logger.warn({ err: error, ...ids }, "activity cancelled");
+    logger.warn({ err: loggableError(error), ...ids }, "activity cancelled");
     const aborted = new Error(`${activityType} aborted`);
     aborted.name = "AbortError";
     return withoutStack(aborted);
   }
   if (error instanceof ApplicationFailure) {
-    logger.warn({ err: error, ...ids }, "activity failed");
+    logger.warn({ err: loggableError(error), ...ids }, "activity failed");
     const type = error.type ?? "ApplicationFailure";
     return withoutStack(
       ApplicationFailure.create({
@@ -81,7 +83,7 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
       }),
     );
   }
-  logger.error({ err: error, ...ids }, "activity failed");
+  logger.error({ err: loggableError(error), ...ids }, "activity failed");
   return withoutStack(
     ApplicationFailure.create({
       type: className(error),
