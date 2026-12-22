@@ -288,7 +288,7 @@ Targets are known before the response exists: the turn's inbound rows and the co
 | Streaming | `StreamingAdapter` | Before persist (real-time) | `openStream()` → `push()` → `finish()` |
 | Batch | `Adapter` | After persist | `deliver(content)` |
 
-A session on a streaming adapter that also has `deliver` gets the batch path too, for the text its stream failed to show in full and the media its handle didn't send. The web adapter has none, so such a row settles `skipped` and the tab reads the reply from history. Voice always goes after persist, through `sendVoice`.
+A session on a streaming adapter that also has `deliver` gets the batch path too, for the text its stream failed to show in full and the media its handle didn't send. The web adapter has none: text its stream didn't cover settles `skipped`, unsent media of a covered reply is not sent, and the tab reads the reply from history. Voice always goes after persist, through `sendVoice`.
 
 ### Error case: the turn fails
 

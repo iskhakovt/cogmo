@@ -310,7 +310,7 @@ A Schedule reads, every 5 minutes, the turns that hold the conversation (`open` 
 
 ## Steps
 
-Admission is `admitTurn` and returns its outcome; `notifyInCooldown` runs on a `cooldown` outcome that owes the [notice](#admission); `prepareTurn` (`writeTurnUserRow`, `loadTurnHistoryUnder`), `llmIteration` and `persistTurn` read the turn as [What reads the turn](#what-reads-the-turn) says; Fail runs in the turn's exit and the lane report ([turn-workflow.md → Activities](turn-workflow.md#activities)). Every outcome comes from committed rows, so a retry reads what the first attempt committed: an admission that opened a turn returns that turn, or `settled` once it has ended, and one that opened none decides again.
+Admission is `admitTurn` and returns its outcome; `notifyInCooldown` runs on a `cooldown` outcome that owes the [notice](#admission); `prepareTurn` (`writeTurnUserRow`, `loadTurnHistoryUnder`), `llmIteration` and `persistTurn` read the turn as [What reads the turn](#what-reads-the-turn) says; Fail runs in the turn's exit and the lane report ([turn-workflow.md → Activities](turn-workflow.md#activities)). Every outcome comes from committed rows, so a retry reads what the first attempt committed: an admission that opened a turn returns that turn, `settled` once it has ended, or `none` when its rows were deleted before the user row was written; one that opened none decides again.
 
 ## Backfill
 
