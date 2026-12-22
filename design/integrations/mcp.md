@@ -48,7 +48,7 @@ src/mcp/
   adapter.ts             # McpToolAdapter: ToolSpec → MCP callTool
   approval.ts            # tool-schema hash pinning, approval state machine
   config.ts              # zod schemas for server config + glob matchers
-  index.ts               # exports
+  errors.ts              # pool, addServer and approveServer error unions
 ```
 
 **Boundary rule.** `src/agent/` depends on `McpRegistry` (interface), never on `@modelcontextprotocol/sdk` directly. Same pattern as `MemoryProvider` and `LlmProvider`.
@@ -57,13 +57,13 @@ src/mcp/
 
 | Cogmo surface | MCP integration |
 |-|-|
-| `ToolRegistry` ([src/agent/tools.ts](../../src/agent/tools.ts)) | Stays static, in-process tools only. MCP tools are merged at request time. |
-| Agent loop tool list ([src/agent/loop.ts](../../src/agent/loop.ts)) | `tools = [...registry.snapshot(), ...mcpTools]` once per turn. |
-| `Service` ([src/agent/service.ts](../../src/agent/service.ts)) | MCP handlers receive the same scoped `Service`. ACL boundary unchanged. |
+| `ToolRegistry` ([src/agent/tools.ts](../../apps/server/src/agent/tools.ts)) | Stays static, in-process tools only. MCP tools are merged at request time. |
+| Agent loop tool list ([src/agent/loop.ts](../../apps/server/src/agent/loop.ts)) | `tools = [...registry.snapshot(), ...mcpTools]` once per turn. |
+| `Service` ([src/agent/service.ts](../../apps/server/src/agent/service.ts)) | MCP handlers receive the same scoped `Service`. ACL boundary unchanged. |
 | `profiles.toolSet` ([src/agent/store/schema/profiles.ts](../../apps/server/src/agent/store/schema/profiles.ts)) | Extended to support globs (`mcp__github__*`). Backwards compatible. |
-| `secrets` ([src/secrets/store/schema.ts](../../src/secrets/store/schema.ts)) | Per-server credentials stored as rows; resolved at spawn / request. |
+| `secrets` ([src/secrets/store/schema.ts](../../apps/server/src/secrets/store/schema.ts)) | Per-server credentials stored as rows; resolved at spawn / request. |
 | Sandbox ([sandbox.md](../sandbox.md)) | Reused for untrusted stdio servers. No new runtime. |
-| LLM tool format ([src/llm/types.ts](../../src/llm/types.ts)) | JSON Schema is already the lingua franca. MCP tool schemas pass through unchanged. |
+| LLM tool format ([src/llm/types.ts](../../apps/server/src/llm/types.ts)) | JSON Schema is already the lingua franca. MCP tool schemas pass through unchanged. |
 | Durability | Each MCP call is an activity that settles its `turn_tool_results` row, under the adapted spec's `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)). |
 
 ## Data model
@@ -365,7 +365,7 @@ Phase A only needs server-level approval. Per-call is deferred until a concrete 
 |-|-|
 | `mcp__<server>__<tool>` naming | Claude Code convention. Glob-friendly. Escape-safe through existing Telegram plain-text path. |
 | Per-request tool merge, not registry mutation | Stateless per invocation. Profile filtering composes naturally. |
-| Process-singleton lazy-connect pool | Per-Inngest-step factory pays full cold-start every call (~100-500ms stdio). Singleton matches Claude Code, Cursor, Cline. |
+| Process-singleton lazy-connect pool | A factory per activity pays full cold-start every call (~100-500ms stdio). Singleton matches Claude Code, Cursor, Cline. |
 | Trust as code-level allowlist, not DB column | Auditable in PR; can't be flipped at runtime. |
 | Schema-hash pinning per tool | Defends against rug-pull. CyberArk MCPTox: Claude 3.7-Sonnet refused <3% of attacks ([practical-devsecops.com](https://www.practical-devsecops.com/mcp-security-vulnerabilities/)). |
 | Tools-only in v1 | 80% of real servers are tools-only. Resources / prompts deferred until concrete use case. |

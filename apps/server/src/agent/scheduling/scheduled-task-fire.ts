@@ -1,5 +1,5 @@
 /**
- * `scheduled-task-fire` (design/scheduling.md → Fires → On Temporal): one job
+ * `scheduled-task-fire` (design/scheduling.md → Fires → The fire function): one job
  * per `agent/scheduled-task.fire`, on a lane of one per task, which spares
  * lock waits; the rows carry correctness. It declares no idempotency key, so
  * its job id is the event id and a slot is one job. Its one activity runs the

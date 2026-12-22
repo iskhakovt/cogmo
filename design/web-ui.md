@@ -6,10 +6,10 @@ The chat-delivery half builds on pieces already marked `[confirmed]` elsewhere: 
 
 ## Topology
 
-No second server. The health server (`src/health.ts`, today raw `node:http` on `0.0.0.0:9090`) is promoted in place to a thin hand-rolled router inside the same Inngest connect-mode process — one process, one container, one port.
+No second server. The health server (raw `node:http` on `0.0.0.0:9090`) is a thin hand-rolled router inside the process that runs the Temporal worker — one process, one container, one port.
 
 ```
-ONE Node process (Inngest connect + agent loop + UI server) on :9090
+ONE Node process (Temporal worker + agent loop + UI server) on :9090
   GET  /health                         liveness status; its checks for a valid session (liveness.md → Surface); HEAD gets the headers, no session lookup
   POST /api/session                    exchange the derived login token for a session cookie
   DELETE /api/session                  log out (delete the session row)
@@ -26,9 +26,9 @@ ONE Node process (Inngest connect + agent loop + UI server) on :9090
 Reuses the agent loop verbatim — the orchestrator is never touched.
 
 - **Inbound:** `POST /api/chat/:conversationId` calls `transport.emit()`. Feeds the existing `handle-message`.
-- **Outbound:** a `WebUiAdapter` implements the existing `StreamingAdapter` (`openStream(platformAddress, runId, opts) -> { push, finish, abort }`). It registers the open SSE `ServerResponse` in a process-local map keyed by the per-tab platform address (so tabs never evict one another); `push(event)` writes `id: <seq>\ndata: <json>\n\n` for each `StreamEvent` (`text_delta | thinking_delta | tool_start | tool_result | status`); `finish`/`abort` close it. It joins the same adapters map the `DeliveryRouter` already fans out to, on a `receive: "all"` web session so every tab watching a conversation gets the response.
+- **Outbound:** a `WebUiAdapter` implements the existing `StreamingAdapter` (`openStream(platformAddress, streamKey, opts) -> { push, finish, abort }`). It registers the open SSE `ServerResponse` in a process-local map keyed by the per-tab platform address (so tabs never evict one another); `push(event)` writes `id: <seq>\ndata: <json>\n\n` for each `StreamEvent` (`text_delta | thinking_delta | tool_start | tool_result | retract | status`); `finish`/`abort` close it. It joins the same adapters map the `DeliveryRouter` already fans out to, on a `receive: "all"` web session so every tab watching a conversation gets the response.
 - **Client reader:** the browser consumes the stream with **`eventsource-client`** (a maintained fetch-based SSE client over the `eventsource-parser` primitive), not native `EventSource` — its custom `fetch` carries cookies/credentials (same-origin sends them by default) and it owns reconnect + `Last-Event-ID`. Each event maps into `assistant-ui`'s `ExternalStoreRuntime` via a stable `convertMessage`.
-- **Durability:** Postgres is the substrate — no Redis, no external broker. On `Last-Event-ID`, the server replays missed events reconstructed from persisted `messages` rows, then resumes the live writer.
+- **Durability:** Postgres is the substrate — no external broker. On `Last-Event-ID`, the server replays missed events reconstructed from persisted `messages` rows, then resumes the live writer.
 - **Shutdown:** the server ends every open stream cleanly before it closes, so the client reconnects to the next process ([infrastructure.md → Shutdown](infrastructure.md#shutdown-confirmed)).
 
 **Prerequisite (transport-layer change):** the `StreamEvent` union has an `id` on `tool_start` but not on `tool_result`, so `Last-Event-ID` replay needs a **per-turn monotonic event sequence assigned at persist time** to be correct and idempotent. This lands before chat reconnect is load-bearing.

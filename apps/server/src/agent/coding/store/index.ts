@@ -162,7 +162,7 @@ export interface CodingTaskRow {
   backend: CodingBackend;
   /**
    * Branch + worktree path, atomically — null until the orchestrator's
-   * `allocate-worktree` step runs, both fields populated together once it
+   * `allocateTaskWorktree` activity runs, both fields populated together once it
    * does. JSONB-with-Zod under the hood; consumers do one null check and
    * get both fields typed as string.
    */
@@ -369,7 +369,7 @@ export interface CodingStore {
 
   /**
    * Insert a new task in `queued` status. Branch + worktreePath are NOT
-   * accepted here — the orchestrator's `allocate-worktree` step derives them
+   * accepted here — the `allocateTaskWorktree` activity derives them
    * from the (DB-generated) task id and persists via `setTaskWorktreeAssignment`.
    */
   insertTask(tx: Transaction, params: InsertTaskParams): Promise<CodingTaskRow>;
@@ -415,7 +415,7 @@ export interface CodingStore {
 
   /**
    * Persist the worktree assignment derived by the orchestrator's
-   * `allocate-worktree` step. JSONB-validated by `WorktreeAssignmentSchema`
+   * `allocateTaskWorktree` activity. JSONB-validated by `WorktreeAssignmentSchema`
    * on the way in. Called once per task; idempotent (a retry sees the
    * values already set and skips the recompute). Only a host-path
    * assignment is written; the schema keeps `git-remote` so terminal rows

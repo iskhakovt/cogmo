@@ -23,14 +23,14 @@ TypeScript on Node.js across a pnpm workspace: the long-running backend (`apps/s
 | Collections | Remeda + ES2025 | Kotlin-feel pipe chains, groupBy, lazy eval |
 | Error handling | neverthrow | Result\<T, E\> without exceptions |
 | CLI parsing | cmd-ts | Typed argument decoders, nested subcommands, generated help — see [decisions.md](decisions.md) |
-| Orchestration | Inngest (self-hosted) | Event-driven durable execution — queues, scheduling, HITL, observability in one tool |
+| Orchestration | Temporal (self-hosted) | Durable workflows and activities, with a flow layer cogmo owns for triggers, lanes, debounce and cron ([orchestration-temporal.md](orchestration-temporal.md)) |
 
 ## Runtime
 
 Node.js, on the `engines` floor in `apps/server/package.json`. Re-checked 2026-10 against the two alternatives:
 
 - **Bun** — memory growth in long-running processes is still reported through 2026, and its Rust rewrite has not had a stable track record yet. Cogmo is one process running for weeks under a fixed memory cap, the workload that exposes it. Revisit after several stable releases with no long-run leak reports.
-- **Deno** — runs most npm packages and ships OpenTelemetry built in, but offers cogmo nothing it lacks: Node strips TypeScript types natively, isolation is the container sandbox rather than runtime permissions, and OTel already works through Node's module hooks. Moving would mean re-proving dockerode, pyodide's loader, the Inngest SDK, PGlite, testcontainers, Vitest and `pnpm deploy` for no gain. Revisit if in-process plugins need runtime-level permissions that Node's permission model can't give.
+- **Deno** — runs most npm packages and ships OpenTelemetry built in, but offers cogmo nothing it lacks: Node strips TypeScript types natively, isolation is the container sandbox rather than runtime permissions, and OTel already works through Node's module hooks. Moving would mean re-proving dockerode, pyodide's loader, the Temporal worker's native bridge, PGlite, testcontainers, Vitest and `pnpm deploy` for no gain. Revisit if in-process plugins need runtime-level permissions that Node's permission model can't give.
 
 ## Web UI
 
@@ -160,7 +160,7 @@ import { z } from 'zod';
 const env = createEnv({
   server: {
     ANTHROPIC_API_KEY: z.string().min(1),
-    REDIS_PORT: z.coerce.number().default(6380),
+    WEB_PORT: z.coerce.number().int().positive().default(9090),
   },
   runtimeEnv: process.env,
 });
@@ -188,7 +188,7 @@ const env = createEnv({
 | tRPC | oRPC gives the same typed RPC plus native SSE and OpenAPI without a framework adapter ([decisions.md](decisions.md)) |
 | cuid2 | UUID v7 is native in PostgreSQL 18 — no dependency needed |
 | nanoid | UUID v7 covers all ID generation needs |
-| BullMQ | Inngest handles all orchestration — queues, scheduling, durable execution |
+| BullMQ | Temporal handles all orchestration — queues, scheduling, durable execution |
 | Effect-TS | Massive learning curve, overkill for solo project |
 | fp-ts | Superseded by Effect; neverthrow covers Result types |
 | Prisma | Heavier than Drizzle, custom DSL instead of TypeScript schema |
