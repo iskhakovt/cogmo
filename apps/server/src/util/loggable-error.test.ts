@@ -76,7 +76,9 @@ describe("loggableError", () => {
   it.each(["first", ""])(
     "drops a stale message's frame-like line when the message is now %j",
     (message) => {
-      const error = new Error(`first\n    at ${MARKER}\n    at /private/Berlin:12:34`);
+      const error = new Error(
+        `first\n    at ${MARKER}\n    at /private/Berlin:12:34\n    at node:private/Berlin:12:34`,
+      );
       expect(error.stack).toContain(MARKER);
       error.message = message;
 
@@ -87,7 +89,10 @@ describe("loggableError", () => {
   it.each([
     ["an errno-shaped word", { code: "ELIZABETH" }],
     ["a code beside a response's status", { status: undefined, code: "ERR_BERLIN" }],
-    ["a name no error class has", { name: "Berlin" }],
+    ["a numeric code beside a response's status", { status: 400, code: 123456789 }],
+    ["a code outside the known ones", { code: "ERR_BERLIN" }],
+    ["a code on a cause that is no error", { cause: { code: "ECONNRESET" } }],
+    ["a name a response chose", { name: "BerlinError" }],
     [
       "a type on an error that only names itself a failure",
       { name: "ApplicationFailure", type: "Berlin" },
@@ -95,12 +100,15 @@ describe("loggableError", () => {
   ])("drops %s", (_label, fields) => {
     const {
       frames: _frames,
-      name,
+      status: _status,
       ...reduced
     } = loggableError(Object.assign(new Error("x"), fields));
 
-    expect(reduced).toEqual({});
-    expect(name).toMatch(/^(Error|ApplicationFailure)$/);
+    expect(reduced).toEqual({ name: "Error" });
+  });
+
+  it.each(["AbortError", "TimeoutError"])("names a platform's %s", (name) => {
+    expect(loggableError(new DOMException(MARKER, name)).name).toBe(name);
   });
 
   it.each([
@@ -132,7 +140,7 @@ describe("loggableError", () => {
   });
 
   it("returns for a value whose accessors throw, and for a cause that is itself", () => {
-    const hostile = Object.defineProperty({}, "code", {
+    const hostile = Object.defineProperty(new Error("x"), "code", {
       enumerable: true,
       get: () => {
         throw new Error(MARKER);

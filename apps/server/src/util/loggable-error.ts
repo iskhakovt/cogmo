@@ -15,10 +15,8 @@ const MAX_FRAMES = 12;
 const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
 /** A SQLSTATE: five characters, a digit among them. */
 const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
-/** A Node, undici or postgres-js code: `ERR_INVALID_URL`, `UND_ERR_SOCKET`, `CONNECT_TIMEOUT`. */
-const PREFIXED_CODE = /^(ERR|UND_ERR|CONNECT|CONNECTION)_[A-Z0-9_]{1,56}$/;
-/** The errno and resolver codes a socket, a lookup or a file call ends in. Any other `E…` word may be text. */
-const ERRNO: ReadonlySet<unknown> = new Set([
+/** The codes Node, undici and postgres-js set on a socket, a lookup, a file call or a bad argument. */
+const SYSTEM_CODES: ReadonlySet<unknown> = new Set([
   "EACCES",
   "EADDRINUSE",
   "EADDRNOTAVAIL",
@@ -48,18 +46,35 @@ const ERRNO: ReadonlySet<unknown> = new Set([
   "EPROTO",
   "EROFS",
   "ETIMEDOUT",
+  "ERR_INVALID_ARG_TYPE",
+  "ERR_INVALID_ARG_VALUE",
+  "ERR_INVALID_STATE",
+  "ERR_INVALID_URL",
+  "ERR_OUT_OF_RANGE",
+  "ERR_SOCKET_CLOSED",
+  "ERR_STREAM_DESTROYED",
+  "ERR_STREAM_PREMATURE_CLOSE",
+  "ERR_STREAM_WRITE_AFTER_END",
+  "UND_ERR_ABORTED",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_CLOSED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_DESTROYED",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "CONNECT_TIMEOUT",
+  "CONNECTION_CLOSED",
+  "CONNECTION_DESTROYED",
+  "CONNECTION_ENDED",
 ]);
-/** An error class as code names one. An own `name` of any other shape may be a response's. */
-const ERROR_CLASS = /^[A-Za-z_$][\w$]{0,56}(Error|Exception|Failure)$/;
-/**
- * V8's frame: `at name (location:line:column)` or `at location:line:column`,
- * the location a script file or a Node module.
- */
+/** The names a platform error carries where its class says less: an abort's `DOMException`, a plain `Error`. */
+const PLATFORM_NAMES: ReadonlySet<unknown> = new Set(["AbortError", "TimeoutError"]);
+/** V8's frame in a script: `at name (location:line:column)` or `at location:line:column`. */
 const FRAME =
-  /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:node:[\w/]+|(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s):\d+:\d+\)?$/;
+  /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s:\d+:\d+\)?$/;
 
 export interface LoggableError {
-  /** The error's class. */
+  /** The error's class. An own `name` can be a response's, as an S3 error's is, so it counts only for an abort or a timeout. */
   name: string;
   /** An `ApplicationFailure`'s kind. A provider's own `type` comes from its response, so it stays out. */
   type?: string;
@@ -87,15 +102,13 @@ export function loggableError(error: unknown): LoggableError {
       identifier,
     );
     // An SDK's API error copies `code` from the response body beside its `status`.
-    const code =
-      first(
-        chain.filter((link) => !("status" in link || "statusCode" in link)),
-        ["code"],
-        knownCode,
-      ) ?? first(chain, ["code", "error_code"], integer);
+    const own = chain.filter(
+      (link) => link instanceof Error && !("status" in link || "statusCode" in link),
+    );
+    const code = first(own, ["code", "error_code"], (v) => integer(v) ?? knownCode(v));
     const status = first(chain, ["status", "statusCode"], integer);
     const constraint = first(
-      chain.filter((link) => "code" in link && matches(SQLSTATE, link.code)),
+      own.filter((link) => "code" in link && matches(SQLSTATE, link.code)),
       ["constraint_name", "constraint"],
       identifier,
     );
@@ -148,9 +161,7 @@ function identifier(value: unknown): string | undefined {
 }
 
 function knownCode(value: unknown): string | undefined {
-  return matches(SQLSTATE, value) ||
-    matches(PREFIXED_CODE, value) ||
-    (typeof value === "string" && ERRNO.has(value))
+  return matches(SQLSTATE, value) || (typeof value === "string" && SYSTEM_CODES.has(value))
     ? value
     : undefined;
 }
@@ -159,12 +170,10 @@ function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 
-/** The error's own `name` where it sets one, else its class: most subclasses leave `name` as `Error`. */
 function nameOf(error: unknown): string {
   if (typeof error !== "object" || error === null) return typeof error;
-  if ("name" in error && error.name !== "Error" && matches(ERROR_CLASS, error.name)) {
-    return error.name;
-  }
+  const own = "name" in error ? error.name : undefined;
+  if (typeof own === "string" && PLATFORM_NAMES.has(own)) return own;
   return identifier(error.constructor?.name) ?? "Error";
 }
 

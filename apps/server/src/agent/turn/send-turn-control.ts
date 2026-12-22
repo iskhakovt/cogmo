@@ -19,6 +19,7 @@ import { err, ok, type Result } from "neverthrow";
 import { isMatching } from "ts-pattern";
 import { z } from "zod";
 import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
 import {
   TURN_CONTROL_REJECTIONS,
   TURN_CONTROL_SUPERSEDED_BY,
@@ -268,7 +269,7 @@ export async function withinDeadline<T>(
 
 /** An error's name, never its message, which can carry request content. */
 export function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
+  return loggableError(error).name;
 }
 
 /**
