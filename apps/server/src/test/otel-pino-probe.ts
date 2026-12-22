@@ -8,9 +8,11 @@ import { logger } from "../logger.js";
  * `node --import ./otel.js`: one line, logged through `logger.ts` inside an
  * active span, carrying a Telegram Bot API URL whose synthetic token the
  * test expects redacted. Before it, the probe answers one Direct session
- * close, whose address the test expects off the server span. It then stops the way a container does, on SIGTERM,
- * which `otel.ts` answers by flushing the span and the log record.
+ * close, whose address the test expects off the server span. It then stops
+ * the way a container does, on SIGTERM, which `otel.ts` answers by flushing
+ * the span and the log record.
  */
+
 // Loaded through `require`, which is what instrumentation-http patches.
 const http: typeof import("node:http") = createRequire(import.meta.url)("node:http");
 const server = http.createServer((_req, res) => res.end());

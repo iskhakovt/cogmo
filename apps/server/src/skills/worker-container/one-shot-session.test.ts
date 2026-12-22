@@ -2,9 +2,10 @@ import { err, ok } from "neverthrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
-import { logger } from "../../logger.js";
 import type { SandboxSession } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { failedStatement } from "../../test/database-error.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { type ExecScript, fakeExec, sessionHarness } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
 import { execForReply, type OneShotSessionSpec, withOneShotSession } from "./one-shot-session.js";
@@ -130,9 +131,9 @@ describe("withOneShotSession", () => {
   });
 
   it("returns use's result when deleting the session fails, logging the failure", async () => {
-    const warn = vi.spyOn(logger, "warn");
+    const warnings = captureLogLines("warn");
     const h = sessionHarness();
-    vi.mocked(h.sandbox.delete).mockRejectedValueOnce(new Error("already gone"));
+    vi.mocked(h.sandbox.delete).mockRejectedValueOnce(failedStatement(["PLANTED-PARAM"], "57014"));
 
     const result = await withOneShotSession(
       { sandbox: h.sandbox, image: "cogmo-skills:test" },
@@ -144,10 +145,14 @@ describe("withOneShotSession", () => {
 
     expect(result._unsafeUnwrap()).toBe("checked");
     expect(h.sandbox.delete).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ session: "check", err: "already gone" }),
-      "sandbox.delete failed",
-    );
+    expect(warnings()).toEqual([
+      expect.objectContaining({
+        msg: "sandbox.delete failed",
+        session: "check",
+        err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+      }),
+    ]);
+    expect(JSON.stringify(warnings())).not.toContain("PLANTED");
   });
 
   it("errs with unavailable when the session does not start, running and deleting nothing", async () => {

@@ -13,6 +13,7 @@ import type {
 } from "../../sandbox/index.js";
 import { abortable } from "../../util/abortable.js";
 import { describeError } from "../../util/describe-error.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { DEPENDENCY_EXEC_OPTIONS } from "../deps.js";
 
 const log = logger.child({ component: "skills.register-session" });
@@ -82,7 +83,7 @@ export async function withOneShotSession<T, E>(
     return await use(session, taskId);
   } finally {
     await host.sandbox.delete(session).catch((e: unknown) => {
-      log.warn({ taskId, session: spec.name, err: describeError(e) }, "sandbox.delete failed");
+      log.warn({ taskId, session: spec.name, err: loggableError(e) }, "sandbox.delete failed");
     });
   }
 }

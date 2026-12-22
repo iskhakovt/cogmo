@@ -36,6 +36,7 @@ import {
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import { runWipCommit, runWipPush, type WipCommitResult } from "./commit-push.js";
 import type { CodingRepoRow, CodingStore } from "./store/index.js";
@@ -255,12 +256,16 @@ async function inSalvageContainer<T>(
 }
 
 function reap(opts: TeardownWorktreeOpts): ResultAsync<void, string> {
-  return ResultAsync.fromPromise(opts.sandbox.deleteByTaskId(opts.taskId), describeError).mapErr(
-    (reason) => {
-      log.warn({ taskId: opts.taskId, reason }, "teardown: reaping the task's containers failed");
-      return reason;
-    },
-  );
+  return ResultAsync.fromPromise(
+    opts.sandbox.deleteByTaskId(opts.taskId),
+    (e: unknown) => e,
+  ).mapErr((e) => {
+    log.warn(
+      { taskId: opts.taskId, err: loggableError(e) },
+      "teardown: reaping the task's containers failed",
+    );
+    return describeError(e);
+  });
 }
 
 async function unavailableKept({ reason }: { reason: string }): Promise<TeardownResult> {

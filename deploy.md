@@ -174,7 +174,7 @@ Defaults below match the in-image expectations: every host-state path sits under
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `LOG_LEVEL` | `info` | `fatal` / `error` / `warn` / `info` / `debug` / `trace`. `trace` adds each SQL statement with its parameter count, not their values. |
+| `LOG_LEVEL` | `info` | `fatal` / `error` / `warn` / `info` / `debug` / `trace`. `trace` adds each SQL statement with its parameter count, not the values. |
 | `USER_TIMEZONE` | `UTC` | Used for `get_current_time` and scheduling. |
 
 #### Model catalog

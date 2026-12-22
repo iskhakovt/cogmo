@@ -165,7 +165,9 @@ describe("RedactingSpanExporter with the HTTP instrumentations", () => {
     ["with a query", "/api/direct/sessions/private-chat?x=private-chat"],
     ["percent-encoded", "/api/direct/sessions/private-chat%2Fa%20b"],
     ["an absolute-form target", "http://localhost/api/direct/sessions/private-chat"],
-    ["a doubled slash", "//api/direct/sessions/private-chat"],
+    ["a doubled leading slash", "//api/direct/sessions/private-chat"],
+    ["a slash repeated before `sessions`", "/api/direct//sessions/private-chat"],
+    ["slashes repeated between every segment", "/api///direct///sessions///private-chat"],
     ["dot segments that lead to it", "/api/direct/x/../sessions/private-chat"],
     ["dot segments that lead off it", "/api/direct/sessions/a/../../private-chat"],
   ])("records a Direct session close's route, not its address: %s", async (_case, target) => {

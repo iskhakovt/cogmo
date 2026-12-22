@@ -16,8 +16,8 @@ export function loggableDirectUrl(url: string): string {
   return namesAddress(url) ? DIRECT_SESSION_ROUTE : url;
 }
 
-/** The close's path in any target a client could send for it, a doubled slash or an absolute form included. */
-const CLOSE_PATH_RE = /\/direct\/sessions\/./;
+/** The close's path anywhere in a target, an absolute form's included, with any slash of it repeated. */
+const CLOSE_PATH_RE = /\/direct\/+sessions\/+./;
 
 /** Whether `url`, a request's target, names an address: as sent, or once its dot segments are resolved. */
 export function namesAddress(url: string): boolean {

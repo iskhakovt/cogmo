@@ -11,6 +11,7 @@
  */
 
 import { ApplicationFailure } from "@temporalio/common";
+import { describeError } from "./describe-error.js";
 
 /** How far down the chain of causes a code, status or constraint is looked for. */
 const MAX_CAUSE_DEPTH = 4;
@@ -74,6 +75,10 @@ const SYSTEM_CODES: ReadonlySet<unknown> = new Set([
 /** The names a platform error carries where its class says less: an abort's `DOMException`, a plain `Error`. */
 const PLATFORM_NAMES: ReadonlySet<unknown> = new Set(["AbortError", "TimeoutError"]);
 const DATABASE_ERRORS: ReadonlySet<string> = new Set(["DrizzleQueryError", "PostgresError"]);
+/** What postgres-js sets on every error it rejects a statement with. */
+const STATEMENT_FIELDS = ["query", "parameters", "args", "types"] as const;
+/** How many values `isDatabaseError` reads before it gives up. */
+const MAX_SEARCHED_VALUES = 10_000;
 /** V8's frame in a script: `at name (location:line:column)` or `at location:line:column`. */
 const FRAME =
   /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s:\d+:\d+\)?$/;
@@ -161,26 +166,62 @@ export function causeChain(error: unknown): ReadonlyArray<object> {
 }
 
 /**
- * Whether `error`, or an error it holds, came from the database: Drizzle's
+ * `error`'s text, but a database error's class and SQLSTATE or network code:
+ * for a failure passed on as text that a log line carries.
+ */
+export function loggableErrorText(error: unknown): string {
+  if (!isDatabaseError(error)) return describeError(error);
+  const { name, code } = loggableError(error);
+  return code === undefined ? name : `${name} (${code})`;
+}
+
+/**
+ * Whether `error`, or anything it holds, came from the database: Drizzle's
  * wrapper, the server's own error, or any error postgres-js rejected a
- * statement with, a lost connection's included, which it marks with the
- * statement. Follows what pino's `err` serializer writes: every cause, every
- * error in a field and an `AggregateError`'s. Throws what an accessor throws.
+ * statement with, a lost connection's included. Searches what a logger would
+ * write: every cause, an `errors` list, and every field, through plain objects
+ * and arrays. Total: an error it can't read, or can't finish searching within
+ * `MAX_SEARCHED_VALUES`, counts as one.
  */
 export function isDatabaseError(error: unknown): boolean {
+  try {
+    return holdsDatabaseError(error);
+  } catch {
+    return true;
+  }
+}
+
+function holdsDatabaseError(error: unknown): boolean {
   const seen = new Set<object>();
   const pending: unknown[] = [error];
+  let searched = 0;
   while (pending.length > 0) {
     const current = pending.pop();
     if (typeof current !== "object" || current === null || seen.has(current)) continue;
-    if (DATABASE_ERRORS.has(classOf(current)) || ("query" in current && "parameters" in current)) {
+    if (DATABASE_ERRORS.has(classOf(current)) || STATEMENT_FIELDS.every((f) => f in current)) {
       return true;
     }
     seen.add(current);
-    pending.push(wrappedBy(current), ...Object.values(current).filter((v) => v instanceof Error));
-    if (current instanceof AggregateError) pending.push(...current.errors);
+    for (const value of valuesIn(current)) {
+      searched += 1;
+      if (searched > MAX_SEARCHED_VALUES) return true;
+      pending.push(value);
+    }
   }
   return false;
+}
+
+/** What `holder` holds, read one at a time: a list can be of any length. */
+function* valuesIn(holder: object): Generator<unknown> {
+  if (ArrayBuffer.isView(holder)) return;
+  if (Array.isArray(holder)) {
+    yield* holder;
+    return;
+  }
+  // Not enumerable on the errors the runtime makes.
+  yield Reflect.get(holder, "cause");
+  yield Reflect.get(holder, "errors");
+  for (const key in holder) yield Reflect.get(holder, key);
 }
 
 function wrappedBy(link: object): unknown {

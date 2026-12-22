@@ -1,4 +1,4 @@
-import { NonRetriableError } from "inngest";
+import { NonRetriableError, StepError, serializeError } from "inngest";
 import { err, ok } from "neverthrow";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import { logger } from "../../logger.js";
 import { promptPrefixViolations, promptServerMismatches } from "../../metrics.js";
 import type { SkillRunner } from "../../skills/runner.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
+import { failedStatement } from "../../test/database-error.js";
 import {
   FAKE_TX,
   fakeRunInTx,
@@ -31,6 +32,7 @@ import {
   mockTransportStore,
   TEST_PREFIX_VIOLATION,
 } from "../../test/factories.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { liveRegisterResult } from "../../test/skills-fixtures.js";
 import type { StreamDeliveryError } from "../../transport/delivery-router.js";
 import { canonicalKeyOrder } from "../../util/canonical-key-order.js";
@@ -471,7 +473,7 @@ describe("runAgenticStage", () => {
     /** A stage over eight earlier messages whose compaction summarizes, as `summary` says. */
     async function summarizingStage(summary: {
       stopReason: StopReason;
-      storeFails: boolean;
+      storeFails: false | Error;
     }): Promise<Awaited<ReturnType<typeof harness>>> {
       const h = await harness();
       vi.mocked(h.agentStore.getLastTokens).mockResolvedValue(undefined);
@@ -494,7 +496,7 @@ describe("runAgenticStage", () => {
         usage: { inputTokens: 1, outputTokens: 1 },
       });
       if (summary.storeFails) {
-        vi.mocked(h.agentStore.insertOrRecoverSummary).mockRejectedValue(new Error("db down"));
+        vi.mocked(h.agentStore.insertOrRecoverSummary).mockRejectedValue(summary.storeFails);
       }
       h.runStreamingAgentLoop.mockResolvedValue(headedLoop(7));
       await runAgenticStage(h.deps, stageArgs(), recordingSteps().steps, log);
@@ -510,9 +512,33 @@ describe("runAgenticStage", () => {
     });
 
     it("heads the reply compacted when storing its summary failed", async () => {
-      const h = await summarizingStage({ stopReason: "end_turn", storeFails: true });
+      const h = await summarizingStage({
+        stopReason: "end_turn",
+        storeFails: new Error("db down"),
+      });
 
       expect(replyHead(h)).toMatchObject({ historyStart: "m1", status: "compacted" });
+    });
+
+    it("logs a summary step that failed for good without the statement's text", async () => {
+      const warnings = captureLogLines("warn");
+
+      await summarizingStage({
+        stopReason: "end_turn",
+        // As a replay rethrows it, rebuilt from what Inngest stored.
+        storeFails: new StepError(
+          "persist-summary",
+          serializeError(failedStatement(["PLANTED-SUMMARY"], "40001")),
+        ),
+      });
+
+      expect(warnings()).toContainEqual(
+        expect.objectContaining({
+          msg: "failed to persist stage conversation summary, continuing the stage",
+          err: expect.objectContaining({ name: "StepError" }),
+        }),
+      );
+      expect(JSON.stringify(warnings())).not.toContain("PLANTED");
     });
 
     it("heads the reply intact, from after the summary it stored", async () => {

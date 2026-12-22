@@ -152,8 +152,88 @@ describe("a database error under `err`", () => {
         return Object.assign(outer, { self: outer });
       })(),
     ],
+    ["one in a plain Error's `errors`", Object.assign(new Error("all"), { errors: [failed] })],
+    ["one in an array field", Object.assign(new Error("batch"), { failures: [{ error: failed }] })],
+    ["one in a plain object", Object.assign(new Error("batch"), { context: { inner: failed } })],
+    ["one behind an array of 200,000", new AggregateError([failed, ...Array(200_000).fill("x")])],
   ])("writes none of the text of %s", (_case, error) => {
-    expect(written(error)).not.toContain(CONTENT);
+    const line = written(error);
+
+    expect(line).not.toContain(CONTENT);
+    expect(JSON.parse(line)).toMatchObject({ err: { name: expect.any(String) } });
+  });
+
+  /** An error postgres-js rejected a statement with, which it marks with these four fields. */
+  function lostConnection(fields: ReadonlyArray<string>): Error {
+    const error = Object.assign(new Error(`write CONNECTION_CLOSED ${CONTENT}`), {
+      code: "CONNECTION_CLOSED",
+    });
+    for (const field of fields) {
+      Object.defineProperty(error, field, { value: [CONTENT], enumerable: false });
+    }
+    return error;
+  }
+
+  it("writes a lost connection's error by its code", () => {
+    const line = written(lostConnection(["query", "parameters", "args", "types"]));
+
+    expect(JSON.parse(line)).toMatchObject({ err: { name: "Error", code: "CONNECTION_CLOSED" } });
+    expect(line).not.toContain(CONTENT);
+  });
+
+  it("keeps the message of an unrelated error that has a query and parameters", () => {
+    expect(JSON.parse(written(lostConnection(["query", "parameters"])))).toMatchObject({
+      err: { type: "Error", message: `write CONNECTION_CLOSED ${CONTENT}` },
+    });
+  });
+
+  it("reduces an error too large to search", () => {
+    let made = 0;
+    const endless = (): Error =>
+      Object.defineProperty(new Error(CONTENT), "cause", {
+        get: () => {
+          made += 1;
+          // Ends the search of an unbounded walk, which would otherwise hang the test.
+          if (made > 100_000) throw new Error("searched without a bound");
+          return endless();
+        },
+      });
+
+    const line = written(endless());
+
+    expect(made).toBeLessThan(100_000);
+    expect(JSON.parse(line)).toMatchObject({ err: { name: "Error" } });
+    expect(line).not.toContain(CONTENT);
+  });
+
+  it.each([
+    ["the error itself", (log: pino.Logger, error: Error) => log.error(error)],
+    ["the error under `err`", (log: pino.Logger, error: Error) => log.error({ err: error })],
+  ])("writes no message of its own when given only %s", (_case, write) => {
+    const { stream, lines } = capture();
+    const log = createLogger(stream).child({ component: "sandbox" });
+
+    write(log, failedStatement([CONTENT], "23505", "uq_x"));
+
+    const line = lines.join("");
+    expect(JSON.parse(line)).toMatchObject({
+      err: { name: "DrizzleQueryError", code: "23505" },
+      msg: "error text withheld",
+    });
+    expect(line).not.toContain(CONTENT);
+  });
+
+  it("leaves the message of a line given only another error, or its own `msg`", () => {
+    const { stream, lines } = capture();
+    const log = createLogger(stream);
+
+    log.error(new TypeError("bad input"));
+    log.error({ err: failedStatement([CONTENT], "23505"), msg: "write failed" });
+
+    expect(lines.map((line) => JSON.parse(line))).toMatchObject([
+      { msg: "bad input" },
+      { msg: "write failed" },
+    ]);
   });
 
   it("writes an error it can't read by its kind", () => {

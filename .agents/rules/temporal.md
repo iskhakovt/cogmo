@@ -99,14 +99,14 @@ slice that moves it.
 - **A domain row that records its own failures records a bug too.** Where the
   row is the lifecycle of record and needs the failure's text, which only the
   worker holds (a coding task), a wrapper inside `resultActivity` catches the
-  use case's throw, writes the failure to the row under the run's claim,
-  logs the text and throws a non-retryable `ApplicationFailure` whose type is
-  its first detail's `kind`, so `readActivityFailure` parses it. Once the
-  activity's `cancellationSignal` has aborted, the wrapper rethrows a
-  `CancelledFailure` or an abort error untouched, so the scrub interceptor
-  reports the cancellation; any other throw is recorded as a bug. The use
-  case throws a `CancelledFailure` on that abort, never its I/O's own error.
-  Reference:
+  use case's throw, writes its text to the row under the run's claim, logs it
+  (a database error without its text, as below) and throws a non-retryable
+  `ApplicationFailure` whose type is its first detail's `kind`, so
+  `readActivityFailure` parses it. Once the activity's `cancellationSignal`
+  has aborted, the wrapper rethrows a `CancelledFailure` or an abort error
+  untouched, so the scrub interceptor reports the cancellation; any other
+  throw is recorded as a bug. The use case throws a `CancelledFailure` on that
+  abort, never its I/O's own error. Reference:
   `recordingActivity` ([coding-delegation.md](../../design/coding-delegation.md#activities)).
 - **A workflow reads a failure with `readActivityFailure(error, Schema)`**
   (`src/temporal/activity-failure.ts`): the error union the schema parses, or
