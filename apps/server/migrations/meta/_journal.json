@@ -890,6 +890,13 @@
       "when": 1797966085024,
       "tag": "0126_skills_egress_populate_class",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797967999850,
+      "tag": "0127_skill_register_sessions",
+      "breakpoints": true
     }
   ]
 }

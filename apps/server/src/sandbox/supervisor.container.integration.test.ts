@@ -226,6 +226,58 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
     }
   });
 
+  it("creates a read-only session, whose exec it can still stop once its writable paths are empty", async () => {
+    const inst = await tx((trx) =>
+      insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
+    );
+    testFileInstanceIds.push(inst.id);
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: inst.id,
+    });
+    sandboxes.push(sandbox);
+    const taskId = randomUUID();
+
+    try {
+      const handle = await sandbox.create({
+        taskId,
+        image: TEST_IMAGE,
+        resourceLimits: RESOURCE_LIMITS,
+        expiresAt: new Date(Date.now() + 60_000),
+        network: "none",
+        dockerSocket: false,
+        user: { uid: 0, gid: 0, capabilities: ["SETUID", "SETGID", "KILL"] },
+        readOnlyRoot: {
+          tmpfs: [{ path: "/tmp", sizeBytes: 1024 * 1024, uid: 0, mode: 0o1777 }],
+          execGroups: { path: "/run/cogmo-exec", sizeBytes: 65536, uid: 0, mode: 0o700 },
+          shmSizeBytes: 1024 * 1024,
+        },
+      });
+      const sh = async (script: string, user?: string) =>
+        (await handle.exec(["sh", "-c", script], user === undefined ? {} : { user })).stdout.trim();
+
+      expect(await sh("touch /x 2>&1 || true")).toContain("Read-only file system");
+      expect(await sh("stat -c '%a %u' /tmp /dev/shm /run/cogmo-exec")).toBe(
+        "1777 0\n1777 0\n700 0",
+      );
+      expect(await sh("grep CapEff /proc/self/status")).toMatch(/00000000000000e0$/);
+      expect(await sh("grep CapEff /proc/self/status", "1000:1000")).toMatch(/0{16}$/);
+      expect(await sh("ls /run/cogmo-exec 2>&1 || true", "1000:1000")).toContain("denied");
+      await sh("head -c 2000000 /dev/zero > /tmp/full");
+      expect(await sh("stat -c %s /tmp/full")).toBe(String(1024 * 1024));
+
+      const running = await handle.execStreaming(["sleep", "300"]);
+      await sh("rm -rf /tmp/* /tmp/.[!.]*");
+      await running.dispose();
+      expect(await sh("pgrep -x sleep -a | grep 300 || true")).toBe("");
+    } finally {
+      await sandbox.deleteByTaskId(taskId);
+    }
+  });
+
   it("delivers userns isolation — container root maps to a non-root host uid", async () => {
     // The rootless daemon's defining property: the container sees uid 0
     // inside, and the daemon's user namespace maps it to the daemon's

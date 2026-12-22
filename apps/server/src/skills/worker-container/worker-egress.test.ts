@@ -7,6 +7,7 @@ import { expectDefined } from "../../test/assertions.js";
 import { fakeExecHandle } from "../../test/coding-fixtures.js";
 import { sendingGate } from "../../test/factories.js";
 import { captureLogLines } from "../../test/log-lines.js";
+import { BRIDGE_LISTENS, fakeExec } from "../../test/session-harness.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import {
   egressMask,
@@ -16,12 +17,14 @@ import {
 } from "../egress/credential.js";
 import type { TaskResult } from "../protocol.js";
 import { SUPERVISOR_PROTOCOL_VERSION, TaskInvokeSchema } from "../protocol.js";
+import { asTaskUser } from "./task-isolation.js";
 import { ContainerSkillWorker, type InvokeParams } from "./worker.js";
 
 /** A worker behind the egress proxy (design/skills.md → Egress proxy → One path). */
 
 const RUN = "0190a5f0-0000-7000-8000-000000000001";
 const DEPS = { lockfileHash: "ab".repeat(32), lockfileContents: "httpx==0.27.0\n" };
+const VOLUME = "cogmo-skills-venvs";
 const KEY = new Uint8Array(32).fill(1);
 const EGRESS_SOCKET = {
   targetPath: "/egress/proxy.sock",
@@ -45,6 +48,8 @@ const INSTALL_PASSWORD = new URL(proxyUrl(credentialOf("populate"), 3128)).passw
 
 let sandbox: ReturnType<typeof mock<SandboxClient>>;
 let session: ReturnType<typeof mock<SandboxSession>>;
+/** The populate session, which the sandbox creates where the venv is missing. */
+let installSession: ReturnType<typeof mock<SandboxSession>>;
 let egress: ReturnType<typeof mock<ContainerEgress>>;
 let stderr: PassThrough;
 /** What the supervisor answers a task with. */
@@ -71,30 +76,33 @@ beforeEach(() => {
   });
   session = mock<SandboxSession>();
   session.execStreaming.mockImplementation(async (cmd) => {
-    if (cmd[3] === "populate") {
-      return fakeExecHandle({
-        stdin: new PassThrough(),
-        stderr: populate.stderr,
-        exited: new Promise((resolve) =>
-          setImmediate(() => resolve(ok({ exitCode: populate.exitCode }))),
-        ),
-      });
-    }
+    expect(cmd).not.toContain("populate");
     const ready = { type: "supervisor_ready", protocolVersion: SUPERVISOR_PROTOCOL_VERSION };
     stdout.write(`${JSON.stringify(ready)}\n`);
     return { ...fakeExecHandle({ stdin }), stdout, stderr };
   });
+  venvReady(false);
+  installSession = mock<SandboxSession>();
+  installSession.execStreaming.mockImplementation(async (cmd, opts) =>
+    cmd.includes("populate")
+      ? fakeExec(populate, opts?.signal, () => {})
+      : fakeExec(BRIDGE_LISTENS, opts?.signal, () => {}),
+  );
   sandbox = mock<SandboxClient>();
-  sandbox.create.mockResolvedValue(session);
+  sandbox.create.mockImplementation(async (spec) =>
+    spec.dependencyCache?.readOnly === false ? installSession : session,
+  );
+  sandbox.ensureImagePresent.mockResolvedValue();
+  sandbox.delete.mockResolvedValue();
   egress = mock<ContainerEgress>();
   egress.session.mockResolvedValue(
     ok({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 }),
   );
   egress.healthy.mockResolvedValue(true);
-  egress.grant.mockImplementation((subject) => ({
-    proxyEnv: envOf(subject.class),
-    mask: egressMask(credentialOf(subject.class)),
-  }));
+  egress.grant.mockImplementation((subject) => {
+    if ("registerSessionId" in subject) throw new Error("a worker serves runs");
+    return { proxyEnv: envOf(subject.class), mask: egressMask(credentialOf(subject.class)) };
+  });
 });
 
 async function leased(
@@ -105,6 +113,7 @@ async function leased(
     sandbox,
     image: "cogmo-skills:test",
     expiresAt: new Date(Date.now() + 60_000),
+    depsCacheVolumeName: VOLUME,
     ...way,
   });
   worker.tryAcquire()._unsafeUnwrap();
@@ -126,7 +135,8 @@ function params(overrides: Partial<InvokeParams> = {}): InvokeParams {
   };
 }
 
-const populates = () => session.execStreaming.mock.calls.filter(([cmd]) => cmd[3] === "populate");
+const populates = () =>
+  installSession.execStreaming.mock.calls.filter(([cmd]) => cmd.includes("populate"));
 
 /** Whether the venv is there already, as the check inside the container says. */
 function venvReady(ready: boolean): void {
@@ -201,16 +211,34 @@ describe("a task's credentials", () => {
     ]);
   });
 
+  it("reach the install in a session of its own, behind the proxy as the worker is", async () => {
+    const worker = await leased();
+    await worker.invoke(params({ deps: DEPS }));
+
+    expect(sandbox.create.mock.calls.map(([spec]) => spec)).toEqual([
+      expect.objectContaining({ dependencyCache: { volume: VOLUME, readOnly: true } }),
+      expect.objectContaining({
+        dependencyCache: { volume: VOLUME, readOnly: false },
+        network: "none",
+        dockerSocket: false,
+        egressSocket: EGRESS_SOCKET,
+        env: CA_ENV,
+      }),
+    ]);
+  });
+
   it("are in no container environment and no command line", async () => {
     const worker = await leased();
     await worker.invoke(params({ deps: DEPS }));
 
+    expect(populates()).toHaveLength(1);
     const seen = JSON.stringify([
       sandbox.create.mock.calls,
       session.execStreaming.mock.calls.map(([cmd]) => cmd),
+      installSession.execStreaming.mock.calls.map(([cmd]) => cmd),
       session.exec.mock.calls,
     ]);
-    for (const form of FORMS) expect(seen).not.toContain(form);
+    for (const form of [...FORMS, INSTALL_PASSWORD]) expect(seen).not.toContain(form);
   });
 
   it.each(FORMS)("are masked in what the skill returned or raised (%#)", async (form) => {
@@ -287,6 +315,24 @@ describe("a task's credentials", () => {
     expect(logged).toContain("proxy is [egress credential]");
     expect(JSON.stringify(logged)).not.toContain("run.task-a");
     expect(logged).not.toContain("");
+  });
+
+  it.each(FORMS)("are masked in a line the next task's start cuts in two (%#)", async (form) => {
+    const lines = captureLogLines("debug");
+    const worker = await leased();
+    await worker.invoke(params());
+    // Far enough from its end that each part holds enough of the MAC to be masked.
+    const cut = form.length - 20;
+    stderr.write(`proxy is ${form.slice(0, cut)}`);
+    await new Promise((read) => setImmediate(read));
+    await worker.invoke(params());
+
+    stderr.write(`${form.slice(cut)}, sorry\n`);
+    await vi.waitFor(() => expect(JSON.stringify(lines())).toContain("sorry"));
+
+    const logged = lines().map(({ msg }) => msg);
+    expect(logged).toContain("proxy is [egress credential]");
+    expect(logged).toContain("[egress credential], sorry");
   });
 
   it("are masked in a failed install's message", async () => {
@@ -375,7 +421,7 @@ describe("an install the proxy dies under", () => {
       error:
         "the egress proxy is not answering; the install ended with: " +
         "skill_venv_populate_failed: connection refused by [egress credential]",
-      workerReusable: false,
+      workerReusable: true,
     });
     expect(dispatch).not.toHaveBeenCalled();
     expect(sent).toEqual([]);
@@ -403,6 +449,8 @@ describe("a task while the proxy is not answering", () => {
     expect(outcome.workerReusable).toBe(true);
     expect(dispatch).not.toHaveBeenCalled();
     expect(populates()).toEqual([]);
+    // The worker's own create: no populate session was started.
+    expect(sandbox.create).toHaveBeenCalledTimes(1);
     expect(sent).toEqual([]);
     expect(worker.release().isOk()).toBe(true);
     expect(worker.state).toBe("idle");
@@ -416,6 +464,15 @@ describe("a task while the proxy is not answering", () => {
     const worker = await leased();
 
     expect((await worker.invoke(params(needs))).ok).toBe(true);
+  });
+
+  it("looks for its dependencies as the task uid, which can read them", async () => {
+    venvReady(true);
+    const worker = await leased();
+    await worker.invoke(params({ networked: false, deps: DEPS }));
+
+    const [cmd] = expectDefined(session.exec.mock.calls[0], "the check");
+    expect(cmd).toEqual(asTaskUser(cmd.slice(cmd.indexOf("sh"))));
   });
 
   it("is not dispatched when the installed dependencies cannot be checked", async () => {

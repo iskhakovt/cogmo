@@ -92,8 +92,6 @@ interface SessionSpec {
    * surviving the task.
    */
   homeVolume?: { volumeName: string };
-  /** The skills venv cache, mounted at `/skill-venvs` and shared by the pool's workers. */
-  depsCacheVolume?: { volumeName: string };
   /** The task's askpass directory, bind-mounted read-only. */
   askpass?: { hostDir: string; containerDir: string };
   /** Process env for the container (`CLAUDE_CODE_OAUTH_TOKEN`, …). Never host `process.env`. */
@@ -108,9 +106,9 @@ interface SessionSpec {
    * with `NetworkMode: none`, so its only interface is loopback; with
    * `dockerSocket`, it can still create a child on the default bridge
    * through the proxy socket. `"bridge"` is the daemon's default network.
-   * The create refuses an `egressSocket` with `"bridge"`, or with a `dockerSocket`, whose child containers may have a network. `[proposed]`
-   * (skills S7) The skills session schema (a Zod refinement) requires an `egressSocket` on every `"none"` session whose
-   * `purpose` is not `reap` (skills.md → Egress proxy → One path).
+   * The create refuses an `egressSocket` with `"bridge"`, or with a `dockerSocket`, whose child containers may have a network.
+   * Where the egress proxy is on, every skills session but the deps reaper's
+   * has one (skills.md → Egress proxy → One path).
    */
   network: "bridge" | "none";
   /**
@@ -119,16 +117,17 @@ interface SessionSpec {
    * each connection to the Unix socket at `targetPath` on Cogmo's side
    * (skills.md → Egress proxy → Session socket), and the PEM file at
    * `caBundlePath`, mounted read-only at `/run/cogmo/egress-ca.pem`. Skills
-   * workers ask for one where the egress proxy is on.
+   * workers and register's sessions ask for one where the egress proxy is on.
    */
   egressSocket?: { targetPath: string; caBundlePath: string };
   /**
-   * `[proposed]` (skills S14) `ReadonlyRootfs`, a tmpfs at each path,
-   * `ShmSize` and `IpcMode: private` (skills.md → State reset between
-   * tasks → Inter-task wipe). `execGroups` is the tmpfs at
-   * `/run/cogmo-exec`, mode 0700, owned by the supervisor uid, where the
-   * backend's exec wrappers record their process groups; it is required,
-   * so no session with a read-only root starts without it.
+   * `ReadonlyRootfs`, a tmpfs at each path, `ShmSize` and
+   * `IpcMode: private` (skills.md → State reset between tasks →
+   * Inter-task wipe). `execGroups` is the tmpfs at `/run/cogmo-exec`,
+   * mode 0700, owned by the session's user, where the backend's exec
+   * wrappers record their process groups; it is required, so no session
+   * with a read-only root starts without it. An exec under another `user`
+   * can't record its group, so it can't be stopped.
    */
   readOnlyRoot?: {
     tmpfs: ReadonlyArray<{ path: string; sizeBytes: number; uid: number; mode: number }>;
@@ -136,9 +135,15 @@ interface SessionSpec {
     shmSizeBytes: number;
   };
   /**
-   * `[proposed]` (skills S14) The skills venv cache volume, mounted at
-   * `/skill-venvs`, in place of `depsCacheVolume`. Absent, no venv volume
-   * is mounted. Only a populate session sets `readOnly: false`
+   * Who the session's processes run as, and which of the dropped
+   * capabilities they keep. Absent, the image's user with none.
+   */
+  user?: { uid: number; gid: number; capabilities: ReadonlyArray<"SETUID" | "SETGID" | "KILL"> };
+  /**
+   * The skills venv volume, mounted at `/skill-venvs`; the daemon creates a
+   * missing one with the label `cogmo.skills_venvs=read-only`. Absent, no
+   * venv volume is mounted. Only a session that runs no skill code, a
+   * populate's or the deps reaper's, sets `readOnly: false`
    * (skills.md → Populate → Populate session).
    */
   dependencyCache?: { volume: string; readOnly: boolean };
@@ -223,7 +228,7 @@ any live state ─ deadline · dispose · start_failed · stream_failed ─► s
 `execStreaming()` resolves with the handle once the command has started, with `stdin` attached if `attachStdin` asked for it. `exited` reports a stream that fails after that, and writes to `stdin` fail from then on. `draining` fetches the exit code.
 
 - **Settlement never waits on teardown.** A deadline, `dispose()` or an aborted `signal` settles `exited` at once; teardown is an effect of settling, bounded by its own timeout. A teardown that fails (an unreachable daemon) leaves a logged failure, not a hung caller.
-- **What a teardown stops.** The Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group, and teardown signals the group (TERM, then KILL) from a second exec.
+- **What a teardown stops.** The Engine API has no exec kill, and closing the attach socket leaves the process running, so each command runs under a `sh` wrapper that records its process group (in `/tmp`, or in `/run/cogmo-exec` where the root is read-only), and teardown signals the group (TERM, then KILL) from a second exec.
 - **The exit code is fetched before teardown,** which can change it. The fetch re-inspects until the daemon has reaped the exec, since the attach stream can end while `ExitCode` is still null, and reports `no_exit_code` if it never is.
 - **Deadlines bound the whole exec,** start included: an exec create or attach that never returns settles as `timed_out`. A start still in flight sees the settlement on its `AbortSignal` and stops before its next remote step; whatever it acquires late is torn down again.
 - **The first settling event wins.** Output after settlement is dropped and restarts nothing; only output while `running` restarts the idle deadline. What the transport reports while the start is in flight is delivered after the start's own outcome, so the order never depends on microtask timing.
@@ -280,7 +285,7 @@ Tested 2026-12-02 with gVisor release-20260406 on a rootless Docker daemon; the 
 
 In order of cost:
 
-1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
+1. **Create fields Docker and Podman both honour.** `[confirmed]` Every container the supervisor creates (a coding task, a skills worker or one-shot, the deps populate and reaper, a salvage container) runs with `SecurityOpt: ["no-new-privileges"]` and `CapDrop: ["ALL"]` (`supervisor.ts`). A skills worker or one-shot adds back `SETUID`, `SETGID` and `KILL` for its supervisor, which runs as container root over tasks of another uid ([skills.md → Inter-task wipe](skills.md#inter-task-wipe)); none of the three passes a file's permissions. A proxied child's create gets `no-new-privileges` and the child set's capability fields (Create policy), and an exec the proxy forwards into the task's own container runs as the container's user (Exec policy); what that leaves a task unable to install is in [coding-delegation.md → Base Image](coding-delegation.md#base-image-proposed). The default seccomp profile stays, since it denies a container the new user namespace many kernel exploits start from.
 2. **A uid range per container.** Rootless Podman with `userns = "auto"` gives each container its own slice of the user's subordinate ids, so container root maps to an id that owns nothing, not to the engine's user. Bind mounts would take `:idmap` to keep the worktree's ownership. A spike decides whether Podman becomes the supported engine: Cogmo targets one. The fallback is a second rootless Docker daemon, owned by another host user, for tasks only.
 3. **[Worker split](#worker-split-proposed).**
 
@@ -466,7 +471,7 @@ Slices 1 to 4 are built: the create and exec policies, the create query policy a
 **Network and volume policy.** `[confirmed]` (`network-create-policy.ts`, `volume-create-policy.ts`). Both bodies are rebuilt the same way as a create body, under the same zero-value rule: a field outside the allowlist is dropped when zero, an empty list or map included, and `denied` otherwise. `CheckDuplicate`, which the daemon has ignored since API 1.44, is dropped. `Labels` are handled exactly as on a container create: keys starting with `cogmo.`, in any case, are dropped, and the Cogmo labels injected.
 
 - **Network create** accepts `Name`, `Labels` and `Internal`, and `EnableIPv4` and `EnableIPv6` only as `false`, which is forwarded, and `true` is `denied`. An explicit `false` disables the family where absence leaves the daemon's default, which its default network options may set. `EnableIPv4` arrived in API 1.48, which documents setting it to `false` as needing the daemon's experimental features; an older daemon ignores the field. The create needs the task's live depth-0 row, its parent, and is `unavailable` without one. A `Name` that reads as a network id or an id prefix, lower-case hex of 1 to 64 characters, is `denied`, since the daemon resolves a network ref by full id, then by exact name, then by id prefix: a task's network so named would shadow another network's prefix, and once that network is gone, its full id (Residuals). Ids are lower-case and the prefix match is case-sensitive, so an upper-case hex name shadows nothing and passes. `Driver` must be `""` or `bridge`. `IPAM` is accepted only as the default: absent, zero, or `Driver` `""` or `default` with `Config` and `Options` empty or absent, the `{"Driver":"default","Options":{},"Config":[]}` the Docker CLI sends. `Options`, any other `IPAM`, `Attachable`, `Ingress`, `ConfigOnly`, `ConfigFrom` and `Scope` are `denied` when non-zero, because driver options and custom subnets reach host interfaces and routes. Both recorded clients pass: the Docker CLI 29.9.3 sends `Driver: "bridge"`, that default `IPAM`, `Options: {}`, `Labels: {}`, `Scope: ""`, `ConfigFrom: null` and `false` flags; compose 5.6.1 sends `Driver: ""`, `IPAM: null`, `Options: null`, its `com.docker.compose.*` labels and the same zero fields.
-- **Volume create** accepts `Name` and `Labels`. `Driver` must be `""` or `local`. `DriverOpts` is `denied` when non-empty, because the local driver's `o=bind` is a host bind mount, and so is `ClusterVolumeSpec`. The Docker CLI 29.9.3 sends `{"Driver":"local","Name":…}`, or no `Name` for an anonymous volume, and compose 5.6.1 sends `Name` and its labels, with no `Driver` or `DriverOpts`. A `Name` that starts with `cogmo-`, in any case, is `denied`: Cogmo's own volumes (`cogmo-task-home-<task-id>`, the skills deps cache, `cogmo-cache-*`) use that prefix. The deps cache name is operator-configurable (`COGMO_SKILLS_DEPS_VOLUME`), so the configured name is also denied by exact match, whatever its prefix.
+- **Volume create** accepts `Name` and `Labels`. `Driver` must be `""` or `local`. `DriverOpts` is `denied` when non-empty, because the local driver's `o=bind` is a host bind mount, and so is `ClusterVolumeSpec`. The Docker CLI 29.9.3 sends `{"Driver":"local","Name":…}`, or no `Name` for an anonymous volume, and compose 5.6.1 sends `Name` and its labels, with no `Driver` or `DriverOpts`. A `Name` that starts with `cogmo-`, in any case, is `denied`: Cogmo's own volumes (`cogmo-task-home-<task-id>`, the skills venvs, `cogmo-cache-*`) use that prefix. The deps cache name is operator-configurable (`COGMO_SKILLS_DEPS_VOLUME`), so the configured name is also denied by exact match, whatever its prefix.
 - **A volume create can return a volume that already existed.** The daemon's volume create is idempotent: an existing name returns 201 with the existing volume and its original labels. So a 201 whose `Labels` lack this task's `cogmo.root_task` is someone else's volume. The proxy answers `denied`, inserts no row, and never removes it. A network's 201 is only `{"Id", "Warning"}`; a network create always makes a new object, labelled as the policy wrote its request.
 - **The rows** follow the Network and volume state machine (below). A failed network insert removes the network with a listing by its id and one remove (`insert-task-network.ts`). A failed volume insert removes nothing, because the 201 may name a volume the task already had. A rowless volume carrying this instance's label is left to the orphan pass.
 - **Removal.** `[confirmed]` Every Cogmo removal of a container (reap, cascade, the create rollbacks) passes `v=true` (`kill-and-remove-container.ts`), and so does a task's `DELETE` of a child. Anonymous volumes, from `Volumes` or an image's `VOLUME`, therefore go with their container; a named volume stays (checked on Docker 29.9.3: a force remove with `v=true` takes a container's `Volumes` volume, and one without leaves it). Those volumes carry no labels and get no row, so no cap counts them and the orphan pass never sees them (Residuals).

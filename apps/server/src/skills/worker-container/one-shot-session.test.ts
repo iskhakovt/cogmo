@@ -4,16 +4,20 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { SandboxSession } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import { failedStatement } from "../../test/database-error.js";
 import { captureLogLines } from "../../test/log-lines.js";
 import { type ExecScript, fakeExec, sessionHarness } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
+import type { EgressGrant } from "../egress/container-egress.js";
+import { egressMask, mintEgressCredential, proxyUrl } from "../egress/credential.js";
 import { execForReply, type OneShotSessionSpec, withOneShotSession } from "./one-shot-session.js";
+import { asTaskUser, taskIsolation } from "./task-isolation.js";
 
 const SPEC: OneShotSessionSpec = {
   name: "check",
-  network: "none",
-  depsCacheVolume: { volumeName: "cogmo-skills-venvs" },
+  kind: "skill_code",
+  venvsVolume: "cogmo-skills-venvs",
   resourceLimits: { cpus: 1, memory_bytes: 512 * 1024 * 1024, pids: 256 },
   budgetMs: 120_000,
 };
@@ -38,12 +42,13 @@ function sessionPlaying(script: ExecScript) {
   return { session, sent };
 }
 
-function reply(session: SandboxSession, signal?: AbortSignal) {
+function reply(session: SandboxSession, signal?: AbortSignal, grant?: EgressGrant) {
   return execForReply(session, {
     argv: ["python3", "-I", "-m", "cogmo_skills_runtime.check"],
     stdin: "the request",
     schema: ReplySchema,
     timeoutMs: 120_000,
+    grant,
     signal,
     label: "the check runner",
   });
@@ -63,7 +68,7 @@ describe("withOneShotSession", () => {
       SPEC,
       undefined,
       unavailable,
-      async (_session, taskId) => ok(taskId),
+      async (_session, { taskId }) => ok(taskId),
     );
 
     const [spec] = h.specs;
@@ -71,8 +76,9 @@ describe("withOneShotSession", () => {
       image: "cogmo-skills:test",
       network: "none",
       dockerSocket: false,
-      depsCacheVolume: { volumeName: "cogmo-skills-venvs" },
+      dependencyCache: { volume: "cogmo-skills-venvs", readOnly: true },
       resourceLimits: SPEC.resourceLimits,
+      ...taskIsolation(SPEC.resourceLimits.memory_bytes),
     });
     // Local-Docker names the session's cgroup slice after its task id.
     expect(result._unsafeUnwrap()).toBe(expectDefined(spec, "spec").taskId);
@@ -89,13 +95,88 @@ describe("withOneShotSession", () => {
 
     await withOneShotSession(
       { sandbox: h.sandbox, image: "cogmo-skills:test" },
-      { ...SPEC, depsCacheVolume: undefined },
+      { ...SPEC, venvsVolume: undefined },
       undefined,
       unavailable,
       async () => ok(undefined),
     );
 
-    expect(h.specs[0]).not.toHaveProperty("depsCacheVolume");
+    expect(h.specs[0]).not.toHaveProperty("dependencyCache");
+  });
+
+  it("lets a populate session alone write the volume and reach a network, as the image's user", async () => {
+    const h = sessionHarness();
+
+    await withOneShotSession(
+      { sandbox: h.sandbox, image: "cogmo-skills:test" },
+      { ...SPEC, name: "install", kind: "populate" },
+      undefined,
+      unavailable,
+      async () => ok(undefined),
+    );
+
+    const spec = expectDefined(h.specs[0], "spec");
+    expect(spec).toMatchObject({
+      network: "bridge",
+      dockerSocket: false,
+      dependencyCache: { volume: "cogmo-skills-venvs", readOnly: false },
+    });
+    expect(spec).not.toHaveProperty("user");
+    expect(spec).not.toHaveProperty("readOnlyRoot");
+  });
+
+  it.each([
+    ["its deadline", undefined, "timed out after 30000ms"],
+    ["its caller", new AbortController(), "given up"],
+  ])(
+    "gives up a create past %s, and deletes the session it still makes",
+    async (_name, caller, why) => {
+      vi.useFakeTimers();
+      try {
+        const h = sessionHarness();
+        const creating = Promise.withResolvers<SandboxSession>();
+        vi.mocked(h.sandbox.create).mockReturnValue(creating.promise);
+        const use = vi.fn();
+        const running = withOneShotSession(
+          { sandbox: h.sandbox, image: "cogmo-skills:test" },
+          SPEC,
+          caller?.signal,
+          unavailable,
+          use,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        caller?.abort(new Error("given up"));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(JSON.stringify((await running)._unsafeUnwrapErr())).toContain(why);
+
+        const late = mock<SandboxSession>();
+        creating.resolve(late);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sandbox.delete).toHaveBeenCalledExactlyOnceWith(late);
+        expect(use).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("returns its result though the delete never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = sessionHarness();
+      vi.mocked(h.sandbox.delete).mockReturnValue(new Promise(() => {}));
+      const running = withOneShotSession(
+        { sandbox: h.sandbox, image: "cogmo-skills:test" },
+        SPEC,
+        undefined,
+        unavailable,
+        async () => ok("used"),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await running)._unsafeUnwrap()).toBe("used");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("deletes the session when use errs", async () => {
@@ -220,7 +301,7 @@ describe("execForReply", () => {
     expect(result._unsafeUnwrap()).toEqual({ type: "done", n: 1 });
     expect(sent).toEqual([
       {
-        cmd: ["python3", "-I", "-m", "cogmo_skills_runtime.check"],
+        cmd: asTaskUser(["python3", "-I", "-m", "cogmo_skills_runtime.check"]),
         stdin: "the request",
         opts: { workingDir: "/", attachStdin: true, timeoutMs: 120_000, signal },
       },
@@ -321,6 +402,99 @@ describe("execForReply", () => {
       kind: "failed",
       message: "the check runner's exec has no stdin",
     });
+  });
+
+  it("masks an egress credential in the stderr it quotes, one its tail would cut included", async () => {
+    const credential = mintEgressCredential(new Uint8Array(32), {
+      class: "verify_code",
+      registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    // The last 4096 characters open 50 before the first one ends.
+    const stderr = `${credential} ${"x".repeat(4096 - credential.length - 52)} ${credential}`;
+    const { session } = sessionPlaying({ stderr, exitCode: 1 });
+
+    const { message } = (
+      await reply(session, undefined, {
+        proxyEnv: { HTTPS_PROXY: proxyUrl(credential, 3128) },
+        mask: egressMask(credential),
+      })
+    )._unsafeUnwrapErr();
+
+    expect(message).toContain("[egress credential]");
+    expect(message).not.toContain(credential.slice(-20));
+  });
+
+  describe("behind the egress proxy", () => {
+    const grant = grantOf({
+      class: "verify_code",
+      registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    const quoted = `env ${grant.proxyEnv.HTTPS_PROXY}`;
+    const playing = (script: ExecScript) => () => sessionPlaying(script).session;
+
+    it("creates no session while the proxy has no CA", async () => {
+      const h = sessionHarness();
+      const egress = stubContainerEgress();
+      egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+      const use = vi.fn(async () => ok("used"));
+
+      const ran = await withOneShotSession(
+        { sandbox: h.sandbox, image: "cogmo-skills:test", egress },
+        SPEC,
+        undefined,
+        unavailable,
+        use,
+      );
+
+      expect(ran._unsafeUnwrapErr().message).toMatch(/^check session did not start: .*no CA yet/);
+      expect(h.specs).toEqual([]);
+      expect(use).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, () => SandboxSession]>([
+      [
+        "the exec does not start",
+        () => {
+          const session = mock<SandboxSession>();
+          session.execStreaming.mockRejectedValue(new Error(quoted));
+          return session;
+        },
+      ],
+      [
+        "the exec fails",
+        playing({ failure: { kind: "transport_failed", error: new Error(quoted) } }),
+      ],
+      ["no exit code comes", playing({ failure: { kind: "no_exit_code", reason: quoted } })],
+      [
+        "it times out",
+        playing({
+          stderr: quoted,
+          failure: { kind: "timed_out", deadline: "total", timeoutMs: 1 },
+        }),
+      ],
+      ["a stream fails", playing({ streamError: quoted, exitCode: 0 })],
+    ])("masks its credential in the message when %s", async (_name, session) => {
+      const { kind, message } = (await reply(session(), undefined, grant))._unsafeUnwrapErr();
+
+      expect(kind).toBe("failed");
+      expect(message).toContain("env http://metadata:[egress credential]@127.0.0.1:3128");
+    });
+  });
+
+  it("logs a dispose that fails without its message", async () => {
+    const lines = captureLogLines("warn");
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockImplementationOnce(async () => ({
+      ...fakeExec({ stdout: REPLY, exitCode: 0 }, undefined, () => {}),
+      dispose: async () => {
+        throw new Error("the daemon quotes the exec");
+      },
+    }));
+
+    await reply(session);
+
+    expect(JSON.stringify(lines())).toContain("exec.dispose failed");
+    expect(JSON.stringify(lines())).not.toContain("the daemon quotes the exec");
   });
 
   it("returns the reply when disposing the exec fails", async () => {

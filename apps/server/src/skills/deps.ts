@@ -11,8 +11,12 @@ import {
 } from "../sandbox/index.js";
 import { abortable } from "../util/abortable.js";
 import { loggableError } from "../util/loggable-error.js";
-import type { EgressGrant } from "./egress/container-egress.js";
+import type { ContainerEgress, EgressGrant } from "./egress/container-egress.js";
+import { describeEgressUnavailable } from "./egress/egress-unavailable.js";
+import { RUNTIME_PYTHON } from "./protocol.js";
 import { readSkillFile, type SkillsRepo } from "./skill-files.js";
+import { sessionNetwork, withEgressBridge } from "./worker-container/egress-bridge.js";
+import { asTaskUser } from "./worker-container/task-isolation.js";
 
 const log = logger.child({ component: "skills.deps" });
 
@@ -118,6 +122,12 @@ export function parseLockfilePackageSpecs(contents: string): readonly string[] {
 export type LockfileCompileError =
   { kind: "resolver_failed"; message: string } | { kind: "transport_failed"; message: string };
 
+export interface LockfileCompileOptions {
+  signal?: AbortSignal;
+  /** The compile's way out, in its exec's own environment. */
+  grant?: EgressGrant;
+}
+
 export interface LockfileCompiler {
   /**
    * Re-resolves `dependencies` via uv pip compile. Caller byte-compares against committed lockfile.
@@ -128,25 +138,37 @@ export interface LockfileCompiler {
    */
   compile(
     dependencies: ReadonlyArray<string>,
-    options?: { signal?: AbortSignal },
+    options?: LockfileCompileOptions,
   ): Promise<Result<string, LockfileCompileError>>;
 }
 
 /**
  * How every dependency script — the register-time compile, the populate and
  * the reap — runs inside the skills image: from `/`, with uv's configuration
- * discovery off. Tasks on a warm worker can write `$HOME`, the image's working
- * directory, so uv would otherwise read a `uv.toml`, `pyproject.toml` or
- * `.python-version` planted there, and a `~/.config/uv/uv.toml` or
- * `~/.config/uv/.python-version` from any cwd, and could build the venv a
- * later task runs in on another interpreter or index.
+ * discovery off, so that no `uv.toml`, `pyproject.toml` or `.python-version`
+ * in the image's working directory, nor one under `~/.config/uv/`, chooses the
+ * interpreter or index a venv is built on.
  */
 export const DEPENDENCY_EXEC_OPTIONS = {
   workingDir: "/",
   env: { UV_NO_CONFIG: "1" },
 } as const satisfies ExecOptions;
 
-/** What a dependency session (the compile, register's install and schema import) runs under by default. */
+/**
+ * uv opens this many connections at most, under the proxy's cap for one
+ * credential, which would refuse the rest.
+ */
+const PROXIED_UV_ENV = { UV_CONCURRENT_DOWNLOADS: "8" } as const;
+
+/** The environment of an exec that runs uv, with the proxy variables of its grant. */
+function uvExecEnv(grant: EgressGrant | undefined): Readonly<Record<string, string>> {
+  return {
+    ...DEPENDENCY_EXEC_OPTIONS.env,
+    ...(grant && { ...PROXIED_UV_ENV, ...grant.proxyEnv }),
+  };
+}
+
+/** What a dependency session (the compile, a populate, register's schema import) runs under by default. */
 export const DEFAULT_DEPENDENCY_SESSION_LIMITS = {
   cpus: 1,
   memory_bytes: 512 * 1024 * 1024,
@@ -166,6 +188,8 @@ export interface SandboxLockfileCompilerOptions {
   resourceLimits?: Partial<ResourceLimits>;
   /** Override the wall-clock cap. Defaults to `DEFAULT_COMPILE_TIMEOUT_MS`. */
   timeoutMs?: number;
+  /** The session's one way out; without it, the session has the bridge network. */
+  egress?: ContainerEgress;
 }
 
 /**
@@ -188,7 +212,7 @@ export function makeSandboxLockfileCompiler(
   return {
     async compile(
       dependencies: ReadonlyArray<string>,
-      options?: { signal?: AbortSignal },
+      options?: LockfileCompileOptions,
     ): Promise<Result<string, LockfileCompileError>> {
       const signal = options?.signal;
       // A bare UUID: Local-Docker names the session's cgroup slice after it.
@@ -206,13 +230,20 @@ export function makeSandboxLockfileCompiler(
         // nothing for this call, so an abort only stops the wait.
         const image = opts.sandbox.ensureImagePresent(opts.image);
         await (signal ? abortable(image, signal) : image);
+        // The compile resolves against the package index.
+        const network = await sessionNetwork(opts.egress, "bridge");
+        if (network.isErr()) {
+          return err({
+            kind: "transport_failed",
+            message: describeEgressUnavailable(network.error),
+          });
+        }
         session = await opts.sandbox.create({
           taskId,
           image: opts.image,
           resourceLimits: limits,
           expiresAt,
-          // The compile resolves against the package index.
-          network: "bridge",
+          ...network.value,
           // Build backends run here; no skills session reaches the daemon.
           dockerSocket: false,
         });
@@ -223,85 +254,22 @@ export function makeSandboxLockfileCompiler(
         });
       }
 
-      let started: ExecStreamingHandle | undefined;
       try {
-        // `--no-header` drops uv's "autogenerated by …" preamble — the
-        // command-line text differs between the author's invocation
-        // (`uv pip compile requirements.in -o requirements.lock`) and
-        // ours (`uv pip compile -`), so its presence would mask
-        // byte-identical resolver output as stale. Authors must use
-        // the same flag — documented in `design/skills.md`.
-        const handle = await session.execStreaming(
-          ["uv", "pip", "compile", "--generate-hashes", "--no-header", "--quiet", "-"],
-          { ...DEPENDENCY_EXEC_OPTIONS, attachStdin: true, timeoutMs, ...(signal && { signal }) },
+        return await withEgressBridge<string, LockfileCompileError>(
+          session,
+          {
+            egress: opts.egress,
+            signal,
+            unavailable: (message) => ({ kind: "transport_failed", message }),
+          },
+          (running) =>
+            runCompile(session, dependencies, {
+              timeoutMs,
+              signal: running,
+              grant: options?.grant,
+            }),
         );
-        started = handle;
-        if (!handle.stdin) {
-          return err({
-            kind: "transport_failed",
-            message: "execStreaming returned without stdin despite attachStdin=true",
-          });
-        }
-
-        const stdoutChunks: Buffer[] = [];
-        const stderrChunks: string[] = [];
-        let stdoutBytes = 0;
-        let truncated = false;
-        // Unhandled stream `'error'` events crash the host process.
-        let streamError: Error | undefined;
-        const captureError = (e: Error): void => {
-          if (!streamError) streamError = e;
-        };
-        handle.stdout.on("error", captureError);
-        handle.stderr.on("error", captureError);
-        handle.stdin.on("error", captureError);
-        handle.stdout.on("data", (chunk: Buffer) => {
-          if (truncated) return;
-          if (stdoutBytes + chunk.length > MAX_LOCKFILE_BYTES) {
-            truncated = true;
-            // Abort the exec so uv stops writing — otherwise it blocks
-            // on its pipe buffer until timeoutMs fires.
-            handle.dispose().catch(() => {});
-            return;
-          }
-          stdoutBytes += chunk.length;
-          stdoutChunks.push(chunk);
-        });
-        handle.stderr.setEncoding("utf-8");
-        handle.stderr.on("data", (chunk: string) => stderrChunks.push(chunk));
-
-        handle.stdin.write(`${dependencies.join("\n")}\n`);
-        handle.stdin.end();
-
-        const { exitCode } = await handle.wait();
-        if (streamError) {
-          return err({
-            kind: "transport_failed",
-            message: `stream error: ${streamError.message}`,
-          });
-        }
-        if (truncated) {
-          return err({
-            kind: "transport_failed",
-            message: `uv pip compile output exceeded ${MAX_LOCKFILE_BYTES} bytes — declared deps produce an unexpectedly large lockfile`,
-          });
-        }
-        if (exitCode !== 0) {
-          return err({
-            kind: "resolver_failed",
-            message: stderrChunks.join("").trim() || `uv pip compile exited ${exitCode}`,
-          });
-        }
-        return ok(Buffer.concat(stdoutChunks).toString("utf-8"));
-      } catch (e) {
-        return err({
-          kind: "transport_failed",
-          message: e instanceof Error ? e.message : String(e),
-        });
       } finally {
-        // Stop the exec before deleting its session, so the delete does not
-        // race its teardown. Resolves at once for an exec that exited.
-        await started?.dispose().catch(() => {});
         await opts.sandbox.delete(session).catch((e: unknown) => {
           log.warn({ taskId, err: loggableError(e) }, "lockfile compile: sandbox.delete failed");
         });
@@ -310,7 +278,107 @@ export function makeSandboxLockfileCompiler(
   };
 }
 
-/** Register's install budget: the populate's, a cold sync of a large tree included. */
+/** The compile's one exec, in a session whose network is up. */
+async function runCompile(
+  session: SandboxSession,
+  dependencies: ReadonlyArray<string>,
+  opts: {
+    timeoutMs: number;
+    signal: AbortSignal | undefined;
+    grant: EgressGrant | undefined;
+  },
+): Promise<Result<string, LockfileCompileError>> {
+  const { timeoutMs, signal, grant } = opts;
+  // Any message may quote the exec's environment, which holds the credential.
+  const failed = (
+    kind: LockfileCompileError["kind"],
+    message: string,
+  ): Result<never, LockfileCompileError> =>
+    err({ kind, message: grant?.mask.text(message) ?? message });
+  let started: ExecStreamingHandle | undefined;
+  try {
+    // `--no-header` drops uv's "autogenerated by …" preamble — the
+    // command-line text differs between the author's invocation
+    // (`uv pip compile requirements.in -o requirements.lock`) and
+    // ours (`uv pip compile -`), so its presence would mask
+    // byte-identical resolver output as stale. Authors must use
+    // the same flag — documented in `design/skills.md`.
+    const handle = await session.execStreaming(
+      ["uv", "pip", "compile", "--generate-hashes", "--no-header", "--quiet", "-"],
+      {
+        ...DEPENDENCY_EXEC_OPTIONS,
+        env: uvExecEnv(grant),
+        attachStdin: true,
+        timeoutMs,
+        ...(signal && { signal }),
+      },
+    );
+    started = handle;
+    if (!handle.stdin) {
+      return failed(
+        "transport_failed",
+        "execStreaming returned without stdin despite attachStdin=true",
+      );
+    }
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: string[] = [];
+    let stdoutBytes = 0;
+    let truncated = false;
+    // Unhandled stream `'error'` events crash the host process.
+    let streamError: Error | undefined;
+    const captureError = (e: Error): void => {
+      if (!streamError) streamError = e;
+    };
+    handle.stdout.on("error", captureError);
+    handle.stderr.on("error", captureError);
+    handle.stdin.on("error", captureError);
+    handle.stdout.on("data", (chunk: Buffer) => {
+      if (truncated) return;
+      if (stdoutBytes + chunk.length > MAX_LOCKFILE_BYTES) {
+        truncated = true;
+        // Abort the exec so uv stops writing — otherwise it blocks
+        // on its pipe buffer until timeoutMs fires.
+        handle.dispose().catch(() => {});
+        return;
+      }
+      stdoutBytes += chunk.length;
+      stdoutChunks.push(chunk);
+    });
+    handle.stderr.setEncoding("utf-8");
+    handle.stderr.on("data", (chunk: string) => stderrChunks.push(chunk));
+
+    handle.stdin.write(`${dependencies.join("\n")}\n`);
+    handle.stdin.end();
+
+    const { exitCode } = await handle.wait();
+    if (streamError) {
+      return failed("transport_failed", `stream error: ${streamError.message}`);
+    }
+    if (truncated) {
+      return failed(
+        "transport_failed",
+        `uv pip compile output exceeded ${MAX_LOCKFILE_BYTES} bytes — declared deps produce an unexpectedly large lockfile`,
+      );
+    }
+    if (exitCode !== 0) {
+      const stderr = stderrChunks.join("").trim();
+      return failed("resolver_failed", stderr || `uv pip compile exited ${exitCode}`);
+    }
+    return ok(Buffer.concat(stdoutChunks).toString("utf-8"));
+  } catch (e) {
+    return failed("transport_failed", e instanceof Error ? e.message : String(e));
+  } finally {
+    // Stopped before its session is deleted, so the delete does not race its
+    // teardown. Resolves at once for an exec that exited.
+    await started?.dispose().catch(() => {});
+  }
+}
+
+/**
+ * The populate exec's wall-clock cap. A typical lockfile syncs in seconds; a
+ * large tree on an empty wheel cache needs more.
+ */
 export const INSTALL_TIMEOUT_MS = 180_000;
 
 /**
@@ -338,22 +406,6 @@ export function isLockfileContentRefusal(message: string): boolean {
 }
 
 /**
- * Per-task wall-clock cap for the populate exec. Default uv pip sync
- * over a typical skill's lockfile (HTTP-only deps) finishes in
- * single-digit seconds; bigger trees (anything pulling cryptography,
- * pandas, etc.) need more. Tuned conservatively so the first invoke
- * doesn't time out on a cold populate path.
- */
-const DEFAULT_POPULATE_TIMEOUT_MS = 180_000;
-
-/**
- * The skills image's runtime interpreter, named by path so that it doesn't
- * depend on an exec's `PATH`: the base image's `python3` has no
- * `cogmo_skills_runtime`.
- */
-export const RUNTIME_PYTHON = "/opt/cogmo-skills/.venv/bin/python3";
-
-/**
  * Prints the image's `py<major>.<minor>` tag, which names skill venvs. The
  * populate script and the reaper's both run it, so the two always agree on
  * which venvs are live. `-I` keeps the cwd off `sys.path` and ignores
@@ -364,34 +416,32 @@ export const RUNTIME_PYTHON = "/opt/cogmo-skills/.venv/bin/python3";
 export const PYTHON_ABI_TAG_COMMAND = `${RUNTIME_PYTHON} -I -m cogmo_skills_runtime.abi`;
 
 /**
- * Shell program that the populator invokes inside the worker
- * container. Idempotent: if `$VENV/.ready` exists, exits 0 immediately.
+ * The populate session's one program. Idempotent: if `$VENV/.ready` exists, exits 0 immediately.
  * Otherwise creates a tmp venv adjacent to the target, syncs the
  * lockfile via stdin, plants the marker, and renames into place.
  *
  * The rename is the atomic-publish point — readers gate on `.ready`,
  * so partial populates (process killed mid-sync, tmp dir left behind)
- * never get observed as live. The rm -rf at the top covers a
- * crash-and-retry on the same worker where the tmp dir from the
- * previous attempt is still present.
+ * never get observed as live.
  *
- * Cross-worker race safety: when `/skill-venvs` is a shared Docker
- * volume mounted on every pool worker, two workers can populate the
- * same hash in parallel. Both check `.ready` (missing), both `uv
- * venv` into distinct `<HASH>.tmp.<workerId>` dirs, both run sync,
- * both rename. POSIX `mv` of a directory onto an existing non-empty
- * directory fails EEXIST — the first rename publishes the venv, the
- * second sees the publication and treats it as success after
- * confirming `.ready` is present on the winning copy. No advisory
+ * Two sessions can populate the same hash at once. Both find `.ready`
+ * missing and sync into `<HASH>.tmp.<sessionId>` dirs of their own. POSIX
+ * `mv` of a directory onto an existing non-empty directory fails EEXIST:
+ * the first rename publishes the venv, and the second session exits success
+ * after confirming `.ready` is present on the winning copy. No advisory
  * lock needed; the marker file is the synchronisation point.
  *
- * Args are positional: $1 = lockfile hash, $2 = worker id (used for
- * the tmp-dir suffix; per-worker uniqueness is sufficient because
- * each container is single-flight on its supervisor).
+ * It compiles bytecode, which no task can write beside its dependencies:
+ * uncompiled, every run would compile what it imports. The runtime's
+ * interpreter compiles it, not the venv's as `uv pip sync --compile-bytecode`
+ * has it: that one runs the `.pth` lines and the `sitecustomize` of the
+ * packages when it starts, here with the volume writable.
+ *
+ * Args are positional: $1 = lockfile hash, $2 = session id.
  */
 const POPULATE_SCRIPT = `set -eu
 HASH="$1"
-WORKERID="$2"
+SESSIONID="$2"
 # The runtime's Python ABI tag, so the venv path varies with the
 # image's Python version. An image bump from python:3.14 to
 # python:3.15 produces a different PY_ABI -> different VENV path ->
@@ -402,7 +452,7 @@ WORKERID="$2"
 # below) so the command substitution doesn't race the lockfile read.
 PY_ABI=$(${PYTHON_ABI_TAG_COMMAND})
 VENV="${DEPS_CACHE_VOLUME_TARGET}/$HASH-$PY_ABI"
-TMP="${DEPS_CACHE_VOLUME_TARGET}/$HASH-$PY_ABI.tmp.$WORKERID"
+TMP="${DEPS_CACHE_VOLUME_TARGET}/$HASH-$PY_ABI.tmp.$SESSIONID"
 # Dotted so it can't be mistaken for a lockfile-hash dir (sha256 hex
 # never starts with .). Shared filesystem with venvs lets uv hardlink.
 export UV_CACHE_DIR="${DEPS_CACHE_VOLUME_TARGET}/.uv-cache"
@@ -411,13 +461,12 @@ if [ -f "$VENV/.ready" ]; then
 fi
 mkdir -p "${DEPS_CACHE_VOLUME_TARGET}" "$UV_CACHE_DIR"
 # Opportunistic reaper of orphaned tmp dirs from earlier crashed
-# populates on other workers. Same-worker crash is already covered by
-# the rm -rf "$TMP" below; this one catches the cross-worker case on
-# the shared volume.
+# populates.
 find "${DEPS_CACHE_VOLUME_TARGET}" -maxdepth 1 -name '*.tmp.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
-rm -rf "$TMP"
 uv venv --quiet "$TMP"
-uv pip sync --quiet --python "$TMP/bin/python" --require-hashes --only-binary=:all: /dev/stdin
+uv pip sync --quiet --no-compile-bytecode --python "$TMP/bin/python" --require-hashes --only-binary=:all: -
+# A file that does not compile fails when it is imported, if ever.
+${RUNTIME_PYTHON} -I -m compileall -qq "$TMP/lib" || true
 touch "$TMP/.ready"
 # -T (no-target-directory) makes mv fail rather than nest TMP inside
 # an existing VENV. Capture stderr so disk-full / permission failures
@@ -449,14 +498,11 @@ export interface EnsureVenvPopulatedOptions {
   lockfileHash: string;
   lockfileContents: string;
   /**
-   * Stable identifier for the calling worker. Used to suffix the tmp
-   * populate directory (`<hash>.tmp.<workerId>`) so concurrent populators
-   * on the shared `/skill-venvs` volume target distinct tmp dirs.
-   * Cross-worker concurrency is resolved at the rename step (`mv -T`
-   * fails on a non-empty target; the loser sees `.ready` on the
-   * winner's published dir and exits success).
+   * The populate session's id, which suffixes its tmp directory
+   * (`<hash>.tmp.<sessionId>`), so concurrent populates sync into directories
+   * of their own.
    */
-  workerId: string;
+  sessionId: string;
   timeoutMs?: number;
   /** Aborting it disposes the populate's exec. */
   signal?: AbortSignal;
@@ -464,20 +510,21 @@ export interface EnsureVenvPopulatedOptions {
   egress?: EgressGrant;
 }
 
-/**
- * uv opens this many connections at most, under the proxy's cap for one
- * credential, which would refuse the rest.
- */
-const PROXIED_UV_ENV = { UV_CONCURRENT_DOWNLOADS: "8" } as const;
+/** Past it a look for the venv throws, and the caller has it populated. */
+const VENV_READY_TIMEOUT_MS = 30_000;
 
 /** Exits 0 when the venv the populate script would make is published already. */
 const VENV_READY_SCRIPT = `PY_ABI=$(${PYTHON_ABI_TAG_COMMAND}) && [ -f "${DEPS_CACHE_VOLUME_TARGET}/$1-$PY_ABI/.ready" ]`;
 
-/** Whether the lockfile's venv is there, so that a populate would install nothing. */
+/**
+ * Whether the lockfile's venv is there, so that a populate would install
+ * nothing. Asked of a worker, as the task uid: the venvs are that uid's, and
+ * the worker's root may read no directory another uid keeps to itself.
+ */
 export async function isVenvReady(session: SandboxSession, lockfileHash: string): Promise<boolean> {
   const { exitCode } = await session.exec(
-    ["sh", "-c", VENV_READY_SCRIPT, "venv-ready", lockfileHash],
-    DEPENDENCY_EXEC_OPTIONS,
+    asTaskUser(["sh", "-c", VENV_READY_SCRIPT, "venv-ready", lockfileHash]),
+    { ...DEPENDENCY_EXEC_OPTIONS, timeoutMs: VENV_READY_TIMEOUT_MS },
   );
   return exitCode === 0;
 }
@@ -496,17 +543,13 @@ export async function isVenvReady(session: SandboxSession, lockfileHash: string)
  * path from on activation. Same image, same Python -> same path, by
  * construction.
  *
- * The venv lives on the `/skill-venvs` Docker volume shared
- * across every container worker the pool spawns: a venv populated by one
- * worker is reused by every subsequent worker and survives recycle.
- * Cross-worker concurrency on the same `(hash, ABI)` pair is
- * serialised by `.ready` + `mv -T` rename failure; see
- * `POPULATE_SCRIPT` below.
+ * Called in a populate session alone (`populateInOwnSession`): every session
+ * that runs skill code mounts the volume read-only.
  */
 export async function ensureVenvPopulated(
   opts: EnsureVenvPopulatedOptions,
 ): Promise<Result<void, VenvPopulateError>> {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_POPULATE_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? INSTALL_TIMEOUT_MS;
   // Any message may quote the exec's environment, which holds the credential.
   const failed = (
     kind: VenvPopulateError["kind"],
@@ -516,23 +559,17 @@ export async function ensureVenvPopulated(
 
   // `sh -c <script> <argv0> <args...>` runs the script with the
   // trailing values bound to $0/$1/$2. Lockfile body goes through
-  // stdin (uv pip sync reads /dev/stdin). Buffered exec doesn't
-  // expose stdin, so this has to be streaming.
+  // stdin. Buffered exec doesn't expose stdin, so this has to be streaming.
+  const argv = ["sh", "-c", POPULATE_SCRIPT, "populate", opts.lockfileHash, opts.sessionId];
   let handle: Awaited<ReturnType<SandboxSession["execStreaming"]>>;
   try {
-    handle = await opts.session.execStreaming(
-      ["sh", "-c", POPULATE_SCRIPT, "populate", opts.lockfileHash, opts.workerId],
-      {
-        ...DEPENDENCY_EXEC_OPTIONS,
-        env: {
-          ...DEPENDENCY_EXEC_OPTIONS.env,
-          ...(opts.egress && { ...PROXIED_UV_ENV, ...opts.egress.proxyEnv }),
-        },
-        attachStdin: true,
-        timeoutMs,
-        ...(opts.signal && { signal: opts.signal }),
-      },
-    );
+    handle = await opts.session.execStreaming(argv, {
+      ...DEPENDENCY_EXEC_OPTIONS,
+      env: uvExecEnv(opts.egress),
+      attachStdin: true,
+      timeoutMs,
+      ...(opts.signal && { signal: opts.signal }),
+    });
   } catch (e) {
     return failed("transport_failed", e instanceof Error ? e.message : String(e));
   }
@@ -572,13 +609,17 @@ export async function ensureVenvPopulated(
     ({ exitCode } = await handle.wait());
   } catch (e) {
     return failed("transport_failed", e instanceof Error ? e.message : String(e));
+  } finally {
+    // A wait given up may leave the script running. Stopped before its caller
+    // deletes the session, it writes nothing more should that delete fail.
+    await handle.dispose().catch(() => {});
   }
   if (streamError) {
     return failed("transport_failed", `stream error: ${streamError.message}`);
   }
   if (exitCode !== 0) {
     const stderr = stderrChunks.join("").trim();
-    return failed("populate_failed", stderr || `uv pip sync exited ${exitCode}`);
+    return failed("populate_failed", stderr || `the populate script exited ${exitCode}`);
   }
   return ok(undefined);
 }

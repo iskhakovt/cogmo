@@ -1,6 +1,6 @@
 """Black-box tests of the supervisor protocol and task isolation.
 
-Each test runs the real `python -m cogmo_skills_runtime` as a subprocess
+Each test runs the real supervisor as a subprocess, under one uid,
 and speaks the host protocol over its stdin/stdout, the way the TS
 worker does. `TestTaskIsolation` pins what one task must not be able to
 do to the next task on the same supervisor: get a frame past the relay
@@ -12,6 +12,8 @@ bridge. `TestSupervisorProtocol` pins the frames, failure reporting and
 teardown around that.
 """
 
+import fcntl
+import io
 import json
 import math
 import os
@@ -19,15 +21,19 @@ import queue
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from cogmo_skills_runtime import supervisor
 
 from .egress_upstream import Upstream, free_port
 
@@ -42,18 +48,33 @@ RUN = {"id": "run-1", "key": "key-1"}
 type ProtocolCheck = Callable[[str, object], None]
 
 
+# The suite runs under one uid, outside a skills session. So here the task
+# keeps the supervisor's uid, the wiped directories are the test's own, and the
+# IPC objects found are none, since those of the machine are not a task's to
+# lose. The container suites run the supervisor in a real session.
+_OUTSIDE_A_SESSION = """
+supervisor._isolation_gap = lambda: None
+supervisor._become_task_user = lambda: None
+supervisor._ipc_objects = lambda: []
+supervisor.WIPED_DIRS = ({writable!r},)
+"""
+
+
 class _Supervisor:
     """A supervisor subprocess plus a reader thread queueing its stdout frames.
 
-    `patch` is Python run against the imported `supervisor` module before
+    `writable` is the one directory it wipes. `patch` is Python run against the imported `supervisor` module before
     `main()`, to stub one of its internals.
     """
 
-    def __init__(self, *, cwd: Path, protocol: ProtocolCheck, patch: str | None = None) -> None:
+    def __init__(
+        self, *, cwd: Path, protocol: ProtocolCheck, patch: str | None = None, stderr: int | None = None
+    ) -> None:
         self._protocol = protocol
-        argv = ["-m", "cogmo_skills_runtime"]
-        if patch is not None:
-            argv = ["-c", f"from cogmo_skills_runtime import supervisor\n{patch}\nsupervisor.main()\n"]
+        self.writable = cwd / "writable"
+        self.writable.mkdir(exist_ok=True)
+        setup = _OUTSIDE_A_SESSION.format(writable=str(self.writable)) + (patch or "")
+        argv = ["-c", f"from cogmo_skills_runtime import supervisor\n{setup}\nsupervisor.main()\n"]
         # The host's flags, `SUPERVISOR_CMD` in
         # `apps/server/src/skills/worker-container/worker.ts`; `worker.test.ts`
         # pins them and the container suites run them. `-I` ignores `PYTHONPATH`,
@@ -63,6 +84,7 @@ class _Supervisor:
             [sys.executable, "-I", "-u", *argv],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=stderr,
             cwd=cwd,
         )
         self._frames: queue.Queue[dict[str, Any] | None] = queue.Queue()
@@ -604,9 +626,201 @@ class TestEgressBridge:
         _await_descendants(sup.proc.pid, 2)
 
 
+# Leaves one of everything the wipe has to cope with, and says what it found first.
+_LITTER = """
+import os
+
+async def run(inputs, ctx):
+    root = inputs["writable"]
+    found = sorted(os.listdir(root))
+    os.makedirs(f"{root}/tree/closed")
+    open(f"{root}/tree/closed/file", "w").close()
+    os.chmod(f"{root}/tree/closed", 0)
+    os.chmod(f"{root}/tree", 0o500)
+    open(f"{root}/.hidden", "w").close()
+    os.symlink(inputs["outside"], f"{root}/link")
+    os.symlink("nowhere", f"{root}/dangling")
+    os.mkfifo(f"{root}/fifo")
+    return found
+"""
+
+
+class TestWipe:
+    def test_the_next_task_finds_nothing_and_links_are_not_followed(self, sup: _Supervisor, tmp_path: Path) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "kept").touch()
+        for task_id in ("t-1", "t-2"):
+            result = sup.run_task(task_id, _LITTER, {"writable": str(sup.writable), "outside": str(outside)})
+            assert result.get("output") == [], result
+            assert sup.await_exit(task_id) is not None
+            assert os.listdir(sup.writable) == []
+        assert os.listdir(outside) == ["kept"]
+
+    @pytest.mark.parametrize(
+        ("patch", "said"),
+        [
+            ("supervisor._empty_dir = lambda directory: 1 / 0", "the wipe failed"),
+            ("supervisor._empty_dir = lambda directory: None", "the wipe left 5 entries behind"),
+            (
+                "supervisor._empty_dir = lambda directory: supervisor.time.sleep(60)\nsupervisor.WIPE_DEADLINE_S = 0.1",
+                "the wipe failed",
+            ),
+        ],
+        ids=["fails", "leaves an entry", "is too slow"],
+    )
+    def test_a_wipe_that_does_not_empty_everything_ends_the_worker(
+        self, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck, patch: str, said: str
+    ) -> None:
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            assert sup.run_task("t-1", _LITTER, {"writable": str(sup.writable), "outside": "/"})["ok"] is True
+            assert sup.frames_until_exit() == []
+            assert sup.proc.wait(timeout=5) == 1
+            assert said in capfd.readouterr().err
+        finally:
+            sup.close()
+
+
+_TAMPER_WITH_STDERR = """
+import fcntl, os
+async def run(inputs, ctx):
+    found = [os.get_blocking(2), fcntl.fcntl(2, fcntl.F_GETPIPE_SZ) == inputs["size"]]
+    fcntl.flock(2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.set_blocking(2, False)
+    fcntl.fcntl(2, fcntl.F_SETPIPE_SZ, 4096)
+    return found
+"""
+
+
+class TestStderr:
+    def test_the_next_task_finds_the_pipe_as_it_was(self, tmp_path: Path, protocol: ProtocolCheck) -> None:
+        read, write = os.pipe()
+        size = fcntl.fcntl(write, fcntl.F_GETPIPE_SZ)
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, stderr=write)
+        try:
+            for task_id in ("t-1", "t-2"):
+                result = sup.run_task(task_id, _TAMPER_WITH_STDERR, {"size": size})
+                assert result.get("output") == [True, True], result
+                assert sup.await_exit(task_id) is not None
+        finally:
+            sup.close()
+            os.close(read)
+            os.close(write)
+
+    def test_a_pipe_that_cannot_be_restored_ends_the_worker(self, tmp_path: Path, protocol: ProtocolCheck) -> None:
+        read, write = os.pipe()
+        patch = "supervisor._restore_stderr_pipe = lambda size: False"
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch, stderr=write)
+        try:
+            assert sup.run_task("t-1", "async def run(inputs, ctx):\n    return 1", {})["ok"] is True
+            assert sup.frames_until_exit() == []
+            assert sup.proc.wait(timeout=5) == 1
+        finally:
+            sup.close()
+            os.close(read)
+            os.close(write)
+
+
+class TestTaskUser:
+    def test_a_task_process_that_cannot_drop_gets_no_task(
+        self, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck
+    ) -> None:
+        patch = "def refuse():\n    raise PermissionError('no drop')\nsupervisor._become_task_user = refuse"
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            # No task is sent: the supervisor ends by itself, while a run could still go elsewhere.
+            assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 10}
+            assert sup.next_frame(10) is None
+            sup.proc.wait(timeout=5)
+            assert "no drop" in capfd.readouterr().err
+        finally:
+            sup.close()
+
+    def test_refuses_to_serve_outside_a_skills_session(self) -> None:
+        # What keeps the wipe off a machine's own /tmp, whoever starts it there.
+        run = subprocess.run(
+            [sys.executable, "-I", "-u", "-m", "cogmo_skills_runtime"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert run.returncode == 1
+        assert run.stdout == ""
+        assert "refusing to serve tasks in this session" in run.stderr
+
+    @pytest.mark.parametrize(
+        ("change", "gap"),
+        [
+            ({}, None),
+            ({"uid": 1000}, "it does not run as container root"),
+            ({"root_flags": 0}, "its root filesystem is writable"),
+            ({"unmounted": "/var/tmp"}, "/var/tmp is not a mount of its own"),
+            ({"owner": 1000}, "/tmp is not container root's with mode 1777"),
+            ({"mode": 0o777}, "/tmp is not container root's with mode 1777"),
+            ({"drops": False}, "it cannot run a process as uid 1000"),
+        ],
+    )
+    def test_serves_only_in_a_session_laid_out_for_the_wipe(
+        self, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], gap: str | None
+    ) -> None:
+        session: dict[str, Any] = {
+            "uid": 0,
+            "root_flags": os.ST_RDONLY,
+            "unmounted": None,
+            "owner": 0,
+            "mode": 0o1777,
+            "drops": True,
+        } | change
+        status = SimpleNamespace(st_uid=session["owner"], st_mode=stat.S_IFDIR | session["mode"])
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "geteuid", lambda: session["uid"])
+            patch.setattr(os, "statvfs", lambda _path: SimpleNamespace(f_flag=session["root_flags"]))
+            patch.setattr(os.path, "ismount", lambda path: path != session["unmounted"])
+            patch.setattr(os, "stat", lambda _path: status)
+            patch.setattr(supervisor, "_run_as_task_user", lambda _body, _deadline_s: session["drops"])
+            found = supervisor._isolation_gap()
+        assert found == gap
+
+    @pytest.mark.parametrize(
+        ("left", "refused"),
+        [
+            ({}, False),
+            ({"CapInh": "20"}, True),
+            ({"CapPrm": "20"}, True),
+            ({"CapEff": "20"}, True),
+            ({"CapAmb": "20"}, True),
+            ({"groups": [0]}, True),
+            ({"uids": (1000, 1000, 0)}, True),
+            ({"gids": (1000, 1000, 0)}, True),
+        ],
+    )
+    def test_a_drop_that_leaves_a_privilege_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, left: dict[str, Any], refused: bool
+    ) -> None:
+        caps = {name: left.get(name, "0") for name in ("CapInh", "CapPrm", "CapEff", "CapAmb")}
+        status = "".join(f"{name}:\t{value}\n" for name, value in caps.items())
+        monkeypatch.setenv("HOME", "/before")
+        with monkeypatch.context() as patch:
+            for call in ("setgroups", "setresgid", "setresuid"):
+                patch.setattr(os, call, lambda *_ids: None)
+            patch.setattr(os, "getgroups", lambda: left.get("groups", []))
+            patch.setattr(os, "getresuid", lambda: left.get("uids", (1000,) * 3))
+            patch.setattr(os, "getresgid", lambda: left.get("gids", (1000,) * 3))
+            patch.setattr(supervisor, "open", lambda _path: io.StringIO(status), raising=False)
+            if refused:
+                with pytest.raises(RuntimeError, match="left privileges behind"):
+                    supervisor._become_task_user()
+            else:
+                supervisor._become_task_user()
+        assert os.environ["HOME"] == ("/before" if refused else "/home/cogmo")
+
+
 class TestSupervisorProtocol:
     def test_announces_its_protocol_version_first(self, sup: _Supervisor) -> None:
-        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 9}
+        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 10}
 
     @pytest.mark.parametrize(
         ("body", "wall_clock_s", "outcome"),

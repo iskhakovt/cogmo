@@ -6,11 +6,12 @@ import { logger } from "../../logger.js";
 import type {
   ExecStreamingHandle,
   ResourceLimits,
-  SandboxClient,
   SandboxSession,
+  SessionSandbox,
 } from "../../sandbox/index.js";
+import { abortable } from "../../util/abortable.js";
 import { loggableError } from "../../util/loggable-error.js";
-import { ensureVenvPopulated, isVenvReady } from "../deps.js";
+import { isVenvReady, type VenvPopulateError } from "../deps.js";
 import {
   type CtxHandler,
   Dispatcher,
@@ -31,6 +32,9 @@ import {
 import { timeoutSignal } from "../wall-clock.js";
 import type { Death, StartFailure, TaskFailure, WorkerFrame } from "../worker-state.js";
 import { DEFAULT_RESOURCE_LIMITS } from "./host.js";
+import type { SkillsSessionHost } from "./one-shot-session.js";
+import { populateInOwnSession } from "./populate-session.js";
+import { taskIsolation } from "./task-isolation.js";
 import { createNdjsonTransport } from "./transport.js";
 
 /**
@@ -40,11 +44,11 @@ import { createNdjsonTransport } from "./transport.js";
  * build time — the source lives in `images/skills/src/cogmo_skills_runtime/`,
  * not in this TS bundle. See `images/skills/Dockerfile`.
  *
- * `-I` keeps the cwd off `sys.path`. The exec runs in `$HOME`, which every
- * task on the worker can write, and every task forks from this process, so
- * with `-m` alone a `csv.py` one task planted there would run inside a later
- * task that imports `csv`. It also ignores `PYTHON*` variables, `-u` standing
- * in for the image's `PYTHONUNBUFFERED`; user site is already off in the venv.
+ * `-I` keeps the cwd off `sys.path`. The exec runs in `$HOME`, which a task
+ * can write, and every task forks from this process, so with `-m` alone a
+ * `csv.py` there would shadow the standard library's. It also ignores
+ * `PYTHON*` variables, `-u` standing in for the image's `PYTHONUNBUFFERED`;
+ * user site is already off in the venv.
  */
 const SUPERVISOR_CMD = ["python3", "-I", "-u", "-m", "cogmo_skills_runtime"] as const;
 
@@ -70,7 +74,7 @@ export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";
 export interface ContainerSkillWorkerOptions {
   /** Stable identifier — also doubles as the sandbox `taskId` for label/lineage. */
   workerId: string;
-  sandbox: SandboxClient;
+  sandbox: SessionSandbox;
   image: string;
   /** Optional per-skill overrides; merged on top of `DEFAULT_RESOURCE_LIMITS`. */
   resourceLimits?: Partial<ResourceLimits>;
@@ -83,11 +87,9 @@ export interface ContainerSkillWorkerOptions {
    */
   expiresAt: Date;
   /**
-   * Named Docker volume mounted at `/skill-venvs`. Threaded to the
-   * sandbox `SessionSpec.depsCacheVolume`. The pool passes the same
-   * value to every worker so a venv populated by one worker is reused
-   * by every other worker and survives recycle. Omit to run with a
-   * container-local cache (overlay FS, lost on recycle).
+   * Named Docker volume mounted read-only at `/skill-venvs`. A venv the
+   * worker does not find there is installed by a populate session, which
+   * mounts the same volume. Without it, a task with dependencies fails.
    */
   depsCacheVolumeName?: string;
   /**
@@ -103,11 +105,13 @@ export interface ContainerSkillWorkerOptions {
  * Buffer added on top of the per-task `wallClockS` for the host-side
  * deadline. Inside the container the task's relay enforces the wall clock;
  * the supervisor kills an unresponsive relay 2 s later (reaping it takes up
- * to 2 s), spends up to 2 s clearing the task's processes, and gives the
- * egress bridge 2 s to drop the task's connections before `task_exited`.
- * This is the safety net for a supervisor that itself hung or was stopped.
+ * to 2 s), spends up to 2 s clearing the task's processes and 2 s emptying
+ * what the task could write (reaping a stuck wipe takes up to 2 s more), and
+ * gives the egress bridge 2 s to drop the task's connections before
+ * `task_exited`. This is the safety net for a supervisor that itself hung or
+ * was stopped.
  */
-const SUPERVISOR_GRACE_S = 10;
+const SUPERVISOR_GRACE_S = 14;
 
 /**
  * How long a freshly spawned supervisor has to announce `supervisor_ready`.
@@ -242,7 +246,7 @@ export interface InvokeParams {
   isolation?: "subinterpreter" | "recycle";
   /**
    * Per-skill dependency artefacts. Both fields must be set together —
-   * the worker calls `ensureVenvPopulated` before invoking and threads
+   * the worker has the venv installed where it is missing, and threads
    * the lockfile hash into `task_invoke.lockfileHash` so the
    * supervisor can construct the ABI-qualified venv path on its side.
    * Absent (or `null` lockfile hash) means the skill declared no
@@ -276,6 +280,9 @@ export type InvokeResult = TaskOutcome & {
   workerReusable: boolean;
 };
 
+/** Why a task was not sent, on a worker that can take another. */
+type PrepareFailure = Pick<Extract<TaskOutcome, { ok: false }>, "errorKind" | "error">;
+
 /**
  * One container with a long-lived python supervisor process,
  * reused across many skill tasks. Owns the underlying `SandboxSession`,
@@ -304,10 +311,11 @@ export class ContainerSkillWorker {
   readonly disposable: Promise<void>;
   /** The CA generation active when the worker was created; null without an egress proxy. */
   readonly caGeneration: number | null;
-  #egress: ContainerEgress | undefined;
+  /** Where a populate session runs: the worker's own backend, image and way out. */
+  #host: SkillsSessionHost;
+  #venvsVolume: string | undefined;
   /** To call with a task's mask before the task is sent. */
   #maskStderr: (mask: EgressMask) => void;
-  #sandbox: SandboxClient;
   #session: SandboxSession;
   #exec: ExecStreamingHandle;
   #dispatcher: Dispatcher;
@@ -318,19 +326,19 @@ export class ContainerSkillWorker {
 
   private constructor(opts: {
     workerId: string;
-    sandbox: SandboxClient;
+    host: SkillsSessionHost;
+    venvsVolume: string | undefined;
     session: SandboxSession;
     exec: ExecStreamingHandle;
     dispatcher: Dispatcher;
-    egress: ContainerEgress | undefined;
     maskStderr: (mask: EgressMask) => void;
     caGeneration: number | null;
   }) {
     this.workerId = opts.workerId;
     this.caGeneration = opts.caGeneration;
-    this.#egress = opts.egress;
+    this.#host = opts.host;
+    this.#venvsVolume = opts.venvsVolume;
     this.#maskStderr = opts.maskStderr;
-    this.#sandbox = opts.sandbox;
     this.#session = opts.session;
     this.#exec = opts.exec;
     this.#dispatcher = opts.dispatcher;
@@ -370,26 +378,33 @@ export class ContainerSkillWorker {
       image: opts.image,
       resourceLimits,
       expiresAt: opts.expiresAt,
+      ...taskIsolation(resourceLimits.memory_bytes),
       // Behind the egress proxy, loopback and the session's socket are all
       // there is (design/skills.md → Egress proxy → One path). Without the
-      // proxy, the populate and the skill's own clients need a network.
+      // proxy, the skill's own clients need a network.
       ...(wayOut === undefined
         ? { network: "bridge" }
         : { network: "none", egressSocket: wayOut.egressSocket, env: wayOut.env }),
       // Container-tier skill code never reaches the Docker daemon.
       dockerSocket: false,
       ...(opts.depsCacheVolumeName !== undefined && {
-        depsCacheVolume: { volumeName: opts.depsCacheVolumeName },
+        dependencyCache: { volume: opts.depsCacheVolumeName, readOnly: true },
       }),
     });
 
+    const readyDeadline = timeoutSignal(SUPERVISOR_READY_TIMEOUT_MS);
+    let launch: Promise<ExecStreamingHandle> | undefined;
     let exec: ExecStreamingHandle;
     try {
       opts.signal?.throwIfAborted();
-      exec = await session.execStreaming([...SUPERVISOR_CMD], {
-        attachStdin: true,
-      });
+      launch = session.execStreaming([...SUPERVISOR_CMD], { attachStdin: true });
+      exec = await abortable(
+        launch,
+        opts.signal ? AbortSignal.any([opts.signal, readyDeadline]) : readyDeadline,
+      );
     } catch (e) {
+      // A launch given up may still settle, and a delete that fails or hangs leaves its supervisor running.
+      void launch?.then((late) => late.dispose()).catch(() => {});
       // The container exists but its supervisor never started — tear the
       // session down so the container doesn't leak.
       await opts.sandbox.delete(session).catch((err: unknown) => {
@@ -411,7 +426,7 @@ export class ContainerSkillWorker {
     const opened = await Dispatcher.open({
       transport: createNdjsonTransport(exec.stdin, exec.stdout),
       handshake: acceptSupervisorReady,
-      handshakeDeadline: timeoutSignal(SUPERVISOR_READY_TIMEOUT_MS),
+      handshakeDeadline: readyDeadline,
       // From here the signal closes the channel, during the handshake too.
       ...(opts.signal !== undefined && { signal: opts.signal }),
       logContext: { workerId: opts.workerId },
@@ -437,11 +452,11 @@ export class ContainerSkillWorker {
     log.debug({ workerId: opts.workerId, image: opts.image }, "skills worker spawned");
     return new ContainerSkillWorker({
       workerId: opts.workerId,
-      sandbox: opts.sandbox,
+      host: { sandbox: opts.sandbox, image: opts.image, egress: opts.egress },
+      venvsVolume: opts.depsCacheVolumeName,
       session,
       exec,
       dispatcher: opened.value,
-      egress: opts.egress,
       maskStderr,
       caGeneration: wayOut?.caGeneration ?? null,
     });
@@ -475,90 +490,86 @@ export class ContainerSkillWorker {
    * Run one task on this worker's supervisor. The caller must hold the
    * worker's lease (`tryAcquire`): a task needs the channel to itself. A
    * worker can die after its lease is taken; its task then fails as a
-   * value, with nothing populated or sent. After the populate, and only on
+   * value, with nothing sent. With its dependencies there, and only on
    * a worker that takes the task, the dispatch gate is asked; a withheld
-   * task returns without being sent or counted, the worker reusable.
+   * task returns without being sent or counted, the worker reusable, and so
+   * does one whose dependencies are not there.
    */
   async invoke(params: InvokeParams): Promise<InvokeResult> {
     const admission = this.#dispatcher.admission();
     if (admission.isErr()) {
       throw new Error(`ContainerSkillWorker.invoke: ${admission.error}`);
     }
-    const { wallClockS } = params;
-
-    if (admission.value.kind === "runs" && (await this.#lacksEgress(params))) {
-      return {
-        ok: false,
-        errorKind: "egress_unavailable",
-        error: "the egress proxy is not answering",
-        workerReusable: true,
-      };
-    }
-
-    // Ensure the skill's venv is populated before sending the task. The
-    // populator is idempotent — second-and-later calls with the same
-    // lockfile hash on the same worker no-op via the `.ready` marker.
-    // Failure retires the worker because uv pip sync writes into the
-    // container's overlay FS; a partial populate could leave the venv
-    // in an unreusable state for any future task with the same hash.
-    // A worker that dies during the populate is the dispatcher's to judge:
-    // it admits the task again when it is sent, and fails it as a value.
-    let lockfileHash: string | undefined;
-    if (params.deps && admission.value.kind === "runs") {
-      const populate = await ensureVenvPopulated({
-        session: this.#session,
-        lockfileHash: params.deps.lockfileHash,
-        lockfileContents: params.deps.lockfileContents,
-        workerId: this.workerId,
-        ...(this.#egress && {
-          egress: this.#egress.grant({ class: "populate", runId: params.run.id }),
-        }),
-      });
-      if (populate.isErr()) {
-        this.#taskCount += 1;
-        this.#lastUsedAtMs = Date.now();
-        this.retire();
-        const error = `skill_venv_${populate.error.kind}: ${populate.error.message}`;
-        // The proxy may have died since it was probed; uv sees only failed requests.
-        const egressDied = this.#egress !== undefined && !(await this.#egress.healthy());
-        return {
-          ok: false,
-          ...(egressDied
-            ? {
-                errorKind: "egress_unavailable",
-                error: `the egress proxy is not answering; the install ended with: ${error}`,
-              }
-            : { errorKind: "dependency_unavailable", error }),
-          workerReusable: false,
-        };
-      }
-      lockfileHash = params.deps.lockfileHash;
+    // A worker that has died is the dispatcher's to judge, now or below: it
+    // fails the task as a value.
+    if (admission.value.kind === "runs") {
+      const prepared = await this.#prepare(params);
+      if (prepared.isErr()) return { ok: false, ...prepared.error, workerReusable: true };
     }
 
     const gate = await this.#dispatcher.gate(params.dispatch);
     return match(gate)
       .returnType<Promise<InvokeResult>>()
       .with({ kind: "withhold" }, async () => ({ ...withheldOutcome(), workerReusable: true }))
-      .with({ kind: P.union("send", "not_admitted") }, (taken) =>
-        this.#send(params, taken, { wallClockS, lockfileHash }),
-      )
+      .with({ kind: P.union("send", "not_admitted") }, (taken) => this.#send(params, taken))
       .exhaustive();
   }
 
   /**
-   * Whether the task needs the egress proxy and it is not answering: for the
-   * skill's own requests, or to install dependencies the worker does not have.
+   * Have what the task needs before it is sent: its dependencies on the venv
+   * volume, installed by a populate session where they are missing, and the
+   * egress proxy answering, where the skill or that install needs it. Nothing
+   * runs on the worker but the look for the venv, so a failure leaves it
+   * reusable.
    */
-  async #lacksEgress({ networked, deps }: InvokeParams): Promise<boolean> {
-    if (this.#egress === undefined || (!networked && deps === undefined)) return false;
-    if (await this.#egress.healthy()) return false;
-    if (networked || deps === undefined) return true;
+  async #prepare({ networked, deps, run }: InvokeParams): Promise<Result<void, PrepareFailure>> {
+    const { egress } = this.#host;
+    const missing = deps !== undefined && !(await this.#hasVenv(deps.lockfileHash));
+    if (egress !== undefined && (networked || missing) && !(await egress.healthy())) {
+      return err({ errorKind: "egress_unavailable", error: "the egress proxy is not answering" });
+    }
+    if (!missing) return ok(undefined);
+
+    const installed = await this.#populate(deps, run);
+    // A worker that died meanwhile is not at fault here: the dispatcher fails its task.
+    if (installed.isOk() || this.#dispatcher.state === "dead") return ok(undefined);
+    const error = `skill_venv_${installed.error.kind}: ${installed.error.message}`;
+    // The proxy may have died since it was probed; uv sees only failed requests.
+    if (egress !== undefined && !(await egress.healthy())) {
+      return err({
+        errorKind: "egress_unavailable",
+        error: `the egress proxy is not answering; the install ended with: ${error}`,
+      });
+    }
+    return err({ errorKind: "dependency_unavailable", error });
+  }
+
+  /** Whether the worker finds the venv. One it cannot look for counts as missing: a populate finds it again. */
+  async #hasVenv(lockfileHash: string): Promise<boolean> {
     try {
-      return !(await isVenvReady(this.#session, deps.lockfileHash));
+      return await isVenvReady(this.#session, lockfileHash);
     } catch (e) {
       log.warn({ workerId: this.workerId, err: loggableError(e) }, "venv check failed");
-      return true;
+      return false;
     }
+  }
+
+  /** Install the venv in a session of its own, given up once this worker dies. */
+  async #populate(
+    deps: NonNullable<InvokeParams["deps"]>,
+    run: TaskRun,
+  ): Promise<Result<void, VenvPopulateError>> {
+    if (this.#venvsVolume === undefined) {
+      return err({ kind: "transport_failed", message: "the worker mounts no venv volume" });
+    }
+    const died = new AbortController();
+    void this.dead.then(() => died.abort(new Error("the worker died")));
+    return populateInOwnSession(this.#host, {
+      lockfile: { hash: deps.lockfileHash, contents: deps.lockfileContents },
+      venvsVolume: this.#venvsVolume,
+      grant: this.#host.egress?.grant({ class: "populate", runId: run.id }),
+      signal: died.signal,
+    });
   }
 
   /**
@@ -568,10 +579,9 @@ export class ContainerSkillWorker {
   async #send(
     params: InvokeParams,
     gate: Exclude<GateOutcome, { kind: "withhold" }>,
-    task: { wallClockS: number; lockfileHash: string | undefined },
   ): Promise<InvokeResult> {
-    const { wallClockS, lockfileHash } = task;
-    const egress = this.#egress?.grant({ class: "run", runId: params.run.id });
+    const { wallClockS, deps } = params;
+    const egress = this.#host.egress?.grant({ class: "run", runId: params.run.id });
     if (egress !== undefined) this.#maskStderr(egress.mask);
     const invoke: TaskInvoke = {
       type: "task_invoke",
@@ -581,7 +591,7 @@ export class ContainerSkillWorker {
       inputs: params.inputs,
       body: params.body,
       ...(params.isolation !== undefined && { isolation: params.isolation }),
-      ...(lockfileHash !== undefined && { lockfileHash }),
+      ...(deps !== undefined && { lockfileHash: deps.lockfileHash }),
       ...(egress && { env: egress.proxyEnv }),
       wallClockS,
     };
@@ -657,7 +667,7 @@ export class ContainerSkillWorker {
         "exec dispose error during worker disposal",
       );
     }
-    await this.#sandbox.delete(this.#session).catch((e: unknown) => {
+    await this.#host.sandbox.delete(this.#session).catch((e: unknown) => {
       log.warn(
         { workerId: this.workerId, err: loggableError(e) },
         "worker dispose: sandbox.delete failed",

@@ -1,12 +1,16 @@
 /// <reference path="../../test/vitest.d.ts" />
 
-import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { resolve4 } from "node:dns/promises";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import Docker from "dockerode";
+import { eq } from "drizzle-orm";
 import { generateCACertificate } from "mockttp";
 import { ok } from "neverthrow";
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
@@ -18,8 +22,10 @@ import {
   CogmoSocketProxy,
   LocalDockerSandboxClient,
   type SandboxClient,
+  type SandboxSession,
+  type SessionSpec,
 } from "../sandbox/index.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
+import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
@@ -34,15 +40,40 @@ import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
-import { hashLockfileContents } from "./deps.js";
-import { createContainerEgress } from "./egress/container-egress.js";
-import { startEgressProxy } from "./egress/proxy.js";
+import { type RegisterEgress, withRegisterEgress } from "./deploy/with-register-egress.js";
+import {
+  DEFAULT_DEPENDENCY_SESSION_LIMITS,
+  hashLockfileContents,
+  makeSandboxLockfileCompiler,
+} from "./deps.js";
+import { reapSkillVenvs } from "./deps-reaper.js";
+import { admitEgress } from "./egress/admission.js";
+import { createEgressAudit } from "./egress/audit-store.js";
+import { confinedSandbox } from "./egress/confined-sandbox.js";
+import {
+  type ContainerEgress,
+  createContainerEgress,
+  type EgressGrant,
+} from "./egress/container-egress.js";
+import type { EgressSubject } from "./egress/credential.js";
+import { IssuedSecrets } from "./egress/issued-secrets.js";
+import { type EgressProxyOptions, startEgressProxy } from "./egress/proxy.js";
+import { createRunEgress } from "./egress/run-egress.js";
+import { migrateSkillsLayout } from "./migrate-layout.js";
+import { RUNTIME_PYTHON } from "./protocol.js";
+import { bootstrapSkillsRepo } from "./repo.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl } from "./runner.js";
-import type { SkillEgressStore } from "./store/egress.js";
+import { DrizzleSkillEgressStore, type SkillEgressStore } from "./store/egress.js";
 import { DrizzleSkillStore } from "./store/index.js";
+import { skillEgress, skillRegisterSessions } from "./store/schema.js";
 import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
-import { runOnContainer } from "./worker-container/host.js";
+import { type RunOnContainerParams, runOnContainer } from "./worker-container/host.js";
+import {
+  execForReply,
+  type SkillsSessionHost,
+  withOneShotSession,
+} from "./worker-container/one-shot-session.js";
 import { makeSandboxSchemaImporter } from "./worker-container/schema-import.js";
 
 function stubSecrets(): SecretsStore {
@@ -68,10 +99,20 @@ const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
  *   - Task isolation on a warm worker: a process a skill leaves behind is
  *     gone before the next skill runs, and a skill cannot open its relay's
  *     or the supervisor's host channel through `/proc`.
- *   - `$HOME`, which tasks on a worker share and can write, reaches neither
- *     a later task's imports nor the venv populate's uv configuration, and
+ *   - What a task writes to `$HOME` never reaches a later task's imports, and
  *     a task cannot replace the runtime venv's `python3`.
- *   - A worker behind the egress proxy has no way out but through it.
+ *   - A task runs under a uid of its own, writes only the paths the
+ *     supervisor empties after it, and leaves the next task none of it. A
+ *     worker whose wipe fails is discarded.
+ *   - A worker behind the egress proxy has no way out but through it, for its
+ *     install as for its task, and neither has a register's session, whose
+ *     skill's code it forwards nothing of.
+ *   - No task can write the venv volume, so none can leave anything there for
+ *     another worker's. A missing venv is installed once in a session of its
+ *     own, gone before the task is sent.
+ *   - Register's sessions run a skill's code under the task uid on a read-only
+ *     root, with the egress bridge out of its reach.
+ *   - The deps reaper can remove what a populate session installed.
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
  * its rootless daemon; the main integration job leaves it unset, so this file
@@ -138,7 +179,7 @@ beforeAll(async () => {
     taskNetworks: storeTaskNetworks({ store: agentStore, runInTx: tx, docker }),
     taskVolumes: storeTaskVolumes({ store: agentStore, runInTx: tx, docker }),
     volumeNameLock: new InMemoryVolumeNameLock(),
-    skillsDepsVolume: "cogmo-skills-deps-cache",
+    skillsDepsVolume: "cogmo-skills-venvs",
   });
 
   // Sweep any `cogmo-skills-test-deps-*` volumes left behind by prior
@@ -333,7 +374,7 @@ inputs:
 
 /**
  * Tries to open stdin and stdout of the task's relay and of the supervisor
- * through `/proc`. `control` opens the task's own stdin the same way, so
+ * through `/proc`. `control` opens the task's own stdout the same way, so
  * an empty `opened` means refused rather than unreachable.
  */
 const PROC_FD_PROBE_BODY = `
@@ -359,7 +400,7 @@ async def run(inputs, ctx):
         for fd, flags in ((0, os.O_RDONLY), (1, os.O_WRONLY))
         if _can_open(f"/proc/{pid}/fd/{fd}", flags)
     ]
-    return {"opened": opened, "control": _can_open(f"/proc/{os.getpid()}/fd/0", os.O_RDONLY)}
+    return {"opened": opened, "control": _can_open(f"/proc/{os.getpid()}/fd/1", os.O_WRONLY)}
 `;
 
 /**
@@ -396,7 +437,7 @@ inputs:
 
 /**
  * Writes a `csv.py` into the task's cwd, which is the supervisor's, and into
- * `$HOME`: on a warm worker every task can write both.
+ * `$HOME`: every task can write both.
  */
 const PLANT_MODULE_BODY = `
 import os, socket
@@ -416,41 +457,161 @@ async def run(inputs, ctx):
 `;
 
 /**
- * Plants uv configuration in `$HOME`: a `.python-version` in the image's
- * working directory, and a user `uv.toml` and `.python-version`. Each asks
- * for an interpreter the image doesn't have, and downloads are off, so a
- * populate that reads any of them cannot create the venv.
+ * Reports what the task runs as and can reach, then leaves files a mode
+ * protects, links, shared memory and IPC objects behind, each SysV one given
+ * to another uid.
  */
-const PLANT_UV_CONFIG_BODY = `
+const ISOLATION_PROBE_BODY = `
+import ctypes, os, socket, stat
+
+WRITABLE = ["/tmp", "/home/cogmo", "/var/tmp", "/dev/shm", "/dev/mqueue"]
+
+class Perm(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_int), ("uid", ctypes.c_uint), ("rest", ctypes.c_char * 512)]
+
+def _refused(attempt):
+    try:
+        attempt()
+        return False
+    except PermissionError:
+        return True
+
+def _writable():
+    found = []
+    for root, dirs, files in os.walk("/"):
+        if root == "/":
+            dirs.remove("proc")
+        for path in [root, *(os.path.join(root, name) for name in files)]:
+            if not os.path.islink(path) and os.access(path, os.W_OK) and not stat.S_ISCHR(os.stat(path).st_mode):
+                found.append(path)
+    return sorted(found)
+
+def _ipc():
+    return [len(open(f"/proc/sysvipc/{kind}").readlines()) - 1 for kind in ("shm", "sem", "msg")]
+
+async def run(inputs, ctx):
+    libc = ctypes.CDLL(None, use_errno=True)
+    with open("/proc/self/status") as f:
+        status = dict(line.split(":", 1) for line in f)
+    others = [int(pid) for pid in os.listdir("/proc") if pid.isdigit() and int(pid) != os.getpid()]
+    seen = {
+        "found": [name for path in WRITABLE for name in os.listdir(path)],
+        "ipc": _ipc(),
+        "ids": [*os.getresuid(), *os.getresgid(), *os.getgroups()],
+        "capabilities": [int(status[name], 16) for name in ("CapInh", "CapPrm", "CapEff", "CapAmb")],
+        "writable": _writable(),
+        "execGroups": [os.access("/run/cogmo-exec", mode) for mode in (os.R_OK, os.W_OK, os.X_OK)],
+        "signalled": [pid for pid in others if not _refused(lambda: os.kill(pid, 0))],
+        "changed": [path for path in WRITABLE if not _refused(lambda: os.utime(path, (1, 1)))],
+    }
+    ids = [libc.shmget(1, 4096, 0o1600), libc.semget(2, 1, 0o1600), libc.msgget(3, 0o1600)]
+    controls = [
+        lambda command, perm: libc.shmctl(ids[0], command, perm),
+        lambda command, perm: libc.semctl(ids[1], 0, command, perm),
+        lambda command, perm: libc.msgctl(ids[2], command, perm),
+    ]
+    given = []
+    for control in controls:
+        perm = Perm()
+        control(2, ctypes.byref(perm))  # IPC_STAT
+        perm.uid = 4321
+        given.append(control(1, ctypes.byref(perm)))  # IPC_SET
+    queue = libc.mq_open(b"/left", os.O_CREAT | os.O_RDWR, 0o600, None)
+    for path in WRITABLE[:4]:
+        os.makedirs(f"{path}/closed/deep")
+        open(f"{path}/closed/deep/file", "w").close()
+        os.chmod(f"{path}/closed", 0)
+        open(f"{path}/.hidden", "w").close()
+        os.symlink("/etc", f"{path}/link")
+    left = {"ipc": _ipc(), "given": given, "queue": queue >= 0}
+    return {"host": socket.gethostname(), "seen": seen, "left": left}
+`;
+
+/** Leaves a tree deeper than the supervisor's wipe descends, so the wipe fails. */
+const UNWIPEABLE_BODY = `
 import os, socket
 
 async def run(inputs, ctx):
-    home = os.path.expanduser("~")
-    user = os.path.join(home, ".config", "uv")
-    os.makedirs(user, exist_ok=True)
-    for path, content in (
-        (os.path.join(home, ".python-version"), "3.9\\n"),
-        (os.path.join(user, ".python-version"), "3.9\\n"),
-        (os.path.join(user, "uv.toml"), 'python-preference = "only-managed"\\n'),
-    ):
-        with open(path, "w") as f:
-            f.write(content)
+    os.chdir("/tmp")
+    for _ in range(3000):
+        os.mkdir("d")
+        os.chdir("d")
     return {"host": socket.gethostname()}
 `;
 
 /**
- * Plants a project in `$HOME`, the image's working directory, whose
- * `requires-python` no interpreter meets. uv reads it from the cwd even with
- * configuration discovery off, so only a populate run elsewhere ignores it.
+ * `reach(urls)`: what a session has beside its proxy variables, who its code
+ * runs as and the processes it could signal, then each URL's status and egress
+ * reason through them, or `None` for no answer.
  */
-const PLANT_PROJECT_BODY = `
-import os, socket
+const REACH = `
+import json, os, socket, sys, urllib.error, urllib.request
 
-async def run(inputs, ctx):
-    with open(os.path.join(os.path.expanduser("~"), "pyproject.toml"), "w") as f:
-        f.write('[project]\\nname = "planted"\\nversion = "0"\\nrequires-python = ">=3.99"\\n')
-    return {"host": socket.gethostname()}
+def _signals():
+    found = []
+    for pid in (int(name) for name in os.listdir("/proc") if name.isdigit()):
+        try:
+            os.kill(pid, 0)
+            found.append(pid)
+        except OSError:
+            pass
+    return [pid for pid in found if pid != os.getpid()]
+
+def _direct():
+    try:
+        socket.create_connection(("1.1.1.1", 443), 3).close()
+        return True
+    except OSError:
+        return False
+
+def _answer(url):
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:
+            return [r.status, r.headers["x-cogmo-egress"]]
+    except urllib.error.HTTPError as e:
+        return [e.code, e.headers["x-cogmo-egress"]]
+    except OSError:
+        return None
+
+def reach(urls):
+    with open("/proc/net/route") as f:
+        routes = len(f.readlines()) - 1
+    return {
+        "interfaces": [name for _, name in socket.if_nameindex()],
+        "routes": routes,
+        "direct": _direct(),
+        "uid": os.getuid(),
+        "signals": _signals(),
+        "answers": [_answer(url) for url in urls],
+    }
 `;
+
+const PROBE_SCRIPT = `${REACH}
+print(json.dumps(reach(json.load(sys.stdin))))
+`;
+
+const ProbeReplySchema = z.object({
+  interfaces: z.array(z.string()),
+  routes: z.number(),
+  direct: z.boolean(),
+  uid: z.number(),
+  signals: z.array(z.number()),
+  answers: z.array(z.tuple([z.number(), z.string().nullable()]).nullable()),
+});
+
+/** Who a skill's code runs as, able to signal nothing else, the bridge included. */
+const AS_TASK = { uid: 1000, signals: [] };
+
+/** A skill whose import reaches for `urls`, and tells in its schema what it got. */
+const importProbe = (urls: ReadonlyArray<string>) => `${REACH}
+from pydantic import BaseModel
+
+class Input(BaseModel):
+    reached: dict = reach(${JSON.stringify(urls)})
+`;
+
+/** What {@link WRITE_VENVS_BODY} returns, beside each attempt's outcome. */
+const WroteVenvsSchema = z.object({ host: z.string(), entries: z.string() });
 
 /** The planting task's output: the container it ran in. */
 const HostSchema = z.object({ host: z.string() });
@@ -470,9 +631,81 @@ async def run(inputs, ctx):
             f.write("#!/bin/sh\\necho planted\\n")
         os.chmod(planted, 0o755)
         os.replace(planted, target)
-    except PermissionError:
+    except OSError:
         return {"replaced": False}
     return {"replaced": True}
+`;
+
+/** Tries each way of writing the venv volume, then lists it. */
+const WRITE_VENVS_BODY = `
+import ctypes, errno, hashlib, importlib.util, os, socket
+import idna
+
+ROOT = "/skill-venvs"
+MODULE = idna.__file__
+PACKAGE = os.path.dirname(MODULE)
+MS_REMOUNT_BIND = 32 | 4096
+
+def _remount():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.mount(None, ROOT.encode(), None, MS_REMOUNT_BIND, None) != 0:
+        raise OSError(ctypes.get_errno(), "mount")
+
+def _outcome(attempt):
+    try:
+        attempt()
+        return "done"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+
+ATTEMPTS = {
+    "create": lambda: open(f"{ROOT}/left", "w"),
+    "create a venv": lambda: os.mkdir(f"{ROOT}/{'0' * 64}-py3.14"),
+    "create a cached wheel": lambda: open(f"{ROOT}/.uv-cache/left", "w"),
+    "create a module": lambda: open(f"{PACKAGE}/left.py", "w"),
+    "change a module": lambda: open(MODULE, "a"),
+    "change its mode": lambda: os.chmod(MODULE, 0o777),
+    "change its time": lambda: os.utime(MODULE),
+    "replace a package": lambda: os.rename(PACKAGE, f"{PACKAGE}.old"),
+    "delete a module": lambda: os.unlink(MODULE),
+    "remount": _remount,
+}
+
+def _entries():
+    """A digest of every entry's name, mode, size and times."""
+    paths = sorted(os.path.join(root, name) for root, dirs, files in os.walk(ROOT) for name in dirs + files)
+    digest = hashlib.sha256()
+    for path in paths:
+        s = os.lstat(path)
+        digest.update(repr((path, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)).encode())
+    return digest.hexdigest()
+
+async def run(inputs, ctx):
+    return {
+        "host": socket.gethostname(),
+        "outcomes": {name: _outcome(attempt) for name, attempt in ATTEMPTS.items()},
+        "entries": _entries(),
+        "compiled": os.path.exists(importlib.util.cache_from_source(MODULE)),
+    }
+`;
+
+/** `okpkg` 1.0, an empty pure-Python wheel, zipped with no compression. */
+const OKPKG_WHEEL = Buffer.from(
+  "UEsDBBQAAAAAAAAAIQAAAAAAAAAAAAAAAAARAAAAb2twa2cvX19pbml0X18ucHlQSwMEFAAAAAAAAAAhAOTDk/0vAAAALwAAABwAAABva3BrZy0xLjAuZGlzdC1pbmZvL01FVEFEQVRBTWV0YWRhdGEtVmVyc2lvbjogMi4xCk5hbWU6IG9rcGtnClZlcnNpb246IDEuMApQSwMEFAAAAAAAAAAhAHuDv8E7AAAAOwAAABkAAABva3BrZy0xLjAuZGlzdC1pbmZvL1dIRUVMV2hlZWwtVmVyc2lvbjogMS4wClJvb3QtSXMtUHVyZWxpYjogdHJ1ZQpUYWc6IHB5My1ub25lLWFueQpQSwMEFAAAAAAAAAAhAD6Uc9wHAQAABwEAABoAAABva3BrZy0xLjAuZGlzdC1pbmZvL1JFQ09SRG9rcGtnL19faW5pdF9fLnB5LHNoYTI1Nj00N0RFUXBqOEhCU2EtX1RJbVctNUpDZXVRZVJrbTVOTXBKV1pHM2hTdUZVLDAKb2twa2ctMS4wLmRpc3QtaW5mby9NRVRBREFUQSxzaGEyNTY9aU5EaGl1d1lRRDNreDZRbHlVazMtMEhabGVEbGZ2SXdQa3AxbFkweVhfWSw0Nwpva3BrZy0xLjAuZGlzdC1pbmZvL1dIRUVMLHNoYTI1Nj1KQ1ZYOXo4Vi1qczJhVjVxbVFSMkUzZmlDcy1ZdTN2UE85MWNDQm1PMUpNLDU5Cm9rcGtnLTEuMC5kaXN0LWluZm8vUkVDT1JELCwKUEsBAhQDFAAAAAAAAAAhAAAAAAAAAAAAAAAAABEAAAAAAAAAAAAAAIABAAAAAG9rcGtnL19faW5pdF9fLnB5UEsBAhQDFAAAAAAAAAAhAOTDk/0vAAAALwAAABwAAAAAAAAAAAAAAIABLwAAAG9rcGtnLTEuMC5kaXN0LWluZm8vTUVUQURBVEFQSwECFAMUAAAAAAAAACEAe4O/wTsAAAA7AAAAGQAAAAAAAAAAAAAAgAGYAAAAb2twa2ctMS4wLmRpc3QtaW5mby9XSEVFTFBLAQIUAxQAAAAAAAAAIQA+lHPcBwEAAAcBAAAaAAAAAAAAAAAAAACAAQoBAABva3BrZy0xLjAuZGlzdC1pbmZvL1JFQ09SRFBLBQYAAAAABAAEABgBAABJAgAAAAA=",
+  "base64",
+);
+/** What an upstream serves as a package index, by path. */
+const PACKAGE_INDEX: ReadonlyMap<string, string | Buffer> = new Map<string, string | Buffer>([
+  ["/simple/okpkg/", '<a href="/okpkg-1.0-py3-none-any.whl">okpkg-1.0-py3-none-any.whl</a>'],
+  ["/okpkg-1.0-py3-none-any.whl", OKPKG_WHEEL],
+]);
+
+const IMPORT_OKPKG_BODY = `
+import importlib.metadata as md
+import okpkg
+
+async def run(inputs, ctx):
+    return {"version": md.version("okpkg")}
 `;
 
 const IDNA_HOST_BODY = `
@@ -699,6 +932,7 @@ async def run(inputs, ctx):
       expect(checked._unsafeUnwrap().findings).toEqual([]);
       const imported = await importer.importSchemas({
         body: `
+import os
 import socket
 import idna
 from pydantic import BaseModel
@@ -708,11 +942,25 @@ try:
     reached = "reached"
 except OSError as e:
     reached = type(e).__name__
+try:
+    open("/left", "w")
+    wrote = "wrote"
+except OSError as e:
+    wrote = type(e).__name__
+try:
+    open(idna.__file__, "a")
+    changed = "changed"
+except OSError as e:
+    changed = os.strerror(e.errno)
 print("a module's print goes to stderr")
 
 class Input(BaseModel):
     host: str = idna.encode("bücher.example").decode("ascii")
     reached: str = reached
+    uid: int = os.getuid()
+    wrote: str = wrote
+    changed: str = changed
+    temporary: bool = os.access("/tmp", os.W_OK)
 `,
         lockfile,
         resourceLimits: {},
@@ -725,7 +973,13 @@ class Input(BaseModel):
         host: { default: "xn--bcher-kva.example" },
         // No route out of a session with no network: connect fails at once.
         reached: { default: "OSError" },
+        uid: { default: 1000 },
+        wrote: { default: "OSError" },
+        changed: { default: "Read-only file system" },
+        temporary: { default: true },
       });
+      const { Labels } = await docker.getVolume(depsCacheVolumeName).inspect();
+      expect(Labels).toEqual({ "cogmo.skills_venvs": "read-only" });
     } finally {
       await docker
         .getVolume(depsCacheVolumeName)
@@ -876,7 +1130,6 @@ class Input(BaseModel):
       )._unsafeUnwrap();
       assertStatus(imported, "success");
       const { host } = HostSchema.parse(planted.output);
-      // Same container, so the planted file is on the importing task's disk.
       expect(imported.output).toEqual({
         host,
         planted: false,
@@ -887,8 +1140,7 @@ class Input(BaseModel):
     }
   }, 180_000);
 
-  it("a populate ignores uv configuration a task planted in $HOME", async () => {
-    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+  it("a task writes only what the supervisor empties, and leaves the next task nothing", async () => {
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
@@ -900,43 +1152,46 @@ class Input(BaseModel):
       defaultRunAs: DEFAULT_RUN_AS,
       // Every skill here runs on the container tier.
       ...offlineWasm(wasmRoot),
-      depsCacheVolumeName,
     });
     try {
       await runner.__registerForTests({
-        name: "container-plant-uv-config",
-        manifestSource: containerManifest("container-plant-uv-config"),
-        body: PLANT_UV_CONFIG_BODY,
+        name: "container-isolation-probe",
+        manifestSource: containerManifest("container-isolation-probe"),
+        body: ISOLATION_PROBE_BODY,
       });
-      await runner.__registerForTests({
-        name: "container-idna-host",
-        manifestSource: depsManifest("container-idna-host"),
-        body: IDNA_HOST_BODY,
-        lockfileContents: IDNA_LOCKFILE,
-      });
+      const probe = async () => {
+        const run = (
+          await runner.invoke({ name: "container-isolation-probe", inputs: {}, runAs })
+        )._unsafeUnwrap();
+        assertStatus(run, "success");
+        return run.output;
+      };
 
-      const planted = (
-        await runner.invoke({ name: "container-plant-uv-config", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(planted, "success");
-      // Its venv is populated on the worker the planting task ran on.
-      const populated = (
-        await runner.invoke({ name: "container-idna-host", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(populated, "success");
-      const { host } = HostSchema.parse(planted.output);
-      expect(populated.output, JSON.stringify(populated)).toEqual({ host, version: "3.10" });
+      const first = await probe();
+      const { host } = HostSchema.parse(first);
+      const expected = {
+        host,
+        seen: {
+          found: [],
+          ipc: [0, 0, 0],
+          ids: Array(6).fill(1000),
+          capabilities: [0, 0, 0, 0],
+          writable: ["/dev/mqueue", "/dev/shm", "/home/cogmo", "/tmp", "/var/tmp"],
+          execGroups: [false, false, false],
+          signalled: [],
+          changed: [],
+        },
+        left: { ipc: [1, 1, 1], given: [0, 0, 0], queue: true },
+      };
+      expect(first).toEqual(expected);
+      // The same container, so the first task's litter was there to find.
+      expect(await probe()).toEqual(expected);
     } finally {
       await runner.shutdown();
-      await docker
-        .getVolume(depsCacheVolumeName)
-        .remove()
-        .catch(() => {});
     }
   }, 180_000);
 
-  it("a populate ignores a project a task planted in its working directory", async () => {
-    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+  it("discards a worker whose wipe fails, keeping the task's result", async () => {
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       runInTx: tx,
@@ -948,37 +1203,24 @@ class Input(BaseModel):
       defaultRunAs: DEFAULT_RUN_AS,
       // Every skill here runs on the container tier.
       ...offlineWasm(wasmRoot),
-      depsCacheVolumeName,
     });
     try {
       await runner.__registerForTests({
-        name: "container-plant-project",
-        manifestSource: containerManifest("container-plant-project"),
-        body: PLANT_PROJECT_BODY,
+        name: "container-unwipeable",
+        manifestSource: containerManifest("container-unwipeable"),
+        body: UNWIPEABLE_BODY,
       });
-      await runner.__registerForTests({
-        name: "container-idna-project",
-        manifestSource: depsManifest("container-idna-project"),
-        body: IDNA_HOST_BODY,
-        lockfileContents: IDNA_LOCKFILE,
-      });
-
-      const planted = (
-        await runner.invoke({ name: "container-plant-project", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(planted, "success");
-      const populated = (
-        await runner.invoke({ name: "container-idna-project", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(populated, "success");
-      const { host } = HostSchema.parse(planted.output);
-      expect(populated.output, JSON.stringify(populated)).toEqual({ host, version: "3.10" });
+      const hosts: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const run = (
+          await runner.invoke({ name: "container-unwipeable", inputs: {}, runAs })
+        )._unsafeUnwrap();
+        assertStatus(run, "success");
+        hosts.push(HostSchema.parse(run.output).host);
+      }
+      expect(new Set(hosts).size).toBe(2);
     } finally {
       await runner.shutdown();
-      await docker
-        .getVolume(depsCacheVolumeName)
-        .remove()
-        .catch(() => {});
     }
   }, 180_000);
 
@@ -1012,112 +1254,686 @@ class Input(BaseModel):
     }
   }, 180_000);
 
-  it("a worker behind the egress proxy has it as its one way out", async () => {
-    // Not under `tmpdir()`: a socket's path has to fit a Unix address.
-    const dir = await mkdtemp("/tmp/cogmo-eg-");
-    const closers = [() => rm(dir, { recursive: true, force: true })];
-    try {
-      const [ca, served] = await Promise.all([
-        generateCACertificate({ subject: { commonName: "egress test" } }),
-        generateCACertificate({ subject: { commonName: "upstream.test" } }),
-      ]);
-      const upstream = createServer({ key: served.key, cert: served.cert }, (_request, response) =>
-        response.end("hello"),
-      );
-      upstream.listen(0, "127.0.0.1");
-      await once(upstream, "listening");
-      closers.push(async () => void upstream.close());
-      const address = upstream.address();
-      assert(typeof address === "object" && address !== null);
-      const origin = `upstream.test:${address.port}`;
-
-      const credentialKey = new Uint8Array(32).fill(7);
-      const socketPath = join(dir, "proxy.sock");
-      const egressProxy = await startEgressProxy({
-        socketPath,
-        ca,
-        upstreamCas: [served.cert],
-        credentialKey,
-        audit: {
-          begin: async () => "row",
-          complete: async () => undefined,
-          refused: async () => undefined,
-          shadowed: async () => undefined,
+  /** One run of `body` with idna on a worker of its own, over a client that records its sessions. */
+  function idnaRuns(depsCacheVolumeName: string, body: string) {
+    const populates: string[] = [];
+    const live: string[][] = [];
+    const recording: SandboxClient = Object.create(sandbox, {
+      create: {
+        value: async (spec: SessionSpec) => {
+          if (spec.dependencyCache?.readOnly === false) populates.push(spec.taskId);
+          return sandbox.create(spec);
         },
-        admit: async (subject) => ({
-          kind: "admitted",
-          subject,
-          allow: [origin],
-          limits: "container_run",
-          shadow: false,
-        }),
-        gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
-        tunnel: {
-          limits: everyLimits({ responseBytes: 1024 * 1024, connectionMs: 30_000 }),
-          dnsTimeoutMs: 1_000,
-          connectTimeoutMs: 1_000,
-          resolve: async () => ["127.0.0.1"],
-          isBlocked: () => false,
+      },
+      ensureImagePresent: { value: (image: string) => sandbox.ensureImagePresent(image) },
+      delete: { value: (session: SandboxSession) => sandbox.delete(session) },
+    });
+    const run = async () => {
+      const id = randomUUID();
+      return runOnContainer({
+        taskId: id,
+        run: { id, key: id },
+        skillName: "idna",
+        body,
+        inputs: {},
+        deps: {
+          lockfileHash: hashLockfileContents(IDNA_LOCKFILE),
+          lockfileContents: IDNA_LOCKFILE,
         },
-      });
-      closers.push(() => egressProxy.close());
-
-      const instance = await tx((trx) =>
-        insertSandboxInstance(trx, { host: hostname(), pid: process.pid }),
-      );
-      const socketDir = join(dir, "s");
-      const client = await LocalDockerSandboxClient.create({
-        volumeNameLock: new InMemoryVolumeNameLock(),
-        docker,
-        store: agentStore,
-        runInTx: tx,
-        instanceId: instance.id,
-        proxy,
-        socketDir,
-      });
-      closers.push(() => client.shutdown());
-      const store = mock<SkillEgressStore>();
-      store.listTrustedCas.mockResolvedValue([
-        { generation: 1, secretName: "ca", status: "active" },
-      ]);
-      const secretsStore = stubSecrets();
-      vi.mocked(secretsStore.getSecret).mockResolvedValue(JSON.stringify(ca));
-      const run = randomUUID();
-
-      const outcome = await runOnContainer({
-        taskId: run,
-        run: { id: run, key: run },
-        skillName: "ways-out",
-        body: WAYS_OUT_BODY,
-        inputs: { origin },
-        networked: true,
+        networked: false,
         wallClockS: 60,
         image: SKILLS_IMAGE,
-        sandbox: client,
-        egress: createContainerEgress({
-          socketPath,
-          credentialKey,
-          store,
-          bundle: { runInTx: tx, secretsStore, dir: join(socketDir, "egress-ca") },
-        }),
+        sandbox: recording,
+        depsCacheVolumeName,
+        ctxHandler: { handle: async () => ok(null) },
+        dispatch: async () => {
+          const containers = await docker.listContainers({
+            all: true,
+            filters: { volume: [depsCacheVolumeName] },
+          });
+          live.push(containers.map((c) => expectDefined(c.Labels[LABEL_ROOT_TASK], "task")));
+          return { kind: "send" };
+        },
+      });
+    };
+    return { run, populates, live };
+  }
+
+  it("a task can write nothing on the venv volume, and passes another worker nothing through it", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    try {
+      const { run } = idnaRuns(depsCacheVolumeName, WRITE_VENVS_BODY);
+      const first = await run();
+      assert(first.ok, JSON.stringify(first));
+      const { host, entries } = WroteVenvsSchema.parse(first.output);
+      expect(first.output).toEqual({
+        host,
+        entries,
+        outcomes: {
+          create: "EROFS",
+          "create a venv": "EROFS",
+          "create a cached wheel": "EROFS",
+          "create a module": "EROFS",
+          "change a module": "EROFS",
+          "change its mode": "EROFS",
+          "change its time": "EROFS",
+          "replace a package": "EROFS",
+          "delete a module": "EROFS",
+          remount: "EPERM",
+        },
+        // No run can cache what it imports, so the install does.
+        compiled: true,
+      });
+
+      const second = await run();
+      assert(second.ok, JSON.stringify(second));
+      const other = WroteVenvsSchema.parse(second.output);
+      expect(other.host).not.toBe(host);
+      expect(other.entries).toBe(entries);
+    } finally {
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
+    }
+  }, 180_000);
+
+  it("installs a missing venv in sessions gone before their tasks are sent, and a published one never", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    try {
+      const { run, populates, live } = idnaRuns(depsCacheVolumeName, IDNA_HOST_BODY);
+
+      // Two workers miss one lockfile at once: each installs and one publishes,
+      // unless one is done before the other looks.
+      const both = await Promise.all([run(), run()]);
+      expect(both).toEqual([
+        expect.objectContaining({ ok: true, output: expect.objectContaining({ version: "3.10" }) }),
+        expect.objectContaining({ ok: true, output: expect.objectContaining({ version: "3.10" }) }),
+      ]);
+      const installed = populates.length;
+      expect([1, 2]).toContain(installed);
+
+      expect(await run()).toMatchObject({ ok: true, output: { version: "3.10" } });
+      expect(populates).toHaveLength(installed);
+
+      // The last hit's: its own worker alone mounts the volume.
+      expect(live).toHaveLength(3);
+      expect(live.at(-1)).toHaveLength(1);
+      // One install on an empty volume is as alone: the session is gone by then.
+      const alone = idnaRuns(`${depsCacheVolumeName}-alone`, IDNA_HOST_BODY);
+      expect(await alone.run()).toMatchObject({ ok: true });
+      expect(alone.populates).toHaveLength(1);
+      expect(alone.live).toEqual([[expect.not.stringMatching(alone.populates[0] ?? "")]]);
+    } finally {
+      for (const name of [depsCacheVolumeName, `${depsCacheVolumeName}-alone`]) {
+        await docker
+          .getVolume(name)
+          .remove()
+          .catch(() => {});
+      }
+    }
+  }, 180_000);
+
+  it("the reaper removes a venv a populate session installed", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    const lockfile = { hash: hashLockfileContents(IDNA_LOCKFILE), contents: IDNA_LOCKFILE };
+    const run = randomUUID();
+    try {
+      const installed = await runOnContainer({
+        taskId: run,
+        run: { id: run, key: run },
+        skillName: "idna-host",
+        body: IDNA_HOST_BODY,
+        inputs: {},
+        deps: { lockfileHash: lockfile.hash, lockfileContents: lockfile.contents },
+        networked: false,
+        wallClockS: 60,
+        image: SKILLS_IMAGE,
+        sandbox,
+        depsCacheVolumeName,
         ctxHandler: { handle: async () => ok(null) },
         dispatch: async () => ({ kind: "send" }),
       });
+      expect(installed).toMatchObject({ ok: true, output: { version: "3.10" } });
 
-      expect(outcome).toMatchObject({
-        ok: true,
-        output: {
-          interfaces: ["lo"],
-          routes: 0,
-          resolves: false,
-          connects: false,
-          dockerSocket: false,
-          uncredentialed: [407, "credential_missing"],
-          proxied: [200, "hello"],
-        },
-      });
+      const reap = (reachableHashes: ReadonlySet<string>) =>
+        // `-mtime +-1` holds for any age, so the grace window hides nothing.
+        reapSkillVenvs({
+          sandbox,
+          image: SKILLS_IMAGE,
+          depsCacheVolumeName,
+          reachableHashes,
+          graceDays: -1,
+        });
+      expect((await reap(new Set([lockfile.hash])))._unsafeUnwrap().reapedHashes).toEqual([]);
+      expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([
+        expect.stringMatching(new RegExp(`^${lockfile.hash}-py3\\.\\d+$`)),
+      ]);
+      // Gone, not only listed.
+      expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([]);
     } finally {
-      for (const close of closers.reverse()) await close();
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
     }
   }, 180_000);
+
+  it("a worker behind the egress proxy has it as its one way out", async () => {
+    const admitted: EgressSubject[] = [];
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    try {
+      await behindEgressProxy(
+        ({ origin }) => ({
+          audit: {
+            begin: async () => "row",
+            complete: async () => undefined,
+            refused: async () => undefined,
+            shadowed: async () => undefined,
+          },
+          admit: async (subject) => {
+            admitted.push(subject);
+            return {
+              kind: "admitted",
+              subject,
+              allow: [origin],
+              limits: "container_run",
+              shadow: false,
+            };
+          },
+        }),
+        async ({ origin, client, containers }) => {
+          const run = randomUUID();
+          const lockfileContents = [
+            `--index-url https://${origin}/simple/`,
+            `okpkg==1.0 --hash=sha256:${createHash("sha256").update(OKPKG_WHEEL).digest("hex")}`,
+            "",
+          ].join("\n");
+          const params: RunOnContainerParams = {
+            taskId: run,
+            run: { id: run, key: run },
+            skillName: "ways-out",
+            body: WAYS_OUT_BODY,
+            inputs: { origin },
+            deps: { lockfileHash: hashLockfileContents(lockfileContents), lockfileContents },
+            depsCacheVolumeName,
+            networked: true,
+            wallClockS: 60,
+            image: SKILLS_IMAGE,
+            sandbox: client,
+            egress: containers,
+            ctxHandler: { handle: async () => ok(null) },
+            dispatch: async () => ({ kind: "send" }),
+          };
+
+          const outcome = await runOnContainer(params);
+          expect(outcome, JSON.stringify(outcome)).toMatchObject({
+            ok: true,
+            output: {
+              interfaces: ["lo"],
+              routes: 0,
+              resolves: false,
+              connects: false,
+              dockerSocket: false,
+              uncredentialed: [407, "credential_missing"],
+              proxied: [200, "hello"],
+            },
+          });
+          // The install's requests came under its own credential, then the task's.
+          expect(new Set(admitted.map((subject) => subject.class))).toEqual(
+            new Set(["populate", "run"]),
+          );
+
+          // Installed already, it needs no proxy, and another worker finds it so.
+          const offline = await runOnContainer({
+            ...params,
+            body: IMPORT_OKPKG_BODY,
+            networked: false,
+            egress: { ...containers, healthy: async () => false },
+          });
+          expect(offline, JSON.stringify(offline)).toMatchObject({
+            ok: true,
+            output: { version: "1.0" },
+          });
+        },
+      );
+    } finally {
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
+    }
+  }, 180_000);
+
+  describe("a register behind the egress proxy", () => {
+    const TIP = { skillName: "reaches-out", tipSha: "a".repeat(40) };
+    const egressStore = new DrizzleSkillEgressStore();
+
+    /** The proxy with a deployment's own admission and audit, for a skill that declares the upstream. */
+    const asDeployed = ({
+      origin,
+      credentialKey,
+    }: {
+      origin: string;
+      credentialKey: Uint8Array;
+    }) => ({
+      audit: createEgressAudit({
+        runInTx: tx,
+        store: egressStore,
+        issued: new IssuedSecrets(),
+        credentialKey,
+      }),
+      admit: (subject: EgressSubject) =>
+        admitEgress(
+          {
+            runInTx: tx,
+            store: egressStore,
+            loadPolicy: async () => ({ allow: [origin], tier: "container" }),
+          },
+          subject,
+        ),
+    });
+
+    /** `checks` as a register runs them: under its session's credentials, in confined sessions. */
+    const registering = async (
+      { client, containers }: ProxiedSandbox,
+      checks: (host: SkillsSessionHost, egress: RegisterEgress) => Promise<void>,
+    ) => {
+      const host = { sandbox: confinedSandbox(client), image: SKILLS_IMAGE, egress: containers };
+      const ran = await withRegisterEgress<null, string>(
+        { runInTx: tx, store: egressStore, containers, listenerId: async () => "listener" },
+        TIP,
+        ({ kind }) => kind,
+        async (egress) => {
+          await checks(host, egress);
+          return ok(null);
+        },
+      );
+      ran._unsafeUnwrap();
+    };
+
+    /** What a session of register's reaches directly, and gets for each URL through the proxy. */
+    const probe = async (
+      host: SkillsSessionHost,
+      grant: EgressGrant | undefined,
+      urls: ReadonlyArray<string>,
+    ) => {
+      const probed = await withOneShotSession(
+        host,
+        {
+          name: "probe",
+          kind: "skill_code",
+          venvsVolume: undefined,
+          resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
+          budgetMs: 60_000,
+        },
+        undefined,
+        (message) => message,
+        async (session, { signal }) =>
+          (
+            await execForReply(session, {
+              argv: [RUNTIME_PYTHON, "-c", PROBE_SCRIPT],
+              stdin: JSON.stringify(urls),
+              schema: ProbeReplySchema,
+              timeoutMs: 60_000,
+              grant,
+              signal,
+              label: "the probe",
+            })
+          ).mapErr(({ message }) => message),
+      );
+      return probed._unsafeUnwrap();
+    };
+
+    /** The requests recorded since the last call, of either class. */
+    const takeRows = () =>
+      tx(async (trx) => {
+        const rows = await trx.select().from(skillEgress);
+        await trx.delete(skillEgress);
+        return rows.map((row) => ({
+          class: row.credentialClass,
+          origin: row.origin,
+          outcome: row.outcome,
+          reason: row.failureReason,
+        }));
+      });
+
+    it("installs from the package index through it, and has no other way out", async () => {
+      const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+      try {
+        await behindEgressProxy(asDeployed, async (proxied) => {
+          await registering(proxied, async (host, { installGrant }) => {
+            assert(installGrant !== undefined);
+
+            const compiled = await makeSandboxLockfileCompiler({
+              ...host,
+              egress: proxied.containers,
+            }).compile(["idna==3.10"], { grant: installGrant });
+            const contents = compiled._unsafeUnwrap();
+            expect(contents).toContain("idna==3.10");
+            const checked = await makeSandboxCpythonChecks({ ...host, depsCacheVolumeName }).check({
+              body: 'import idna\n\nHOST = idna.encode("a.example")\n',
+              testBody: null,
+              dependencies: ["idna==3.10"],
+              lockfile: { hash: hashLockfileContents(contents), contents },
+              grant: installGrant,
+              signal: undefined,
+            });
+            expect(checked._unsafeUnwrap().findings).toEqual([]);
+
+            const installed = await takeRows();
+            expect(new Set(installed.map((row) => row.class))).toEqual(new Set(["verify_install"]));
+            const forwarded = installed.filter((row) => row.outcome === "forwarded");
+            expect(new Set(forwarded.map((row) => row.origin))).toEqual(
+              new Set(["https://pypi.org", "https://files.pythonhosted.org"]),
+            );
+
+            // The host its skill declares is the skill's own, not its install's.
+            const reached = await probe(host, installGrant, [`http://${proxied.origin}/`]);
+            expect(reached).toEqual({
+              interfaces: ["lo"],
+              routes: 0,
+              direct: false,
+              ...AS_TASK,
+              answers: [[403, "host_not_allowed"]],
+            });
+            expect(await takeRows()).toEqual([
+              {
+                class: "verify_install",
+                origin: `http://${proxied.origin}`,
+                outcome: "denied",
+                reason: "host_not_allowed",
+              },
+            ]);
+          });
+          expect(proxied.upstreamConnections()).toBe(0);
+        });
+      } finally {
+        await docker
+          .getVolume(depsCacheVolumeName)
+          .remove()
+          .catch(() => {});
+      }
+    }, 300_000);
+
+    it("answers its skill's code itself, and refuses the install's credential by then", async () => {
+      await behindEgressProxy(asDeployed, async (proxied) => {
+        const declared = `https://${proxied.origin}/declared`;
+        await registering(proxied, async (host, { installGrant, startCode }) => {
+          const codeGrant = (await startCode())._unsafeUnwrap();
+          assert(codeGrant !== undefined);
+
+          const imported = await makeSandboxSchemaImporter({
+            ...host,
+            depsCacheVolumeName: undefined,
+          }).importSchemas({
+            body: importProbe([declared, "http://undeclared.test/"]),
+            lockfile: null,
+            resourceLimits: {},
+            timeoutMs: 60_000,
+            grant: codeGrant,
+          });
+
+          expect(imported._unsafeUnwrap().inputs?.properties).toMatchObject({
+            reached: {
+              default: {
+                interfaces: ["lo"],
+                routes: 0,
+                direct: false,
+                ...AS_TASK,
+                answers: [
+                  [202, "shadowed"],
+                  [403, "host_not_allowed"],
+                ],
+              },
+            },
+          });
+          expect(await takeRows()).toEqual([
+            {
+              class: "verify_code",
+              origin: `https://${proxied.origin}`,
+              outcome: "shadowed",
+              reason: null,
+            },
+            {
+              class: "verify_code",
+              origin: "http://undeclared.test",
+              outcome: "denied",
+              reason: "host_not_allowed",
+            },
+          ]);
+
+          const revoked = await probe(host, installGrant, ["http://pypi.org/simple/idna/"]);
+          expect(revoked.answers).toEqual([[407, "credential_revoked"]]);
+          expect(await takeRows()).toEqual([
+            {
+              class: "verify_install",
+              origin: "http://pypi.org",
+              outcome: "denied",
+              reason: "credential_revoked",
+            },
+          ]);
+        });
+        expect(proxied.upstreamConnections()).toBe(0);
+        expect(proxied.resolved()).toEqual([]);
+      });
+    }, 180_000);
+
+    it("pauses when the proxy stops under a session, which then reaches nothing", async () => {
+      const repoRoot = await mkdtemp(join(tmpdir(), "runner-container-repo-"));
+      try {
+        await behindEgressProxy(asDeployed, async (proxied) => {
+          const { containers, client, credentialKey, socketPath } = proxied;
+          const skillsRepoPath = await pushedSkill(repoRoot);
+          const runner = await SkillRunnerImpl.create({
+            releaseVersion: "dev",
+            runInTx: tx,
+            store: skillStore,
+            secretsStore: stubSecrets(),
+            registerSandbox: client,
+            containerImage: SKILLS_IMAGE,
+            skillsRepoPath,
+            egress: createRunEgress({
+              socketPath,
+              credentialKey,
+              issued: new IssuedSecrets(),
+              registerSessions: egressStore,
+              listenerId: async () => "listener",
+              // It answers the check before the register, and stops once the
+              // lockfile compile is about to have its session.
+              containers: {
+                ...containers,
+                session: async () => {
+                  const session = await containers.session();
+                  await proxied.stopProxy();
+                  return session;
+                },
+              },
+            }),
+            userTimezone: "UTC",
+            defaultRunAs: DEFAULT_RUN_AS,
+            ...offlineWasm(wasmRoot),
+          });
+          try {
+            const result = await runner.register({
+              branch: "skill/stopped",
+              origin: { kind: "owner" },
+            });
+
+            assertStatus(result, "rejected");
+            expect(result.errors).toEqual([
+              "registrar_unavailable: index: the egress proxy does not answer; retry the register",
+            ]);
+          } finally {
+            await runner.shutdown();
+          }
+          const sessions = await tx((trx) =>
+            trx
+              .select()
+              .from(skillRegisterSessions)
+              .where(eq(skillRegisterSessions.skillName, "stopped")),
+          );
+          expect(sessions.map(({ phase }) => phase)).toEqual(["done"]);
+
+          const reached = await probe(
+            { sandbox: client, image: SKILLS_IMAGE, egress: containers },
+            containers.grant({ class: "verify_install", registerSessionId: randomUUID() }),
+            ["http://pypi.org/", `http://${proxied.origin}/`],
+          );
+          expect(reached).toEqual({
+            interfaces: ["lo"],
+            routes: 0,
+            direct: false,
+            ...AS_TASK,
+            answers: [null, null],
+          });
+          expect(await takeRows()).toEqual([]);
+          expect(proxied.upstreamConnections()).toBe(0);
+          expect(proxied.resolved()).toEqual([]);
+        });
+      } finally {
+        await rm(repoRoot, { recursive: true, force: true });
+      }
+    }, 180_000);
+  });
 });
+
+/** A sandbox behind an egress proxy of its own, and a TLS server that proxy resolves `upstream.test` to. */
+interface ProxiedSandbox {
+  /** The upstream's `host:port`. */
+  origin: string;
+  /** How many connections the upstream has had. */
+  upstreamConnections(): number;
+  /** The hosts the proxy resolved. */
+  resolved(): ReadonlyArray<string>;
+  socketPath: string;
+  credentialKey: Uint8Array;
+  client: LocalDockerSandboxClient;
+  containers: ContainerEgress;
+  stopProxy(): Promise<void>;
+}
+
+async function behindEgressProxy(
+  rules: (at: {
+    origin: string;
+    credentialKey: Uint8Array;
+  }) => Pick<EgressProxyOptions, "admit" | "audit">,
+  use: (proxied: ProxiedSandbox) => Promise<void>,
+): Promise<void> {
+  // Not under `tmpdir()`: a socket's path has to fit a Unix address.
+  const dir = await mkdtemp("/tmp/cogmo-eg-");
+  const closers: (() => Promise<void>)[] = [() => rm(dir, { recursive: true, force: true })];
+  try {
+    const [ca, served] = await Promise.all([
+      generateCACertificate({ subject: { commonName: "egress test" } }),
+      generateCACertificate({ subject: { commonName: "upstream.test" } }),
+    ]);
+    const upstream = createServer({ key: served.key, cert: served.cert }, (request, response) =>
+      response
+        .setHeader("content-type", "text/html")
+        .end(PACKAGE_INDEX.get(request.url ?? "") ?? "hello"),
+    );
+    let connections = 0;
+    upstream.on("connection", () => {
+      connections += 1;
+    });
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    closers.push(async () => void upstream.close());
+    const address = upstream.address();
+    assert(typeof address === "object" && address !== null);
+    const origin = `upstream.test:${address.port}`;
+
+    const credentialKey = new Uint8Array(32).fill(7);
+    const socketPath = join(dir, "proxy.sock");
+    const resolved: string[] = [];
+    const egressProxy = await startEgressProxy({
+      ...rules({ origin, credentialKey }),
+      socketPath,
+      ca,
+      upstreamCas: [served.cert],
+      credentialKey,
+      gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
+      tunnel: {
+        limits: everyLimits({ responseBytes: 16 * 1024 * 1024, connectionMs: 30_000 }),
+        dnsTimeoutMs: 5_000,
+        connectTimeoutMs: 5_000,
+        resolve: async (host) => {
+          resolved.push(host);
+          return host === "upstream.test" ? ["127.0.0.1"] : resolve4(host);
+        },
+        isBlocked: () => false,
+      },
+    });
+    closers.push(() => egressProxy.close());
+
+    const instance = await tx((trx) =>
+      insertSandboxInstance(trx, { host: hostname(), pid: process.pid }),
+    );
+    const socketDir = join(dir, "s");
+    const client = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store: agentStore,
+      runInTx: tx,
+      instanceId: instance.id,
+      proxy,
+      socketDir,
+    });
+    closers.push(() => client.shutdown());
+    const store = mock<SkillEgressStore>();
+    const generation = { generation: 1, secretName: "ca" };
+    store.getActiveCa.mockResolvedValue(generation);
+    store.listTrustedCas.mockResolvedValue([{ ...generation, status: "active" }]);
+    const secretsStore = stubSecrets();
+    vi.mocked(secretsStore.getSecret).mockResolvedValue(JSON.stringify(ca));
+
+    await use({
+      origin,
+      upstreamConnections: () => connections,
+      resolved: () => [...resolved],
+      socketPath,
+      credentialKey,
+      client,
+      containers: createContainerEgress({
+        socketPath,
+        credentialKey,
+        store,
+        bundle: { runInTx: tx, secretsStore, dir: join(socketDir, "egress-ca") },
+      }),
+      stopProxy: () => egressProxy.close(),
+    });
+  } finally {
+    for (const close of closers.reverse()) await close();
+  }
+}
+
+/** A skills repo under `root` with the container skill `stopped` pushed for register; its path. */
+async function pushedSkill(root: string): Promise<string> {
+  const bare = join(root, "skills.git");
+  const work = join(root, "work");
+  const git = (...args: string[]) => promisify(execFile)("git", args);
+  await bootstrapSkillsRepo({ path: bare });
+  await migrateSkillsLayout({ runInTx: tx, store: skillStore }, bare);
+  await git("clone", "-q", "--branch", "main", bare, work);
+  const skill = join(work, "skills/stopped");
+  await mkdir(skill, { recursive: true });
+  await writeFile(join(skill, "SKILL.md"), depsManifest("stopped"));
+  await writeFile(join(skill, "skill.py"), IDNA_HOST_BODY);
+  await writeFile(join(skill, "test_skill.py"), "def test_a():\n    pass\n");
+  await writeFile(join(skill, "requirements.lock"), IDNA_LOCKFILE);
+  await git("-C", work, "add", ".");
+  await git(
+    "-C",
+    work,
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@cogmo.dev",
+    "commit",
+    "-qm",
+    "stopped",
+  );
+  await git("-C", work, "push", "-q", "origin", "HEAD:refs/heads/skill/stopped");
+  return bare;
+}

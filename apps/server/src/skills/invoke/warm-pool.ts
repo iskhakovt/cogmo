@@ -1,4 +1,4 @@
-import type { SandboxClient } from "../../sandbox/index.js";
+import type { SessionSandbox } from "../../sandbox/index.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import {
   ContainerWorkerPool,
@@ -52,7 +52,7 @@ export class LazyWarmPool {
    * the next caller retries — a transient sandbox failure doesn't poison the
    * runner permanently.
    */
-  async ensure(sandbox: SandboxClient): Promise<ContainerWorkerPool> {
+  async ensure(sandbox: SessionSandbox): Promise<ContainerWorkerPool> {
     if (this.#disposed) {
       throw new Error("SkillRunnerImpl: container pool requested after shutdown");
     }

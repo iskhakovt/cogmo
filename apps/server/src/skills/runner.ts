@@ -32,6 +32,7 @@ import {
 } from "./deploy/rollback-deploy.js";
 import type { LockfileSnapshot } from "./deps.js";
 import { type LockfileCompiler, makeSandboxLockfileCompiler } from "./deps.js";
+import { confinedSandbox } from "./egress/confined-sandbox.js";
 import type { RunEgress } from "./egress/run-egress.js";
 import { type InvokeDeps, invokeSkill } from "./invoke/invoke.js";
 import type { SkillRunResult } from "./invoke/run-result.js";
@@ -298,8 +299,8 @@ export interface SkillRunnerOptions {
   containerImage?: string;
   /**
    * Named Docker volume that holds per-lockfile-hash skill virtualenvs.
-   * Threaded into every container worker the pool spawns so populated
-   * venvs persist across worker recycle + are shared across the pool.
+   * Every container worker and one-shot mounts it read-only; only a
+   * populate session writes it.
    * Production wiring sets this from
    * `env.COGMO_SKILLS_DEPS_VOLUME`. Omit for tests / wasm-only paths
    * that don't need the cache.
@@ -440,7 +441,11 @@ export class SkillRunnerImpl implements SkillRunner {
         ...(signal && { signal }),
       });
     };
-    const registerSandbox = opts.registerSandbox;
+    // Behind the proxy, no skills session is created with another way out.
+    const confined = (sandbox: SessionSandbox) =>
+      opts.egress ? confinedSandbox(sandbox) : sandbox;
+    const registerSandbox = opts.registerSandbox && confined(opts.registerSandbox);
+    const egress = opts.egress?.containers;
     const containerImporter =
       opts.containerSchemaImporter ??
       (registerSandbox
@@ -448,6 +453,7 @@ export class SkillRunnerImpl implements SkillRunner {
             sandbox: registerSandbox,
             image: containerImage,
             depsCacheVolumeName,
+            egress,
           })
         : undefined);
     const cpythonChecks =
@@ -457,6 +463,7 @@ export class SkillRunnerImpl implements SkillRunner {
             sandbox: registerSandbox,
             image: containerImage,
             depsCacheVolumeName,
+            egress,
           })
         : undefined);
     const skillTests = registerSandbox
@@ -464,6 +471,7 @@ export class SkillRunnerImpl implements SkillRunner {
           sandbox: registerSandbox,
           image: containerImage,
           depsCacheVolumeName,
+          egress,
         })
       : undefined;
     const containerSchemas: DeployDeps["containerSchemas"] =
@@ -477,6 +485,7 @@ export class SkillRunnerImpl implements SkillRunner {
                 lockfile: source.lockfile,
                 resourceLimits: mapManifestResourceLimits(source.resources),
                 timeoutMs: wallClockSOf("container", source.resources) * 1000,
+                ...(source.grant && { grant: source.grant }),
                 ...(signal && { signal }),
               }),
           };
@@ -484,7 +493,7 @@ export class SkillRunnerImpl implements SkillRunner {
       image: containerImage,
       depsCacheVolumeName,
       sizing: opts.poolOptions,
-      egress: opts.egress?.containers,
+      egress,
     });
     this.#deploy = {
       store: opts.store,
@@ -495,6 +504,15 @@ export class SkillRunnerImpl implements SkillRunner {
         ...BUILD_CAPABILITIES,
         egressListener: (await opts.isEgressListening?.()) ?? false,
       }),
+      egress:
+        opts.egress && registerSandbox
+          ? {
+              runInTx: opts.runInTx,
+              store: opts.egress.registerSessions,
+              containers: opts.egress.containers,
+              listenerId: opts.egress.listenerId,
+            }
+          : undefined,
       cpythonChecks,
       releaseVersion: opts.releaseVersion,
       skillTests,
@@ -509,7 +527,11 @@ export class SkillRunnerImpl implements SkillRunner {
       lockfileCompiler:
         opts.lockfileCompiler ??
         (registerSandbox
-          ? makeSandboxLockfileCompiler({ sandbox: registerSandbox, image: containerImage })
+          ? makeSandboxLockfileCompiler({
+              sandbox: registerSandbox,
+              image: containerImage,
+              ...(egress && { egress }),
+            })
           : undefined),
       // The first occurrence of the manifest's `schedule` after the current
       // clock tick, in `userTimezone`.
@@ -523,7 +545,7 @@ export class SkillRunnerImpl implements SkillRunner {
       secretsStore: opts.secretsStore,
       userTimezone: opts.userTimezone,
       sourceCache,
-      sandbox: opts.sandbox,
+      sandbox: opts.sandbox && confined(opts.sandbox),
       warmPool: this.#warmPool,
       runtime: {
         pyodidePackageCacheDir: packageCacheDir,
@@ -532,7 +554,7 @@ export class SkillRunnerImpl implements SkillRunner {
         resolveWasmPackages,
         containerImage,
         depsCacheVolumeName,
-        containerEgress: opts.egress?.containers,
+        containerEgress: egress,
       },
       ctxHttp: opts.ctxHttp,
       egress: opts.egress,

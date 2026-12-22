@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
+  BRIDGE_LISTENS,
   type ExecScript,
   type SessionHarness,
   sessionHarness,
 } from "../../test/session-harness.js";
 import { isUuid } from "../../util/uuid.js";
-import { DEFAULT_DEPENDENCY_SESSION_LIMITS, RUNTIME_PYTHON } from "../deps.js";
+import { DEFAULT_DEPENDENCY_SESSION_LIMITS } from "../deps.js";
+import { RUNTIME_PYTHON } from "../protocol.js";
 import { makeSandboxCpythonChecks } from "./check-session.js";
+import { asTaskUser } from "./task-isolation.js";
 
 const VOLUME = "cogmo-skills-venvs";
 const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\n" };
@@ -22,8 +26,8 @@ const FINDINGS_REPLY = `${JSON.stringify({
   testRunner: true,
 })}\n`;
 /** The runtime interpreter, which `deps.test.ts` pins against the skills image. */
-const CHECK_RUNNER = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.check"];
-/** The populate script's command: `sh -c <script> populate <hash> <worker id>`. */
+const CHECK_RUNNER = asTaskUser([RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.check"]);
+/** The populate script's command: `sh -c <script> populate <hash> <session id>`. */
 const POPULATE = ["sh", "-c"];
 
 function checks(h: SessionHarness, depsCacheVolumeName: string | undefined) {
@@ -33,6 +37,14 @@ function checks(h: SessionHarness, depsCacheVolumeName: string | undefined) {
     depsCacheVolumeName,
   });
 }
+
+const INSTALL_GRANT = grantOf({
+  class: "verify_install",
+  registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+});
+/** An exec's, that runs uv through the proxy. */
+const PROXIED_UV = { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...INSTALL_GRANT.proxyEnv };
+const BRIDGE = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"];
 
 /** How long past its creation each recorded session expires. */
 function expiries(h: SessionHarness, createdBy: number): number[] {
@@ -65,7 +77,7 @@ describe("makeSandboxCpythonChecks", () => {
       image: "cogmo-skills:test",
       resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
     });
-    expect(spec).not.toHaveProperty("depsCacheVolume");
+    expect(spec).not.toHaveProperty("dependencyCache");
     expect(isUuid(expectDefined(spec, "spec").taskId)).toBe(true);
     // The tools' 120 s, and the 60 s margin before the reaper may take it.
     const [expiry] = expiries(h, before);
@@ -172,10 +184,9 @@ describe("makeSandboxCpythonChecks", () => {
     });
 
     expect(checked.isOk()).toBe(true);
-    const volume = { volumeName: VOLUME };
-    expect(h.specs.map((s) => [s.network, s.depsCacheVolume, s.resourceLimits])).toEqual([
-      ["bridge", volume, DEFAULT_DEPENDENCY_SESSION_LIMITS],
-      ["none", volume, DEFAULT_DEPENDENCY_SESSION_LIMITS],
+    expect(h.specs.map((s) => [s.network, s.dependencyCache, s.resourceLimits])).toEqual([
+      ["bridge", { volume: VOLUME, readOnly: false }, DEFAULT_DEPENDENCY_SESSION_LIMITS],
+      ["none", { volume: VOLUME, readOnly: true }, DEFAULT_DEPENDENCY_SESSION_LIMITS],
     ]);
     // The install's 180 s, then the tools' 120 s, each with the margin.
     const [install, check] = expiries(h, before);
@@ -195,9 +206,8 @@ describe("makeSandboxCpythonChecks", () => {
     expect(h.deleted).toBe(2);
   });
 
-  it("populates the venv in the check session itself, with network, where no volume is shared", async () => {
-    const h = sessionHarness({ exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
-    const before = Date.now();
+  it("cannot check a lockfile with no shared volume to install it on, creating no session", async () => {
+    const h = sessionHarness();
 
     const checked = await checks(h, undefined).check({
       body: BODY,
@@ -207,16 +217,11 @@ describe("makeSandboxCpythonChecks", () => {
       signal: undefined,
     });
 
-    expect(checked.isOk()).toBe(true);
-    expect(h.specs).toHaveLength(1);
-    expect(h.specs[0]).toMatchObject({ network: "bridge" });
-    expect(h.specs[0]).not.toHaveProperty("depsCacheVolume");
-    // The tools' 120 s plus the install's 180 s, and the margin.
-    const [expiry] = expiries(h, before);
-    expect(expiry).toBeGreaterThanOrEqual(360_000);
-    expect(expiry).toBeLessThan(361_000);
-    expect(h.execs.map((e) => e.cmd.slice(0, 2))).toEqual([POPULATE, CHECK_RUNNER.slice(0, 2)]);
-    expect(h.deleted).toBe(1);
+    expect(checked._unsafeUnwrapErr()).toEqual({
+      kind: "unavailable",
+      detail: "a skill's dependencies need the shared venv volume",
+    });
+    expect(h.specs).toEqual([]);
   });
 
   it.each([
@@ -269,24 +274,6 @@ describe("makeSandboxCpythonChecks", () => {
       detail: `the skill's dependencies did not install: ${stderr}`,
     });
     expect(h.specs).toHaveLength(1);
-  });
-
-  it("splits a check session's own populate the same way, running no tool after it", async () => {
-    const stderr =
-      "error: Failed to download `idna==3.10`\n  cause: Hash mismatch for `idna==3.10`";
-    const h = sessionHarness({ stderr, exitCode: 1 });
-
-    const checked = await checks(h, undefined).check({
-      body: BODY,
-      testBody: null,
-      dependencies: ["idna==3.10"],
-      lockfile: LOCKFILE,
-      signal: undefined,
-    });
-
-    expect(checked._unsafeUnwrapErr()).toEqual({ kind: "lockfile_invalid", detail: stderr });
-    expect(h.execs).toHaveLength(1);
-    expect(h.deleted).toBe(1);
   });
 
   it("reads an install whose exec fails in transport as a check that could not run", async () => {
@@ -399,8 +386,68 @@ describe("makeSandboxCpythonChecks", () => {
 
     expect(checked._unsafeUnwrapErr()).toEqual({
       kind: "unavailable",
-      detail: "install session did not start: register deadline",
+      detail: "the install did not finish: install session did not start: register deadline",
     });
     expect(h.specs).toEqual([]);
+  });
+
+  describe("behind the egress proxy", () => {
+    const proxied = (h: SessionHarness, depsCacheVolumeName: string | undefined) =>
+      makeSandboxCpythonChecks({
+        sandbox: h.sandbox,
+        image: "cogmo-skills:test",
+        depsCacheVolumeName,
+        egress: stubContainerEgress(),
+      }).check({
+        body: BODY,
+        testBody: null,
+        dependencies: ["idna==3.10"],
+        lockfile: LOCKFILE,
+        grant: INSTALL_GRANT,
+        signal: undefined,
+      });
+
+    it("gives no session a network, and the install alone the credential", async () => {
+      const h = sessionHarness(BRIDGE_LISTENS, { exitCode: 0 }, BRIDGE_LISTENS, {
+        stdout: FINDINGS_REPLY,
+        exitCode: 0,
+      });
+
+      expect((await proxied(h, VOLUME)).isOk()).toBe(true);
+      expect(h.specs).toEqual([
+        expect.objectContaining(EGRESS_SESSION),
+        expect.objectContaining(EGRESS_SESSION),
+      ]);
+      expect(h.execs.map((e) => e.cmd.slice(0, 4))).toEqual([
+        BRIDGE,
+        expect.arrayContaining(POPULATE),
+        BRIDGE,
+        CHECK_RUNNER.slice(0, 4),
+      ]);
+      expect(h.envs).toEqual([undefined, PROXIED_UV, undefined, undefined]);
+    });
+
+    it("masks the credential in what a failed install wrote", async () => {
+      const h = sessionHarness(BRIDGE_LISTENS, {
+        stderr: `error: proxy ${INSTALL_GRANT.proxyEnv.HTTPS_PROXY} refused`,
+        exitCode: 2,
+      });
+
+      expect((await proxied(h, VOLUME))._unsafeUnwrapErr()).toEqual({
+        kind: "unavailable",
+        detail: expect.stringContaining("http://metadata:[egress credential]@127.0.0.1:3128"),
+      });
+    });
+
+    it("runs nothing in a session whose bridge does not listen", async () => {
+      const h = sessionHarness({ bridge: { says: "", dies: Promise.resolve() } });
+
+      expect((await proxied(h, VOLUME))._unsafeUnwrapErr()).toEqual({
+        kind: "unavailable",
+        detail: expect.stringContaining("install session failed: the session's egress bridge"),
+      });
+      expect(h.execs).toHaveLength(1);
+      expect(h.deleted).toBe(1);
+    });
   });
 });

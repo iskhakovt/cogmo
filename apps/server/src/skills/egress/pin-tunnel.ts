@@ -22,7 +22,7 @@ const log = logger.child({ component: "skills.egress" });
 /**
  * `run`: a wasm-tier run, whose only client is `ctx.http`. `container_run`: a
  * container-tier run, whose own sockets have no other limit. `populate`: a
- * dependency install.
+ * dependency install, a run's or a register's.
  */
 export const EGRESS_LIMITS_KEYS = ["run", "container_run", "populate"] as const;
 export type EgressLimitsKey = (typeof EGRESS_LIMITS_KEYS)[number];

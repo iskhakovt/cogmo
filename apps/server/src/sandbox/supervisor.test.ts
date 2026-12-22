@@ -81,6 +81,7 @@ interface DockerMount {
 
 interface DockerCreateCallArgs {
   Image: string;
+  User?: string;
   HostConfig?: {
     Binds?: string[];
     Mounts?: DockerMount[];
@@ -93,6 +94,10 @@ interface DockerCreateCallArgs {
     SecurityOpt?: string[];
     CapAdd?: string[];
     CapDrop?: string[];
+    ReadonlyRootfs?: boolean;
+    Tmpfs?: Record<string, string>;
+    ShmSize?: number;
+    IpcMode?: string;
     // StorageOpt is Docker's per-container disk quota knob (only honored by
     // some storage drivers). Tracked here so a test can assert the supervisor
     // never sets it.
@@ -300,7 +305,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     {
       kind: "skills worker",
       spec: {
-        depsCacheVolume: { volumeName: "cogmo-skills-deps-cache" },
+        dependencyCache: { volume: "cogmo-skills-venvs", readOnly: true },
         network: "bridge",
         dockerSocket: false,
       },
@@ -342,6 +347,93 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     expect(hostConfig?.SecurityOpt).toEqual(["no-new-privileges"]);
     expect(hostConfig?.CapDrop).toEqual(["ALL"]);
     expect(hostConfig?.CapAdd).toBeUndefined();
+    expect(hostConfig?.ReadonlyRootfs).toBeUndefined();
+    expect(calls.create[0]?.User).toBeUndefined();
+  });
+
+  describe("a session with a read-only root", () => {
+    const READ_ONLY_SPEC = {
+      taskId: "019d0000-0000-7000-8000-0000000000da",
+      image: "alpine",
+      resourceLimits: RESOURCE_LIMITS,
+      expiresAt: new Date(Date.now() + 60_000),
+      network: "none",
+      dockerSocket: false,
+      user: { uid: 0, gid: 0, capabilities: ["SETUID", "KILL"] },
+      readOnlyRoot: {
+        tmpfs: [{ path: "/tmp", sizeBytes: 4096, uid: 0, mode: 0o1777 }],
+        execGroups: { path: "/run/cogmo-exec", sizeBytes: 8192, uid: 0, mode: 0o700 },
+        shmSizeBytes: 16384,
+      },
+    } satisfies SessionSpec;
+
+    async function clientOver(docker: DockerFacade): Promise<LocalDockerSandboxClient> {
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+      return LocalDockerSandboxClient.create({
+        volumeNameLock: new InMemoryVolumeNameLock(),
+        docker,
+        store,
+        runInTx: tx,
+        instanceId: inst.id,
+      });
+    }
+
+    it("is created with its mounts, its user and a private IPC namespace", async () => {
+      const { docker, calls } = fakeDocker({ dockerId: "docker-ro" });
+      await (await clientOver(docker)).create(READ_ONLY_SPEC);
+
+      const created = expectDefined(calls.create[0], "first create call");
+      expect(created.User).toBe("0:0");
+      expect(created.HostConfig).toMatchObject({
+        ReadonlyRootfs: true,
+        Tmpfs: {
+          "/tmp": "rw,exec,nosuid,nodev,size=4096,uid=0,mode=1777",
+          "/run/cogmo-exec": "rw,noexec,nosuid,nodev,size=8192,uid=0,mode=700",
+        },
+        ShmSize: 16384,
+        IpcMode: "private",
+        CapDrop: ["ALL"],
+        CapAdd: ["SETUID", "KILL"],
+        SecurityOpt: ["no-new-privileges"],
+      });
+    });
+
+    it("fails when the daemon refuses it, and tries nothing else", async () => {
+      const { docker } = fakeDocker({ dockerId: "docker-refused" });
+      const createContainer = vi.fn(async () => {
+        throw new Error("read-only root refused");
+      });
+      const sandbox = await clientOver({ ...docker, createContainer });
+      await expect(sandbox.create(READ_ONLY_SPEC)).rejects.toThrow("read-only root refused");
+      expect(createContainer).toHaveBeenCalledOnce();
+    });
+
+    it("records its execs' groups where no task can write, once found again too", async () => {
+      const { docker } = fakeDocker({ dockerId: "docker-groups" });
+      const commands: string[][] = [];
+      const container = {
+        ...docker.getContainer("docker-groups"),
+        id: "docker-groups",
+        inspect: vi.fn(async () => ({
+          State: { Status: "running" },
+          HostConfig: { Tmpfs: { "/run/cogmo-exec": "rw" } },
+        })),
+        exec: vi.fn(async ({ Cmd }: { Cmd?: string[] }) => {
+          commands.push(Cmd ?? []);
+          throw new Error("no exec");
+        }),
+      };
+      const sandbox = await clientOver({ ...docker, getContainer: () => container });
+      const created = await sandbox.create(READ_ONLY_SPEC);
+      const found = await sandbox.tryResumeByTaskId(READ_ONLY_SPEC.taskId);
+      const resumed = await sandbox.resume(created.state);
+      for (const session of [created, expectDefined(found, "the live session"), resumed]) {
+        await expect(session.exec(["true"])).rejects.toThrow("no exec");
+      }
+      expect(commands.map((cmd) => cmd[3])).toEqual(
+        Array(3).fill(expect.stringMatching(/^\/run\/cogmo-exec\/cogmo-exec-[0-9a-f-]+\.pid$/)),
+      );
+    });
   });
 
   it("caps the container's CPUs, memory and pids, and sets no disk quota", async () => {
@@ -378,36 +470,46 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     expect(create0.HostConfig?.StorageOpt).toBeUndefined();
   });
 
-  it("mounts depsCacheVolume at /skill-venvs when set", async () => {
-    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
-    const { docker, calls } = fakeDocker({ dockerId: "docker-vol" });
-    const { proxy } = fakeProxy();
-    const sandbox = await LocalDockerSandboxClient.create({
-      volumeNameLock: new InMemoryVolumeNameLock(),
-      docker,
-      store,
-      runInTx: tx,
-      instanceId: inst.id,
-      proxy,
-    });
-    await sandbox.create({
-      taskId: "019d0000-0000-7000-8000-0000000000d2",
-      image: "alpine",
-      resourceLimits: RESOURCE_LIMITS,
-      expiresAt: new Date(Date.now() + 60_000),
-      network: "bridge",
-      dockerSocket: false,
-      depsCacheVolume: { volumeName: "cogmo-skills-deps-cache" },
-    });
-    const withVolume = expectDefined(calls.create[0], "first create call");
-    expect(withVolume.HostConfig?.Mounts).toEqual(
-      expect.arrayContaining([
-        { Type: "volume", Source: "cogmo-skills-deps-cache", Target: "/skill-venvs" },
-      ]),
-    );
-  });
+  it.each([true, false])(
+    "mounts dependencyCache at /skill-venvs, read-only %s, labelling a volume it creates",
+    async (readOnly) => {
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+      const { docker, calls } = fakeDocker({ dockerId: "docker-vol" });
+      const { proxy } = fakeProxy();
+      const sandbox = await LocalDockerSandboxClient.create({
+        volumeNameLock: new InMemoryVolumeNameLock(),
+        docker,
+        store,
+        runInTx: tx,
+        instanceId: inst.id,
+        proxy,
+      });
+      await sandbox.create({
+        taskId: "019d0000-0000-7000-8000-0000000000d2",
+        image: "alpine",
+        resourceLimits: RESOURCE_LIMITS,
+        expiresAt: new Date(Date.now() + 60_000),
+        network: "bridge",
+        dockerSocket: false,
+        dependencyCache: { volume: "cogmo-skills-venvs", readOnly },
+      });
+      const withVolume = expectDefined(calls.create[0], "first create call");
+      expect(withVolume.HostConfig?.Mounts).toEqual([
+        expect.objectContaining({
+          Type: "volume",
+          Source: "cogmo-skills-venvs",
+          Target: "/skill-venvs",
+          ReadOnly: readOnly,
+          // No lineage label, which would have the reaper remove the volume.
+          VolumeOptions: expect.objectContaining({
+            Labels: { "cogmo.skills_venvs": "read-only" },
+          }),
+        }),
+      ]);
+    },
+  );
 
-  it("omits the /skill-venvs mount when depsCacheVolume is absent", async () => {
+  it("omits the /skill-venvs mount when dependencyCache is absent", async () => {
     const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-novol" });
     const { proxy } = fakeProxy();

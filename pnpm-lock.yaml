@@ -12,7 +12,7 @@ overrides:
   body-parser@>=2 <2.4.0: '>=2.4.0 <3'
   cross-spawn@>=7 <7.1.1: '>=7.1.1 <8'
   fast-uri@>=3 <3.1.6: '>=3.1.6 <4'
-  hono@>=4 <4.13.16: '>=4.13.16 <5'
+  hono@>=4 <4.13.26: '>=4.13.26 <5'
   get-uri>basic-ftp@<6.2.4: '>=6.2.4 <7'
   minimatch@>=11 <11.0.10: '>=11.0.10 <12'
   qs@>=6 <6.16.0: '>=6.16.0 <7'
@@ -1523,7 +1523,7 @@ packages:
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
     engines: {node: '>=20'}
     peerDependencies:
-      hono: '>=4.13.16 <5'
+      hono: '>=4.13.26 <5'
 
   '@httptoolkit/httpolyglot@3.1.0':
     resolution: {integrity: sha512-Y+1gebmcMZMjDepn2e+9TBM4D+t3jYYbOwbXL9/PKmJEcaN/sbpv/00skN9KLXs43+BQvHTZc+5J0AnC5+9qDg==}
@@ -5581,8 +5581,8 @@ packages:
   help-me@5.0.0:
     resolution: {integrity: sha512-7xgomUX6ADmcYzFik0HzAxh/73YlKR9bmFzf51CZwR+b6YtzU2m0u49hQCqV6SvlqIqsaxovfwdvbnsw3b/zpg==}
 
-  hono@4.13.22:
-    resolution: {integrity: sha512-wncKd5/40Pj8grx0RZ2fgNIicFEmVFwIHT5UFLTnphR8I6AQWFf9c2JoM6ZJ9g8y4pMzg3sNlCVNe0m2Yclg0Q==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   html-encoding-sniffer@7.0.0:
@@ -8281,9 +8281,9 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@hono/node-server@2.1.11(hono@4.13.22)':
+  '@hono/node-server@2.1.11(hono@4.13.27)':
     dependencies:
-      hono: 4.13.22
+      hono: 4.13.27
 
   '@httptoolkit/httpolyglot@3.1.0':
     dependencies:
@@ -8711,7 +8711,7 @@ snapshots:
 
   '@modelcontextprotocol/sdk@1.32.2(supports-color@8.1.1)(zod@4.6.7)':
     dependencies:
-      '@hono/node-server': 2.1.11(hono@4.13.22)
+      '@hono/node-server': 2.1.11(hono@4.13.27)
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
@@ -8721,7 +8721,7 @@ snapshots:
       eventsource-parser: 3.1.1
       express: 5.2.1(supports-color@8.1.1)
       express-rate-limit: 8.6.2(express@5.2.1(supports-color@8.1.1))(supports-color@8.1.1)
-      hono: 4.13.22
+      hono: 4.13.27
       jose: 6.2.8
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.1
@@ -12150,7 +12150,7 @@ snapshots:
 
   help-me@5.0.0: {}
 
-  hono@4.13.22: {}
+  hono@4.13.27: {}
 
   html-encoding-sniffer@7.0.0(@noble/hashes@2.5.0):
     dependencies:

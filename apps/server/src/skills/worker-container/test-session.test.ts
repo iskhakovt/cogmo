@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
+  BRIDGE_LISTENS,
   type ExecScript,
   type SessionHarness,
   sessionHarness,
 } from "../../test/session-harness.js";
-import { DEFAULT_DEPENDENCY_SESSION_LIMITS, RUNTIME_PYTHON } from "../deps.js";
+import { DEFAULT_DEPENDENCY_SESSION_LIMITS } from "../deps.js";
+import { RUNTIME_PYTHON } from "../protocol.js";
+import { asTaskUser, taskIsolation } from "./task-isolation.js";
 import { makeSandboxSkillTests } from "./test-session.js";
 
 const VOLUME = "cogmo-skills-venvs";
@@ -16,7 +20,11 @@ const FILES = {
   "test_skill.py": "def test_a():\n    pass\n",
 };
 /** The runtime interpreter, which `deps.test.ts` pins against the skills image. */
-const TEST_RUNNER = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.skill_tests"];
+const TEST_RUNNER = asTaskUser([RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.skill_tests"]);
+const CODE_GRANT = grantOf({
+  class: "verify_code",
+  registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+});
 const MIB = 1024 * 1024;
 
 function reply(value: object): ExecScript {
@@ -59,8 +67,9 @@ describe("makeSandboxSkillTests", () => {
       network: "none",
       image: "cogmo-skills:test",
       resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
+      ...taskIsolation(DEFAULT_DEPENDENCY_SESSION_LIMITS.memory_bytes),
     });
-    expect(spec).not.toHaveProperty("depsCacheVolume");
+    expect(spec).not.toHaveProperty("dependencyCache");
     // The suite's 60 s and the runner's 30 s, then the 60 s margin before the reaper may take it.
     const expiry = expectDefined(spec, "spec").expiresAt.getTime() - before;
     expect(expiry).toBeGreaterThanOrEqual(150_000);
@@ -102,8 +111,8 @@ describe("makeSandboxSkillTests", () => {
     const ran = await run(h, { files, lockfile: LOCKFILE });
 
     expect(ran.isOk()).toBe(true);
-    expect(h.specs.map((s) => [s.network, s.depsCacheVolume])).toEqual([
-      ["none", { volumeName: VOLUME }],
+    expect(h.specs.map((s) => [s.network, s.dependencyCache])).toEqual([
+      ["none", { volume: VOLUME, readOnly: true }],
     ]);
     expect(h.execs.map((e) => JSON.parse(e.stdin))).toEqual([
       { files, lockfileHash: LOCKFILE.hash },
@@ -224,5 +233,70 @@ describe("makeSandboxSkillTests", () => {
         signal: undefined,
       }),
     ).rejects.toThrow("a lockfile needs the shared venv volume");
+  });
+
+  it("runs behind the egress proxy with the code's credential, masked in what it quotes", async () => {
+    const url = CODE_GRANT.proxyEnv.HTTPS_PROXY ?? "";
+    const h = sessionHarness(
+      BRIDGE_LISTENS,
+      reply({
+        type: "test_findings",
+        findings: [{ line: 3, message: `test_a: AssertionError: ${url}` }],
+        count: 1,
+      }),
+    );
+    const proxied = makeSandboxSkillTests({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      egress: stubContainerEgress(),
+    });
+
+    const ran = await proxied.run({
+      files: FILES,
+      lockfile: null,
+      resourceLimits: {},
+      grant: CODE_GRANT,
+      signal: undefined,
+    });
+
+    expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
+    expect(h.envs).toEqual([undefined, CODE_GRANT.proxyEnv]);
+    expect(ran._unsafeUnwrapErr()).toEqual({
+      kind: "failed",
+      findings: [
+        {
+          line: 3,
+          message: "test_a: AssertionError: http://metadata:[egress credential]@127.0.0.1:3128",
+        },
+      ],
+    });
+  });
+
+  it("masks a credential the image's cut of a message ran through", async () => {
+    const password = new URL(CODE_GRANT.proxyEnv.HTTPS_PROXY ?? "").password;
+    const message = `test_a: ${"x".repeat(250)} ${password.slice(0, -1)}…`;
+    const h = sessionHarness(
+      BRIDGE_LISTENS,
+      reply({ type: "test_findings", findings: [{ line: 3, message }], count: 1 }),
+    );
+
+    const ran = await makeSandboxSkillTests({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      egress: stubContainerEgress(),
+    }).run({
+      files: FILES,
+      lockfile: null,
+      resourceLimits: {},
+      grant: CODE_GRANT,
+      signal: undefined,
+    });
+
+    expect(ran._unsafeUnwrapErr()).toEqual({
+      kind: "failed",
+      findings: [{ line: 3, message: `test_a: ${"x".repeat(250)} [egress credential]…` }],
+    });
   });
 });

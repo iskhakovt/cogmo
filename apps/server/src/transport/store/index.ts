@@ -50,6 +50,11 @@ export interface Session {
   receive: ChannelSessionReceive;
 }
 
+/** An address's active session, with when it was opened. */
+export interface ActiveSession extends Session {
+  openedAt: Date;
+}
+
 export type CloseSessionOutcome =
   { kind: "closed" } | { kind: "stale"; status: ChannelSessionStatus } | { kind: "not_found" };
 
@@ -201,7 +206,7 @@ export interface TransportStore
     tx: Transaction,
     channelId: string,
     platformAddress: string,
-  ): Promise<Session | undefined>;
+  ): Promise<ActiveSession | undefined>;
 
   /**
    * The `close` transition: `active → closed`, conditional on the row still
@@ -724,7 +729,7 @@ export class DrizzleTransportStore implements TransportStore {
     tx: Transaction,
     channelId: string,
     platformAddress: string,
-  ): Promise<Session | undefined> {
+  ): Promise<ActiveSession | undefined> {
     const rows = await tx
       .select({
         id: channelSessions.id,
@@ -733,6 +738,7 @@ export class DrizzleTransportStore implements TransportStore {
         conversationId: channelSessions.conversationId,
         status: channelSessions.status,
         receive: channelSessions.receive,
+        openedAt: channelSessions.createdAt,
       })
       .from(channelSessions)
       .where(

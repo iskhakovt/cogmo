@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
-import type { EgressRun } from "../store/egress.js";
+import type { EgressRegisterSession, EgressRun } from "../store/egress.js";
 import { admitEgress } from "./admission.js";
 import type { EgressSubject } from "./credential.js";
 import type { SkillEgressPolicy } from "./load-skill-egress.js";
@@ -15,11 +15,14 @@ const container = { allow: ["api.test"], tier: "container" } as const;
 function admit(
   run: EgressRun,
   loadPolicy = vi.fn(async (): Promise<SkillEgressPolicy> => container),
+  session: EgressRegisterSession = { kind: "missing" },
 ) {
   const getEgressRun = vi.fn(async () => run);
-  const deps = { runInTx, store: { getEgressRun }, loadPolicy };
+  const getEgressRegisterSession = vi.fn(async (): Promise<EgressRegisterSession> => session);
+  const deps = { runInTx, store: { getEgressRun, getEgressRegisterSession }, loadPolicy };
   return {
     getEgressRun,
+    getEgressRegisterSession,
     loadPolicy,
     once: (as: EgressSubject = subject) => admitEgress(deps, as),
   };
@@ -83,5 +86,53 @@ describe("admitEgress", () => {
     );
 
     await expect(once()).rejects.toThrow();
+  });
+});
+
+describe("admitEgress, for a register's session", () => {
+  const install = { class: "verify_install", registerSessionId: RUN_ID } as const;
+  const code = { class: "verify_code", registerSessionId: RUN_ID } as const;
+  const session: EgressRegisterSession = { kind: "admitted", skillName: "s", tipSha: "tip" };
+  const register = (stands: EgressRegisterSession) => admit({ kind: "missing" }, undefined, stands);
+
+  it("forwards an install to the package index alone, under a populate's limits", async () => {
+    const { once, getEgressRun, getEgressRegisterSession, loadPolicy } = register(session);
+
+    expect(await once(install)).toEqual({
+      kind: "admitted",
+      subject: install,
+      allow: ["pypi.org:443", "files.pythonhosted.org:443"],
+      limits: "populate",
+      shadow: false,
+    });
+    expect(getEgressRegisterSession).toHaveBeenCalledWith(expect.anything(), {
+      phase: "register_install",
+      registerSessionId: RUN_ID,
+    });
+    expect(getEgressRun).not.toHaveBeenCalled();
+    expect(loadPolicy).not.toHaveBeenCalled();
+  });
+
+  it("only shadows the skill's code, at the hosts of its manifest at the tip", async () => {
+    const { once, getEgressRegisterSession, loadPolicy } = register(session);
+
+    expect(await once(code)).toEqual({ kind: "shadow_only", subject: code, allow: ["api.test"] });
+    expect(getEgressRegisterSession).toHaveBeenCalledWith(expect.anything(), {
+      phase: "register_code",
+      registerSessionId: RUN_ID,
+    });
+    expect(loadPolicy).toHaveBeenCalledWith("s", "tip");
+  });
+
+  it("reads the session again for every request", async () => {
+    const { once, getEgressRegisterSession } = register(session);
+    await once(install);
+    getEgressRegisterSession.mockResolvedValue({ kind: "not_admitted" });
+
+    expect(await once(install)).toEqual({ kind: "revoked", subject: install });
+  });
+
+  it("treats a session that does not exist as no credential", async () => {
+    expect(await register({ kind: "missing" }).once(code)).toEqual({ kind: "missing" });
   });
 });

@@ -18,7 +18,14 @@ import { SkillSuppressionSchema } from "./types.js";
  * `images/skills/src/cogmo_skills_runtime/supervisor.py` on a protocol
  * change, and when the host comes to run something new in the image.
  */
-export const SUPERVISOR_PROTOCOL_VERSION = 9;
+export const SUPERVISOR_PROTOCOL_VERSION = 10;
+
+/**
+ * The skills image's runtime interpreter, named by path so that it doesn't
+ * depend on an exec's `PATH`: the base image's `python3` has no
+ * `cogmo_skills_runtime`.
+ */
+export const RUNTIME_PYTHON = "/opt/cogmo-skills/.venv/bin/python3";
 
 /**
  * The loopback port the egress bridge listens on inside a skills session,
@@ -87,7 +94,7 @@ export const TaskInvokeSchema = z.object({
    * ABI -- the task process + populate script (same image, same runtime)
    * agree by construction.
    *
-   * Populated by the host via `ensureVenvPopulated` (see deps.ts) when the
+   * Set by the host once the venv is there (`isVenvReady`, deps.ts), when the
    * skill declares dependencies. Absent for skills with empty
    * `dependencies` — the task runs against the stdlib and the runtime's
    * pydantic.

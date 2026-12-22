@@ -2,6 +2,7 @@ import { err, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { ResourceLimits } from "../../sandbox/index.js";
 import { DEFAULT_DEPENDENCY_SESSION_LIMITS, type LockfileSnapshot } from "../deps.js";
+import type { EgressGrant } from "../egress/container-egress.js";
 import { SchemaImportReplySchema } from "../protocol.js";
 import {
   type ImportedSchemas,
@@ -25,6 +26,8 @@ export interface ContainerSchemaImporter {
     resourceLimits: Partial<ResourceLimits>;
     /** The import's budget: the run's wall clock. */
     timeoutMs: number;
+    /** The import's way out, in its exec's own environment. */
+    grant?: EgressGrant;
     signal?: AbortSignal;
   }): Promise<Result<ImportedSchemas, SchemaImportError>>;
 }
@@ -55,17 +58,14 @@ export function makeSandboxSchemaImporter(
         opts,
         {
           name: "schema-import",
-          network: "none",
-          depsCacheVolume:
-            lockfile === null || opts.depsCacheVolumeName === undefined
-              ? undefined
-              : { volumeName: opts.depsCacheVolumeName },
+          kind: "skill_code",
+          venvsVolume: lockfile === null ? undefined : opts.depsCacheVolumeName,
           resourceLimits: { ...DEFAULT_DEPENDENCY_SESSION_LIMITS, ...params.resourceLimits },
           budgetMs: params.timeoutMs,
         },
         signal,
         unavailable,
-        async (session) => {
+        async (session, { signal: running }) => {
           const imported = await execForReply(session, {
             argv: [
               "python3",
@@ -77,7 +77,8 @@ export function makeSandboxSchemaImporter(
             stdin: params.body,
             schema: SchemaImportReplySchema,
             timeoutMs: params.timeoutMs,
-            signal,
+            grant: params.grant,
+            signal: running,
             label: "the import",
           });
           // A reply past its cap is the skill's: module code printed it.
