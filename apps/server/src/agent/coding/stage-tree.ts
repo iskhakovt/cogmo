@@ -10,7 +10,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
-import { ABORTED, type Aborted } from "./aborted.js";
+import type { Aborted } from "./aborted.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import { commitWorktree } from "./commit-push.js";
 import {
@@ -38,13 +38,22 @@ const CHECKOUT_TOTAL_MS = 5 * 60 * 1000;
 /**
  * Copies the paths git ignores from the worktree to `$1`, a wholly ignored
  * directory as one. A path git ignores is in no commit, so nothing checked out
- * is overwritten.
+ * is overwritten. `--no-empty-directory` lists a directory whose contents alone
+ * are ignored once; without it git lists the contents too, and their second
+ * copy fails on a hardlinked or read-only file.
  */
 const COPY_IGNORED = [
   "set -o pipefail",
-  "git -c core.fsmonitor=false ls-files -z --others --ignored --exclude-standard --directory" +
+  "git -c core.fsmonitor=false ls-files -z --others --ignored --exclude-standard --directory --no-empty-directory" +
     ' | xargs -0 -r cp -a --reflink=auto --parents -t "$1" --',
 ].join("; ");
+
+/**
+ * The checkout reads no git config but its own: a filter the worktree
+ * configured ran in this container and could have written the user's or the
+ * system's, and one there would change the files the suite reads.
+ */
+const NO_AMBIENT_CONFIG = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as const;
 
 export interface StageWorktreeParams {
   container: Pick<SandboxSession, "execStreaming">;
@@ -54,6 +63,8 @@ export interface StageWorktreeParams {
   treeDir: string;
   taskId: string;
   branch: string;
+  /** What the checkout's `origin/HEAD` names. */
+  defaultBranch: string;
   /** The checkout's `origin`, for a suite that reads it. */
   remoteUrl: string;
   signal: AbortSignal;
@@ -65,11 +76,8 @@ export type StageWorktreeResult =
 /** Commits the worktree and checks the commit out into `treeDir`. */
 export async function stageWorktree(params: StageWorktreeParams): Promise<StageWorktreeResult> {
   const { container, worktreeDir, treeDir, signal } = params;
-  // The callback `commitWorktree` runs git through can only return a capture,
-  // so an abort leaves it as a throw, caught here.
-  const aborted = new Error("staging aborted");
-  const inWorktree = async (args: ReadonlyArray<string>): Promise<ExecCapture> => {
-    const run = await runSignalledGit(
+  const inWorktree = (args: ReadonlyArray<string>) =>
+    runSignalledGit(
       container,
       [...HARDENED_CONFIG_FLAGS, ...args],
       {
@@ -80,22 +88,19 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
       },
       signal,
     );
-    if (run.isErr()) throw aborted;
-    return run.value;
-  };
-  let committed: Awaited<ReturnType<typeof commitWorktree>>;
-  try {
-    committed = await commitWorktree(inWorktree, {
-      authorName: "Cogmo (staged)",
-      message: `staged: ${params.taskId}`,
-    });
-  } catch (e) {
-    if (e === aborted) return ABORTED;
-    throw e;
-  }
+  const committed = await commitWorktree(inWorktree, {
+    authorName: "Cogmo (staged)",
+    message: `staged: ${params.taskId}`,
+  });
   if (committed.isErr()) {
-    const { stage, output } = committed.error;
-    return { kind: "failed", output: `git ${stage} failed\n\n${output}` };
+    return match(committed.error)
+      .returnType<StageWorktreeResult>()
+      .with({ kind: "aborted" }, (aborted) => aborted)
+      .with({ kind: "failed" }, ({ stage, output }) => ({
+        kind: "failed",
+        output: `git ${stage} failed\n\n${output}`,
+      }))
+      .exhaustive();
   }
   const { sha } = committed.value;
 
@@ -104,7 +109,7 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
       container,
       [...HARDENED_CONFIG_FLAGS, ...args],
       // A checkout prints nothing while it writes, so only the total caps it.
-      { workingDir: treeDir, env: {}, timeoutMs, idleTimeoutMs: timeoutMs },
+      { workingDir: treeDir, env: NO_AMBIENT_CONFIG, timeoutMs, idleTimeoutMs: timeoutMs },
       signal,
     );
   const steps: ReadonlyArray<() => Promise<Result<ExecCapture, Aborted>>> = [
@@ -122,7 +127,7 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
         },
         signal,
       ),
-    () => inTree(["init", "--quiet"], GIT_LOCAL_TOTAL_MS),
+    () => inTree(["init", "--quiet", `--initial-branch=${params.branch}`], GIT_LOCAL_TOTAL_MS),
     () => inTree(["remote", "add", "origin", params.remoteUrl], GIT_LOCAL_TOTAL_MS),
     () =>
       inTree(
@@ -130,12 +135,23 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
           "fetch",
           "--quiet",
           "--no-recurse-submodules",
+          // Without it a shallow worktree's refs are refused, at exit 0.
+          "--update-shallow",
           worktreeDir,
           "+HEAD:refs/cogmo/staged",
+          // Every branch the author's clone has, bar the one checked out below.
+          "+refs/heads/*:refs/heads/*",
+          `^refs/heads/${params.branch}`,
           "+refs/remotes/origin/*:refs/remotes/origin/*",
+          "^refs/remotes/origin/HEAD",
           "+refs/tags/*:refs/tags/*",
         ],
         CHECKOUT_TOTAL_MS,
+      ),
+    () =>
+      inTree(
+        ["symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${params.defaultBranch}`],
+        GIT_LOCAL_TOTAL_MS,
       ),
     () => inTree(["checkout", "--quiet", "-B", params.branch, sha], CHECKOUT_TOTAL_MS),
     () =>
@@ -191,6 +207,7 @@ export async function stageTree(
         treeDir: STAGED_TREE_DIR,
         taskId: args.taskId,
         branch: assignment.branch,
+        defaultBranch: repo.defaultBranch,
         remoteUrl: repo.remoteUrl,
         signal,
       });

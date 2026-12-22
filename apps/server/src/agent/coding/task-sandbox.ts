@@ -208,6 +208,12 @@ export const CONTAINER_NOT_LIVE = {
   detail: "the run's container is gone, or another process instance started it",
 } as const;
 
+/** A verify run of the old order, one container for the task's code and the push, open across the upgrade. */
+export const SINGLE_VERIFY_CONTAINER_REFUSED = {
+  reason: "sandbox_not_released",
+  detail: "Cogmo was upgraded while the task was being verified",
+} as const;
+
 /**
  * The `releaseTaskSandbox` activity: remove every container labelled with the
  * task, and report whether none is left. Once removal is confirmed it writes

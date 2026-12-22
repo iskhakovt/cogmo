@@ -1,52 +1,23 @@
 /**
- * Commit-and-push runner — slice 4.0f.
- *
- * Runs entirely inside the task container via `container.exec`. The host
- * orchestrator never touches the worktree directly; that keeps the
- * filesystem boundary clean (the container's isolation) and lets the same
- * code work regardless of where the task is executing.
- *
- * Steps:
- *   1. `git status --porcelain` — if empty, skip the commit (idempotent
- *      retry path: a prior run already committed, we just need to push).
- *   2. `git -c gpg.format=ssh -c user.signingkey=<path> -c user.email=...
- *       -c user.name="..." commit -S -m <message>`. Per-invocation `-c`
- *      flags keep the config scoped — no global state in the container.
- *   3. `git push origin <branch>`. PAT auth comes via `GIT_ASKPASS`
- *      (slice 4.0d's per-task helper); `GIT_TERMINAL_PROMPT=0` ensures
- *      missing auth fails fast instead of hanging on a TTY prompt.
- *
- * Every invocation additionally carries
- * `NO_BACKGROUND_MAINTENANCE_FLAGS`: steps 2 and 3 are the two commands
- * that spawn a detached `git maintenance run --auto`, and `worktreeDir` is
- * the host working tree that teardown deletes once the task settles.
- *
- * Discriminates outcomes so the orchestrator can render the right
- * Telegram message and persist the right `failure_reason`. `branch_conflict`
- * is rare (UUIDv7-prefix collision on `cogmo/<idShort>`) but worth its own
- * code so the operator sees a clear message instead of generic git output.
+ * The commits Cogmo makes of what a task left in its worktree, inside the
+ * task's containers: the staged commit a verify run checks, and teardown's
+ * salvage, committed with no credential in the container and pushed from a
+ * second one to the task's WIP ref.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import type { SandboxSession } from "../../sandbox/index.js";
 import type { GitHubIdentity } from "../../secrets/github.js";
-import type { Aborted } from "./aborted.js";
 import {
   combine,
   type ExecCapture,
   GIT_IDLE_MS,
   GIT_LOCAL_TOTAL_MS,
   GIT_PUSH_TOTAL_MS,
-  type GitExecOptions,
   HARDENED_CONFIG_FLAGS,
   HARDENED_UPLOAD_PACK,
-  looksLikeAuthFailure,
-  looksLikeBranchConflict,
   runGit,
-  runSignalledGit,
 } from "./container-git.js";
-
-const REMOTE = "origin";
 
 /**
  * Compose a `git commit` author from a `GitHubIdentity`. The email maps
@@ -62,153 +33,19 @@ export function commitAuthorFor(identity: GitHubIdentity): { name: string; email
   };
 }
 
-export interface CommitAndPushParams {
-  container: Pick<SandboxSession, "execStreaming">;
-  /** Working directory inside the container — typically `/workspace`. */
-  worktreeDir: string;
-  /** Local branch the commit lands on, e.g. `cogmo/<idShort>`. */
-  branch: string;
-  /** Commit message — typically `task.goal` truncated. */
-  commitMessage: string;
-  /** In-container path to the SSH signing key (slice 4.0d askpass output). */
-  signingKeyPath: string;
-  /** Env vars from `provisionAskpass(...)` (`GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`). */
-  askpassEnv: Readonly<Record<string, string>>;
-  /** Author identity for the commit. */
-  author: { name: string; email: string };
-  /**
-   * Aborting it stops the git command running and starts no further one.
-   * Omitted = every command runs to its exit or its exec deadlines.
-   */
-  signal?: AbortSignal;
-}
-
-export type CommitAndPushResult =
-  | { kind: "pushed"; commitSha: string; output: string }
-  | { kind: "nothing_to_commit"; output: string }
-  | { kind: "branch_conflict"; output: string }
-  | { kind: "auth_failed"; output: string }
-  | { kind: "failed"; output: string }
-  /** `signal` aborted: a commit already made stays, and a push may have landed. */
-  | Aborted;
-
-export async function runCommitAndPush(params: CommitAndPushParams): Promise<CommitAndPushResult> {
-  const { container, worktreeDir, branch, commitMessage, signingKeyPath, askpassEnv, author } =
-    params;
-  const git = (args: ReadonlyArray<string>, opts: GitExecOptions) =>
-    runSignalledGit(container, args, opts, params.signal);
-  // 1. Working-tree status. Empty stdout = clean tree.
-  const statusRun = await git(["status", "--porcelain"], {
-    workingDir: worktreeDir,
-    env: askpassEnv,
-    timeoutMs: GIT_LOCAL_TOTAL_MS,
-    idleTimeoutMs: GIT_IDLE_MS,
-  });
-  if (statusRun.isErr()) return statusRun.error;
-  const status = statusRun.value;
-  if (status.exitCode !== 0) {
-    return { kind: "failed", output: combine(status) };
-  }
-
-  let committed = false;
-  if (status.stdout.trim() !== "") {
-    // 2. Commit with SSH signing. Stage everything that's tracked or in
-    // the worktree — Cogmo doesn't (yet) gate which files Claude
-    // modifies, and the verify step that just passed implicitly approved
-    // the full diff.
-    const addRun = await git(["add", "-A"], {
-      workingDir: worktreeDir,
-      env: askpassEnv,
-      timeoutMs: GIT_LOCAL_TOTAL_MS,
-      idleTimeoutMs: GIT_IDLE_MS,
-    });
-    if (addRun.isErr()) return addRun.error;
-    const addResult = addRun.value;
-    if (addResult.exitCode !== 0) {
-      return { kind: "failed", output: combine(addResult) };
-    }
-
-    const commitRun = await git(
-      [
-        "-c",
-        `user.email=${author.email}`,
-        "-c",
-        `user.name=${author.name}`,
-        "-c",
-        "gpg.format=ssh",
-        "-c",
-        `user.signingkey=${signingKeyPath}`,
-        "commit",
-        "-S",
-        "-m",
-        commitMessage,
-      ],
-      {
-        workingDir: worktreeDir,
-        env: askpassEnv,
-        timeoutMs: GIT_LOCAL_TOTAL_MS,
-        idleTimeoutMs: GIT_IDLE_MS,
-      },
-    );
-    if (commitRun.isErr()) return commitRun.error;
-    const commitResult = commitRun.value;
-    if (commitResult.exitCode !== 0) {
-      // `git commit` exits 1 when there's nothing to commit — but we
-      // already filtered that case via `status --porcelain`. A non-zero
-      // here is something else (sign failure, signing-key permission,
-      // pre-commit hook from inside the repo).
-      return { kind: "failed", output: combine(commitResult) };
-    }
-    committed = true;
-  }
-
-  // 3. Push. Even when nothing was committed locally, push is still safe
-  // (a prior run might have committed but failed to push; idempotent
-  // retry should converge).
-  const pushRun = await git(["push", REMOTE, branch], {
-    workingDir: worktreeDir,
-    env: askpassEnv,
-    timeoutMs: GIT_PUSH_TOTAL_MS,
-    idleTimeoutMs: GIT_IDLE_MS,
-  });
-  if (pushRun.isErr()) return pushRun.error;
-  const pushResult = pushRun.value;
-  const pushOutput = combine(pushResult);
-  if (pushResult.exitCode !== 0) {
-    if (looksLikeAuthFailure(pushOutput)) {
-      return { kind: "auth_failed", output: pushOutput };
-    }
-    if (looksLikeBranchConflict(pushOutput)) {
-      return { kind: "branch_conflict", output: pushOutput };
-    }
-    return { kind: "failed", output: pushOutput };
-  }
-
-  if (!committed) {
-    return { kind: "nothing_to_commit", output: pushOutput };
-  }
-
-  // Capture the pushed SHA so the orchestrator (4.0g) can record it on
-  // the PR row. `rev-parse HEAD` is cheap; failing here doesn't unwind
-  // the push but does mean we record the kind=pushed without a SHA.
-  const shaRun = await git(["rev-parse", "HEAD"], {
-    workingDir: worktreeDir,
-    env: askpassEnv,
-    timeoutMs: GIT_LOCAL_TOTAL_MS,
-    idleTimeoutMs: GIT_IDLE_MS,
-  });
-  if (shaRun.isErr()) return shaRun.error;
-  const sha = shaRun.value;
-  const commitSha = sha.exitCode === 0 ? sha.stdout.trim() : "";
-  return { kind: "pushed", commitSha, output: pushOutput };
-}
-
 /** The salvage command that exited non-zero, or the fetched HEAD that moved. */
 type WipSalvageStage =
   "status" | "add" | "commit" | "rev-parse" | "rev-list" | "init" | "fetch" | "push";
 
-/** One git command in the worktree, however the caller bounds it. */
-type WorktreeGit = (args: ReadonlyArray<string>) => Promise<ExecCapture>;
+/** One git command in the worktree, however the caller bounds it; `E` is what stops it. */
+type WorktreeGit<E> = (args: ReadonlyArray<string>) => Promise<Result<ExecCapture, E>>;
+
+/** The command that exited non-zero, with its output. */
+export interface CommitFailed {
+  kind: "failed";
+  stage: WipSalvageStage;
+  output: string;
+}
 
 /** What HEAD names once the worktree holds no uncommitted change. */
 export interface CommittedWorktree {
@@ -218,21 +55,30 @@ export interface CommittedWorktree {
 
 /**
  * Commits whatever the worktree holds, unsigned under a fixed author, with
- * `--no-verify` so a hook cannot block it. A clean tree keeps its HEAD. `git`
+ * `--no-verify` so a hook cannot block it. A clean tree keeps its HEAD; the
+ * status asks for untracked files whatever the tree's config says of them. `git`
  * must carry {@link HARDENED_CONFIG_FLAGS}, and its container no credential:
  * the tree's own filters run.
  */
-export async function commitWorktree(
-  git: WorktreeGit,
+export async function commitWorktree<E>(
+  git: WorktreeGit<E>,
   commit: { authorName: string; message: string },
-): Promise<Result<CommittedWorktree, { stage: WipSalvageStage; output: string }>> {
-  const failed = (stage: WipSalvageStage, run: ExecCapture) => err({ stage, output: combine(run) });
-  const status = await git(["status", "--porcelain"]);
-  if (status.exitCode !== 0) return failed("status", status);
-  if (status.stdout.trim() !== "") {
-    const add = await git(["add", "-A"]);
-    if (add.exitCode !== 0) return failed("add", add);
-    const committed = await git([
+): Promise<Result<CommittedWorktree, CommitFailed | E>> {
+  const run = async (
+    stage: WipSalvageStage,
+    args: ReadonlyArray<string>,
+  ): Promise<Result<string, CommitFailed | E>> =>
+    (await git(args)).andThen((capture) =>
+      capture.exitCode === 0
+        ? ok(capture.stdout.trim())
+        : err({ kind: "failed" as const, stage, output: combine(capture) }),
+    );
+  const status = await run("status", ["status", "--porcelain", "--untracked-files=normal"]);
+  if (status.isErr()) return err(status.error);
+  if (status.value !== "") {
+    const add = await run("add", ["add", "-A"]);
+    if (add.isErr()) return err(add.error);
+    const committed = await run("commit", [
       "-c",
       "commit.gpgsign=false",
       "-c",
@@ -245,12 +91,15 @@ export async function commitWorktree(
       "-m",
       commit.message,
     ]);
-    if (committed.exitCode !== 0) return failed("commit", committed);
+    if (committed.isErr()) return err(committed.error);
   }
-  const head = await git(["rev-parse", "HEAD", "HEAD^{tree}"]);
-  const [sha = "", treeSha = ""] = head.stdout.trim().split("\n");
-  if (head.exitCode !== 0 || treeSha === "") return failed("rev-parse", head);
-  return ok({ sha, treeSha });
+  const head = await run("rev-parse", ["rev-parse", "HEAD", "HEAD^{tree}"]);
+  return head.andThen((shas) => {
+    const [sha = "", treeSha = ""] = shas.split("\n");
+    return treeSha === ""
+      ? err({ kind: "failed" as const, stage: "rev-parse" as const, output: shas })
+      : ok({ sha, treeSha });
+  });
 }
 
 export interface WipCommitParams {
@@ -271,7 +120,7 @@ export type WipCommitResult =
   | { kind: "clean" }
   /** HEAD — the WIP commit, or unpushed commits — has to reach the remote. */
   | { kind: "needs_push"; sha: string }
-  | { kind: "failed"; stage: WipSalvageStage; output: string };
+  | CommitFailed;
 
 /**
  * The salvage's first stage, run with no credential in the container: commit
@@ -294,11 +143,11 @@ export async function runWipCommit(params: WipCommitParams): Promise<WipCommitRe
       idleTimeoutMs: GIT_IDLE_MS,
     });
 
-  const committed = await commitWorktree(local, {
+  const committed = await commitWorktree<never>(async (args) => ok(await local(args)), {
     authorName: "Cogmo (WIP)",
     message: `wip: ${taskId}`,
   });
-  if (committed.isErr()) return { kind: "failed", ...committed.error };
+  if (committed.isErr()) return committed.error;
   const { sha, treeSha } = committed.value;
   if (treeSha === params.publishedTreeSha) return { kind: "clean" };
   // Commits on HEAD that no remote-tracking ref holds. Zero for a plan that
@@ -367,6 +216,7 @@ export async function runWipPush(params: WipPushParams): Promise<WipPushResult> 
       "--no-tags",
       "--no-write-fetch-head",
       "--no-recurse-submodules",
+      "--update-shallow",
       `--upload-pack=${HARDENED_UPLOAD_PACK}`,
       worktreeDir,
       `+HEAD:${wipRef}`,

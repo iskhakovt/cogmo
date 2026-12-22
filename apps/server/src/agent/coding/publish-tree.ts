@@ -99,7 +99,11 @@ export async function publishStaged(params: PublishStagedParams): Promise<Publis
   const { stagedSha, remoteUrl, worktreeDir } = params;
   const scratch = (
     args: ReadonlyArray<string>,
-    opts: { env?: Readonly<Record<string, string>>; timeoutMs?: number } = {},
+    opts: {
+      env?: Readonly<Record<string, string>>;
+      timeoutMs?: number;
+      idleTimeoutMs?: number;
+    } = {},
   ) =>
     runSignalledGit(
       params.container,
@@ -108,7 +112,7 @@ export async function publishStaged(params: PublishStagedParams): Promise<Publis
         workingDir: "/",
         env: opts.env ?? {},
         timeoutMs: opts.timeoutMs ?? GIT_LOCAL_TOTAL_MS,
-        idleTimeoutMs: GIT_IDLE_MS,
+        idleTimeoutMs: opts.idleTimeoutMs ?? GIT_IDLE_MS,
       },
       params.signal,
     );
@@ -130,11 +134,18 @@ export async function publishStaged(params: PublishStagedParams): Promise<Publis
         "--no-tags",
         "--no-write-fetch-head",
         "--no-recurse-submodules",
+        // Without it a shallow worktree's refs are refused, at exit 0.
+        "--update-shallow",
         `--upload-pack=${HARDENED_UPLOAD_PACK}`,
         worktreeDir,
         refspec,
       ],
-      { env: { GIT_NO_LAZY_FETCH: "1" }, timeoutMs: GIT_PUSH_TOTAL_MS },
+      // A local fetch prints nothing until it ends, so only the total caps it.
+      {
+        env: { GIT_NO_LAZY_FETCH: "1" },
+        timeoutMs: GIT_PUSH_TOTAL_MS,
+        idleTimeoutMs: GIT_PUSH_TOTAL_MS,
+      },
     );
   const remoteFailure = (output: string): Failed =>
     looksLikeAuthFailure(output) ? { kind: "auth_failed", output } : { kind: "failed", output };

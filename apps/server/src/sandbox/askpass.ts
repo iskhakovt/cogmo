@@ -19,8 +19,8 @@
  *   GIT_ASKPASS=/tmp/cogmo-askpass/helper
  *   GIT_TERMINAL_PROMPT=0
  *
- * Commit signing is configured per-invocation by `commitAndPush`
- * (slice 4.0f) via `git -c gpg.format=ssh -c user.signingkey=/tmp/cogmo-askpass/signing-key`,
+ * Commit signing is configured per-invocation by `publishTree`
+ * via `git -c gpg.format=ssh -c user.signingkey=/tmp/cogmo-askpass/signing-key`,
  * not via env — git's signing path doesn't read env, only config.
  *
  * Lifecycle: `provisionAskpass` writes the directory, `cleanupAskpass`

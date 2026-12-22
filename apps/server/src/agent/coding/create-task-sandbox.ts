@@ -40,6 +40,7 @@ import {
   buildWorktreeSpec,
   loadSandboxEnv,
   type SandboxAuthDeps,
+  SINGLE_VERIFY_CONTAINER_REFUSED,
   taskImage,
   taskSessionSpec,
   type VerifySession,
@@ -72,11 +73,6 @@ export interface CreateTaskSandboxArgs extends RunOwner {
 const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
   reason: "sandbox_not_released",
   detail: "the task's previous container could not be removed",
-};
-
-const SINGLE_VERIFY_CONTAINER_REFUSED: TaskFailure = {
-  reason: "sandbox_not_released",
-  detail: "Cogmo was upgraded while the task was being verified",
 };
 
 type CreateTaskSandboxUseCaseDeps = CreateTaskSandboxDeps & {

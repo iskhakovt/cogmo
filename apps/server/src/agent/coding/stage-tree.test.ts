@@ -2,9 +2,11 @@ import { execFile } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -60,6 +62,7 @@ describe("stageWorktree", () => {
       treeDir: "/cogmo-verify/tree",
       taskId: "t",
       branch: "cogmo/t",
+      defaultBranch: "main",
       remoteUrl: REMOTE_URL,
       signal,
     });
@@ -100,6 +103,45 @@ describe("stageWorktree", () => {
     expect(await git("-C", tree, "rev-parse", "origin/main", "v1")).toBe(`${head}\n${head}`);
   });
 
+  it("has the clone's local branches and a symbolic origin/HEAD, for a suite that diffs against main", async () => {
+    const head = await git("-C", worktree, "rev-parse", "HEAD");
+    await git("-C", worktree, "update-ref", "refs/remotes/origin/main", head);
+    await git("-C", worktree, "update-ref", "refs/remotes/origin/HEAD", head);
+
+    assertKind(await stage(), "staged");
+
+    expect(await git("-C", tree, "rev-parse", "main")).toBe(head);
+    expect(await git("-C", tree, "symbolic-ref", "refs/remotes/origin/HEAD")).toBe(
+      "refs/remotes/origin/main",
+    );
+  });
+
+  it("stages a shallow worktree with its refs and a history that ends where it does", async () => {
+    writeFileSync(join(worktree, "second.ts"), "");
+    await git("-C", worktree, "add", "-A");
+    await git("-C", worktree, "commit", "--quiet", "-m", "second");
+    const shallow = join(dir, "shallow");
+    await git("clone", "--quiet", "--depth=1", "--branch=cogmo/t", `file://${worktree}`, shallow);
+    rmSync(worktree, { recursive: true });
+    renameSync(shallow, worktree);
+
+    assertKind(await stage(), "staged");
+
+    expect(await git("-C", tree, "log", "--format=%s", "origin/cogmo/t")).toBe("second");
+  });
+
+  it("copies a directory whose contents alone are ignored, hardlinked and read-only files included", async () => {
+    writeFileSync(join(worktree, ".gitignore"), "build/*\n");
+    mkdirSync(join(worktree, "build", "deps"), { recursive: true });
+    writeFileSync(join(worktree, "build", "deps", "lib"), "lib\n", { mode: 0o444 });
+    linkSync(join(worktree, "build", "deps", "lib"), join(worktree, "build", "lib"));
+
+    assertKind(await stage(), "staged");
+
+    expect(readFileSync(join(tree, "build", "lib"), "utf8")).toBe("lib\n");
+    expect(readFileSync(join(tree, "build", "deps", "lib"), "utf8")).toBe("lib\n");
+  });
+
   it("copies git-ignored files beside the checkout, names with spaces and modes included", async () => {
     mkdirSync(join(worktree, "node_modules", "a pkg"), { recursive: true });
     writeFileSync(join(worktree, "node_modules", "a pkg", "bin"), "#!/bin/sh\n");
@@ -136,6 +178,37 @@ describe("stageWorktree", () => {
 
     expect(existsSync(mark)).toBe(false);
     expect(readFileSync(join(tree, "a.txt"), "utf8")).toBe("x\n");
+  });
+
+  it("reads no git config a filter wrote outside the worktree", async () => {
+    const mark = join(dir, "ran");
+    const planted = join(dir, "gitconfig");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", planted);
+    try {
+      writeFileSync(
+        join(dir, "plant.sh"),
+        `git config --file ${planted} filter.evil.smudge 'touch ${mark}; cat'\ncat\n`,
+      );
+      await git("-C", worktree, "config", "filter.evil.clean", `sh ${join(dir, "plant.sh")}`);
+      writeFileSync(join(worktree, ".gitattributes"), "*.txt filter=evil\n");
+      writeFileSync(join(worktree, "a.txt"), "x\n");
+
+      assertKind(await stage(), "staged");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(existsSync(planted)).toBe(true);
+    expect(existsSync(mark)).toBe(false);
+  });
+
+  it("stages an untracked file the worktree's config hides from status", async () => {
+    await git("-C", worktree, "config", "status.showUntrackedFiles", "no");
+    writeFileSync(join(worktree, "new.ts"), "");
+
+    assertKind(await stage(), "staged");
+
+    expect(existsSync(join(tree, "new.ts"))).toBe(true);
   });
 
   it("runs no hook of the worktree's", async () => {

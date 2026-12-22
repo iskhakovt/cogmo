@@ -2,10 +2,11 @@
 
 /**
  * What a task's code can reach in the verify run's sessions, on the real
- * supervisor and the devbase image: the author's container, the askpass dir
- * and the task's home volume each hold a marker, and the suite, a test file
- * the task wrote, looks for them in its environment, its processes and every
- * path it can read (design/coding-delegation.md → Tests without credentials).
+ * supervisor and the devbase image: the author's environment, the task's home
+ * volume and the host's askpass dir each hold a marker, and the suite, a test
+ * file the task wrote, looks for them in its environment, its processes and
+ * every path it can read (design/coding-delegation.md → Tests without
+ * credentials).
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it.
  */
@@ -20,6 +21,7 @@ import { eq } from "drizzle-orm";
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
+import { askpassMaterialsFor } from "../../sandbox/askpass.js";
 import { LocalDockerSandboxClient, type SandboxSession } from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
@@ -219,6 +221,10 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
     expectOk(await stageTree(d, { ...owner, state: stage }, BOUNDS));
 
     const suite = expectOk(await createTaskSandbox(d, { ...owner, phase: "suite" }, LIVE));
+    // As an earlier publish of the task would leave it.
+    const askpass = askpassMaterialsFor(d.askpassBaseDir, taskId);
+    mkdirSync(askpass.hostDir, { recursive: true });
+    writeFileSync(join(askpass.hostDir, "pat"), PAT);
     const verified = await runVerify(d, { ...owner, state: suite, timeoutSeconds: 120 }, BOUNDS);
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(verified.isOk(), row?.failureDetail ?? "").toBe(true);

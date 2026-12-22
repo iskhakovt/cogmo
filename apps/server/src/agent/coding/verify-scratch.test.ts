@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -51,6 +52,17 @@ describe("the verify scratch directory", () => {
 
     expect(existsSync(`${worktree}.verify`)).toBe(false);
     expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("kept");
+  });
+
+  it("a removal that fails is swallowed, leaving the directory", async () => {
+    const { tree } = await recreateVerifyScratch(worktree);
+    writeFileSync(join(tree, "a.ts"), "");
+    chmodSync(tree, 0o500);
+
+    await expect(removeVerifyScratch(worktree)).resolves.toBeUndefined();
+
+    chmodSync(tree, 0o700);
+    expect(existsSync(join(tree, "a.ts"))).toBe(true);
   });
 
   it("removing what does not exist is a no-op", async () => {

@@ -207,11 +207,15 @@ export function looksLikeAuthFailure(output: string): boolean {
   );
 }
 
+/**
+ * A ref the branch moved or raced on. Git closes every refused push with
+ * `failed to push some refs`, a hook's included, so that line says nothing.
+ */
 export function looksLikeBranchConflict(output: string): boolean {
   return (
     /\[rejected\]/i.test(output) ||
     /non-fast-forward/i.test(output) ||
-    /failed to push some refs/i.test(output) ||
+    /cannot lock ref/i.test(output) ||
     /already exists/i.test(output)
   );
 }

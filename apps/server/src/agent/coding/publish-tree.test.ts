@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -196,6 +196,21 @@ describe("publishStaged", () => {
     expect(await remoteTip()).toBe(other);
   });
 
+  it("publishes from a shallow worktree, onto the base its history ends at", async () => {
+    base = await commitFile("base.ts", "1");
+    await git("-C", worktree, "push", "--quiet", bare, "HEAD:main");
+    const staged = await commitFile("a.ts", "1");
+    const shallow = join(dir, "shallow");
+    await git("clone", "--quiet", "--depth=2", `--branch=${branch}`, `file://${worktree}`, shallow);
+    rmSync(worktree, { recursive: true });
+    renameSync(shallow, worktree);
+
+    const published = await publish(staged, { kind: "base", sha: base });
+
+    assertKind(published, "pushed");
+    expect(await remoteTip()).toBe(published.commitSha);
+  });
+
   it("publishes a root commit to a repo with no branch", async () => {
     const empty = join(dir, "empty.git");
     await git("init", "--quiet", "--bare", empty);
@@ -359,6 +374,11 @@ describe("publishTree", () => {
 
   it.each([
     { output: "fatal: Authentication failed", reason: "auth_failed" },
+    {
+      output:
+        " ! [remote rejected] x -> cogmo/t (pre-receive hook declined)\nerror: failed to push some refs to 'https://example.com/r.git'",
+      reason: "push_failed",
+    },
     { output: " ! [rejected] x -> cogmo/t (non-fast-forward)", reason: "branch_conflict" },
     { output: "fatal: Could not resolve host", reason: "push_failed" },
   ] as const)("a refused push fails the task $reason", async ({ output, reason }) => {
@@ -373,6 +393,41 @@ describe("publishTree", () => {
       publishedCommit: null,
     });
   });
+
+  it.each([
+    { command: "fetch", output: "fatal: Authentication failed", reason: "auth_failed" },
+    { command: "fetch", output: "fatal: couldn't find remote ref", reason: "push_failed" },
+    { command: "ls-remote", output: "fatal: Authentication failed", reason: "auth_failed" },
+    { command: "ls-remote", output: "fatal: Could not resolve host", reason: "push_failed" },
+  ] as const)(
+    "a $command from the remote that fails ends the task $reason, pushing nothing",
+    async ({ command, output, reason }) => {
+      const taskId = await verifyingTask();
+      await tx((trx) =>
+        command === "fetch"
+          ? store.setOwnedTaskFields(trx, taskId, TOKEN, {
+              publishedCommit: { commitSha: PUBLISHED, treeSha: TREE },
+            })
+          : store.setOwnedTaskFields(trx, taskId, TOKEN, { worktreeAssignment: ASSIGNMENT }),
+      );
+      const s = session(null);
+      const run = expectDefined(
+        await s.fake.sandbox.tryResumeByTaskId(taskId),
+        "the session",
+      ).execStreaming;
+      const answer = expectDefined(vi.mocked(run).getMockImplementation(), "the session's answers");
+      vi.mocked(run).mockImplementation(async (cmd, opts) =>
+        cmd.includes(command) && cmd.includes("https://github.com/example/fixture.git")
+          ? fakeExecHandle({ stderr: output, exitCode: 128 })
+          : answer(cmd, opts),
+      );
+
+      const published = await publishTree(s.deps, args(taskId), BOUNDS);
+
+      expect(published._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason });
+      expect(s.commands.some((cmd) => cmd.includes("push"))).toBe(false);
+    },
+  );
 
   it("returns the run's exit when the task ended under the push", async () => {
     const taskId = await verifyingTask();

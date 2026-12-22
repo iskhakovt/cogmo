@@ -7,7 +7,7 @@
  * from the host filesystem exists. A linked `git worktree` violates
  * this — its `.git` file points at an absolute gitdir inside the parent
  * repo, so every in-container git command (starting with the
- * `git status --porcelain` that `runCommitAndPush` issues first) dies
+ * `git status --porcelain` that `commitWorktree` issues first) dies
  * with "fatal: not a git repository". Unit tests can't see that: host-side
  * git resolves the same absolute path fine. This test closes the gap by
  * running the real allocation against a real container.
@@ -163,7 +163,7 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
       expect(owner.exitCode).toBe(0);
       const user = owner.stdout.trim();
 
-      // The exact first command runCommitAndPush issues — the one that
+      // The first command commitWorktree issues — the one that
       // failed with "fatal: not a git repository: <parent gitdir>" when
       // the tree was a linked worktree.
       const status = await gitInContainer(session, user, ["status", "--porcelain"]);
@@ -174,7 +174,7 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
       expect(branchOut.exitCode).toBe(0);
       expect(branchOut.stdout.trim()).toBe(branch);
 
-      // Commit from inside the container, mirroring runCommitAndPush's
+      // Commit from inside the container, mirroring commitWorktree's
       // add -A → commit sequence (unsigned — signing needs the askpass
       // key material, out of scope for the gitdir contract).
       const write = await session.exec(

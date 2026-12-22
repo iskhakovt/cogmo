@@ -143,7 +143,7 @@ export interface CodingTaskActivities {
   stageTree(args: StageTreeArgs): Promise<ActivityOutcome<{ sha: string }, RunExit>>;
   runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<"passed", RunExit>>;
   publishTree(args: PublishTreeArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
-  commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
+  commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<never, RunExit>>;
   releaseVerifySandbox(args: RunOwner): Promise<ActivityOutcome<"released", RunExit>>;
   runPresubmit(args: RunPresubmitArgs): Promise<ActivityOutcome<PresubmitDecision, RunExit>>;
   handBackForFix(args: HandBackForFixArgs): Promise<ActivityOutcome<"handed_off", RunExit>>;
@@ -269,9 +269,7 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
       ),
     ),
     commitAndPush: recordingActivity("commitAndPush", recording, (args) =>
-      heartbeating((cancellation) =>
-        commitAndPush(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
-      ),
+      commitAndPush(deps, args),
     ),
     releaseVerifySandbox: resultActivity(
       (args: RunOwner) => heartbeating((signal) => releaseVerifySandbox(deps, args, signal)),
