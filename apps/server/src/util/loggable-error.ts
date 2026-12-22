@@ -15,10 +15,10 @@ import { describeError } from "./describe-error.js";
 
 /** How far down the chain of causes a code, status or constraint is looked for. */
 const MAX_CAUSE_DEPTH = 4;
-const MAX_FRAMES = 12;
+export const MAX_FRAMES = 12;
 
 /** A class name, a failure's type or a constraint name: identifiers written in code. */
-const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
+export const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 /** The codes Node, undici and postgres-js set on a socket, a lookup, a file call or a bad argument. */
 const SYSTEM_CODES: ReadonlySet<unknown> = new Set([
@@ -80,7 +80,7 @@ const STATEMENT_FIELDS = ["query", "parameters", "args", "types"] as const;
 /** How many values `isDatabaseError` reads before it gives up. */
 const MAX_SEARCHED_VALUES = 10_000;
 /** V8's frame in a script: `at name (location:line:column)` or `at location:line:column`. */
-const FRAME =
+export const FRAME =
   /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s:\d+:\d+\)?$/;
 
 /**
@@ -264,6 +264,11 @@ function sqlstate(value: unknown): string | undefined {
 function knownCode(value: unknown): string | number | undefined {
   if (typeof value === "string") return SYSTEM_CODES.has(value) ? value : undefined;
   return integerIn(value, 0, 16);
+}
+
+/** Whether `code` is one a `LoggableError` can carry. */
+export function isLoggableCode(code: string | number): boolean {
+  return (sqlstate(code) ?? knownCode(code) ?? httpStatus(code)) !== undefined;
 }
 
 function httpStatus(value: unknown): number | undefined {

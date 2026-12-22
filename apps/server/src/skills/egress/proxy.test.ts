@@ -1086,8 +1086,10 @@ describe("failing closed", () => {
   });
 
   it("refuses connections once closed", async () => {
-    await (await another()).close();
+    const other = await another();
+    await other.close();
 
+    expect(await other.ended).toEqual({ kind: "closed" });
     expect((await raw("GET / HTTP/1.1\r\n\r\n", join(dir, "other.sock"))).error).toBe(
       "ECONNREFUSED",
     );

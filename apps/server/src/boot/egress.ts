@@ -10,6 +10,12 @@ import { env } from "../env.js";
 import { admitEgress } from "../skills/egress/admission.js";
 import { createEgressAudit } from "../skills/egress/audit-store.js";
 import { type EgressCaDeps, generateEgressCa } from "../skills/egress/ca.js";
+import {
+  EgressCalls,
+  type EgressChildOptions,
+  type EgressChildTiming,
+  startEgressChild,
+} from "../skills/egress/child-host.js";
 import { IssuedSecrets } from "../skills/egress/issued-secrets.js";
 import { egressSocketIn } from "../skills/egress/listen.js";
 import {
@@ -19,11 +25,7 @@ import {
 } from "../skills/egress/listener.js";
 import { skillAllowLoader } from "../skills/egress/load-skill-allow.js";
 import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "../skills/egress/probe.js";
-import {
-  EGRESS_REQUEST_CAP_BYTES,
-  type EgressProxyOptions,
-  startEgressProxy,
-} from "../skills/egress/proxy.js";
+import { EGRESS_REQUEST_CAP_BYTES } from "../skills/egress/proxy.js";
 import { egressProxyLock } from "../skills/egress/proxy-lock.js";
 import { createRunEgress, type RunEgress } from "../skills/egress/run-egress.js";
 import { takeUpEgressCa } from "../skills/egress/take-up-egress-ca.js";
@@ -39,8 +41,15 @@ const TIMING: EgressListenerTiming = {
   maxBackoffMs: 5 * 60_000,
 };
 
+/**
+ * `stopMs` leaves the rest of a shutdown step (`SERVE_SHUTDOWN_BOUNDS`) to
+ * giving the lock up. `callMs` is within `unauthenticatedMs`, so a refusal
+ * still reaches its client.
+ */
+const CHILD_TIMING: EgressChildTiming = { startMs: 15_000, callMs: 5_000, stopMs: 2_000 };
+
 /** What a connection may cost (design/skills.md → Egress proxy → Credential classes). */
-const LIMITS: Pick<EgressProxyOptions, "gate" | "tunnel"> = {
+const LIMITS: Pick<EgressChildOptions, "gate" | "tunnel"> = {
   gate: { connections: 100, connectionsPerCredential: 16, unauthenticatedMs: 10_000 },
   tunnel: {
     limits: { run: { responseBytes: EGRESS_REQUEST_CAP_BYTES + 64 * 1024, connectionMs: 130_000 } },
@@ -48,6 +57,9 @@ const LIMITS: Pick<EgressProxyOptions, "gate" | "tunnel"> = {
     connectTimeoutMs: 10_000,
   },
 };
+
+/** Of the proxy's calls answered at once: a few for each connection it may hold. */
+const MAX_CALLS = 400;
 
 export interface SkillEgress {
   /** The runner's side. */
@@ -93,6 +105,7 @@ export async function createSkillEgress(
     run: createRunEgress({ socketPath, credentialKey, issued }),
     listen: (serveInstanceId) => {
       const loadAllow = skillAllowLoader(repo);
+      const calls = new EgressCalls(MAX_CALLS);
       const { url, connection } = connectionTarget(env.DATABASE_URL);
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.
@@ -110,14 +123,17 @@ export async function createSkillEgress(
         instanceId: serveInstanceId,
         egress: store,
         takeUpCa: (holderTx) => takeUpEgressCa({ ...egressCaDeps(core), runInTx: holderTx }),
-        start: (ca) =>
-          startEgressProxy({
+        start: (ca, signal) =>
+          startEgressChild({
             ...LIMITS,
+            calls,
             socketPath,
             ca,
             credentialKey,
             audit: createEgressAudit({ runInTx, store, issued }),
             admit: (subject) => admitEgress({ runInTx, store, loadAllow }, subject),
+            timing: CHILD_TIMING,
+            signal,
           }),
         probe: (at) => probeEgressProxy(at, EGRESS_PROBE_TIMEOUT_MS),
         timing: TIMING,

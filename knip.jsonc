@@ -19,6 +19,11 @@
         // The wasm child, bundled by path (src/skills/worker-wasm/child-bundle.ts).
         "src/skills/worker-wasm/child-entry.ts",
         "src/skills/worker-wasm/pyodide-worker.ts",
+        // The test's own entry to the egress proxy's process, bundled by path
+        // (child-host.test.ts).
+        "src/test/egress-child-entry.ts",
+        // The process child-host.test.ts kills to see that its child follows.
+        "src/test/egress-child-parent.ts",
         // Temporal workflow bundles' entries and interceptors, bundled by path
         // (src/temporal/worker.ts, src/temporal/test/harness.ts, bundle.test.ts).
         "src/temporal/workflows.ts",

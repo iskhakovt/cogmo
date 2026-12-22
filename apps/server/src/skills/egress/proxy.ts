@@ -45,8 +45,16 @@ export interface EgressProxyOptions {
   upstreamCas?: ReadonlyArray<string>;
 }
 
+/** Why a proxy is no more. */
+export type EgressProxyEnd =
+  | { kind: "closed" }
+  /** Its process ended by itself. */
+  | { kind: "exited"; code: number | null; signal: NodeJS.Signals | null };
+
 export interface EgressProxy {
   readonly socketPath: string;
+  /** Resolves once, when the proxy has ended. */
+  readonly ended: Promise<EgressProxyEnd>;
   close(): Promise<void>;
 }
 
@@ -69,6 +77,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   });
   const inFlight = new Map<string, InFlight>();
   let gate: Gate | null = null;
+  let closing = false;
+  const ended = Promise.withResolvers<EgressProxyEnd>();
 
   const complete = async (rowId: string, completion: EgressCompletion) => {
     try {
@@ -89,6 +99,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   };
 
   const close = async () => {
+    closing = true;
     try {
       await gate?.close();
       await server.stop().catch((e: unknown) => {
@@ -96,7 +107,10 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         if (!(e instanceof Error && "code" in e && e.code === "ERR_SERVER_NOT_RUNNING")) throw e;
       });
     } finally {
+      // Cut with their connections; mockttp's own word of it may come too late.
+      for (const id of [...inFlight.keys()]) settle(id, abandoned);
       await tunnel.close();
+      ended.resolve({ kind: "closed" });
     }
   };
 
@@ -132,7 +146,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       .thenPassThrough({
         proxyConfig: () => ({ proxyUrl: proxyUrlOf(currentExchange.getStore()) }),
         additionalTrustedCAs: (options.upstreamCas ?? []).map((cert) => ({ cert })),
-        beforeRequest: (request) => judge({ ...options, tunnel, inFlight }, request),
+        beforeRequest: (request) =>
+          judge({ ...options, tunnel, inFlight, complete, closing: () => closing }, request),
       });
     const missing = refusalReply("credential_missing");
     await server
@@ -144,11 +159,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       settle(id, (end) => endedShort(end, statusCode) ?? { kind: "forwarded", status: statusCode });
     });
     await server.on("abort", ({ id }) => {
-      settle(
-        id,
-        (end) =>
-          endedShort(end, null) ?? { kind: "failed", reason: "client_aborted", status: null },
-      );
+      settle(id, abandoned);
     });
   } catch (e) {
     await close().catch((closing: unknown) => {
@@ -159,7 +170,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     });
     throw e;
   }
-  return { socketPath: options.socketPath, close };
+  return { socketPath: options.socketPath, ended: ended.promise, close };
 }
 
 function subjectOf(key: Uint8Array, tags: ReadonlyArray<string>): EgressSubject | null {
@@ -172,6 +183,8 @@ async function judge(
   options: Pick<EgressProxyOptions, "audit" | "admit" | "credentialKey"> & {
     tunnel: PinTunnel;
     inFlight: Map<string, InFlight>;
+    complete(rowId: string, completion: EgressCompletion): Promise<void>;
+    closing(): boolean;
   },
   request: CompletedRequest,
 ) {
@@ -207,6 +220,16 @@ async function judge(
           target,
           requestBytes: request.body.buffer.byteLength,
         });
+        if (options.closing()) {
+          // Its connection is cut, and `close` may have completed the rows in flight already.
+          await options.complete(rowId, {
+            kind: "failed",
+            reason: "client_aborted",
+            status: null,
+            responseBytes: 0,
+          });
+          return refuse("unavailable");
+        }
         exchange.ticket = options.tunnel.issue(known.class);
         options.inFlight.set(request.id, { rowId, ticket: exchange.ticket });
         const headers = { ...request.headers };
@@ -225,6 +248,11 @@ async function judge(
 function proxyUrlOf(exchange: EgressExchange | undefined): string {
   if (!exchange?.ticket) throw new Error("an egress request with no way out");
   return exchange.ticket.proxyUrl;
+}
+
+/** The end of a request whose connection went before any answer. */
+function abandoned(end: TunnelEnd): Ending {
+  return endedShort(end, null) ?? { kind: "failed", reason: "client_aborted", status: null };
 }
 
 type WithoutBytes<T> = T extends unknown ? Omit<T, "responseBytes"> : never;
