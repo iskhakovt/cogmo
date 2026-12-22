@@ -1,0 +1,136 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<system-reminder>\nAttribution for git commits and pull requests you create from here on (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder; the user's own instructions about these lines, such as a CLAUDE.md or memory rule, take precedence over this reminder, but do not add attribution lines this reminder leaves out):\n- End git commit messages with:\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>\n- End pull request descriptions with:\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n</system-reminder>\n# Approved\nThe plan you proposed has been approved. Proceed with the implementation.\n\n# Reminders\n- Stay on the current branch and inside /workspace.\n- Git credentials are NOT available — do not `git push` or `gh pr create`.\n  Cogmo handles push and PR opening after verifying your work.\n- When you believe the task is done, run the verify command and report\n  the result. If it fails, iterate.\n\n# Verify command\necho verify",
+        "model": "claude-opus-5-6",
+        "turnIndex": 2,
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "Edit",
+            "arguments": "{\"file_path\": \"/workspace/greet.ts\", \"old_string\": \"export function greet(\", \"new_string\": \"/**\\n * Builds a greeting for the given name.\\n *\\n * @param name - The name to greet.\\n * @returns The greeting string, in the form `Hello, <name>!`.\\n * @example\\n * greet(\\\"Ada\\\"); // \\\"Hello, Ada!\\\"\\n */\\nexport function greet(\"}",
+            "id": "toolu_01LzURvQPW15z1fWNDSpuyv6"
+          },
+          {
+            "name": "Bash",
+            "arguments": "{\"command\": \"cd /workspace && cat greet.ts && echo verify; if command -v tsc; then tsc --noEmit greet.ts; echo \\\"tsc exit $?\\\"; else echo \\\"no tsc\\\"; fi\", \"description\": \"Show the file, run verify, and type-check if possible\"}",
+            "id": "toolu_01AH4mYzyxCQ99DmCBv6xE7y"
+          }
+        ],
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 18955,
+          "cache_read_input_tokens": 0,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 18955,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "output_tokens": 348
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 632,
+        "interChunkDelaysMs": [
+          0,
+          0,
+          0,
+          352,
+          0,
+          0,
+          0,
+          0,
+          123,
+          0,
+          0,
+          0,
+          0,
+          0,
+          767,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          621,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          191,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "totalDurationMs": 2687
+      },
+      "metadata": {
+        "systemHash": "7b529828",
+        "toolsHash": "c8ff5292",
+        "requestHash": "bf27cfcde59bfa5f"
+      }
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CodingClaudeModelSchema,
   ConnectorLeaseSecondsSchema,
   ModelCatalogUrlSchema,
   ServiceAddressSchema,
@@ -198,6 +199,26 @@ describe("ModelCatalogUrlSchema", () => {
     ["something that isn't a URL", "not a url"],
   ])("rejects %s", (_label, value) => {
     expect(ModelCatalogUrlSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("CodingClaudeModelSchema", () => {
+  it.each(["opus", "sonnet", "opus[1m]", "claude-opus-5-6", "claude-haiku-5-5"])(
+    "accepts %s",
+    (value) => {
+      expect(CodingClaudeModelSchema.safeParse(value).success).toBe(true);
+    },
+  );
+
+  it.each(["default", "inherit", "opusplan", "haiku"])(
+    "refuses %s, which the CLI would silently ignore",
+    (value) => {
+      expect(CodingClaudeModelSchema.safeParse(value).success).toBe(false);
+    },
+  );
+
+  it.each(["", "opus --verbose"])("refuses %j, which is no model name", (value) => {
+    expect(CodingClaudeModelSchema.safeParse(value).success).toBe(false);
   });
 });
 

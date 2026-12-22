@@ -7,11 +7,25 @@
  */
 
 import { redactSecretsInText } from "../../util/redact-secrets.js";
+import type { CodingEvent } from "./backend.js";
 import type { CodingTaskFailureReason, TaskFailure } from "./types.js";
 
 /** `failure`, its detail masked. */
 export function maskTaskFailure(failure: TaskFailure): TaskFailure {
   return { reason: failure.reason, detail: redactSecretsInText(failure.detail) };
+}
+
+/** Longest CLI error text a failure's detail carries. */
+const ERROR_TEXT_MAX_CHARS = 500;
+
+/** The failure of a session that ended in an error: its exit code, then the CLI's own words. */
+export function cliExitFailure(
+  event: Pick<Extract<CodingEvent, { kind: "complete" }>, "exitCode" | "errorText">,
+): TaskFailure {
+  const exit = `claude exit code ${event.exitCode}`;
+  // Masked before the cut, which could otherwise split a secret past recognition.
+  const text = redactSecretsInText(event.errorText?.trim() ?? "").slice(0, ERROR_TEXT_MAX_CHARS);
+  return { reason: "cli_exit_error", detail: text ? `${exit}: ${text}` : exit };
 }
 
 const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {

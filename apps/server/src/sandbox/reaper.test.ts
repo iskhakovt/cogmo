@@ -1690,25 +1690,29 @@ describe("runReap — egress sockets", () => {
     );
   });
 
-  it("goes on to the next instance when one's directory cannot be removed", async () => {
-    const [stuck, removable] = await Promise.all(
-      [2, 3].map((pid) => tx((trx) => insertSandboxInstance(trx, { host: "h", pid }))),
-    ).then((rows) => rows.map(({ id }) => id).sort());
-    for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
-      await tx((trx) => store.closeInstance(trx, id));
-      await mkdir(egressInstanceDir(socketDir, id), { recursive: true });
-      await writeFile(join(egressInstanceDir(socketDir, id), "task"), "");
-    }
-    const kept = egressInstanceDir(socketDir, expectDefined(stuck, "an instance"));
-    await chmod(kept, 0o500);
-    try {
-      await reap(fakeDocker().docker);
+  // Root passes the mode that keeps the file from being removed.
+  it.skipIf(process.getuid?.() === 0)(
+    "goes on to the next instance when one's directory cannot be removed",
+    async () => {
+      const [stuck, removable] = await Promise.all(
+        [2, 3].map((pid) => tx((trx) => insertSandboxInstance(trx, { host: "h", pid }))),
+      ).then((rows) => rows.map(({ id }) => id).sort());
+      for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
+        await tx((trx) => store.closeInstance(trx, id));
+        await mkdir(egressInstanceDir(socketDir, id), { recursive: true });
+        await writeFile(join(egressInstanceDir(socketDir, id), "task"), "");
+      }
+      const kept = egressInstanceDir(socketDir, expectDefined(stuck, "an instance"));
+      await chmod(kept, 0o500);
+      try {
+        await reap(fakeDocker().docker);
 
-      expect(await listEgressSocketInstances(socketDir)).toEqual([stuck]);
-    } finally {
-      await chmod(kept, 0o700);
-    }
-  });
+        expect(await listEgressSocketInstances(socketDir)).toEqual([stuck]);
+      } finally {
+        await chmod(kept, 0o700);
+      }
+    },
+  );
 
   it("finishes the tick when the directory cannot be read", async () => {
     await writeFile(join(socketDir, "egress"), "not a directory");

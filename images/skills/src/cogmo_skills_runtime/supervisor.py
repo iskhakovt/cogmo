@@ -691,6 +691,10 @@ def _serve_one_task(bridge: _Bridge | None) -> bool:
         code = 1
         try:
             os.close(status_r)
+            if bridge is not None:
+                # Held here, the control socket would hide the supervisor's death from the bridge.
+                os.close(bridge.control)
+                os.close(bridge.pidfd)
             code = _relay(status_w)
         except BaseException:
             traceback.print_exc()

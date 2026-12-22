@@ -184,17 +184,20 @@ describe("runExecuteSession", () => {
     expect(b.execute).not.toHaveBeenCalled();
   });
 
-  it("records cli_exit_error for a session the CLI ended in error", async () => {
+  it("records the CLI's error text on the row and returns only the reason", async () => {
     const taskId = await approvedTask();
-    const d = deps(backend([{ kind: "complete", exitCode: 3, isError: true }]), {
-      resumable: true,
-    });
+    const d = deps(
+      backend([{ kind: "complete", exitCode: 3, isError: true, errorText: "no model access" }]),
+      {
+        resumable: true,
+      },
+    );
 
     const result = await runExecuteSession(d.deps, args(taskId), BOUNDS);
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "cli_exit_error" });
     const row = await tx((trx) => store.getTask(trx, taskId));
-    expect(row?.failureDetail).toBe("claude exit code 3");
+    expect(row?.failureDetail).toBe("claude exit code 3: no model access");
   });
 
   it("writes nothing once the task was cancelled under the session", async () => {

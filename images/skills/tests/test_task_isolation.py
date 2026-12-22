@@ -561,6 +561,20 @@ class TestEgressBridge:
             time.sleep(0.01)
         assert not _alive(bridge)
 
+    def test_ends_when_its_supervisor_is_killed_and_a_relay_lives_on(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        others = [pid for pid in _await_descendants(bridged.sup.proc.pid, 3) if pid != bridge]
+        bridged.sup.proc.kill()
+        try:
+            deadline = time.monotonic() + 5
+            while _alive(bridge) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not _alive(bridge)
+            assert all(_alive(pid) for pid in others)
+        finally:
+            for pid in others:
+                os.kill(pid, signal.SIGKILL)
+
     def test_ends_with_its_supervisor(self, bridged: _Bridged) -> None:
         bridge = bridged.ready()
         bridged.sup.close()

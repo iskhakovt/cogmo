@@ -101,7 +101,8 @@ export class EgressSockets {
   /** Close every socket, remove the instance's directory and open no more. */
   async closeAll(): Promise<void> {
     this.#closed = true;
-    await Promise.all(
+    // A close fails only on its file, which goes with the directory.
+    await Promise.allSettled(
       [...this.#sockets].map(([taskId, acceptor]) => this.#close(taskId, acceptor)),
     );
     await rm(this.#dir, { recursive: true, force: true });
