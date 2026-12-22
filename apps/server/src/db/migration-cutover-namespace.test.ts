@@ -18,7 +18,7 @@ import type { Database } from "./index.js";
 import * as schema from "./schemas.js";
 import { transactor } from "./transactor.js";
 
-const BEFORE = migrationIndex("0123_cutover_namespace");
+const BEFORE = migrationIndex("0124_cutover_namespace");
 
 let base: PGlite;
 let client: PGlite;
