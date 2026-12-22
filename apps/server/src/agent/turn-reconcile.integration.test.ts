@@ -196,6 +196,7 @@ async function message(conversationId: string): Promise<string> {
 type TurnShape =
   | { status: "open" }
   | { status: "completed"; settlementWake: "none" | "owed" }
+  | { status: "interrupted"; settlementWake: "owed" }
   | { status: "failed"; settlementWake: "owed" };
 
 /** A turn row as the transitions leave it, owned by `executionKey`. */
@@ -204,7 +205,7 @@ async function turn(
   executionKey: string,
   shape: TurnShape,
 ): Promise<{ id: string; conversationId: string; replyId: string | null }> {
-  const completed = shape.status === "completed";
+  const completed = shape.status === "completed" || shape.status === "interrupted";
   const owes = shape.status !== "open" && shape.settlementWake === "owed";
   const userMessageId = completed ? await message(conversationId) : null;
   const replyId = completed ? await message(conversationId) : null;
@@ -216,6 +217,7 @@ async function turn(
       status: shape.status,
       batchSource: "user",
       failureKind: shape.status === "failed" ? "abandoned" : null,
+      interruptWakeId: shape.status === "interrupted" ? `ready-${randomUUID()}` : null,
       inboundIds: [randomUUID()],
       deferredIds: completed && owes ? [randomUUID()] : [],
       settlementWake: owes ? "owed" : "none",
@@ -384,5 +386,18 @@ describe("turn-reconcile", () => {
     expect(await redriveEvents()).toEqual([]);
     expect(deliverCalls).toHaveLength(sends);
     expect(await deliveryStatus(leftUnknown)).toBe("owed");
+  });
+
+  it("re-drives the settlement wake an interrupted turn owes once its owner has closed", async () => {
+    const interrupted = await turn(await conversation(), await owner("closed"), {
+      status: "interrupted",
+      settlementWake: "owed",
+    });
+
+    const { summary } = await runReconcile();
+
+    expect(summary).toMatchObject({ abandoned: 0, rewoken: 1 });
+    expect(await redriveEvents()).toEqual([`turn-settled-${interrupted.id}:redrive`]);
+    expect(await wakeOf(interrupted.id)).toBe("redriven");
   });
 });

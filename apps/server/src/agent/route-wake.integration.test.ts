@@ -3,19 +3,26 @@
  * `routeWakeWorkflow`, the origin each shape reads as, the verdicts and a
  * deleted conversation returned as the run's result, the activity's budget,
  * one run per event id, a first attempt lost after its commit, and the pause
- * notice a wake deferred to a paused turn owes. The activity is a fake
- * scripted per wake, except for the wakes it routes through the real binding
- * against the file's database; the pause notice is the real binding, failing
- * for the conversations a test names.
+ * notice a wake deferred to a paused turn owes, and under the `interrupt`
+ * busy policy the request a `user` wake records and the `turnInterrupt`
+ * signal it sends. The activity is a fake scripted per wake, except for the
+ * wakes it routes through the real binding against the file's database; the
+ * pause notice is the real binding, failing for the conversations a test
+ * names. A turn's workflow is a stand-in on a task queue nothing polls, left
+ * running or terminated: a signal lands in its history either way.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
+import { historyToJSON } from "@temporalio/common/proto-utils";
+import { Runtime } from "@temporalio/worker";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import * as schema from "../db/schemas.js";
 import { type Transactor, transactor } from "../db/transactor.js";
+import type { TurnBusyPolicy } from "../env.js";
 import type { InboundReadyData } from "../inngest/events.js";
 import type { ActivityOutcome } from "../temporal/activity.js";
 import { FLOW_CAPS, flowWorkflowId } from "../temporal/flow/dispatcher.js";
@@ -26,7 +33,10 @@ import { assertKind, expectDefined, expectOk } from "../test/assertions.js";
 import { mockDeliveryRouter } from "../test/factories.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
+import { DrizzleTransportStore } from "../transport/store/index.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
+import type { AttachmentReader } from "./attachments/attachment-reader.js";
+import { interruptTurn } from "./handle-message/interrupt-turn.js";
 import type {
   ConversationNotFound,
   NotifyPausedArgs,
@@ -59,18 +69,24 @@ const scripts = new Map<
 const committedThenLost = new Set<string>();
 /** Wakes routed by the real binding. */
 const routedForReal = new Set<string>();
+/** Wakes the real binding routes under the `interrupt` busy policy; the rest under `queue`. */
+const interruptPolicy = new Set<string>();
 /** Conversations whose pause notice fails every attempt. */
 const failingNotice = new Set<string>();
 const calls: RouteWakeArgs[] = [];
+/** Turns' stand-in workflows left running, terminated after the file. */
+const standIns: string[] = [];
+/** The stand-ins' task queue, which no worker polls. */
+const STAND_IN_QUEUE = `route-wake-turns-${randomUUID()}`;
 const noticeCalls: NotifyPausedArgs[] = [];
 
-function real(): RouteWakeActivities {
+function real(busyPolicy: TurnBusyPolicy): RouteWakeActivities {
   return createRouteWakeActivities({
     runInTx,
     turnStore,
     owedEvents: owedEventStore,
     relay: { wake: async () => undefined },
-    busyPolicy: "queue",
+    busyPolicy,
     agentStore,
     deliveryRouter: mockDeliveryRouter({ notifyConversation }),
   });
@@ -79,9 +95,10 @@ function real(): RouteWakeActivities {
 const activities: RouteWakeActivities = {
   routeWake: async (args) => {
     calls.push(args);
-    if (routedForReal.has(args.wakeEventId)) return real().routeWake(args);
+    const policy = interruptPolicy.has(args.wakeEventId) ? "interrupt" : "queue";
+    if (routedForReal.has(args.wakeEventId)) return real(policy).routeWake(args);
     if (committedThenLost.has(args.wakeEventId)) {
-      const routed = await real().routeWake(args);
+      const routed = await real(policy).routeWake(args);
       if (callsOf(args.wakeEventId).length === 1) throw new Error("worker lost after the commit");
       return routed;
     }
@@ -93,7 +110,7 @@ const activities: RouteWakeActivities = {
   notifyPaused: async (args) => {
     noticeCalls.push(args);
     if (failingNotice.has(args.conversationId)) throw new Error("delivery unreachable");
-    return real().notifyPaused(args);
+    return real("queue").notifyPaused(args);
   },
 };
 
@@ -111,6 +128,12 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  for (const id of standIns) {
+    await flow?.temporal.client.workflow
+      .getHandle(id)
+      .terminate("test done")
+      .catch(() => undefined);
+  }
   await flow?.close();
   await sql?.end();
 });
@@ -131,6 +154,22 @@ async function resultOf(workflowId: string): Promise<unknown> {
 
 /** A conversation in the file's database, with one pending scheduled row. */
 async function seedPending(): Promise<string> {
+  const conversationId = await seedConversation();
+  await runInTx((tx) =>
+    tx.insert(inboundMessages).values({
+      source: "scheduled",
+      batchStatus: "pending",
+      idempotencyKey: `scheduled:${randomUUID()}`,
+      conversationId,
+      content: "a fire",
+      platformTs: new Date(),
+    }),
+  );
+  return conversationId;
+}
+
+/** A conversation in the file's database. */
+async function seedConversation(): Promise<string> {
   return runInTx(async (tx) => {
     const profile = await agentStore
       .createProfile(tx, {
@@ -145,14 +184,6 @@ async function seedPending(): Promise<string> {
       userId: fileDefaultUserId(),
       profileId: profile.id,
       isPrivate: true,
-    });
-    await tx.insert(inboundMessages).values({
-      source: "scheduled",
-      batchStatus: "pending",
-      idempotencyKey: `scheduled:${randomUUID()}`,
-      conversationId: conversation.id,
-      content: "a fire",
-      platformTs: new Date(),
     });
     return conversation.id;
   });
@@ -266,6 +297,47 @@ async function commandsOf(workflowId: string) {
     ),
     signals: events.filter((e) => e.signalExternalWorkflowExecutionInitiatedEventAttributes),
   };
+}
+
+/** A turn's workflow id, its stand-in started on a queue nothing polls, left running or closed. */
+async function standIn(state: "running" | "closed"): Promise<string> {
+  const id = `handle-message:stand-in-${randomUUID()}`;
+  const handle = await flow.temporal.client.workflow.start("turnStandIn", {
+    workflowId: id,
+    taskQueue: STAND_IN_QUEUE,
+    args: [],
+  });
+  if (state === "closed") await handle.terminate("the turn's run has ended");
+  else standIns.push(id);
+  return id;
+}
+
+/** The signals `workflowId` received, from its history. */
+async function signalsTo(workflowId: string) {
+  const history = await flow.temporal.client.workflow.getHandle(workflowId).fetchHistory();
+  return (history.events ?? []).flatMap((e) =>
+    e.workflowExecutionSignaledEventAttributes ? [e.workflowExecutionSignaledEventAttributes] : [],
+  );
+}
+
+/** An open `user` turn that `executionKey` runs, admitted over one pending `user` row. */
+async function seedUserTurn(
+  executionKey: string,
+): Promise<{ conversationId: string; turnId: string }> {
+  const conversationId = await seedConversation();
+  await pendingRow(conversationId, "user");
+  const admitted = await admitWake(
+    { runInTx, turnStore, owedEvents: owedEventStore, relay: { wake: async () => undefined } },
+    { conversationId, executionKey, wake: { origin: "window", triggerInboundId: null } },
+  );
+  const admission = admitted._unsafeUnwrap();
+  assertKind(admission, "admitted");
+  expect(admission.turn.batchSource).toBe("user");
+  return { conversationId, turnId: admission.turn.id };
+}
+
+async function turnOf(turnId: string) {
+  return expectDefined(await runInTx((tx) => agentStore.getTurn(tx, turnId)), "the turn");
 }
 
 function noticesTo(conversationId: string): number {
@@ -480,6 +552,172 @@ describe("route-wake", () => {
       expect(noticeCalls.filter((call) => call.conversationId === conversationId)).toHaveLength(3);
       const { status } = await flow.temporal.client.workflow.getHandle(workflowId).describe();
       expect(status.name).toBe("COMPLETED");
+    });
+  });
+
+  describe("under the interrupt policy", () => {
+    it("records the request with the Defer and signals turnInterrupt, with no payload, to the running turn", async () => {
+      const executionKey = await standIn("running");
+      const { conversationId, turnId } = await seedUserTurn(executionKey);
+      const trigger = await pendingRow(conversationId, "user");
+      const id = `ready-${randomUUID()}`;
+      routedForReal.add(id);
+      interruptPolicy.add(id);
+
+      const workflowId = await ready(
+        { conversationId, triggerInboundId: trigger, origin: "window" },
+        id,
+      );
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "interrupt", turnId, executionKey });
+      expect(await turnOf(turnId)).toMatchObject({
+        status: "open",
+        interruptWakeId: id,
+        deferredIds: [trigger],
+      });
+      expect(await owedWakeIds(id)).toEqual([]);
+      const received = await signalsTo(executionKey);
+      expect(received.map((s) => s.signalName)).toEqual(["turnInterrupt"]);
+      expect(received[0]?.input?.payloads ?? []).toEqual([]);
+      const { activities: scheduled, signals } = await commandsOf(workflowId);
+      expect(scheduled.map((a) => a.activityType?.name)).toEqual(["routeWake"]);
+      expect(signals).toHaveLength(1);
+      const history = await flow.temporal.client.workflow.getHandle(workflowId).fetchHistory();
+      const payloads = [...historyToJSON(history).matchAll(/"data":\s*"([^"]*)"/g)].map(
+        ([, data]) => Buffer.from(data ?? "", "base64").toString(),
+      );
+      expect(payloads.some((payload) => payload.includes(turnId))).toBe(true);
+      // Ids and kinds only: no row's content enters the run's history.
+      expect(payloads.filter((payload) => payload.includes("from user"))).toEqual([]);
+      await recordHistory(flow, "route-wake-interrupt", workflowId, null);
+    });
+
+    it("completes when the turn's workflow has closed, logging the signal not found", async () => {
+      const executionKey = await standIn("closed");
+      const { conversationId, turnId } = await seedUserTurn(executionKey);
+      const trigger = await pendingRow(conversationId, "user");
+      const id = `ready-${randomUUID()}`;
+      routedForReal.add(id);
+      interruptPolicy.add(id);
+      // The process's runtime logger, which every file's worker logs through.
+      const info = vi.spyOn(Runtime.instance().logger, "info");
+      const warn = vi.spyOn(Runtime.instance().logger, "warn");
+
+      try {
+        const workflowId = await ready(
+          { conversationId, triggerInboundId: trigger, origin: "window" },
+          id,
+        );
+
+        expect(await resultOf(workflowId)).toEqual({ kind: "interrupt", turnId, executionKey });
+        const { status } = await flow.temporal.client.workflow.getHandle(workflowId).describe();
+        expect(status.name).toBe("COMPLETED");
+        const history = await flow.temporal.client.workflow.getHandle(workflowId).fetchHistory();
+        expect(
+          (history.events ?? []).filter(
+            (e) => e.signalExternalWorkflowExecutionFailedEventAttributes,
+          ),
+        ).toHaveLength(1);
+        const ids = { conversationId, wakeEventId: id, turnId, executionKey };
+        // Logged at info only when the failure's type is `ExternalWorkflowExecutionNotFound`.
+        expect(info).toHaveBeenCalledWith(
+          "route-wake: interrupt signal found the turn closed",
+          expect.objectContaining(ids),
+        );
+        expect(
+          warn.mock.calls.filter(([message]) => message === "route-wake: interrupt signal failed"),
+        ).toEqual([]);
+      } finally {
+        info.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it("records the request once and signals once when the first attempt's result is lost after its commit", async () => {
+      const executionKey = await standIn("running");
+      const { conversationId, turnId } = await seedUserTurn(executionKey);
+      const trigger = await pendingRow(conversationId, "user");
+      const id = `ready-${randomUUID()}`;
+      committedThenLost.add(id);
+      interruptPolicy.add(id);
+
+      const workflowId = await ready(
+        { conversationId, triggerInboundId: trigger, origin: "window" },
+        id,
+      );
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "interrupt", turnId, executionKey });
+      expect(callsOf(id)).toHaveLength(2);
+      expect(await turnOf(turnId)).toMatchObject({ interruptWakeId: id, deferredIds: [trigger] });
+      expect((await signalsTo(executionKey)).map((s) => s.signalName)).toEqual(["turnInterrupt"]);
+    });
+
+    it("answers a retry of the same wake with its recorded request, not a newer held turn", async () => {
+      const first = await standIn("running");
+      const { conversationId, turnId } = await seedUserTurn(first);
+      const trigger = await pendingRow(conversationId, "user");
+      const args: RouteWakeArgs = {
+        conversationId,
+        wakeEventId: `ready-${randomUUID()}`,
+        wake: { origin: "window", triggerInboundId: trigger },
+      };
+      const asked = { ok: true, value: { kind: "interrupt", turnId, executionKey: first } };
+      expect(await real("interrupt").routeWake(args)).toEqual(asked);
+      // The turn stops before its user row; a newer turn admits the rows it released.
+      const stopped = await interruptTurn(
+        {
+          runInTx,
+          agentStore,
+          transportStore: new DrizzleTransportStore(),
+          attachmentReader: mock<AttachmentReader>(),
+          owedEvents: owedEventStore,
+          relay: { wake: async () => undefined },
+        },
+        { conversationId, turnId, generation: 0 },
+      );
+      expect(stopped._unsafeUnwrap()).toEqual({ kind: "released" });
+      const newer = (
+        await admitWake(
+          {
+            runInTx,
+            turnStore,
+            owedEvents: owedEventStore,
+            relay: { wake: async () => undefined },
+          },
+          {
+            conversationId,
+            executionKey: await standIn("running"),
+            wake: { origin: "settlement", turnId },
+          },
+        )
+      )._unsafeUnwrap();
+      assertKind(newer, "admitted");
+      await pendingRow(conversationId, "user");
+
+      expect(await real("interrupt").routeWake(args)).toEqual(asked);
+      expect(await turnOf(newer.turn.id)).toMatchObject({
+        status: "open",
+        interruptWakeId: null,
+        deferredIds: [],
+      });
+    });
+
+    it("under the queue policy, Defers a user wake to a held user turn and records and signals nothing", async () => {
+      const executionKey = await standIn("running");
+      const { conversationId, turnId } = await seedUserTurn(executionKey);
+      const trigger = await pendingRow(conversationId, "user");
+      const id = `ready-${randomUUID()}`;
+      routedForReal.add(id);
+
+      const workflowId = await ready(
+        { conversationId, triggerInboundId: trigger, origin: "window" },
+        id,
+      );
+
+      expect(await resultOf(workflowId)).toEqual({ kind: "deferred", turnId });
+      expect(await turnOf(turnId)).toMatchObject({ interruptWakeId: null, deferredIds: [trigger] });
+      expect((await commandsOf(workflowId)).signals).toEqual([]);
+      expect(await signalsTo(executionKey)).toEqual([]);
     });
   });
 });

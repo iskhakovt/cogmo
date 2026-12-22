@@ -15,14 +15,19 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
+import { seedSession } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
+import { pendingUserRow } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
+import type { AttachmentReader } from "../attachments/attachment-reader.js";
+import { interruptTurn } from "../handle-message/interrupt-turn.js";
 import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
@@ -51,6 +56,10 @@ beforeAll(async () => {
   loserPid = expectDefined(row, "loser pid").pid;
   observer = transactor(drizzle(observerSql, { schema }));
 });
+
+function db() {
+  return drizzle(observerSql, { schema });
+}
 
 afterAll(async () => {
   await Promise.all([winnerSql.end(), loserSql.end(), observerSql.end()]);
@@ -504,5 +513,84 @@ describe("a re-driven settlement wake", () => {
     expect(second).toEqual({ kind: "none" });
     const open = (await turnsOf(conv)).filter((turn) => turn.status === "open");
     expect(open.map((turn) => turn.id)).toEqual([first.turn.id]);
+  });
+});
+
+describe("a stopped turn's settlement wake", () => {
+  it.each([
+    { arm: "released", userRow: false, admits: "its own rows and the deferred ones" },
+    { arm: "interrupted", userRow: true, admits: "the deferred rows alone" },
+  ] as const)("admits, for a turn $arm, $admits", async ({ arm, userRow }) => {
+    const conv = await seedConversation();
+    const session = await seedSession(observer, conv.conversationId);
+    const own = await pendingUserRow(db(), conv.conversationId, session, "question");
+    const admitted = await admit(observer, conv, freshRun());
+    assertKind(admitted, "admitted");
+    const turnId = admitted.turn.id;
+    if (userRow) {
+      await recordTurnUserMessage(
+        { runInTx: observer, turnStore: agentStore, transcriptStore: agentStore },
+        {
+          conversationId: conv.conversationId,
+          turnId,
+          generation: 0,
+          row: {
+            profileId: conv.profileId,
+            model: MODEL,
+            content: "question",
+            lastInboundMessageId: own,
+          },
+        },
+      ).then(expectOk);
+    }
+    const deferred = await pendingUserRow(db(), conv.conversationId, session, "stop");
+    const routed = await routeWake(
+      {
+        runInTx: observer,
+        turnStore: agentStore,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+        busyPolicy: "interrupt",
+      },
+      {
+        conversationId: conv.conversationId,
+        wakeEventId: `ready-${randomBytes(6).toString("hex")}`,
+        wake: { origin: "window", triggerInboundId: deferred },
+      },
+    ).then(expectOk);
+    assertKind(routed, "interrupt");
+    const stopped = await interruptTurn(
+      {
+        runInTx: observer,
+        agentStore,
+        transportStore: new DrizzleTransportStore(),
+        attachmentReader: mock<AttachmentReader>(),
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+      },
+      { conversationId: conv.conversationId, turnId, generation: 0 },
+    ).then(expectOk);
+    expect(stopped).toEqual({ kind: arm });
+    expect((await turnsOf(conv))[0]?.settlementWake).toBe("owed");
+
+    const next = await admitWake(
+      {
+        runInTx: observer,
+        turnStore: agentStore,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: async () => undefined },
+      },
+      {
+        conversationId: conv.conversationId,
+        executionKey: `inngest:${freshRun()}`,
+        wake: { origin: "settlement", turnId },
+      },
+    ).then(expectOk);
+
+    assertKind(next, "admitted");
+    expect(next.turn.rows.map((row) => row.id)).toEqual(userRow ? [deferred] : [own, deferred]);
+    expect(next.turn.batchSource).toBe("user");
+    const stoppedTurn = (await turnsOf(conv)).find((turn) => turn.id === turnId);
+    expect(stoppedTurn?.settlementWake).toBe("consumed");
   });
 });
