@@ -79,7 +79,7 @@ describe("bootstrap", () => {
   });
 
   it("stops the egress listener when the runtime fails to start", async () => {
-    const connection = mock<TemporalConnection>();
+    const connection = mock<CheckedTemporal>();
     connection.close.mockResolvedValue();
     const listener = { state: vi.fn(), stop: vi.fn(async () => {}) };
     const failure = new Error("catalog down");
