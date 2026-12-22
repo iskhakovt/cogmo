@@ -1033,7 +1033,7 @@ describe("runCodingTask", () => {
     const backend = backendYielding([
       { kind: "session_started", sessionId: "sess-X" },
       { kind: "text_delta", text: "partial" },
-      { kind: "complete", exitCode: 2, isError: true },
+      { kind: "complete", exitCode: 2, isError: true, errorText: "no access to the model" },
     ]);
     const result = await runCodingTask({
       taskId: task.id,
@@ -1043,11 +1043,14 @@ describe("runCodingTask", () => {
       stepSendEvent,
     });
     expect(result.status).toBe("failed");
-    expect(result.failure).toEqual({ reason: "cli_exit_error", detail: "claude exit code 2" });
+    expect(result.failure).toEqual({
+      reason: "cli_exit_error",
+      detail: "claude exit code 2: no access to the model",
+    });
     expect((await tx((trx) => store.getTask(trx, task.id)))?.status).toBe("failed");
     expect((await tx((trx) => store.getTask(trx, task.id)))?.failureReason).toBe("cli_exit_error");
     expect((await tx((trx) => store.getTask(trx, task.id)))?.failureDetail).toBe(
-      "claude exit code 2",
+      "claude exit code 2: no access to the model",
     );
     expect((await tx((trx) => store.getTask(trx, task.id)))?.sessionId).toBe("sess-X");
     expect(stopCalls).toEqual([...salvageReaps(task.id), task.id]);
@@ -1943,7 +1946,7 @@ describe("runCodingExecute", () => {
     const backend = executeBackendYielding([
       { kind: "session_started", sessionId: "sess-from-plan" },
       { kind: "text_delta", text: "trying...\n" },
-      { kind: "complete", exitCode: 2, isError: true },
+      { kind: "complete", exitCode: 2, isError: true, errorText: "no access to the model" },
     ]);
 
     const result = await runCodingExecute({
@@ -1957,7 +1960,10 @@ describe("runCodingExecute", () => {
     });
 
     expect(result.status).toBe("failed");
-    expect(result.failure).toEqual({ reason: "cli_exit_error", detail: "claude exit code 2" });
+    expect(result.failure).toEqual({
+      reason: "cli_exit_error",
+      detail: "claude exit code 2: no access to the model",
+    });
     expect((await tx((trx) => store.getTask(trx, task.id)))?.status).toBe("failed");
     expect(stopCalls).toEqual([task.id]);
     expect(stream.completed).toEqual([false]);

@@ -1,0 +1,96 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<system-reminder>\nAttribution for git commits and pull requests you create from here on (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder; the user's own instructions about these lines, such as a CLAUDE.md or memory rule, take precedence over this reminder, but do not add attribution lines this reminder leaves out):\n- End git commit messages with:\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n- End pull request descriptions with:\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n</system-reminder>\n# Task\nRead /workspace/greet.ts. Plan a single change: add a JSDoc comment to the greet function describing what it returns. Keep the plan to one short paragraph. Give the plan only in your reply; don't write a plan file.\n\n# Environment\n- Repo root is /workspace. Stay inside it.\n- Current branch: cogmo/cli-integration. Already created and checked out.\n- Git credentials are NOT available in plan mode — you cannot push or pull.\n- Do NOT make any edits. Plan only.\n\n# Verify command (for context — runs after execution, not during plan)\necho verify\n\n# Budget\nAim to keep the task within ~100000 tokens of execution. If the task is too large, narrow scope rather than promise the moon.\n\n# When finished\nProduce a \"## Plan\" section describing the steps you would take, the files you would touch, and how you would verify. Cogmo posts this plan to the human for approval before any execution. No edits, no commits, no pushes.",
+        "model": "claude-sonnet-5-5",
+        "turnIndex": 1,
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "## Plan\n\nEdit `/workspace/greet.ts` and insert a JSDoc block directly above `export function greet(name: string): string` on line 1. The block will say that `greet` returns a greeting string of the form `Hello, <name>!`. It will include `@param name` for the name to greet and `@returns` for the greeting string, with a short example such as `greet(\"Ada\") // \"Hello, Ada!\"`. The function body and signature stay unchanged, and no other files are touched. To verify, I'll re-read the file to confirm the comment sits above the function and the code is unchanged. Then I'll run the verify command (`echo verify`). If a TypeScript compiler is available, I'll also run `tsc --noEmit greet.ts`. I'll make no commits or pushes.\n\nI didn't write a plan file, as you asked, and I made no edits.",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 99,
+          "cache_read_input_tokens": 17964,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 99,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "output_tokens": 277
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 2484,
+        "interChunkDelaysMs": [
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ],
+        "totalDurationMs": 2486
+      },
+      "metadata": {
+        "systemHash": "7b529828",
+        "toolsHash": "c8ff5292",
+        "requestHash": "4c300e444b9f01ca"
+      }
+    }
+  ]
+}

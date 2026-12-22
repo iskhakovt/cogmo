@@ -177,7 +177,7 @@ describe.skip("ClaudeCodeBackend against real Daytona + PTY backend", () => {
 
         const events: CodingEvent[] = [];
         const startedAt = Date.now();
-        for await (const event of new ClaudeCodeBackend().plan({
+        for await (const event of new ClaudeCodeBackend({ model: "opus" }).plan({
           task: makeTask(taskId),
           repo,
           container: session,

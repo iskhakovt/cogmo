@@ -16,7 +16,7 @@
  * the sysbox-e2e workflow's bake step in CI.
  */
 
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Docker from "dockerode";
@@ -49,6 +49,7 @@ let docker: Docker;
 let skipReason: string | null = null;
 let bridgeGateway: string | null = null;
 let workspaceTmp: string | null = null;
+const plantedWorkspaces: string[] = [];
 const sandboxes: LocalDockerSandboxClient[] = [];
 const homeVolumes: string[] = [];
 const testFileInstanceIds: string[] = [];
@@ -101,19 +102,7 @@ beforeAll(async () => {
   ({ tx, close: closeDb } = await createTestDatabase());
   store = new DrizzleSandboxStore();
 
-  // The model needs something concrete in /workspace to plan against —
-  // an empty directory makes it bail without producing a plan, which would
-  // pass a looser test trivially.
-  workspaceTmp = mkdtempSync(join(tmpdir(), "cogmo-claude-cli-it-"));
-  writeFileSync(
-    join(workspaceTmp, "greet.ts"),
-    `export function greet(name: string): string {\n  return \`Hello, \${name}!\`;\n}\n`,
-  );
-  // `mkdtempSync` creates the directory 0700, and the CLI runs as the image's
-  // `vscode` user (uid 1000), which is only the directory's owner when the
-  // test's uid happens to match. To anyone else the workspace reads as empty.
-  chmodSync(workspaceTmp, 0o777);
-  chmodSync(join(workspaceTmp, "greet.ts"), 0o666);
+  workspaceTmp = plantWorkspace();
 }, 60_000);
 
 afterAll(async () => {
@@ -140,9 +129,29 @@ afterAll(async () => {
       .remove({ force: true })
       .catch(() => {});
   }
-  if (workspaceTmp) rmSync(workspaceTmp, { recursive: true, force: true });
+  for (const w of plantedWorkspaces) rmSync(w, { recursive: true, force: true });
   await close();
 });
+
+/**
+ * A workspace holding greet.ts. The model needs something concrete to plan
+ * against: an empty directory makes it bail without producing a plan, which
+ * would pass a looser test trivially. `afterAll` removes it.
+ */
+function plantWorkspace(): string {
+  const workspace = mkdtempSync(join(tmpdir(), "cogmo-claude-cli-it-"));
+  plantedWorkspaces.push(workspace);
+  writeFileSync(
+    join(workspace, "greet.ts"),
+    `export function greet(name: string): string {\n  return \`Hello, \${name}!\`;\n}\n`,
+  );
+  // `mkdtempSync` creates the directory 0700, and the CLI runs as the image's
+  // `vscode` user (uid 1000), which is only the directory's owner when the
+  // test's uid happens to match. To anyone else the workspace reads as empty.
+  chmodSync(workspace, 0o777);
+  chmodSync(join(workspace, "greet.ts"), 0o666);
+  return workspace;
+}
 
 function uniqueName(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -274,7 +283,7 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
 
       const events: CodingEvent[] = [];
       try {
-        for await (const event of new ClaudeCodeBackend().plan({
+        for await (const event of new ClaudeCodeBackend({ model: "opus" }).plan({
           task: makeTask(taskId),
           repo,
           container: session,
@@ -363,7 +372,7 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
       // Plan phase first to mint a session id. The CLI persists the
       // session under the home volume, which the execute leg resumes
       // by pointing `--resume` at the captured id.
-      const backend = new ClaudeCodeBackend();
+      const backend = new ClaudeCodeBackend({ model: "opus" });
       let sessionId: string | undefined;
       const planEvents: CodingEvent[] = [];
       try {
@@ -415,6 +424,112 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
       expect(toolCalls.length).toBeGreaterThan(0);
 
       console.log(`claude-cli execute-mode events (${elapsedMs}ms): ${kinds.join(" → ")}`);
+    },
+    6 * 60_000,
+  );
+
+  /** A sandbox whose CLI resolves its own model: no `ANTHROPIC_MODEL`, which outranks every setting. */
+  async function sandboxResolvingModel(taskId: string, workspace: string) {
+    const { sandbox } = await bootSandbox();
+    const homeVolume = uniqueName("cogmo-task-home");
+    homeVolumes.push(homeVolume);
+    const session = await sandbox.create({
+      taskId,
+      worktree: { type: "host-path", hostPath: workspace },
+      homeVolume: { volumeName: homeVolume },
+      image: DEVBASE_IMAGE,
+      resourceLimits: RESOURCE_LIMITS,
+      expiresAt: new Date(Date.now() + 5 * 60_000),
+      network: "bridge",
+      dockerSocket: true,
+      env: {
+        ANTHROPIC_BASE_URL: llmockUrlForContainer(),
+        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? "sk-ant-fake",
+        MAX_THINKING_TOKENS: "0",
+      },
+    });
+    return { sandbox, session };
+  }
+
+  async function collect(events: AsyncIterable<CodingEvent>): Promise<CodingEvent[]> {
+    const collected: CodingEvent[] = [];
+    for await (const event of events) collected.push(event);
+    return collected;
+  }
+
+  // A recording is keyed by the model of its request, so a session on any
+  // other model than the recorded one misses the cassette and fails the test.
+  it(
+    "a session planned on Sonnet resumes on the configured Opus",
+    async (ctx) => {
+      if (skipReason) {
+        ctx.skip(skipReason);
+        return;
+      }
+      const workspace = plantWorkspace();
+      const taskId = "019e5000-0000-7000-8000-000000000003";
+      const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
+      try {
+        const base = makeTask(taskId);
+        // The CLI names a plan file at random, so a recorded write to one can't replay.
+        const task = {
+          ...base,
+          goal: `${base.goal} Give the plan only in your reply; don't write a plan file.`,
+        };
+        const planned = await collect(
+          new ClaudeCodeBackend({ model: "claude-sonnet-5-5" }).plan({
+            task,
+            repo,
+            container: session,
+          }),
+        );
+        const started = planned.find((e) => e.kind === "session_started");
+        assertKind(started, "session_started");
+        expect(planned.some((e) => e.kind === "plan_ready")).toBe(true);
+        expect(planned.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
+
+        const executed = await collect(
+          new ClaudeCodeBackend({ model: "opus" }).execute(
+            { task: { ...task, sessionId: started.sessionId }, repo, container: session },
+            started.sessionId,
+          ),
+        );
+        expect(executed.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
+        expect(readFileSync(join(workspace, "greet.ts"), "utf8")).toContain("/**");
+      } finally {
+        await sandbox.deleteByTaskId(taskId);
+      }
+    },
+    6 * 60_000,
+  );
+
+  it(
+    "the repo's own Claude settings outrank the configured model",
+    async (ctx) => {
+      if (skipReason) {
+        ctx.skip(skipReason);
+        return;
+      }
+      const workspace = plantWorkspace();
+      const taskId = "019e5000-0000-7000-8000-000000000004";
+      mkdirSync(join(workspace, ".claude"));
+      writeFileSync(
+        join(workspace, ".claude", "settings.json"),
+        JSON.stringify({ model: "claude-haiku-4-5-20251001" }),
+      );
+      const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
+      try {
+        const events = await collect(
+          new ClaudeCodeBackend({ model: "opus" }).plan({
+            task: makeTask(taskId),
+            repo,
+            container: session,
+          }),
+        );
+        expect(events.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
+      } finally {
+        await sandbox.deleteByTaskId(taskId);
+      }
     },
     6 * 60_000,
   );

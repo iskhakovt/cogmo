@@ -31,7 +31,7 @@ export function createCodingRuntime(
   skillRunner: SkillRunnerImpl,
   opts: BootstrapOptions,
 ) {
-  const codingBackend = new ClaudeCodeBackend();
+  const codingBackend = new ClaudeCodeBackend({ model: env.CODING_CLAUDE_MODEL });
   const codingStreamingRegistry = CodingStreamingRegistry.create({
     endedTasks: (taskIds) =>
       findEndedCodingTasks({ runInTx: core.runInTx, store: core.codingStore }, taskIds),
