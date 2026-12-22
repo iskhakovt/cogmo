@@ -21,8 +21,9 @@
  *   Skipped: the entrypoint and the preload (run above), the workflow bundle
  *   (the workflow VM's, above), the wasm child and its worker
  *   (self-contained bundles a forked process loads; the worker's string
- *   imports are Python's), and the child bundler (imported only when running
- *   from source, so its `esbuild` isn't deployed).
+ *   imports are Python's), the egress proxy's process (`egress-child.cjs`,
+ *   self-contained too), and the child bundlers (imported only when running
+ *   from source, so their `esbuild` isn't deployed).
  *
  * Placeholder configuration throughout: loading connects to nothing.
  */

@@ -274,6 +274,20 @@ describe("runEgressListener", () => {
     expect(journal).toEqual(["instance", "sweep", "starting", "ca", "close", "release", "stopped"]);
   });
 
+  it("tells a start under way to give up when stopping", async () => {
+    const start = vi.fn(
+      (_ca: unknown, signal: AbortSignal) =>
+        new Promise<EgressProxy>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    const { journal, listener: up } = run({ start });
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await up.stop();
+
+    expect(journal).toEqual(["instance", "sweep", "starting", "ca", "release", "stopped"]);
+  });
+
   it("does not claim to listen while its row waits to say stopped", async () => {
     const { world, listener: up, serve } = run();
     serve.listenerStopped.mockImplementation(() => new Promise(() => {}));

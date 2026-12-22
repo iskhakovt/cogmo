@@ -24,6 +24,10 @@ export const EGRESS_REFUSAL_STATUS = {
 
 export type EgressRefusalReason = keyof typeof EGRESS_REFUSAL_STATUS;
 
+export function isEgressRefusal(reason: string): reason is EgressRefusalReason {
+  return Object.hasOwn(EGRESS_REFUSAL_STATUS, reason);
+}
+
 /** The refusals that leave no audit row: no subject to name, or no way to write one. */
 const UNRECORDED = ["credential_missing", "unavailable"] as const;
 

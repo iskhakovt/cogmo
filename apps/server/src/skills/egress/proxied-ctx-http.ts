@@ -17,8 +17,8 @@ import {
 import { proxyAuthorization } from "./credential.js";
 import {
   EGRESS_REASON_HEADER,
-  EGRESS_REFUSAL_STATUS,
   type EgressRefusalReason,
+  isEgressRefusal,
   isRecordedRefusal,
 } from "./reasons.js";
 
@@ -190,11 +190,7 @@ async function read(response: IncomingMessage): Promise<CtxHttpAnswer["result"]>
 /** The proxy's own refusal, or null for an upstream's response. */
 function refusalOf({ headers }: IncomingMessage): EgressRefusalReason | null {
   const reason = headers[EGRESS_REASON_HEADER];
-  return typeof reason === "string" && isRefusal(reason) ? reason : null;
-}
-
-function isRefusal(reason: string): reason is EgressRefusalReason {
-  return Object.hasOwn(EGRESS_REFUSAL_STATUS, reason);
+  return typeof reason === "string" && isEgressRefusal(reason) ? reason : null;
 }
 
 /** As `fetch` shows them: a repeated header's values joined. */

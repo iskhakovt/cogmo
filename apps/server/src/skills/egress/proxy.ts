@@ -96,6 +96,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         if (!(e instanceof Error && "code" in e && e.code === "ERR_SERVER_NOT_RUNNING")) throw e;
       });
     } finally {
+      // Cut with their connections; mockttp's own word of it may come too late.
+      for (const id of [...inFlight.keys()]) settle(id, abandoned);
       await tunnel.close();
     }
   };
@@ -144,11 +146,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       settle(id, (end) => endedShort(end, statusCode) ?? { kind: "forwarded", status: statusCode });
     });
     await server.on("abort", ({ id }) => {
-      settle(
-        id,
-        (end) =>
-          endedShort(end, null) ?? { kind: "failed", reason: "client_aborted", status: null },
-      );
+      settle(id, abandoned);
     });
   } catch (e) {
     await close().catch((closing: unknown) => {
@@ -225,6 +223,11 @@ async function judge(
 function proxyUrlOf(exchange: EgressExchange | undefined): string {
   if (!exchange?.ticket) throw new Error("an egress request with no way out");
   return exchange.ticket.proxyUrl;
+}
+
+/** The end of a request whose connection went before any answer. */
+function abandoned(end: TunnelEnd): Ending {
+  return endedShort(end, null) ?? { kind: "failed", reason: "client_aborted", status: null };
 }
 
 type WithoutBytes<T> = T extends unknown ? Omit<T, "responseBytes"> : never;

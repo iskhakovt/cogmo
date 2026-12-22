@@ -35,7 +35,8 @@ export interface EgressListenerDeps {
   egress: Pick<SkillEgressStore, "failLostEgress">;
   /** The CA to sign with, read once each time the lock is taken, in the holder's transactions. */
   takeUpCa(runInTx: Transactor): Promise<EgressCa>;
-  start(ca: EgressCa): Promise<EgressProxy>;
+  /** Gives up once `signal` aborts. Whatever it started is gone when it rejects. */
+  start(ca: EgressCa, signal: AbortSignal): Promise<EgressProxy>;
   probe(socketPath: string): Promise<boolean>;
   timing: EgressListenerTiming;
 }
@@ -143,7 +144,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
       );
       if (signing.isErr()) return err(signing.error);
       ca = signing.value;
-      return ResultAsync.fromPromise(deps.start(ca), (e) => because(e, "start_failed"));
+      return ResultAsync.fromPromise(deps.start(ca, signal), (e) => because(e, "start_failed"));
     };
     while (!signal.aborted) {
       state = { kind: "starting" };
