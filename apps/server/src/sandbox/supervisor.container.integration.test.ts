@@ -200,7 +200,8 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
         egressSocket: { targetPath },
       });
       const sh = (script: string) => handle.exec(["sh", "-c", script], { user: uid });
-      const ask = () => sh("echo hello | nc local:/run/cogmo/egress.sock");
+      // `nc` ends its side with its input, which the acceptor takes as the client gone.
+      const ask = () => sh("(echo hello; sleep 1) | nc local:/run/cogmo/egress.sock");
 
       expect(await ask()).toMatchObject({ exitCode: 0, stdout: "target got hello\n" });
       expect(await sessionNetwork(handle)).toEqual({ interfaces: ["lo"], defaultRoute: false });
