@@ -52,6 +52,7 @@ describe("createRunEgress", () => {
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
       containers: mock<ContainerEgress>(),
+      registerSessions: mock<SkillEgressStore>(),
       issued: new IssuedSecrets(),
     }).open(RUN);
     const [options] = expectDefined(vi.mocked(proxiedCtxHttp).mock.lastCall, "its client");

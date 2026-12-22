@@ -57,11 +57,12 @@ const log = logger.child({ component: "skills.worker.container" });
  */
 const MAX_STDERR_LINE_CHARS = 64 * 1024;
 /**
- * split2 stops buffering a line past `maxLength`, but passes on one whose end
- * is in the same read, so `drainStderr` checks each line too. Named, since
- * split2's types leave `skipOverflow` out and a literal argument may not add it.
+ * split2 stops buffering a line past `maxLength`, counting a carriage return
+ * whose line feed is still to come, but passes on one whose end is in the same
+ * read, so `drainStderr` checks each line too. Named, since split2's types
+ * leave `skipOverflow` out and a literal argument may not add it.
  */
-const STDERR_LINES = { maxLength: MAX_STDERR_LINE_CHARS, skipOverflow: true };
+const STDERR_LINES = { maxLength: MAX_STDERR_LINE_CHARS + 1, skipOverflow: true };
 
 /** A worker as the pool sees it: its channel's state, or `disposed` once its teardown has started. */
 export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";
