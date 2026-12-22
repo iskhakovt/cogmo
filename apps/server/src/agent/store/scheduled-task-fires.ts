@@ -159,7 +159,7 @@ export class DrizzleScheduledTaskFireStore implements ScheduledTaskFireStore {
         resolvedAt,
       }))
       .exhaustive();
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(scheduledTaskFires)
       .values({ ...fields, ...state })

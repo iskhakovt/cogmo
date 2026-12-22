@@ -266,9 +266,9 @@ export interface SandboxStore {
    * Insert a volume row in `created`, or return the name's live row when it
    * has one (`recovered`), whoever it belongs to: an `ON CONFLICT` on the
    * partial unique index over live names, with a no-op SET
-   * (`.agents/rules/inngest.md`). Under REPEATABLE READ, a conflict with a
-   * row committed after the snapshot raises `40001`, which the transactor
-   * retries.
+   * (`.agents/rules/store-pattern.md` → Keyed inserts). Under REPEATABLE READ, a
+   * conflict with a row committed after the snapshot raises `40001`, which the
+   * transactor retries.
    */
   insertOrRecoverVolume(
     tx: Transaction,
@@ -585,7 +585,7 @@ export class DrizzleSandboxStore implements SandboxStore {
     tx: Transaction,
     params: SandboxObjectInsert,
   ): Promise<{ kind: "new" | "recovered"; row: VolumeRow }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(volumes)
       .values({ ...volumeValues(params), status: "created" })

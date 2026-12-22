@@ -1,6 +1,6 @@
 ---
 name: cogmo-review
-description: Reviews a cogmo change for conformance to the repo's rules — idioms, architecture and DDD boundaries, state machines, Inngest replay safety, data, tests and bookkeeping — or a design doc against state-machines.md "Design before code". In Claude Code it runs in the read-only cogmo-reviewer agent. Use before opening a PR, before approving a design, and when a sub-agent self-audits its diff.
+description: Reviews a cogmo change for conformance to the repo's rules — idioms, architecture and DDD boundaries, state machines, Temporal replay and retry safety, data, tests and bookkeeping — or a design doc against state-machines.md "Design before code". In Claude Code it runs in the read-only cogmo-reviewer agent. Use before opening a PR, before approving a design, and when a sub-agent self-audits its diff.
 when_to_use: "Trigger phrases: cogmo review, conformance review, check against the rules, review this design, is this ready for a PR."
 argument-hint: "code <PR number | branch | diff range> | design <path>[ @ <ref>]"
 context: fork

@@ -17,9 +17,11 @@ import type { ApprovePlanResult } from "./store/index.js";
  * trigger of `coding-task-execute`, so treating a present stamp as proof the
  * handoff happened leaves a task holding a plan, a stamp and no execute run —
  * and neither caller fails, so nothing reconciles it. A duplicate costs
- * nothing: the bus dedups on `plan-approved-<taskId>`, and past that window
- * the execute claim is conditional on `awaiting_approval`, so a second run
- * finds the first one's `executing` and stands down. The event then carries
+ * nothing: the run's workflow id comes from the event id
+ * `plan-approved-<taskId>`, which Temporal starts once within the namespace's
+ * retention, and past it the execute claim is conditional on
+ * `awaiting_approval`, so a second run finds the first one's `executing` and
+ * stands down. The event then carries
  * the row's stored timestamp rather than the caller's fresh one, so payload
  * and row agree.
  *

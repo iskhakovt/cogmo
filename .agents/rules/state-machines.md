@@ -1,6 +1,6 @@
 # State Machines
 
-Anything with a lifecycle — a task, a run, a turn under observation, an approval — is an explicit state machine. A feature that writes to more than one system (Postgres, Hindsight, an LLM, Inngest's state store) has no transaction spanning them, so every crash point leaves the work in *some* state. Name all of those states up front; a state nobody named grows later as a boolean, a nullable column or a string outcome, and each one is a bug a reviewer finds only by combining two features.
+Anything with a lifecycle — a task, a run, a turn under observation, an approval — is an explicit state machine. A feature that writes to more than one system (Postgres, Hindsight, an LLM, Temporal's history) has no transaction spanning them, so every crash point leaves the work in *some* state. Name all of those states up front; a state nobody named grows later as a boolean, a nullable column or a string outcome, and each one is a bug a reviewer finds only by combining two features.
 
 ## Design before code
 
@@ -9,7 +9,7 @@ The design doc carries, before any implementation:
 - **The unit and its durable id.** Every write is keyed on it. A unit whose bounds can shift on a re-plan (a token-budget chunk, "the next N messages") has no identity, and nothing keyed on it survives a retry.
 - **The states**, as a `pgEnum`, with a diagram.
 - **A transition table**: each legal transition, its guard, and its writes. Transitions not in the table are illegal.
-- **A failure-mode table**: every crash point (inside a step before Inngest records it, between two writes, a step failing after retries, a function retry, a run in flight across a deploy, two runs at once) × the state it leaves × why that state is safe or which residual it is.
+- **A failure-mode table**: every crash point (inside an activity before Temporal records its result, between two writes, an activity out of attempts, a second run of the function, a workflow in flight across a deploy, two runs at once) × the state it leaves × why that state is safe or which residual it is.
 
 `[proposed]` until that review passes.
 
@@ -21,10 +21,10 @@ The design doc carries, before any implementation:
 
 ## In the code
 
-- **Each transition is a conditional UPDATE** — `WHERE id = $1 AND status = <from>` — returning whether it happened, as in `DrizzleCodingStore.transitionTaskStatus` (`{ kind: "transitioned" } | { kind: "stale"; status; claimedByRunId }`). Branch on the result; never read the status in the bare body and write it in a later step ([inngest.md](inngest.md) → re-entry guards).
+- **Each transition is a conditional UPDATE** — `WHERE id = $1 AND status = <from>` — returning whether it happened, as in `DrizzleCodingStore.transitionTaskStatus` (`{ kind: "transitioned" } | { kind: "stale"; status; claimedByRunId }`). Branch on the result; never read the status in one activity and write it in a later one. A claim is such an UPDATE, made before the run's failure and teardown handling, so a duplicate trigger that then fails can't mark a row it doesn't own.
 - **Outcomes are discriminated unions** matched with ts-pattern's `.exhaustive()`, so an unhandled state or outcome is a compile error. Not booleans, not string flags compared with `===`, not a `switch` — `biome-plugins/no-discriminant-switch.grit` flags `switch (x.kind)` and `switch (x.status)`.
 - **Expected failures are values** — `Result<T, E>` with a sealed error union that says which failures are terminal for the unit and which only pause the work (auth, billing, an unreachable provider). Exceptions stay for bugs.
-- **Idempotency keys come from durable state**: the unit id, a phase, a position in a memoized step result. Never from model output, a clock or a fresh uuid ([inngest.md](inngest.md)).
+- **Idempotency keys come from durable state**: the unit id, a phase, a position in workflow state. Never from model output, a clock or a fresh uuid ([store-pattern.md](store-pattern.md) → Keyed inserts).
 - **One use-case file per transition** ([store-pattern.md](store-pattern.md)), not one orchestrator that owns every state.
 
 ## Workflow-internal units

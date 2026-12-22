@@ -24,8 +24,8 @@ export type CutoverTransition =
 export interface CutoverStore {
   /**
    * The row of `kind`, inserted in `rearming` when there is none. A keyed
-   * insert (`.agents/rules/inngest.md`), so a concurrent boot lands on the
-   * winner's row.
+   * insert (`.agents/rules/store-pattern.md` → Keyed inserts), so a concurrent
+   * boot lands on the winner's row.
    */
   insertOrReadCutover(tx: Transaction, kind: CutoverKindValue): Promise<Cutover>;
 
@@ -48,8 +48,8 @@ export interface CutoverStore {
 
 export class DrizzleCutoverStore implements CutoverStore {
   async insertOrReadCutover(tx: Transaction, kind: CutoverKindValue): Promise<Cutover> {
-    // Keyed insert: see `.agents/rules/inngest.md`. The no-op SET leaves the
-    // status a previous boot wrote.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts. The
+    // no-op SET leaves the status a previous boot wrote.
     const rows = await tx
       .insert(orchestrationCutovers)
       .values({ kind, status: "rearming" })
