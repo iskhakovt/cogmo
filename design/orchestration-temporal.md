@@ -412,6 +412,8 @@ The time-skipping test server isn't used: it is a separate Java binary, unsuppor
 
 **Unit:** the deployment's one move from the last Inngest release to the major, recorded in one `orchestration_cutovers` row in `agent/store/`, added with the re-arm runner before slice 3 ([Migration plan](#migration-plan-proposed)): `id`, `created_at`, `kind` (pgEnum `cutover_kind`: `inngest_to_temporal`, unique) and `status` (pgEnum `cutover_status`: `rearming`, `done`), all NOT NULL. `old`, `stopped` and `confirmed` are operator states nothing records.
 
+The same table, runner and steps rebuild from an empty Temporal, after its databases are lost or cogmo's is restored from a backup: [temporal-rebuild.md](temporal-rebuild.md).
+
 **No check certifies Inngest quiescent.** The run lists (`/v2/runs`, and `/v0/gql`, which `--no-ui` removes) don't show a pending debounce, which is no run until its timer fires. `inngest_queue_depth` counts every cron's next tick, so it never reaches zero while crons are synced. The Redis key layout is internal and undocumented. So the cutover abandons what Inngest holds and re-arms it from Postgres, once. What the re-arm can't rebuild is lost if it is in flight ([residuals](#cutover-residuals)), so the operator cuts over at a quiet moment.
 
 ```mermaid

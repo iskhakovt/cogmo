@@ -31,6 +31,7 @@ Read `design/` for the full picture. Key docs:
 | [observation.md](design/observation.md) | Observer by turn — turn unit, per-turn state machine, failure modes, backfill, rollout |
 | [scheduling.md](design/scheduling.md) | Inngest, event-driven orchestration, job types, agent self-scheduling |
 | [orchestration-temporal.md](design/orchestration-temporal.md) | Plan for moving orchestration from Inngest to Temporal (decided, shipping in the next major release) — engine evaluation, declarative flow layer, activity step model, turn state per iteration, migration slices |
+| [temporal-rebuild.md](design/temporal-rebuild.md) | Rebuilding orchestration from an empty Temporal — after losing its databases or restoring cogmo's: the handover row, the re-arm steps, `cogmo temporal rebuild`, operator procedure |
 | [turn-workflow.md](design/turn-workflow.md) | The chat turn on Temporal — turn, iteration and tool-call tables, the turn workflow and its activities, pauses, per-session delivery, interrupt, failure modes |
 | [stage-workflow.md](design/stage-workflow.md) | The pipeline stage on Temporal — the stage turn as a `turns` row on the turn lane, the stage phase and checkpoint, run ownership, the origin wait, gates by index and waiter generations, the stage's activities, failure modes and PR series |
 | [owed-events.md](design/owed-events.md) | Owed events (transactional outbox) — recording an event in the committing transaction, the relay, and the rule for choosing it over the `emit` activity, a reconcile or catch-and-log |
