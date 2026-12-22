@@ -276,6 +276,35 @@ describe("emit", () => {
     expect(handle.cancel).toHaveBeenCalledOnce();
   });
 
+  it("forwards only the data the event's schema declares, on a lane, in a window and to a run", async () => {
+    const extra = { note: "Lives in Berlin" };
+    const laned: FlowEvent = { name: "model-catalog/refresh.requested", id: "l9", data: {} };
+    const plain: FlowEvent = { name: "coding/task/start", id: "e9", data: { taskId: "t" } };
+    const debounced: FlowEvent = {
+      name: "response/ready",
+      id: "r9",
+      data: { conversationId: "c", messageId: "m9" },
+    };
+    const undeclared = [laned, plain, debounced].map((event) => ({
+      ...event,
+      ...extra,
+      data: { ...event.data, ...extra },
+    })) as unknown as FlowEvent[];
+
+    expect((await dispatcher.emit(undeclared)).isOk()).toBe(true);
+    expect((await dispatcher.startRun("plain", expectDefined(undeclared[1], "event"))).isOk()).toBe(
+      true,
+    );
+
+    const signalled = (workflowId: string) =>
+      client.signalWithStart.mock.calls.find(
+        ([, options]) => options.workflowId === workflowId,
+      )?.[1].signalArgs;
+    expect(signalled("lane:refresh")).toEqual([expect.objectContaining({ event: laned })]);
+    expect(signalled("debounce:idle:c")).toEqual([{ event: debounced, order: "m9" }]);
+    expect(client.start.mock.calls.map(([, options]) => options.args)).toEqual([[plain], [plain]]);
+  });
+
   it("lets a transient client failure through for the caller's retry", async () => {
     client.signalWithStart.mockRejectedValue(new Error("unavailable"));
     await expect(dispatcher.emit([ready("c2")])).rejects.toThrow("unavailable");
