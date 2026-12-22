@@ -364,7 +364,8 @@ jobs:
           name: unit-blob-${{ matrix.shard }}
           path: apps/server/test-results/unit-${{ matrix.shard }}.json
           if-no-files-found: error
-          retention-days: 1
+          # As long as GitHub lets a failed shard be rerun alone.
+          retention-days: 30
           # A rerun of a failed shard replaces its blob.
           overwrite: true
 
