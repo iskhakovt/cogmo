@@ -22,6 +22,9 @@ describe("findWrittenForms", () => {
     ["cut after one hex digit", "a claim.%4", ["claim.%4"]],
     ["cut before a digit that could begin another `25`", "a claim.M%252", ["claim.M%252"]],
     ["behind the end of the one cut", "52541CMACMACMACMACMAC", ["52541CMACMACMACMACMAC"]],
+    ["behind a cut escape that their start completes", "%2claim.MACMACMACMACMACMAC", [FORM.text]],
+    ["cut behind such an escape", "%25aclaim.MA…", ["claim.MA"]],
+    ["behind a whole escape", "%25claim.MACMACMACMACMACMAC", [FORM.text]],
     ["behind its last digit", "1CMACMACMACMACMAC", ["1CMACMACMACMACMAC"]],
   ])("finds forms %s", (_name, source, expected) => {
     expect(found(source)).toEqual(expected);
@@ -33,6 +36,8 @@ describe("findWrittenForms", () => {
     ["one whose cut character is another", "a claim.M%5"],
     ["one inside a text", "a claim.MAC, b"],
     ["a short end", "MACMACMACMACMAC"],
+    ["an end behind encoded digits", "%34%31CMACMACMACMACMAC"],
+    ["an end behind one encoded digit", "%31CMACMACMACMACMAC"],
     ["an end inside a text", "a CMACMACMACMACMAC"],
   ])("leaves %s", (_name, source) => {
     expect(found(source)).toEqual([]);
