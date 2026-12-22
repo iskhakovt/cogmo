@@ -32,7 +32,8 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
 - **No I/O, in `catch` and `finally` too:** every read and write is an
   activity. So is anything expensive, billable or non-deterministic, an LLM
   call above all. An activity's body may stream to a channel or post a banner:
-  only its result is recorded. Cleanup runs as activities inside
+  replay reuses its recorded result, but an attempt that didn't finish is paid
+  for again, so bound its attempts. Cleanup runs as activities inside
   `CancellationScope.nonCancellable`, so a cancelled workflow still releases
   what it holds. Log through the SDK's `log`.
 - **A counter counts once.** Workflow code has no metrics, so they are recorded
@@ -48,12 +49,13 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
 ## Activities
 
 - **Idempotent on durable state.** A crash after the commit and before
-  Temporal records the result leaves the outcome unknown, and an activity with
-  attempts left runs again. A write that isn't idempotent by itself is a keyed
-  insert ([store-pattern.md](store-pattern.md) → Keyed inserts). An effect no
-  key can dedup takes one attempt, and the workflow settles the unknown outcome
-  when it is lost: `completeIteration` records a lost `once` call as `unknown`,
-  and a coding run fails its task and cleans up.
+  Temporal records the result leaves the outcome unknown, and Temporal may run
+  the activity again, within its attempts and timeouts. A write that isn't
+  idempotent by itself is a keyed insert ([store-pattern.md](store-pattern.md)
+  → Keyed inserts). An effect no key can dedup takes one attempt, and the
+  workflow settles the unknown outcome when it is lost: `completeIteration`
+  records a lost `once` call as `unknown`, and a coding run fails the task it
+  still owns, keeping a worktree it can't prove is free.
 - **Ids in, verdicts out, no secrets.** Arguments and results are stored in
   history in the clear, each payload under the server's 2 MB limit. Content
   and credentials stay in Postgres, object storage and the secrets store; the
@@ -71,9 +73,10 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`,
   `startRun`, `failTurnAndArm` and `interruptTurn` keep. `emit` and
   `startRun` depend on nothing but the Temporal server. The turn's two exit
-  writes depend on nothing but Postgres, and each runs in
-  `CancellationScope.nonCancellable`, is one transaction whose every
-  outcome, a turn already terminal included, is a value, and opens with `SET
+  writes depend on nothing but Postgres. Each runs in
+  `CancellationScope.nonCancellable` and writes in one transaction whose every
+  outcome, a turn already terminal included, is a value; `interruptTurn` reads
+  the turn first and reads again if it moved. Every transaction opens with `SET
   LOCAL lock_timeout` and `statement_timeout` as per-statement safeguards
   (design/turn-workflow.md → Activities).
 - **Long work heartbeats.** An activity that streams or runs for minutes sets
@@ -88,7 +91,8 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   an idempotent write, a read); 3 for `in_settle`, where the handler's only
   effect is rows written in the call's settle transaction; 1 for `once`. A
   tool is `in_settle` only when every `Service` method its handler calls is
-  scoped to that transaction (`ToolRegistry.register` refuses the rest).
+  scoped to that transaction (`ToolRegistry.register` refuses a tool that isn't
+  on its list of those).
 - **A local activity only for a call that takes seconds.** It can't
   heartbeat, holds the workflow's signals until it ends, and re-runs if the
   workflow task fails before its marker is recorded, even at one attempt.
@@ -211,9 +215,9 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   the `emit` activity.** `createPublisher` (`src/temporal/publisher.ts`)
   drops an event no function concerns and refuses any other without a
   non-empty id. So give every event an id, consumed or not: the change that
-  adds an event's first consumer makes each emitter without one throw. An emit whose loss a retry can't repair is recorded in the
-  committing transaction instead
-  ([owed-events.md](../../design/owed-events.md) → Decision rule).
+  adds an event's first consumer makes each emitter without one throw. An emit
+  whose loss a retry can't repair is recorded in the committing transaction
+  instead ([owed-events.md](../../design/owed-events.md) → Decision rule).
 
 ## Functions
 
@@ -223,9 +227,10 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   (a cancel can't reach a queued job); `createRegistry` refuses one lane scope
   with two limits. Change the function's shape, not the check.
 - **Functions that must not overlap on a key share one lane:** they name the
-  same scope, key and limit, as `handle-message` and `pipeline-stage-runner` do
-  through `conversationTurnLane` (`src/agent/turn-functions.ts`). Two scopes
-  don't see each other.
+  same scope and key with `limit: 1`, as `handle-message` and
+  `pipeline-stage-runner` do through `conversationTurnLane`
+  (`src/agent/turn-functions.ts`). A higher limit lets that many overlap, and
+  two scopes don't see each other.
 - **A cancellable function decides from domain state when it fires.** Cancels
   and starts are separate, retried operations, so the ordered cancel is an
   optimization and the fire-time check is the source of truth.

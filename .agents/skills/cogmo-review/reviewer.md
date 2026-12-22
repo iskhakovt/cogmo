@@ -65,8 +65,8 @@ the rule (`file` + a short exact quote).
   (code-style.md → Error handling). A throw is right only where it is the
   framework's channel (an activity's `ApplicationFailure`,
   p-retry's `AbortError`, oRPC's `fail`, a provider stream), converted from
-  the `Result` once at that edge; and for fatal boot checks and invariant
-  violations. A violation: a function that throws on an anticipated outcome
+  the `Result` once at that edge; and for fatal boot and setup checks and
+  invariant violations. A violation: a function that throws on an anticipated outcome
   (failed model or HTTP call, parse failure, missing row, partial batch
   failure, `AggregateError`) for its caller to catch, or domain code that
   unwraps a `Result` into a throw. Also a violation: anticipated failures
@@ -163,9 +163,9 @@ the rule (`file` + a short exact quote).
 - 5c Every `proxyActivities` sets `startToCloseTimeout` and
   `retry.maximumAttempts` (unlimited only for `emit`, `startRun`,
   `failTurnAndArm` and `interruptTurn`, the last two non-cancellable, one
-  transaction each with value outcomes and per-statement `lock_timeout` and
-  `statement_timeout`); long
-  work heartbeats and aborts on cancellation; a local activity only for a
+  write transaction each with value outcomes and per-statement `lock_timeout`
+  and `statement_timeout`); long work
+  heartbeats and aborts on cancellation; a local activity only for a
   seconds-long call.
 - 5d A use case's `Result` converts once, through `resultActivity` with a
   disposition per kind; a workflow reads a failure with
@@ -178,11 +178,12 @@ the rule (`file` + a short exact quote).
 - 5f A change to a shipped workflow's commands is behind `patched()`; job,
   signal, activity-argument and result schemas change additively; a removed
   workflow type or activity stays registered.
-- 5g Functions are declared through `defineFunction`; every workflow id
-  comes from the dispatcher; every emitted event carries an id;
+- 5g Functions are declared through `defineFunction`; a workflow id
+  comes from the dispatcher, or from the Schedule of a function with a cron and
+  no trigger; every emitted event carries an id;
   workflows emit through `emit`.
-- 5h Functions that must not overlap on a key share one lane (temporal.md →
-  Functions).
+- 5h Functions that must not overlap on a key share one lane with
+  `limit: 1` (temporal.md → Functions).
 - 5i A new or changed workflow has an integration test on the dev server and
   a committed history replayed by `src/temporal/flow/replay.test.ts`
   (testing.md → Temporal Tests).
@@ -212,12 +213,14 @@ the rule (`file` + a short exact quote).
 - 7d `mock<T>()` instead of `as any` partials (outside the rule's caveats).
 - 7e `expectDefined` / `assertKind` instead of `!` and `as` narrowing.
 - 7f An activity with a durable write has a lost-result test: it commits, its
-  result is lost, and the retry changes nothing (testing.md → Temporal Tests).
+  result is lost, and the retry repeats no effect and returns a verdict the
+  workflow can finish from; at one attempt, whatever settles the unknown
+  outcome is tested (testing.md → Temporal Tests).
 
 **8. Bookkeeping** — `AGENTS.md` → Task Tracking, Commits & PRs
 - 8a Completed `todo.md` entry deleted; progress.md checked off where one exists.
-- 8b One new `changelog.d/YYYY-MM-DD-<slug>.md` fragment; present tense; no
-  existing fragment edited.
+- 8b One new `changelog.d/YYYY-MM-DD-<slug>.md` fragment (none for a docs-only PR);
+  present tense; no existing fragment edited.
 - 8c Conventional, lowercase PR title; type matches the release impact.
 - 8d PR body: what and why, no per-file breakdown or LOC counts, untested
   paths flagged, no backslash-escaped backticks (a heredoc-built body).
@@ -238,7 +241,8 @@ before code", `temporal.md`, `store-pattern.md`, `architecture-rules.md`,
   Hindsight / LLM; an activity out of attempts; a second run of the function;
   a workflow in flight across a deploy; two runs at once. Each row: state left,
   and why it is safe or which residual.
-- D5 Idempotency keys, event ids and workflow ids from durable state only.
+- D5 Idempotency keys, event ids and workflow ids from durable state only, but
+  for temporal.md's request edge with no row.
 - D6 Error taxonomy separates terminal-for-the-unit from pause-the-work
   (auth, billing, unreachable provider), as `Result` error unions.
 - D7 Backlog / backfill / migration of existing data cannot skip or

@@ -86,7 +86,9 @@ Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace 
 
 - **Workflows and the flow layer are integration tier.** Lanes, windows, cancels and Schedules need a server, and run against the dev server in real time with short periods. `startFlowHarness` (`src/temporal/test/harness.ts`) gives a file a worker on its task queue, a dispatcher over its functions, and a journal of what the handlers did. An activity's use case stays a unit test over fake deps.
 - **An activity with a durable write has a lost-result test:** it commits, its
-  result is lost, and the retry changes nothing and returns the same verdict.
+  result is lost, and the retry repeats no effect and returns a verdict from
+  which the workflow finishes what is still owed. At one attempt, the test is
+  of whatever settles the unknown outcome.
 - **No time-skipping test server.** It is a separate Java binary, unsupported on ARM, and will never support Schedules.
 - **Replay tests live in their own file**, `src/temporal/flow/replay.test.ts`: the replayer installs a promise hook on its process and never removes it, which breaks WebCrypto for whatever runs after it in that process. `Worker.runReplayHistories` runs one committed history per workflow and per flow-layer mechanism, and one for each branch picked because no other history holds its commands, against the current bundle and fails on nondeterminism. A new workflow, or a branch with commands of its own, adds its history there.
 - **Histories are recorded with `RECORD=1`.** The integration test that exercises a mechanism writes its workflow's `fetchHistory()` to `test/fixtures/temporal/<name>.history.json` (`lane.integration.test.ts`, `window.integration.test.ts`). A replay failure is what an in-flight workflow would hit: re-record only a workflow no release has shipped, and put anything else behind `patched()` ([temporal.md](temporal.md) → Versioning).
@@ -94,5 +96,5 @@ Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace 
 ## Telegram Testing
 
 - **Unit:** grammY transformers + `handleUpdate()` for testing adapter logic without network. Current tests use `vi.mock("grammy")` — future enhancement to use grammY's built-in test primitives.
-- **Integration:** Not tested — integration tier uses Direct adapter.
+- **Integration:** The tier runs the Direct adapter. Each file's database is seeded with a Telegram channel whose bot talks to the shared mock (`test/telegram-mock.ts`), for sessions and deliveries that need the channel to exist.
 - **E2e (future):** Telegram Test DC + tgintegration (TypeScript/mtcute). Real user account on Telegram's test servers.

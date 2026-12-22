@@ -20,10 +20,9 @@ import type { ApprovePlanResult } from "./store/index.js";
  * nothing: the run's workflow id comes from the event id
  * `plan-approved-<taskId>`, which Temporal starts once within the namespace's
  * retention, and past it the execute claim is conditional on
- * `awaiting_approval`, so a second run finds the first one's `executing` and
- * stands down. The event then carries
- * the row's stored timestamp rather than the caller's fresh one, so payload
- * and row agree.
+ * `awaiting_approval`, so a second run finds the task moved on and stands
+ * down. The event then carries the row's stored timestamp rather than
+ * the caller's fresh one, so payload and row agree.
  *
  * `not_pending` and `not_found` owe nothing: the task was cancelled, moved on
  * under another run, or is gone.

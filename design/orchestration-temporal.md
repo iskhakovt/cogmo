@@ -315,7 +315,7 @@ Workflow code is sandboxed and deterministic, and I/O runs in **activities**, na
 
 Rules every activity follows:
 
-- **Idempotent on durable state.** A crash after an activity's commit and before Temporal records the result leaves its outcome unknown, and an activity with attempts left runs again. So a repeatable write is keyed ([store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts)). One that can't be deduplicated gets a single attempt, and its workflow settles the unknown outcome.
+- **Idempotent on durable state.** A crash after an activity's commit and before Temporal records the result leaves its outcome unknown, and Temporal may run it again. So a repeatable write is keyed ([store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts)). One that can't be deduplicated gets a single attempt, and its workflow settles the unknown outcome.
 - **Ids in, verdicts out.** Arguments and results live in history, in the clear, under a 2 MB payload limit. Content stays in Postgres and object storage.
 - **No secrets in arguments or results.** A credential, such as the GitHub PAT, is loaded inside the activity that uses it ([scheduling.md → No secrets in activity results](scheduling.md#no-secrets-in-activity-results-confirmed)).
 - **Timeouts are explicit, and don't stop work.** Every activity sets `startToCloseTimeout`. One that streams or runs for minutes sets `heartbeatTimeout` and heartbeats on a timer, and aborts its work when the heartbeat reports cancellation.
