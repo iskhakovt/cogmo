@@ -147,7 +147,12 @@ const SkillNetworkHostSchema = z
   );
 
 export const SkillNetworkSchema = z.object({
-  allow: z.array(SkillNetworkHostSchema).min(1),
+  allow: z
+    .array(SkillNetworkHostSchema)
+    .min(1)
+    .describe(
+      "An entry stands for ports 80 and 443; name any other, as in api.example.com:8443, which admits that port alone.",
+    ),
 });
 
 const SkillResourcesSchema = z.object({
