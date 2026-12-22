@@ -78,7 +78,7 @@ message FinishJobRequest {
 
 A verify that runs and fails is a `completed` verdict, not a `failed` job.
 
-**The job id is the idempotency key.** cogmo computes `<spec digest>` as the SHA-256 of the spec's proto3 JSON (protobuf-es `toJson`, default options) in RFC 8785 canonical form: `sha256(canonicalJson(…))` from `src/util/canonical-json.ts`. Only cogmo computes it, and connectors treat the id as opaque, so the digest must only stay the same across cogmo's builds: the proto3 JSON mapping is specified, and no library promises that for the binary encoding. A re-sent job therefore keeps its key, and a different spec for the same task and phase gets a new one ([inngest.md](../.agents/rules/inngest.md) → key the request, not the slot).
+**The job id is the idempotency key.** cogmo computes `<spec digest>` as the SHA-256 of the spec's proto3 JSON (protobuf-es `toJson`, default options) in RFC 8785 canonical form: `sha256(canonicalJson(…))` from `src/util/canonical-json.ts`. Only cogmo computes it, and connectors treat the id as opaque, so the digest must only stay the same across cogmo's builds: the proto3 JSON mapping is specified, and no library promises that for the binary encoding. A re-sent job therefore keeps its key, and a different spec for the same task and phase gets a new one ([store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts) → key the request, not the slot).
 
 **Connector rules**, which the contract suite (*Testing*) checks:
 

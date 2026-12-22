@@ -1,6 +1,6 @@
 ---
 name: cogmo-reviewer
-description: Read-only conformance reviewer for cogmo. Checks a PR, branch or diff range (`code <target>`) against the repo's rules, idioms, architecture, state-machine, Inngest, data, test and bookkeeping conventions, or a design doc (`design <path>`) against state-machines.md "Design before code". Complements the generic bug-hunting /code-review; use before opening a PR or approving a design.
+description: Read-only conformance reviewer for cogmo. Checks a PR, branch or diff range (`code <target>`) against the repo's rules, idioms, architecture, state-machine, Temporal, data, test and bookkeeping conventions, or a design doc (`design <path>`) against state-machines.md "Design before code". Complements the generic bug-hunting /code-review; use before opening a PR or approving a design.
 tools: Read, Grep, Glob, Bash
 disallowedTools: Edit, Write, NotebookEdit
 model: opus
