@@ -148,7 +148,7 @@ t=30  T1 completes → settlement inbound/ready → route-wake → turn/wake
       → the conversation's lane starts T2, which claims msg2
 ```
 
-A wake that reaches admission while T1 is still open also Defers its rows to T1. Complete or Fail records the settlement wake for deferred rows. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
+A wake that reaches admission while T1 is still open also Defers its rows to T1. The turn's settlement, by Complete, Interrupt or Fail, records the wake for deferred rows. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
 
 ### Observability
 
@@ -156,7 +156,7 @@ A wake that reaches admission while T1 is still open also Defers its rows to T1.
 
 ## The Conversation's Lane
 
-A wake that arrives while a turn or a pipeline stage runs on its conversation is **queued on the conversation's lane** ([orchestration-temporal.md](../orchestration-temporal.md#lane)), not dropped: the lane is durable, first in first out, and starts the wake's job when the running one closes.
+A `turn/wake` recorded while a job runs on its conversation is **queued on the conversation's lane** ([orchestration-temporal.md](../orchestration-temporal.md#lane)), not dropped: the lane is durable, first in first out, and starts the wake's job when the running one closes. A window wake that finds a turn held, a chat message's or a pipeline stage's, records no `turn/wake`: its messages are deferred to that turn.
 
 ## Failed Turn Recovery
 

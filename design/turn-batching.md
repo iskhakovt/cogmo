@@ -158,9 +158,9 @@ A person sends msg1, then msg2 while msg1's turn runs; the debounce period is 2 
 
 ```
 t=0   msg1 → window fires at t=2 → turn T1 claims msg1
-t=5   msg2 → window fires at t=7 → its wake waits behind T1
+t=5   msg2 → window fires at t=7 → msg2 is deferred to T1
 t=30  T1 completes → reply to msg1 delivered
-      → msg2's wake → turn T2 claims msg2
+      → T1's settlement wakes the conversation → turn T2 claims msg2
 t=45  reply to msg2 delivered
 ```
 
