@@ -1,0 +1,1 @@
+**`steering_rules.contradicted_in_conversation_id` is dropped**, with its index and foreign key. Every row has held NULL since 2.16.0, when a rule's contradiction record moved to `contradicted_in_turn_id`, and nothing read the column. Earlier builds still write it, so going back past this migration takes a database restore.
