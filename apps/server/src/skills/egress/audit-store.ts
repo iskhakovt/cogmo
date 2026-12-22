@@ -1,8 +1,14 @@
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { EgressEnd, EgressRequestRow, SkillEgressStore } from "../store/egress.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
-import { type EgressSubject, egressMask, mintEgressCredential } from "./credential.js";
+import {
+  type EgressSubject,
+  egressMask,
+  mintEgressCredential,
+  REGISTER_EGRESS_CLASSES,
+  RUN_EGRESS_CLASSES,
+} from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
 import type { EgressTarget } from "./policy.js";
 import { shadowReply } from "./reasons.js";
@@ -16,7 +22,7 @@ export interface EgressAuditDeps {
 
 /**
  * The audit as `skill_egress` rows. A container-tier skill chooses the target of
- * its own requests and holds its run's credential, which the row then has
+ * its own requests and holds its session's credential, which the row then has
  * masked. A method is one HTTP names.
  */
 export function createEgressAudit({
@@ -29,18 +35,39 @@ export function createEgressAudit({
     egressMask(mintEgressCredential(credentialKey, subject));
   const rowOf = (
     subject: EgressSubject,
-    target: EgressTarget,
+    { method, origin, path }: EgressTarget,
     requestBytes: number,
   ): EgressRequestRow => {
     const mask = maskOf(subject);
-    return {
-      runId: subject.runId,
-      credentialClass: subject.class,
-      method: target.method,
-      origin: mask.text(target.origin),
-      path: issued.redact(subject.runId, mask.text(target.path)),
-      requestBytes,
-    };
+    const masked = mask.text(origin);
+    return (
+      match(subject)
+        .returnType<EgressRequestRow>()
+        .with({ class: P.union(...RUN_EGRESS_CLASSES) }, ({ class: credentialClass, runId }) => ({
+          credentialClass,
+          runId,
+          method,
+          // A refused CONNECT's is the skill's own text, any other a URL's
+          // origin. A run open elsewhere redacts to nothing, which would hide
+          // the refused host.
+          origin: method === "CONNECT" ? issued.redact(runId, masked) || masked : masked,
+          path: issued.redact(runId, mask.text(path)),
+          requestBytes,
+        }))
+        // A register issues no secret to its sessions but their credential.
+        .with(
+          { class: P.union(...REGISTER_EGRESS_CLASSES) },
+          ({ class: credentialClass, registerSessionId }) => ({
+            credentialClass,
+            registerSessionId,
+            method,
+            origin: masked,
+            path: mask.text(path),
+            requestBytes,
+          }),
+        )
+        .exhaustive()
+    );
   };
   // Each row is built before its transaction, which may start after the run ended.
   return {

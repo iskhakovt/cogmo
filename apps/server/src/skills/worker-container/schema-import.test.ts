@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../../test/container-egress.js";
 import {
+  BRIDGE_LISTENS,
   type ExecScript,
   type SessionHarness,
   sessionHarness,
@@ -10,6 +12,10 @@ import { makeSandboxSchemaImporter } from "./schema-import.js";
 
 const VOLUME = "cogmo-skills-venvs";
 const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\n" };
+const CODE_GRANT = grantOf({
+  class: "verify_code",
+  registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+});
 const BODY = "from pydantic import BaseModel\n\nclass Input(BaseModel):\n    city: str\n";
 const SCHEMAS_REPLY = `${JSON.stringify({
   type: "schemas",
@@ -184,5 +190,37 @@ describe("makeSandboxSchemaImporter", () => {
       message: "schema-import session did not start: daemon unreachable",
     });
     expect(h.deleted).toBe(0);
+  });
+
+  it("imports behind the egress proxy with the code's credential, masked in the schemas", async () => {
+    const h = sessionHarness(BRIDGE_LISTENS, {
+      stdout: `${JSON.stringify({
+        type: "schemas",
+        inputs: { type: "object", properties: { p: { default: CODE_GRANT.proxyEnv.HTTPS_PROXY } } },
+        outputs: null,
+      })}\n`,
+      exitCode: 0,
+    });
+    const proxied = makeSandboxSchemaImporter({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      egress: stubContainerEgress(),
+    });
+
+    const imported = await proxied.importSchemas({
+      body: BODY,
+      lockfile: null,
+      resourceLimits: {},
+      timeoutMs: 60_000,
+      grant: CODE_GRANT,
+    });
+
+    expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
+    expect(h.envs).toEqual([undefined, CODE_GRANT.proxyEnv]);
+    expect(imported._unsafeUnwrap().inputs).toEqual({
+      type: "object",
+      properties: { p: { default: "http://metadata:[egress credential]@127.0.0.1:3128" } },
+    });
   });
 });

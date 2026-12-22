@@ -1,6 +1,6 @@
 import { Console } from "node:console";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { z } from "zod";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
@@ -159,7 +159,7 @@ function proxyOptions(
       .returnType<EgressAdmission>()
       .with({ kind: "missing" }, ({ kind }) => ({ kind }))
       .with({ kind: "revoked" }, ({ kind }) => ({ kind, subject }))
-      .with({ kind: "admitted" }, (admitted) => ({ ...admitted, subject }))
+      .with({ kind: P.union("admitted", "shadow_only") }, (admitted) => ({ ...admitted, subject }))
       .exhaustive();
   return { ...options, credentialKey: Buffer.from(credentialKey, "base64"), audit, admit };
 }

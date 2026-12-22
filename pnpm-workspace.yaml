@@ -26,7 +26,7 @@ allowBuilds:
 # `minimumReleaseAgeExclude` entry.
 #
 # Both bounds are load-bearing: unbounded, `fast-uri >=3.1.6` resolves to 4.1.4
-# against ajv's `^3.0.1`, and a bare `<4.13.16` selector would drag a hono 3.x
+# against ajv's `^3.0.1`, and a bare `<4.13.26` selector would drag a hono 3.x
 # across a major. One major per entry — which does leave a sub-6 qs unpatched
 # against GHSA-4mjr-xmp4-gh2g (spans >=2.2.5); none is in the tree, and one
 # arriving wants investigating rather than a silent major bump. Three
@@ -48,7 +48,7 @@ overrides:
   "body-parser@>=2 <2.4.0": ">=2.4.0 <3" # GHSA-27r3-jxmh-p828 (high) via express
   "cross-spawn@>=7 <7.1.1": ">=7.1.1 <8" # GHSA-ghv9-86vm-4v8m (critical), GHSA-w3gc-668g-rf8f (high), both Windows only, via @modelcontextprotocol/sdk, execa
   "fast-uri@>=3 <3.1.6": ">=3.1.6 <4" # GHSA-5jgf-p345-68v8, -f65p-4m7j-42xc, -fph4-wmhf-6fwf, -jqff-g426-hqxp (high) via ajv
-  "hono@>=4 <4.13.16": ">=4.13.16 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx, -46wx-v44x-9hh2, -4m76-xfj5-7975, -h7mg-cq63-vhpq, -4h7h-rv7c-7m2v (moderate), -3gg2-335m-rxc6 (low) via @modelcontextprotocol/sdk
+  "hono@>=4 <4.13.26": ">=4.13.26 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx, -46wx-v44x-9hh2, -4m76-xfj5-7975, -h7mg-cq63-vhpq, -4h7h-rv7c-7m2v (moderate), -3gg2-335m-rxc6, -fchq-xxfc-3c5m (low) via @modelcontextprotocol/sdk
   "get-uri>basic-ftp@<6.2.4": ">=6.2.4 <7" # GHSA-c475-qrg2-pj4r (high), -r4jh-29pc-gfqr, -5pm8-86m8-9m6r (moderate) via mockttp
   "minimatch@>=11 <11.0.10": ">=11.0.10 <12" # GHSA-cf2h-pxjq-68xw (high), -hqmv-qgp3-jx75, -c859-jr93-m5j4 (moderate), -3924-r96c-gp9w (low) via glob
   "qs@>=6 <6.16.0": ">=6.16.0 <7" # GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g (moderate) via express, body-parser

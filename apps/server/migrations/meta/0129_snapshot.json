@@ -1,6 +1,6 @@
 {
-  "id": "53ad5c06-6886-4ab7-bbae-09e3e0ffff77",
-  "prevId": "4b40032e-b848-4def-957a-3a3ec763fc80",
+  "id": "032576e4-9615-45c0-82ff-9c6047968d2a",
+  "prevId": "d5ef1b55-26bd-4243-ae73-11e213168a13",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -57,18 +57,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "author_runs_code": {
-          "name": "author_runs_code",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "verify_install_command": {
-          "name": "verify_install_command",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "task_token_budget": {
           "name": "task_token_budget",
@@ -4975,7 +4963,13 @@
           "name": "run_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "register_session_id": {
+          "name": "register_session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "credential_class": {
           "name": "credential_class",
@@ -5058,6 +5052,21 @@
           "method": "btree",
           "with": {}
         },
+        "idx_skill_egress_register_session_id": {
+          "name": "idx_skill_egress_register_session_id",
+          "columns": [
+            {
+              "expression": "register_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "idx_skill_egress_pending": {
           "name": "idx_skill_egress_pending",
           "columns": [
@@ -5084,12 +5093,29 @@
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
+        },
+        "skill_egress_register_session_id_skill_register_sessions_id_fk": {
+          "name": "skill_egress_register_session_id_skill_register_sessions_id_fk",
+          "tableFrom": "skill_egress",
+          "tableTo": "skill_register_sessions",
+          "columnsFrom": ["register_session_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
+        "chk_skill_egress_subject": {
+          "name": "chk_skill_egress_subject",
+          "value": "num_nonnulls(\"skill_egress\".\"run_id\", \"skill_egress\".\"register_session_id\") = 1"
+        },
+        "chk_skill_egress_class_subject": {
+          "name": "chk_skill_egress_class_subject",
+          "value": "(\"skill_egress\".\"credential_class\" IN ('run', 'populate')) = (\"skill_egress\".\"run_id\" IS NOT NULL)"
+        },
         "chk_skill_egress_failure_reason": {
           "name": "chk_skill_egress_failure_reason",
           "value": "(\"skill_egress\".\"outcome\" IN ('denied', 'failed')) = (\"skill_egress\".\"failure_reason\" IS NOT NULL)"
@@ -5099,6 +5125,58 @@
           "value": "(\"skill_egress\".\"outcome\" <> 'pending' OR (\"skill_egress\".\"status\" IS NULL AND \"skill_egress\".\"response_bytes\" IS NULL)) AND (\"skill_egress\".\"outcome\" NOT IN ('forwarded', 'shadowed') OR (\"skill_egress\".\"status\" IS NOT NULL AND \"skill_egress\".\"response_bytes\" IS NOT NULL))"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.skill_register_sessions": {
+      "name": "skill_register_sessions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "uuidv7()"
+        },
+        "skill_name": {
+          "name": "skill_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tip_sha": {
+          "name": "tip_sha",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phase": {
+          "name": "phase",
+          "type": "skill_register_phase",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.skill_runs": {
@@ -6944,7 +7022,6 @@
         "branch_conflict",
         "auth_failed",
         "stage_failed",
-        "install_failed",
         "verify_failed",
         "verify_timed_out",
         "presubmit_refused",
@@ -7324,7 +7401,7 @@
     "public.skill_egress_class": {
       "name": "skill_egress_class",
       "schema": "public",
-      "values": ["run", "populate"]
+      "values": ["run", "populate", "verify_install", "verify_code"]
     },
     "public.skill_egress_failure_reason": {
       "name": "skill_egress_failure_reason",
@@ -7346,6 +7423,11 @@
       "name": "skill_egress_outcome",
       "schema": "public",
       "values": ["pending", "forwarded", "shadowed", "denied", "failed"]
+    },
+    "public.skill_register_phase": {
+      "name": "skill_register_phase",
+      "schema": "public",
+      "values": ["register_install", "register_code", "done"]
     },
     "public.skill_risk_tier": {
       "name": "skill_risk_tier",

@@ -1,5 +1,5 @@
 /**
- * The `0129_coding_author_runs_code` migration takes the shell from the skills
+ * The `0130_coding_author_runs_code` migration takes the shell from the skills
  * repo's author and leaves every other repo's. Runs the committed file over
  * rows in the shape before it.
  */
@@ -13,7 +13,7 @@ import { applyFirstMigrations, migrationIndex } from "../test/pending-migration.
 import type { Database } from "./index.js";
 import * as schema from "./schemas.js";
 
-const BEFORE = migrationIndex("0129_coding_author_runs_code");
+const BEFORE = migrationIndex("0130_coding_author_runs_code");
 
 let client: PGlite;
 let db: Database;
@@ -28,7 +28,7 @@ afterEach(async () => {
   await client.close();
 });
 
-describe("migration 0129", { timeout: 30_000 }, () => {
+describe("migration 0130", { timeout: 30_000 }, () => {
   it("keeps every author's shell but the skills repo's, and gives none an install command", async () => {
     await db.execute(sql`
       INSERT INTO coding_repos

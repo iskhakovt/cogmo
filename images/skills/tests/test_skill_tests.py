@@ -179,6 +179,28 @@ def test_forks_past_the_pids_limit():
     assert reply["count"] == 5
 
 
+def test_the_suite_keeps_the_proxy_and_its_certificates_and_nothing_else(
+    suite: Suite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = {
+        name: f"set-{name}"
+        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+    }
+    for name, value in {**kept, "OTHER": "dropped"}.items():
+        monkeypatch.setenv(name, value)
+    reply = _run(
+        suite,
+        f"""\
+import os
+
+
+def test_env():
+    assert {{name: os.environ.get(name) for name in {[*kept, "OTHER"]!r}}} == {{**{kept!r}, "OTHER": None}}
+""",
+    )
+    assert _findings(reply) == []
+
+
 def test_a_test_module_that_does_not_import_is_one_finding_about_the_run(suite: Suite) -> None:
     reply = _run(suite, "import not_a_declared_dependency\n\n\ndef test_a():\n    pass\n")
 

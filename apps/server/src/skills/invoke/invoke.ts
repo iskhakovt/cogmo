@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
-import type { SandboxClient } from "../../sandbox/index.js";
+import type { SessionSandbox } from "../../sandbox/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import type { DirectCtxHttpOptions } from "../ctx-http.js";
 import type { RunEgress } from "../egress/run-egress.js";
@@ -33,7 +33,7 @@ export interface InvokeDeps {
   userTimezone: string;
   sourceCache: SkillSourceCache;
   /** Container sandbox; unset leaves container skills unavailable. */
-  sandbox: SandboxClient | undefined;
+  sandbox: SessionSandbox | undefined;
   warmPool: LazyWarmPool;
   runtime: RuntimeConfig;
   /** The network `ctx.http` reaches without `egress`; unset for real DNS and the global `fetch`. */

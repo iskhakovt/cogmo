@@ -110,9 +110,9 @@ interface SessionSpec {
    * with `NetworkMode: none`, so its only interface is loopback; with
    * `dockerSocket`, it can still create a child on the default bridge
    * through the proxy socket. `"bridge"` is the daemon's default network.
-   * The create refuses an `egressSocket` with `"bridge"`, or with a `dockerSocket`, whose child containers may have a network. `[proposed]`
-   * (skills S7) The skills session schema (a Zod refinement) requires an `egressSocket` on every `"none"` session whose
-   * `purpose` is not `reap` (skills.md → Egress proxy → One path).
+   * The create refuses an `egressSocket` with `"bridge"`, or with a `dockerSocket`, whose child containers may have a network.
+   * Where the egress proxy is on, every skills session but the deps reaper's
+   * has one (skills.md → Egress proxy → One path).
    */
   network: "bridge" | "none";
   /**
@@ -121,7 +121,7 @@ interface SessionSpec {
    * each connection to the Unix socket at `targetPath` on Cogmo's side
    * (skills.md → Egress proxy → Session socket), and the PEM file at
    * `caBundlePath`, mounted read-only at `/run/cogmo/egress-ca.pem`. Skills
-   * workers ask for one where the egress proxy is on.
+   * workers and register's sessions ask for one where the egress proxy is on.
    */
   egressSocket?: { targetPath: string; caBundlePath: string };
   /**
