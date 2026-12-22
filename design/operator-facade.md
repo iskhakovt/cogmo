@@ -155,8 +155,7 @@ A namespace method validates its id arguments (`invalid_id`), calls one use case
 11. **Design docs disagree on what `Transport` is**, and `identity.md:15` / `adapters.md:105` state a rule (`adapters never see user ids`) that is already untrue (adapters receive a `TransportStore` and profile DTOs with `userId`). The rewrite narrows it to what the branded `Principal` guarantees and names the remaining exposure as follow-up.
 12. **Test factories.** `mockTransport*` is used directly in 15 files (41 call sites) and by 18 more through `telegram/{harness,command-fixtures}.ts`. The factory gets an `Operator` twin; the churn lands with the signature change (slice 2), not the split.
 13. **Identity resolution is mode-agnostic** (`resolveIdentity` tries the wildcard row first regardless of channel mode; no CHECK ties `is_wildcard` to the mode). `transport.identify` queries only the channel mode's row type, with a red-first test for the stray-wildcard case.
-14. **`transport/command-service.ts`** is a second control-command surface with no production caller. Slice 3 deletes it.
-15. **The event port.** `EventPublisher` (`src/temporal/event-publisher.ts`) is what slice 1's cooldown and pipelines rows emit through. Coding's plan approval and `conversations.repair`'s resume record an owed event in the transition's transaction instead ([owed-events.md](owed-events.md)).
+14. **The event port.** `EventPublisher` (`src/temporal/event-publisher.ts`) is what slice 1's cooldown and pipelines rows emit through. Coding's plan approval and `conversations.repair`'s resume record an owed event in the transition's transaction instead ([owed-events.md](owed-events.md)).
 
 ## Migration plan
 
@@ -194,7 +193,6 @@ Still one facade. `principal.ts` with the class and `resolvePrincipal` (`ownerPr
 - `src/operator/` with `Operator`, `OperatorError`, `createOperator`; namespace files `git mv`'d from `transport/namespaces/`; `Transport` shrinks to the channel contract; the five address-keyed operator methods become id-keyed and their adapter callers resolve via `transport.current`.
 - `AdapterDeps` gains `operator`; `startChannels` builds one `Operator` and hands it to every adapter; `boot/web.ts` and the RPC context carry both. `ownerPrincipal` is added and the CLI dependency loaders in `main.ts` build an `Operator` the same way `boot/` does (`createOperator` with the features the env enables), so the CLI commands that duplicate facade operations (`skills`, `scheduling`, `subagent`) call `operator.*` with the owner principal.
 - `packages/contracts`: `TransportErrorSchema` → `OperatorErrorSchema`, `TRANSPORT_ERROR` → `OPERATOR_ERROR`, parity assert kept.
-- `transport/command-service.ts` deleted.
 - Docs in the same PR: AGENTS.md `src/operator/` row and the shrunk `src/transport/` row; the namespace rule in `store-pattern.md`; `adapters.md` Adapter Interface and Trust Boundary sections rewritten to point at the two interface files; `web-ui.md` Admin path; `overview.md` glossary (`Operator`, `Principal`); this doc's sections → `[confirmed]`. `todo.md` carries one entry per remaining slice under "Operator facade"; each is deleted as its slice lands.
 
 ## Test strategy

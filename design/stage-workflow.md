@@ -1,6 +1,6 @@
 # The Stage on Temporal `[confirmed]`
 
-Slice 6b of [orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed): `pipeline-stage-runner` as a Temporal workflow on the conversation's turn lane. A stage's agentic turn is a `turns` row driven by the chat turn's body and activities ([turn-workflow.md](turn-workflow.md)); this doc says what the stage adds around it, what it changes in the turn, and what it leaves out. The run's lifecycle, gates and artifacts are [pipelines.md](pipelines.md)'s. Paths are under `apps/server/src/`.
+Slice 6b of [orchestration-temporal.md](orchestration-temporal.md#migration-record-confirmed): `pipeline-stage-runner` as a Temporal workflow on the conversation's turn lane. A stage's agentic turn is a `turns` row driven by the chat turn's body and activities ([turn-workflow.md](turn-workflow.md)); this doc says what the stage adds around it, what it changes in the turn, and what it leaves out. The run's lifecycle, gates and artifacts are [pipelines.md](pipelines.md)'s. Paths are under `apps/server/src/`.
 
 History holds ids, kinds, counts and statuses only, as [turn-workflow.md](turn-workflow.md) states it, for pipelines as for turns: no pipeline name, stage slug, prompt, artifact, notice text or validation message reaches a workflow id, an argument, a result, a signal, an update, a query, an emitted event, a failure detail or a log line the stage's code writes ([Logs](#logs)).
 

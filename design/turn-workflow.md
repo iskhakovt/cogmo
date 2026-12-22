@@ -1,6 +1,6 @@
 # The Turn on Temporal `[confirmed]`
 
-Slice 6 of [orchestration-temporal.md](orchestration-temporal.md#migration-plan-proposed): `handle-message` as a Temporal workflow. `pipeline-stage-runner` follows in its own design and PR series (plan slice 6b), [stage-workflow.md](stage-workflow.md). Batching, admission, the cooldown and the busy policy are [turn-batching.md](turn-batching.md)'s; the loop's repairs and degrades are [agent-resilience.md](agent-resilience.md)'s; the byte-stable prefix is [prompt-caching.md](prompt-caching.md)'s; recording an event with the transaction that owes it is [owed-events.md](owed-events.md)'s. This doc says how the turn runs on Temporal and what it stores. Paths are under `apps/server/src/`.
+Slice 6 of [orchestration-temporal.md](orchestration-temporal.md#migration-record-confirmed): `handle-message` as a Temporal workflow. `pipeline-stage-runner` follows in its own design and PR series (plan slice 6b), [stage-workflow.md](stage-workflow.md). Batching, admission, the cooldown and the busy policy are [turn-batching.md](turn-batching.md)'s; the loop's repairs and degrades are [agent-resilience.md](agent-resilience.md)'s; the byte-stable prefix is [prompt-caching.md](prompt-caching.md)'s; recording an event with the transaction that owes it is [owed-events.md](owed-events.md)'s. This doc says how the turn runs on Temporal and what it stores. Paths are under `apps/server/src/`.
 
 **History holds ids, kinds, counts and statuses only.** No message text, model output, tool name, argument or result, memory content, path from user content, pipeline name, stage slug or error text reaches a workflow id, a workflow argument, an activity argument or result, a signal, an update, a query result, an emitted event or a failure detail. Content lives in Postgres and object storage and is loaded by id. Failures pass through `scrubActivityFailures` ([orchestration-temporal.md → Errors](orchestration-temporal.md#errors)), and every error union an activity returns or throws is a closed schema of kinds.
 
@@ -849,7 +849,7 @@ The end line is the worker's observation. `cancellation` is one of `timed_out`, 
 
 ## Build order
 
-Each step lands on `next-major` with its tests, typechecks alone and leaves no dead export. Steps are train commits: tests only, never deployed, and a build between two of them hands nothing over ([orchestration-temporal.md → On the train](orchestration-temporal.md#on-the-train)), so no step has a drain. No release has shipped these workflows, so a step that changes one's commands re-records its replay history instead of patching ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)).
+Each step lands on `next-major` with its tests, typechecks alone and leaves no dead export. Steps are train commits: tests only, never deployed, and a build between two of them hands nothing over ([orchestration-temporal.md → Migration record](orchestration-temporal.md#migration-record-confirmed)), so no step has a drain. No release has shipped these workflows, so a step that changes one's commands re-records its replay history instead of patching ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)).
 
 Steps 1 to 8 are built.
 

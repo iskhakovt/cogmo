@@ -74,7 +74,7 @@ const CooldownStateSchema = z.object({
 cooldown_state: jsonbZod("cooldown_state", CooldownStateSchema), // nullable
 ```
 
-Validated at the store boundary via `jsonbZod(name, CooldownStateSchema)` (see `src/db/helpers.ts`). The Zod schema enforces the all-or-none invariant — all three fields are set together or the column is `NULL`. Same shape as `coding_tasks.worktree_assignment` (the canonical atomic-JSONB precedent called out in [`.agents/rules/architecture-rules.md`](../.agents/rules/architecture-rules.md) → "Group atomic multi-field state in a JSONB blob").
+Validated at the store boundary via `jsonbZod(name, CooldownStateSchema)` (see `src/db/helpers.ts`). The Zod schema enforces the all-or-none invariant — the three required fields are set together or the column is `NULL`. Same shape as `coding_tasks.worktree_assignment` (the canonical atomic-JSONB precedent called out in [`.agents/rules/architecture-rules.md`](../.agents/rules/architecture-rules.md) → "Group atomic multi-field state in a JSONB blob").
 
 `lastErroredAt` is the database's `now()` in the arming transaction, the clock admission and the lapse wake read it against ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). `writeKey` makes the write idempotent: a write whose key the blob holds returns the blob and advances nothing. It is optional, so a blob written without one parses, and such a blob matches no key. A write under a new key moves the current `writeKey` onto `priorWriteKeys`; a write whose key is listed there is a late attempt of a write already applied, and writes nothing. A clear drops both with the blob.
 
@@ -120,9 +120,9 @@ Rules:
 - **`/repair` command.** Explicit user-initiated clear. Unique among the clear triggers in supporting non-current conversations: `/repair <alias|uuid>` targets a named conversation, `/repair` (no args) targets the current session. The other clear triggers are scoped to the current session.
 - **Future `/secrets rotate` command** (when shipped). Provider credentials refreshed — the most likely cause of Class B auth failures.
 
-`/repair` exists today as a `status='errored' → 'active'` flip; auto-repair repurposes its implementation to clear `cooldown_state` while preserving the user-facing contract ("this conversation is stuck — let it try again"). The targeting syntax (current vs. named) and idempotent semantics (clearing an already-clear conversation succeeds with a no-op reply) carry over unchanged.
+`/repair` means "this conversation is stuck — let it try again". It is idempotent: on a conversation with no cooldown it succeeds and says there was nothing to clear.
 
-**`/model` and `/profile` gain a new responsibility.** Today neither command touches conversation failure state — they're context switches that affect the next turn. Under auto-repair they also clear `cooldown_state` as a side effect of the switch, on the rationale that the user has signaled "external state changed, try again with this new context." The model-/profile-switch happens first; the `clearCooldown` call runs in the same transaction so a partial commit can't leave the conversation in a "switched profile but still cooling down" state.
+**`/model` and `/profile` clear `cooldown_state` as a side effect of the switch**, on the rationale that the user has signaled "external state changed, try again with this new context." The `clearCooldown` call runs in the switch's transaction so a partial commit can't leave the conversation in a "switched profile but still cooling down" state.
 
 ### Cooldown telemetry `[confirmed]`
 
@@ -209,7 +209,7 @@ The repair runs inside `llmIteration`, and its verdict is stored with the iterat
 
 **Refusal-as-normal-text is not detected.** Older / non-current Anthropic model versions surface refusals as `stop_reason: "end_turn"` with refusal-shaped text. Without a model-side signal, "refusal-shaped text" is heuristic on the content itself — and the false-positive cost (mis-labeling a legitimate text-only reply like "I disagree with that approach because…" as refusal and showing the refusal-degrade message) is worse than the false-negative cost (a refusal slips through as a normal text turn that the user can read and respond to). The post-stream classifier deliberately does NOT detect refusal from text content. Recall on the refusal subtype is best-effort, gated on explicit `stop_reason: "refusal"` or `finish_reason: "content_filter"`.
 
-The refusal subtype requires adapter support: `anthropic.ts` must decode `stop_reason: "refusal"`, `openai-compat.ts` (for OpenAI-direct) must decode `finish_reason: "content_filter"`, and the SDK adapters must surface 400-with-content-policy-error class distinctly from generic 400. Today neither adapter does this (the doc treats it as a precondition).
+The adapters decode the signals: `anthropic.ts` maps `stop_reason: "refusal"`, and `openai-compat.ts` maps `finish_reason: "content_filter"` and turns a 400 with a content-policy code into a `RefusalError`.
 
 #### Degraded reply
 
@@ -336,7 +336,7 @@ The hard cap `DEFAULT_MAX_ITERATIONS = 20` remains as the backstop. Hitting it a
 
 ### Prerequisite: tool side-effect classification
 
-The side-effect gate requires every `ToolSpec` to declare `sideEffectful: boolean`. The field doesn't exist today (`tools.ts` carries `name`, `description`, `inputSchema`, `handler`, `parallelSafe?`).
+The side-effect gate reads `ToolSpec.sideEffectful`, an optional boolean (`src/agent/tools.ts`).
 
 **Default:** `true` (fail-safe). A read-only tool is the surprising case, not the default; a missing flag should never cause Class D to wrongly trip on a tool that genuinely makes progress. Tools opt in to `sideEffectful: false`:
 
@@ -430,7 +430,7 @@ No separate degrade event — the cluster trigger is a repair. The follow-on deg
 Every repair attempt and every degrade decision emits a structured log line (Pino `logger.warn`, **not** a published event, so it needs no `id`):
 
 ```typescript
-{ event: "agent.repair", subtype, instructions: { kind: "continuation_prompt" | "json_repair" | "feedback_injection" | "disable_stream" } }
+{ event: "agent.repair", subtype, instructions: { kind: "continuation_prompt" | "stream_replay" } }
 { event: "agent.degrade", reason, subtype? }
 { event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
 ```

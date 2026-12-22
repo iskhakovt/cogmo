@@ -32,8 +32,8 @@ type StreamEvent =
 ```
 
 Not every member comes from a provider stream — the union is the
-orchestrator→adapter presentation channel. `status` is emitted by the pre-flight
-compaction stage, and `retract` by the degraded off-ramp: it names the streamed
+orchestrator→adapter presentation channel. Nothing emits `status`; its removal is
+in `todo.md`. `retract` comes from the degraded off-ramp: it names the streamed
 output the turn will not persist — the degrade-triggering iteration's text (the
 tail of what streamed) and its tool-call ids — so what the user is left reading
 is what history holds (see `design/agent-resilience.md` → Degraded reply).
@@ -143,7 +143,7 @@ A turn, a chat message's or a pipeline stage's, streams from its activities: eac
 
 **`response/ready` is a notification, not a delivery trigger.** It signals that a chat turn's response is persisted, for the idle timer.
 
-**A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
+**A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`, when it has one. The web adapter has none: a tab that missed the reply reads it from history on reload. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
 
 **Crash behavior:** a process that dies mid-stream leaves the iteration unstored, so the retry runs it again under a larger lease and streams it from the top; a stored iteration is read back and streams nothing. See Retry Deduplication below.
 
