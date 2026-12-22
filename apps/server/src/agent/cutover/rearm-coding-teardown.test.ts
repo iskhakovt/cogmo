@@ -20,7 +20,11 @@ import { orchestrationCutovers } from "../store/schema.js";
 import { behindHandoverFence } from "./handover-fence.js";
 import { rearmCodingTasks } from "./rearm-coding-tasks.js";
 
-/** The task's teardown as the sandbox client runs it, over the real rows and a fake daemon. */
+/**
+ * The step over the real `LocalDockerSandboxClient`, its rows in PGlite and a
+ * fake daemon: that a superseded handover stops a teardown between two effects
+ * holds only for the step and the client together.
+ */
 
 const TASK_ID = "019d0000-0000-7000-8000-00000000f00e";
 const EFFECTS = ["kill", "container", "network", "volume"] as const;

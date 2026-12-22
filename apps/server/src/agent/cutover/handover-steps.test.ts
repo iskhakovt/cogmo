@@ -169,7 +169,19 @@ describe("handoverSteps", () => {
     await db.delete(orchestrationCutovers);
     const next = await work.handoverRow("rearming");
 
-    await runAll(handoverAfter(next));
+    // No turn is held any more; the restarted stage's turn is one more to
+    // settle, and the `planning` task was failed by the first handover.
+    expect(await runAll(handoverAfter(next))).toEqual({
+      "held-turn": 0,
+      "turn-settlement": 3,
+      "idle-timer": 1,
+      "debounce-router": 2,
+      "cooldown-lapse": 1,
+      "scheduled-task-fire": 1,
+      "pipeline-gate-waiter": 1,
+      "coding-task": 1,
+      "pipeline-stage-runner": 1,
+    });
 
     const ids = (await work.h.owed()).map(({ id }) => id ?? "");
     const owes = (prefix: string) => ids.filter((id) => id.startsWith(prefix));

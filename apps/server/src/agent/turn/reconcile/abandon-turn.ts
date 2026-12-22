@@ -1,10 +1,11 @@
 /**
- * The reconciler's abandon (design/turn-workflow.md → Stranded work and the
- * reconciler): Fail with kind `abandoned` on a stranded turn's execution key.
+ * Fail with kind `abandoned` on a turn's execution key: the reconciler's for a
+ * stranded turn (design/turn-workflow.md → Stranded work and the reconciler),
+ * and a handover's for a held chat turn (design/temporal-rebuild.md).
  * `abandoned` arms no cooldown, and its settlement wake admits the turn's own
- * and deferred rows. Fail is the guarded transition, so a lane report and the
- * reconciler settle a turn once, whichever commits first: a turn already
- * terminal reads `settled`.
+ * and deferred rows. Fail is the guarded transition, so a turn is settled
+ * once, whichever caller or lane report commits first: one already terminal
+ * reads `settled`.
  */
 
 import type { Result } from "neverthrow";
