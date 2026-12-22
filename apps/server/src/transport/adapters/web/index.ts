@@ -82,11 +82,9 @@ class WebStreamHandle implements StreamHandle {
   }
 
   async finish(): Promise<Result<void, string>> {
-    // Turn-end emission is owned by the adapter (see #finishTurn): exactly
-    // one DELIVERED turn-end frame per (runId, tab), with the boundary
-    // re-invocations' phantom finishes doubling as retries while the tab
-    // is disconnected. `abort` stays unconditional: a failure must always
-    // reset the tab's UI.
+    // The adapter owns the turn-end frame (see #finishTurn): at most one per
+    // (runId, tab). `abort` stays unconditional: a failure must always reset
+    // the tab's UI.
     this.#finishTurn();
     this.#onClose();
     return this.#dropped ? err("a content frame reached no connection") : ok(undefined);
@@ -117,11 +115,9 @@ class WebStreamHandle implements StreamHandle {
  *
  * Dedup is keyed by `(runId, platformAddress)`: one conversation fans out to
  * every tab watching it (each a `receive:"all"` session on its own address), so
- * keying on `runId` alone would hand a second tab the first tab's handle. On an Inngest retry the same
- * `(runId, address)` pair reopens and returns the existing handle. The `:`
- * separator keeps the concatenation injective — a server-minted `runId` never
- * contains one, so no two distinct pairs collide on the same key (the key is
- * only ever compared for Map equality; it's never split back apart).
+ * keying on `runId` alone would hand a second tab the first tab's handle. While
+ * a handle is open, opening its `(runId, address)` pair again returns it. The
+ * tab ids the SPA mints contain no `:`, so no two pairs share a key.
  */
 class WebUiAdapter implements StreamingAdapter {
   readonly #registry: WebStreamRegistry;
@@ -130,13 +126,7 @@ class WebUiAdapter implements StreamingAdapter {
    * `(runId, address)` keys whose turn-end frame has been DELIVERED to a live
    * connection. Consulted by #finishTurn. Insertion-ordered with a hard cap
    * so the per-turn entries can't grow without bound in a long-lived process.
-   * Evicting the oldest is safe at this scale: a key only matters while its
-   * run's trailing boundary invocations are still finishing (seconds), so a
-   * wrongly-evicted key needs 1,000+ other runs to finish inside that window
-   * — orders of magnitude beyond single-user reality — and the blast radius
-   * is one duplicate turn-end frame, the same cosmetic frame the client
-   * received on every boundary before emission was deduped at all. There is
-   * no in-process replay-completion signal to tie retention to instead.
+   * A key evicted too early costs one duplicate turn-end frame.
    */
   readonly #finished = new Set<string>();
 
@@ -159,14 +149,11 @@ class WebUiAdapter implements StreamingAdapter {
   }
 
   /**
-   * Emit the run's turn-end frame to this tab, exactly once, measured by
-   * delivery. A retried close can finish the run again, and a second frame
-   * would reset the tab's running indicator mid-queue: the client nulls its
-   * streaming id on every turn-end. The key is recorded only once
-   * `registry.send` reports that a live connection took the frame, so a later
-   * finish still reaches a tab that has reconnected. A tab that never
-   * reconnects records nothing: the SPA rebuilds its state from history on its
-   * next load.
+   * Send the run's turn-end frame to this tab, at most once: a second would
+   * reset the tab's running indicator while the next turn streams, since the
+   * client nulls its streaming id on every turn-end. The run counts as finished
+   * once a live connection took the frame. A tab that is disconnected then
+   * misses it and rebuilds its state from history on its next load.
    */
   #finishTurn(key: string, platformAddress: string): void {
     if (this.#finished.has(key)) return;
