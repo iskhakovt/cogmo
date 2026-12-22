@@ -61,7 +61,8 @@ export interface DefaultCtxHandlerOptions {
   secretIssued: (value: string) => void;
   /**
    * Hides the run's egress credential, which a container-tier skill holds, in
-   * what it logs and what is audited; undefined with the egress proxy off.
+   * what it stores and logs and what is audited; undefined with the egress
+   * proxy off.
    */
   egressMask: EgressMask | undefined;
 }
@@ -167,7 +168,7 @@ export class DefaultCtxHandler implements CtxHandler {
 
   async handle(call: { method: string; args: unknown }): Promise<Result<unknown, CtxFailure>> {
     const outcome = isCtxMethod(call.method)
-      ? await this.#dispatch(call.method, call.args)
+      ? await this.#dispatch(call.method, this.#masked(call.method, call.args))
       : refused("unknown_method", `unknown ctx method: ${call.method}`, null);
     const row = outcome.match(
       ({ target, recorded }) => ({ target, recorded, error: null }),
@@ -175,6 +176,17 @@ export class DefaultCtxHandler implements CtxHandler {
     );
     if (row.recorded !== true) await this.#audit(call.method, row.target, row.error);
     return outcome.map(({ value }) => value).mapErr(({ kind, message }) => ({ kind, message }));
+  }
+
+  /**
+   * `args` with the run's egress credential hidden, so that no memory, file or
+   * log line keeps it. A request goes out as the skill wrote it: only its
+   * audit row is Cogmo's to keep.
+   */
+  #masked(method: CtxMethod, args: unknown): unknown {
+    return this.#egressMask === undefined || method === "http.request"
+      ? args
+      : this.#egressMask.json(args);
   }
 
   #dispatch(method: CtxMethod, args: unknown): Promise<Outcome> {
@@ -435,9 +447,7 @@ export class DefaultCtxHandler implements CtxHandler {
   }
 
   #logInfo(args: unknown): Outcome {
-    const parsed = CTX_CONTRACT["log.info"].args.safeParse(
-      this.#egressMask === undefined ? args : this.#egressMask.json(args),
-    );
+    const parsed = CTX_CONTRACT["log.info"].args.safeParse(args);
     if (!parsed.success) {
       return refused(
         "invalid_args",

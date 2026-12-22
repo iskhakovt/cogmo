@@ -216,6 +216,44 @@ describe("DefaultCtxHandler", () => {
       expect(warnings().map(({ method }) => method)).toEqual(["files.read", "[egress credential]"]);
     });
 
+    /** A handler that may do all, and what reached the memory, the workspace and the network. */
+    const writing = (mask: EgressMask | undefined) => {
+      const d = deps({ egressMask: mask });
+      const fetched = vi.fn<Fetch>().mockImplementation(async () => new Response("ok"));
+      const all = httpManifest(
+        "effects:\n  - writes_memory\n  - reads_filesystem\n  - writes_filesystem",
+      );
+      return { d, fetched, h: makeHandler(all, d, undefined, fetched) };
+    };
+    const write = async (h: DefaultCtxHandler) => {
+      const args = { path: `${credential}.txt`, content: `proxy ${credential}` };
+      await served(h.handle({ method: "files.write", args }));
+      await served(h.handle({ method: "files.read", args: { path: args.path } }));
+      const note = { content: `saw ${credential}`, tags: [credential] };
+      await served(h.handle({ method: "memory.remember", args: note }));
+    };
+
+    it.each([
+      ["has it masked in", egressMask(credential), "[egress credential]"],
+      ["with the proxy off, reaches", undefined, credential],
+    ])("%s the memory and the workspace", async (_name, mask, kept) => {
+      const { d, h } = writing(mask);
+      await write(h);
+      expect(d.files.write).toHaveBeenCalledWith(`${kept}.txt`, `proxy ${kept}`);
+      expect(d.files.read).toHaveBeenCalledWith(`${kept}.txt`);
+      expect(d.memory.stageRetain).toHaveBeenCalledWith(
+        `saw ${kept}`,
+        expect.objectContaining({ context: `from skill 'test-skill', tagged ${kept}` }),
+      );
+    });
+
+    it("leaves a request as the skill wrote it", async () => {
+      const { h, fetched } = writing(egressMask(credential));
+      const args = { method: "POST", url: "https://api.example.com/", body: credential };
+      await served(h.handle({ method: "http.request", args }));
+      expect(fetched.mock.calls[0]?.[1]?.body).toBe(credential);
+    });
+
     it("is recorded and logged as it is where the proxy is off", async () => {
       const d = deps();
       await calls(d);
