@@ -17,6 +17,7 @@ import type { CtxHttpAnswer } from "../ctx-http.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
 import {
   bundleEgressChild,
+  EgressCalls,
   type EgressChildOptions,
   forkEgressChild,
   runOnEgressChild,
@@ -124,7 +125,7 @@ function optionsWith(over: Partial<EgressChildOptions>): EgressChildOptions {
       allow: ["upstream.test", "crash.test", "print.test"].map((host) => `${host}:${port}`),
       shadow: false,
     }),
-    calls: { underWay: 0, max: 80 },
+    calls: new EgressCalls(80),
     timing: { startMs: START_MS, callMs: 5_000, stopMs: 5_000 },
     signal: new AbortController().signal,
     ...over,
@@ -389,6 +390,26 @@ describe("the egress proxy's process", { timeout: 60_000 }, () => {
     expect(child.exitCode).toBe(0);
   });
 
+  it("refuses a request without asking once too many calls are open", async () => {
+    const stuck = Promise.withResolvers<void>();
+    const admit = vi.fn<EgressChildOptions["admit"]>(async () => {
+      await stuck.promise;
+      return { kind: "missing" };
+    });
+    const { child } = await running({ admit, calls: new EgressCalls(2) });
+    const asks = vi.fn();
+    child.on("message", asks);
+    const waiting = [send("/"), send("/")];
+    await expect.poll(() => admit.mock.calls.length).toBe(2);
+
+    expect(await refusal("/")).toContain("could not check or record it");
+    expect(asks).toHaveBeenCalledTimes(2);
+    stuck.resolve();
+    await Promise.all(waiting);
+    expect(await refusal("/")).not.toContain("could not check or record it");
+    expect(asks).toHaveBeenCalledTimes(3);
+  });
+
   it("cuts a run's request in flight when the run ends", async () => {
     const complete = vi.fn<EgressAudit["complete"]>().mockResolvedValue();
     await running({ audit: auditing({ complete }) });
@@ -533,7 +554,8 @@ describe("a process that does not behave", { timeout: 60_000 }, () => {
       await stuck.promise;
       return { kind: "missing" };
     });
-    const calls = { underWay: 0, max: 80 };
+    const failed = captureLogLines("error");
+    const calls = new EgressCalls(80);
     // Exits once as many calls failed as it is told to expect.
     const flood = (failures: number) => `
       let failed = 0;
@@ -548,9 +570,35 @@ describe("a process that does not behave", { timeout: 60_000 }, () => {
       await second.proxy.ended;
 
       expect(admit).toHaveBeenCalledTimes(80);
+      expect(failed().map(({ msg, max }) => ({ msg, max }))).toEqual(
+        // Once for each process.
+        Array(2).fill({ msg: "skills egress proxy's calls pile up; failing more", max: 80 }),
+      );
     } finally {
       stuck.resolve();
     }
+  });
+
+  it("is still asked to stop while it does not read", async () => {
+    const allow = Array.from({ length: 5_000 }, (_, i) => `host-${i}.example.test`);
+    const admit = vi.fn<EgressChildOptions["admit"]>(async (subject) => ({
+      kind: "admitted",
+      subject,
+      allow,
+      shadow: false,
+    }));
+    const { child, proxy } = await misbehaving(
+      `process.on("message", ({ type }) => { if (type === "stop") process.exit(0); });
+       for (let id = 1; id <= 50; id++) call(id);
+       setTimeout(() => process.kill(process.pid, "SIGSTOP"), 0);`,
+      { admit },
+    );
+    await expect.poll(() => admit.mock.calls.length).toBe(50);
+    const closed = proxy.close();
+    child.kill("SIGCONT");
+    await closed;
+
+    expect(child.exitCode).toBe(0);
   });
 
   it("is sent no more while it does not read", async () => {

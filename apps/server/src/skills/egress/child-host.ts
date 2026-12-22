@@ -41,11 +41,25 @@ export interface EgressChildTiming {
   stopMs: number;
 }
 
-/** The proxy's calls being answered. */
-export interface EgressCalls {
-  underWay: number;
-  /** At which further ones fail. */
+/** Counts the proxy's calls being answered, and refuses one more than `max`. */
+export class EgressCalls {
   readonly max: number;
+  #underWay = 0;
+
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  /** Whether another may start; one that does is given back with `done`. */
+  start(): boolean {
+    if (this.#underWay >= this.max) return false;
+    this.#underWay += 1;
+    return true;
+  }
+
+  done(): void {
+    this.#underWay -= 1;
+  }
 }
 
 export interface EgressChildOptions {
@@ -119,7 +133,9 @@ export async function runOnEgressChild(
   const { timing, signal, socketPath } = options;
   const listening = Promise.withResolvers<void>();
   let stopping = false;
-  let backlogged = false;
+  let overloaded = false;
+  /** The message that filled the channel, until it is written. */
+  let blocking: ToEgressChild | null = null;
   let malformed = false;
 
   const ended = new Promise<EgressProxyEnd>((done) => {
@@ -134,11 +150,13 @@ export async function runOnEgressChild(
   };
   const send = (message: ToEgressChild) => {
     // A process that is gone shows as its exit, and one that does not read what
-    // it is sent gets no more until it does: its deadline refuses the request.
-    if (!child.connected || backlogged) return;
-    backlogged = !child.send(message, () => {
-      backlogged = false;
+    // it is sent gets no more answers until it does: its deadline refuses the
+    // request.
+    if (!child.connected || (blocking !== null && message.type !== "stop")) return;
+    const roomLeft = child.send(message, () => {
+      if (blocking === message) blocking = null;
     });
+    if (!roomLeft) blocking = message;
   };
 
   child.on("error", (e) => {
@@ -160,13 +178,19 @@ export async function runOnEgressChild(
     }
     match(message.data)
       .with({ type: "listening" }, () => listening.resolve())
-      .with({ type: "call" }, async ({ id, call }) => send(await answered(options, id, call)))
+      .with({ type: "call" }, async ({ id, call }) => {
+        if (options.calls.start()) return send(await answered(options, id, call));
+        send({ type: "failed", id });
+        if (overloaded) return;
+        overloaded = true;
+        log.error({ max: options.calls.max }, "skills egress proxy's calls pile up; failing more");
+      })
       .exhaustive();
   });
 
   void ended.then(() => listening.reject(new Error("the egress proxy's process did not start")));
   try {
-    const { ca, credentialKey, gate, tunnel } = options;
+    const { ca, calls, credentialKey, gate, tunnel } = options;
     send({
       type: "start",
       socketPath,
@@ -175,6 +199,7 @@ export async function runOnEgressChild(
       gate,
       tunnel,
       callMs: timing.callMs,
+      maxCalls: calls.max,
     });
     await abortable(listening.promise, AbortSignal.any([signal, timeoutSignal(timing.startMs)]));
   } catch (e) {
@@ -198,15 +223,12 @@ export async function runOnEgressChild(
   };
 }
 
-/** The reply to a call: its answer, or that it failed, which the proxy takes as a refusal. */
+/** The reply to a call that `calls` let start: its answer, or that it failed, which the proxy takes as a refusal. */
 async function answered(
   deps: Pick<EgressChildOptions, "admit" | "audit" | "calls">,
   id: number,
   call: EgressCall,
 ): Promise<ToEgressChild> {
-  const { calls } = deps;
-  if (calls.underWay >= calls.max) return { type: "failed", id };
-  calls.underWay += 1;
   try {
     return { type: "answer", id, value: await answer(deps, call) };
   } catch (e) {
@@ -216,7 +238,7 @@ async function answered(
     );
     return { type: "failed", id };
   } finally {
-    calls.underWay -= 1;
+    deps.calls.done();
   }
 }
 

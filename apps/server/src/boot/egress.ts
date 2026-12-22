@@ -10,6 +10,7 @@ import { admitEgress } from "../skills/egress/admission.js";
 import { createEgressAudit } from "../skills/egress/audit-store.js";
 import { type EgressCaDeps, generateEgressCa } from "../skills/egress/ca.js";
 import {
+  EgressCalls,
   type EgressChildOptions,
   type EgressChildTiming,
   startEgressChild,
@@ -103,7 +104,7 @@ export async function createSkillEgress(
     run: createRunEgress({ socketPath, credentialKey, issued }),
     listen: (serveInstanceId) => {
       const loadAllow = skillAllowLoader(repo);
-      const calls = { underWay: 0, max: MAX_CALLS };
+      const calls = new EgressCalls(MAX_CALLS);
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.
         lock: egressProxyLock(() =>

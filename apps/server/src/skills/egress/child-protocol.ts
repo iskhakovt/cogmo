@@ -113,6 +113,8 @@ const StartSchema = z.object({
   }),
   /** How long a call may go unanswered. */
   callMs: PositiveInt,
+  /** At how many calls unanswered or unsent the next one fails. */
+  maxCalls: PositiveInt,
 });
 export type EgressStart = z.infer<typeof StartSchema>;
 
