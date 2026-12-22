@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { z } from "zod";
 
 /**
@@ -8,14 +9,21 @@ import { z } from "zod";
  * It names a durable subject and nothing stores it.
  */
 
+/** `run`: a run's skill. `populate`: the install of its dependencies, before it is dispatched. */
+export const EGRESS_CLASSES = ["run", "populate"] as const;
+type EgressClass = (typeof EGRESS_CLASSES)[number];
+
 /** What a credential speaks for. */
-export type EgressSubject = { class: "run"; runId: string };
-export type EgressClass = EgressSubject["class"];
+export interface EgressSubject {
+  class: EgressClass;
+  runId: string;
+}
 
 /** mockttp's prefix on a tag that came from `Proxy-Authorization`. */
 const METADATA_TAG = "socket-metadata:";
 const METADATA_USER = "metadata";
 
+const ClassSchema = z.enum(EGRESS_CLASSES);
 const MetadataSchema = z.strictObject({ tags: z.tuple([z.string()]) });
 
 function macOf(key: Uint8Array, claim: string): Buffer {
@@ -32,23 +40,144 @@ export function verifyEgressCredential(
   key: Uint8Array,
   credential: string,
 ): Result<EgressSubject, "invalid"> {
-  const [subjectClass, runId, mac, ...rest] = credential.split(".");
-  if (subjectClass !== "run" || rest.length > 0 || mac === undefined) return err("invalid");
+  const [claimedClass, runId, mac, ...rest] = credential.split(".");
+  const subjectClass = ClassSchema.safeParse(claimedClass);
+  if (!subjectClass.success || rest.length > 0 || mac === undefined) return err("invalid");
   if (!z.uuid().safeParse(runId).success || runId === undefined) return err("invalid");
-  const expected = macOf(key, `${subjectClass}.${runId}`);
+  const expected = macOf(key, `${subjectClass.data}.${runId}`);
   const given = Buffer.from(mac, "base64url");
   // Compared re-encoded too: base64url decoding skips characters outside its
   // alphabet, and one subject has one credential.
   if (given.length !== expected.length || given.toString("base64url") !== mac) {
     return err("invalid");
   }
-  return timingSafeEqual(given, expected) ? ok({ class: "run", runId }) : err("invalid");
+  return timingSafeEqual(given, expected)
+    ? ok({ class: subjectClass.data, runId })
+    : err("invalid");
+}
+
+function metadataOf(credential: string): string {
+  return Buffer.from(JSON.stringify({ tags: [credential] })).toString("base64url");
 }
 
 /** The `Proxy-Authorization` that carries `credential`, in mockttp's metadata form. */
 export function proxyAuthorization(credential: string): string {
-  const metadata = Buffer.from(JSON.stringify({ tags: [credential] })).toString("base64url");
-  return `Basic ${Buffer.from(`${METADATA_USER}:${metadata}`).toString("base64")}`;
+  const userinfo = `${METADATA_USER}:${metadataOf(credential)}`;
+  return `Basic ${Buffer.from(userinfo).toString("base64")}`;
+}
+
+/** The proxy at the loopback `port`, whose clients then send `proxyAuthorization(credential)`. */
+export function proxyUrl(credential: string, port: number): string {
+  return `http://${METADATA_USER}:${metadataOf(credential)}@127.0.0.1:${port}`;
+}
+
+/** What stands in masked text where the credential was. */
+export const MASKED_CREDENTIAL = "[egress credential]";
+
+/** Hides one credential in text that a holder of it wrote. */
+export interface EgressMask {
+  /** `text` with the credential masked. */
+  text(text: string): string;
+  /**
+   * A JSON value with the credential masked in its strings and keys. A key
+   * whose masked name the object has already gets a number after it, as in
+   * `[egress credential] (2)`, so every entry stays.
+   */
+  json(value: unknown): unknown;
+}
+
+/** `text`, each of its characters as itself or percent-encoded, however many times over. */
+function anySpelling(text: string): string {
+  return Array.from(text, (character) => {
+    const hex = character.charCodeAt(0).toString(16).padStart(2, "0");
+    const code = hex.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
+    return `(?:${RegExp.escape(character)}|%(?:25)*${code})`;
+  }).join("");
+}
+
+/**
+ * The mask for every form `credential` is written in: itself, a proxy URL's
+ * password, and a `Proxy-Authorization`'s payload, with its padding or not.
+ * It looks for these exact values and never for their shape, so nothing else
+ * is masked and what stands beside one stays as it is.
+ */
+export function egressMask(credential: string): EgressMask {
+  const password = metadataOf(credential);
+  const payload = Buffer.from(`${METADATA_USER}:${password}`).toString("base64");
+  const [unpadded = payload] = payload.split("=");
+  const padding = anySpelling("=").concat(`{0,${payload.length - unpadded.length}}`);
+  const forms = new RegExp(
+    [anySpelling(credential), anySpelling(password), anySpelling(unpadded) + padding].join("|"),
+    "g",
+  );
+  const mask = (text: string): string => text.replace(forms, MASKED_CREDENTIAL);
+  return { text: mask, json: (value) => maskedJson(mask, value) };
+}
+
+/** A container being copied `into` another; `entries` has those still to come. */
+interface MaskedCopy {
+  into: object;
+  entries: Iterator<readonly [name: string | number, value: unknown]>;
+}
+
+/**
+ * `value` with `mask` applied to its strings and keys. A skill decides how deep
+ * and how wide it goes, so it keeps a stack of its own, with one place per level.
+ */
+function maskedJson(mask: (text: string) => string, value: unknown): unknown {
+  const whole: { value?: unknown } = {};
+  const open: MaskedCopy[] = [{ into: whole, entries: Object.entries({ value }).values() }];
+  for (let level = open.at(-1); level !== undefined; level = open.at(-1)) {
+    const next = level.entries.next();
+    if (next.done) {
+      open.pop();
+      continue;
+    }
+    const [name, entry] = next.value;
+    if (typeof entry === "string") {
+      put(level.into, name, mask(entry));
+    } else if (Array.isArray(entry)) {
+      const into: unknown[] = [];
+      put(level.into, name, into);
+      open.push({ into, entries: entry.entries() });
+    } else if (typeof entry === "object" && entry !== null) {
+      const into = {};
+      put(level.into, name, into);
+      const names = maskedNames(mask, Object.keys(entry));
+      open.push({ into, entries: R.zip(names, Object.values(entry)).values() });
+    } else {
+      put(level.into, name, entry);
+    }
+  }
+  return whole.value;
+}
+
+/** Defines the entry, not assigns it, so that `__proto__` is a key like any other. */
+function put(into: object, name: string | number, value: unknown): void {
+  Object.defineProperty(into, name, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+/** Each of an object's keys masked, no two the same. */
+function maskedNames(mask: (text: string) => string, keys: ReadonlyArray<string>): string[] {
+  const taken = new Set<string>();
+  /** The last number tried after each name. */
+  const numbers = new Map<string, number>();
+  return keys.map((key) => {
+    const name = mask(key);
+    let free = name;
+    while (taken.has(free)) {
+      const number = (numbers.get(name) ?? 1) + 1;
+      numbers.set(name, number);
+      free = `${name} (${number})`;
+    }
+    taken.add(free);
+    return free;
+  });
 }
 
 /** The credential in a `Proxy-Authorization` value of exactly `proxyAuthorization`'s form. */

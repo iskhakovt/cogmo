@@ -346,7 +346,10 @@ export interface SkillRunnerOptions {
    * really points.
    */
   ctxHttp?: Required<Pick<DirectCtxHttpOptions, "resolveHost" | "fetch">>;
-  /** The egress proxy as `ctx.http`'s only way out, in place of `ctxHttp`; omitted where it is off. */
+  /**
+   * The egress proxy as the only way out of `ctx.http`, in place of `ctxHttp`,
+   * and of container-tier workers; omitted where it is off.
+   */
   egress?: RunEgress;
   /**
    * Whether some process's egress listener is up, which the classifier
@@ -481,6 +484,7 @@ export class SkillRunnerImpl implements SkillRunner {
       image: containerImage,
       depsCacheVolumeName,
       sizing: opts.poolOptions,
+      egress: opts.egress?.containers,
     });
     this.#deploy = {
       store: opts.store,
@@ -528,6 +532,7 @@ export class SkillRunnerImpl implements SkillRunner {
         resolveWasmPackages,
         containerImage,
         depsCacheVolumeName,
+        containerEgress: opts.egress?.containers,
       },
       ctxHttp: opts.ctxHttp,
       egress: opts.egress,

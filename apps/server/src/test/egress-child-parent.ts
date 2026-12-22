@@ -4,6 +4,7 @@ import {
   forkEgressChild,
   runOnEgressChild,
 } from "../skills/egress/child-host.js";
+import { everyLimits } from "./egress-limits.js";
 
 /**
  * A stand-in for `cogmo serve` that `child-host.test.ts` kills: it runs the
@@ -20,7 +21,7 @@ await runOnEgressChild(child, {
   credentialKey: new Uint8Array(32),
   gate: { connections: 10, connectionsPerCredential: 5, unauthenticatedMs: 5_000 },
   tunnel: {
-    limits: { run: { responseBytes: 1_000, connectionMs: 1_000 } },
+    limits: everyLimits({ responseBytes: 1_000, connectionMs: 1_000 }),
     dnsTimeoutMs: 1_000,
     connectTimeoutMs: 1_000,
   },

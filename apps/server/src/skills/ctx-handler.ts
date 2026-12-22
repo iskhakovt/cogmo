@@ -17,6 +17,7 @@ import {
 import type { CtxHttp } from "./ctx-http.js";
 import type { CtxFailure, CtxHandler } from "./dispatcher.js";
 import { isEgressCaSecret } from "./egress/ca.js";
+import { type EgressMask, MASKED_CREDENTIAL } from "./egress/credential.js";
 import { parseHttpUrl } from "./http-destination.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -58,6 +59,12 @@ export interface DefaultCtxHandlerOptions {
   http: CtxHttp;
   /** Told each raw value `ctx.secrets.get` is about to give the skill. */
   secretIssued: (value: string) => void;
+  /**
+   * Hides the run's egress credential, which a container-tier skill holds, in
+   * what it stores and logs and what is audited; undefined with the egress
+   * proxy off.
+   */
+  egressMask: EgressMask | undefined;
 }
 
 /**
@@ -138,6 +145,7 @@ export class DefaultCtxHandler implements CtxHandler {
   #now: () => string;
   #http: CtxHttp;
   #secretIssued: DefaultCtxHandlerOptions["secretIssued"];
+  #egressMask: EgressMask | undefined;
   #declaredSecrets: ReadonlySet<string>;
 
   constructor(opts: DefaultCtxHandlerOptions) {
@@ -152,6 +160,7 @@ export class DefaultCtxHandler implements CtxHandler {
     this.#now = opts.now ?? (() => new Date().toISOString());
     this.#http = opts.http;
     this.#secretIssued = opts.secretIssued;
+    this.#egressMask = opts.egressMask;
     this.#declaredSecrets = new Set(
       opts.manifest.secrets.map((s) => (typeof s === "string" ? s : s.name)),
     );
@@ -159,7 +168,7 @@ export class DefaultCtxHandler implements CtxHandler {
 
   async handle(call: { method: string; args: unknown }): Promise<Result<unknown, CtxFailure>> {
     const outcome = isCtxMethod(call.method)
-      ? await this.#dispatch(call.method, call.args)
+      ? await this.#dispatch(call.method, this.#masked(call.method, call.args))
       : refused("unknown_method", `unknown ctx method: ${call.method}`, null);
     const row = outcome.match(
       ({ target, recorded }) => ({ target, recorded, error: null }),
@@ -167,6 +176,38 @@ export class DefaultCtxHandler implements CtxHandler {
     );
     if (row.recorded !== true) await this.#audit(call.method, row.target, row.error);
     return outcome.map(({ value }) => value).mapErr(({ kind, message }) => ({ kind, message }));
+  }
+
+  /**
+   * Refuse unless the manifest declares `effect` and `path` holds no egress
+   * credential, which `#masked` has replaced by then. Masked, two paths could
+   * be one file.
+   */
+  #requirePath(
+    method: CtxMethod,
+    effect: SkillManifest["effects"][number],
+    path: string | null,
+  ): Result<void, Refusal> {
+    return this.#requireEffect(method, effect, path).andThen(() =>
+      this.#egressMask !== undefined && path?.includes(MASKED_CREDENTIAL)
+        ? err({
+            kind: "invalid_args" as const,
+            message: `${method} takes no path with the run's egress credential in it`,
+            target: path,
+          })
+        : ok(undefined),
+    );
+  }
+
+  /**
+   * `args` with the run's egress credential hidden, so that no memory, file or
+   * log line keeps it. A request goes out as the skill wrote it: only its
+   * audit row is Cogmo's to keep.
+   */
+  #masked(method: CtxMethod, args: unknown): unknown {
+    return this.#egressMask === undefined || method === "http.request"
+      ? args
+      : this.#egressMask.json(args);
   }
 
   #dispatch(method: CtxMethod, args: unknown): Promise<Outcome> {
@@ -289,7 +330,7 @@ export class DefaultCtxHandler implements CtxHandler {
     if (!parsed.success)
       return refused("invalid_args", "files.read expects { path: string }", null);
     const { path } = parsed.data;
-    const allowed = this.#requireEffect("files.read", "reads_filesystem", path);
+    const allowed = this.#requirePath("files.read", "reads_filesystem", path);
     if (allowed.isErr()) return err(allowed.error);
     try {
       const read = await this.#files.read(path);
@@ -307,7 +348,7 @@ export class DefaultCtxHandler implements CtxHandler {
       return refused("invalid_args", "files.write expects { path: string, content: string }", null);
     }
     const { path, content } = parsed.data;
-    const allowed = this.#requireEffect("files.write", "writes_filesystem", path);
+    const allowed = this.#requirePath("files.write", "writes_filesystem", path);
     if (allowed.isErr()) return err(allowed.error);
     try {
       const written = await this.#files.write(path, content);
@@ -324,7 +365,7 @@ export class DefaultCtxHandler implements CtxHandler {
     if (!parsed.success)
       return refused("invalid_args", "files.list expects { prefix?: string }", null);
     const prefix = parsed.data.prefix ?? null;
-    const allowed = this.#requireEffect("files.list", "reads_filesystem", prefix);
+    const allowed = this.#requirePath("files.list", "reads_filesystem", prefix);
     if (allowed.isErr()) return err(allowed.error);
     try {
       const entries = await this.#files.list(parsed.data.prefix);
@@ -461,7 +502,15 @@ export class DefaultCtxHandler implements CtxHandler {
    * the value) for sensitive methods like `secrets.get` while staying
    * fail-open for low-risk methods like `now()`.
    */
-  async #audit(method: string, target: string | null, errorKind: string | null): Promise<void> {
+  async #audit(
+    calledMethod: string,
+    calledTarget: string | null,
+    errorKind: string | null,
+  ): Promise<void> {
+    // The skill's own text: a method the contract has not, a path, a host.
+    const masked = (text: string): string => this.#egressMask?.text(text) ?? text;
+    const method = masked(calledMethod);
+    const target = calledTarget === null ? null : masked(calledTarget);
     try {
       await this.#recordContextCall({
         runId: this.#runId,

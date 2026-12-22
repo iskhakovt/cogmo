@@ -620,6 +620,7 @@ describe("bootstrapCliSandbox", () => {
   });
 
   it("inserts its own instance row on Local-Docker when first used, closes it on exit, and reconciles nothing", async () => {
+    overrideEnv({ SANDBOX_PROXY_SOCKET_DIR: "/sockets" });
     const client = mock<SandboxClient>();
     const session = mock<SandboxSession>();
     client.create.mockResolvedValue(session);
@@ -651,6 +652,7 @@ describe("bootstrapCliSandbox", () => {
       runInTx: tx,
       instanceId: expectDefined(row, "instance row").id,
       volumeNameLock: expect.any(InMemoryVolumeNameLock),
+      socketDir: "/sockets",
     });
     const [image, passedSignal] = expectDefined(client.ensureImagePresent.mock.calls[0], "pull");
     expect(image).toBe("cogmo-skills:test");
@@ -659,9 +661,11 @@ describe("bootstrapCliSandbox", () => {
     expect(client.delete).toHaveBeenCalledWith(session);
     expect(client.reconcileCrashedInstances).not.toHaveBeenCalled();
 
+    expect(client.shutdown).not.toHaveBeenCalled();
     await cli.close();
     await cli.close();
 
+    expect(client.shutdown).toHaveBeenCalled();
     const [closed] = await instances();
     expect(closed?.stoppedAt).toBeInstanceOf(Date);
   });

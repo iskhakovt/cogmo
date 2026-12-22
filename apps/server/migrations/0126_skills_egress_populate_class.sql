@@ -1,0 +1,1 @@
+ALTER TYPE "public"."skill_egress_class" ADD VALUE 'populate';

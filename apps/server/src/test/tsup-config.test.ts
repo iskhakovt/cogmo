@@ -11,6 +11,7 @@ import { tsupOptions } from "../../tsup.config.js";
 import type { EgressAudit } from "../skills/egress/audit.js";
 import { EgressCalls, forkEgressChild, runOnEgressChild } from "../skills/egress/child-host.js";
 import { probeEgressProxy } from "../skills/egress/probe.js";
+import { everyLimits } from "./egress-limits.js";
 
 /**
  * `tsup.config.ts` against the layout the bundled skills host depends on.
@@ -137,7 +138,7 @@ describe("tsup build", () => {
         credentialKey: new Uint8Array(32),
         gate: { connections: 1, connectionsPerCredential: 1, unauthenticatedMs: 5_000 },
         tunnel: {
-          limits: { run: { responseBytes: 1, connectionMs: 1 } },
+          limits: everyLimits({ responseBytes: 1, connectionMs: 1 }),
           dnsTimeoutMs: 1,
           connectTimeoutMs: 1,
         },

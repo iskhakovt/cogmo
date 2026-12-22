@@ -31,7 +31,9 @@ import type {
  *    `leased`, and only `leased` can be released to `idle`;
  *  - only `idle` can be acquired and only `leased` runs a task (a `dead` one
  *    fails it as a value); `dead` is final;
- *  - a dead worker becomes disposable only once no caller holds it.
+ *  - a dead worker becomes disposable only once no caller holds it;
+ *  - a log field or a reason holds nothing a task wrote, which could be a
+ *    secret it was given: a frame's own ids, method and keys stay out.
  */
 
 /**
@@ -256,9 +258,6 @@ function onCtxCall<T extends TaskRef>(state: Started<T>, call: CtxCall): Transit
     )
     .with({ kind: P.union(...STARTED) }, (s) =>
       stayAndLog(s, "warn", "refusing ctx_call from a task that is not running", {
-        ctxId: call.id,
-        method: call.method,
-        taskId: call.taskId,
         running: s.kind === "running" ? s.task.id : null,
       }),
     )
@@ -277,9 +276,9 @@ function onTaskResult<T extends TaskRef>(state: Started<T>, result: TaskResult):
       (s) => s.task.id === result.id,
       (s) => stayAndLog(s, "warn", "duplicate task_result — keeping the first", { id: result.id }),
     )
-    .with({ kind: P.union(...WITH_TASK) }, (s) => mismatch(s, "task_result", result.id))
+    .with({ kind: P.union(...WITH_TASK) }, (s) => mismatch(s, "task_result"))
     .with({ kind: P.union(...BETWEEN_TASKS) }, (s) =>
-      stayAndLog(s, "warn", "task_result with no task in flight — ignoring", { id: result.id }),
+      stayAndLog(s, "warn", "task_result with no task in flight — ignoring", {}),
     )
     .exhaustive();
 }
@@ -301,9 +300,9 @@ function onTaskExited<T extends TaskRef>(state: Started<T>, exited: TaskExited):
       (s) => s.task.id === exited.id,
       (s) => exitedCleanly(s.task, err({ kind: "exited_without_result" })),
     )
-    .with({ kind: P.union(...WITH_TASK) }, (s) => mismatch(s, "task_exited", exited.id))
+    .with({ kind: P.union(...WITH_TASK) }, (s) => mismatch(s, "task_exited"))
     .with({ kind: P.union(...BETWEEN_TASKS) }, (s) =>
-      stayAndLog(s, "warn", "task_exited with no task awaiting it — ignoring", { id: exited.id }),
+      stayAndLog(s, "warn", "task_exited with no task awaiting it — ignoring", {}),
     )
     .exhaustive();
 }
@@ -386,7 +385,6 @@ function onCtxReplied<T extends TaskRef>(
     )
     .with({ kind: P.union(...ALIVE) }, (s) =>
       stayAndLog(s, "debug", "dropping ctx_result for a task that is no longer running", {
-        ctxId: reply.id,
         taskId: task.id,
       }),
     )
@@ -460,12 +458,11 @@ function accept<T extends TaskRef>(
 function mismatch<T extends TaskRef>(
   state: WithTask<T>,
   frame: "task_result" | "task_exited",
-  got: string,
 ): Transition<T> {
   const expected = state.task.id;
-  const reason = `${frame} id mismatch (expected ${expected}, got ${got})`;
+  const reason = `${frame} id mismatch (expected ${expected})`;
   return diesUnderTask(state, { cause: "worker", reason }, { kind: "failed", reason }, [
-    logEffect("warn", `${frame} names another task — the worker dies`, { expected, got }),
+    logEffect("warn", `${frame} names another task — the worker dies`, { expected }),
   ]);
 }
 

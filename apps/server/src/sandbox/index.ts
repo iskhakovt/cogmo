@@ -52,6 +52,9 @@ export interface AskpassSpec {
   containerDir: string;
 }
 
+/** Where a session with an egress socket sees its CA bundle. */
+export const EGRESS_CA_BUNDLE_TARGET = "/run/cogmo/egress-ca.pem";
+
 /** The session's one route out of a `network: "none"` container. */
 export interface EgressSocketSpec {
   /**
@@ -59,6 +62,11 @@ export interface EgressSocketSpec {
    * is piped to, unparsed.
    */
   targetPath: string;
+  /**
+   * The PEM file, on Cogmo's side, of the CA certificates the session's
+   * clients are to trust, mounted read-only at {@link EGRESS_CA_BUNDLE_TARGET}.
+   */
+  caBundlePath: string;
 }
 
 /** Logical specification for a brand-new sandbox session. */
@@ -116,9 +124,10 @@ export interface SessionSpec {
   dockerSocket: boolean;
   /**
    * Gives the session a Unix socket at `/run/cogmo/egress.sock`, mounted
-   * read-only and listening before the container exists. `create` refuses it
-   * with `network: "bridge"` or a `dockerSocket`, and rejects when the socket cannot be had. The
-   * session is torn down if the socket stops accepting while it lives.
+   * read-only and listening before the container exists, and its CA bundle
+   * beside it. `create` refuses it with `network: "bridge"` or a
+   * `dockerSocket`, and rejects when the socket cannot be had. The session is
+   * torn down if the socket stops accepting while it lives.
    */
   egressSocket?: EgressSocketSpec;
 }

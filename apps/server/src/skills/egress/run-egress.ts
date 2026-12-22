@@ -1,5 +1,6 @@
 import type { CtxHttp } from "../ctx-http.js";
-import { mintEgressCredential } from "./credential.js";
+import type { ContainerEgress } from "./container-egress.js";
+import { type EgressMask, egressMask, mintEgressCredential } from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
 import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "./probe.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
@@ -10,10 +11,14 @@ export interface RunEgress {
   open(runId: string): RunEgressSession;
   /** Whether the proxy answers this process. */
   healthy(): Promise<boolean>;
+  /** The container tier's way out, which its workers have wherever `ctx.http` has this one. */
+  containers: ContainerEgress;
 }
 
 export interface RunEgressSession {
   http: CtxHttp;
+  /** Hides the run's credential, which a container-tier skill holds too. */
+  mask: EgressMask;
   secretIssued(value: string): void;
   /** Ends the run's requests in flight and forgets its secrets. */
   close(): void;
@@ -23,18 +28,21 @@ export function createRunEgress(deps: {
   socketPath: string;
   credentialKey: Uint8Array;
   issued: IssuedSecrets;
+  containers: ContainerEgress;
 }): RunEgress {
-  const { socketPath, credentialKey, issued } = deps;
+  const { socketPath, credentialKey, issued, containers } = deps;
   return {
     open: (runId) => {
       const ended = new AbortController();
+      const credential = mintEgressCredential(credentialKey, { class: "run", runId });
       issued.open(runId);
       return {
         http: proxiedCtxHttp({
           socketPath,
-          credential: mintEgressCredential(credentialKey, { class: "run", runId }),
+          credential,
           signal: ended.signal,
         }),
+        mask: egressMask(credential),
         secretIssued: (value) => issued.issue(runId, value),
         close: () => {
           ended.abort();
@@ -43,5 +51,6 @@ export function createRunEgress(deps: {
       };
     },
     healthy: () => probeEgressProxy(socketPath, EGRESS_PROBE_TIMEOUT_MS),
+    containers,
   };
 }
