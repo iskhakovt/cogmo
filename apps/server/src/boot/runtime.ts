@@ -35,6 +35,7 @@ import { turnFunctions } from "../agent/turn-functions.js";
 import { createWebTools } from "../agent/web-tools.js";
 import { env } from "../env.js";
 import { channelChecks } from "../liveness/channel-check.js";
+import { CRON_CHECK_BOUNDS, cronChecks } from "../liveness/cron-check.js";
 import { FIRES_CHECK_BOUNDS, firesCheck } from "../liveness/fires-check.js";
 import { OPEN_TURN_CHECK_BOUNDS, openTurnCheck } from "../liveness/open-turn-check.js";
 import { OWED_EVENTS_CHECK_BOUNDS, owedEventsCheck } from "../liveness/owed-events-check.js";
@@ -52,6 +53,7 @@ import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
 import { activityGroups } from "../temporal/activity-groups.js";
+import { readCronRuns, scheduledFunctions } from "../temporal/cron-runs.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
@@ -184,7 +186,7 @@ export async function bootstrapRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
-  orchestration: Pick<Orchestration, "publisher" | "dispatcher" | "temporal">,
+  orchestration: Pick<Orchestration, "publisher" | "dispatcher" | "temporal" | "registry">,
   opts: BootstrapOptions = {},
 ): Promise<RuntimeDeps> {
   const { publisher } = orchestration;
@@ -293,6 +295,14 @@ export async function bootstrapRuntime(
     wall: () => SYSTEM_CLOCK.wall(),
     bounds: STALLED_WORKFLOWS_CHECK_BOUNDS,
   });
+  // Before the worker's boot reconciles the Schedules, which the check's grace covers.
+  const crons = scheduledFunctions(orchestration.registry);
+  const cronHeartbeats = cronChecks({
+    crons,
+    read: () => readCronRuns(orchestration.temporal, crons, CRON_CHECK_BOUNDS.readDeadlineMs),
+    wall: () => SYSTEM_CLOCK.wall(),
+    bounds: CRON_CHECK_BOUNDS,
+  });
   const registry = LivenessRegistry.start(
     [
       ...channelChecks(transport.adapters, transport.unsupportedChannels),
@@ -300,6 +310,7 @@ export async function bootstrapRuntime(
       firesUnresolved,
       openTurns,
       stalledWorkflows,
+      ...cronHeartbeats,
     ],
     { meter, clock: SYSTEM_CLOCK },
   );
