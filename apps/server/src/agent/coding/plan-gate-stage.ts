@@ -20,7 +20,7 @@ import { type CodingTaskRow, type CodingTaskStatus, leftRow } from "./store/inde
 const log = logger.child({ component: "coding.plan-gate" });
 
 /** Who clears a task's plan gate. */
-export type Gate = "human_tap" | "profile_autoapprove" | "no_interactive_gate";
+type Gate = "human_tap" | "profile_autoapprove" | "no_interactive_gate";
 
 /**
  * Every trigger parks the plan at `awaiting_approval`, and the execute run
@@ -34,18 +34,18 @@ export type Gate = "human_tap" | "profile_autoapprove" | "no_interactive_gate";
  * `plan-approved-<taskId>` owed. `approvedAt` is minted per attempt;
  * `planGateEmission` reuses a stamp already there.
  *
- * A repeat under the run's token whose earlier attempt committed returns that
- * park and writes nothing ({@link parkedEarlier}): the gate comes from the
- * row's stamp, since the profile may have changed since, and the relay is
- * woken, since the earlier attempt may have ended before it was.
+ * A repeat under the run's token whose earlier attempt committed returns its
+ * success and writes nothing ({@link parkedEarlier}), whatever the profile's
+ * mode reads by then. It wakes the relay, since the earlier attempt may have
+ * ended before it did.
  */
 export async function parkPlan(
   deps: OwnedWriteDeps,
   args: RunOwner,
-): Promise<Result<{ gate: Gate }, RunExit>> {
+): Promise<Result<"parked", RunExit>> {
   const task = await deps.runInTx((tx) => deps.store.getTask(tx, args.taskId));
   if (!task) throw new Error(`coding task not found: ${args.taskId}`);
-  const resolved = await resolveGate(deps, task);
+  const gate = await resolveGate(deps, task);
   const approvedAt = new Date();
   const handOff = await deps.runInTx(async (tx): Promise<HandOff> => {
     const moved = await deps.store.transitionTaskStatus(
@@ -59,7 +59,7 @@ export async function parkPlan(
       .returnType<Promise<HandOff>>()
       .with({ kind: "stale" }, async (row) =>
         parkedEarlier(row, args.token)
-          ? { kind: "parked", gate: await parkedGate(tx), refused: [], wake: true }
+          ? { kind: "parked", refused: [], wake: true }
           : { kind: "not_moved", exit: exitOfLeft(leftRow(row.status)) },
       )
       .with({ kind: "not_found" }, async (row) => ({ kind: "not_moved", exit: exitOfLeft(row) }))
@@ -67,21 +67,21 @@ export async function parkPlan(
       .exhaustive();
   });
   return match(handOff)
-    .returnType<Result<{ gate: Gate }, RunExit>>()
+    .returnType<Result<"parked", RunExit>>()
     .with({ kind: "not_moved" }, ({ exit }) => err(exit))
-    .with({ kind: "parked" }, ({ gate, refused, wake }) => {
+    .with({ kind: "parked" }, ({ refused, wake }) => {
       if (refused.length > 0) log.error({ taskId: args.taskId, refused }, "plan-approved refused");
       if (wake) void deps.relay.wake();
-      return ok({ gate });
+      return ok("parked");
     })
     .exhaustive();
 
   /** The stamp and `plan-approved` owed, when the gate clears in the run. */
   async function clearGate(tx: Transaction): Promise<HandOff> {
-    return match(resolved)
+    return match(gate)
       .returnType<Promise<HandOff>>()
-      .with("human_tap", async (gate) => ({ kind: "parked", gate, refused: [], wake: false }))
-      .with("profile_autoapprove", "no_interactive_gate", async (gate) => {
+      .with("human_tap", async () => ({ kind: "parked", refused: [], wake: false }))
+      .with("profile_autoapprove", "no_interactive_gate", async () => {
         const approval = await deps.store.approvePlanIfPending(tx, args.taskId, approvedAt);
         const emission = planGateEmission(approval, approvedAt);
         // The transition above parked the task in this transaction.
@@ -93,20 +93,8 @@ export async function parkPlan(
             approvedAt: emission.approvedAt,
           }),
         ]);
-        return { kind: "parked", gate, refused: refusedOf(recorded), wake: true };
+        return { kind: "parked", refused: refusedOf(recorded), wake: true };
       })
-      .exhaustive();
-  }
-
-  /** The gate an earlier attempt parked the task with, from the row's stamp. */
-  async function parkedGate(tx: Transaction): Promise<Gate> {
-    const parked = await deps.store.getTask(tx, args.taskId);
-    if (!parked) throw new Error(`coding task not found: ${args.taskId}`);
-    if (parked.planApprovedAt === null) return "human_tap";
-    return match(parked.triggerSource)
-      .returnType<Gate>()
-      .with("user", () => "profile_autoapprove")
-      .with("evolution", "signal_pipeline", () => "no_interactive_gate")
       .exhaustive();
   }
 }
@@ -145,7 +133,6 @@ type HandOff =
   | { kind: "not_moved"; exit: RunExit }
   | {
       kind: "parked";
-      gate: Gate;
       refused: ReturnType<typeof refusedOf>;
       /** Whether the park owes `plan-approved`, or an earlier attempt's may. */
       wake: boolean;

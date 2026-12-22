@@ -1,7 +1,7 @@
 import { RequestError } from "@octokit/request-error";
 import type { Octokit } from "@octokit/rest";
 import { CancelledFailure } from "@temporalio/common";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, type Mock, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
@@ -77,6 +77,7 @@ function writeDeps() {
   };
 }
 
+type PullsGet = (params: { request: { signal: AbortSignal } }) => Promise<unknown>;
 type PrAnswer = { number: number; sha: string } | Error;
 
 /**
@@ -85,10 +86,10 @@ type PrAnswer = { number: number; sha: string } | Error;
  */
 function prClient(...answers: [PrAnswer, ...PrAnswer[]]): {
   factory: (pat: string) => Octokit;
-  get: ReturnType<typeof vi.fn>;
+  get: Mock<PullsGet>;
 } {
   const queue = [...answers];
-  const get = vi.fn(async () => {
+  const get = vi.fn<PullsGet>(async () => {
     const pr = expectDefined(queue.length > 1 ? queue.shift() : queue[0], "an answer");
     if (pr instanceof Error) throw pr;
     return {
@@ -301,6 +302,49 @@ describe("recordPrOpened", () => {
       expect(await owed()).toEqual([`pushed-${taskId}`]);
     },
   );
+
+  it("an attempt aborted while it looked the identity up records no failure for a miss", async () => {
+    const taskId = await pushedTask();
+    const controller = new AbortController();
+    const cancelled = new CancelledFailure("TIMED_OUT");
+    const secretsStore = identitySecrets();
+    secretsStore.getSecret.mockImplementation(async () => {
+      controller.abort(cancelled);
+      return undefined;
+    });
+
+    await expect(
+      recordPrOpened(
+        { ...deps(prClient({ number: 9, sha: SHA }).factory), secretsStore },
+        { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+        controller.signal,
+      ),
+    ).rejects.toBe(cancelled);
+    expect((await row(taskId)).status).toBe("pushed");
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
+
+  it("an attempt aborted as GitHub answers with another head records no failure", async () => {
+    const taskId = await pushedTask();
+    const controller = new AbortController();
+    const cancelled = new CancelledFailure("TIMED_OUT");
+    const client = prClient({ number: 9, sha: "c".repeat(40) });
+    const answered = client.get({ request: { signal: controller.signal } });
+    client.get.mockImplementation(async () => {
+      controller.abort(cancelled);
+      return answered;
+    });
+
+    await expect(
+      recordPrOpened(
+        deps(client.factory),
+        { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+        controller.signal,
+      ),
+    ).rejects.toBe(cancelled);
+    expect((await row(taskId)).status).toBe("pushed");
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
 
   it("fails the task pr_open_failed when the PR cannot be read, without retrying a 404", async () => {
     const taskId = await pushedTask();

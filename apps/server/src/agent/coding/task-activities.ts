@@ -48,7 +48,7 @@ import {
   openPullRequest,
   reconcileTaskPr,
 } from "./open-pr.js";
-import { type Gate, notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
+import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
 import { runPlanSession } from "./plan-session.js";
 import {
   failPresubmit,
@@ -151,7 +151,7 @@ export interface CodingTaskActivities {
   ): Promise<ActivityOutcome<{ prNumber: number }, RunExit>>;
   recordPrOpened(args: RecordPrOpenedArgs): Promise<ActivityOutcome<"advanced", RunExit>>;
   reconcileTaskPr(args: { taskId: string }): Promise<{ prNumber: number | null }>;
-  parkPlan(args: RunOwner): Promise<ActivityOutcome<{ gate: Gate }, RunExit>>;
+  parkPlan(args: RunOwner): Promise<ActivityOutcome<"parked", RunExit>>;
   notifyPlanFinalized(args: { taskId: string }): Promise<void>;
   recordRunFailure(args: RecordRunFailureArgs): Promise<RunExit>;
   releaseTaskSandbox(args: { taskId: string; token: string }): Promise<"removed" | "unconfirmed">;

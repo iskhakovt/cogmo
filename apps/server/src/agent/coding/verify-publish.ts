@@ -215,13 +215,14 @@ export interface RecordPrOpenedArgs extends RunOwner {
  * PR and, on `attached` or `already`, moves `pushed → pr_open` under the
  * run's token with `pr-opened-<taskId>` owed; a task that left `pushed`
  * keeps the attached PR. A row holding another PR fails the task. Every
- * failure is `pr_open_failed`.
+ * failure is `pr_open_failed`, bar a missing GitHub identity's
+ * `credentials_unavailable`.
  *
  * A repeat whose earlier attempt committed returns that attempt's outcome,
  * the advance or the failure, before it asks GitHub again. An aborted attempt
- * throws its signal's reason and records no failure for the read the abort cut
- * off: after a timeout or a worker shutdown another attempt follows, and after
- * a cancel the workflow's exit records the failure.
+ * throws its signal's reason rather than record a failure: after a timeout or
+ * a worker shutdown another attempt follows, and after a cancel the workflow's
+ * exit records the failure.
  */
 export async function recordPrOpened(
   deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
@@ -237,17 +238,16 @@ export async function recordPrOpened(
   const remote = parseRemoteUrl(repo.remoteUrl);
   if (remote === null) throw new Error(`coding repo ${repo.id}'s remote URL does not parse`);
   const identity = await loadRepoIdentity(deps, repo);
-  if (identity.isErr()) return failedExit(deps, args, identity.error);
+  if (identity.isErr()) return fail(identity.error);
   const pr = await getPullRequest(deps, identity.value, remote, args.prNumber, signal);
   if (pr.isErr()) {
-    if (signal.aborted) throw signal.reason;
-    return failedExit(deps, args, {
+    return fail({
       reason: "pr_open_failed",
       detail: `PR #${args.prNumber} could not be read: ${describeError(pr.error)}`,
     });
   }
   if (pr.value.headSha !== args.branchSha) {
-    return failedExit(deps, args, {
+    return fail({
       reason: "pr_open_failed",
       detail: `PR #${args.prNumber} head ${pr.value.headSha} is not the published ${args.branchSha}`,
     });
@@ -318,6 +318,12 @@ export async function recordPrOpened(
   });
   if (recorded.owed) void deps.relay.wake();
   return recorded.result;
+
+  /** The failure recorded, unless the attempt is over and another may hold the task. */
+  async function fail(failure: TaskFailure): Promise<Result<never, RunExit>> {
+    if (signal.aborted) throw signal.reason;
+    return failedExit(deps, args, failure);
+  }
 }
 
 /** What an earlier attempt of this run committed, or null when none did. */

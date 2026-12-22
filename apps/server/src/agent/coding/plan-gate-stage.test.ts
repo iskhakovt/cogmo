@@ -117,7 +117,7 @@ describe("parkPlan", () => {
     const taskId = await plannedTask("user");
     const d = deps();
 
-    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({ gate: "human_tap" });
+    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
 
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(row?.status).toBe("awaiting_approval");
@@ -130,9 +130,7 @@ describe("parkPlan", () => {
     const taskId = await plannedTask("evolution");
     const d = deps();
 
-    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({
-      gate: "no_interactive_gate",
-    });
+    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
 
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(row?.status).toBe("awaiting_approval");
@@ -189,9 +187,7 @@ describe("parkPlan", () => {
       const before = await tx((trx) => store.getTask(trx, taskId));
       const d = deps();
 
-      expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({
-        gate: "no_interactive_gate",
-      });
+      expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
 
       expect(await tx((trx) => store.getTask(trx, taskId))).toEqual(before);
       expect(await owedNames()).toEqual([`plan-approved-${taskId}`]);
@@ -199,19 +195,21 @@ describe("parkPlan", () => {
     });
 
     it.each([
-      { from: "on", to: "off", gate: "profile_autoapprove", owed: 1 },
-      { from: "off", to: "on", gate: "human_tap", owed: 0 },
+      { from: "on", to: "off", owed: 1 },
+      { from: "off", to: "on", owed: 0 },
     ] as const)(
-      "keeps the gate it parked with autoapprove $from once the profile turns it $to, and wakes the relay",
-      async ({ from, to, gate, owed }) => {
+      "keeps the park it made with autoapprove $from once the profile turns it $to, and wakes the relay",
+      async ({ from, to, owed }) => {
         const { conversationId, profileId } = await conversationWith(from);
         const taskId = await plannedTask("user", conversationId);
-        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toEqual({ gate });
+        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toBe("parked");
+        const before = await tx((trx) => store.getTask(trx, taskId));
         await tx((trx) => setAutoapprove(trx, profileId, to));
         const d = deps();
 
-        expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({ gate });
+        expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
 
+        expect(await tx((trx) => store.getTask(trx, taskId))).toEqual(before);
         expect(await owedNames()).toHaveLength(owed);
         expect(d.relay.wake).toHaveBeenCalledTimes(1);
       },
@@ -236,9 +234,7 @@ describe("parkPlan", () => {
           );
         }
 
-        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toEqual({
-          gate: "no_interactive_gate",
-        });
+        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toBe("parked");
         expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe(status);
       },
     );
