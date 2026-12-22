@@ -2,16 +2,17 @@ import type { EgressSubject } from "./credential.js";
 import type { EgressTarget } from "./policy.js";
 import type { EgressRefusalReason } from "./reasons.js";
 
-/** How a request whose row was `pending` ended. */
-export type EgressCompletion = {
-  responseBytes: number;
-  /** The upstream's; null when no response of its began. */
-  status: number | null;
-} & (
-  | { kind: "forwarded" }
+/** How a request whose row was `pending` ended; `status` is the upstream's. */
+export type EgressCompletion = { responseBytes: number } & (
+  | { kind: "forwarded"; status: number }
   /** The tunnel refused the address, so nothing was sent. */
-  | { kind: "denied"; reason: "blocked_address" }
-  | { kind: "failed"; reason: "too_large" | "timeout" | "upstream_error" | "client_aborted" }
+  | { kind: "denied"; reason: "blocked_address"; status: null }
+  | {
+      kind: "failed";
+      reason: "too_large" | "timeout" | "upstream_error" | "client_aborted";
+      /** Null when no response of its began. */
+      status: number | null;
+    }
 );
 
 /**

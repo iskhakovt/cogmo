@@ -120,6 +120,7 @@ Other tracking docs:
 | `src/setup/` | `cogmo setup` wizard, non-interactive setup, seed, reset | Transport edge — operator setup over the domain use cases |
 | `src/boot/` | Staged `cogmo serve` bootstrap (core → sandbox → skills → runtime) and shutdown | Composition root — wires implementations to interfaces; no domain logic |
 | `src/connector/` | Connector server — gRPC over h2c, bearer auth (`connectors`), the session hub that dispatches jobs and tracks their leases and caps | Transport edge — serves the wire contract and implements the coding `ConnectorJobs` port; no domain logic |
+| `src/serve/` | What a `cogmo serve` process publishes about itself to processes that share its database: `serve_instances`, `serve_heartbeats` | Domain logic — the serve process's own state; skills and sandbox reference its tables and own neither |
 | `src/web/` | Web UI server — promoted health router, oRPC admin API over `Transport`, fail-closed session auth (`web_sessions`), static SPA serving | Transport edge — a thin HTTP/RPC adapter that calls `Transport`/use-cases, no domain logic |
 | `src/util/` | Cross-cutting pure helpers (retry, etc.) | Stateless utilities only — no I/O ownership, no domain logic. If a helper needs DI, it belongs in a domain module instead. |
 

@@ -8,6 +8,7 @@ import { DrizzleAgentStore } from "../agent/store/index.js";
 import type { Database, Transactor } from "../db/index.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
+import { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { applyReset } from "./reset.js";
@@ -54,6 +55,15 @@ describe("applyReset", () => {
 
     expect(await tx((trx) => secretsStore.listSecrets(trx))).toHaveLength(0);
     expect(await tx((trx) => transportStore.getAllChannels(trx))).toHaveLength(2); // direct + telegram
+  });
+
+  it("secrets: forgets the egress CA generations whose keys went", async () => {
+    const egress = new DrizzleSkillEgressStore();
+    await tx((trx) => egress.insertCa(trx, (generation) => `egress-ca/${generation}`));
+
+    await applyReset("secrets", { db });
+
+    expect(await tx((trx) => egress.getActiveCa(trx))).toBeNull();
   });
 
   it("channels: removes non-direct channels only; direct channel survives", async () => {
