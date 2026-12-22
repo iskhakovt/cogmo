@@ -9,6 +9,7 @@ import type { CtxHttp } from "../ctx-http.js";
 import { frontmatterSchemas } from "../deploy/schemas.js";
 import { hashLockfileContents } from "../deps.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
+import { mintEgressCredential } from "../egress/credential.js";
 import type { RunEgress } from "../egress/run-egress.js";
 import { parseManifest } from "../manifest.js";
 import { type TaskOutcome, withheldOutcome } from "../protocol.js";
@@ -269,6 +270,10 @@ describe("executeRun", () => {
 
   describe("with the egress proxy on", () => {
     const NETWORK = { network: { allow: ["api.test"] } };
+    const CREDENTIAL = mintEgressCredential(new Uint8Array(32).fill(1), {
+      class: "run",
+      runId: "0190a5f0-0000-7000-8000-000000000001",
+    });
     const RAISED: TaskOutcome = { ok: false, errorKind: "skill_raised", error: "boom" };
 
     it("sends the run's requests through it, and closes them when the task ends", async () => {
@@ -306,6 +311,23 @@ describe("executeRun", () => {
       await execute(egress, { ...NETWORK, secrets: [{ name: "api_key" }] });
 
       expect(egress.session.secretIssued).toHaveBeenCalledExactlyOnceWith("raw-value");
+    });
+
+    it.each([
+      ["masks the egress credential in the audit of the run's calls", true, "[egress credential]"],
+      ["audits the run's calls as they are with the proxy off", false, CREDENTIAL],
+    ])("%s", async (_name, on, target) => {
+      vi.mocked(dispatchToRuntime).mockImplementation(async (config, runtime, task) => {
+        await task.ctxHandler.handle({ method: "files.read", args: { path: CREDENTIAL } });
+        return sendingRuntime({ ok: true, output: 1 })(config, runtime, task);
+      });
+
+      await execute(on ? egressStub(true) : undefined, {});
+
+      expect(store.recordContextCall).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ method: "files.read", target }),
+      );
     });
 
     it("closes them when the runtime throws", async () => {

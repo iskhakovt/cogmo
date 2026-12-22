@@ -2,7 +2,7 @@ import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { EgressEnd, EgressRequestRow, SkillEgressStore } from "../store/egress.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
-import type { EgressSubject } from "./credential.js";
+import { type EgressSubject, redactEgressCredentials } from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
 import type { EgressTarget } from "./policy.js";
 import { shadowReply } from "./reasons.js";
@@ -13,7 +13,11 @@ export interface EgressAuditDeps {
   issued: Pick<IssuedSecrets, "redact">;
 }
 
-/** The audit as `skill_egress` rows. */
+/**
+ * The audit as `skill_egress` rows. A container-tier skill chooses the method,
+ * origin and path of its own requests and holds its run's credential, which
+ * the row then has masked.
+ */
 export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): EgressAudit {
   const rowOf = (
     { class: credentialClass, runId }: EgressSubject,
@@ -22,9 +26,9 @@ export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): 
   ): EgressRequestRow => ({
     runId,
     credentialClass,
-    method: target.method,
-    origin: target.origin,
-    path: issued.redact(runId, target.path),
+    method: redactEgressCredentials(target.method),
+    origin: redactEgressCredentials(target.origin),
+    path: issued.redact(runId, redactEgressCredentials(target.path)),
     requestBytes,
   });
   // Each row is built before its transaction, which may start after the run ended.

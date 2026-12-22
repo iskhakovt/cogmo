@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { SkillEgressStore } from "../store/egress.js";
 import { createEgressAudit } from "./audit-store.js";
+import { mintEgressCredential } from "./credential.js";
 import { IssuedSecrets } from "./issued-secrets.js";
 
 const subject = { class: "run", runId: "r1" } as const;
@@ -33,6 +34,34 @@ describe("createEgressAudit", () => {
 
     expect(await audit.begin({ subject, target, requestBytes: 4 })).toBe("row");
     expect(store.beginEgress).toHaveBeenCalledWith(expect.anything(), row(4));
+  });
+
+  it("masks an egress credential the skill put in its request", async () => {
+    const { store, audit } = setup();
+    const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
+      class: "run",
+      runId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+
+    await audit.refused({
+      subject,
+      target: {
+        method: credential,
+        origin: `https://${credential.toLowerCase()}.test`,
+        path: `/${credential}/${credential.replaceAll(".", "%2E")}`,
+      },
+      reason: "host_not_allowed",
+    });
+
+    expect(store.insertEndedEgress).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        method: "[egress credential]",
+        origin: "https://[egress credential].test",
+        path: "/[egress credential]/[egress credential]",
+      }),
+      expect.anything(),
+    );
   });
 
   it("redacts by what the run holds at the call, though its transaction starts after it ended", async () => {
