@@ -1,6 +1,7 @@
 import { logger } from "../../logger.js";
 import type { ResourceLimits, SessionSandbox } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { INSTALL_TIMEOUT_MS } from "../deps.js";
 import type { CtxHandler } from "../dispatcher.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import type { DispatchGate, TaskRun } from "../protocol.js";
@@ -32,9 +33,13 @@ export const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
  * timer kills the child first; this gives the reaper a 30 s margin to
  * never beat us during normal operation. If the host crashes between
  * create and dispose, the reaper still collects the orphan within
- * `wallClockS + REAPER_BACKSTOP_S`.
+ * `wallClockS + REAPER_BACKSTOP_S`, and `PREPARE_S` more for a task with
+ * dependencies.
  */
 const REAPER_BACKSTOP_S = 30;
+
+/** What a task's missing dependencies may take before it is sent: the look for them, a session, the install. */
+const PREPARE_S = 60 + INSTALL_TIMEOUT_MS / 1000;
 
 export interface RunOnContainerParams {
   taskId: string;
@@ -94,9 +99,10 @@ export interface RunOnContainerParams {
  */
 export async function runOnContainer(params: RunOnContainerParams): Promise<InvokeResult> {
   const { wallClockS } = params;
-  // expiresAt is the reaper backstop: the wall clock plus a margin. The
-  // worker is disposed immediately after the single task either way.
-  const ttlS = wallClockS + REAPER_BACKSTOP_S;
+  // expiresAt is the reaper backstop: the wall clock plus a margin, and an
+  // install, which runs while the worker waits. The worker is disposed
+  // immediately after the single task either way.
+  const ttlS = wallClockS + REAPER_BACKSTOP_S + (params.deps === undefined ? 0 : PREPARE_S);
   const expiresAt = new Date(Date.now() + ttlS * 1000);
 
   let worker: ContainerSkillWorker;

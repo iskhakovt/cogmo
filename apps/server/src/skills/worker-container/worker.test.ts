@@ -410,6 +410,27 @@ describe("ContainerSkillWorker", () => {
       }
     });
 
+    it("stops a launch that settles after it was given up", async () => {
+      vi.useFakeTimers();
+      try {
+        const bundle = buildFakeSandbox();
+        vi.mocked(bundle.sandbox.delete).mockRejectedValue(new Error("daemon down"));
+        const launch = Promise.withResolvers<ExecStreamingHandle>();
+        vi.mocked(bundle.session.execStreaming).mockReturnValue(launch.promise);
+        const outcome = expect(create(bundle)).rejects.toThrow("timed out after 30000ms");
+        await vi.advanceTimersByTimeAsync(30_000);
+        await outcome;
+
+        const late = mock<ExecStreamingHandle>();
+        late.dispose.mockResolvedValue();
+        launch.resolve(late);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(late.dispose).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("refuses a supervisor that sends a task frame before announcing", async () => {
       const bundle = buildFakeSandbox();
       silentSupervisor(bundle);

@@ -12,6 +12,7 @@ import { DEPENDENCY_EXEC_OPTIONS } from "../deps.js";
 import type { ContainerEgress, EgressGrant } from "../egress/container-egress.js";
 import type { EgressMask } from "../egress/credential.js";
 import { describeEgressUnavailable } from "../egress/egress-unavailable.js";
+import { timeoutSignal } from "../wall-clock.js";
 import { sessionNetwork, withEgressBridge } from "./egress-bridge.js";
 import { asTaskUser, taskIsolation } from "./task-isolation.js";
 
@@ -19,6 +20,9 @@ const log = logger.child({ component: "skills.one-shot-session" });
 
 /** Beyond a session's own budget, before the reaper may take it. */
 const SESSION_EXPIRY_MARGIN_MS = 60_000;
+
+/** How long the daemon may take to create a session, whose image is present by then. */
+const SESSION_CREATE_TIMEOUT_MS = 30_000;
 
 /** A reply exec's stdout carries one line; what the code it runs prints goes to stderr. */
 const MAX_REPLY_BYTES = 1024 * 1024;
@@ -85,7 +89,7 @@ export async function withOneShotSession<T, E>(
       const why = describeEgressUnavailable(network.error);
       return err(unavailable(`${spec.name} session did not start: ${why}`));
     }
-    session = await host.sandbox.create({
+    const creating = host.sandbox.create({
       taskId,
       image: host.image,
       resourceLimits: spec.resourceLimits,
@@ -98,6 +102,14 @@ export async function withOneShotSession<T, E>(
         dependencyCache: { volume: spec.venvsVolume, readOnly: spec.kind === "skill_code" },
       }),
     });
+    const deadline = timeoutSignal(SESSION_CREATE_TIMEOUT_MS);
+    try {
+      session = await abortable(creating, signal ? AbortSignal.any([signal, deadline]) : deadline);
+    } catch (e) {
+      // One the daemon still creates after this gave up is no one else's to delete.
+      void creating.then((late) => deleteSession(host, spec, taskId, late)).catch(() => {});
+      throw e;
+    }
   } catch (e) {
     return err(unavailable(`${spec.name} session did not start: ${describeError(e)}`));
   }
@@ -112,10 +124,19 @@ export async function withOneShotSession<T, E>(
       (running) => use(session, { taskId, signal: running }),
     );
   } finally {
-    await host.sandbox.delete(session).catch((e: unknown) => {
-      log.warn({ taskId, session: spec.name, err: loggableError(e) }, "sandbox.delete failed");
-    });
+    await deleteSession(host, spec, taskId, session);
   }
+}
+
+async function deleteSession(
+  host: SkillsSessionHost,
+  spec: OneShotSessionSpec,
+  taskId: string,
+  session: SandboxSession,
+): Promise<void> {
+  await host.sandbox.delete(session).catch((e: unknown) => {
+    log.warn({ taskId, session: spec.name, err: loggableError(e) }, "sandbox.delete failed");
+  });
 }
 
 /** Why an exec gave no reply. */

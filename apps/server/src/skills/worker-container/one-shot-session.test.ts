@@ -125,6 +125,41 @@ describe("withOneShotSession", () => {
     expect(spec).not.toHaveProperty("readOnlyRoot");
   });
 
+  it.each([
+    ["its deadline", undefined, "timed out after 30000ms"],
+    ["its caller", new AbortController(), "given up"],
+  ])(
+    "gives up a create past %s, and deletes the session it still makes",
+    async (_name, caller, why) => {
+      vi.useFakeTimers();
+      try {
+        const h = sessionHarness();
+        const creating = Promise.withResolvers<SandboxSession>();
+        vi.mocked(h.sandbox.create).mockReturnValue(creating.promise);
+        const use = vi.fn();
+        const running = withOneShotSession(
+          { sandbox: h.sandbox, image: "cogmo-skills:test" },
+          SPEC,
+          caller?.signal,
+          unavailable,
+          use,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        caller?.abort(new Error("given up"));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(JSON.stringify((await running)._unsafeUnwrapErr())).toContain(why);
+
+        const late = mock<SandboxSession>();
+        creating.resolve(late);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sandbox.delete).toHaveBeenCalledExactlyOnceWith(late);
+        expect(use).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("deletes the session when use errs", async () => {
     const h = sessionHarness();
 

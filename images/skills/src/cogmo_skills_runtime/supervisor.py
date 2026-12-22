@@ -40,8 +40,8 @@ Architecture (see design/skills.md "Warm pool"):
   - The supervisor and relay are also non-dumpable (`PR_SET_DUMPABLE` 0).
     Task processes start a new session (so `kill(0, …)` stays inside the
     task) with `PR_SET_NO_NEW_PRIVS`.
-    A task process's stderr is the supervisor's: a write-only log pipe the host never
-    parses for frames.
+    A task process's stderr is the supervisor's pipe, opened anew: a
+    write-only log pipe the host never parses for frames.
   - Where the session's egress socket is mounted, the supervisor forks the
     egress bridge (`bridge.py`) before the first relay, and the sweep spares
     it. After each wipe the bridge drops the task's connections and
@@ -60,6 +60,7 @@ is hand-rolled, no production adopters). Revisit at 3.16+.
 import asyncio
 import ctypes
 import errno
+import fcntl
 import gc
 import json
 import os
@@ -225,9 +226,9 @@ def _wait_with_timeout(pid: int, timeout_s: float) -> int:
 
 
 def _kill_and_reap(pid: int) -> None:
-    """SIGKILL the child and wait for it. Bounded by `SIGKILL_GRACE_S`
-    in case the kernel is slow to deliver — we don't want the supervisor
-    parked forever on a kill that already happened.
+    """SIGKILL the child and wait up to `SIGKILL_GRACE_S` for it. A process
+    stuck in the kernel can outlast that, and is left: a caller that needs it
+    gone fails on its own check, the sweep after a task or the wipe's verdict.
     """
     try:
         os.kill(pid, signal.SIGKILL)
@@ -242,11 +243,6 @@ def _kill_and_reap(pid: int) -> None:
         if done_pid != 0:
             return
         time.sleep(0.01)
-    # Last-ditch blocking reap — kernel almost certainly delivered by now.
-    try:
-        os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
 
 
 def _exit_detail(status: int) -> str:
@@ -487,7 +483,8 @@ def _wipe() -> bool:
 
 def _isolation_gap() -> str | None:
     """Why this session can't keep tasks apart, or None. Never serves a task otherwise:
-    outside such a session, the wipe would empty directories that are not its own."""
+    on a machine of its own, the wipe would empty that machine's directories. It can't
+    tell a mount or an IPC namespace shared with another container; Cogmo shares none."""
     if os.geteuid() != 0:
         return "it does not run as container root"
     if not os.statvfs("/").f_flag & os.ST_RDONLY:
@@ -617,6 +614,33 @@ def _write_task_failure(task_id: str, error_kind: str, error: str) -> None:
         pass
 
 
+def _open_own_stderr() -> None:
+    """Reopen the stderr pipe. An inherited fd shares its flags and its `flock`
+    with the supervisor's, so what a task set there would reach every later task."""
+    if stat.S_ISFIFO(os.fstat(2).st_mode):
+        own = os.open("/proc/self/fd/2", os.O_WRONLY)
+        os.dup2(own, 2)
+        os.close(own)
+
+
+def _stderr_pipe_size() -> int | None:
+    """What the stderr pipe holds, or None where stderr is no pipe."""
+    return fcntl.fcntl(2, fcntl.F_GETPIPE_SZ) if stat.S_ISFIFO(os.fstat(2).st_mode) else None
+
+
+def _restore_stderr_pipe(size: int | None) -> bool:
+    """Undo a task's change to the size of the stderr pipe, which is the pipe's
+    own and so shared by every fd open on it. False if the kernel refuses."""
+    if size is None or _stderr_pipe_size() == size:
+        return True
+    try:
+        fcntl.fcntl(2, fcntl.F_SETPIPE_SZ, size)
+    except OSError as e:
+        sys.stderr.write(f"supervisor: cannot restore the stderr pipe: {e}\n")
+        return False
+    return True
+
+
 def _task_process(to_task_r: int, from_task_w: int, dropped_w: int) -> None:
     """Body of the task process: private stdio and the task uid, then one task."""
     os.setsid()
@@ -628,6 +652,7 @@ def _task_process(to_task_r: int, from_task_w: int, dropped_w: int) -> None:
     for fd in (1, 2):
         if stat.S_ISFIFO(os.fstat(fd).st_mode):
             os.fchmod(fd, 0o622)
+    _open_own_stderr()
     _become_task_user()
     os.write(dropped_w, b"\x01")
     # Drop every other inherited fd: the relay's pipe ends and the
@@ -835,7 +860,7 @@ def _read_all(fd: int) -> bytes:
     return b"".join(chunks)
 
 
-def _serve_one_task(bridge: _Bridge | None) -> bool:
+def _serve_one_task(bridge: _Bridge | None, stderr_pipe_size: int | None) -> bool:
     """Fork a relay, wait for it to serve one task, then clear the task's
     processes and confirm with `task_exited`. False once the host closed
     the channel.
@@ -893,7 +918,7 @@ def _serve_one_task(bridge: _Bridge | None) -> bool:
         raise SystemExit(1)
     if host_closed:
         return False
-    if not _wipe():
+    if not _wipe() or not _restore_stderr_pipe(stderr_pipe_size):
         raise SystemExit(1)
     if bridge is not None and not _reset_bridge(bridge):
         # A later task would have no egress, or this one's open connections.
@@ -914,9 +939,10 @@ def main() -> None:
     prctl(PR_SET_CHILD_SUBREAPER, 1)
     prctl(PR_SET_DUMPABLE, 0)
     bridge = _start_bridge()
+    stderr_pipe_size = _stderr_pipe_size()
     try:
         _send({"type": "supervisor_ready", "protocolVersion": PROTOCOL_VERSION})
-        while _serve_one_task(bridge):
+        while _serve_one_task(bridge, stderr_pipe_size):
             pass
     finally:
         if bridge is not None:
