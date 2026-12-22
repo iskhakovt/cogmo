@@ -114,7 +114,7 @@ When cogmo ends a session, nothing more is sent on it, and the stream closes wit
 | `chk_coding_tasks_connector_no_container` | `connector_id IS NULL OR container_id IS NULL` | A connector task has no cogmo container. |
 | `chk_coding_tasks_connector_assignment` | `worktree_assignment IS NULL OR ((connector_id IS NOT NULL) = (worktree_assignment->>'type' = 'connector'))` | The variant follows where the task runs. |
 
-The module is `src/connector/`: the gRPC server, auth, the session hub, and the `connectors` store. It is a transport edge in the AGENTS.md sense. The coding stages depend on a port in `src/agent/coding/connector-jobs.ts`, which boot wires to the hub. The port takes the `Job` a stage builds, whose spec the job id digests, and returns plain, readonly, frozen values. The hub translates the wire messages into them (`src/connector/translate.ts`), so a step can return them as they are:
+The module is `src/connector/`: the gRPC server, auth, the session hub, and the `connectors` store. It is a transport edge in the AGENTS.md sense. The coding stages depend on a port in `src/agent/coding/connector-jobs.ts`, which boot wires to the hub. The port takes the `Job` a stage builds, whose spec the job id digests, and returns plain, readonly, frozen values, which the hub translates from the wire messages (`src/connector/translate.ts`). They can hold text (a plan, an output tail, an error message), so an activity writes that to the task row and returns ids and verdicts only ([temporal.md](../.agents/rules/temporal.md) → Activities):
 
 ```ts
 interface ConnectorJobs {
@@ -137,7 +137,7 @@ type JobRunError =
 
 ## Jobs `[proposed]`
 
-The unit is the job, keyed on (connector, `job_id`). The connector owns the job's durable state (rule 4). cogmo's view of the job lives in process memory. It sits inside one step's execution, and the orchestrators run with `retries: 0`, so a process that loses a job also loses the run, and reconcile fails the task. No row would outlive the step that reads it. The durable outcome is the `coding_tasks` row.
+The unit is the job, keyed on (connector, `job_id`). The connector owns the job's durable state (rule 4). cogmo's view of the job lives in process memory. It sits inside one activity's execution, which has one attempt (Open questions), so a process that loses a job also loses the activity, and the run records `run_terminated` and takes its exit. No row would outlive the activity that reads it. The durable outcome is the `coding_tasks` row.
 
 ```text
 dispatched ──► accepted ──► completed | failed | cancelled | invalid_result
@@ -150,7 +150,7 @@ dispatched ──► accepted ──► completed | failed | cancelled | invalid
 
 | Transition | Trigger | Guard and effect |
 |-|-|-|
-| → `dispatched` | a stage's step calls `run` | sent on the connector's session, now or when one opens |
+| → `dispatched` | a stage's activity calls `run` | sent on the connector's session, now or when one opens |
 | `dispatched → dispatched` | a new session whose `held_job_ids` omit the job | sent again: never persisted, so never started (rule 1) |
 | `dispatched → dispatched` | a new session whose `held_job_ids` name the job | not sent again; the connector's retried `AcceptJob` moves it on |
 | `dispatched → accepted` | `AcceptJob` | — |
@@ -188,21 +188,22 @@ A release's result is logged, like the sandbox path's teardown result, and never
 
 ## Coding on a connector `[proposed]`
 
-The `coding_tasks` state machine and its claims are unchanged, along with the plan gate, the progress stream, `open-pr`, the failure channel and reconcile ([coding-delegation.md](coding-delegation.md)). When `connector_id` is set, the steps that touch the execution environment change. The workspace lives on the connector from `prepare` to `release`, so plan, execute and verify share it.
+The `coding_tasks` state machine and its claims are unchanged, along with the plan gate, the progress stream, `openPullRequest`, the failure channel and `reconcileCodingRun` ([coding-delegation.md](coding-delegation.md)). When `connector_id` is set, the activities that touch the execution environment change. The workspace lives on the connector from `prepare` to `release`, so plan, execute and verify share it.
 
-| Sandbox steps | On a connector |
+| Sandbox activities | On a connector |
 |-|-|
-| the plan run's `allocate-worktree`, `ensure-image-present`, `create-container`, `persist-container-id` and `check-credentials` | `prepare-workspace` writes the `connector` assignment (the branch is `cogmo/<idShort>`), then dispatches `prepare`. Only the plan run prepares. |
-| the execute and verify runs' `try-resume`, `check-credentials`, `ensure-image-present`, `create-container`, `persist-container-id`, `persist-sandbox-created`, `provision-askpass` | none; they find the workspace by task id |
-| `plan-cli` | dispatches `plan`. Text deltas go to the plan stream; the result's plan goes to `persist-plan` and its `agent_session_id` to `session_id`. |
-| `execute-cli`, `persist-usage` | dispatches `execute` with `session_id` as its `agent_session_id`; text deltas and tool calls go to the progress stream, as `execute-cli`'s do; usage comes from the result |
-| the execute hand-off's `teardown`, and every `persist-sandbox-deleted` | none |
-| `run-verify` | dispatches `verify` |
-| `commit-and-push`, `read-head-sha` | `publish-branch` dispatches `publish` to `cogmo/<idShort>`; the head sha comes from the result |
-| `open-pr`, `set-pr-metadata`, the transitions and emits | unchanged; verify resolves the GitHub identity for `open-pr` only |
-| `teardown-worktree`, `teardown`, `teardown-cancelled`, `teardown-worktree-cancelled`, wherever the task ends | `release-workspace` dispatches `release` |
+| the plan run's `checkTaskCredentials`, `allocateTaskWorktree`, `ensureTaskImage` and `createTaskSandbox` | one activity writes the `connector` assignment (the branch is `cogmo/<idShort>`), then dispatches `prepare`. Only the plan run prepares. |
+| the execute run's `tryResumeTaskSandbox`, and the execute and verify runs' `checkTaskCredentials`, `ensureTaskImage` and `createTaskSandbox` | none; they find the workspace by task id |
+| `runPlanSession` | dispatches `plan`. Text deltas go to the plan stream; the activity writes the result's plan to `plan` and its `agent_session_id` to `session_id`. |
+| `runExecuteSession` | dispatches `execute` with `session_id` as its `agent_session_id`; text deltas and tool calls go to the progress stream; the activity writes the result's usage |
+| `handOffToVerify` | the transition and the owed `coding/task/cli-done`, with no containers to remove |
+| `runVerify` | dispatches `verify` |
+| `commitAndPush` | dispatches `publish` to `cogmo/<idShort>`; `branchSha` comes from the result |
+| `releaseVerifySandbox` | none |
+| `openPullRequest`, `recordPrOpened`, the other transitions and owed events | unchanged; verify resolves the GitHub identity for `openPullRequest` only |
+| the exit's `releaseTaskSandbox` and `teardownTaskWorktree` | one activity dispatches `release` |
 
-Each dispatch is an activity of its own, as its sandbox counterpart is: the job is billable or minutes long.
+Each dispatch is an activity of its own, since workflow code does no I/O. Before the exit, a dispatch heartbeats, watches the task row and has one attempt (Open questions), as the session activities do.
 
 **Failure reasons.** `coding_task_failure_reason` gains four values: `connector_unavailable`, `connector_job_lost`, `connector_job_timed_out` and `connector_job_failed`. Every reason ends the task, as every coding failure reason does. `connector_unavailable` and `auth_failed` are pause-class failures, so they belong to the pausing-state follow-up in coding-delegation.md → Failure reasons. The table maps every job's outcome except `release`'s, which is only logged.
 
@@ -233,9 +234,9 @@ Each dispatch is an activity of its own, as its sandbox counterpart is: the job 
 | A unary call's response is lost | unchanged | the connector retries; every unary call is idempotent |
 | `FinishJob` arrives after the stage gave up (`timed_out`, `lost`) | task `failed` | acknowledged and dropped; the failure exit's `release` stops the job first (rule 8) |
 | The in-run `release` and the sweep dispatch the same release | one release | the same `job_id` joins the wait or returns the stored outcome; rule 8 makes a second connector-side release a no-op |
-| cogmo stops mid-job, by a crash or a deploy | task `failed`, `run_terminated` | the activity dies with the process once the worker's grace runs out, and the run's failure exit or the lane's report fails the task. The restarted hub awaits nothing, so the connector stops the job (rule 5), and the next sweep releases the workspace once the task is `failed`. A CLI session in flight across a deploy ends the same way. |
-| A dispatch activity's result is lost | task `failed`, or job unchanged | the activity has one attempt, so the run takes its failure exit. Were it dispatched again in the same process, the hub returns the stored outcome or joins the wait, so nothing runs twice. **Residual:** another process (a deploy's overlap) has no record of the job and dispatches it again, and a connector that has forgotten the job (rule 2) runs it twice. |
-| Cancel during a job | task `cancelled` | the next sweep, within 10 minutes, releases the workspace, and rule 8 stops the job. The waiting step sees a `cancelled` it did not request, the failure write reads `already_terminal`, and the run reclaims. A job that ends before the sweep runs to its end, as `plan-cli` and `execute-cli` do. **Residual:** the connector works for up to 10 minutes (`todo.md`: `CancelJob` on Cancel) |
+| cogmo stops mid-job, by a crash or a deploy | task `failed`, `run_terminated` | the activity is cancelled when the worker's grace runs out, or its heartbeat times out after a crash. The workflow goes on in the next process: it records the failure, and its exit dispatches `release`. The restarted hub awaits nothing, so the connector stops the job (rule 5). While the connector is away, the sweep is the fallback for the release. A CLI session in flight across a deploy ends the same way. |
+| A dispatch activity's result is lost | task `failed`, `run_terminated` | with one attempt, nothing dispatches the job again, and the run takes its exit |
+| Cancel during a job | task `cancelled` | the dispatching activity's watch of the row sees it within 10 s and ends the run's wait, and the exit's `release` stops the job (rule 8). If no run is there to see it, the sweep releases the workspace within 10 minutes. **Residual:** `ConnectorJobs.run` takes no signal, so the hub's own wait can't be aborted (`todo.md`: `CancelJob` on Cancel) |
 | Cancel during `publish` | task `cancelled` | **Residual:** `cogmo/<idShort>` may already be on the remote, as on the sandbox path |
 | Cancel at `awaiting_approval` or `pending_verify` | task `cancelled` | the sweep releases the workspace within 10 minutes |
 | The connector is revoked mid-job | task `failed`, `connector_job_lost` | the session ends within 30 s (95 s while the table can't be read) and the token is refused, so the lease runs out |
@@ -275,11 +276,12 @@ A channel connector exposes the per-channel `Transport` from [operator-facade.md
 ## Slices `[proposed]`
 
 1. `packages/connector-proto` and its CI checks, with the generated code excluded from Biome. `src/connector/`: the server, auth, hub, store and migration, plus its place in the shutdown order. `cogmo connector add | rotate | revoke | list`, and the unit tier. Docs: the AGENTS.md module table, `store-pattern.md`, and `infrastructure.md` → Shutdown.
-2. Coding on a connector: the columns, the CHECKs and the assignment variant; `revoke` refusing while a repo points at the connector; the dispatching steps; the four reasons; the session's held tasks and the release sweep; the integration test. Docs: `coding-delegation.md`'s schema block, step table and failure-reason table.
+2. Coding on a connector: the columns, the CHECKs and the assignment variant; `revoke` refusing while a repo points at the connector; the dispatching activities; the four reasons; the session's held tasks and the release sweep; the integration test. Docs: `coding-delegation.md`'s schema block, activity table and failure-reason table.
 3. The Paseo spike, then `connectors/paseo`, the contract suite, and the protovalidate annotations.
 4. Channel connectors, after operator-facade slice 3.
 
 ## Open questions
 
+- Should a dispatch get more than one attempt, so a job survives a cogmo restart? A repeat in the same process joins the wait or gets the stored outcome. Another process has no record of the job: the restarted hub would have to name it in `awaited_job_ids`, or the connector stops it (rule 5), and a connector that has forgotten it (rule 2) runs it twice.
 - Should the Paseo connector ship as a subcommand of the cogmo image (`cogmo connector run paseo`), or as its own image?
 - `PlanSpec.agent` and `ExecuteSpec.agent` carry `coding_tasks.backend` (`claude`, `codex`). Should a repo be able to name a model too, or is that the connector's config?
