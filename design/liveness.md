@@ -21,6 +21,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 | Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
 | Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-confirmed)) |
 | Temporal workflows | Yes: the server retries a failing workflow task indefinitely, and every job behind the workflow waits | `workflows:stalled`, one entry ([Stalled workflows](#stalled-workflows-confirmed)) |
+| Skill drafts `[proposed]` | Yes: a draft whose workflow keeps ending is restarted by the hourly sweep, so nothing else shows it | `drafts:restarting`: warns while an open draft has four or more starts ([skills.md → The wake](skills.md#the-wake)) |
 | Direct and web adapters | No loop: both are routes on the server that answers `/health`; direct writes its replies to a feed, web to the SSE registry | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
 | MCP pool, skills warm pool | Fail per call; pool spawn failures are a `todo.md` entry | none |
