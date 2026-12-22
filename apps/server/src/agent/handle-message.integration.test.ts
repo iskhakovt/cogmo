@@ -762,6 +762,7 @@ describe("turnWorkflow: admission", () => {
       conversationId: ran.conversationId,
       lastErroredAt: COOLDOWN_EPOCH,
     });
+    await recordHistory(flow, "turn-in-cooldown", ran.workflowId, null);
   });
 
   it("ends a run whose conversation is gone skipped", async () => {
@@ -923,6 +924,7 @@ describe("turnWorkflow: degraded endings", () => {
         },
       }),
     ]);
+    await recordHistory(flow, "turn-degraded", ran.workflowId, null);
   });
 
   it("ends on completeIteration's degrade", async () => {
@@ -1381,6 +1383,7 @@ describe("turnWorkflow: deliveries", () => {
     expect(callsOf(ran, "failDelivery").map((c) => c.args.deliveryId)).toEqual([first]);
     expect(callsOf(ran, "deliverToSession").map((c) => c.args.deliveryId)).toEqual([first, second]);
     expect(names(ran).at(-1)).toBe("announceReply");
+    await recordHistory(flow, "turn-delivery-failed", ran.workflowId, null);
   });
 });
 
