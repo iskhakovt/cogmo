@@ -643,7 +643,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       source: SummarySourceValue;
     },
   ): Promise<{ kind: "new" | "recovered"; row: CompactionSummary }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(conversationSummaries)
       .values(params)
@@ -663,7 +663,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     tx: Transaction,
     params: StoredTurnContext,
   ): Promise<StoredTurnContext> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     return single(
       await tx
         .insert(turnContexts)
@@ -758,7 +758,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     tx: Transaction,
     params: Omit<SystemPromptSnapshot, "id" | "createdAt">,
   ): Promise<{ kind: "new" | "recovered"; row: SystemPromptSnapshot }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(systemPromptSnapshots)
       .values(params)

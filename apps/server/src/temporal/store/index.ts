@@ -130,7 +130,7 @@ export class DrizzleOwedEventStore implements OwedEventStore {
     }
     if (recorded.length === 0) return [];
 
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(owedEvents)
       .values(

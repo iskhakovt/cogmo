@@ -1,9 +1,9 @@
 /// <reference path="../../../../test/vitest.d.ts" />
 
 /**
- * The keyed-insert rule in `.agents/rules/inngest.md`, raced on two real
- * connections: PGlite has one, so the unit tier cannot. Each loser's
- * REPEATABLE READ snapshot predates the winner's commit.
+ * The keyed-insert rule in `.agents/rules/store-pattern.md` → Keyed inserts,
+ * raced on two real connections: PGlite has one, so the unit tier cannot. Each
+ * loser's REPEATABLE READ snapshot predates the winner's commit.
  */
 
 import { randomBytes } from "node:crypto";
