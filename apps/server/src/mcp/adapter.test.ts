@@ -93,14 +93,13 @@ describe("mcpDescriptorToToolSpec", () => {
     expect(spec.inputSchema.required).toEqual(["repo"]);
   });
 
-  it("marks the spec durable so Inngest memoizes the tool call", () => {
+  it("runs a call at most once", () => {
     const spec = mcpDescriptorToToolSpec({
       server: makeServer(),
       descriptor: makeDescriptor(),
       pool: makePool(async () => ({ content: [] })),
       timeoutMs: 30_000,
     });
-    expect(spec.durable).toBe(true);
     // An MCP server's effect is unknown and the contract has no key slot.
     expect(spec.retry).toBe("once");
   });

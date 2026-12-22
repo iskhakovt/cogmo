@@ -143,12 +143,9 @@ export const scheduleTask = defineTool({
     "for this profile. If the user is offline at fire time, the fire is logged " +
     "but NOT delivered — there's no retry and no catch-up on next sign-in. " +
     "Tell the user this if a reminder time is at risk of being offline.",
-  // Durable: INSERTs a scheduled_tasks row. Non-durable it re-inserts a
-  // duplicate task on every step boundary after the call — the user would
-  // get N reminders for one request.
-  durable: true,
   // Retry safe: a retry dedups on `scheduled_tasks.idempotency_key`.
   retry: "safe",
+  requires: "user_turn",
   schema: scheduleTaskSchema,
   handler: async (input, service, ctx) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);
@@ -170,8 +167,8 @@ export const scheduleTask = defineTool({
           } as const);
 
     ctx?.signal.throwIfAborted();
-    // Durability covers replay; the key covers the crash between the row
-    // committing and Inngest recording the step result. A duplicate schedule
+    // The key covers the crash between the row committing and the call's result
+    // being stored. A duplicate schedule
     // is the worst kind of duplicate side effect — it fires on every tick
     // from then on, and only an explicit `remove_task` stops it.
     const result = await service.scheduling.create(
@@ -193,12 +190,9 @@ export const listTasks = defineTool({
     "task ids for `remove_task`, or to answer the user's 'what's scheduled?' " +
     "question. Returns a numbered list with id, schedule, prompt, next fire, " +
     "and enabled state.",
-  // Durable: re-executed on a later step boundary after a same-turn
-  // `schedule_task` or `remove_task`, or after a tick advanced a next fire, a
-  // non-durable handler would record tasks the model never saw.
-  durable: true,
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   sideEffectful: false,
   schema: listTasksSchema,
   handler: async (_input, service) => {
@@ -226,12 +220,9 @@ export const removeTask = defineTool({
     "Cancel a scheduled task by id. Permanent — there's no undo. Get the id from " +
     "`list_tasks`. Returns success or a clear error if the task didn't exist or " +
     "belongs to another user.",
-  // Durable: a destructive DB write; exactly-once keeps the recorded
-  // tool_result stable ("removed" on the boundary where it ran, instead of
-  // "not found" from a later boundary's re-execution).
-  durable: true,
   // Retry safe: removing the same task converges.
   retry: "safe",
+  requires: "user_turn",
   schema: removeTaskSchema,
   handler: async (input, service) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);

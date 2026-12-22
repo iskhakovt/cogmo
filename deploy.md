@@ -11,7 +11,7 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 | Redis | 7+ | Inngest queue and state store. |
 | Inngest | latest | Self-hosted `inngest start` with an event key and signing key. `inngest dev` is for local development only — see [Securing internal services](#securing-internal-services). |
 | Temporal | Server 1.32.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
-| [Hindsight](https://github.com/vectorize-io/hindsight) | 1.3.x, slim recommended | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so upgrade the two together. See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
+| [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
 | Docker | latest | For pulling and running the image. |
 
@@ -188,7 +188,7 @@ Defaults below match the in-image expectations: every host-state path sits under
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `HINDSIGHT_RECALL_MAX_QUERY_TOKENS` | `500` | Truncation budget for recall queries, in `o200k_base` tokens. Must match Hindsight's `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS`, and Hindsight's `HINDSIGHT_API_TOKENIZER_ENCODING` must stay at its `o200k_base` default: the server rejects an over-cap query rather than truncating it. Bump on both sides if long multi-turn context needs to flow into the recall query — but past ~1500 tokens semantic-search quality degrades regardless of the cap. |
+| `HINDSIGHT_RECALL_MAX_QUERY_TOKENS` | `500` | Truncation budget for recall queries, in `o200k_base` tokens. Must match Hindsight's `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS`, and Hindsight's `HINDSIGHT_API_TOKENIZER_ENCODING` must stay at its `o200k_base` default: the server cuts an over-cap query itself and logs a warning. Bump on both sides if long multi-turn context needs to flow into the recall query — but past ~1500 tokens semantic-search quality degrades regardless of the cap. |
 
 #### Object storage
 
@@ -251,7 +251,6 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 | `COGMO_WORKTREES_DIR` | `/var/lib/cogmo/worktrees` | Host root for per-task git worktrees. Regenerable. |
 | `COGMO_DEVBASE_IMAGE` | `ghcr.io/iskhakovt/cogmo-devbase:<VERSION>` | Base image for task containers when a repo has no `.devcontainer/`. Defaults to the matched-version image inside the cogmo container, or `:latest` outside. Override at deploy time to pin or roll back. |
 | `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Idle TTL after which a task container is reaped. |
-| `CODING_TASK_GRACE_SECONDS` | `120` | Grace period after a task reaches a terminal status before container teardown. |
 
 #### Skills runtime
 
@@ -277,7 +276,7 @@ LLM provider keys, Telegram bot tokens and similar credentials are **not** env v
 
 ## Securing internal services
 
-Hindsight, Inngest and Temporal answer anything that can reach them unless they are keyed. For Hindsight that means reading and writing every memory bank. For Inngest it means driving Cogmo's pipelines and reading their content: a `pipeline/stage.due` event runs the stage a pipeline run is at, tools and messages included, and the server stores what each stage's steps returned. For Temporal it means starting, signalling or cancelling any of Cogmo's background work. A private network is not enough on its own, because skills make HTTP requests from inside Cogmo's process and so share its network position.
+Hindsight, Inngest and Temporal answer anything that can reach them unless they are keyed. For Hindsight that means reading and writing every memory bank. For Inngest it means reading the events Cogmo sends it, which hold ids; no function of Cogmo's runs there. For Temporal it means starting, signalling or cancelling any of Cogmo's background work. A private network is not enough on its own, because skills make HTTP requests from inside Cogmo's process and so share its network position.
 
 `cogmo serve` probes Hindsight and Inngest at boot and refuses to start if either answers an unauthenticated request or rejects Cogmo's key. Temporal's credential is a TLS client certificate, which mutual TLS checks in the handshake: see [Temporal](#temporal).
 
@@ -295,11 +294,16 @@ HINDSIGHT_API_TENANT_API_KEY=<same value as HINDSIGHT_API_KEY>
 ```
 
 The key does not cover everything:
-- **Open routes:** `/health`, `/version`, `/metrics`, `/docs`, `/redoc` and `/openapi.json` answer without it (verified on 1.3.0).
+- **Open routes:** `/health`, `/version`, `/metrics`, `/docs`, `/redoc` and `/openapi.json` answer without it (verified on 1.4.1).
 - **MCP endpoint:** uses the same key unless `HINDSIGHT_API_TENANT_MCP_AUTH_DISABLED` is set.
 - **Control Plane UI:** a separate app with its own `HINDSIGHT_CP_ACCESS_KEY`. Cogmo does not use it — use the API-only image.
 
-Knowledge banks are on by default and behind the same key. Cogmo uses none of them, so set `HINDSIGHT_API_ENABLE_KB=false` to make their HTTP routes answer 404 (verified on 1.3.0).
+Knowledge banks and sessions are on by default and behind the same key. Cogmo uses neither, so turn both off; their HTTP routes (`/v1/default/knowledge-banks…` and `/v1/default/banks/<bank>/sessions…`) then answer 404:
+
+```bash
+HINDSIGHT_API_ENABLE_KB=false
+HINDSIGHT_API_ENABLE_SESSIONS=false   # new in 1.3.3
+```
 
 ### Inngest
 
@@ -333,7 +337,7 @@ Keys cover events, the REST API and app sync. They do **not** cover everything o
 
 ### Temporal
 
-Cogmo runs Temporal beside Inngest while its functions move over ([`design/orchestration-temporal.md`](design/orchestration-temporal.md)). Run the server image, `temporalio/server`, with every service role in one container. The `temporalio/auto-setup` image is deprecated; `temporalio/admin-tools` creates the schema and the namespace instead. Pin both images to the same server version, e.g. `1.32.2`.
+Cogmo's functions run on Temporal, beside Inngest, which still receives the events ([`design/orchestration-temporal.md`](design/orchestration-temporal.md)). Run the server image, `temporalio/server`, with every service role in one container. The `temporalio/auto-setup` image is deprecated; `temporalio/admin-tools` creates the schema and the namespace instead. Pin both images to the same server version, e.g. `1.32.2`.
 
 **Databases.** Temporal keeps its state in two databases, `temporal` and `temporal_visibility`, which can sit on the Postgres Cogmo uses. Give them a role of their own, then create and migrate both from `admin-tools`:
 
@@ -518,9 +522,9 @@ The token crosses the connection in cleartext (h2c). As with the web UI, keep th
 
 ## Health check
 
-`GET /health` on port 9090 returns 200 with an `application/health+json` body (IETF draft schema: `status`, `version`, `description`, `notes`, and `releaseId` when `GIT_SHA` is set), sent with `Cache-Control: no-store`. `status` is `warn` when a liveness check warns, such as a Telegram receive loop that has failed, stalled or wedged, another poller on the bot token, a Temporal workflow whose tasks keep failing, or a channel row this build has no adapter for, and `pass` otherwise ([`design/liveness.md`](design/liveness.md)). It answers 200 either way, so a supervisor probing the status code restarts cogmo only once the process stops answering, and a Postgres blip will not flap the container. Wire that to your supervisor (Docker `HEALTHCHECK`, k8s `livenessProbe`, systemd, etc.), and alert on `status` with a prober that reads the body, such as Gatus with `[BODY].status == pass`.
+`GET /health` on port 9090 returns 200 with an `application/health+json` body (IETF draft schema: `status`, `version`, `description`, `notes`, and `releaseId` when `GIT_SHA` is set), sent with `Cache-Control: no-store`. `status` is `warn` when a liveness check warns, such as a Telegram receive loop that has failed, stalled or wedged, another poller on the bot token, a Temporal workflow whose tasks keep failing, a cron that has stopped completing runs on schedule, or a channel row this build has no adapter for, and `pass` otherwise ([`design/liveness.md`](design/liveness.md)). It answers 200 either way, so a supervisor probing the status code restarts cogmo only once the process stops answering, and a Postgres blip will not flap the container. Wire that to your supervisor (Docker `HEALTHCHECK`, k8s `livenessProbe`, systemd, etc.), and alert on `status` with a prober that reads the body, such as Gatus with `[BODY].status == pass`.
 
-A request with a valid web UI session also gets `checks`: entries keyed by check, such as `telegram:polling` (one per Telegram channel) and `workflows:stalled`, each with its `status`, a `reason` and `output` when it warns, and, for a receive loop, the seconds since its last progress (`observedValue`). Without a session, or when the session lookup fails or takes over 2 s, the body carries no `checks`. Each change of verdict also logs one line, `liveness check warn` or `liveness check pass`.
+A request with a valid web UI session also gets `checks`: entries keyed by check, such as `telegram:polling` (one per Telegram channel), `crons:heartbeat` (one per cron) and `workflows:stalled`, each with its `status`, a `reason` and `output` when it warns, and, for a receive loop or a cron, the seconds since its last progress or completed run (`observedValue`). Without a session, or when the session lookup fails or takes over 2 s, the body carries no `checks`. Each change of verdict also logs one line, `liveness check warn` or `liveness check pass`.
 
 ## Stopping
 
@@ -538,7 +542,7 @@ The image entrypoint always launches with `node --import ./dist/otel.js`, which 
 
 | Signal | Where |
 |-|-|
-| Traces | One trace per invocation of an Inngest function run: Inngest re-invokes a run at its step boundaries, and its engine unconditionally opens an `inngest.execution` root span for each invocation via the active tracer provider (no middleware required). Our domain spans parent under it via standard OTel context propagation. A Temporal function, the chat turn among them, has one trace per activity attempt, under a `RunActivity:<activity>` span that ends when the activity returns or throws and holds the workflow, run and activity ids and, for an attempt whose activity threw, its scrubbed failure ([Cross-function-run correlation](#cross-function-run-correlation)). Children: `chat` spans tagged with `gen_ai.*` semantic conventions (`provider.name`, `request.model`, `usage.input_tokens`/`output_tokens`/`cache_*`, `response.finish_reasons`; `usage.input_tokens` is the whole prompt, with the `cache_*` counts as subsets of it); `tool.execute` spans (`cogmo.tool.name`; a pipeline stage's tool calls only); `memory.recall`/`memory.retain` spans (`memory.hit`, `memory.count`; a batch retain carries the count it sent). A failed `chat`, `tool.execute` or `memory.recall` span records the error's class, HTTP status, known code and stack frames (`error.type`, `cogmo.error.*`, an `exception` event with no message; `cogmo.llm.error_code` on `chat`), and a failed retain only its `error.type`: an error's message can quote a prompt, a provider's reply or the content Hindsight rejected. Auto-instrumented HTTP and undici give you outbound calls (Anthropic, OpenAI, Hindsight, fal.ai, Tavily, Telegram), and HTTP the requests cogmo serves; the span of `DELETE /api/direct/sessions/{address}` carries that route as its `url.path`, since the path names the client's address. |
+| Traces | A function, the chat turn and the pipeline stage among them, has one trace per activity attempt, under a `RunActivity:<activity>` span that ends when the activity returns or throws and holds the workflow, run and activity ids and, for an attempt whose activity threw, its scrubbed failure ([Cross-function-run correlation](#cross-function-run-correlation)). Children: `chat` spans tagged with `gen_ai.*` semantic conventions (`provider.name`, `request.model`, `usage.input_tokens`/`output_tokens`/`cache_*`, `response.finish_reasons`; `usage.input_tokens` is the whole prompt, with the `cache_*` counts as subsets of it); `memory.recall`/`memory.retain` spans (`memory.hit`, `memory.count`; a batch retain carries the count it sent). A failed `chat` or `memory.recall` span records the error's class, HTTP status, known code and stack frames (`error.type`, `cogmo.error.*`, an `exception` event with no message; `cogmo.llm.error_code` on `chat`), and a failed retain only its `error.type`: an error's message can quote a prompt, a provider's reply or the content Hindsight rejected. Auto-instrumented HTTP and undici give you outbound calls (Anthropic, OpenAI, Hindsight, fal.ai, Tavily, Telegram), and HTTP the requests cogmo serves; the span of `DELETE /api/direct/sessions/{address}` carries that route as its `url.path`, since the path names the client's address. |
 | Metrics | `cogmo.llm.tokens` counter (labels `type`/`model`/`provider`, where `type` ∈ `input`/`output`/`cache_read`/`cache_create`, and the four are disjoint: `input` is the uncached remainder, so the prompt's size is `input + cache_read + cache_create`. For OpenAI-compatible providers that leaves out the cached share their `prompt_tokens` includes, so a dashboard charting `input` from before cache accounting sees their series drop); `cogmo.agent.iterations` histogram (per turn, labeled by model); `cogmo.debounce.wait_ms` histogram; `cogmo.prompt.server_mismatches` counter (labels `type`, `reason`, `site`) — each thinking block the provider reported dropping or letting through on a failed binding check ([design/prompt-caching.md → Head check](design/prompt-caching.md#head-check-confirmed)); a `prefix_binding_mismatch` means a request edited history its thinking was bound to; `cogmo.prompt.prefix_violations` counter (label `site` ∈ `turn`/`iteration`/`stage`) — unexplained changes the transcript head check found: a turn's history no longer matching a stored head (`turn`, which opens an epoch), or a turn's request that differs from the one its iterations stored or doesn't extend the one before it (`iteration`, `stage`, whose heads are stored `diverged`, or `compacted` when the turn's history was also rewritten); a warning names the first diverging assistant row or iteration ([design/prompt-caching.md → Head check](design/prompt-caching.md#head-check-confirmed)). A sustained non-zero rate means requests are rebuilt differently from how they were sent; `cogmo.memory.recall.failures` counter (label `bank_id`) — auto-recall failures, after which the turn continues with no recalled memories in its turn context. Alert on a sustained non-zero rate: a memory outage otherwise looks like an agent that has forgotten things. A reranker failover is not counted — see [Hindsight reranker](#hindsight-reranker). `cogmo.core_memory.edits` counter (labels `key` ∈ `identity`/`user_profile`/`active_projects`/`preferences`/`other`; `target` ∈ `shared`/`unclassed`/`class`/`override`, the scope the write targets — see [design/memory.md → Core Memory Scope by Profile Class](design/memory.md#core-memory-scope-by-profile-class-confirmed); `change` ∈ `created`/`updated`/`deleted`) — `core_memory_update` writes that changed a block, counted after the write commits, at most once. Operator deletes (`/classes unrestrict`, deleting a class) aren't counted. Which edits the next turn announces, and which open an epoch instead, is in [design/prompt-caching.md → System Prompt Snapshot](design/prompt-caching.md#system-prompt-snapshot-confirmed) → An epoch opens. `cogmo.check.status` gauge (attributes `check`, `component_id`, `status` ∈ `pass`/`warn`) — each [health check](#health-check) entry as a state set, 1 for its current status and 0 for the other. Alert when a `warn` series is 1 for 5 minutes. A collector between cogmo and the backend needs a metrics pipeline on its OTLP receiver, or it refuses every cogmo metric ([design/liveness.md → Alerting](design/liveness.md#alerting-proposed)). |
 | Logs | Pino lines logged inside a span gain `trace_id` / `span_id` / `trace_flags` via `instrumentation-pino`, so journald correlation works without code changes. The app imports pino as ESM, which only an ESM loader hook lets the instrumentation patch: `otel.js` registers import-in-the-middle's in-thread hook (`module.registerHooks()`) for pino alone. Exporting the lines over OTLP as well is opt-in (`OTEL_LOGS_EXPORTER=otlp`): a failed LLM request is logged with its whole payload, URL and headers, of which only known credential headers are redacted. A database error under `err` is written as its class and stack frames, with its SQLSTATE or network code and constraint when it is in the chain of causes: its text quotes the statement's parameters and the row. |
 
@@ -553,9 +557,7 @@ Free text isn't cut at queries: a URL with a query-string credential inside an e
 
 ### Cross-function-run correlation
 
-Each invocation of an Inngest function run is its own trace in your backend, so a run with steps is several traces, and runs that flow from one to another show up as separate traces with their own `trace_id`. On Temporal each activity attempt is its own trace, so a chat turn is several: gather them by the `RunActivity:<activity>` spans' `temporalWorkflowId`, which its attempts share. An attempt also logs a start and an end line, which carry its `trace_id`, its `workflowType`, its `runId` and the keys its arguments hold (`turnId`, `conversationId`, `iteration`) ([design/turn-workflow.md → Operability](design/turn-workflow.md#operability)). On Inngest no span carries a conversation or run id; gather a run's work from the logs, where a line logged inside a span carries its `trace_id`. Inngest's own dashboard does visual auto-stitching via their internal run graph; Tempo / SigNoz / Grafana Cloud give you the filterable data and let you query.
-
-Retries of a single function run currently create a fresh trace per attempt. Inngest's `extendedTracesMiddleware` (from `inngest/experimental`) would enable retries-as-sibling-spans plus deterministic step-ID parenting across HTTP checkpoints, but only activates when the function is started with a W3C `traceparent` on the request. That requires propagating `traceparent` through event payloads — schema churn on every event type, and Inngest issue #1436 (third-party context drops at `step.run()` boundaries) has to be worked around. Deferred; revisit if retry analysis becomes a recurring pain point.
+Each activity attempt is its own trace in your backend, so a chat turn is several: gather them by the `RunActivity:<activity>` spans' `temporalWorkflowId`, which its attempts share. An attempt also logs a start and an end line, which carry its `trace_id`, its `workflowType`, its `runId` and the keys its arguments hold (`turnId`, `conversationId`, `iteration`) ([design/turn-workflow.md → Operability](design/turn-workflow.md#operability)).
 
 ### Configuration
 
@@ -648,6 +650,18 @@ docker stop cogmo && docker rm cogmo
 # re-run the `serve` command from "Bootstrap sequence" step 3 with the new tag
 ```
 
+### Upgrading Hindsight to 1.4
+
+Cogmo accepts Hindsight 1.3 and 1.4 from the Temporal major on. The releases before it refuse 1.4, so the order matters:
+
+1. Upgrade Cogmo to the major, still on Hindsight 1.3, and confirm it runs.
+2. Back up Hindsight's database.
+3. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: the default model for some providers changed in 1.3.2.
+4. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)). It runs five migrations, all first shipped in 1.3.3. They add tables and columns and change none that hold memories.
+5. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
+
+**Going back to 1.3.** Start the 1.3 image on the same database. 1.3.1 logs that the database is at a newer revision, skips its migrations and starts. This was tested on a small throwaway database, 1.3.1 → 1.4.1 → 1.3.1: retain and recall worked at each step, and the older server's start changed no memory row. The test ran without an LLM, so it did not cover consolidation. Cogmo itself stays on the major: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
+
 ### Upgrading to the Temporal major
 
 The major release that moves orchestration from Inngest to Temporal hands work over once, at its first boot ([design](design/orchestration-temporal.md#cutover-proposed)). Nothing can confirm Inngest is idle, so that boot abandons what Inngest holds and re-arms what it can from the database; what it can't rebuild is lost if it is in flight ([residuals](design/orchestration-temporal.md#cutover-residuals)). Upgrade at a quiet moment: no reply being written, no coding task, pipeline stage or approval prompt in progress.
@@ -656,8 +670,23 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 2. Stop any client that posts to Inngest's event API, such as a Direct client of the previous release: a post after the stop is lost. Then stop `serve`, then Inngest, then Redis. Keep Inngest's and Redis's data.
 3. Back up the database and the skills repo (`COGMO_SKILLS_PATH`) together: the major's boot commits its toolchain to the repo and records that in the database.
 4. Start the major's `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't carry over](#pipeline-runs-the-major-cant-carry-over).
-5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis.
+5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis, and remove every `INNGEST_*` setting with its key files. Keep them until this step: going back needs them. The major ignores any left behind and names them in a warning at boot.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
+7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo provider remove` and `add` (or `cogmo image-provider remove` and `add`), then add its models again: removing it deletes them.
+8. Check saved prompts. A scheduled task's turn and a pipeline stage can no longer call `schedule_task`, `remove_task`, `delegate_coding`, `core_memory_update`, `register_skill`, `define_pipeline`, `activate_pipeline` or `start_pipeline` ([design](design/agents.md#turn-authority-confirmed)). The turn still runs and replies; the reply may say what was refused. Ask for the same thing in chat instead. Until pipelines have cron triggers, a pipeline can't run on a schedule. This lists the past turns that called one of these tools, newest first, each with the start of its prompt:
+
+   ```sql
+   SELECT max(m.created_at) AS called_at, i.source, call->>'name' AS tool,
+     left(i.content::text, 200) AS prompt
+   FROM messages m
+   JOIN inbound_messages i ON i.id = m.last_inbound_message_id
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE jsonb_typeof(m.content) WHEN 'array' THEN m.content ELSE '[]'::jsonb END) AS call
+   WHERE m.role = 'assistant' AND i.source <> 'user' AND call->>'type' = 'tool_use'
+     AND call->>'name' IN ('schedule_task', 'remove_task', 'delegate_coding', 'core_memory_update',
+       'register_skill', 'define_pipeline', 'activate_pipeline', 'start_pipeline')
+   GROUP BY i.id, i.source, i.content, tool ORDER BY called_at DESC;
+   ```
 
 **Going back.** Stop every instance of the major first: a boot still running can move the row to `done`. Then read the row. While it is missing or `rearming`, the major has taken no work: restore both backups, give Temporal an empty start for a later attempt (drop and set up its two databases and its namespace again, which assumes the Temporal instance serves cogmo alone, as [Temporal](#temporal) sets it up; dropping them on a shared instance takes every other namespace with them), start Redis, then Inngest, on their kept data, then the previous release. The one case needing no restore is a boot the release refused before its migrations ran, which wrote nothing: start Redis, Inngest and the previous release. Any other failed boot may have migrated the database or committed to the skills repo, so restore. From `done` on, the way out is forward only: a restore would lose work the major has taken.
 

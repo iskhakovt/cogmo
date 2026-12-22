@@ -3,9 +3,9 @@ import type { OwedEvent } from "../../temporal/owed/events.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 
 /**
- * Record a gate event whose id this transaction is the first to reach: a run
- * reaches each waiter generation once, and settles each gate once. A row
- * already refused under it is a bug.
+ * Record a run's event whose id this transaction is the first to reach: a run
+ * reaches each cursor and each waiter generation once, and settles each gate
+ * once. A row already refused under it is a bug.
  */
 export async function oweFreshEvent(
   owedEvents: Pick<OwedEventStore, "record">,

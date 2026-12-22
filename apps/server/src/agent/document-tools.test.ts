@@ -184,11 +184,6 @@ describe("createDocumentTools", () => {
     expect(outcome._unsafeUnwrapErr().message).toContain('"content"');
     expect(attachments.upload).not.toHaveBeenCalled();
   });
-
-  it("is marked durable", () => {
-    const [tool] = createDocumentTools(fakeAttachments());
-    expect(tool?.durable).toBe(true);
-  });
 });
 
 describe("parseGeneratedDocumentPayload", () => {

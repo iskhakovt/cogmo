@@ -1,7 +1,8 @@
 /**
  * `finishStage` (design/stage-workflow.md → Activities): the ended stage's
- * declared output converted from its turn's reply, and the run advanced,
- * completed, or failed `artifact_invalid` on a reply that doesn't give it. The
+ * declared output converted from its turn's reply, and the run advanced, its
+ * next stage's `pipeline/stage.due` owed, completed, or failed
+ * `artifact_invalid` on a reply that doesn't give it. The
  * conversion runs outside any transaction and its outcome commits in one, so
  * an attempt after that commit bills nothing and one after a lost commit bills
  * the conversion again.
@@ -10,9 +11,12 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
+import { buildPipelineStageDueEvent } from "../../inngest/events.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { cancellable, writeUnlessCancelled } from "../handle-message/attempt-guards.js";
 import {
   classifyProviderFailure,
@@ -23,11 +27,12 @@ import type { TranscriptStore } from "../store/index.js";
 import type { TurnStore } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
 import { type ArtifactExtractionError, extractStageArtifact } from "./extract-artifact.js";
+import { oweFreshEvent } from "./owe-event.js";
 import type { StageArtifact } from "./run-types.js";
 import type { FinishStageVerdict } from "./stage-activities.js";
 import { stageStandingOf } from "./stage-standing.js";
 import type { PipelineRunStore, StageCursor } from "./store/index.js";
-import type { StageRunState, StageRunStore } from "./store/stage-runs.js";
+import type { LockedStageRun, StageRunState, StageRunStore } from "./store/stage-runs.js";
 import type { Stage } from "./types.js";
 
 export interface FinishStageDeps {
@@ -37,6 +42,8 @@ export interface FinishStageDeps {
   turnStore: Pick<TurnStore, "getTurn">;
   transcriptStore: Pick<TranscriptStore, "getMessage">;
   resolveProvider: LlmProviderResolver;
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
 }
 
 type FinishArgs = StageCursor & {
@@ -92,22 +99,39 @@ async function finish(
     return err({ kind });
   }
 
-  return ok(
-    await writeUnlessCancelled(deps.runInTx, args.signal, async (tx) => {
-      const now = owedAt(await deps.stageRuns.lockStageRun(tx, args.runId), args, source.turnId);
-      if (now.kind === "settled") return now.verdict;
-      return conversion.result.match<Promise<FinishStageVerdict>>(
-        async (artifact) => {
-          await deps.stageRuns.advanceRun(tx, now.run, artifact, source.next);
-          return { kind: source.next === null ? "completed" : "advanced" };
-        },
-        async ({ detail }) => {
-          await deps.stageRuns.failStageRun(tx, now.run, { reason: "artifact_invalid", detail });
-          return { kind: "invalid" };
-        },
-      );
-    }),
+  const verdict = await writeUnlessCancelled(deps.runInTx, args.signal, async (tx) => {
+    const now = owedAt(await deps.stageRuns.lockStageRun(tx, args.runId), args, source.turnId);
+    if (now.kind === "settled") return now.verdict;
+    return conversion.result.match<Promise<FinishStageVerdict>>(
+      (artifact) => moveOn(tx, deps, now.run, artifact, source.next),
+      async ({ detail }) => {
+        await deps.stageRuns.failStageRun(tx, now.run, { reason: "artifact_invalid", detail });
+        return { kind: "invalid" };
+      },
+    );
+  });
+  if (verdict.kind === "advanced") void deps.relay.wake();
+  return ok(verdict);
+}
+
+/** The run at `next`, whose event the same transaction owes, or `completed` after the last stage. */
+async function moveOn(
+  tx: Transaction,
+  deps: FinishStageDeps,
+  run: LockedStageRun,
+  artifact: StageArtifact | null,
+  next: EndedStage["next"],
+): Promise<FinishStageVerdict> {
+  await deps.stageRuns.advanceRun(tx, run, artifact, next);
+  if (next === null) return { kind: "completed" };
+  const { runId, conversationId } = run;
+  const { stageIndex, iteration } = next;
+  await oweFreshEvent(
+    deps.owedEvents,
+    tx,
+    buildPipelineStageDueEvent({ runId, conversationId, stageIndex, iteration }),
   );
+  return { kind: "advanced" };
 }
 
 /**

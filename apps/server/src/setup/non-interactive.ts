@@ -24,6 +24,7 @@ import {
   gitHubIdentitySecretName,
   serializeGitHubIdentity,
 } from "../secrets/github.js";
+import { FAL_SECRET, TAVILY_SECRET } from "../secrets/names.js";
 import { generateSshKeyPair } from "../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { TransportStore } from "../transport/store/index.js";
@@ -134,19 +135,19 @@ export async function persistNonInteractive(
     const tavilyApiKey = answers.tavilyApiKey;
     await deps.runInTx((tx) =>
       deps.secretsStore.putSecret(tx, {
-        name: "tavily_api_key",
+        name: TAVILY_SECRET,
         plaintext: tavilyApiKey,
         description: "Tavily web search",
       }),
     );
-    await deps.runInTx((tx) => deps.secretsStore.markValidated(tx, "tavily_api_key"));
+    await deps.runInTx((tx) => deps.secretsStore.markValidated(tx, TAVILY_SECRET));
   }
 
   if (answers.falApiKey) {
     const falApiKey = answers.falApiKey;
     await deps.runInTx((tx) =>
       deps.secretsStore.putSecret(tx, {
-        name: "fal_api_key",
+        name: FAL_SECRET,
         plaintext: falApiKey,
         description: "fal.ai image generation",
       }),

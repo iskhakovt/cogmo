@@ -1,7 +1,6 @@
 import { eventType } from "inngest";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import { pipelineStageDueId } from "./event-ids.js";
 
 /**
  * Fired when an adapter has persisted an inbound message.
@@ -35,8 +34,7 @@ export function buildInboundArrivedEvent(data: InboundArrivedData) {
 /**
  * Fired when the orchestrator has persisted an assistant response, with id
  * `response-ready-<messageId>`. Notification only — delivery is handled
- * inline by the DeliveryRouter. Consumed by: the idle timer, the pipeline
- * stage runner's origin-turn wait.
+ * inline by the DeliveryRouter. Consumed by the idle timer.
  */
 export const responseReady = eventType("response/ready", {
   schema: z.object({
@@ -846,9 +844,10 @@ export function buildSkillCronFireEvent(data: SkillCronFireData) {
 // --- User-defined pipelines (design/pipelines.md → Execution Model) ---
 
 /**
- * One stage of a pipeline run is due. Consumed by `pipeline-stage-runner`,
- * which executes exactly the named stage against the run row and then either
- * emits the next `pipeline/stage.due`, parks on a gate, or terminates the run.
+ * One stage of a pipeline run is due, owed by the transaction that puts the
+ * run at the stage. Consumed by `pipeline-stage-runner`, which executes exactly
+ * the named stage against the run row and then moves the run to its next stage,
+ * parks it on a gate, or ends it.
  *
  * The data is the run's cursor and nothing of its content: a stage is named by
  * `stageIndex`, its position in the run's pinned definition, never by its slug.
@@ -867,8 +866,36 @@ export const pipelineStageDue = eventType("pipeline/stage.due", {
 
 export type PipelineStageDueData = z.infer<typeof pipelineStageDue.schema>;
 
+/** Keyed on the cursor: one stage execution per (run, stage, iteration). */
 export function buildPipelineStageDueEvent(data: PipelineStageDueData) {
-  return { ...pipelineStageDue.create(data), id: pipelineStageDueId(data.runId, data) };
+  return {
+    ...pipelineStageDue.create(data),
+    id: `pipeline-stage-due-${data.runId}-${data.stageIndex}-${data.iteration}`,
+  };
+}
+
+/**
+ * {@link buildPipelineStageDueEvent} for `cogmo pipeline resume`, whose job is
+ * another than the cursor's own. `resumeId` is minted once per operator
+ * request.
+ */
+export function buildPipelineStageResumeEvent(data: PipelineStageDueData & { resumeId: string }) {
+  const { resumeId, ...cursor } = data;
+  const due = buildPipelineStageDueEvent(cursor);
+  return { ...due, id: `${due.id}:resume-${resumeId}` };
+}
+
+/**
+ * {@link buildPipelineStageDueEvent} for a handover's re-arm, whose job is
+ * another than any the cursor had: `handoverId` is the
+ * `orchestration_cutovers` row's.
+ */
+export function buildPipelineStageHandoverEvent(
+  data: PipelineStageDueData & { handoverId: string },
+) {
+  const { handoverId, ...cursor } = data;
+  const due = buildPipelineStageDueEvent(cursor);
+  return { ...due, id: `${due.id}:handover-${handoverId}` };
 }
 
 /** Identifies one gate checkpoint: `<runId>:<stageIndex>:<iteration>`. */
@@ -895,7 +922,7 @@ export function pipelineGateWaiterKey(gateKey: string, waiter: number): string {
  * keyboard through the run conversation's channels, for waiter 0 alone.
  *
  * `waiter` is the generation in the run's `gate` checkpoint: 0 at the park,
- * one more for each `cogmo pipeline resume` and for the cutover's re-arm.
+ * one more for each `cogmo pipeline resume` and each pass of a handover's re-arm.
  */
 export const pipelineGatePending = eventType("pipeline/gate.pending", {
   schema: z.object({
@@ -937,8 +964,6 @@ export type PipelineGateDecision = PipelineGateTapDecision | PipelineGateTimeout
 const GateResolvedBaseSchema = z.object({
   runId: z.string(),
   gateKey: z.string(),
-  /** The run's conversation, which the next `pipeline/stage.due` carries. */
-  conversationId: z.string(),
 });
 
 /**

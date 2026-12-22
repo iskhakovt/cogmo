@@ -34,13 +34,10 @@ contract**. Design every function for the per-boundary model.
   by a newer build replays each step's stored result into the new code,
   so an existing step keeps returning what the old build returned. Put
   new data in a new or renamed step that reads committed rows, not in an
-  earlier step's return value (`load-turn-transcript` finds the stage's
-  user row by its prompt inbound; `persist-stage-prompt` returns only the
-  inbound's id).
+  earlier step's return value.
   A run whose steps are requested by name — one that has planned a
   parallel group — can't run a step it hasn't met, and that attempt fails
-  with `step-not-found` (design/crash-recovery.md → Turn inputs are
-  frozen).
+  with `step-not-found`.
 - **Non-determinism upstream of a step breaks memoization.** If a replay
   produces a different number, order, or set of steps than the first pass,
   the executor asks for steps the SDK never creates and the run dies with
@@ -49,8 +46,7 @@ contract**. Design every function for the per-boundary model.
   durable state (a step result or the event payload), never on `new Date()`
   comparisons or LLM output. A gate on a non-durable DB read is acceptable
   only as a documented residual when the flip window is a concurrent
-  operator action (see `summarize-prefix-outcome` in
-  design/crash-recovery.md) — never for state the run itself mutates.
+  operator action — never for state the run itself mutates.
 - **Never gate the bare body on state your own steps mutate.** A guard like
   `if (task.status !== "pending") return "skipped"` above a step that sets
   `status = "running"` self-destructs on the next boundary: the re-invoked
@@ -85,13 +81,7 @@ contract**. Design every function for the per-boundary model.
   `is_error` tool_result. Rethrowing a `StepError` out of the function is
   also special: never wrap it — the engine's non-retriable detection
   needs its identity and serialized name intact.
-- **`ToolSpec.durable` policy: side-effectful, billable, or output that
-  can change within the turn ⇒ durable.** A non-durable handler
-  re-executes once per remaining step boundary — a DB write duplicates, a
-  paid API re-bills, a read after a same-turn write returns output the
-  model never saw. Only a handler whose output is a pure function of its
-  input stays non-durable. Justify both sides of the flag in the PR.
-- **`durable: true` buys replay-safety, not exactly-once.** A crash after
+- **A step buys replay-safety, not exactly-once.** A crash after
   the side effect commits but before Inngest records the step result
   leaves no evidence the step ran, so the retry re-runs it — and no
   transaction spans Postgres and Inngest's state store. A non-idempotent
@@ -145,8 +135,6 @@ contract**. Design every function for the per-boundary model.
   not the run. Record timings and counters inside steps, or derive them
   from step-stored timestamps.
 
-See `design/crash-recovery.md` for the worked contract on a pipeline
-stage's turn (durability map, durable LLM iterations, tool durability
-policy, test recipes) — new orchestrator functions should follow the same
-shape and add replay tests, over memoizing step runners or `@inngest/test`'s
-`steps:` mechanism.
+No function runs on Inngest: work goes on Temporal ([temporal.md](temporal.md)).
+What temporal.md takes from here, the keyed insert and the constraints on its
+key, holds there unchanged.

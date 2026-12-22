@@ -109,7 +109,7 @@ describe("stepConfigureImageProviders", () => {
 
     expect(deps.secretsStore.putSecret).toHaveBeenCalledWith(
       FAKE_TX,
-      expect.objectContaining({ name: "venice_api_key" }),
+      expect.objectContaining({ name: "image_provider:venice" }),
     );
     expect(deps.agentStore.createImageProvider).toHaveBeenCalledWith(
       FAKE_TX,

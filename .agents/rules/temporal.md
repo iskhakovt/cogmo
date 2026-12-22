@@ -6,8 +6,8 @@ command, or a different order, fails the workflow task, and the server retries
 it indefinitely: the workflow, and every job queued behind it, stalls until a
 deploy fixes it. Activities run once per attempt and at least once overall.
 The plan is [design/orchestration-temporal.md](../../design/orchestration-temporal.md).
-A function still on Inngest stays under [inngest.md](inngest.md) until the
-slice that moves it.
+No function is left on Inngest; [inngest.md](inngest.md) holds the replay
+model its rules below refer to.
 
 ## Where code lives
 
@@ -207,7 +207,7 @@ slice that moves it.
   inside an Inngest function its call sits in a step. Outside the flow layer's
   own failure report, the one emit through the dispatcher alone is the boot's
   cutover re-arm (`src/agent/cutover/`), so that it wakes no Inngest listener
-  of the event, such as the stage runner's wait on `response/ready`.
+  of the event.
 
 ## Functions
 
@@ -224,10 +224,7 @@ slice that moves it.
 
 - **A function lives on one engine.** The PR that adds its Temporal version
   deletes its Inngest version, and functions sharing a concurrency key move
-  together: the engines' limits don't see each other. The one exception is
-  `handle-message`, which moves before `pipeline-stage-runner`: between the
-  chat-turn series and the stage series the two hold separate locks on one
-  conversation ([turn-workflow.md → Build order](../../design/turn-workflow.md#build-order)).
+  together: the engines' limits don't see each other.
 - **An Inngest function emits through `Durable.sendEvent`**, a step whose body
   sends through the publisher, so a Temporal consumer sees every emit. A bare
   `step.sendEvent` reaches Inngest only.

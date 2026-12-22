@@ -1,8 +1,7 @@
 /**
  * A reply's `reply_deliveries` rows (design/turn-workflow.md → Streaming and
- * delivery): one per target and part, recorded in the transaction that
- * persists the reply. The Inngest turn's persist and the turn workflow's
- * `persistTurn` plan them here.
+ * delivery): one per target and part, planned here for `persistTurn` and
+ * recorded in the transaction that persists the reply.
  */
 
 import * as R from "remeda";

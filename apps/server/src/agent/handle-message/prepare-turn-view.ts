@@ -10,6 +10,7 @@ import type { Service } from "../service.js";
 import type { TurnBatchSource } from "../store/turns.js";
 import type { StoredContent } from "../stored-content.js";
 import type { PrefixViolationPolicy } from "../transcript-head.js";
+import { refusalsOf, turnAuthorityOf } from "../turn-authority.js";
 import type { AdmittedConversation, TurnSnapshot } from "./admit-turn.js";
 import { assembleTurnContext } from "./assemble-turn-context.js";
 import { buildChatTurnService, type ChatTurnServiceDeps } from "./chat-turn-service.js";
@@ -74,9 +75,8 @@ export interface PreparedTurnView {
  * Settle what a turn sends before its first request: the frozen inputs, the
  * model and its limits, the history rendered and head-checked, the turn
  * context and compaction, then, through `finalize`, the epoch with the stored
- * turn context, ending in the turn's opened transcript. Shared by the Inngest
- * `handle-message`, whose `step` and `stepRun` memoize, and `prepareTurn`,
- * whose `step` and `stepRun` run each body inline.
+ * turn context, ending in the turn's opened transcript. `prepareTurn` calls it
+ * with a `step` and `stepRun` that run each body inline.
  *
  * Steps, in order: `freezeTurnInputs`'s, `freeze-model-limits`,
  * `assembleTurnContext`'s, `compactTurn`'s; then `finalize`'s,
@@ -103,6 +103,7 @@ export async function prepareTurnView(
     recordedVoiceMode: args.recordedVoiceMode,
   });
   const { profile, coreMemoryScope, delivery, loadedSystemPrompt } = frozen;
+  const authority = refusalsOf(turnAuthorityOf(args), frozen.turnTools);
 
   const service = await buildChatTurnService(deps, {
     batchSource: args.batchSource,
@@ -112,7 +113,7 @@ export async function prepareTurnView(
     profile,
     coreMemoryScope,
     model: snapshot.model,
-    toolDefs: frozen.toolDefs,
+    stageTools: frozen.stageTools,
     retainWriter: deps.runInTx,
   });
 
@@ -143,6 +144,7 @@ export async function prepareTurnView(
     loadedSystemPrompt,
     head,
     voiceMode: frozen.voiceMode,
+    authority,
     coreMemoryScope,
     timezone: deps.userTimezone,
     turnLogger,
@@ -182,6 +184,7 @@ export async function prepareTurnView(
       recalledMemories: context.recalledMemories,
       handledAt: context.handledAt,
       voiceMode: frozen.voiceMode,
+      authority,
       coreMemoryScope,
       timezone: deps.userTimezone,
       turnLogger,

@@ -1,0 +1,34 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Extract facts from the following chunk.\n\nChunk: 1/1\nEvent Date: [DATE] ([TS])\nContext: while planning a gift\n\nContent:\nwife's birthday is March 15\n\nWrite each fact in the language the Content above is written in.\n\nReturn valid json only.",
+        "model": "gpt-4o-mini",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "content": "{\"facts\":[{\"what\":\"User's wife's birthday is March 15\",\"when\":\"N/A\",\"where\":\"N/A\",\"who\":\"user's wife\",\"why\":\"N/A\",\"fact_type\":\"world\",\"entities\":[\"user\",\"wife\"]}]}",
+        "usage": {
+          "prompt_tokens": 3331,
+          "completion_tokens": 49,
+          "total_tokens": 3380,
+          "prompt_tokens_details": {
+            "cached_tokens": 3200,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "d0325e24",
+        "requestHash": "efb323d389065140"
+      }
+    }
+  ]
+}

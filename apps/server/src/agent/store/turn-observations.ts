@@ -17,8 +17,11 @@ import {
 } from "./schema.js";
 
 /**
- * Whether a later turn answers the inbounds of a failed turn of the source
- * again; a new source takes a side here. A stage's prompt runs once.
+ * Whether the turn that answers the inbounds of a failed turn of the source
+ * again is a unit of its own, without the failed turn's user row; a new source
+ * takes a side here. A stage's prompt is one unit from its first row: a
+ * restarted stage opens its next turn on the same prompt
+ * (design/stage-workflow.md → States), and both turns share its cursor.
  */
 const REANSWERED: { readonly [S in TurnBatchSourceValue]: boolean } = {
   user: true,
@@ -253,8 +256,8 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
     // Each turn's oldest row: one per cursor, the lowest id first. A failed
     // turn's user row is no row of the turn that later answers its inbounds
     // (design/turn-batching.md → What reads the turn), though it shares their
-    // cursor, so it starts no turn. A failed pipeline turn's does: no later
-    // turn answers a stage's prompt.
+    // cursor, so it starts no turn. A failed pipeline turn's does: a restarted
+    // stage's turns are one unit.
     const turnStarts = tx
       .selectDistinctOn([messages.lastInboundMessageId], {
         cursor: messages.lastInboundMessageId,

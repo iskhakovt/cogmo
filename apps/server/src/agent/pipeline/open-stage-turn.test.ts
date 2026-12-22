@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { match, P } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
@@ -52,7 +53,7 @@ const VERDICTS: Record<StageState, OpenStageTurnVerdict["kind"]> = {
   "failed on its artifact": "stale",
   completed: "stale",
   cancelled: "stale",
-  "at another cursor": "stale",
+  "at another cursor": "spent",
   queued: "stale",
   "no row": "stale",
 };
@@ -114,8 +115,15 @@ describe("openStageTurn", () => {
 
       expect(opened.kind).toBe(VERDICTS[state]);
       expect(await h.rows()).toEqual(before);
-      if (opened.kind !== "stale") expect(opened.turnId).toBe(before.turns[0]?.id);
-      if (opened.kind === "stale") expect(opened.status).toBe(before.runs[0]?.status ?? null);
+      match(opened)
+        .with({ kind: P.union("opened", "held") }, ({ turnId }) =>
+          expect(turnId).toBe(before.turns[0]?.id),
+        )
+        .with({ kind: "stale" }, ({ status }) =>
+          expect(status).toBe(before.runs[0]?.status ?? null),
+        )
+        .with({ kind: "spent" }, () => undefined)
+        .exhaustive();
     },
   );
 
@@ -149,6 +157,53 @@ describe("openStageTurn", () => {
 
     expect(await db.select({ id: inboundMessages.id }).from(inboundMessages)).toEqual([{ id }]);
     expect((await db.select().from(turns))[0]?.inboundIds).toEqual([id]);
+  });
+
+  describe("on a stage restarted since the job's turn", () => {
+    it("opens a second turn on the same prompt for another job", async () => {
+      const { run, turnId } = await h.restarted(J);
+
+      const opened = await h.openTurnOf(run, O);
+
+      const rows = await db.select().from(turns).orderBy(turns.id);
+      expect(rows.map(({ id, status }) => ({ id, status }))).toEqual([
+        { id: turnId, status: "failed" },
+        { id: opened, status: "open" },
+      ]);
+      expect(rows[1]?.inboundIds).toEqual(rows[0]?.inboundIds);
+      expect(await db.select().from(inboundMessages)).toHaveLength(1);
+      expect(await h.readRun(run)).toMatchObject({ stageCheckpoint: { turnId: opened } });
+    });
+
+    it.each([
+      ["nothing opened since", async () => undefined],
+      [
+        "another turn holding the conversation",
+        async (run: SeededRun) => {
+          await openPipelineTurn(db, tx, run.conversationId);
+        },
+      ],
+      [
+        "the new job's turn held",
+        async (run: SeededRun) => {
+          await h.openTurnOf(run, O);
+        },
+      ],
+      [
+        "the new job's turn completed",
+        async (run: SeededRun) => {
+          await h.end(run, O);
+        },
+      ],
+    ])("is spent for the job itself, with %s", async (_name, since) => {
+      const { run } = await h.restarted(J);
+      await since(run);
+      const before = await h.rows();
+
+      expect(await h.open(run, J)).toEqual({ kind: "spent" });
+      expect(await h.rows()).toEqual(before);
+      expect((await h.readRun(run)).status).toBe("running");
+    });
   });
 
   it("opens no turn at a gate", async () => {

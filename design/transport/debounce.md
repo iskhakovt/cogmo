@@ -35,7 +35,7 @@ The run reads its trigger in the `newestInboundTrigger` activity ([The window's 
 |-|-|-|-|
 | `inbound/arrived` | conversationId, inboundMessageId; id `inbound-arrived-<inboundMessageId>` | The inbound edge and a scheduled fire, owed in the committing transaction ([owed-events.md](../owed-events.md)) | The debounce router's window; the idle timer's cancel |
 | `inbound/ready` | conversationId, triggerInboundId (nullable), origin (`window`, `settlement`; absent reads as `window`), turnId (a settlement wake's) | The router's run; a turn's Complete (settlement wake, [turn-batching.md](../turn-batching.md#admission)) | handle-message |
-| `response/ready` | conversationId, messageId | orchestrator | the idle timer, the pipeline stage runner |
+| `response/ready` | conversationId, messageId | orchestrator | the idle timer |
 
 ### Debounce Config
 
@@ -61,7 +61,7 @@ What happens to a message that arrives while a turn runs is the busy policy, `TU
 
 ### handle-message (orchestrator)
 
-This single function runs a turn end to end: admit a batch, run the agent, persist the response, emit delivery events. All within `conversationTurnConcurrency` — a limit of 1 on an env-scoped key per conversation, shared with `pipeline-stage-runner` — so one turn, chat batch or pipeline stage, runs at a time per conversation and no two of its steps run in parallel. Ordering is best-effort by run age: a step retried after an error can run between two steps of a younger turn (see `src/inngest/concurrency.ts`).
+This single function runs a turn end to end: admit a batch, run the agent, persist the response, emit delivery events. It runs on the `conversation-turn` lane, one job at a time per conversation in arrival order, shared with `pipeline-stage-runner`: a chat turn or a pipeline stage runs to its end before the next starts (`conversationTurnLane`, `src/agent/turn-functions.ts`).
 
 Admission decides in one transaction whether the wake opens a turn and which pending rows it claims, with explicit outcomes: `admitted`, `none` (nothing the wake may admit is pending), `deferred` (a turn is open and takes the rows for its settlement wake) and `cooldown`. Membership is explicit: the turn's `turns` row names its rows, so a row is answered once whatever order ids commit in ([turn-batching.md → Admission](../turn-batching.md#admission)). Nothing runs after the reply for messages that arrived during the turn: their own wakes, queued behind the turn or woken by its Complete, admit them.
 
@@ -141,27 +141,22 @@ t=10  msg6 → a new window
 
 ```
 t=0   msg1 → window fires at t=3
-t=3   inbound/ready(msg1) → orchestrator starts, turn T1 claims msg1
+t=3   inbound/ready(msg1) → route-wake → turn/wake → turn T1 claims msg1
 t=5   msg2 → new window → fires at t=8
-t=8   inbound/ready(msg2) → QUEUED (concurrency lock)
-t=30  T1 completes → lock releases → queued inbound/ready(msg2) fires
-      → admits msg2
+t=8   inbound/ready(msg2) → route-wake → Defers msg2 to T1 (queue policy)
+t=30  T1 completes → settlement inbound/ready → route-wake → turn/wake
+      → the conversation's lane starts T2, which claims msg2
 ```
 
-A wake that reaches admission while T1 is open (the concurrency key is best-effort) Defers msg2 to T1, and T1's Complete records the settlement wake that admits it. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
+A wake that reaches admission while T1 is still open also Defers its rows to T1. The turn's settlement, by Complete, Interrupt or Fail, records the wake for deferred rows. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
 
 ### Observability
 
 `cogmo.debounce.wait_ms` (`kind: window`) records, per run, the age of the arrival the window handed on when the run reads its trigger, from the arrival's UUIDv7 time: close to the period for a burst that went quiet, under it for one the ceiling cut. A retried read samples again.
 
-## Inngest Concurrency Queue
+## The Conversation's Lane
 
-When `inbound/ready` fires while the orchestrator is busy (concurrency limit 1 per conversation), the function invocation is **queued by Inngest**, not dropped:
-
-- Queue is persistent, FIFO ordered
-- Queued invocations fire automatically when the slot opens
-- No TTL by default (configurable via `timeouts.start`)
-- This is what makes the `queue` busy policy work without explicit resume logic
+A `turn/wake` recorded while a job runs on its conversation is **queued on the conversation's lane** ([orchestration-temporal.md](../orchestration-temporal.md#lane)), not dropped: the lane is durable, first in first out, and starts the wake's job when the running one closes. A window wake that finds a turn held, a chat message's or a pipeline stage's, records no `turn/wake`: its messages are deferred to that turn.
 
 ## Failed Turn Recovery
 

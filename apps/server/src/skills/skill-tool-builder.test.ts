@@ -51,9 +51,6 @@ describe("buildSkillToolSpec", () => {
     expect(spec.name).toBe("echo");
     expect(spec.description).toBe("Echo a number, plus one.");
     expect(spec.inputSchema).toEqual(ECHO_DEF.inputs);
-    // Skill runs are side-effectful — the loop must give them a durable
-    // boundary so Inngest replays don't re-invoke them per step boundary.
-    expect(spec.durable).toBe(true);
     // A retry resumes from the `skill_runs` recovery point under the same key.
     expect(spec.retry).toBe("safe");
   });
@@ -244,6 +241,7 @@ describe("mergeBuiltInsAndSkillTools", () => {
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
       retry: "safe",
+      requires: "any_turn",
       handler: async () => ok(`handled ${name}`),
     };
   }
@@ -305,6 +303,7 @@ describe("composeTurnTools", () => {
       description: `desc for ${name}`,
       inputSchema: { type: "object", properties: {} },
       retry: "safe",
+      requires: "any_turn",
       handler: async () => ok(`handled ${name}`),
     };
   }

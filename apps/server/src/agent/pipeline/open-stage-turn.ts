@@ -4,6 +4,7 @@ import type { Transaction, Transactor } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { ConversationNotFound } from "../handle-message/turn-activities.js";
 import type { LockedConversation, TurnStore } from "../store/turns.js";
+import { isSpentJob } from "./spent-job.js";
 import type { OpenStageTurnArgs, OpenStageTurnVerdict } from "./stage-activities.js";
 import { buildStagePrompt, stageInboundKey } from "./stage-prompt.js";
 import { stageStandingOf } from "./stage-standing.js";
@@ -16,7 +17,11 @@ export interface OpenStageTurnDeps {
   stageRuns: Pick<StageRunStore, "readStageRun" | "lockStageRun" | "openStageTurn">;
   turnStore: Pick<
     TurnStore,
-    "lockConversationForTurn" | "getTurn" | "findHeldTurn" | "insertOrRecoverPipelineTurn"
+    | "lockConversationForTurn"
+    | "findTurnByExecutionKey"
+    | "getTurn"
+    | "findHeldTurn"
+    | "insertOrRecoverPipelineTurn"
   >;
   transportStore: Pick<TransportStore, "insertKeyedPipelineInbound">;
 }
@@ -25,7 +30,8 @@ export interface OpenStageTurnDeps {
  * `openStageTurn`: the stage's prompt, its turn and the run's `turn` phase in
  * one transaction behind the conversation write. It opens a run nothing is
  * opened on, and answers a held turn its workflow id owns as opened; a later
- * phase is never its to take.
+ * phase is never its to take. A spent job is told so ahead of the phase and of
+ * any held turn: it can open nothing.
  */
 export async function openStageTurn(
   deps: OpenStageTurnDeps,
@@ -38,6 +44,7 @@ export async function openStageTurn(
     if (found === undefined) return ok({ kind: "stale", status: null });
     const locked = await deps.turnStore.lockConversationForTurn(tx, found.conversationId);
     if (locked === undefined) return err({ kind: "conversation_not_found" });
+    if (await isSpentJob(tx, deps.turnStore, found, args.workflowId)) return ok({ kind: "spent" });
     return ok(
       await match(stageStandingOf(found, args))
         .returnType<Promise<OpenStageTurnVerdict>>()
@@ -86,7 +93,8 @@ async function open(
     executionKey: args.workflowId,
     promptInboundId: prompt.id,
   });
-  // A cursor leaves `none` with its turn's insert and never returns to it.
+  // A cursor leaves `none` with its turn's insert, and a restart returns it
+  // there with that turn terminal, whose job is spent.
   if (!inserted) throw new Error(`turn ${turn.id}: opened before, and run ${runId} names no turn`);
   const run = await deps.stageRuns.lockStageRun(tx, runId);
   if (run === undefined) throw new Error(`run ${runId}: gone since this transaction read it`);

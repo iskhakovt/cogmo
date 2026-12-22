@@ -11,7 +11,6 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { pk, ts } from "../../../db/helpers.js";
-import { conversations } from "./conversations.js";
 import { profiles } from "./profiles.js";
 import { turnObservations } from "./turn-observations.js";
 import { users } from "./users.js";
@@ -124,13 +123,6 @@ export const steeringRules = pgTable(
     contradictedInTurnId: uuid("contradicted_in_turn_id").references(() => turnObservations.id, {
       onDelete: "set null",
     }),
-    // NULL on every row and read by nothing: kept so a rollback to a build
-    // that still writes it finds the column. Every write that sets or clears
-    // `contradicted_in_turn_id` clears it too.
-    contradictedInConversationId: uuid("contradicted_in_conversation_id").references(
-      () => conversations.id,
-      { onDelete: "set null" },
-    ),
     createdAt: ts(),
   },
   (t) => [
@@ -138,7 +130,6 @@ export const steeringRules = pgTable(
       "chk_steering_rules_lifecycle",
       sql`((${t.status} = 'retired') = (${t.retractedAt} IS NOT NULL))
         AND ((${t.status} = 'retired') = (${t.retiredReason} IS NOT NULL))
-        AND (${t.contradictedInConversationId} IS NULL OR ${t.status} IN ('learning', 'retired'))
         AND (${t.contradictedInTurnId} IS NULL OR ${t.status} IN ('learning', 'retired'))
         AND (${t.status} <> 'learning' OR ${t.source} IN ('correction', 'evolution'))
         AND (${t.status} <> 'disabled' OR ${t.source} IN ('manual', 'seed'))
@@ -148,10 +139,6 @@ export const steeringRules = pgTable(
     uniqueIndex("uq_steering_rules_instruction")
       .on(...INSTRUCTION_RULE_KEY)
       .where(LIVE_INSTRUCTION_RULE),
-    // For the FK's ON DELETE SET NULL: a conversation delete finds its rows.
-    index("idx_steering_rules_contradicted_in_conversation")
-      .on(t.contradictedInConversationId)
-      .where(sql`contradicted_in_conversation_id IS NOT NULL`),
     // For the FK's ON DELETE SET NULL.
     index("idx_steering_rules_contradicted_in_turn")
       .on(t.contradictedInTurnId)

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../../db/index.js";
 import { pipelineGateKey } from "../../../inngest/events.js";
@@ -10,6 +10,7 @@ import type { PipelineRunCancellation, PipelineRunFailure } from "../run-failure
 import type { StageArtifact } from "../run-types.js";
 import { GATHER, IMPLEMENT, PLAN_GATE, validPipelineDefinition } from "../test-fixtures.js";
 import { DrizzlePipelineRunStore, DrizzlePipelineStore, type StagePosition } from "./index.js";
+import { pipelineRuns } from "./schema.js";
 
 let db: Database;
 let tx: Transactor;
@@ -199,87 +200,33 @@ describe("DrizzlePipelineRunStore", () => {
     });
   });
 
-  describe("failRunAt", () => {
-    const cursor = (runId: string) => ({ runId, stageIndex: 0, iteration: 0 });
+  describe("listRunningRuns", () => {
+    it("lists the running runs created before the bound, in any phase, oldest first", async () => {
+      const newer = await seedRun();
+      const older = await seedRun(IMPLEMENT);
+      const late = await seedRun();
+      const parked = await seedRun(PLAN_GATE);
+      await tx((trx) => runStore.parkAtGate(trx, at(parked.run)));
+      const over = await seedRun();
+      await tx((trx) => runStore.cancelRunIfActive(trx, over.run.id, USER_CANCELLED));
+      const bound = new Date("2026-12-08T12:00:00Z");
+      for (const [{ run }, hour] of [
+        [older, 9],
+        [newer, 10],
+        [parked, 10],
+        [over, 10],
+        // At the bound: excluded.
+        [late, 12],
+      ] as const) {
+        await db
+          .update(pipelineRuns)
+          .set({ createdAt: new Date(Date.UTC(2026, 11, 8, hour)) })
+          .where(eq(pipelineRuns.id, run.id));
+      }
 
-    it("fails a run still running on the stage, and leaves the cursor", async () => {
-      const { run, conversationId } = await seedRun();
-      const result = await tx((trx) => runStore.failRunAt(trx, cursor(run.id), STAGE_THREW));
-      expect(result).toEqual({ kind: "failed", conversationId, stageId: "gather-context" });
-      expect(await tx((trx) => runStore.getRun(trx, run.id))).toMatchObject({
-        status: "failed",
-        currentStage: "gather-context",
-        failureReason: "stage_error",
-        failureDetail: "TypeError",
-      });
-    });
+      const listed = await tx((trx) => runStore.listRunningRuns(trx, { createdBefore: bound }));
 
-    it("leaves a run parked on the stage: the park outlives the job that committed it", async () => {
-      const { run } = await seedRun(PLAN_GATE);
-      await tx((trx) => runStore.parkAtGate(trx, at(run)));
-
-      expect(await tx((trx) => runStore.failRunAt(trx, at(run), STAGE_THREW))).toEqual({
-        kind: "stale",
-        status: "waiting_gate",
-        stageIndex: 1,
-        iteration: 0,
-      });
-      expect((await tx((trx) => runStore.getRun(trx, run.id)))?.status).toBe("waiting_gate");
-    });
-
-    it("reports its own earlier commit as already_failed", async () => {
-      const { run, conversationId } = await seedRun();
-      await tx((trx) => runStore.failRunAt(trx, cursor(run.id), STAGE_THREW));
-      const again = await tx((trx) =>
-        runStore.failRunAt(trx, cursor(run.id), { reason: "stage_error", detail: "RangeError" }),
-      );
-      expect(again).toEqual({
-        kind: "already_failed",
-        conversationId,
-        stageId: "gather-context",
-      });
-      expect((await tx((trx) => runStore.getRun(trx, run.id)))?.failureDetail).toBe("TypeError");
-    });
-
-    it("is stale once the run has moved past the stage", async () => {
-      const { run } = await seedRun();
-      await tx((trx) =>
-        runStore.advanceStage(trx, {
-          runId: run.id,
-          from: GATHER,
-          output: null,
-          to: PLAN_GATE,
-        }),
-      );
-      const result = await tx((trx) => runStore.failRunAt(trx, cursor(run.id), STAGE_THREW));
-      expect(result).toEqual({
-        kind: "stale",
-        status: "running",
-        stageIndex: 1,
-        iteration: 0,
-      });
-      expect((await tx((trx) => runStore.getRun(trx, run.id)))?.status).toBe("running");
-    });
-
-    it("is stale for a run that ended on the stage some other way", async () => {
-      const { run } = await seedRun();
-      await tx((trx) => runStore.cancelRunIfActive(trx, run.id, USER_CANCELLED));
-      expect(await tx((trx) => runStore.failRunAt(trx, cursor(run.id), STAGE_THREW))).toMatchObject(
-        { kind: "stale", status: "cancelled" },
-      );
-      const { run: other } = await seedRun();
-      await tx((trx) =>
-        runStore.failRunAt(trx, cursor(other.id), { reason: "turn_truncated", detail: null }),
-      );
-      expect(
-        await tx((trx) => runStore.failRunAt(trx, cursor(other.id), STAGE_THREW)),
-      ).toMatchObject({ kind: "stale", status: "failed" });
-    });
-
-    it("reports not_found for an unknown run", async () => {
-      expect(await tx((trx) => runStore.failRunAt(trx, cursor(randomUUID()), STAGE_THREW))).toEqual(
-        { kind: "not_found" },
-      );
+      expect(listed.map(({ id }) => id)).toEqual([older.run.id, newer.run.id]);
     });
   });
 

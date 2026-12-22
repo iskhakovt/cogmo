@@ -11,12 +11,12 @@ import type { OwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { codingRepoRow, codingTaskRow, identitySecrets } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
+import { cutoverAt } from "../../test/handovers.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "../coding/github-budgets.js";
 import type { CodingStore, CutoverTask } from "../coding/store/index.js";
 import { rearmCodingTasks } from "./rearm-coding-tasks.js";
 
-const cutoverAt = new Date("2026-12-08T12:00:00Z");
-const bounds = { stop: null, cutoverAt };
+const at = new Date("2026-12-08T12:00:00Z");
 
 function task(id: string, overrides: Partial<CutoverTask>): CutoverTask {
   return {
@@ -52,7 +52,9 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
   });
   const order: string[] = [];
   const sandbox = mock<Pick<SandboxClient, "deleteByTaskId">>();
-  sandbox.deleteByTaskId.mockImplementation(async (taskId) => {
+  // Behind the fence, as the client runs every effect of a teardown.
+  sandbox.deleteByTaskId.mockImplementation(async (taskId, fence) => {
+    await fence?.check();
     order.push(`delete:${taskId}`);
   });
   const codingSandbox =
@@ -78,10 +80,12 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
     order.push(`abandon:${taskId}`);
     return { kind: "failed" };
   });
+  const check = vi.fn(async () => {});
   const list = vi.fn().mockResolvedValue({ data: [] });
   // A partial client: the PR lookup calls `pulls.list` alone.
   const octokit = { pulls: { list } } as unknown as Octokit;
   return {
+    check,
     list,
     store,
     owedEvents,
@@ -94,13 +98,14 @@ function harness(tasks: CutoverTask[], sandboxKind: "configured" | "absent" = "c
           runInTx: fakeRunInTx,
           store,
           owedEvents,
+          fence: { check, runInTx: fakeRunInTx },
           secretsStore: identitySecrets(),
           octokitFactory: () => octokit,
           githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
           dispatcher,
           codingSandbox,
         },
-        bounds,
+        cutoverAt(at, null),
       ),
   };
 }
@@ -111,7 +116,7 @@ describe("rearmCodingTasks", () => {
 
     expect((await h.run())._unsafeUnwrap()).toBe(1);
 
-    expect(h.store.listTasksForCutover).toHaveBeenCalledWith(expect.anything(), cutoverAt);
+    expect(h.store.listTasksForCutover).toHaveBeenCalledWith(expect.anything(), at);
     expect(h.dispatcher.emit).toHaveBeenCalledWith([
       expect.objectContaining({
         name: "coding/task/start",
@@ -448,5 +453,41 @@ describe("rearmCodingTasks", () => {
       functionId: "x",
     });
     expect(h.dispatcher.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["pending_fix", "configured"],
+    ["pending_verify", "configured"],
+    ["verifying", "configured"],
+    ["pushed", "configured"],
+    ["queued", "absent"],
+  ] as const)(
+    "removes nothing of a %s task, sandbox %s, once the handover has moved",
+    async (status, sandboxKind) => {
+      const h = harness([task(`t-${status}`, { status })], sandboxKind);
+      const dir = askpassDir(`t-${status}`);
+      h.store.getTask.mockResolvedValue(codingTaskRow({ id: `t-${status}`, status }));
+      h.store.getRepoById.mockResolvedValue(codingRepoRow());
+      const moved = new Error("moved");
+      h.check.mockRejectedValue(moved);
+
+      await expect(h.run()).rejects.toBe(moved);
+
+      expect(h.order).not.toContain(`delete:t-${status}`);
+      expect(existsSync(dir)).toBe(true);
+      expect(h.store.failTaskIfNonTerminal).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the askpass dir when the handover moves while the containers go", async () => {
+    const h = harness([task("t-late", { status: "pending_fix" })]);
+    const dir = askpassDir("t-late");
+    const moved = new Error("moved");
+    h.check.mockResolvedValueOnce(undefined).mockRejectedValueOnce(moved);
+
+    await expect(h.run()).rejects.toBe(moved);
+
+    expect(existsSync(dir)).toBe(true);
+    expect(h.dispatcher.emit).not.toHaveBeenCalled();
   });
 });

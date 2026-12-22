@@ -40,6 +40,7 @@ describe("ToolRegistry", () => {
     const registry = new ToolRegistry();
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "my_tool",
       description: "does stuff",
       schema: z.object({}),
@@ -61,6 +62,7 @@ describe("ToolRegistry", () => {
       description: "writes a block",
       schema: z.object({}),
       retry: "in_settle",
+      requires: "any_turn",
       handler: async () => ok("written"),
     });
 
@@ -90,6 +92,7 @@ describe("ToolRegistry", () => {
     registry.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "a",
         description: "tool a",
         schema: z.object({}),
@@ -99,6 +102,7 @@ describe("ToolRegistry", () => {
     registry.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "b",
         description: "tool b",
         schema: z.object({ x: z.string() }),
@@ -121,6 +125,7 @@ describe("defineTool", () => {
   it("generates inputSchema from Zod schema", () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string() }),
@@ -136,6 +141,7 @@ describe("defineTool", () => {
     const handler = vi.fn(async () => ok("ok"));
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string() }),
@@ -152,6 +158,7 @@ describe("defineTool", () => {
   it("propagates a non-validation error the schema throws", async () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({
@@ -168,6 +175,7 @@ describe("defineTool", () => {
   it("passes parsed typed input to handler", async () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test tool",
       schema: z.object({ query: z.string(), count: z.number().optional() }),
@@ -182,6 +190,7 @@ describe("defineTool", () => {
     let received: Service | undefined;
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "test",
       description: "test",
       schema: z.object({}),
@@ -204,6 +213,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "bad_zero",
         description: "x",
         schema: z.object({}),
@@ -217,6 +227,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "bad_negative",
         description: "x",
         schema: z.object({}),
@@ -230,6 +241,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "bad_float",
         description: "x",
         schema: z.object({}),
@@ -243,6 +255,7 @@ describe("defineTool", () => {
     expect(() =>
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "ok_one",
         description: "x",
         schema: z.object({}),
@@ -255,6 +268,7 @@ describe("defineTool", () => {
   it("accepts omitted invocationBudget (default at consumer)", () => {
     const spec = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "no_budget",
       description: "x",
       schema: z.object({}),
@@ -269,6 +283,7 @@ describe("ToolSpec.sideEffectful", () => {
   it("accepts sideEffectful: true, false, and omitted", () => {
     const explicitFalse = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "explicit_false",
       description: "",
       schema: z.object({}),
@@ -277,6 +292,7 @@ describe("ToolSpec.sideEffectful", () => {
     });
     const explicitTrue = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "explicit_true",
       description: "",
       schema: z.object({}),
@@ -285,6 +301,7 @@ describe("ToolSpec.sideEffectful", () => {
     });
     const omitted = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "omitted",
       description: "",
       schema: z.object({}),
@@ -397,24 +414,11 @@ describe("createDefaultTools", () => {
   });
 });
 
-describe("durability policy invariant", () => {
-  // Side-effectful, billable, or output that can change within the turn ⇒
-  // durable, and every built-in qualifies: a clock, or a read a same-turn
-  // write changes. Inngest re-invokes the whole function at every step
-  // boundary, so a non-durable handler re-executes once per remaining
-  // boundary of the turn — the bug class design/crash-recovery.md → Tool
-  // durability policy exists to prevent. This sweeps every
-  // statically-constructible built-in spec so a forgotten flag on a new tool
-  // fails loudly instead of shipping on comment discipline. The policy's one
-  // exemption, a handler whose output is a pure function of its input, has no
-  // built-in today; a built-in that takes it is named in this sweep, in the
-  // same change. (Factory-built sets — image tools, skill tools, sub-agent
-  // tools, MCP tools — carry the flag in their builders, asserted in their
-  // own test files.)
+describe("built-in tools", () => {
   /**
-   * Every statically-constructible built-in spec. Shared by both sweeps below
-   * — building it twice invites the two lists to drift, and a tool missing
-   * from one sweep silently loses the coverage that sweep exists to give it.
+   * Every statically-constructible built-in spec, shared by the sweeps below.
+   * Factory-built sets (image, skill, sub-agent and MCP tools) are asserted in
+   * their own test files.
    */
   async function builtInSpecs(): Promise<ToolSpec[]> {
     const { memoryTools } = await import("./memory-tools.js");
@@ -447,13 +451,6 @@ describe("durability policy invariant", () => {
     ];
   }
 
-  it("every built-in tool is durable", async () => {
-    const specs = await builtInSpecs();
-    expect(specs.length).toBeGreaterThan(15);
-    const violations = specs.filter((spec) => spec.durable !== true).map((spec) => spec.name);
-    expect(violations).toEqual([]);
-  });
-
   // The retry classes of design/turn-workflow.md → Tools under activities.
   it("every built-in tool declares its retry class", async () => {
     const classes = Object.fromEntries((await builtInSpecs()).map((s) => [s.name, s.retry]));
@@ -483,6 +480,24 @@ describe("durability policy invariant", () => {
       send_document: "safe",
       get_current_time: "safe",
     });
+  });
+
+  // The table of design/agents.md → Turn Authority.
+  it("only the tools that extend the agent's own work or write standing instructions need a user turn", async () => {
+    const restricted = (await builtInSpecs())
+      .filter((spec) => spec.requires === "user_turn")
+      .map((spec) => spec.name);
+
+    expect(restricted.toSorted()).toEqual([
+      "activate_pipeline",
+      "core_memory_update",
+      "define_pipeline",
+      "delegate_coding",
+      "register_skill",
+      "remove_task",
+      "schedule_task",
+      "start_pipeline",
+    ]);
   });
 
   // `ToolCallContext.idempotencyKey` is digested from `normalizeInput`'s

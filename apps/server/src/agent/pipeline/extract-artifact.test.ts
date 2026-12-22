@@ -207,6 +207,7 @@ describe("extractStageArtifact", () => {
       JSON.parse(String(column.mapToDriverValue({ gather: artifact }))),
     );
     expect(JSON.stringify({ gather: artifact })).toBe(JSON.stringify(stored));
+    expect({ gather: artifact }).toStrictEqual(stored);
   });
 
   it("counts a schema's properties without the __proto__ key the column drops", async () => {

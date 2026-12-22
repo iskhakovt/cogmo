@@ -23,8 +23,6 @@ import type { PipelineRunStatus, StageCursor } from "./store/index.js";
  * The detail of a stage activity's provider failure out of attempts, for
  * `readActivityFailure`: the kinds a turn's preparation throws, and
  * `finishStage` with it.
- *
- * @public `pipelineStageWorkflow` reads its activities' failures with it.
  */
 export const StageActivityErrorSchema = TurnProviderFailureSchema;
 
@@ -60,11 +58,13 @@ export interface OpenStageTurnArgs extends StageCursor {
 /**
  * `opened`: the turn the job's workflow id owns, by this call or an earlier
  * one, with `openedAt`, its `turns.created_at` as ISO, the pause clock's origin.
- * `held`: another turn holds the conversation.
+ * `held`: another turn holds the conversation. `spent`: the job's own turn
+ * ended and the run doesn't name it, so the job has nothing left to open.
  */
 export type OpenStageTurnVerdict =
   | { kind: "opened"; turnId: string; openedAt: string }
   | { kind: "held"; turnId: string }
+  | { kind: "spent" }
   | StageStale;
 
 export type PreparedStageTurn = { kind: "prepared" } | { kind: "turn_failed" };
@@ -104,14 +104,15 @@ export interface FailStageRunArgs extends StageCursor {
  * `already_failed`: the run was failed at this cursor, by this call's earlier
  * attempt or another writer. `already_completed`: the last stage finished.
  * `own_turn`: the job's turn is held, and its Fail ends the run. `left`:
- * another job's turn is held, or the run is parked.
+ * another job's turn is held, the run is parked, or the job is spent and the
+ * run another job's.
  */
 export type FailStageRunVerdict =
   | { kind: "failed" }
   | { kind: "already_failed" }
   | { kind: "already_completed" }
   | { kind: "own_turn" }
-  | { kind: "left"; at: "turn" | "parked" }
+  | { kind: "left"; at: "turn" | "parked" | "spent" }
   | StageStale;
 
 export interface NotifyStageRunArgs {

@@ -110,13 +110,13 @@ export interface CompactedTurn {
  *
  * `compactMessages` orchestration runs on every invocation — the threshold
  * decisions are pure functions, and the history carries resolved image
- * payloads that must not land in Inngest step state, so the pipeline itself
+ * payloads that must not land in step state, so the pipeline itself
  * can't be a step. Its expensive or decision-bearing inputs ARE steps:
  * history, auto-recall, the frozen tool table, `load-last-tokens` (freezes the
  * skip decision persist-new-messages would otherwise flip mid-run), each
  * `count-tokens-<n>` round-trip, and the `summarize-prefix-outcome` LLM call.
- * Every replay therefore walks the same decision tree over cached values. See
- * design/crash-recovery.md.
+ * A step runner that memoizes therefore walks the same decision tree over
+ * cached values on a replay.
  *
  * Steps, in order: `load-last-tokens`, `count-tokens-<n>` (as compaction
  * counts), `summarize-prefix-outcome` and `persist-summary` (when Strategy 2
@@ -295,8 +295,8 @@ function prefixSummarizer(
     // Step ID is hardcoded — relies on `compactMessages` calling
     // `summarize` at most once per invocation (contract on
     // ContextManagerDeps.summarize). If that ever changes, switch to
-    // a counter-based ID like `summarize-prefix-${i}` to avoid
-    // Inngest's duplicate-step-id error.
+    // a counter-based ID like `summarize-prefix-${i}`: a step id names
+    // one step of the turn.
     const summarized = await stepRun("summarize-prefix-outcome", async () => {
       // Status banner lives inside the step body so it reaches the
       // user exactly once — compactMessages re-runs on every
@@ -350,11 +350,9 @@ function prefixSummarizer(
 /**
  * Store the turn's summary; returns its cutoff, or null when the write failed.
  *
- * Every input is durable or memoized, so this step is planned the same way on
- * every invocation. The (conversation, cutoff) unique makes the write
- * idempotent under the retry that `durable` alone doesn't prevent — a crash
- * between the commit and Inngest recording the step recovers the existing row
- * rather than appending a second one.
+ * The (conversation, cutoff) unique makes the write idempotent: a preparation
+ * retried after a crash past the commit recovers the existing row rather than
+ * appending a second one.
  *
  * Caching a summary is not worth the turn. The write sits between compaction
  * and the agent loop, so an unhandled failure here costs the user their reply
@@ -362,15 +360,8 @@ function prefixSummarizer(
  * reasoning that has `auto-recall` degrade inside its own step body rather
  * than propagate.
  *
- * Projected down to the id: the full row would push the summary text into
- * Inngest step state a second time, and its `createdAt` would come back from
- * the cache as a string rather than a Date.
- *
- * Caught around the step, not inside it. Inside, `stepRun` never sees the
- * error, so Inngest cannot retry and one connection blip discards a summary
- * already paid for. Out here the step keeps its retry budget and only a
- * permanently-failed one reaches this catch — where degrading is the designed
- * channel.
+ * Caught around the step, not inside it, so a step runner that retries keeps
+ * its budget and only a step that failed for good degrades here.
  *
  * Step: `persist-summary`.
  */
@@ -413,9 +404,7 @@ async function persistTurnSummary(
           "summary for this span was already stored; keeping the stored text",
         );
       }
-      // The id is not read by any caller — it is here to show up in the
-      // Inngest run view, where it is the only handle on which row a
-      // summarizing turn wrote.
+      // No caller reads the id: the step's result names the row it wrote.
       return { id: row.id };
     });
     return span.cutoff;

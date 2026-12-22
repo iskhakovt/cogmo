@@ -30,7 +30,6 @@
 import { randomUUID } from "node:crypto";
 import { createClient, createConfig, HindsightClient, sdk } from "@vectorize-io/hindsight-client";
 import { and, asc, desc, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 import type { CoreMemoryScope } from "../agent/core-memory/scope.js";
@@ -86,7 +85,6 @@ const HEALTH_NEWS = "My doctor says my cholesterol is high, so I'm cutting back 
 /** The only channel this file's conversations use, so the only scope a rule it learns can take. */
 const CHANNEL_TYPE = "direct";
 
-let connection: Awaited<ReturnType<typeof connect>>;
 let temporalWorker: FileWorker | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let hindsight: HindsightClient;
@@ -103,8 +101,7 @@ beforeAll(async () => {
   bootstrapped = await bootstrap({
     providerOverride: new AnthropicProvider(anthropicKey, fileLlmockUrl()),
   });
-  const { inngest, functions, runInTx, agentStore, transportStore } = bootstrapped;
-  connection = await connect({ apps: [{ client: inngest, functions }] });
+  const { runInTx, agentStore, transportStore } = bootstrapped;
   temporalWorker = await startFileWorker(bootstrapped);
 
   const hindsightUrl = inject("hindsightUrl");
@@ -145,7 +142,6 @@ afterAll(async () => {
       );
     }
   }
-  if (connection) await connection.close();
   await temporalWorker?.stop();
   await bootstrapped?.orchestration.temporal.close();
 });

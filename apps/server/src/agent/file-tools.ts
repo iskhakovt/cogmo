@@ -10,12 +10,9 @@ export const readFile = defineTool({
     "Read a file from the workspace. " +
     "Use to review notes, drafts, or any previously saved content. " +
     "Reading a file is also the prerequisite for editing or overwriting it.",
-  // Durable: re-executed on a later step boundary after a same-turn
-  // `write_file` or `edit_file`, a non-durable handler would record content
-  // the model never saw.
-  durable: true,
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate exploration of a workspace touches many files.
@@ -36,13 +33,9 @@ export const writeFile = defineTool({
     "otherwise overwrites it. To overwrite, read the file in this conversation first so the " +
     "new content reflects the current state. Prefer `edit_file` for changes that only touch " +
     "part of an existing file — overwriting is for fresh files or full rewrites.",
-  // Durable: a workspace mutation. Exactly-once matters less for an
-  // idempotent overwrite than for edit_file, but caching keeps the
-  // persisted tool_result identical to what the model saw instead of
-  // whatever a later boundary's re-execution returned.
-  durable: true,
   // Retry safe: a write of the same content converges.
   retry: "safe",
+  requires: "any_turn",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     content: z.string().describe("Content to write"),
@@ -62,12 +55,9 @@ export const editFile = defineTool({
     "conversation first. By default `old_string` must occur exactly once — extend it with " +
     "surrounding context to disambiguate, or set `replace_all` to replace every occurrence. " +
     "Fails if the file has been modified since you read it.",
-  // Durable: a re-executed edit finds `old_string` already replaced and
-  // errors, so on any step boundary after the call a non-durable handler
-  // would flip the recorded tool_result from success to error.
-  durable: true,
   // Retry once: a second edit applies to the first's result, so it does not converge.
   retry: "once",
+  requires: "any_turn",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     old_string: z
@@ -96,11 +86,9 @@ export const listFiles = defineTool({
   description:
     "List files in the workspace, optionally filtered by path prefix. " +
     "Use to see what files exist before reading or to find a specific file.",
-  // Durable: re-executed on a later step boundary after a same-turn write, a
-  // non-durable handler would record files and sizes the model never saw.
-  durable: true,
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate codebase exploration touches many prefixes.

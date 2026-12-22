@@ -637,6 +637,7 @@ describe("llmIteration", () => {
     ] as const) {
       tools.register({
         retry,
+        requires: "any_turn",
         name,
         description: "A test tool.",
         inputSchema: { type: "object", properties: {} },

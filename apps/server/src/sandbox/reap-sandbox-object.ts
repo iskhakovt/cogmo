@@ -2,9 +2,10 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import { type DockerFacade, statusCodeOf } from "./docker-facade.js";
+import { statusCodeOf } from "./docker-facade.js";
 import type { SandboxStore } from "./store/index.js";
 import { storeTx } from "./store-failure.js";
+import type { ReapDocker } from "./teardown-fence.js";
 
 const log = logger.child({ component: "sandbox" });
 
@@ -18,7 +19,7 @@ export const REAPER_LOCK_WAIT_MS = 5_000;
 const REAPER_DAEMON_CALL_MS = 30_000;
 
 export interface ReapSandboxObjectDeps {
-  docker: DockerFacade;
+  docker: ReapDocker;
   store: SandboxStore;
   runInTx: Transactor;
 }

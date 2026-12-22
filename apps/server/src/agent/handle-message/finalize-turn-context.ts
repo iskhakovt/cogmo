@@ -23,6 +23,7 @@ import {
   newMemories,
   replaceTurnContext,
   shownMemories,
+  type TurnContextAuthority,
 } from "../turn-context.js";
 import type { TurnSystemPromptArgs } from "./freeze-turn-inputs.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
@@ -51,6 +52,7 @@ export interface FinalizeTurnContextArgs {
   recalledMemories: ReadonlyArray<string>;
   handledAt: Date;
   voiceMode: boolean;
+  authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
   timezone: string;
   turnLogger: Logger;
@@ -146,6 +148,7 @@ export async function finalizeTurnContext(
           ),
           voiceMode: args.voiceMode,
           channelTypes: args.loadedSystemPrompt.channelTypes,
+          authority: args.authority,
         },
         coreMemoryUpdates: { scope: args.coreMemoryScope, blocks: announced },
       },

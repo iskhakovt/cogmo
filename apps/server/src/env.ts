@@ -392,8 +392,6 @@ export const env = createEnv({
     COGMO_WORKTREES_DIR: z.string().default("/var/lib/cogmo/worktrees"),
     /** Idle TTL after which a task container is reaped. */
     CODING_TASK_IDLE_TTL_MINUTES: z.coerce.number().default(20),
-    /** Grace period after a task reaches a terminal status before container teardown. */
-    CODING_TASK_GRACE_SECONDS: z.coerce.number().default(120),
     /**
      * Directory holding per-task Docker proxy sockets. Created at boot if
      * missing. Each session created with `dockerSocket` gets

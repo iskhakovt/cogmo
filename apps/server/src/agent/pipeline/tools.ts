@@ -54,12 +54,10 @@ export const definePipelineTool: ToolSpec = defineTool({
     "explicit confirmation before calling activate_pipeline. The definition is inert until " +
     "activated.",
   schema: defineSchema,
-  // The compile is a billable multi-call LLM interaction — cache it across
-  // Inngest retries so a crashed turn doesn't re-bill.
-  durable: true,
   // Retry safe, though not without a trace: a second compile re-bills and
   // leaves a stray inert version, which no key dedups.
   retry: "safe",
+  requires: "user_turn",
   handler: async ({ description }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
@@ -88,11 +86,9 @@ export const activatePipelineTool: ToolSpec = defineTool({
   description:
     "Activate a compiled pipeline definition after the user has confirmed its preview. " +
     "Activating a new version deactivates the previous one.",
-  // Durable: flips pipeline activation state. Exactly-once per turn, not
-  // once per step boundary after the call.
-  durable: true,
   // Retry safe: activating the same version converges.
   retry: "safe",
+  requires: "user_turn",
   schema: activateSchema,
   handler: async (input, service) => {
     const pipelines = requirePipelines(service);
@@ -121,12 +117,9 @@ export const listPipelinesTool: ToolSpec = defineTool({
   name: "list_pipelines",
   description: "List the user's pipelines with their active and latest versions.",
   schema: z.object({}),
-  // Durable: re-executed on a later step boundary after a same-turn
-  // `define_pipeline` or `activate_pipeline`, a non-durable handler would
-  // record versions the model never saw.
-  durable: true,
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   handler: async (_input, service) => {
@@ -149,11 +142,9 @@ export const startPipelineTool: ToolSpec = defineTool({
     "by its trigger phrase or by describing it. The run proceeds stage by stage in a new " +
     "conversation of its own, pausing at checkpoints for the user's approval.",
   schema: startSchema,
-  // Durable: opens a run, a conversation, and moves the user's sessions onto
-  // it. The call's idempotency key makes a retry recover that run.
-  durable: true,
   // Retry safe: a retry dedups on `pipeline_runs.idempotency_key`.
   retry: "safe",
+  requires: "user_turn",
   handler: async ({ name }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
@@ -191,9 +182,8 @@ export const pipelineTools: ReadonlyArray<ToolSpec> = [
  * Excluded from stage tool-allowlist resolution: a pipeline run must not
  * be able to define or activate pipelines mid-run — that is a
  * self-modification surface the preview/confirm gate exists to prevent.
- * The exclusion is enforced where `availableTools` is assembled
- * (handle-message), so a compiled allowlist naming these fails the
- * deterministic validation pass.
+ * `stageToolNames` applies the exclusion to what a definition may name and
+ * `restrictToStage` to what a stage is offered.
  */
 export const PIPELINE_TOOL_NAMES: ReadonlyArray<string> = pipelineTools.map((t) => t.name);
 

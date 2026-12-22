@@ -17,25 +17,17 @@ export interface McpToolAdapterOptions {
 
 /**
  * Wrap an MCP tool descriptor as a `ToolSpec` the agent loop dispatches
- * through. The handler is `durable: true` — MCP servers are non-deterministic
- * (network / subprocess / external state), so Inngest step memoization gives
- * us exactly-once semantics under retry.
+ * through. The call reaches an external system whose effect is unknown, so it
+ * is retried by no attempt (`retry: "once"`).
  */
 export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
   return {
     name: composeMcpToolName(opts.server.name, opts.descriptor.name),
     description: opts.descriptor.description,
     inputSchema: descriptorToJsonSchema(opts.descriptor),
-    // Durable: an MCP tool call reaches an external system we don't control.
-    // That buys replay-safety, not exactly-once — the body still runs at least
-    // once, and a crash between the upstream mutation and Inngest recording the
-    // step result re-runs it. Closing that would need the server to accept an
-    // idempotency token, which the MCP tool contract has no slot for; the
-    // `ToolCallContext` this handler could forward is available if one ever
-    // does. See .agents/rules/inngest.md.
-    durable: true,
     // Retry once: the server's effect is unknown and the contract has no key slot.
     retry: "once",
+    requires: "any_turn",
     handler: async (input, _service, ctx) => {
       const conn = await opts.pool.getConnection(opts.server.id);
       if (conn.isErr()) return reject(describeMcpPoolError(conn.error));

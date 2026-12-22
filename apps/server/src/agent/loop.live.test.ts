@@ -87,6 +87,7 @@ function lookupTools(calls: string[]): ToolRegistry {
   tools.register(
     defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "lookup_number",
       description: "Look up the entry stored under a key.",
       schema: z.object({ key: z.string().describe("The key to look up.") }),

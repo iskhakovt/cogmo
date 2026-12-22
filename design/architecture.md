@@ -79,36 +79,34 @@ Additive-only writes. Never fail a write. Hindsight consolidates each `retain()`
 
 | Component | Implementation | Runs as |
 |-|-|-|
-| Orchestrator | Inngest functions + raw SDK tool dispatch | Main Node.js process (Inngest Connect) |
+| Orchestrator | Temporal workflows and activities + raw SDK tool dispatch | Main Node.js process (Temporal worker) |
 | Conversation agent | `handle-message`, the turn workflow on its conversation's lane, triggered by `turn/wake` once `route-wake` has routed the debounced `inbound/ready` ([turn-workflow.md](turn-workflow.md)) | Workflows and activities in main process |
 | Scheduled tasks | `scheduled-task-ticker` Temporal cron fanning out to `scheduled-task-fire` | Workflows and activities in main process |
-| Ingestion agents (planned) | Inngest functions, cron-triggered | Durable steps in main process |
-| Extraction agent | Inngest function, triggered by `conversation/idle` event | Durable steps in main process |
-| Evolution supervisor (planned) | Inngest function, cron-triggered | Durable steps in main process |
+| Ingestion agents (planned) | Temporal crons | Workflows and activities in main process |
+| Extraction agent | The Observer, a Temporal function triggered by `conversation/idle` ([observation.md](observation.md)) | Workflows and activities in main process |
+| Evolution supervisor (planned) | A Temporal cron | Workflows and activities in main process |
 | Memory | Hindsight HTTP client → self-hosted Hindsight server | Docker service (Python, uses PostgreSQL + pgvector internally) |
-| Orchestration | Inngest (self-hosted) | Go binary (Connect via WebSocket) |
+| Orchestration | Temporal (self-hosted); Inngest beside it, running no function ([orchestration-temporal.md](orchestration-temporal.md)) | Services beside the main process |
 | Interfaces | Channel adapters (`AdapterModule` contract) | Table-driven: direct (HTTP routes and a reply feed on the in-process server, [transport/direct-ingress.md](transport/direct-ingress.md)), Telegram (long polling), Web UI (oRPC + SSE from the in-process server, [web-ui.md](web-ui.md)) |
 | MCP integrations | MCP client SDK | Per-integration MCP servers |
 | Skills runtime | Pyodide workers and containers ([skills.md](skills.md)) | Worker threads in main process; sibling containers |
 | Sandbox | containers on a rootless Docker daemon behind a Docker API proxy ([sandbox.md](sandbox.md)) | Sibling containers reaped by `sandbox-reaper` |
 | Coding delegation | `coding-task-*` functions driving `claude -p` ([coding-delegation.md](coding-delegation.md)) | CLI subprocess inside a sandbox container |
-| Pipelines | `pipeline-stage-runner` and gate functions ([pipelines.md](pipelines.md)) | Durable steps in main process |
+| Pipelines | `pipeline-stage-runner` on its conversation's turn lane, and the gate functions ([pipelines.md](pipelines.md)) | Workflows and activities in main process |
 
 ## Orchestration Coupling `[confirmed]`
 
-Orchestration is Inngest ([scheduling.md](scheduling.md)), and the code depends on it on purpose, in three layers:
+Orchestration is Temporal ([orchestration-temporal.md](orchestration-temporal.md)), and the code depends on it on purpose, in three layers:
 
 | Layer | Where | Depends on |
 |-|-|-|
-| Functions | `inngest.createFunction` in the domain module that owns the work (`agent/pipeline/stage-runner.ts`, …) | Inngest directly: triggers, concurrency, debounce, `cancelOn`, retries and `onFailure` are its configuration |
-| Controllers | Each function's handler | Reads the event, calls `fromStepTools(step, publisher)` once and hands the port to the use cases, where the logic lives |
-| Use cases | One file per action in the domain module | The `Durable` port in `src/inngest/durable.ts` — `run`, `sendEvent`, `sleep`, `waitForEvent` — typed against the events `src/inngest/events.ts` defines, and `EventPublisher` (`send`) where a deps bag only emits. `sendEvent` is a `run` step that sends through the publisher, so an emit reaches a Temporal consumer too |
+| Functions | `defineFunction` in the domain module that owns the work (`agent/pipeline/stage-functions.ts`, …) | The flow layer in `src/temporal/flow/`: triggers, lanes, debounce, `cancelOn` and crons are its configuration |
+| Workflows | `<name>.workflow.ts` beside the use cases it calls | Temporal's workflow SDK, and pure modules and types |
+| Use cases | One file per action in the domain module, bound to an activity at boot | No engine: plain functions over injected deps, and `EventPublisher` (`send`) or the owed-event store where they emit |
 
-The port narrows what a use case can reach and makes it testable with an in-memory fake (`src/test/fake-durable.ts`). `Durable.run` also checks at compile time that a step's result survives the JSON round-trip through Inngest's state store, so it returns `T`, not Inngest's `Jsonify<T>`. It does not hide Inngest's execution model: replays, step-id determinism and memoized results as a contract with runs in flight ([.agents/rules/inngest.md](../.agents/rules/inngest.md)) apply through it unchanged, and `NonRetriableError` and `StepError` stay Inngest's.
+An event is typed by `src/inngest/events.ts` and sent through the publisher (`createDualPublisher`), which reaches Inngest and Temporal; no function runs on Inngest. The `Durable` port in `src/inngest/durable.ts` types what the agent loop's step runner and a turn's preparation call, which run each body inline.
 
-A handler that plans at most one step inline may call `step` directly.
-
-A fully engine-neutral layer is not built. Replacing Inngest would mean re-deciding function configuration, failure handling and replay semantics, not swapping an adapter, and a wrapper doesn't change that ([decisions.md](decisions.md) → Decision Table: Orchestration abstraction). An abstraction over every engine's model would cost each feature now; the decided move to Temporal re-decides those parts directly ([orchestration-temporal.md](orchestration-temporal.md)).
+A fully engine-neutral layer is not built. Replacing the engine means re-deciding function configuration, failure handling and replay semantics, not swapping an adapter, and a wrapper doesn't change that ([decisions.md](decisions.md) → Decision Table: Orchestration abstraction).
 
 ## Hindsight Deployment `[confirmed]`
 

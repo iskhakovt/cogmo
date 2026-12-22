@@ -14,7 +14,7 @@ import {
   stripThinkingBefore,
 } from "../system-prompt-snapshot.js";
 import type { HeadVerdict } from "../transcript-head.js";
-import { renderTurnContext, withTurnContext } from "../turn-context.js";
+import { renderTurnContext, type TurnContextAuthority, withTurnContext } from "../turn-context.js";
 import type { SubstitutedInbound } from "./inbound-batch.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
 import type { TurnView } from "./render-turn-view.js";
@@ -31,6 +31,7 @@ export interface AssembleTurnContextArgs {
   /** The across-turn head check's verdict on the loaded history. */
   head: HeadVerdict;
   voiceMode: boolean;
+  authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
   timezone: string;
   turnLogger: Logger;
@@ -86,6 +87,7 @@ export async function assembleTurnContext(
       recalledMemories: [...recalledMemories],
       voiceMode: args.voiceMode,
       channelTypes,
+      authority: args.authority,
       announcedCoreMemoryBlocks: coreMemoryChanges.map(({ profileClass, key, updatedAt }) => ({
         profileClass,
         key,
@@ -126,22 +128,14 @@ export async function assembleTurnContext(
  * Auto-recall: search memory for context relevant to this message, via the
  * scoped service so the profile's `memoryScope` filter applies. Best-effort —
  * a Hindsight failure (server down, malformed query, 4xx from a server-side
- * change we haven't caught up with) must not abort the turn or trigger
- * Inngest re-enqueue. Degrade to "no memories" and let the conversation
- * proceed; the LLM-driven `memory_recall` tool path still surfaces hard
- * failures to the model.
+ * change we haven't caught up with) must not abort or retry the turn. Degrade
+ * to "no memories" and let the conversation proceed; the LLM-driven
+ * `memory_recall` tool path still surfaces hard failures to the model.
  *
- * Durable: recall costs an embedding round-trip plus a vector search per
- * call, and its result feeds the turn context — caching it keeps both the
- * spend and the context identical across the ~one re-invocation per step
- * boundary that a tool-calling turn produces. The `.catch` stays INSIDE the
- * body so a Hindsight failure degrades to "no memories" instead of failing
- * the step into Inngest retries, and so the failure counts once per failed
- * recall rather than once per replay. `bank_id` is the conversation user, who
- * owns the bank (`buildTurnService`). Known conditional-step caveat: the gate
- * reads `profile.autoRecall` from a non-durable read, so a concurrent settings
- * change mid-turn can flip the step's existence between invocations — same
- * accepted hazard as `summarize-prefix-outcome`, see design/crash-recovery.md.
+ * The `.catch` stays INSIDE the step's body so a Hindsight failure degrades to
+ * "no memories" instead of failing the step, and counts once per failed
+ * recall. `bank_id` is the conversation user, who owns the bank
+ * (`buildTurnService`).
  */
 async function recallForTurn(
   stepRun: StepRunner,

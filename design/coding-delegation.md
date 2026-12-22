@@ -375,9 +375,9 @@ Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.t
 
 > Slice 2 confirms the in-task lifecycle: per-task container (depth 0),
 > bind-mounted worktree at `/workspace`, per-task home volume, idle TTL
-> reuse-or-recreate via `--resume <sid>`, and grace-period teardown on
-> terminal status. The reaper cron, sibling-container creation, the
-> Docker socket proxy, and `networks` / `volumes` tables are still
+> reuse-or-recreate via `--resume <sid>`, and teardown on terminal
+> status. The reaper cron, sibling-container creation, the Docker
+> socket proxy, and `networks` / `volumes` tables are still
 > `[proposed]` — they earn their keep in slice 3 when execute-mode tool
 > calls can spawn child containers.
 
@@ -401,12 +401,10 @@ Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.t
 
 | Trigger | When | Teardown path |
 |-|-|-|
-| Terminal task status (`pr_open`, `failed`, `cancelled`) | Short grace period for log flush (default 120s, `CODING_TASK_GRACE_SECONDS`) | Orchestrator calls `sandbox.deleteByTaskId(taskId)` → root-task cascade |
+| Terminal task status (`pr_open`, `failed`, `cancelled`) | Verify, after its push; a run that fails or finds its task cancelled, in its exit. A task cancelled while no run holds it leaves any container to the idle TTL | Orchestrator calls `sandbox.deleteByTaskId(taskId)` → root-task cascade |
 | Idle TTL | No CLI activity for `CODING_TASK_IDLE_TTL` (default 20 min) | Sandbox reaper TTL pass. `session_id` preserved in DB. |
 | Cogmo restart | Boot reconcile | Sandbox crash-recovery pass ([sandbox.md](sandbox.md) → Crash Recovery) |
 | LRU eviction under resource pressure | Disk / RAM threshold crossed | Oldest idle task containers first; active tasks protected |
-
-Grace period exists so a just-pushed PR's streaming logs and resource-usage poll can finish before the container disappears.
 
 ### Worktree persistence
 
@@ -844,7 +842,7 @@ The Telegram adapter's `act` keeps one subscriber per task and chat: a second `f
 
 ### Cutover re-arm
 
-Each orchestrator's PR adds the re-arm rows of the statuses it moves ([temporal.md](../.agents/rules/temporal.md) → On the train), in `agent/cutover/rearm-coding-tasks.ts` over `CodingStore.listTasksForCutover` (rows created before the cutover row), after the gate re-arm. The re-arm runs before the adapters start, so it acts on a channel only through a workflow the worker runs later. A parked task first gets the cleanup its Inngest predecessor ran after its hand-off. Every item uses its normal path's id, so a re-run lands once; the claims, conditional on status and pass, make each trigger safe. A failure write records `task-failed-<taskId>` owed, which the relay sends once the cutover is `done`.
+Each orchestrator's PR adds the re-arm rows of the statuses it moves ([temporal.md](../.agents/rules/temporal.md) → On the train), in `agent/cutover/rearm-coding-tasks.ts` over `CodingStore.listTasksForCutover` (rows created before the cutover row), after the gate re-arm. The re-arm runs before the adapters start, so it acts on a channel only through a workflow the worker runs later. A parked task first gets the cleanup its Inngest predecessor ran after its hand-off. Every item uses its normal path's id, so a re-run lands once; the claims, conditional on status and pass, make each trigger safe. A failure write records `task-failed-<taskId>` owed, which the relay sends once the cutover is `done`. The steps run behind the handover's [fence](temporal-rebuild.md#the-steps): each transaction, dispatch, kill, container, network or volume removal and askpass release first checks that its row is still `rearming`. `deleteByTaskId` takes the fence and passes it to every step of the teardown, so a boot another has overtaken stops at its next effect. Residual: the one effect already past its check runs, and can take one object, or the askpass dir, of a run the other boot started.
 
 | Status at the cutover | Re-arm | PR |
 |-|-|-|
@@ -1244,7 +1242,7 @@ The verify container runs the repo's suite and then Cogmo's commit and push, so 
 
 For the skills repo the install command syncs the locked toolchain, writes `requirements.lock` for a skill whose dependencies changed, with register's compile command, since an author without a shell cannot, and fetches every changed skill's locked dependencies. Compile and fetch take wheels only (`--only-binary :all:`), so no package's build code runs, with the same flags at register, which makes that todo.md entry part of this slice. Its tests then run with no credential, no network and no Docker socket, whoever asked for them.
 
-**Scope**, the owner's decision. Recommended: the three sessions and the fix pass for every repo, since no repo's suite needs the token or the push identity and one commit path is simpler than two; `author_runs_code = false` and the install command for the skills repo only, since coding on any other repo needs a shell and its owner reads the PR. **Cost:** two more container starts per verify; on the skills repo a failing test costs a fix pass, a fresh session of minutes and tokens, where the author's own loop would have run it in seconds, and two such passes are all a task gets.
+**Scope.** The three sessions and the fix pass apply to every repo, since no repo's suite needs the token or the push identity and one commit path is simpler than two; `author_runs_code = false` and the install command to the skills repo only, since coding on any other repo needs a shell and its owner reads the PR. **Cost:** two more container starts per verify; on the skills repo a failing test costs a fix pass, a fresh session of minutes and tokens, where the author's own loop would have run it in seconds, and two such passes are all a task gets.
 
 **Residuals.** The stage session, and the suite of a repo with no install command, can read the task's files and reach whatever the sandbox's network reaches, as an author with a shell can; the egress proxy narrows that for the skills repo ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)).
 

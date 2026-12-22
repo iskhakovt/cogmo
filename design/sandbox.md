@@ -60,9 +60,11 @@ interface SandboxClient {
    * Tear down every session whose state was created with the given
    * `taskId`, regardless of whether the orchestrator still holds a
    * handle. Used by failure cascades and the reaper. Idempotent. Resolves
-   * only once no container of the task is left; rejects otherwise.
+   * only once no container of the task is left; rejects otherwise. With a
+   * `fence`, every effect, the askpass release included, runs behind it, and
+   * a caller that lost the task gets the fence's rejection.
    */
-  deleteByTaskId(taskId: string): Promise<void>;
+  deleteByTaskId(taskId: string, fence?: TeardownFence): Promise<void>;
 
   /** Release backend-level resources (close docker connections, listeners). */
   shutdown(): Promise<void>;
@@ -682,6 +684,8 @@ Task teardown (`deleteByTaskId`):
 2. Cascade reap of every row in the task scope that is not `reaped`, depth DESC (`cascade`).
 3. A container whose removal the daemon answered 409 (another path, such as boot's crash reconcile, is removing it) keeps its row and is inspected every 500 ms until a 404 confirms it gone, when its row moves to `reaped`. One 20-second deadline bounds the whole wait, each inspect included. A container not confirmed by then keeps its live row and rejects the delete, after the networks and volumes are reaped, so a later delete or reaper pass finds it again.
 
+A caller that can lose the task while the teardown runs passes a fence, which only the [cutover's re-arm](coding-delegation.md#cutover-re-arm) does. The teardown then reads and writes its rows through the fence's transactor, and checks the fence before the proxy step, each kill, each removal and the askpass release (`teardown-fence.ts`).
+
 `[proposed]` A session with an `egressSocket` gets its socket the same way: listening before step 2 of startup, mounted with a `Mounts` bind that refuses a missing source, and closed and removed after the container at teardown ([skills.md → Session socket](skills.md#session-socket)).
 
 ### Container state machine `[confirmed]`
@@ -1017,7 +1021,7 @@ The removal migrates nothing and writes to no existing row.
 | `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. Execute writes `"local-docker"`. |
 | `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; nothing writes it. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |
 | `disk_bytes` | `containers.resource_limits` | The field is deleted: Local-Docker sets no disk quota. Stored rows still parse, since `ResourceLimitsSchema` drops keys it doesn't name. |
-| `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stores its key under the same name and reads it through its own reference, so the removal deletes nothing by that name (todo.md → Namespace provider secrets). |
+| `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stored its key under the same name, which a skill or MCP server may still read, so the removal deletes nothing by that name. |
 | `cogmo/run/<task-id>` branches | each coding repo's remote | Nothing in the major deletes them. The operator does. |
 
 ### Operator upgrade `[confirmed]`
@@ -1052,7 +1056,7 @@ The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, 
 | A skill check, at registration or approval, cut off by the stop | No new row; a deploy being approved stays `pending_approval` | A check writes only once it has passed, and the user registers or approves again. **Residual:** its sandbox stays until the operator's cleanup, or is the organization owner's to delete in a shared one. |
 | The previous release's process still runs when the major starts | Two processes, the cutover's residual | The old one can assign `git-remote` to a task after the probe. **Residual:** the re-arm fails the task if a run held it, and otherwise sends its trigger again, whose run throws on the assignment and fails it. A task neither reaches, such as a plan nobody approves, one the old process wrote after the re-arm read, or one whose failure went unrecorded, stays unfinished until the operator cancels it with `cogmo coding cancel`, which runs because the probe passes once the major has migrated. |
 | Stored rows the major reads: a terminal task's `git-remote` assignment, `sandbox.backend: "daytona"`, `not_run: no_offline_session` | Unchanged | Each still parses ([Stored shapes](#stored-shapes-confirmed)). |
-| `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` keeps reading its key. |
+| `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` reads its key from a row of its own. |
 | The operator skips the cleanup | The key valid, sandboxes and snapshots stored at Daytona, run branches on the remotes | **Residual:** Cogmo can't reach the account, and nothing sweeps the branches. |
 
 ## Module Structure `[confirmed]`

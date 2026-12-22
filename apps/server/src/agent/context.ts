@@ -53,8 +53,8 @@ export interface ContextManagerDeps {
    * Make a summarization LLM call. Receives system prompt + messages to summarize.
    *
    * Contract: called **at most once** per `compactMessages` invocation. Callers
-   * (notably `handle-message`) rely on this to wrap the call in a single Inngest
-   * step with a fixed step ID (`summarize-prefix-outcome`). If a future strategy ever
+   * rely on this to wrap the call in a single step with a fixed step ID
+   * (`summarize-prefix-outcome`). If a future strategy ever
    * needs segmented summarization, this contract — and the hardcoded step ID at
    * the call site — must change in lockstep.
    */
