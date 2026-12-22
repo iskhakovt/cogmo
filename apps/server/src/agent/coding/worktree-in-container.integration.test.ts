@@ -35,7 +35,7 @@ const execFileP = promisify(execFile);
 // entrypoint with `/bin/sleep infinity`, so the image's own git
 // entrypoint never runs.
 const GIT_IMAGE =
-  "mirror.gcr.io/alpine/git:v2.52.0@sha256:4a0e72d49596a1f5d3701aeedafdadc5c0da4062be4657c7bdc4017387f591cc";
+  "mirror.gcr.io/alpine/git:v2.54.1@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7";
 
 // Same rationale as supervisor.integration.test.ts: runc so dev machines
 // don't need sysbox; the sysbox-specific path runs on GHA.
