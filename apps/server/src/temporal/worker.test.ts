@@ -1,4 +1,5 @@
 import { Writable } from "node:stream";
+import { trace } from "@opentelemetry/api";
 import type { Context } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
 import { composeInterceptors } from "@temporalio/common/internal/internal-workflow";
@@ -42,15 +43,17 @@ describe("createTemporalWorker", () => {
   });
 
   it("logs and traces each attempt outside the failure scrub, so neither holds the raw failure", async () => {
-    const otel = setupOtelHarness();
+    const otel = setupOtelHarness({ activeContext: true });
     onTestFinished(() => otel.shutdown());
     const create = vi.spyOn(Worker, "create").mockResolvedValue(mock<Worker>());
     const chunks: string[] = [];
+    const lineSpanIds: Array<string | undefined> = [];
     const captured = pino(
       { level: "info" },
       new Writable({
         write(chunk, _encoding, done) {
           chunks.push(String(chunk));
+          lineSpanIds.push(trace.getActiveSpan()?.spanContext().spanId);
           done();
         },
       }),
@@ -105,14 +108,17 @@ describe("createTemporalWorker", () => {
       retryable: true,
     });
 
-    const [span] = otel.getSpans();
-    expect(expectDefined(span, "the attempt's span")).toMatchObject({
+    const spans = otel.getSpans();
+    expect(spans).toHaveLength(1);
+    const span = expectDefined(spans[0], "the attempt's span");
+    expect(span).toMatchObject({
       name: "RunActivity:probe",
       attributes: { temporalActivityId: "1", temporalWorkflowId: "w", run_id: "r" },
       status: { message: "activity failed; the worker logged its error" },
     });
-    expect(JSON.stringify([span?.status, span?.events, span?.attributes])).not.toContain(
-      "raw throw",
-    );
+    expect(JSON.stringify([span.status, span.events, span.attributes])).not.toContain("raw throw");
+    // Every line of the attempt, its start and end among them, is written inside its span.
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(lineSpanIds)).toEqual(new Set([span.spanContext().spanId]));
   });
 });
