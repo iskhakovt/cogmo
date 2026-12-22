@@ -917,7 +917,6 @@ export function buildScheduledTaskFireEvent(data: ScheduledTaskFireData) {
 export const skillCronFire = eventType("skills/cron.fire", {
   schema: z.object({
     skillId: z.string(),
-    skillName: z.string(),
     gitSha: z.string(),
     scheduledFor: z.string(), // ISO 8601 UTC
   }),

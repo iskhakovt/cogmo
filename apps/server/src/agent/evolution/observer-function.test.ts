@@ -158,10 +158,15 @@ describe("a turn step's inputs", () => {
     },
   );
 
-  it("fails as extraction_unavailable when the compartments don't load", async () => {
-    const calls = createObserverCalls(
-      deps({ listCustomCompartments: vi.fn().mockRejectedValue(new Error("connection reset")) }),
-    );
+  it.each([
+    [
+      "the compartments don't load",
+      { listCustomCompartments: vi.fn().mockRejectedValue(new Error("connection reset")) },
+    ],
+    ["the profile is gone", { getProfile: vi.fn().mockResolvedValue(undefined) }],
+  ])("fails as extraction_unavailable when %s, extracting nothing", async (_l, overrides) => {
+    const provider = mockProvider();
+    const calls = createObserverCalls(deps(overrides, mockResolver(provider)));
 
     const thrown = await calls
       .observeMemoryTurn({
@@ -173,11 +178,11 @@ describe("a turn step's inputs", () => {
           seesUserRules: true,
         },
         model: "m",
-        profileClass: null,
         runId: "run-1",
       })
       .catch((e: unknown) => e);
 
     expect(thrown).toMatchObject({ type: "extraction_unavailable", nonRetryable: false });
+    expect(provider.chat).not.toHaveBeenCalled();
   });
 });

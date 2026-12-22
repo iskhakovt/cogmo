@@ -24,7 +24,7 @@ import {
   mockProvider,
   mockTransportStore,
 } from "../../test/factories.js";
-import type { AgentStore, OpenTurn } from "../store/index.js";
+import type { AgentStore, CustomCompartment, OpenTurn, PendingMemory } from "../store/index.js";
 import { createObserverActivities, observerFunction } from "./observer-function.js";
 
 /** How the model and the stores behave in the running test. */
@@ -32,6 +32,7 @@ interface Scenario {
   corrections: "answer" | "unavailable";
   turnRead: "ok" | "fails";
   provider: "resolves" | "misconfigured";
+  memories: "none" | "a turn and a pending row";
 }
 
 let scenario: Scenario;
@@ -45,13 +46,40 @@ const TURN: OpenTurn = {
   attempts: 0,
 };
 
+const MEMORY_TURN: OpenTurn = { ...TURN, observationId: "obs-2" };
+
+/** A pending row the classifier files under the user's own compartment. */
+const PENDING: PendingMemory = {
+  id: "pm-1",
+  content: "The mooring fee is due in June.",
+  context: null,
+  source: "live_retain",
+  profileId: "profile-1",
+  profileClass: "family",
+  skillName: null,
+  createdAt: new Date("2026-05-06T10:00:00Z"),
+};
+
+const COMPARTMENT: CustomCompartment = {
+  id: "compartment-1",
+  userId: "user-1",
+  name: "sailing",
+  description: "The boat.",
+  createdAt: new Date("2026-05-01T00:00:00Z"),
+};
+
 const provider = mockProvider({
   chat: vi.fn(async (params: ChatParams): Promise<LlmResponse> => {
     const correcting = params.system.includes("behavioral correction extractor");
     if (correcting && scenario.corrections === "unavailable") {
       throw Object.assign(new Error("overloaded"), { status: 529 });
     }
-    const answer = correcting ? { corrections: [] } : { memories: [] };
+    const classifying = params.system.includes("classifying a single fact");
+    const answer = correcting
+      ? { corrections: [] }
+      : classifying
+        ? { network: "world", compartment: COMPARTMENT.name, trust: "first-party" }
+        : { memories: [] };
     return {
       content: [{ type: "text", text: JSON.stringify(answer) }],
       stopReason: "end_turn",
@@ -61,13 +89,24 @@ const provider = mockProvider({
   }),
 });
 
+const retainBatch = vi.fn().mockResolvedValue(undefined);
+
 const resolveProvider = vi.fn(async () => {
   if (scenario.provider === "misconfigured") throw new ProviderConfigError("no route for m");
   return { provider, limits: { contextWindow: null, maxOutputTokens: null } };
 });
 
 const store: AgentStore = mockAgentStore({
-  listOpenTurns: vi.fn(async (_tx, { phase }) => (phase === "corrections" ? [TURN] : [])),
+  listOpenTurns: vi.fn(async (_tx, { phase }) => {
+    if (phase === "corrections") return [TURN];
+    return scenario.memories === "none" ? [] : [MEMORY_TURN];
+  }),
+  getProfile: vi.fn(async (tx, id) => {
+    const profile = await mockAgentStore().getProfile(tx, id);
+    return profile && { ...profile, profileClass: "family" };
+  }),
+  listCustomCompartments: vi.fn().mockResolvedValue([COMPARTMENT]),
+  getPendingMemories: vi.fn(async () => (scenario.memories === "none" ? [] : [PENDING])),
   getTurnObservation: vi.fn().mockResolvedValue({ status: "pending", attempts: 0 }),
   transitionPendingTurn: vi.fn().mockResolvedValue({ kind: "transitioned" }),
   recordTurnAttempt: vi.fn().mockResolvedValue({ kind: "transitioned" }),
@@ -88,7 +127,7 @@ beforeAll(async () => {
         agentStore: store,
         transportStore: mockTransportStore(),
         resolveProvider,
-        memory: { retainBatch: vi.fn().mockResolvedValue(undefined) },
+        memory: { retainBatch },
       }),
     },
   });
@@ -99,7 +138,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
-  scenario = { corrections: "answer", turnRead: "ok", provider: "resolves" };
+  scenario = { corrections: "answer", turnRead: "ok", provider: "resolves", memories: "none" };
   vi.clearAllMocks();
 });
 
@@ -132,7 +171,7 @@ function correctionCalls(): number {
 
 describe("observer", () => {
   it("runs a fire on conversation/idle and records it", { timeout: 30_000 }, async () => {
-    const { workflowId, result } = await idle();
+    const { result } = await idle();
 
     expect(await result).toMatchObject({
       status: "processed",
@@ -145,6 +184,27 @@ describe("observer", () => {
       to: { status: "applied" },
     });
     expect(store.recordEvolutionEvent).toHaveBeenCalledOnce();
+  });
+
+  it("extracts a turn's memories and drains a row into the user's compartment", {
+    timeout: 30_000,
+  }, async () => {
+    scenario.memories = "a turn and a pending row";
+
+    const { workflowId, result } = await idle();
+
+    expect(await result).toMatchObject({ status: "processed", failedPhases: [] });
+    expect(store.transitionPendingTurn).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: "obs-2" }),
+    );
+    expect(retainBatch).toHaveBeenCalledExactlyOnceWith("user-1", [
+      expect.objectContaining({
+        documentId: "pm-1",
+        tags: expect.arrayContaining(["compartment:sailing", "profile_class:family"]),
+      }),
+    ]);
+    // The fire that passes a compartment and a profile, so the history check sees both.
     await recordHistory(flow, "observer", workflowId, null);
   });
 
