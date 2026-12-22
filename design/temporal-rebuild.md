@@ -113,10 +113,11 @@ The run and its finished stages stay, and only the current stage starts again:
 - **Tool calls.** `toolCallKey` starts with the prompt inbound's id, so a call repeated at the same place with the same arguments has the first's key. Whether that saves the effect is the handler's: `delegate_coding`, `schedule_task`, `start_pipeline` and skill runs return the first's; `memory_retain` (`in_settle`, tied to its turn's row) stages a second memory; searches, sub-agents and image generation bill again; a `once` tool (`edit_file`, MCP) runs again.
 - **T's late writes.** Its fences read it `failed`, and Fail's arm finds no run naming it (`left`). The reconciler finds no held turn, and no notice goes out: the run hasn't failed.
 
-**T's own job has no authority left**, though its event can still arrive, from a row pending in a restored database or a repeated `start_pipeline`. One read by `execution_key` decides: a job whose own turn is terminal and isn't the one the checkpoint names is `spent`.
+**T's own job can neither open a turn nor fail the run**, though its event can still arrive, from a row pending in a restored database or a repeated `start_pipeline`. One read by `execution_key` decides: a job whose own turn is terminal and isn't the one the checkpoint names is `spent`.
 
 - `openStageTurn` checks it first, before the phase and before any held turn, and the job ends `stale`. Otherwise T's event throws at `none`, or reads `held` beside another held turn, waits an hour and fails the run.
 - `failStageRun` checks it at `none` and `ended` and returns `left`, so neither the job nor its lane report fails the restarted run, even when the job never reached `openStageTurn`. A job that resumed a stage at `ended` has no turn of its own and keeps its authority.
+- `finishStage` doesn't check it: it converts the reply of the turn the checkpoint names, whichever job calls it. So T's job may finish a stage its successor's turn ended, once, as a resumed job may.
 
 ### What else recovers
 
@@ -161,7 +162,7 @@ Ids and counts only, here and in the boot's `cutover re-arm done` line, which ga
 | An old `serve` runs during the re-arm | Two processes | The command's check. Past it, the residual of any two `serve` processes ([cutover residuals](orchestration-temporal.md#cutover-residuals)): its held turns are abandoned under it, and their fences refuse its writes |
 | The boot dies before or after a stage restart's commit | T held and the run in `turn`; or T `failed`, the run `none`, both events owed | One transaction. The next boot restarts it, or finds `none` and records the same id |
 | The new job dies before it opens a turn | `none` | Its lane report fails the run with its notice, as for any stage job |
-| T's event arrives before, beside or after the new job | Unchanged by it | `spent`: it ends `stale` and fails nothing |
+| T's event arrives before, beside or after the new job | Unchanged by it, or the stage finished | `spent`: it opens and fails nothing. At `ended` it may finish the stage from the new turn's reply, under the same guards |
 | Live traffic during the re-arm | — | None: everything that takes or runs work starts after `done`. Telegram holds updates for up to 24 hours ([Bot API](https://core.telegram.org/bots/api#getting-updates)); Direct and web clients retry |
 | Temporal restored from a dump; or cogmo's database restored and `serve` started on the Temporal it had | `done`, same namespace id | **Undetected**; the procedure forbids both |
 
@@ -239,21 +240,9 @@ The wording the build adds to `deploy.md`.
 > 4. If a release before the Temporal major made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
 > 5. Before starting `serve`, repeat every revocation and key change made since the backup:
 >    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
->    - **A Telegram user you removed:** end their access and their chat's session, keeping their approvals on record. Repeat the first statement for a group chat they should not reach.
->      ```sql
->      BEGIN;
->      UPDATE channel_sessions SET status = 'closed' WHERE status = 'active'
->        AND platform_address = '<telegram-user-id>' AND channel_id IN (SELECT id FROM channels WHERE type = 'telegram');
->      UPDATE user_identities SET platform_handle = 'revoked:' || id
->      WHERE platform_handle = '<telegram-user-id>' AND channel_id IN (SELECT id FROM channels WHERE type = 'telegram');
->      COMMIT;
->      ```
->    - **An LLM provider's key:** don't remove the provider or choose "Replace" in `cogmo setup`; both delete model routes, the second for every provider. Add the new key under a temporary name you won't use again, with the same type and base URL (`cogmo provider add <type> <temporary> <new-key>`), move it over with the statement below, then `cogmo provider remove <temporary>`.
->      ```sql
->      UPDATE llm_providers SET secret_id = (SELECT secret_id FROM llm_providers WHERE name = '<temporary>') WHERE name = '<provider>';
->      ```
->    - **The Telegram bot token:** reconfigure Telegram in `cogmo setup`. This deletes the channel's sessions and unanswered messages, and fails if a skill was approved from Telegram.
->    - **GitHub, Claude Code and voice keys:** `cogmo setup`.
+>    - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions and unanswered messages, so nothing reaches an old chat until its user writes again. It fails if a skill was approved from Telegram; then clear the approvals first: `UPDATE skill_deploys SET approved_by = NULL;`.
+>    - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
+>    - **GitHub, Claude Code, voice and search keys:** `cogmo setup`.
 > 6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
 > 7. Have each Direct client poll replies from position 0, and ignore approval buttons on messages sent after the backup and before the restore.
 >
@@ -277,7 +266,7 @@ The wording the build adds to `deploy.md`.
 | **The fence:** each step with the row `done` or `superseded` writes nothing. Two connections: a step's transaction open while the other boot moves to `done`, both orders | Unit; integration on Postgres, since PGlite has one connection |
 | The reconciler's delivery scan: an unknown owner before the handover sent, after it left, past retention left | Unit |
 | A running `serve` on the same database refuses the command, also with an `application_name` in its `DATABASE_URL` | Integration |
-| The procedure's SQL: a removed user is refused and sent nothing, their approval still reads; a provider keeps its routes with the new key | Unit, PGlite |
+| `removeChannel` over a channel with sessions, deliveries, a boundary hold and pending inbounds; no address of it stays reachable | Unit, PGlite |
 | End to end: a held chat turn, a stage turn mid-loop, a parked gate and an owed fire; a second namespace; `serve`'s boot refuses, the command records, the boot re-arms; each finishes once. Again with a boot killed mid-steps, and a second loss after `done` | Integration, namespaces of its own |
 | The restore: a database copied, work advanced, the copy put back on a new namespace; the recurring stage and fire ids run. Emptiness: a Schedule alone, and a closed workflow alone, each refuse. No planted message text in any history the rebuild starts | Integration |
 
@@ -305,4 +294,4 @@ Only 7's command name is hard to change once released.
 4. **Schedules after a restore.** (a) Fire the latest slot since the backup again. (b) `--skip-missed`: no repeats, and a slot nobody ran is lost too. *Recommend (a)*.
 5. **A restored database on a kept Temporal.** (a) Documentation only. (b) A boot counter in both Postgres and the namespace's `data` map, refusing when Temporal's is ahead. *Recommend (a)*.
 6. **Detecting a running `serve`.** (a) The connection name, with its residual. (b) A lock held for `serve`'s lifetime: exact, but a dropped connection can stop a healthy `serve`. *Recommend (a)*.
-7. **Replacing a stored key.** No command replaces an LLM provider's key or the bot token in place, though the store can (`putSecret` updates by name). (a) The procedure's SQL and warnings. (b) `cogmo secrets set <name>`, the value from stdin, refusing an unknown name: about 100 lines with tests, no schema change; it replaces both steps. *Recommend (b)*, in its own PR.
+7. **Replacing a stored key.** No command replaces an LLM provider's key or the bot token in place, though the store can (`putSecret` updates by name). (a) The procedure's steps, which delete model routes or sessions. (b) `cogmo secrets set <name>`, the value from stdin, refusing an unknown name: about 100 lines with tests, no schema change; it replaces both steps for a key alone. *Recommend (b)*, in its own PR; the owner decides.
