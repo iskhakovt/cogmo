@@ -15,6 +15,6 @@ export function reportInTurnViolation(
   promptPrefixViolations.add(1, { site });
   log.warn(
     { site, iteration: requests.violatedAt },
-    "a replay rebuilt a request other than the one its iteration sent; heads stored as diverged",
+    "a request of the turn failed the in-turn head check",
   );
 }
