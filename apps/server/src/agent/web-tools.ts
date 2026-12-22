@@ -124,6 +124,7 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
       "Use this when you need to find facts, recent events, or multiple sources to compare.",
     // Retry safe: a read, billed.
     retry: "safe",
+    requires: "any_turn",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
@@ -190,6 +191,7 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
       "current events, or when you need a concise researched answer rather than raw search results.",
     // Retry safe: a read, billed.
     retry: "safe",
+    requires: "any_turn",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({
@@ -253,6 +255,7 @@ function createFetchUrl(tavilyApiKey: string | undefined, resolveHost: ResolveHo
       "Use this when you need to read a specific web page.",
     // Retry safe: a read, billed.
     retry: "safe",
+    requires: "any_turn",
     parallelSafe: true,
     sideEffectful: false,
     schema: z.object({

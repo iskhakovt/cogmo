@@ -17,6 +17,7 @@ function registryOf(...specs: ToolSpec[]): ToolRegistry {
 
 const generateImage = defineTool({
   retry: "safe",
+  requires: "any_turn",
   name: "generate_image",
   description: "Generate an image",
   schema: z.object({ prompt: z.string(), model: z.string().optional() }),
@@ -29,6 +30,7 @@ const generateImage = defineTool({
 const echo: ToolSpec = {
   name: "echo",
   retry: "once",
+  requires: "any_turn",
   description: "echo a number",
   inputSchema: { type: "object", properties: { n: { type: "number" } } },
   handler: async (input) => ok(`echoed ${JSON.stringify(input)}`),
@@ -82,6 +84,15 @@ describe("bindFrozenTools", () => {
     expect(JSON.stringify(bound.definitions())).toBe(
       JSON.stringify(registryOf(generateImage).definitions()),
     );
+  });
+
+  it("takes whose turn may call a tool from the live spec, any turn's when there is none", () => {
+    const frozen = freezeToolTable(registryOf(generateImage, echo));
+
+    const bound = bindFrozenTools(frozen, registryOf({ ...generateImage, requires: "user_turn" }));
+
+    expect(bound.get("generate_image")?.requires).toBe("user_turn");
+    expect(bound.get("echo")?.requires).toBe("any_turn");
   });
 
   it("rejects a table that isn't a list of frozen specs", () => {

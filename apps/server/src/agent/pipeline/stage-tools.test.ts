@@ -10,6 +10,7 @@ function registryOf(...names: string[]): ToolRegistry {
     registry.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name,
         description: name,
         schema: z.object({}),

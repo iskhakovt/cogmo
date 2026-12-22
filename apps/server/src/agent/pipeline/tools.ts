@@ -57,6 +57,7 @@ export const definePipelineTool: ToolSpec = defineTool({
   // Retry safe, though not without a trace: a second compile re-bills and
   // leaves a stray inert version, which no key dedups.
   retry: "safe",
+  requires: "any_turn",
   handler: async ({ description }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);
@@ -87,6 +88,7 @@ export const activatePipelineTool: ToolSpec = defineTool({
     "Activating a new version deactivates the previous one.",
   // Retry safe: activating the same version converges.
   retry: "safe",
+  requires: "any_turn",
   schema: activateSchema,
   handler: async (input, service) => {
     const pipelines = requirePipelines(service);
@@ -117,6 +119,7 @@ export const listPipelinesTool: ToolSpec = defineTool({
   schema: z.object({}),
   // Retry safe: a read.
   retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   handler: async (_input, service) => {
@@ -141,6 +144,7 @@ export const startPipelineTool: ToolSpec = defineTool({
   schema: startSchema,
   // Retry safe: a retry dedups on `pipeline_runs.idempotency_key`.
   retry: "safe",
+  requires: "any_turn",
   handler: async ({ name }, service, ctx) => {
     const pipelines = requirePipelines(service);
     if (pipelines.isErr()) return err(pipelines.error);

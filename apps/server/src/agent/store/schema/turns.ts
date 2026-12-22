@@ -464,11 +464,18 @@ export type TurnToolSyntheticReasonValue = (typeof turnToolSyntheticReason.enumV
 
 /**
  * `turn_tool_results.outcome`. `unknown`: no attempt settled, so the effect
- * may or may not have happened, and the model is told so.
+ * may or may not have happened, and the model is told so. `rejected` carries a
+ * `reason` where the turn's authority refused the call before its handler ran.
  */
 export const TurnToolOutcomeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ok"), content: z.string() }).strict(),
-  z.object({ kind: z.literal("rejected"), message: z.string() }).strict(),
+  z
+    .object({
+      kind: z.literal("rejected"),
+      message: z.string(),
+      reason: z.enum(["needs_user_turn"]).exactOptional(),
+    })
+    .strict(),
   z.object({ kind: z.literal("error"), message: z.string() }).strict(),
   z.object({ kind: z.literal("unknown") }).strict(),
   z.object({ kind: z.literal("synthetic"), content: z.string() }).strict(),
