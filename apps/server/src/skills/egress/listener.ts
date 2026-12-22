@@ -62,9 +62,6 @@ type ListenerEnd =
   | { kind: "displaced" }
   | { kind: "dead" };
 
-/** The write of a row's own `stopped`: without it the heartbeat ages, which fails closed. */
-const STOPPED_TIMEOUT_MS = 10_000;
-
 /** Probes in a row a listener may miss: one can be lost to a full gate. */
 const PROBE_MISSES = 2;
 
@@ -77,6 +74,14 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
 
   /** Resolves early when stopping. */
   const pause = (ms: number) => sleep(ms, undefined, { signal }).catch(() => undefined);
+
+  /** `failure`, once what caused it is in the log. */
+  const because = (e: unknown, failure: EgressListenerFailure): EgressListenerFailure => {
+    if (!signal.aborted) {
+      log.error({ err: loggableError(e), failure }, "skills egress listener failed; retrying");
+    }
+    return failure;
+  };
 
   /** Until the listener has to come down, and why. */
   const watch = async (
@@ -128,7 +133,9 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
     };
     const start = async (): Promise<Result<EgressProxy, EgressListenerFailure>> => {
       const signing = await ResultAsync.fromPromise(
-        ca === null ? deps.takeUpCa(held.runInTx) : Promise.resolve(ca),
+        // It waits for the bootstrap lock, which nothing bounds. Given up on,
+        // it changes nothing: the proxy lock its transactions check is gone.
+        ca === null ? abortable(deps.takeUpCa(held.runInTx), signal) : Promise.resolve(ca),
         (e) => because(e, "ca_unavailable"),
       );
       if (signing.isErr()) return err(signing.error);
@@ -139,6 +146,10 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
       state = { kind: "starting" };
       await held.runInTx((tx) => serve.startListener(tx, id));
       const started = await start();
+      if (signal.aborted) {
+        if (started.isOk()) await started.value.close();
+        return;
+      }
       if (started.isErr()) {
         if (await failed(started.error)) continue;
         return;
@@ -165,14 +176,13 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
     }
   };
 
-  /** After the lock is gone, so that a write held up here keeps nobody from taking it. */
+  /**
+   * After the lock is gone, so that a write held up here keeps nobody else
+   * from taking it; waited for, so that it never lands on a later hold's row.
+   */
   const sayStopped = async () => {
     const id = instance;
-    if (id === null) return;
-    await abortable(
-      deps.runInTx((tx) => serve.listenerStopped(tx, id)),
-      AbortSignal.timeout(STOPPED_TIMEOUT_MS),
-    );
+    if (id !== null) await deps.runInTx((tx) => serve.listenerStopped(tx, id));
   };
 
   const running = (async () => {
@@ -203,10 +213,4 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
       await running;
     },
   };
-}
-
-/** `failure`, once what caused it is in the log. */
-function because(e: unknown, failure: EgressListenerFailure): EgressListenerFailure {
-  log.error({ err: loggableError(e), failure }, "skills egress listener failed; retrying");
-  return failure;
 }

@@ -229,6 +229,34 @@ describe("runEgressListener", () => {
     await stopped;
   });
 
+  it("takes the lock again only once its row says stopped", async () => {
+    const { journal, world, listener: up, serve, deps } = run();
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+    let answer = () => {};
+    serve.listenerStopped.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    world.held = false;
+    await vi.waitFor(() => expect(journal).toContain("release"));
+    world.held = true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(deps.lock.tryTake).toHaveBeenCalledTimes(1);
+    answer();
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+  });
+
+  it("stops while the CA waits for the bootstrap lock", async () => {
+    const takeUpCa = vi.fn(() => new Promise<never>(() => {}));
+    const { journal, listener: up } = run({ takeUpCa });
+    await vi.waitFor(() => expect(takeUpCa).toHaveBeenCalled());
+    await up.stop();
+
+    expect(journal).toEqual(["instance", "sweep", "starting", "release", "stopped"]);
+  });
+
   it("takes the CA up in the holder's transactions", async () => {
     const takeUpCa = vi
       .fn<EgressListenerDeps["takeUpCa"]>()

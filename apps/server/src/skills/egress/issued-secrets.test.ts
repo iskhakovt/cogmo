@@ -40,6 +40,8 @@ describe("IssuedSecrets", () => {
     ["encoded twice", "12:ab", "/12%253Aab", "/{{raw}}"],
     ["whose last escape the path completes", "private key%", "/private%20key%41", "/{{raw}}41"],
     ["whose first digits an escape takes", "41 xyz", "/%41%20xyz", "/%{{raw}}"],
+    ["encoded in part that an escape ends", "token%", "/%74oken%41", "/{{raw}}41"],
+    ["encoded in part that an escape starts", "41secret", "/%41%73ecret", "/%{{raw}}"],
   ])("redacts a value %s", (_name, value, path, expected) => {
     expect(redact(path, value)).toBe(expected);
   });
@@ -63,6 +65,7 @@ describe("IssuedSecrets", () => {
 
     expect(redact(`/${"k".repeat(60_000)}`, "k")).toBe("/{{raw}}");
     expect(redact(`/%${"25".repeat(30_000)}`, "%")).toBe("/{{raw}}");
+    expect(redact(`/${"%25".repeat(20_000)}`, `${"%25".repeat(20)}x`)).not.toContain("{{raw}}");
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 

@@ -39,30 +39,10 @@ interface Range {
   to: number;
 }
 
-/** A text's bytes, and where in the text each one starts. */
-interface Reading {
-  bytes: ReadonlyArray<number>;
-  starts: ReadonlyArray<number>;
-}
-
-/**
- * Every spelling of a value is looked for in the path as written, decoded
- * once, and decoded until no escape is left: a skill may encode a value
- * whole, in part or not at all, and a value may itself hold escapes, or end
- * in one the path completes.
- */
 function redactValues(path: string, values: ReadonlyArray<string>): string {
-  const spellings = R.unique(values.flatMap((value) => [value, asPath(value)]));
-  const written = asWritten(path);
-  const ranges = [
-    ...found(path, written, spellings.map(asWritten)),
-    ...found(path, decodedOnce(written), spellings.map(asWritten)),
-    ...found(
-      path,
-      decodedFully(written),
-      spellings.map((spelling) => decodedFully(asWritten(spelling))),
-    ),
-  ];
+  const ranges = R.unique(values.flatMap((value) => [value, asPath(value)]))
+    .filter((spelling) => spelling !== "")
+    .flatMap((spelling) => occurrences(path, spelling));
   const { text, at } = merged(ranges).reduce(
     (done, { from, to }) => ({ text: `${done.text}${path.slice(done.at, from)}{{raw}}`, at: to }),
     { text: "", at: 0 },
@@ -70,25 +50,26 @@ function redactValues(path: string, values: ReadonlyArray<string>): string {
   return text + path.slice(at);
 }
 
-/** Where in `path` a reading of it holds one of `wanted`. */
-function found(path: string, reading: Reading, wanted: ReadonlyArray<Reading>): Range[] {
-  const bytes = Buffer.from(reading.bytes);
-  return wanted
-    .flatMap((value) => occurrences(bytes, Buffer.from(value.bytes)))
-    .map(({ from, to }) => ({
-      from: reading.starts[from] ?? 0,
-      to: reading.starts[to] ?? path.length,
-    }));
+/** Every place `wanted` is in `path`, overlapping ones included. */
+function occurrences(path: string, wanted: string): Range[] {
+  const written = Array.from(wanted, inAnyEncoding).join("");
+  return Array.from(path.matchAll(new RegExp(`(?=(${written}))`, "gu")), ({ 1: match, index }) => ({
+    from: index,
+    to: index + (match?.length ?? 0),
+  }));
 }
 
-/** Every place `wanted` is in `bytes`, overlapping ones included. */
-function occurrences(bytes: Buffer, wanted: Buffer): Range[] {
-  const found: Range[] = [];
-  if (wanted.length === 0) return found;
-  for (let at = bytes.indexOf(wanted); at !== -1; at = bytes.indexOf(wanted, at + 1)) {
-    found.push({ from: at, to: at + wanted.length });
-  }
-  return found;
+/**
+ * A pattern for `character` as itself or percent-encoded, however many times
+ * over. Each is matched by itself, so a value is found encoded in part, and
+ * one that begins or ends like an escape is found whatever stands beside it.
+ */
+function inAnyEncoding(character: string): string {
+  const encoded = Array.from(Buffer.from(character), (byte) => {
+    const digits = byte.toString(16).padStart(2, "0");
+    return `%(?:25)*${digits.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`)}`;
+  }).join("");
+  return `(?:${encoded}|\\u{${(character.codePointAt(0) ?? 0).toString(16)}})`;
 }
 
 /** The ranges in order, those that overlap or touch made one. */
@@ -105,62 +86,4 @@ function merged(ranges: ReadonlyArray<Range>): Range[] {
 /** What a URL parser makes of `value` written into a path as it is. */
 function asPath(value: string): string {
   return URL.parse(`http://path.invalid/${value}`)?.pathname.slice(1) ?? "";
-}
-
-function asWritten(text: string): Reading {
-  const bytes: number[] = [];
-  const starts: number[] = [];
-  let start = 0;
-  for (const character of text) {
-    for (const byte of Buffer.from(character)) {
-      bytes.push(byte);
-      starts.push(start);
-    }
-    start += character.length;
-  }
-  return { bytes, starts };
-}
-
-function decodedOnce({ bytes, starts }: Reading): Reading {
-  const out: { bytes: number[]; starts: number[] } = { bytes: [], starts: [] };
-  for (let i = 0; i < bytes.length; ) {
-    const byte = escaped(bytes, i);
-    out.bytes.push(byte ?? bytes[i] ?? 0);
-    out.starts.push(starts[i] ?? 0);
-    i += byte === null ? 1 : 3;
-  }
-  return out;
-}
-
-/** An escape that decoding completes is decoded too, in one pass. */
-function decodedFully({ bytes, starts }: Reading): Reading {
-  const out: { bytes: number[]; starts: number[] } = { bytes: [], starts: [] };
-  for (const [i, next] of bytes.entries()) {
-    out.bytes.push(next);
-    out.starts.push(starts[i] ?? 0);
-    for (
-      let byte = escaped(out.bytes, out.bytes.length - 3);
-      byte !== null;
-      byte = escaped(out.bytes, out.bytes.length - 3)
-    ) {
-      out.bytes.splice(-3, 3, byte);
-      out.starts.splice(-2, 2);
-    }
-  }
-  return out;
-}
-
-/** The byte an escape at `at` stands for, or null when none is there. */
-function escaped(bytes: ReadonlyArray<number>, at: number): number | null {
-  if (bytes[at] !== PERCENT) return null;
-  const high = hexDigit(bytes[at + 1]);
-  const low = hexDigit(bytes[at + 2]);
-  return high === null || low === null ? null : high * 16 + low;
-}
-
-const PERCENT = 0x25;
-
-function hexDigit(byte: number | undefined): number | null {
-  const digit = byte === undefined ? Number.NaN : Number.parseInt(String.fromCharCode(byte), 16);
-  return Number.isNaN(digit) ? null : digit;
 }
