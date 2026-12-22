@@ -1,0 +1,1 @@
+`/repair`, a profile switch and a model switch succeed once the cooldown they clear is committed: a telemetry event that can't be sent is logged. Boot passes over a Temporal Schedule that is already gone when it deletes it.

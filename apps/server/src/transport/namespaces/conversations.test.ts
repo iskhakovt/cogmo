@@ -486,6 +486,28 @@ describe("conversations.repair", () => {
     }
   });
 
+  it("reports the clear when its telemetry event can't be sent", async () => {
+    const agentStore = mockAgentStore({
+      getConversation: vi.fn().mockResolvedValue({
+        id: "c1",
+        userId: "user-1",
+        profileId: "p1",
+        isPrivate: true,
+        cooldownState: {
+          lastErroredAt: "2026-05-19T11:00:00.000Z",
+          cooldownSeconds: 60,
+          consecutiveFailures: 1,
+        },
+      }),
+    });
+    const { conversations, inngestSend } = setup({ agentStore });
+    inngestSend.mockRejectedValue(new Error("publisher down"));
+
+    const res = await conversations.repair("handle", "c1");
+
+    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: true, resumeRequested: false });
+  });
+
   it("records turn/resume.requested for the paused turn's generation in the repair's transaction", async () => {
     const agentStore = mockAgentStore({
       getConversation: vi.fn().mockResolvedValue(OWNED_CONVERSATION),
