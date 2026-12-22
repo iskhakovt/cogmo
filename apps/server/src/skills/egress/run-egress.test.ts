@@ -5,7 +5,10 @@ import { type ProxiedCtxHttpOptions, proxiedCtxHttp } from "./proxied-ctx-http.j
 import { createRunEgress } from "./run-egress.js";
 
 vi.mock("./proxied-ctx-http.js", () => ({ proxiedCtxHttp: vi.fn(() => ({ send: vi.fn() })) }));
-vi.mock("./probe.js", () => ({ probeEgressProxy: vi.fn() }));
+vi.mock("./probe.js", async (original) => ({
+  ...(await original<typeof import("./probe.js")>()),
+  probeEgressProxy: vi.fn(),
+}));
 
 const RUN = "0190a5f0-0000-7000-8000-000000000001";
 

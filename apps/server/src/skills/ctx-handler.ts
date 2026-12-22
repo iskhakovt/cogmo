@@ -14,7 +14,7 @@ import {
   type CtxUser,
   isCtxMethod,
 } from "./ctx-contract.js";
-import { type CtxHttp, httpTarget } from "./ctx-http.js";
+import type { CtxHttp } from "./ctx-http.js";
 import type { CtxFailure, CtxHandler } from "./dispatcher.js";
 import { isEgressCaSecret } from "./egress/ca.js";
 import { parseHttpUrl } from "./http-destination.js";
@@ -413,17 +413,16 @@ export class DefaultCtxHandler implements CtxHandler {
         )
         .exhaustive();
     }
-    const sent = await this.#http.send({
+    const { result, target, recorded } = await this.#http.send({
       method,
       url: destination.value,
       headers: headers ?? {},
       body: body ?? null,
       timeoutMs: this.#httpTimeoutMs(timeoutMs),
     });
-    const target = httpTarget(destination.value);
-    return sent.result.match(
-      (value) => ok({ value, target, recorded: sent.recorded }),
-      (refusal) => err({ ...refusal, target, recorded: sent.recorded }),
+    return result.match(
+      (value) => ok({ value, target, recorded }),
+      (refusal) => err({ ...refusal, target, recorded }),
     );
   }
 

@@ -1,5 +1,5 @@
 import { request as httpRequest, type IncomingMessage } from "node:http";
-import { pipeline, Readable } from "node:stream";
+import { pipeline, Readable, type Transform } from "node:stream";
 import { constants, createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
@@ -11,7 +11,6 @@ import {
   type CtxHttpAnswer,
   type CtxHttpRefusal,
   type CtxHttpRequest,
-  httpTarget,
   MAX_HTTP_RESPONSE_BYTES,
   responseTooLarge,
 } from "../ctx-http.js";
@@ -20,6 +19,7 @@ import {
   EGRESS_REASON_HEADER,
   EGRESS_REFUSAL_STATUS,
   type EgressRefusalReason,
+  isRecordedRefusal,
 } from "./reasons.js";
 
 /**
@@ -55,6 +55,7 @@ const REFUSALS: Readonly<Record<EgressRefusalReason, { kind: CtxErrorKind; why: 
   credential_revoked: { kind: "network_error", why: "the run is no longer in flight" },
   over_limit: { kind: "network_error", why: "the run has too many requests open" },
   upstream_error: { kind: "network_error", why: "the host could not be reached" },
+  unavailable: { kind: "network_error", why: "the egress proxy could not check or record it" },
 };
 
 /** The connection's own headers, which this client and the proxy set between them. */
@@ -81,9 +82,10 @@ async function sendProxied(
   { port, credential, signal }: ProxiedCtxHttpOptions,
   request: CtxHttpRequest,
 ): Promise<CtxHttpAnswer> {
-  const target = httpTarget(request.url);
+  // Not the path: it may hold a secret the run was given.
+  const target = request.url.origin;
   const headers = requestHeaders(request);
-  if (headers.isErr()) return { result: err(headers.error), recorded: false };
+  if (headers.isErr()) return { result: err(headers.error), target, recorded: false };
   const timeout = AbortSignal.timeout(request.timeoutMs);
   const url = new URL(request.url);
   url.hash = "";
@@ -104,10 +106,20 @@ async function sendProxied(
     }),
   );
   let connected = false;
+  // Until the proxy answers, nothing says it wrote a row: two rows for one
+  // call rather than none.
+  let recorded = false;
   outgoing.once("socket", (socket) => socket.once("connect", () => (connected = true)));
   try {
     const response = await answered(outgoing, request.body);
-    return { result: await read(response, request.method, target), recorded: true };
+    const reason = refusalOf(response);
+    if (reason !== null) {
+      const { kind, why } = REFUSALS[reason];
+      const message = `http.request to ${target} refused: ${why}`;
+      return { result: err({ kind, message }), target, recorded: isRecordedRefusal(reason) };
+    }
+    recorded = true;
+    return { result: await read(response), target, recorded };
   } catch {
     // The error's own text is dropped: it names the proxy, not the upstream.
     const refusal: CtxHttpRefusal = timeout.aborted
@@ -118,7 +130,7 @@ async function sendProxied(
             ? `http.request to ${target} failed: the connection ended before a whole response`
             : `http.request to ${target} failed: the egress proxy is not answering`,
         };
-    return { result: err(refusal), recorded: connected };
+    return { result: err(refusal), target, recorded };
   } finally {
     outgoing.destroy();
   }
@@ -159,18 +171,10 @@ function answered(
   });
 }
 
-async function read(
-  response: IncomingMessage,
-  method: string,
-  target: string,
-): Promise<CtxHttpAnswer["result"]> {
-  const reason = response.headers[EGRESS_REASON_HEADER];
-  if (typeof reason === "string" && isRefusal(reason)) {
-    const { kind, why } = REFUSALS[reason];
-    return err({ kind, message: `http.request to ${target} refused: ${why}` });
-  }
+async function read(response: IncomingMessage): Promise<CtxHttpAnswer["result"]> {
   const received = await readCapped(
-    new Response(Readable.toWeb(decoded(response, method)) as ReadableStream<Uint8Array>),
+    // Node types `toWeb` as its own ReadableStream, which the DOM's Response does not take.
+    new Response(Readable.toWeb(decoded(response)) as ReadableStream<Uint8Array>),
     MAX_HTTP_RESPONSE_BYTES,
   );
   return match(received)
@@ -180,6 +184,12 @@ async function read(
       ok({ status: response.statusCode ?? 0, headers: responseHeaders(response), body: text }),
     )
     .exhaustive();
+}
+
+/** The proxy's own refusal, or null for an upstream's response. */
+function refusalOf({ headers }: IncomingMessage): EgressRefusalReason | null {
+  const reason = headers[EGRESS_REASON_HEADER];
+  return typeof reason === "string" && isRefusal(reason) ? reason : null;
 }
 
 function isRefusal(reason: string): reason is EgressRefusalReason {
@@ -202,28 +212,29 @@ const LENIENT_BROTLI = {
   finishFlush: constants.BROTLI_OPERATION_FLUSH,
 };
 
+/** Past this many, a response's codings are left on: each one is a decoder to hold. */
+const MAX_CODINGS = 5;
+
 /** The body without its content codings, left as it is when one is unknown. */
-function decoded(response: IncomingMessage, method: string): Readable {
-  const { statusCode, headers } = response;
-  if (method === "HEAD" || statusCode === 204 || statusCode === 304) return response;
-  const codings = (headers["content-encoding"] ?? "")
+function decoded(response: IncomingMessage): Readable {
+  const codings = (response.headers["content-encoding"] ?? "")
     .split(",")
     .map((coding) => coding.trim().toLowerCase())
     .filter((coding) => coding !== "" && coding !== "identity")
     .reverse();
-  const decoders = codings.map((coding) =>
-    match(coding)
-      .with("gzip", "x-gzip", () => createGunzip(LENIENT_ZLIB))
-      .with("deflate", () => createInflate(LENIENT_ZLIB))
-      .with("br", () => createBrotliDecompress(LENIENT_BROTLI))
-      .otherwise(() => null),
+  const decoders = codings.map(decoderOf).filter((decoder) => decoder !== null);
+  if (decoders.length !== codings.length || codings.length > MAX_CODINGS) return response;
+  return decoders.reduce<Readable>(
+    // The last stream carries an error of any before it, to the one who reads it.
+    (source, decoder) => pipeline(source, decoder(), () => undefined),
+    response,
   );
-  if (decoders.some((decoder) => decoder === null)) return response;
-  return decoders
-    .filter((decoder) => decoder !== null)
-    .reduce<Readable>(
-      // The outcome reaches the reader as the last stream's own error.
-      (source, decoder) => pipeline(source, decoder, () => undefined),
-      response,
-    );
+}
+
+function decoderOf(coding: string): (() => Transform) | null {
+  return match(coding)
+    .with("gzip", "x-gzip", () => () => createGunzip(LENIENT_ZLIB))
+    .with("deflate", () => () => createInflate(LENIENT_ZLIB))
+    .with("br", () => () => createBrotliDecompress(LENIENT_BROTLI))
+    .otherwise(() => null);
 }

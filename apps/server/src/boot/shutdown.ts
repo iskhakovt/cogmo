@@ -143,9 +143,7 @@ export async function shutdownServe(
   const sandboxOutcomes = sandbox
     ? [await bounded("sandbox", stepMs, () => sandbox.shutdown())]
     : [];
-  const egressOutcomes = egress
-    ? [await bounded("skills egress proxy", stepMs, () => egress.stop())]
-    : [];
+  const egressOutcomes = egress ? [await stopEgressListener(egress, stepMs)] : [];
   // The next boot reaps the containers of instances never marked stopped.
   const leftContainers = [skillsOutcome, ...sandboxOutcomes].some(
     ({ outcome }) => outcome !== "done",
@@ -257,6 +255,17 @@ export function stopOwedRelay(
   ms: number,
 ): Promise<StepOutcome> {
   return bounded("owed-event relay", ms, () => relay.stop());
+}
+
+/**
+ * Stops the egress listener of a boot that failed. The last thing it does
+ * waits for the database, which may be why the boot failed.
+ */
+export function stopEgressListener(
+  listener: NonNullable<ServeResources["egress"]>,
+  ms: number,
+): Promise<StepOutcome> {
+  return bounded("skills egress proxy", ms, () => listener.stop());
 }
 
 async function bounded(step: string, ms: number, run: () => Promise<void>): Promise<StepOutcome> {

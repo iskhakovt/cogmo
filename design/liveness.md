@@ -395,7 +395,7 @@ One entry, `skills:egress` / `egress-listener`, registered only where `COGMO_SKI
 | Not listening for 2 min | warn | `stale` | `stale: this process has waited too long to run the skills egress proxy` |
 | Otherwise | pass | — | — |
 
-The failure is held through the retries, so one outage is one log line. The 2 minutes cover a deploy, whose old process holds the proxy until it exits. **Residual:** a second `cogmo serve` left running beside the holder warns `stale` for as long as it waits.
+The failure is held through the retries, so one outage is one verdict line. The 2 minutes cover a deploy, whose old process holds the proxy until it exits. **Residual:** a second `cogmo serve` left running beside the holder warns `stale` for as long as it waits.
 
 **Operator action:** `could not start` is usually the port in use, whose error code the log line carries; `could not read its CA`, a master key other than the one that sealed it. `stale` means another process holds the proxy lock, or the database is out of reach.
 

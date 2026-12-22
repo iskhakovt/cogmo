@@ -25,6 +25,8 @@ import {
 import {
   EGRESS_REASON_HEADER,
   type EgressRefusalReason,
+  isRecordedRefusal,
+  type RecordedRefusalReason,
   rawRefusal,
   refusalReply,
 } from "./reasons.js";
@@ -60,7 +62,7 @@ export interface GateOptions {
   refused(args: {
     subject: EgressSubject;
     target: EgressTarget;
-    reason: Exclude<EgressRefusalReason, "credential_missing">;
+    reason: RecordedRefusalReason;
   }): Promise<void>;
   /** A forwarded request that ended short of a whole response; what to answer if nothing was sent. */
   failed(requestId: string, how: BrokenResponse): EgressRefusalReason;
@@ -157,7 +159,7 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
   const judged = (request: IncomingMessage, host: string | null): Promise<Verdict> =>
     judge(request, host).catch((e: unknown) => {
       log.error({ err: loggableError(e) }, "egress admission failed; refusing the request");
-      return { kind: "refuse", reason: "upstream_error", subject: null };
+      return { kind: "refuse", reason: "unavailable", subject: null };
     });
 
   /** Inside a tunnel its `CONNECT` was judged, and a second credential is one too many. */
@@ -200,16 +202,16 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     { reason, subject }: Pick<Extract<Verdict, { kind: "refuse" }>, "reason" | "subject">,
     target: EgressTarget,
   ): Promise<void> => {
-    if (subject === null || reason === "credential_missing") {
-      log.debug("egress request refused: no valid credential");
-    } else {
+    let answer = reason;
+    if (subject !== null && isRecordedRefusal(reason)) {
       try {
         await options.refused({ subject, target, reason });
       } catch (e) {
         log.error({ err: loggableError(e) }, "recording a refused egress request failed");
+        answer = "unavailable";
       }
     }
-    socket.end(rawRefusal(reason));
+    socket.end(rawRefusal(answer));
   };
 
   // Past `http.Server.prototype.emit`, which telemetry patches: a span would

@@ -868,7 +868,7 @@ describe("failing closed", () => {
     auditGate.failBegin = true;
     const got = await send(`http://upstream.test:${plainPort}/`);
 
-    expect(got).toMatchObject({ status: 502, reason: "upstream_error" });
+    expect(got).toMatchObject({ status: 503, reason: "unavailable" });
     expect(seen.requests).toEqual([]);
   });
 
@@ -877,8 +877,8 @@ describe("failing closed", () => {
     const got = await send(`http://upstream.test:${plainPort}/`);
     const tunnel = await tunnelTo(`upstream.test:${tlsPort}`);
 
-    expect(got).toMatchObject({ status: 502, reason: "upstream_error" });
-    expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("502") });
+    expect(got).toMatchObject({ status: 503, reason: "unavailable" });
+    expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("503") });
     expect(resolved).toEqual([]);
   });
 
@@ -887,8 +887,8 @@ describe("failing closed", () => {
     const got = await send("http://elsewhere.test/");
     const tunnel = await tunnelTo("elsewhere.test:443");
 
-    expect(got).toMatchObject({ status: 502, reason: "upstream_error" });
-    expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("403") });
+    expect(got).toMatchObject({ status: 503, reason: "unavailable" });
+    expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("503") });
     expect(resolved).toEqual([]);
   });
 

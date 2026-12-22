@@ -1,7 +1,7 @@
 import type { CtxHttp } from "../ctx-http.js";
 import { mintEgressCredential } from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
-import { probeEgressProxy } from "./probe.js";
+import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "./probe.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
 
 /** What the runner needs of the egress proxy, set where a deployment turns it on. */
@@ -18,9 +18,6 @@ export interface RunEgressSession {
   /** Ends the run's requests in flight and forgets its secrets. */
   close(): void;
 }
-
-/** Past this, the proxy counts as down (design/skills.md → Egress proxy → Credential lifecycle). */
-const PROBE_TIMEOUT_MS = 2_000;
 
 export function createRunEgress(deps: {
   port: number;
@@ -45,6 +42,6 @@ export function createRunEgress(deps: {
         },
       };
     },
-    healthy: () => probeEgressProxy(port, PROBE_TIMEOUT_MS),
+    healthy: () => probeEgressProxy(port, EGRESS_PROBE_TIMEOUT_MS),
   };
 }

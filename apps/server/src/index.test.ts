@@ -94,6 +94,17 @@ describe("bootstrap", () => {
     await expect(bootstrap()).rejects.toBe(failure);
 
     expect(listener.stop).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    try {
+      listener.stop.mockImplementation(() => new Promise<void>(() => {}));
+      vi.mocked(bootstrapRuntime).mockRejectedValueOnce(failure);
+      const failed = expect(bootstrap()).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closes the Temporal connection when a stage after the boot checks fails", async () => {

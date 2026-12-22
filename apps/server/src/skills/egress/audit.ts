@@ -1,6 +1,6 @@
 import type { EgressSubject } from "./credential.js";
 import type { EgressTarget } from "./policy.js";
-import type { EgressRefusalReason } from "./reasons.js";
+import type { RecordedRefusalReason } from "./reasons.js";
 
 /** How a request whose row was `pending` ended; `status` is the upstream's. */
 export type EgressCompletion = { responseBytes: number } & (
@@ -31,7 +31,7 @@ export interface EgressAudit {
   refused(args: {
     subject: EgressSubject;
     target: EgressTarget;
-    reason: Exclude<EgressRefusalReason, "credential_missing">;
+    reason: RecordedRefusalReason;
   }): Promise<void>;
   shadowed(args: { subject: EgressSubject; target: EgressTarget }): Promise<void>;
 }

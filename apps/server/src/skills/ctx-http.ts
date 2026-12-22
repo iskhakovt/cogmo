@@ -33,6 +33,8 @@ export interface CtxHttpRefusal {
 export interface CtxHttpAnswer {
   /** A 4xx/5xx is a response; only a failure to obtain one refuses. */
   result: Result<CtxResultOf<"http.request">, CtxHttpRefusal>;
+  /** The destination as an audit row names it: never its query, which routinely carries a key. */
+  target: string;
   /** Whether the egress proxy recorded the call, which then needs no row from the handler. */
   recorded: boolean;
 }
@@ -52,7 +54,7 @@ export const MAX_HTTP_RESPONSE_BYTES = 5 * 1024 * 1024;
  * A call's destination as messages and audit rows name it: a query routinely
  * carries an API key, so origin and path only.
  */
-export function httpTarget(url: URL): string {
+function httpTarget(url: URL): string {
   return `${url.origin}${url.pathname}`;
 }
 
@@ -86,6 +88,7 @@ export function directCtxHttp(opts: DirectCtxHttpOptions): CtxHttp {
   return {
     send: async (request) => ({
       result: await sendDirect({ allow: opts.allow, resolveHost, fetch: fetchImpl }, request),
+      target: httpTarget(request.url),
       recorded: false,
     }),
   };

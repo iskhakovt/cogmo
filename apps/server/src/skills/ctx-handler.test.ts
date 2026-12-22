@@ -133,10 +133,12 @@ describe("DefaultCtxHandler", () => {
         .fn<CtxHttp["send"]>()
         .mockResolvedValueOnce({
           result: ok({ status: 200, headers: {}, body: "hi" }),
+          target: "https://api.example.com/v1",
           recorded: true,
         })
         .mockResolvedValueOnce({
           result: err({ kind: "network_error", message: "down" }),
+          target: "https://api.example.com/v1",
           recorded: true,
         });
       const h = handlerOver(httpManifest(), d, { send });
@@ -157,6 +159,7 @@ describe("DefaultCtxHandler", () => {
       const d = deps();
       const send = vi.fn<CtxHttp["send"]>().mockResolvedValue({
         result: err({ kind: "network_error", message: "down" }),
+        target: "https://api.example.com/v1",
         recorded: false,
       });
       const h = handlerOver(httpManifest(), d, { send });

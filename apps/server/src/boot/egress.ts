@@ -16,7 +16,7 @@ import {
   runEgressListener,
 } from "../skills/egress/listener.js";
 import { skillAllowLoader } from "../skills/egress/load-skill-allow.js";
-import { probeEgressProxy } from "../skills/egress/probe.js";
+import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "../skills/egress/probe.js";
 import {
   EGRESS_REQUEST_CAP_BYTES,
   type EgressProxyOptions,
@@ -34,8 +34,6 @@ const TIMING: EgressListenerTiming = {
   minBackoffMs: 5_000,
   maxBackoffMs: 5 * 60_000,
 };
-
-const PROBE_TIMEOUT_MS = 2_000;
 
 /** What a connection may cost (design/skills.md → Egress proxy → Credential classes). */
 const LIMITS: Pick<EgressProxyOptions, "gate" | "tunnel"> = {
@@ -100,7 +98,7 @@ export function createSkillEgress(
             audit: createEgressAudit({ runInTx, store, issued }),
             admit: (subject) => admitEgress({ runInTx, store, loadAllow }, subject),
           }),
-        probe: (at) => probeEgressProxy(at, PROBE_TIMEOUT_MS),
+        probe: (at) => probeEgressProxy(at, EGRESS_PROBE_TIMEOUT_MS),
         timing: TIMING,
       });
     },

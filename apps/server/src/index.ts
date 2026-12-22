@@ -16,6 +16,7 @@ import { bootstrapCore } from "./boot/core.js";
 import { verifyHindsight } from "./boot/memory.js";
 import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
+import { SERVE_SHUTDOWN_BOUNDS, stopEgressListener } from "./boot/shutdown.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps } from "./boot/stages.js";
 import { connectOrchestration, createOrchestration, temporalTarget } from "./boot/temporal.js";
@@ -110,7 +111,7 @@ async function bootstrapStages(
     orchestration,
     opts,
   ).catch(async (err: unknown) => {
-    await egressListener?.stop();
+    if (egressListener) await stopEgressListener(egressListener, SERVE_SHUTDOWN_BOUNDS.stepMs);
     throw err;
   });
 

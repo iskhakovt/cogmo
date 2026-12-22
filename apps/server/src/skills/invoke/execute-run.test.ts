@@ -95,6 +95,7 @@ function egressStub(healthy: boolean) {
 
 describe("executeRun", () => {
   const store = mock<SkillStore>();
+  const secretsStore = mock<SecretsStore>();
   const resolve = vi.fn<RuntimeConfig["resolveWasmPackages"]>();
   const packages = { builtins: ["pydantic"], wheelDir: "/wheels/abc" };
 
@@ -112,7 +113,7 @@ describe("executeRun", () => {
       {
         store,
         runInTx: fakeRunInTx,
-        secretsStore: mock<SecretsStore>(),
+        secretsStore,
         userTimezone: "UTC",
         runtime: runtimeConfig(resolve),
         ctxHttp: undefined,
@@ -271,6 +272,7 @@ describe("executeRun", () => {
       const egress = egressStub(true);
       egress.session.http.send.mockResolvedValue({
         result: ok({ status: 200, headers: {}, body: "" }),
+        target: "https://api.test/",
         recorded: true,
       });
       vi.mocked(dispatchToRuntime).mockImplementation(async (config, runtime, task) => {
@@ -288,6 +290,19 @@ describe("executeRun", () => {
       expect(egress.session.http.send).toHaveBeenCalledTimes(1);
       expect(egress.session.close).toHaveBeenCalledTimes(1);
       expect(egress.healthy).not.toHaveBeenCalled();
+    });
+
+    it("tells it which raw secrets the run was given", async () => {
+      const egress = egressStub(true);
+      secretsStore.getSecret.mockResolvedValue("raw-value");
+      vi.mocked(dispatchToRuntime).mockImplementation(async (config, runtime, task) => {
+        await task.ctxHandler.handle({ method: "secrets.get", args: { name: "api_key" } });
+        return sendingRuntime({ ok: true, output: 1 })(config, runtime, task);
+      });
+
+      await execute(egress, { ...NETWORK, secrets: [{ name: "api_key" }] });
+
+      expect(egress.session.secretIssued).toHaveBeenCalledExactlyOnceWith("raw-value");
     });
 
     it("closes them when the runtime throws", async () => {

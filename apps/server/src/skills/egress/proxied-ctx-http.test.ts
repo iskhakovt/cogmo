@@ -12,6 +12,7 @@ import { listenOnLoopback } from "./listen.js";
 import type { EgressAdmission } from "./policy.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
 import { EGRESS_REQUEST_CAP_BYTES, startEgressProxy } from "./proxy.js";
+import { EGRESS_REASON_HEADER } from "./reasons.js";
 
 /** The client against the real proxy, with local upstreams behind it. */
 
@@ -65,6 +66,7 @@ const answer: RequestListener = (request, response) => {
       "/br": () => coded("br", brotliCompressSync("hello")),
       "/both": () => coded("gzip, br", brotliCompressSync(gzipSync("hello"))),
       "/unknown": () => coded("zz", Buffer.from("as it is")),
+      "/half-known": () => coded("gzip, zz", Buffer.from("as it is")),
       "/not-gzip": () => coded("gzip", Buffer.from("not gzip")),
       "/bomb": () => coded("gzip", gzipSync(HUGE)),
       "/redirect": () => response.writeHead(302, { location: "http://elsewhere.test/" }).end(),
@@ -202,11 +204,13 @@ describe("proxiedCtxHttp", () => {
   });
 
   it("leaves a coding it does not know, and a body that HEAD has none of", async () => {
-    expect((await send(secure("/unknown"))).result._unsafeUnwrap().body).toBe("as it is");
-    expect((await send(secure("/gzip"), { method: "HEAD" })).result._unsafeUnwrap()).toMatchObject({
-      status: 200,
-      body: "",
-    });
+    for (const path of ["/unknown", "/half-known"]) {
+      expect((await send(secure(path))).result._unsafeUnwrap().body).toBe("as it is");
+    }
+    for (const path of ["/gzip", "/deflate", "/br"]) {
+      const { result } = await send(secure(path), { method: "HEAD" });
+      expect(result._unsafeUnwrap()).toMatchObject({ status: 200, body: "" });
+    }
   });
 
   it("returns a redirect and an upstream's own 502 as values", async () => {
@@ -269,7 +273,10 @@ describe("proxiedCtxHttp", () => {
   it.each(["/cut", "/not-gzip"])(
     "fails a response that breaks off or does not decode: %s",
     async (path) => {
-      expect(await refused(send(secure(path)))).toMatchObject({ kind: "network_error" });
+      expect(await refused(send(secure(path)))).toMatchObject({
+        kind: "network_error",
+        byProxy: true,
+      });
     },
   );
 
@@ -308,11 +315,101 @@ describe("proxiedCtxHttp", () => {
     expect(recorded).toEqual([]);
   });
 
-  it("never quotes a query or a header in a failure", async () => {
-    const { message } = await refused(
-      send(`https://other.test/p?key=${PLANTED}`, { headers: { authorization: PLANTED } }),
-    );
-    expect(message).toContain("https://other.test/p");
+  it("never quotes a path, a query or a header in a failure", async () => {
+    const answer = await send(`https://other.test/${PLANTED}?key=${PLANTED}`, {
+      headers: { authorization: PLANTED },
+    });
+    const { message } = answer.result._unsafeUnwrapErr();
+    expect(message).toContain("https://other.test");
+    expect(answer.target).toBe("https://other.test");
     expect(message).not.toContain(PLANTED);
+  });
+});
+
+describe("proxiedCtxHttp, to a bare listener", () => {
+  /** A listener in the proxy's place, which shows what the client puts on the wire. */
+  async function listening(handle: RequestListener): Promise<number> {
+    const server = createHttpServer(handle);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    closers.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    return (server.address() as AddressInfo).port;
+  }
+
+  it("names the url without its fragment, and frames the body itself", async () => {
+    const got: Array<{ url: string | undefined; headers: Record<string, unknown> }> = [];
+    const at = await listening((request, response) => {
+      got.push({ url: request.url, headers: request.headers });
+      request.resume().once("end", () => response.end());
+    });
+    await send(
+      "https://upstream.test/a?b=1#top",
+      { method: "POST", headers: { "transfer-encoding": "chunked", te: "trailers" }, body: "hé" },
+      { port: at },
+    );
+
+    expect(got).toMatchObject([
+      {
+        url: "https://upstream.test/a?b=1",
+        headers: { host: "upstream.test", "content-length": "3" },
+      },
+    ]);
+    expect(got[0]?.headers).not.toHaveProperty("transfer-encoding");
+    expect(got[0]?.headers).not.toHaveProperty("te");
+  });
+
+  it("asks for a row when the connection ends before any answer", async () => {
+    const at = await listening((request) => request.socket.destroy());
+    expect(await refused(send(secure("/"), {}, { port: at }))).toMatchObject({
+      kind: "network_error",
+      message: expect.stringContaining("before a whole response"),
+      byProxy: false,
+    });
+  });
+
+  it.each([
+    ["credential_missing", false],
+    ["unavailable", false],
+    ["credential_revoked", true],
+    ["upstream_error", true],
+  ])("asks for a row where the proxy wrote none: %s", async (reason, byProxy) => {
+    const at = await listening((_request, response) => {
+      response.writeHead(407, { [EGRESS_REASON_HEADER]: reason }).end();
+    });
+    expect(await refused(send(secure("/"), {}, { port: at }))).toMatchObject({
+      kind: "network_error",
+      byProxy,
+    });
+  });
+
+  it("leaves a body with more codings than it will hold decoders for", async () => {
+    const at = await listening((_request, response) => {
+      response.writeHead(200, { "content-encoding": Array(6).fill("gzip").join(", ") }).end("raw");
+    });
+    const { result } = await send(secure("/"), {}, { port: at });
+    expect(result._unsafeUnwrap().body).toBe("raw");
+  });
+
+  it("closes the connection of a refusal that never ends", async () => {
+    const closed = Promise.withResolvers<void>();
+    const at = await listening((request, response) => {
+      request.socket.once("close", () => closed.resolve());
+      response.writeHead(403, { [EGRESS_REASON_HEADER]: "host_not_allowed" }).write("x");
+    });
+    expect(await refused(send(secure("/"), {}, { port: at }))).toMatchObject({
+      kind: "blocked_destination",
+    });
+    await closed.promise;
+  });
+
+  it("takes a reason it does not know for the upstream's", async () => {
+    const at = await listening((_request, response) => {
+      response.writeHead(200, { [EGRESS_REASON_HEADER]: "constructor" }).end("theirs");
+    });
+    const { result } = await send(secure("/"), {}, { port: at });
+    expect(result._unsafeUnwrap()).toMatchObject({ status: 200, body: "theirs" });
   });
 });
