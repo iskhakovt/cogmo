@@ -202,6 +202,11 @@ export async function markPushed(
   return marked;
 }
 
+export interface RecordPrOpenedDeps extends OwnedWriteDeps, RepoIdentityDeps, GitHubDeps {
+  /** How long an attempt may take to start its write; under the activity's timeout. */
+  recordPrOpenedDeadlineMs: number;
+}
+
 export interface RecordPrOpenedArgs extends RunOwner {
   prNumber: number;
   /** The tip the run published, which the PR's head must name. */
@@ -219,16 +224,20 @@ export interface RecordPrOpenedArgs extends RunOwner {
  * `credentials_unavailable`.
  *
  * A repeat whose earlier attempt committed returns that attempt's outcome,
- * the advance or the failure, before it asks GitHub again. An aborted attempt
- * throws its signal's reason rather than record a failure: after a timeout or
- * a worker shutdown another attempt follows, and after a cancel the workflow's
- * exit records the failure.
+ * the advance or the failure, before it asks GitHub again. An attempt that is
+ * cancelled or past its own deadline throws the reason and starts no write:
+ * after the deadline or a worker shutdown another attempt follows, and after a
+ * cancel the workflow's exit records the failure.
  */
 export async function recordPrOpened(
-  deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
+  deps: RecordPrOpenedDeps,
   args: RecordPrOpenedArgs,
-  signal: AbortSignal,
+  cancellation: AbortSignal,
 ): Promise<Result<"advanced", RunExit>> {
+  const signal = AbortSignal.any([
+    cancellation,
+    AbortSignal.timeout(deps.recordPrOpenedDeadlineMs),
+  ]);
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const earlier = recordedEarlier(task, args.token);
   if (earlier !== null) {
@@ -258,6 +267,7 @@ export async function recordPrOpened(
     branchSha: args.branchSha,
     openedAt: pr.value.createdAt,
   };
+  if (signal.aborted) throw signal.reason;
   const recorded = await deps.runInTx(async (tx) => {
     const attached = await deps.store.attachTaskPr(tx, task.id, metadata);
     return match(attached)

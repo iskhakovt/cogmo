@@ -48,7 +48,7 @@ import {
 } from "../../test/coding-fixtures.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { BackendCallContext, CodingBackend, CodingEvent } from "./backend.js";
-import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
+import { GITHUB_REQUEST_TIMEOUT_MS, RECORD_PR_OPENED_DEADLINE_MS } from "./github-budgets.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import { DrizzleCodingStore } from "./store/index.js";
 import { createCodingTaskActivities } from "./task-activities.js";
@@ -184,6 +184,7 @@ async function startProcess(): Promise<FlowHarness> {
       throw new Error("no plan or execute run reaches GitHub");
     },
     githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+    recordPrOpenedDeadlineMs: RECORD_PR_OPENED_DEADLINE_MS,
   });
   return startFlowHarness(codingTaskFunctions(), FLOW_CAPS, {
     activities: {

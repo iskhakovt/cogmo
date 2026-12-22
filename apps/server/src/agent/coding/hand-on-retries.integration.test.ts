@@ -32,6 +32,7 @@ import {
 } from "../../test/coding-fixtures.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { CodingBackend } from "./backend.js";
+import { RECORD_PR_OPENED_DEADLINE_MS } from "./github-budgets.js";
 import type { PresubmitDecision } from "./presubmit-stage.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
@@ -154,6 +155,7 @@ beforeAll(async () => {
     presubmit: idlePresubmitDeps(),
     octokitFactory: octokit,
     githubRequestTimeoutMs: REQUEST_TIMEOUT_MS,
+    recordPrOpenedDeadlineMs: RECORD_PR_OPENED_DEADLINE_MS,
   });
   const activities: CodingTaskActivities = {
     ...real,

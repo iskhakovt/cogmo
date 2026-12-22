@@ -8,11 +8,16 @@
 /** `openPullRequest`: the lookup, the create and the adopt after it. */
 export const OPEN_PULL_REQUEST_TIMEOUT_MS = 120_000;
 
+/** `recordPrOpened`: its attempt's own deadline, and the margin past it. */
+export const RECORD_PR_OPENED_TIMEOUT_MS = 75_000;
+
 /**
- * `recordPrOpened`: the PR's read and its retries within
- * `READ_RETRY_WINDOW_MS`, whose last request can run one request deadline past it.
+ * Past this an attempt of `recordPrOpened` starts no write. It covers the PR's
+ * read and its retries within `READ_RETRY_WINDOW_MS`, whose last request can
+ * run one request deadline past it. It ends before the activity's timeout, of
+ * which the attempt learns only after the next one may have started.
  */
-export const RECORD_PR_OPENED_TIMEOUT_MS = 60_000;
+export const RECORD_PR_OPENED_DEADLINE_MS = 60_000;
 
 /**
  * `getPullRequest`'s retry window: the read and its retries start within it.

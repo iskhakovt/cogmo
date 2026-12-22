@@ -65,7 +65,7 @@ import {
 } from "../../test/gitea.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { CodingBackend } from "./backend.js";
-import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
+import { GITHUB_REQUEST_TIMEOUT_MS, RECORD_PR_OPENED_DEADLINE_MS } from "./github-budgets.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import { DrizzleCodingStore } from "./store/index.js";
 import { type CodingTaskActivityDeps, createCodingTaskActivities } from "./task-activities.js";
@@ -299,6 +299,7 @@ beforeAll(async () => {
     presubmit: idlePresubmitDeps(),
     octokitFactory: fakeOctokit,
     githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+    recordPrOpenedDeadlineMs: RECORD_PR_OPENED_DEADLINE_MS,
     // The "container" is the host: the salvage's scratch repo goes in the
     // test's own directory.
     salvageScratchGitDir: join(SCRATCH_ROOT, "scratch.git"),
