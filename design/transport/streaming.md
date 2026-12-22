@@ -147,7 +147,7 @@ Each adapter decides how to render `StreamEvent`s. The interface delivers typed 
 
 A turn, a chat message's or a pipeline stage's, streams from its activities: each `llmIteration` pushes tokens to the turn's stream handle as they arrive and stores only the iteration's outcome, `finishStream` closes the key and reports what each session was shown, `persistTurn` writes the reply with its delivery rows, and `deliverToSession` sends what the stream didn't cover ([turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery)).
 
-**`response/ready` is a notification, not a delivery trigger.** It signals that a chat turn's response is persisted, for the idle timer, metrics and logging. No per-channel respond functions needed.
+**`response/ready` is a notification, not a delivery trigger.** It signals that a chat turn's response is persisted, for the idle timer. No per-channel respond functions needed.
 
 **A failed target.** A handle that misses a push or doesn't close cleanly leaves its session uncovered, so the persisted reply is sent there through the adapter's batch `deliver`. The web handle's pushes never fail (SSE is best effort); its `finish` errs when a content frame reached no tab, so a tab that missed the reply isn't counted covered. A tool's result counts as received only when the tab also received that tool's start, since the browser pairs a result with a pending tool of its name.
 
@@ -242,7 +242,7 @@ async openStream(platformAddress: string, runId: string, opts?: StreamOpts): Pro
 
 This works because the worker runs in a long-lived process — the in-memory map survives across retries. If the process itself crashes, the map is lost but the old Telegram message is also unreachable (we don't know its ID), so creating a new one is correct.
 
-A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets a retry recover: the retry of the attempt whose push failed opens a fresh handle and streams into a new message. The media a run has sent to a chat are recorded per run and chat, not per handle, so the fresh handle doesn't send a photo again and reports it among `sentMedia()`; the record goes once a handle settles ok.
+A handle leaves the map once it settles — finished, aborted, or failed. A failed handle leaving is what lets the turn recover: its next iteration, or the attempt's retry, opens a fresh handle and streams into a new message, and the session gets the persisted reply at delivery. The media a run has sent to a chat are recorded per run and chat, not per handle, so the fresh handle doesn't send a photo again and reports it among `sentMedia()`; the record goes once a handle settles ok.
 
 ## LLM Provider: `chatStream()`
 

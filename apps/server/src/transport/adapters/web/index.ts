@@ -159,19 +159,14 @@ class WebUiAdapter implements StreamingAdapter {
   }
 
   /**
-   * Emit the run's turn-end frame to this tab, exactly once — measured by
-   * DELIVERY, not by attempts. Inngest re-invokes handle-message at every
-   * step boundary and each invocation calls `delivery.finish()`, so after
-   * the first finish frees the dedup slot every later boundary opens a
-   * fresh handle and finishes it again. A frame from those phantom
-   * finishes would reset the tab's running indicator mid-queue (the client
-   * nulls its streaming id on every turn-end) — but while the tab is
-   * DISCONNECTED they are the retry budget: the key is recorded only after
-   * `registry.send` reports a live connection took the frame, so a tab
-   * that reconnects during the run's trailing boundaries still gets its
-   * lifecycle frame instead of a permanently stuck indicator. A tab that
-   * never reconnects records nothing (there is no one to unstick, and the
-   * SPA rebuilds state from history on its next load).
+   * Emit the run's turn-end frame to this tab, exactly once, measured by
+   * delivery. A retried close can finish the run again, and a second frame
+   * would reset the tab's running indicator mid-queue: the client nulls its
+   * streaming id on every turn-end. The key is recorded only once
+   * `registry.send` reports that a live connection took the frame, so a later
+   * finish still reaches a tab that has reconnected. A tab that never
+   * reconnects records nothing: the SPA rebuilds its state from history on its
+   * next load.
    */
   #finishTurn(key: string, platformAddress: string): void {
     if (this.#finished.has(key)) return;

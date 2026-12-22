@@ -143,12 +143,12 @@ t=10  msg6 → a new window
 t=0   msg1 → window fires at t=3
 t=3   inbound/ready(msg1) → orchestrator starts, turn T1 claims msg1
 t=5   msg2 → new window → fires at t=8
-t=8   inbound/ready(msg2) → QUEUED (concurrency lock)
-t=30  T1 completes → lock releases → queued inbound/ready(msg2) fires
+t=8   inbound/ready(msg2) → QUEUED (the conversation's lane)
+t=30  T1 completes → the lane moves on → queued inbound/ready(msg2) fires
       → admits msg2
 ```
 
-A wake that reaches admission while T1 is open (the concurrency key is best-effort) Defers msg2 to T1, and T1's Complete records the settlement wake that admits it. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
+A wake that reaches admission while T1 is open, left so by a job that ended without settling it, Defers msg2 to T1, and T1's Complete records the settlement wake that admits it. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
 
 ### Observability
 
