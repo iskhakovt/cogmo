@@ -83,10 +83,16 @@ export async function reconcileSchedules(deps: {
       summary.updated.push(scheduleId);
     }
   }
-  // Listing is eventually consistent: a schedule created moments ago may be missed until the next boot.
+  // Listing is eventually consistent: a schedule created moments ago may be
+  // missed until the next boot, and one already deleted may still be listed.
   for await (const listed of deps.schedules.list()) {
     if (!listed.scheduleId.startsWith(PREFIX) || declared.has(listed.scheduleId)) continue;
-    await deps.schedules.getHandle(listed.scheduleId).delete();
+    try {
+      await deps.schedules.getHandle(listed.scheduleId).delete();
+    } catch (error) {
+      if (error instanceof ScheduleNotFoundError) continue;
+      throw error;
+    }
     summary.deleted.push(listed.scheduleId);
   }
   return summary;
