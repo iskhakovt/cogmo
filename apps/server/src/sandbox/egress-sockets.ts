@@ -14,6 +14,7 @@ import { once } from "node:events";
 import { chmod, mkdir, readdir, rm } from "node:fs/promises";
 import * as net from "node:net";
 import { dirname, join } from "node:path";
+import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { logger } from "../logger.js";
 import { loggableError } from "../util/loggable-error.js";
@@ -34,6 +35,12 @@ export interface EgressSocket {
   close(): Promise<void>;
 }
 
+/** Why a task gets no socket. */
+export type EgressSocketError =
+  | { kind: "bind_failed"; error: unknown }
+  /** Every socket was closed, or this one ended, before it could be handed out. */
+  | { kind: "closed" };
+
 /** The egress sockets of one sandbox client, all under its instance's directory. */
 export class EgressSockets {
   #dir: string;
@@ -46,11 +53,11 @@ export class EgressSockets {
   }
 
   /**
-   * The task's socket, listening once this resolves. Rejects when it can't be
-   * bound, when it is closed meanwhile, and when the task has one already.
+   * The task's socket, listening once this resolves. A task that has one
+   * already is the caller's bug, and rejects.
    */
-  async open(taskId: string, targetPath: string): Promise<EgressSocket> {
-    if (this.#closed) throw new Error("the egress sockets are closed");
+  async open(taskId: string, targetPath: string): Promise<Result<EgressSocket, EgressSocketError>> {
+    if (this.#closed) return err({ kind: "closed" });
     if (!isUuid(taskId)) throw new Error("an egress socket's task id must be a UUID");
     if (this.#sockets.has(taskId)) throw new Error(`task ${taskId} already has an egress socket`);
     const acceptor = new Acceptor(join(this.#dir, `${taskId}.sock`), targetPath);
@@ -58,23 +65,26 @@ export class EgressSockets {
     const close = (): Promise<void> => this.#close(taskId, acceptor);
     try {
       await acceptor.bound;
-      if (!acceptor.isListening()) throw new Error(`task ${taskId}'s egress socket was closed`);
-    } catch (e) {
+    } catch (error) {
       await close();
-      throw e;
+      return err({ kind: "bind_failed", error });
     }
-    return {
+    if (!acceptor.isListening()) {
+      await close();
+      return err({ kind: "closed" });
+    }
+    return ok({
       path: acceptor.path,
       isListening: () => acceptor.isListening(),
       onLost: (listener) => acceptor.onLost(listener),
       close,
-    };
+    });
   }
 
-  /** Close the task's socket, if it has one. */
-  async close(taskId: string): Promise<void> {
+  /** The socket the task has now, if any: closing it leaves one opened later alone. */
+  current(taskId: string): Pick<EgressSocket, "close"> | null {
     const acceptor = this.#sockets.get(taskId);
-    if (acceptor !== undefined) await this.#close(taskId, acceptor);
+    return acceptor === undefined ? null : { close: () => this.#close(taskId, acceptor) };
   }
 
   /** Close every socket, remove the instance's directory and open no more. */
@@ -193,7 +203,7 @@ class Acceptor {
    * the target never has more connections than the cap.
    */
   #relay(client: net.Socket): void {
-    const target = net.connect(this.#targetPath);
+    const target = net.connect({ path: this.#targetPath });
     for (const end of [client, target]) {
       this.#ends.add(end);
       // `close` follows, and ends the other side.

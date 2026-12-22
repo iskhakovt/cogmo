@@ -1,0 +1,1 @@
+A sandbox session with no network can be given one way out: a Unix socket at `/run/cogmo/egress.sock`, which Cogmo pipes to a socket it names. No session asks for one yet. The sockets live in `egress/` under `SANDBOX_PROXY_SOCKET_DIR`; boot and the sandbox reaper remove those of instances that are gone.

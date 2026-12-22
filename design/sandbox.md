@@ -108,7 +108,7 @@ interface SessionSpec {
    * with `NetworkMode: none`, so its only interface is loopback; with
    * `dockerSocket`, it can still create a child on the default bridge
    * through the proxy socket. `"bridge"` is the daemon's default network.
-   * The create refuses an `egressSocket` with `"bridge"`. `[proposed]`
+   * The create refuses an `egressSocket` with `"bridge"`, or with a `dockerSocket`, whose child containers may have a network. `[proposed]`
    * (skills S7) The skills session schema (a Zod refinement) requires an `egressSocket` on every `"none"` session whose
    * `purpose` is not `reap` (skills.md → Egress proxy → One path).
    */

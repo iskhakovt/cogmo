@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Docker from "dockerode";
@@ -8,6 +8,7 @@ import { match } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
+import { expectDefined } from "../test/assertions.js";
 import {
   fakeAbortSignalTimeout,
   type HungDaemonCall,
@@ -1684,6 +1685,26 @@ describe("runReap — egress sockets", () => {
     await reap(fakeDocker().docker);
 
     expect((await readdir(join(socketDir, "egress"))).sort()).toEqual([instanceId, unknown].sort());
+  });
+
+  it("goes on to the next instance when one's directory cannot be removed", async () => {
+    const [stuck, removable] = await Promise.all(
+      [2, 3].map((pid) => tx((trx) => insertSandboxInstance(trx, { host: "h", pid }))),
+    ).then((rows) => rows.map(({ id }) => id).sort());
+    for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
+      await tx((trx) => store.closeInstance(trx, id));
+      await mkdir(join(socketDir, "egress", id), { recursive: true });
+      await writeFile(join(socketDir, "egress", id, "task.sock"), "");
+    }
+    const kept = join(socketDir, "egress", expectDefined(stuck, "an instance"));
+    await chmod(kept, 0o500);
+    try {
+      await reap(fakeDocker().docker);
+
+      expect(await readdir(join(socketDir, "egress"))).toEqual([stuck]);
+    } finally {
+      await chmod(kept, 0o700);
+    }
   });
 
   it("finishes the tick when the directory cannot be read", async () => {
