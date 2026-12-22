@@ -222,7 +222,7 @@ const FORWARD: ActivityName[] = [
   "parkPlan",
 ];
 
-describe("codingPlanWorkflow", () => {
+describe.concurrent("codingPlanWorkflow", () => {
   it("claims, plans and parks, then notifies, every write under the run's token", async () => {
     const { taskId, workflowId } = await start({});
 
@@ -347,7 +347,9 @@ describe("codingPlanWorkflow", () => {
     await recordHistory(flow, "coding-task-start-lost-hand-off", workflowId, null);
   });
 
-  it("fails the run once when an exit activity exhausts, without a second exit", async () => {
+  it("fails the run once when an exit activity exhausts, without a second exit", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start({
       checkTaskCredentials: {
         kind: "exit",
@@ -362,7 +364,7 @@ describe("codingPlanWorkflow", () => {
     expect(count(taskId, "recordRunFailure")).toBe(0);
   });
 
-  it("ends cancelled when the cancel arrives during the exit", async () => {
+  it("ends cancelled when the cancel arrives during the exit", async ({ expect }) => {
     const { taskId, workflowId } = await start({
       runPlanSession: { kind: "throw" },
       releaseTaskSandbox: { kind: "sleep", ms: 2_000 },
@@ -381,7 +383,9 @@ describe("codingPlanWorkflow", () => {
     ]);
   });
 
-  it("still sends the plan's notice when the cancel arrives during the hand-off", async () => {
+  it("still sends the plan's notice when the cancel arrives during the hand-off", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start({ parkPlan: { kind: "sleep", ms: 2_000 } });
     const handle = flow.temporal.client.workflow.getHandle(workflowId);
     await until(() => names(taskId).includes("parkPlan"), 15_000);
@@ -393,7 +397,9 @@ describe("codingPlanWorkflow", () => {
     expect(names(taskId)).toEqual([...FORWARD, "notifyPlanFinalized"]);
   });
 
-  it("ends cancelled when an activity answers the cancel with a mapped failure", async () => {
+  it("ends cancelled when an activity answers the cancel with a mapped failure", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start({
       runPlanSession: {
         kind: "fail_on_cancel",
@@ -449,7 +455,9 @@ describe("codingPlanWorkflow", () => {
     });
   });
 
-  it("on its own cancellation, records it, runs the exit, and ends cancelled", async () => {
+  it("on its own cancellation, records it, runs the exit, and ends cancelled", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start({ runPlanSession: { kind: "until_cancelled" } });
     const handle = flow.temporal.client.workflow.getHandle(workflowId);
     await until(async () => (await handle.query(codingRunStateQuery)).phase === "planning", 15_000);
@@ -469,8 +477,10 @@ describe("codingPlanWorkflow", () => {
   });
 });
 
-describe("codingRunFailedWorkflow", () => {
-  it("reconciles a run that failed at the top with its token's run id and its phase", async () => {
+describe.concurrent("codingRunFailedWorkflow", () => {
+  it("reconciles a run that failed at the top with its token's run id and its phase", async ({
+    expect,
+  }) => {
     // The exit's own record fails out of its attempts: the failure reaches the top.
     const { taskId, workflowId } = await start({
       createTaskSandbox: { kind: "throw" },
