@@ -56,10 +56,10 @@ const DEFAULT_MAX_QUERY_TOKENS = 500;
 
 // o200k_base is the vocabulary Hindsight counts recall queries with
 // (`HINDSIGHT_API_TOKENIZER_ENCODING`, server default `o200k_base`), and the
-// server rejects an over-cap query with a 400 rather than truncating it. The
-// cap only holds if both sides count in the same vocabulary: other encodings
-// disagree with o200k by a few tokens either way on ordinary prose and code,
-// so a query cut to the cap in one of them often lands over it server-side.
+// server cuts an over-cap query itself, logging a warning. Cutting here keeps
+// the cut visible in our own log, and lands where the server's would only if
+// both sides count in the same vocabulary: other encodings disagree with o200k
+// by a few tokens either way on ordinary prose and code.
 // A deployment that overrides the server encoding must change this one to
 // match. Special-token text such as `<|endoftext|>` is counted as ordinary
 // text, as the server counts it, rather than refused.

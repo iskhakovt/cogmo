@@ -1,0 +1,34 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Extract facts from the following chunk.\n\nChunk: 1/1\nEvent Date: [DATE] ([TS])\nContext: T just moved to Lisbon; chatting about Portuguese food\nMetadata:\n  source: live_retain\n\nContent:\nT had dinner at Taberna da Rua das Flores in Lisbon and said the bacalhau was the best they've ever had.\n\nWrite each fact in the language the Content above is written in.\n\nReturn valid json only.",
+        "model": "gpt-4o-mini",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "content": "{\"facts\":[{\"what\":\"T had dinner at Taberna da Rua das Flores in Lisbon and said the bacalhau was the best they've ever had.\",\"when\":\"on December 22, 2026\",\"where\":\"Lisbon\",\"who\":\"T\",\"why\":\"N/A\",\"fact_type\":\"world\",\"fact_kind\":\"event\",\"occurred_start\":\"2026-12-22T00:00:00Z\",\"occurred_end\":\"2026-12-22T23:59:59Z\",\"entities\":[\"T\",\"Taberna da Rua das Flores\",\"Lisbon\",\"bacalhau\"]}]}",
+        "usage": {
+          "prompt_tokens": 3363,
+          "completion_tokens": 122,
+          "total_tokens": 3485,
+          "prompt_tokens_details": {
+            "cached_tokens": 3200,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "d0325e24",
+        "requestHash": "9c78360b2f4ba910"
+      }
+    }
+  ]
+}

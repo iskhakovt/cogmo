@@ -39,7 +39,7 @@ Cogmo runs as a single container that talks to your own infrastructure. You prov
 - **Redis 7+** (Inngest queue and state)
 - **[Inngest](https://www.inngest.com/)**, self-hosted
 - **[Temporal](https://temporal.io/)**, self-hosted, with a namespace for Cogmo
-- **[Hindsight](https://github.com/vectorize-io/hindsight)** memory server, in the version range Cogmo checks at boot
+- **[Hindsight](https://github.com/hindsightai/hindsight)** memory server, in the version range Cogmo checks at boot
 - **An S3-compatible bucket** for files and attachments; `serve` checks it at boot
 
 Cogmo provides:
