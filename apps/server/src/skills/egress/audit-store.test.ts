@@ -62,20 +62,42 @@ describe("createEgressAudit", () => {
     );
   });
 
-  it("masks the run's credential in the target of a refused CONNECT, recorded as sent", async () => {
-    const { store, audit } = setup();
+  it.each([
+    subject,
+    { class: "verify_install", registerSessionId: "0190a5f0-0000-7000-8000-000000000001" },
+    { class: "verify_code", registerSessionId: "0190a5f0-0000-7000-8000-000000000001" },
+  ] as const)(
+    "masks a $class credential in the target of a refused CONNECT, recorded as sent",
+    async (own) => {
+      const { store, audit } = setup();
 
-    await audit.refused({
-      subject,
-      target: { method: "CONNECT", origin: `${mintEgressCredential(KEY, subject)}:443`, path: "" },
-      reason: "host_not_allowed",
-    });
+      await audit.refused({
+        subject: own,
+        target: { method: "CONNECT", origin: `${mintEgressCredential(KEY, own)}:443`, path: "" },
+        reason: "host_not_allowed",
+      });
 
-    expect(store.insertEndedEgress).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ origin: "[egress credential]:443" }),
-      expect.anything(),
-    );
+      expect(store.insertEndedEgress).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ origin: "[egress credential]:443" }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it("keeps the run's secret out of a refused CONNECT's target too", async () => {
+    const { store, issued, audit } = setup();
+    const connect = { method: "CONNECT", origin: "key.evil.test:443", path: "" };
+
+    await audit.refused({ subject, target: connect, reason: "host_not_allowed" });
+    issued.close("r1");
+    await audit.refused({ subject, target: connect, reason: "host_not_allowed" });
+
+    expect(store.insertEndedEgress.mock.calls.map(([, { origin }]) => origin)).toEqual([
+      "{{raw}}.evil.test:443",
+      // Nobody here can tell what a run open elsewhere was issued.
+      "key.evil.test:443",
+    ]);
   });
 
   it("redacts by what the run holds at the call, though its transaction starts after it ended", async () => {
@@ -98,6 +120,27 @@ describe("createEgressAudit", () => {
       row(0),
       row(0),
     ]);
+  });
+
+  it("records a register's request under its session, without its credential", async () => {
+    const { store, audit } = setup();
+    const registerSessionId = "0190a5f0-0000-7000-8000-000000000001";
+    const register = { class: "verify_code", registerSessionId } as const;
+    const credential = mintEgressCredential(KEY, register);
+
+    await audit.shadowed({
+      subject: register,
+      target: { ...target, path: `/key/${credential}` },
+    });
+
+    expect(store.insertEndedEgress.mock.calls[0]?.[1]).toEqual({
+      registerSessionId,
+      credentialClass: "verify_code",
+      method: "POST",
+      origin: "https://api.test",
+      path: "/key/[egress credential]",
+      requestBytes: 0,
+    });
   });
 
   it("completes a row with how the request ended", async () => {

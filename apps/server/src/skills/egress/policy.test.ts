@@ -143,6 +143,28 @@ describe("decideEgress", () => {
     ).toBe(kind);
   });
 
+  it.each([
+    ["a read of an allowed host", {}, { kind: "shadow" }],
+    ["a write to one", { method: "POST" }, { kind: "shadow" }],
+    ["another host", { url: "https://other.test/" }, { reason: "host_not_allowed" }],
+    [
+      "another Host",
+      { headers: [["Host", "other.test"]] as const },
+      { reason: "host_not_allowed" },
+    ],
+    [
+      "a body over the cap",
+      { headers: [["Content-Length", "101"]] as const },
+      { reason: "too_large" },
+    ],
+  ])("sends nothing for a subject that is only shadowed: %s", (_name, over, decision) => {
+    const register = { class: "verify_code", registerSessionId: subject.runId } as const;
+
+    expect(
+      decide(over, { kind: "shadow_only", subject: register, allow: admitted.allow }),
+    ).toMatchObject({ subject: register, ...decision });
+  });
+
   it("refuses a revoked subject by name, and a missing one without", () => {
     expect(decide({}, { kind: "revoked", subject })).toMatchObject({
       kind: "refuse",

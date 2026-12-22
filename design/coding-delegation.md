@@ -1046,7 +1046,7 @@ verify:  claim → credentials → stageTree → runVerify → publishTree → r
 | 6. No-op, 7. Pending | no: they are in the transaction, and a pending deploy is the owner's to resolve |
 | 8. Writes | no |
 
-It writes nothing that register's transaction or its post-commit steps write: no `skills` or `skill_deploys` row, no `update-ref`, no mirror push, no branch delete, no notification. Its writes are those of any register's checks: the venv its install session populates under the lockfile hash (which the real register then finds `.ready`), the wasm wheel cache, its sessions' own rows, and once S7 lands its `skill_register_sessions` row ([With S10](#with-s10)).
+It writes nothing that register's transaction or its post-commit steps write: no `skills` or `skill_deploys` row, no `update-ref`, no mirror push, no branch delete, no notification. Its writes are those of any register's checks: the venv its install session populates under the lockfile hash (which the real register then finds `.ready`), the wasm wheel cache, its sessions' own rows, and, where the egress proxy is on, its `skill_register_sessions` row ([With S10](#with-s10)).
 
 ```typescript
 type RegisterDryRun =
@@ -1167,7 +1167,7 @@ Every run reaps its own sandbox: execute at its hand-off, verify in `releaseVeri
 
 S10's rounds are the outer loop. An exhausted pre-submit, and a refusal the pre-submit could not foresee, spend a round as a register rejection does; `presubmit_stale_base` starts a new attempt in the same round, whose start merges `main` (S9). Which of S10's checks the pre-submit covers is in [skills.md → Coding failures](skills.md#coding-failures).
 
-**Credentials.** The dry run is a draftless register for credentials, on a draft's task too. Once S7 lands it takes its own `skill_register_sessions` row ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → Draftless register phases), so its lockfile compile, install and schema-import sessions hold the egress credentials a draftless register's hold. It never moves the attempt's `verify_phase`, which the draft's verify and register stages own.
+**Credentials.** The dry run is a draftless register for credentials, on a draft's task too. Where the egress proxy is on, it takes its own `skill_register_sessions` row ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → Draftless register phases), so its sessions hold the egress credentials a draftless register's hold. It never moves the attempt's `verify_phase`, which the draft's verify and register stages own.
 
 Under S10 the draft reports its own attempts, so the announcer skips a `skill_draft` task.
 

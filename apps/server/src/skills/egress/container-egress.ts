@@ -12,8 +12,8 @@ import {
 } from "./credential.js";
 import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "./probe.js";
 
-/** What a container-tier worker's session is created with to have the proxy as its one way out. */
-export interface WorkerEgressSession {
+/** What a worker's or a register's session is created with to have the proxy as its one way out. */
+export interface ContainerEgressSession {
   egressSocket: EgressSocketSpec;
   /** The container's own environment. No secret is in it. */
   env: Readonly<Record<string, string>>;
@@ -32,7 +32,7 @@ export interface EgressGrant {
 /** The container tier's side of the egress proxy (design/skills.md → Egress proxy → One path). */
 export interface ContainerEgress {
   /** For one session about to be created; an error means it has no way out. */
-  session(): Promise<Result<WorkerEgressSession, CaBundleError>>;
+  session(): Promise<Result<ContainerEgressSession, CaBundleError>>;
   /** The generation a worker has to trust to run another task; null before the first proxy. */
   activeCaGeneration(): Promise<number | null>;
   grant(subject: EgressSubject): EgressGrant;

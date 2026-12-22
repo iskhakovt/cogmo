@@ -2,8 +2,8 @@ import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { ResourceLimits } from "../../sandbox/index.js";
 import { cutDryRunText } from "../deploy/register-result.js";
-import { DEFAULT_DEPENDENCY_SESSION_LIMITS, RUNTIME_PYTHON } from "../deps.js";
-import { SkillTestsReplySchema, type SkillTestsRequest } from "../protocol.js";
+import { DEFAULT_DEPENDENCY_SESSION_LIMITS } from "../deps.js";
+import { RUNTIME_PYTHON, SkillTestsReplySchema, type SkillTestsRequest } from "../protocol.js";
 import type { SkillTests, SkillTestsError } from "../skill-tests.js";
 import { execForReply, type SkillsSessionHost, withOneShotSession } from "./one-shot-session.js";
 
@@ -40,7 +40,7 @@ export function makeSandboxSkillTests(opts: SandboxSkillTestsOptions): SkillTest
   const volumeName = opts.depsCacheVolumeName;
   return {
     sharedVenv: volumeName !== undefined,
-    async run({ files, lockfile, resourceLimits, signal }) {
+    async run({ files, lockfile, resourceLimits, grant, signal }) {
       if (lockfile !== null && volumeName === undefined) {
         throw new Error("skill tests: a lockfile needs the shared venv volume");
       }
@@ -58,13 +58,14 @@ export function makeSandboxSkillTests(opts: SandboxSkillTestsOptions): SkillTest
         },
         signal,
         unavailable,
-        async (session) => {
+        async (session, { signal: running }) => {
           const reply = await execForReply(session, {
             argv: [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.skill_tests"],
             stdin: JSON.stringify(request),
             schema: SkillTestsReplySchema,
             timeoutMs: TEST_TIMEOUT_MS,
-            signal,
+            grant,
+            signal: running,
             label: "the test runner",
           });
           // A reply past its cap is the tip's: only code under test writes there.

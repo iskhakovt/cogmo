@@ -5,6 +5,7 @@ import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
 import { classifyWithAst } from "../ast-classifier.js";
 import { type LockfileSnapshot, parseLockfilePackageSpecs } from "../deps.js";
+import { describeEgressUnavailable, type EgressUnavailable } from "../egress/egress-unavailable.js";
 import { deleteRef, getMainSha, isAncestor, revParse } from "../git-ops.js";
 import type { SkillTestsRequest } from "../protocol.js";
 import { checkPyodideCompat, formatPyodideCompatIssues } from "../pyodide-compat.js";
@@ -24,7 +25,7 @@ import {
   SKILL_TEST_FILE,
 } from "../skill-source.js";
 import type { ExecuteRegisterResult } from "../store/index.js";
-import type { ClassifierLog, SkillManifest, SkillSchemas } from "../types.js";
+import type { ClassifierLog, SkillManifest, SkillSchemas, SkillTestsRecord } from "../types.js";
 import { describeWasmPackagesError, type SkillSchemaImportError } from "../worker-wasm/wasm.js";
 import { advanceMain, runDeployTx } from "./advance-main.js";
 import { checkRegisterBody, type RegisterBodyRejection } from "./check-register-body.js";
@@ -43,6 +44,11 @@ import {
   rejectedResult,
 } from "./register-result.js";
 import { registerSchemas } from "./schemas.js";
+import {
+  type RegisterEgress,
+  type RegisterGrant,
+  withRegisterEgress,
+} from "./with-register-egress.js";
 
 const NON_FAST_FORWARD = "non_fast_forward: rebase branch onto main and retry";
 
@@ -272,10 +278,59 @@ export async function prepareRegister(
     await deps.readCapabilities(),
   );
   if (checked.isErr()) return err(bodyRejection(checked.error));
-  const classifierLog = checked.value;
+  const tip = { name, sha, atMain: sha === mainSha, manifest, body, testBody };
 
+  // From here on the checks start sessions, each with its egress credential
+  // where the deployment has the proxy.
+  const ran = await withRegisterEgress<SessionChecked, PrepareRejection>(
+    deps.egress,
+    { skillName: name, tipSha: sha },
+    egressRejection,
+    (egress) => checkInSessions(deps, repo, tip, egress, signal),
+  );
+  return ran.map(({ record, tests, lockfile, schemas }) => ({
+    manifest,
+    body,
+    classifierLog: { ...checked.value, ...record, tests },
+    lockfile,
+    schemas,
+  }));
+}
+
+/** A tip that passed the checks register makes on the host. */
+interface HostCheckedTip {
+  name: string;
+  sha: string;
+  /** Whether the tip is `main`. */
+  atMain: boolean;
+  manifest: SkillManifest;
+  body: string;
+  testBody: string | null;
+}
+
+/** What {@link checkInSessions} comes to for a tip it passes. */
+interface SessionChecked {
+  record: Pick<ClassifierLog, "toolchain_version" | "suppressions">;
+  tests: SkillTestsRecord;
+  lockfile: LockfileSnapshot | null;
+  schemas: SkillSchemas;
+}
+
+/**
+ * The checks that start sessions, in their order: the installs' under the
+ * install credential, then those that run the skill's code under the code's.
+ */
+async function checkInSessions(
+  deps: DeployDeps,
+  repo: SkillsRepo,
+  tip: HostCheckedTip,
+  egress: RegisterEgress,
+  signal: AbortSignal | undefined,
+): Promise<Result<SessionChecked, PrepareRejection>> {
+  const { name, sha, manifest, body, testBody } = tip;
   const lockfileResult = await readManifestLockfile(deps.lockfileCompiler, repo, sha, manifest, {
     verifyFresh: true,
+    grant: egress.installGrant,
     ...(signal && { signal }),
   });
   if (lockfileResult.isErr()) return err(lockfileRejection(lockfileResult.error));
@@ -299,11 +354,15 @@ export async function prepareRegister(
   const cpython = await checkRegisterCpython(
     deps.cpythonChecks,
     { name, gitSha: sha, manifest, body, testBody, lockfile },
-    { releaseVersion: deps.releaseVersion, signal },
+    { releaseVersion: deps.releaseVersion, grant: egress.installGrant, signal },
   );
   if (cpython.isErr()) return err(cpythonRejection(cpython.error));
 
-  const schemas = await resolveSchemas(deps, { manifest, body, lockfile, signal });
+  const code = await egress.startCode();
+  if (code.isErr()) return err(egressRejection(code.error));
+  const grant = code.value;
+
+  const schemas = await resolveSchemas(deps, { manifest, body, lockfile, grant, signal });
   if (schemas.isErr()) return err({ ...schemas.error, name: manifest.name });
 
   // Compile the JSON Schemas BEFORE any filesystem / DB write. Without this,
@@ -326,16 +385,15 @@ export async function prepareRegister(
       lockfile,
       files:
         testBody === null ? null : await testFiles(repo, sha, { name, body, testBody, lockfile }),
-      atMain: sha === mainSha,
+      atMain: tip.atMain,
     },
-    { testRunner: cpython.value.testRunner, signal },
+    { testRunner: cpython.value.testRunner, grant, signal },
   );
   if (tests.isErr()) return err(testsRejection(tests.error));
 
   return ok({
-    manifest,
-    body,
-    classifierLog: { ...classifierLog, ...cpython.value.record, tests: tests.value },
+    record: cpython.value.record,
+    tests: tests.value,
     lockfile,
     schemas: schemas.value,
   });
@@ -373,6 +431,14 @@ async function testFiles(
     [SKILL_TEST_FILE]: skill.testBody,
     ...(skill.lockfile !== null && { "requirements.lock": skill.lockfile.contents }),
   };
+}
+
+/** The proxy that could not serve the checks: pausing, since nothing is wrong with the tip. */
+function egressRejection(why: EgressUnavailable): Paused {
+  return paused(
+    "registrar_unavailable",
+    `registrar_unavailable: index: ${describeEgressUnavailable(why)}; retry the register`,
+  );
 }
 
 /** A body-check rejection: one string per gate finding, or the parser's pause. */
@@ -462,6 +528,7 @@ async function resolveSchemas(
     manifest: SkillManifest;
     body: string;
     lockfile: LockfileSnapshot | null;
+    grant: RegisterGrant;
     signal: AbortSignal | undefined;
   },
 ): Promise<Result<SkillSchemas, Refused | Paused>> {
@@ -475,7 +542,12 @@ async function resolveSchemas(
         return schemas(null);
       }
       const imported = await importer.importSchemas(
-        { body: args.body, lockfile: args.lockfile, resources: manifest.resources },
+        {
+          body: args.body,
+          lockfile: args.lockfile,
+          resources: manifest.resources,
+          grant: args.grant,
+        },
         args.signal,
       );
       if (imported.isErr()) return err(schemaImportRejection(imported.error));
