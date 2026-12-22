@@ -62,10 +62,24 @@ describe("readStalledWorkflows", () => {
     expect(connection.workflowService.listWorkflowExecutions).not.toHaveBeenCalled();
   });
 
-  it.each([false, null])(
-    "is unsupported, whatever the count, when the capability is %s",
-    async (reportsProblems) => {
-      const connection = connectionTo({ reportsProblems, stalled: 0 });
+  it("reports the count without a sample when only the listing fails", async () => {
+    const connection = connectionTo({ reportsProblems: true, stalled: 1 });
+    connection.workflowService.listWorkflowExecutions.mockRejectedValue(new Error("unavailable"));
+    expect(await readStalledWorkflows({ connection, namespace: "cogmo" }, 10_000)).toEqual({
+      kind: "reported",
+      count: 1,
+      sample: null,
+    });
+  });
+
+  it.each([
+    { reportsProblems: false, stalled: 0 },
+    { reportsProblems: null, stalled: 0 },
+    { reportsProblems: false, stalled: 2 },
+  ])(
+    "is unsupported when the capability is $reportsProblems and the count $stalled",
+    async (server) => {
+      const connection = connectionTo(server);
       expect(await readStalledWorkflows({ connection, namespace: "cogmo" }, 10_000)).toEqual({
         kind: "unsupported",
       });

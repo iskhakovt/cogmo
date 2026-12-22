@@ -360,7 +360,7 @@ One entry, `workflows:stalled` / `temporal`, for the workflow-task failures of [
 
 1. The namespace's `reportedProblemsSearchAttribute` capability. Servers before 1.30 have neither it nor the attribute, and a threshold of 0 turns both off; a count would then fail, or succeed with 0 whatever stalls.
 2. The count of `ExecutionStatus = "Running" AND TemporalReportedProblems IN ("category=WorkflowTaskFailed", "category=WorkflowTaskTimedOut")`. A workflow terminated while failing keeps the attribute, hence the status.
-3. When it isn't 0, up to three of those workflows' types and ids.
+3. When it isn't 0, up to three of those workflows' types and ids. If this request fails, the entry still warns and its log line says `sample=unread`.
 
 The read covers the whole namespace, which is one deployment's. It doesn't filter by task queue: that would miss a workflow left on a queue the deployment used before.
 

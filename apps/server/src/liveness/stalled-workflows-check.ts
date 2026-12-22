@@ -23,7 +23,8 @@ export type StalledWorkflows =
       readonly kind: "reported";
       readonly count: number;
       /** A few of them, for the verdict's log line. */
-      readonly sample: ReadonlyArray<StalledWorkflow>;
+      /** Null when the workflows were counted but could not be listed. */
+      readonly sample: ReadonlyArray<StalledWorkflow> | null;
     }
   /** The server doesn't report failing workflow tasks, so a count would be 0 whatever stalls. */
   | { readonly kind: "unsupported" };
@@ -65,7 +66,9 @@ function stalledReading(last: StalledWorkflows): CheckReading {
       observedValue: null,
       detail: [
         `count=${count}`,
-        ...sample.map(({ workflowId, workflowType }) => `${workflowType}=${workflowId}`),
+        ...(sample?.map(({ workflowId, workflowType }) => `${workflowType}=${workflowId}`) ?? [
+          "sample=unread",
+        ]),
       ].join(" "),
     }))
     .exhaustive();

@@ -2,7 +2,7 @@
 
 import { defineSignal, setHandler } from "@temporalio/workflow";
 
-export const fixSignal = defineSignal("fix");
+const fixSignal = defineSignal("fix");
 
 export async function stalledTestWorkflow(): Promise<void> {
   let fixed = false;

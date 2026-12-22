@@ -49,7 +49,8 @@ const SAMPLE_SIZE = 3;
 /**
  * Read the stalled workflows. The requests share a deadline `deadlineMs` from
  * the call; the SDK's own retries of a refused connection can end a few seconds
- * past it. A failed request rejects. `unsupported` when the namespace doesn't
+ * past it. A failed request rejects, except the one for the names: a confirmed
+ * stall is reported without them. `unsupported` when the namespace doesn't
  * report the attribute: with its threshold set to 0 a count succeeds with 0.
  */
 export async function readStalledWorkflows(
@@ -68,18 +69,16 @@ export async function readStalledWorkflows(
     });
     const count = counted.count.toNumber();
     if (count === 0) return { kind: "reported", count, sample: [] };
-    const { executions } = await workflowService.listWorkflowExecutions({
-      namespace,
-      query: STALLED_QUERY,
-      pageSize: SAMPLE_SIZE,
-    });
-    return {
-      kind: "reported",
-      count,
-      sample: executions.map(({ execution, type }) => ({
-        workflowId: execution?.workflowId ?? "unknown",
-        workflowType: type?.name ?? "unknown",
-      })),
-    };
+    const sample = await workflowService
+      .listWorkflowExecutions({ namespace, query: STALLED_QUERY, pageSize: SAMPLE_SIZE })
+      .then(
+        ({ executions }) =>
+          executions.map(({ execution, type }) => ({
+            workflowId: execution?.workflowId ?? "unknown",
+            workflowType: type?.name ?? "unknown",
+          })),
+        () => null,
+      );
+    return { kind: "reported", count, sample };
   });
 }

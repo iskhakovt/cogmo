@@ -56,6 +56,14 @@ describe("stalledWorkflowsCheck", () => {
     expect(await readingOver(NONE)).toEqual({ status: "pass", observedValue: null });
   });
 
+  it("warns wedged without names when the stalled workflows could not be listed", async () => {
+    expect(await readingOver({ kind: "reported", count: 2, sample: null })).toMatchObject({
+      status: "warn",
+      reason: "wedged",
+      detail: "count=2 sample=unread",
+    });
+  });
+
   it("warns wedged on the first read that finds one, naming the sample in the detail only", async () => {
     expect(
       await readingOver({
