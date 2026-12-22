@@ -923,7 +923,7 @@ Every way an attempt's coding task ends maps to one outcome for the draft:
 | Outcome | The task |
 |-|-|
 | the attempt's tip goes to verify | `pr_open` |
-| spend a round, the failure as a finding | `failed`: `cli_exit_error`, `no_plan_produced`, `branch_conflict`, `verify_failed` and `verify_timed_out`, which a task reaches only after its fix passes ([coding-delegation.md → Tests without credentials](coding-delegation.md#tests-without-credentials-proposed)), `pr_validation_failed`, `unexpected_error`, `unknown`; `presubmit_refused`, whose detail is register's findings |
+| spend a round, the failure as a finding | `failed`: `cli_exit_error`, `no_plan_produced`, `branch_conflict`, `verify_failed`, `verify_timed_out` and `install_failed`, which a task reaches only after its fix passes ([coding-delegation.md → Tests without credentials](coding-delegation.md#tests-without-credentials-proposed)), `pr_validation_failed`, `unexpected_error`, `unknown`; `presubmit_refused`, whose detail is register's findings |
 | new attempt in the same round | `failed`: `run_terminated`, `cutover_abandoned`, `start_emit_failed`, `push_failed`, `pr_open_failed`; `presubmit_stale_base`, since the new attempt's start merges `main`; the fourth such attempt in one round parks at `stage_unavailable` (`retries_exhausted`) instead |
 | park at `blocked: stage_unavailable` (`credentials`) | `failed`: `auth_failed`, `claude_auth_failed`, `pr_auth_failed`, `credentials_unavailable`, `sandbox_not_released` |
 | abandon (`user_abandoned`) | `cancelled`, by anything but the draft's own Abandon, which has already ended the draft |
