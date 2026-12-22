@@ -1,11 +1,11 @@
 /**
  * What a turn activity's provider calls fail with, as a kind the workflow
  * pauses or fails on (design/turn-workflow.md → Activities). A recorder wraps
- * the calls: it records each failure as its kind and HTTP status and
- * whether it was the turn's first count of its view, and the call rethrows a plain error naming only the
- * kind and status, so a catch that swallows it, or a line that logs it,
- * carries nothing the provider said. The use case reads the record and
- * returns it as a value, once.
+ * the calls: it records each failure as its kind and HTTP status and whether
+ * it was the turn's first count of its view, and the call rethrows a plain
+ * error naming only the kind and status, so a catch that swallows it, or a
+ * line that logs it, carries nothing the provider said. The use case reads the
+ * record and returns it as a value, once.
  */
 
 import { extractStatus, isRetriableProviderError } from "../../llm/fallback.js";

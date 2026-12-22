@@ -8,6 +8,7 @@
 
 import type { Logger } from "pino";
 import { match } from "ts-pattern";
+import { withoutTrailingContinuation } from "../agent/handle-message/replay-turn-ending.js";
 import {
   closeIteration,
   decideIteration,
@@ -115,7 +116,7 @@ export async function runTurnLoop(params: TurnLoopParams): Promise<TurnLoopResul
       .with({ kind: "degraded" }, ({ reason, subtype }) => ({
         ...base,
         text: "",
-        newMessages: withoutTrailingContinuation(appended()),
+        newMessages: [...withoutTrailingContinuation(appended())],
         degraded: { reason, subtype },
       }))
       .exhaustive();
@@ -249,14 +250,4 @@ async function runCalls(
 
 function errorResult(toolUseId: string, message: string): ToolResultBlock {
   return { type: "tool_result", toolUseId, content: `Error: ${message}`, isError: true };
-}
-
-/** `messages` without a trailing continuation prompt: no kept reply answers it. */
-function withoutTrailingContinuation(messages: Message[]): Message[] {
-  const last = messages.at(-1);
-  const continuation =
-    last?.role === "user" &&
-    Array.isArray(last.content) &&
-    last.content.some((b) => b.type === "text" && b.harness === "continuation");
-  return continuation ? messages.slice(0, -1) : messages;
 }

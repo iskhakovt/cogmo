@@ -198,7 +198,7 @@ describe("CodingStreamingRegistry", () => {
     });
 
     it("drops a publish after the stream ended instead of re-creating the task", async () => {
-      // A retried step body publishes again after the stream has ended.
+      // A retried activity publishes again after the stream has ended.
       const h = harness();
       const seen = collect(h.reg, "t1");
       const execute = h.reg.executeStream("t1");

@@ -2,7 +2,7 @@
  * Shared harness for the live evals (design/testing.md → Live Tests). A turn
  * runs through the production prompt (`DefaultPromptSource` with the built-in
  * service guidance and the seeded default profile), the built-in tool
- * definitions and `runStreamingAgentLoop`, on the seeded profile's model.
+ * definitions and `runTurnLoop`, on the seeded profile's model.
  * Steering rules come from the caller; each user message leads with a turn
  * context carrying the time and a text reply modality, with no recalled
  * memories; the per-turn image, sub-agent, skill and MCP tools are left out.

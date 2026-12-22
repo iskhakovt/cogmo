@@ -106,9 +106,9 @@ export interface RepairBudgets {
 }
 
 /**
- * Per-subtype repair budget starting values. Tracked per turn. Per-subtype rather than shared because the
- * subtypes have genuinely different failure dynamics — exhausting one
- * shouldn't lock out the other.
+ * Per-subtype repair budget starting values. Tracked per turn. Per-subtype
+ * rather than shared because the subtypes have genuinely different failure
+ * dynamics — exhausting one shouldn't lock out the other.
  *
  *  - `empty_end_turn: 1` — Anthropic's documented recovery is a single
  *    continuation nudge.

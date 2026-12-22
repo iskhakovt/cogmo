@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
+import type { ToolUseBlock } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import type { McpRegistry } from "../../mcp/registry.js";
 import { expectDefined } from "../../test/assertions.js";
@@ -109,23 +110,29 @@ async function awaitingCallTo(
   const prep = await turnPreparation(tx, { tools: registry });
   await offerEveryTool(db, prep);
   const { turnId } = await preparedTurn(db, tx, prep, "question");
+  await awaitCalls(turnId, 1, [{ type: "tool_use", id: "toolu_1", name: tool.name, input }]);
+  return { prep, turnId, deps: prep.deps satisfies ToolCallDeps };
+}
+
+/** `turnId`'s `iteration`, awaiting `calls`. */
+async function awaitCalls(turnId: string, iteration: number, calls: ToolUseBlock[]) {
   await tx(async (trx) => {
-    await store.claimIteration(trx, { turnId, iteration: 1, lease: 11 });
+    await store.claimIteration(trx, { turnId, iteration, lease: 11 });
     await store.recordIterationOutcome(trx, {
       turnId,
-      iteration: 1,
+      iteration,
       lease: 11,
       verdict: {
         status: "awaiting_tools",
         intercepted: [],
         outcome: {
           kind: "drained",
-          content: [{ type: "tool_use", id: "toolu_1", name: tool.name, input }],
+          content: calls,
           stopReason: "tool_use",
           model: "mock-model",
           usage: { inputTokens: 10, outputTokens: 5 },
           repaired: null,
-          emitted: { text: "", toolUseIds: ["toolu_1"] },
+          emitted: { text: "", toolUseIds: calls.map(({ id }) => id) },
           head: { length: 1, digest: "0".repeat(64) },
           verdict: { kind: "ok" },
           syntheticMessages: [],
@@ -133,7 +140,6 @@ async function awaitingCallTo(
       },
     });
   });
-  return { prep, turnId, deps: prep.deps satisfies ToolCallDeps };
 }
 
 function call(deps: ToolCallDeps, turnId: string, lease: number) {
@@ -228,6 +234,61 @@ describe("toolCall", () => {
       lease: 11,
       outcome: { kind: "ok", content: "done" },
     });
+  });
+
+  it("keys identical calls by their iteration and position", async () => {
+    const keys: Array<string | undefined> = [];
+    const write = defineTool({
+      retry: "safe",
+      requires: "any_turn",
+      name: "write",
+      description: "writes",
+      schema: z.object({ q: z.string() }),
+      handler: async (_input, _service, ctx) => {
+        keys.push(ctx?.idempotencyKey);
+        return ok("done");
+      },
+    });
+    const { turnId, deps } = await awaitingCallTo(write, { q: "first" });
+    const same = (id: string): ToolUseBlock => ({
+      type: "tool_use",
+      id,
+      name: "write",
+      input: { q: "a" },
+    });
+    const runAt = (iteration: number, position: number) =>
+      toolCall(deps, {
+        turnId,
+        iteration,
+        position,
+        lease: 11,
+        signal: new AbortController().signal,
+      });
+    const complete = (iteration: number) =>
+      tx((trx) =>
+        store.completeIteration(trx, {
+          turnId,
+          iteration,
+          lease: 11,
+          close: { status: "completed" },
+          notStartedContent: "not started",
+        }),
+      );
+    await complete(1);
+    await awaitCalls(turnId, 2, [same("toolu_2"), same("toolu_3")]);
+    await runAt(2, 0);
+    await runAt(2, 1);
+    await complete(2);
+    await awaitCalls(turnId, 3, [same("toolu_4")]);
+    await runAt(3, 0);
+
+    const slots = keys.map((key) => key?.split(":").slice(-3));
+    const digest = slots[0]?.[2];
+    expect(slots).toEqual([
+      ["i2", "p0", digest],
+      ["i2", "p1", digest],
+      ["i3", "p0", digest],
+    ]);
   });
 
   it("returns how a settled call settled on a retry, running nothing", async () => {

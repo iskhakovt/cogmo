@@ -245,7 +245,6 @@ describe("the turn loop", () => {
     ]);
     expect(result.text).toBe("Here it is.");
     expect(result.iterations).toBe(3);
-    // The unknown call runs no handler, so it plans no step.
   });
 
   // A tool call at the end of a capped turn is the block the cap cut off:

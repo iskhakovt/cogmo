@@ -154,8 +154,8 @@ export interface ScheduledTaskStore {
    * row will re-fire on the next tick.
    *
    * This method does NOT need to be deterministic across calls: its
-   * return value is the ticker's activity result, which Temporal records, so the workflow never re-reads it.
-   * `now` is just the timestamp the caller snapshots once and passes in
+   * return value is the ticker's activity result, which Temporal records, so
+   * the workflow never re-reads it. `now` is just the timestamp the caller snapshots once and passes in
    * so the SQL predicate is explicit, not a determinism mechanism.
    */
   lockDueScheduledTasks(

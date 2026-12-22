@@ -23,7 +23,7 @@ export interface CheckTurnHeadArgs {
   transcript: TurnTranscript;
   /** The turn's rendered view: its rows as sent, when its cutoff is the epoch's. */
   view: TurnView;
-  /** The conversation's epoch, as `load-system-prompt` returned it; null before its first. */
+  /** The conversation's epoch, as `loadSystemPrompt` returned it; null before its first. */
   snapshot: EpochSnapshot | null;
   /** The frozen tool definitions every request of the turn sends. */
   toolDefs: ReadonlyArray<ToolDefinition>;

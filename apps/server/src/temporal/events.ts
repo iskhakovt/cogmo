@@ -122,9 +122,8 @@ export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
 /**
  * Fires after each Fail that writes `cooldown_state` (initial arm or
  * doubled-on-half-open-failure), with id `cooldown-entered-<writeKey>`
- * (`cooldownEnteredEventId`). Subscribers: evolution
- * failure-reflector, future alerting / metrics sinks. Pairs with
- * `conversation/cooldown/cleared`.
+ * (`cooldownEnteredEventId`). Pairs with `conversation/cooldown/cleared`. No
+ * function consumes either.
  *
  * See `design/agent-resilience.md` → Telemetry.
  */
@@ -547,7 +546,7 @@ export function buildCodingTaskPresubmitRefusedEvent(data: { taskId: string; fix
 
 /**
  * Coding delegation — the verify suite's verdict, owed with `runVerify`'s
- * write on either verdict. Observability only.
+ * write on either verdict. No function consumes it.
  */
 export const codingTaskVerifyComplete = eventType("coding/task/verify-complete", {
   schema: z.object({
@@ -573,8 +572,8 @@ export function buildCodingTaskVerifyCompleteEvent(
 
 /**
  * Coding delegation — the verified branch is pushed and the task reads
- * `pushed`, owed with that transition. `branchSha` is the pushed tip.
- * Observability only.
+ * `pushed`, owed with that transition. `branchSha` is the pushed tip. No
+ * function consumes it.
  */
 export const codingTaskPushed = eventType("coding/task/pushed", {
   schema: z.object({

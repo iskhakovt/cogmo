@@ -308,7 +308,7 @@ describe("conversations.setProfile", () => {
       expect(clearedCalls).toHaveLength(1);
       expect(clearedCalls[0]?.[0]).toMatchObject({
         name: "conversation/cooldown/cleared",
-        // Bus-dedup id keyed on (conversationId, lastErroredAt).
+        // Event id keyed on (conversationId, lastErroredAt).
         id: "cooldown-cleared-c1-2026-05-19T11:00:00.000Z",
         data: {
           conversationId: "c1",
