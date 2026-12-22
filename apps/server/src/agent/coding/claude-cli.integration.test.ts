@@ -466,36 +466,39 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
       }
       const workspace = plantWorkspace();
       const taskId = "019e5000-0000-7000-8000-000000000003";
-      const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
       try {
-        const base = makeTask(taskId);
-        // The CLI names a plan file at random, so a recorded write to one can't replay.
-        const task = {
-          ...base,
-          goal: `${base.goal} Give the plan only in your reply; don't write a plan file.`,
-        };
-        const planned = await collect(
-          new ClaudeCodeBackend({ model: "claude-sonnet-5-5" }).plan({
-            task,
-            repo,
-            container: session,
-          }),
-        );
-        const started = planned.find((e) => e.kind === "session_started");
-        assertKind(started, "session_started");
-        expect(planned.some((e) => e.kind === "plan_ready")).toBe(true);
-        expect(planned.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
+        const { sandbox, session } = await sandboxResolvingModel(taskId, workspace);
+        try {
+          const base = makeTask(taskId);
+          // The CLI names a plan file at random, so a recorded write to one can't replay.
+          const task = {
+            ...base,
+            goal: `${base.goal} Give the plan only in your reply; don't write a plan file.`,
+          };
+          const planned = await collect(
+            new ClaudeCodeBackend({ model: "claude-sonnet-5-5" }).plan({
+              task,
+              repo,
+              container: session,
+            }),
+          );
+          const started = planned.find((e) => e.kind === "session_started");
+          assertKind(started, "session_started");
+          expect(planned.some((e) => e.kind === "plan_ready")).toBe(true);
+          expect(planned.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
 
-        const executed = await collect(
-          new ClaudeCodeBackend({ model: "opus" }).execute(
-            { task: { ...task, sessionId: started.sessionId }, repo, container: session },
-            started.sessionId,
-          ),
-        );
-        expect(executed.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
-        expect(readFileSync(join(workspace, "greet.ts"), "utf8")).toContain("/**");
+          const executed = await collect(
+            new ClaudeCodeBackend({ model: "opus" }).execute(
+              { task: { ...task, sessionId: started.sessionId }, repo, container: session },
+              started.sessionId,
+            ),
+          );
+          expect(executed.at(-1)).toMatchObject({ kind: "complete", exitCode: 0, isError: false });
+          expect(readFileSync(join(workspace, "greet.ts"), "utf8")).toContain("/**");
+        } finally {
+          await sandbox.deleteByTaskId(taskId);
+        }
       } finally {
-        await sandbox.deleteByTaskId(taskId);
         rmSync(workspace, { recursive: true, force: true });
       }
     },
