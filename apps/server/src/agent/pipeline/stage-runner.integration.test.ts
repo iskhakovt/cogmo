@@ -53,7 +53,7 @@ import { createIsolatedUser } from "../../test/isolated-user.js";
 import { channelSessions, channels, replyDeliveries } from "../../transport/store/schema.js";
 import { turnControlUpdate } from "../handle-message/turn-control.js";
 import { turnIterations, turnToolResults } from "../store/schema/turns.js";
-import { pendingMemories, profiles, turns } from "../store/schema.js";
+import { conversations, pendingMemories, profiles, turns } from "../store/schema.js";
 import { failTurn } from "../turn/fail-turn.js";
 import { createTurnReconcileActivities } from "../turn/reconcile/create-turn-reconcile-activities.js";
 import { RECONCILE_GRACE_MS, temporalOwnerWorkflows } from "../turn/reconcile/owner-workflows.js";
@@ -556,10 +556,11 @@ describe("a stage's job", { timeout: 60_000 }, () => {
       .where(eq(turnToolResults.turnId, turn.id));
     expect(tools).toMatchObject([{ status: "settled", lease: 1, outcome: { kind: "ok" } }]);
     const retained = await db
-      .select()
+      .select({ content: pendingMemories.content })
       .from(pendingMemories)
-      .where(eq(pendingMemories.userId, userId));
-    expect(retained).toMatchObject([{ content: TOOL_CONTENT }]);
+      .innerJoin(conversations, eq(conversations.profileId, pendingMemories.profileId))
+      .where(eq(conversations.id, run.conversationId));
+    expect(retained).toEqual([{ content: TOOL_CONTENT }]);
     await recordContentFree("pipeline-stage-agentic", job);
 
     const next = jobId(buildPipelineStageDueEvent(cursorOf(run, 1)).id);
