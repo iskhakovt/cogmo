@@ -748,7 +748,7 @@ Going back is the restore above, with the previous release's configuration, and 
 Use this when Temporal's databases are lost or damaged. After restoring Cogmo's own database, start from [the next section](#restoring-cogmos-database).
 
 1. Stop every `serve`, and anything that would restart it.
-2. Give Temporal an empty start: stop it, delete its data, and set up the databases, server and namespace again, the way your deployment creates them, whether by hand ([Temporal](#temporal)) or by the server's own start script. If other applications share a healthy Temporal, delete only Cogmo's namespace (`temporal operator namespace delete --yes`) and create it again.
+2. Give Temporal an empty start: stop it, delete its data, and set up the databases, server and namespace again, the way your deployment creates them, whether by hand ([Temporal](#temporal)) or by the server's own start script. If other applications share a healthy Temporal, delete only Cogmo's namespace, naming it, since the CLI's default is another one: `temporal operator namespace delete --namespace <TEMPORAL_NAMESPACE>`, with `--yes` only where there is no terminal to confirm in. Then create it again.
 3. With Temporal running, run `cogmo temporal rebuild`. It checks that the namespace is new and empty, records the rebuild, and prints how much will be re-armed. If it says the namespace doesn't exist, wait a few seconds and run it again.
 4. Start `serve`. It re-arms before it takes messages. Without step 3 it refuses to start on a new namespace.
 5. Confirm: the log has `cutover re-arm done` and `temporal worker running`, and a message is answered.
@@ -770,7 +770,7 @@ Expect some repeats: an answer or pipeline stage that was in progress starts aga
    - **GitHub, Claude Code, fal, voice and search keys:** `cogmo setup`.
    - **Skills:** `cogmo skills list` shows which are enabled; `cogmo skills deregister <name>` switches one off.
    - **MCP servers:** `UPDATE mcp_servers SET enabled = false WHERE name = '<name>';`.
-   - **Scheduled tasks:** `SELECT id, cron, next_run_at, prompt FROM scheduled_tasks WHERE enabled;`, then `UPDATE scheduled_tasks SET enabled = false WHERE id = '<id>';`. An overdue one runs as soon as `serve` starts.
+   - **Scheduled tasks:** `SELECT id, cron, next_run_at, prompt FROM scheduled_tasks WHERE enabled;`, then `UPDATE scheduled_tasks SET enabled = false WHERE id = '<id>';`. An overdue one runs as soon as `serve` starts. Disabling a task doesn't cancel a run the backup already owed, a one-off's included: `cogmo schedules fires list` shows those, and `cogmo schedules fires discard <id>` cancels one.
 6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
 7. Have each Direct client poll replies from position 0, and ignore approval buttons on messages sent after the backup and before the restore.
 
