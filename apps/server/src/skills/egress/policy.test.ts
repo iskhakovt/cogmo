@@ -38,7 +38,6 @@ describe("decideEgress", () => {
       subject,
       target: { method: "GET", origin: "https://api.test:8443", path: "/a/b" },
       url: "https://api.test:8443/a/b?token=x",
-      host: "api.test",
     });
   });
 
@@ -56,10 +55,9 @@ describe("decideEgress", () => {
         destinationHost: "api.TEST.",
         headers: [["host", "Api.test:443"]],
       }),
-    ).toMatchObject({ kind: "forward", url: "https://api.test/", host: "api.test" });
+    ).toMatchObject({ kind: "forward", url: "https://api.test/" });
     expect(decide({ url: "https://bücher.test/" })).toMatchObject({
       kind: "forward",
-      host: "xn--bcher-kva.test",
     });
   });
 

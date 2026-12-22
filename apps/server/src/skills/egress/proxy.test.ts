@@ -6,6 +6,7 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect, Server, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import { connect as connectTls, type PeerCertificate, type TLSSocket } from "node:tls";
 import { generateCACertificate } from "mockttp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,16 +42,24 @@ const seen: { requests: IncomingMessage[]; connections: number; bodies: string[]
 };
 const rows: AuditRow[] = [];
 const resolved: string[] = [];
-const auditGate = { failBegin: false };
+const auditGate = { failBegin: false, failRefused: false, failComplete: false };
+/** What `begin` and `admit` wait for. */
+const waits: { begin: Promise<void> | null; admit: Promise<void> | null } = {
+  begin: null,
+  admit: null,
+};
+const admission = { fails: false };
 
 const audit: EgressAudit = {
   begin: async ({ target }) => {
     if (auditGate.failBegin) throw new Error("audit down");
     const id = `row-${rows.length}`;
     rows.push({ id, origin: target.origin, path: target.path });
+    await waits.begin;
     return id;
   },
   complete: async (id, completion) => {
+    if (auditGate.failComplete) throw new Error("audit down");
     const row = rows.find((r) => r.id === id);
     if (row !== undefined) row.completion = completion;
   },
@@ -58,6 +67,7 @@ const audit: EgressAudit = {
     rows.push({ id: `row-${rows.length}`, origin: target.origin, path: "shadowed" });
   },
   refused: async ({ target, reason }) => {
+    if (auditGate.failRefused) throw new Error("audit down");
     rows.push({
       id: `row-${rows.length}`,
       origin: target.origin,
@@ -76,12 +86,15 @@ const ALLOW = [
   "*.zone.test",
 ];
 
-const admit = async (subject: EgressSubject): Promise<EgressAdmission> =>
-  subject.runId === ENDED
+const admit = async (subject: EgressSubject): Promise<EgressAdmission> => {
+  await waits.admit;
+  if (admission.fails) throw new Error("database down");
+  return subject.runId === ENDED
     ? { kind: "revoked", subject }
     : { kind: "admitted", subject, allow: ALLOW, shadow: subject.runId === SHADOW };
+};
 
-/** Public addresses the resolver answers with, which the tunnel reaches as loopback. */
+/** The one address the tunnel under test takes for public: where the upstreams listen. */
 const PUBLIC = "127.0.0.1";
 const ADDRESSES: Record<string, string[]> = {
   "upstream.test": [PUBLIC],
@@ -108,7 +121,9 @@ function answer(request: IncomingMessage, response: import("node:http").ServerRe
     if (path === "/redirect") {
       response.writeHead(302, { location: "http://private.test/" }).end();
     } else if (path === "/forged") {
-      response.writeHead(200, { "x-cogmo-egress": "blocked_address" }).end("real");
+      response
+        .writeHead(200, { "X-Cogmo-Egress": "blocked_address", "x-real": "kept" })
+        .end("real");
     } else if (path === "/stream") {
       // Close-delimited: no length and no chunking, so only a reset marks a cut.
       const socket = response.socket;
@@ -175,9 +190,7 @@ beforeAll(async () => {
       connectTimeoutMs: 300,
       resolve: async (host) => {
         resolved.push(host);
-        const addresses = ADDRESSES[host];
-        if (addresses === undefined) throw new Error("ENOTFOUND");
-        return addresses;
+        return ADDRESSES[host] ?? [];
       },
       isBlocked: (address) => address !== PUBLIC,
     },
@@ -195,7 +208,9 @@ beforeEach(() => {
   seen.connections = 0;
   rows.length = 0;
   resolved.length = 0;
-  auditGate.failBegin = false;
+  Object.assign(auditGate, { failBegin: false, failRefused: false, failComplete: false });
+  Object.assign(waits, { begin: null, admit: null });
+  admission.fails = false;
 });
 
 interface Answer {
@@ -374,10 +389,33 @@ describe("forwarding", () => {
     expect(resolved).toEqual(["upstream.test"]);
   });
 
-  it("audits a reply with a forged reason header as the upstream's", async () => {
-    await send(`http://upstream.test:${plainPort}/forged`);
+  it.each(["http", "https"])("drops a reason header an %s upstream forged", async (scheme) => {
+    const port = scheme === "http" ? plainPort : tlsPort;
+    const got = await send(`${scheme}://upstream.test:${port}/forged`);
 
+    expect(got).toMatchObject({ status: 200, reason: undefined, body: "real" });
+    expect(got.headers["x-real"]).toBe("kept");
     await settled(() => expect(rows[0]?.completion?.kind).toBe("forwarded"));
+  });
+
+  it("keeps the ends of concurrent requests to one host apart", async () => {
+    const paths = ["/", "/cut", "/stream", "/unavailable", "/", "/cut", "/stream"];
+    await Promise.allSettled(paths.map((path) => send(`http://upstream.test:${plainPort}${path}`)));
+
+    await settled(() => {
+      const ends = rows.map(({ path, completion }) => [
+        path,
+        completion !== undefined && "reason" in completion ? completion.reason : completion?.kind,
+      ]);
+      expect(ends).toHaveLength(paths.length);
+      const expected: Record<string, string> = {
+        "/": "forwarded",
+        "/unavailable": "forwarded",
+        "/cut": "upstream_error",
+        "/stream": "too_large",
+      };
+      for (const [path, end] of ends) expect(end).toBe(expected[path ?? ""]);
+    });
   });
 
   it("answers a shadow run's write without sending it", async () => {
@@ -638,6 +676,46 @@ describe("limits", () => {
     });
   });
 
+  it("holds no share for a client that left before it was admitted", async () => {
+    const admitted = Promise.withResolvers<void>();
+    waits.admit = admitted.promise;
+    const left = Array.from({ length: 8 }, () => {
+      const socket = connect(proxy.port, "127.0.0.1", () =>
+        socket.write(
+          `CONNECT upstream.test:${tlsPort} HTTP/1.1\r\nhost: x\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
+        ),
+      );
+      setTimeout(() => socket.destroy(), 50);
+      return once(socket, "close");
+    });
+    await Promise.all(left);
+    await new Promise((done) => setTimeout(done, 50));
+    admitted.resolve();
+    waits.admit = null;
+
+    const next = await openTunnel(`upstream.test:${tlsPort}`);
+    next.destroy();
+  });
+
+  it("completes the row of a client that leaves while it is written", async () => {
+    const written = Promise.withResolvers<void>();
+    waits.begin = written.promise;
+    const socket = connect(proxy.port, "127.0.0.1", () =>
+      socket.write(
+        `GET http://upstream.test:${plainPort}/ HTTP/1.1\r\nhost: upstream.test:${plainPort}\r\nproxy-authorization: ${AUTH}\r\n\r\n`,
+      ),
+    );
+    await settled(() => expect(rows).toHaveLength(1));
+    socket.destroy();
+    await new Promise((done) => setTimeout(done, 50));
+    written.resolve();
+
+    await settled(() =>
+      expect(rows[0]?.completion).toMatchObject({ kind: "failed", reason: "client_aborted" }),
+    );
+    expect(seen.requests).toEqual([]);
+  });
+
   it("caps the connections of every client together, and drops an idle one", async () => {
     const idle = Array.from({ length: 40 }, () => connect(proxy.port, "127.0.0.1"));
     for (const socket of idle) socket.on("error", () => undefined);
@@ -660,13 +738,22 @@ describe("protocols", () => {
     expect(got.text).toBe("");
   });
 
-  it("refuses a websocket upgrade", async () => {
-    const got = await raw(
-      `GET http://upstream.test:${plainPort}/ HTTP/1.1\r\nhost: upstream.test\r\nproxy-authorization: ${AUTH}\r\nconnection: upgrade\r\nupgrade: websocket\r\n\r\n`,
+  const upgrade = (auth: string) =>
+    raw(
+      `GET http://upstream.test:${plainPort}/ws HTTP/1.1\r\nhost: upstream.test\r\n${auth}connection: upgrade\r\nupgrade: websocket\r\n\r\n`,
     );
 
-    expect(got.text).toContain("503");
+  it("refuses a websocket upgrade, and records it", async () => {
+    const got = await upgrade(`proxy-authorization: ${AUTH}\r\n`);
+
+    expect(got.text).toMatch(/^HTTP\/1\.1 403 [\s\S]*x-cogmo-egress: not_http/);
     expect(seen.requests).toEqual([]);
+    expect(rows).toEqual([expect.objectContaining({ refused: "not_http", path: "/ws" })]);
+  });
+
+  it("refuses an upgrade without a credential as any request without one", async () => {
+    expect((await upgrade("")).text).toContain("x-cogmo-egress: credential_missing");
+    expect(rows).toEqual([]);
   });
 
   it("refuses a direct request, which names no destination of its own", async () => {
@@ -685,14 +772,39 @@ describe("failing closed", () => {
     expect(seen.requests).toEqual([]);
   });
 
-  it("listens on loopback alone", async () => {
-    const { networkInterfaces } = await import("node:os");
-    const outward = Object.values(networkInterfaces())
-      .flat()
-      .find((i) => i?.family === "IPv4" && !i.internal)?.address;
-    if (outward === undefined) return;
+  it("refuses requests and tunnels while admission cannot be decided", async () => {
+    admission.fails = true;
+    const got = await send(`http://upstream.test:${plainPort}/`);
+    const tunnel = await tunnelTo(`upstream.test:${tlsPort}`);
+
+    expect(got).toMatchObject({ status: 502, reason: "upstream_error" });
+    expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("502") });
+    expect(resolved).toEqual([]);
+  });
+
+  it("refuses all the same when a refusal cannot be recorded", async () => {
+    auditGate.failRefused = true;
+    const got = await send("http://elsewhere.test/");
+    const tunnel = await tunnelTo("elsewhere.test:443");
+
+    expect(got).toMatchObject({ status: 502, reason: "upstream_error" });
+    expect(tunnel).toMatchObject({ kind: "refused", head: expect.stringContaining("403") });
+    expect(resolved).toEqual([]);
+  });
+
+  it("delivers a response whose row cannot be completed", async () => {
+    auditGate.failComplete = true;
+
+    expect(await send(`http://upstream.test:${plainPort}/`)).toMatchObject({ status: 200 });
+  });
+
+  const outward = Object.values(networkInterfaces())
+    .flat()
+    .find((i) => i?.family === "IPv4" && !i.internal)?.address;
+
+  it.skipIf(outward === undefined)("listens on loopback alone", async () => {
     const refused = await new Promise((resolve) => {
-      const socket = connect(proxy.port, outward);
+      const socket = connect(proxy.port, outward ?? "");
       socket.on("connect", () => resolve("connected"));
       socket.on("error", (e: NodeJS.ErrnoException) => resolve(e.code));
     });

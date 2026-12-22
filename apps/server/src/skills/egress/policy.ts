@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import { isWriteRequest } from "../ast-rules.js";
 import { hostAllowed, parseHttpUrl } from "../http-destination.js";
 import type { EgressSubject } from "./credential.js";
@@ -58,7 +58,6 @@ export type EgressDecision =
       target: EgressTarget;
       /** The URL that was checked, which is the one to send. */
       url: string;
-      host: string;
     };
 
 /** One host, one spelling: lower case, no trailing dot, no IPv6 brackets. */
@@ -83,12 +82,17 @@ export function decideEgress(
   return match(admission)
     .returnType<EgressDecision>()
     .with({ kind: "missing" }, () => ({ kind: "refuse", reason: "credential_missing" }))
-    .with({ kind: P.union("revoked", "admitted") }, (known) => {
+    .with({ kind: "revoked" }, ({ subject }) => ({
+      kind: "refuse",
+      reason: "credential_revoked",
+      subject,
+      target: egressTarget(request.method, request.url),
+    }))
+    .with({ kind: "admitted" }, (known) => {
       const url = checkedUrl(request.url);
       const target = egressTarget(request.method, request.url);
       const refuse = (reason: Exclude<EgressRefusalReason, "credential_missing">) =>
         ({ kind: "refuse", reason, subject: known.subject, target }) as const;
-      if (known.kind === "revoked") return refuse("credential_revoked");
       if (url.isErr()) return refuse("not_http");
       if (overCap(request, requestCapBytes)) return refuse("too_large");
       const host = normalizeHost(url.value.hostname);
@@ -99,7 +103,7 @@ export function decideEgress(
       if (known.shadow && isWriteRequest(request.method, host, path)) {
         return { kind: "shadow", subject: known.subject, target };
       }
-      return { kind: "forward", subject: known.subject, target, url: url.value.href, host };
+      return { kind: "forward", subject: known.subject, target, url: url.value.href };
     })
     .exhaustive();
 }

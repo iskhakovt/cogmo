@@ -4,7 +4,7 @@
  * `EGRESS_REASON_HEADER`.
  */
 
-const EGRESS_REASON_HEADER = "x-cogmo-egress";
+export const EGRESS_REASON_HEADER = "x-cogmo-egress";
 
 /** Each reason with the status its reply carries. */
 export const EGRESS_REFUSAL_STATUS = {
