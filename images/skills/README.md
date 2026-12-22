@@ -14,6 +14,10 @@ Owns the supervisor + runner for container-tier skills — see `design/skills.md
 - `src/cogmo_skills_runtime/runner.py` — per-task runner. Compiles the
   skill body, runs `async def run(inputs, ctx)`, services `ctx.*`
   RPCs over its stdin/stdout, emits one `task_result`.
+- `src/cogmo_skills_runtime/bridge.py` — the egress bridge: a loopback
+  port piped to the session's egress socket, `/run/cogmo/egress.sock`.
+  The supervisor forks it where that socket is mounted; a session with
+  no supervisor runs it with `python3 -I -m cogmo_skills_runtime.bridge`.
 - `src/cogmo_skills_runtime/__main__.py` — entry point. The TS worker
   spawns this via `python3 -I -u -m cogmo_skills_runtime`.
 - `src/cogmo_skills_runtime/abi.py` — the `py<major>.<minor>` tag that

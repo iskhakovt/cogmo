@@ -34,6 +34,11 @@ Architecture (see design/skills.md "Warm pool"):
     (so `kill(0, …)` stays inside the task) with `PR_SET_NO_NEW_PRIVS`.
     Their stderr is the supervisor's: a write-only log pipe the host never
     parses for frames.
+  - Where the session's egress socket is mounted, the supervisor forks the
+    egress bridge (`bridge.py`) before the first relay, and the sweep spares
+    it. After each sweep the bridge drops the task's connections and
+    confirms. One that has exited, or doesn't confirm (stopped by the task,
+    say), makes the supervisor exit instead of sending `task_exited`.
 
 Why hand-rolled (vs `multiprocessing` / `pebble`):
 `multiprocessing.process.BaseProcess._bootstrap()` unconditionally
@@ -45,29 +50,37 @@ is hand-rolled, no production adopters). Revisit at 3.16+.
 """
 
 import asyncio
-import ctypes
 import errno
 import gc
 import json
 import os
 import re
+import select
 import selectors
 import signal
+import socket
 import sys
 import time
 import traceback
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from cogmo_ctx import RunInfo
+from cogmo_skills_runtime import bridge as egress_bridge
 from cogmo_skills_runtime.abi import python_abi_tag
+from cogmo_skills_runtime.prctl import (
+    PR_SET_CHILD_SUBREAPER,
+    PR_SET_DUMPABLE,
+    PR_SET_NO_NEW_PRIVS,
+    prctl,
+)
 from cogmo_skills_runtime.runner import _main as _run_main
 
 # Wire protocol version announced in `supervisor_ready`. The host refuses
 # a supervisor announcing any other version (`SUPERVISOR_PROTOCOL_VERSION`
 # in `src/skills/protocol.ts`), so it also marks what else the host runs
 # in this image.
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 
 DEFAULT_WALL_CLOCK_S = 60
 # Ceiling on a task's wall clock: far above any budget a manifest declares,
@@ -81,6 +94,10 @@ RELAY_GRACE_S = 2.0
 # How long the supervisor keeps killing a task's subtree before giving up
 # on the worker.
 SWEEP_DEADLINE_S = 2.0
+# How long the egress bridge has to listen once forked, inside the host's
+# 30 s handshake, and to drop a task's connections after its sweep.
+BRIDGE_START_DEADLINE_S = 10.0
+BRIDGE_RESET_DEADLINE_S = 2.0
 
 # Matches the runner's frame cap: a `ctx.http` body travels in both
 # directions, up to the host's 5 MiB cap plus JSON escaping.
@@ -93,19 +110,6 @@ _HOST_OUT = 1
 # Relay exit codes, read by the supervisor.
 _RELAY_DONE = 0
 _RELAY_HOST_CLOSED = 3
-
-# linux/prctl.h
-_PR_SET_DUMPABLE = 4
-_PR_SET_CHILD_SUBREAPER = 36
-_PR_SET_NO_NEW_PRIVS = 38
-
-
-def _prctl(option: int, arg: int) -> None:
-    libc = ctypes.CDLL(None, use_errno=True)
-    zero = ctypes.c_ulong(0)
-    if libc.prctl(ctypes.c_int(option), ctypes.c_ulong(arg), zero, zero, zero) != 0:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
 
 
 class FrameTooLargeError(Exception):
@@ -260,8 +264,72 @@ def _reap_children() -> None:
             return
 
 
-def _sweep_descendants(deadline_s: float) -> bool:
-    """SIGKILL and reap every process below the supervisor. True once none remain.
+class _Bridge(NamedTuple):
+    """The egress bridge's process, by raw fds: an object owning one would
+    close the task's reused fd if it were finalized there."""
+
+    pid: int
+    pidfd: int
+    # The supervisor's end of the socketpair `bridge.run_forked` serves.
+    control: int
+
+
+def _readable(fd: int, timeout_s: float) -> bool:
+    return bool(select.select([fd], [], [], timeout_s)[0])
+
+
+def _bridge_ready(bridge: _Bridge, deadline_s: float) -> bool:
+    """Wait until the bridge listens with no connection open. False if it exited or is too slow."""
+    try:
+        return _readable(bridge.control, deadline_s) and os.read(bridge.control, 1) == egress_bridge.READY
+    except OSError:
+        return False
+
+
+def _reset_bridge(bridge: _Bridge) -> bool:
+    """Have the bridge drop every connection. False if it exited or doesn't answer."""
+    try:
+        os.write(bridge.control, b"\x01")
+    except OSError:
+        return False
+    return _bridge_ready(bridge, BRIDGE_RESET_DEADLINE_S)
+
+
+def _start_bridge() -> _Bridge | None:
+    """Fork the egress bridge and wait until it listens. None in a session with no egress socket."""
+    if not os.path.exists(egress_bridge.EGRESS_SOCKET):
+        return None
+    ours, theirs = socket.socketpair()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            egress_bridge.run_forked(theirs.fileno())
+            code = 0
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            os._exit(code)
+    theirs.close()
+    bridge = _Bridge(pid, os.pidfd_open(pid), ours.detach())
+    if not _bridge_ready(bridge, BRIDGE_START_DEADLINE_S):
+        sys.stderr.write("supervisor: the egress bridge did not start\n")
+        _kill_bridge(bridge)
+        raise SystemExit(1)
+    return bridge
+
+
+def _kill_bridge(bridge: _Bridge) -> None:
+    try:
+        # By pidfd: once the bridge is reaped, its pid may be another process's.
+        signal.pidfd_send_signal(bridge.pidfd, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _sweep_descendants(deadline_s: float, bridge: _Bridge | None) -> bool:
+    """SIGKILL and reap every process below the supervisor but its egress
+    bridge. True once none remain.
 
     Loops because a process can fork between a scan and its kill; every
     round kills everything that existed at its scan, so a forking tree
@@ -271,7 +339,10 @@ def _sweep_descendants(deadline_s: float) -> bool:
     deadline = time.monotonic() + deadline_s
     while True:
         _reap_children()
-        pids = _descendants(me)
+        # Spared only while its pidfd says it lives. Reaping happens above
+        # alone, so within a round the pid can't pass to a task's process.
+        spared = bridge.pid if bridge is not None and not _readable(bridge.pidfd, 0) else None
+        pids = [pid for pid in _descendants(me) if pid != spared]
         if not pids:
             return True
         if time.monotonic() >= deadline:
@@ -397,7 +468,7 @@ def _write_task_failure(task_id: str, error_kind: str, error: str) -> None:
 def _task_process(to_task_r: int, from_task_w: int) -> None:
     """Body of the task process: private stdio, then one task."""
     os.setsid()
-    _prctl(_PR_SET_NO_NEW_PRIVS, 1)
+    prctl(PR_SET_NO_NEW_PRIVS, 1)
     os.dup2(to_task_r, 0)
     os.dup2(from_task_w, 1)
     # Drop every other inherited fd: the relay's pipe ends and the
@@ -599,7 +670,7 @@ def _read_all(fd: int) -> bytes:
     return b"".join(chunks)
 
 
-def _serve_one_task() -> bool:
+def _serve_one_task(bridge: _Bridge | None) -> bool:
     """Fork a relay, wait for it to serve one task, then clear the task's
     processes and confirm with `task_exited`. False once the host closed
     the channel.
@@ -626,7 +697,7 @@ def _serve_one_task() -> bool:
     if header is None:
         # The relay exited without taking a task: the host closed the channel.
         _, status = os.waitpid(relay_pid, 0)
-        _sweep_descendants(SWEEP_DEADLINE_S)
+        _sweep_descendants(SWEEP_DEADLINE_S, bridge)
         if not (os.WIFEXITED(status) and os.WEXITSTATUS(status) == _RELAY_HOST_CLOSED):
             sys.stderr.write(f"supervisor: relay exited before taking a task: {_exit_detail(status)}\n")
         return False
@@ -647,26 +718,35 @@ def _serve_one_task() -> bool:
         if not os.WIFEXITED(status) or os.WEXITSTATUS(status) not in (_RELAY_DONE, _RELAY_HOST_CLOSED):
             sys.stderr.write(f"supervisor: relay for task {task_id} died: {_exit_detail(status)}\n")
 
-    if not _sweep_descendants(SWEEP_DEADLINE_S):
+    if not _sweep_descendants(SWEEP_DEADLINE_S, bridge):
         # The worker can't be proven clean; exiting closes the host
         # channel, and the host discards the worker.
         raise SystemExit(1)
     if host_closed:
         return False
+    if bridge is not None and not _reset_bridge(bridge):
+        # A later task would have no egress, or this one's open connections.
+        sys.stderr.write("supervisor: the egress bridge is gone or does not answer\n")
+        raise SystemExit(1)
     _send({"type": "task_exited", "id": task_id})
     return True
 
 
 def main() -> None:
-    """Announce the protocol version, then serve tasks until the host
-    closes stdin. Never reads the host channel itself — each task's relay
-    does.
+    """Start the egress bridge, announce the protocol version, then serve
+    tasks until the host closes stdin. Never reads the host channel itself —
+    each task's relay does.
     """
-    _prctl(_PR_SET_CHILD_SUBREAPER, 1)
-    _prctl(_PR_SET_DUMPABLE, 0)
-    _send({"type": "supervisor_ready", "protocolVersion": PROTOCOL_VERSION})
-    while _serve_one_task():
-        pass
+    prctl(PR_SET_CHILD_SUBREAPER, 1)
+    prctl(PR_SET_DUMPABLE, 0)
+    bridge = _start_bridge()
+    try:
+        _send({"type": "supervisor_ready", "protocolVersion": PROTOCOL_VERSION})
+        while _serve_one_task(bridge):
+            pass
+    finally:
+        if bridge is not None:
+            _kill_bridge(bridge)
 
 
 if __name__ == "__main__":

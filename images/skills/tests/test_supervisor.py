@@ -20,10 +20,12 @@ import pytest
 from cogmo_skills_runtime import supervisor
 from cogmo_skills_runtime.supervisor import (
     _activate_skill_venv,
+    _Bridge,
     _descendants,
     _kill_and_reap,
     _run_one_task_in_child,
     _skill_venv_path,
+    _sweep_descendants,
     _wait_with_timeout,
 )
 
@@ -100,6 +102,21 @@ class TestKillAndReap:
         # zombie. Should not raise even though the process is gone.
         time.sleep(0.05)
         _kill_and_reap(pid)
+
+
+@_pidfd_required
+class TestSweepDescendants:
+    def test_kills_a_process_that_took_the_pid_of_an_exited_bridge(self) -> None:
+        exited = _fork_sleeper(0)
+        pidfd = os.pidfd_open(exited)
+        os.waitpid(exited, 0)
+        reused = _fork_sleeper(60)
+        try:
+            assert _sweep_descendants(2, _Bridge(pid=reused, pidfd=pidfd, control=-1)) is True
+            with pytest.raises(ProcessLookupError):
+                os.kill(reused, 0)
+        finally:
+            os.close(pidfd)
 
 
 def _stat_of_a_process_gone_at_open() -> Any:
