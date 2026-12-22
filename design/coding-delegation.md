@@ -371,15 +371,9 @@ Each orchestrator is a sequence of named stages, one module per stage:
 Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.ts` (the owned failure write and the exits it maps to), `task-failure.ts` (masking and labels), `task-watch.ts` (the ownership watch), `run-workflow.ts` (the exit's shared steps) and `task-sandbox.ts` (session spec, the live-container check, the release).
 
 
-## Container Lifecycle `[confirmed: single-task plan→execute; reaper / sibling / proxy still proposed]`
+## Container Lifecycle `[confirmed]`
 
-> Slice 2 confirms the in-task lifecycle: per-task container (depth 0),
-> bind-mounted worktree at `/workspace`, per-task home volume, idle TTL
-> reuse-or-recreate via `--resume <sid>`, and teardown on terminal
-> status. The reaper cron, sibling-container creation, the Docker
-> socket proxy, and `networks` / `volumes` tables are still
-> `[proposed]` — they earn their keep in slice 3 when execute-mode tool
-> calls can spawn child containers.
+Each task has one depth-0 container, with the worktree bind-mounted at `/workspace` and a per-task home volume. An idle container is reaped and recreated on `--resume <sid>`, and a run that ends its task tears it down ([Sunset triggers](#sunset-triggers)). The reaper, child containers, the Docker API proxy and the network and volume rows are in [sandbox.md](sandbox.md).
 
 **Invariant: one container per task.** Sharing a container across tasks causes state contamination — `pip install` in task A pollutes task B, long-running processes leak, failures cascade. Containers are cheap; clarity is worth the cold-start cost, which per-repo named cache volumes ([sandbox.md](sandbox.md) → Networks, Volumes, Images) flatten.
 
@@ -404,7 +398,7 @@ Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.t
 | Terminal task status (`pr_open`, `failed`, `cancelled`) | Verify, after its push; a run that fails or finds its task cancelled, in its exit. A task cancelled while no run holds it leaves any container to the idle TTL | Orchestrator calls `sandbox.deleteByTaskId(taskId)` → root-task cascade |
 | Idle TTL | No CLI activity for `CODING_TASK_IDLE_TTL` (default 20 min) | Sandbox reaper TTL pass. `session_id` preserved in DB. |
 | Cogmo restart | Boot reconcile | Sandbox crash-recovery pass ([sandbox.md](sandbox.md) → Crash Recovery) |
-| LRU eviction under resource pressure | Disk / RAM threshold crossed | Oldest idle task containers first; active tasks protected |
+| LRU eviction under resource pressure `[proposed]` | Disk / RAM threshold crossed | Oldest idle task containers first; active tasks protected |
 
 ### Worktree persistence
 
@@ -416,7 +410,7 @@ Teardown policy keyed on worktree state:
 |-|-|
 | Clean, branch pushed, PR open | remove the clone — remote is authoritative |
 | Dirty (uncommitted edits or unpushed commits) | Stage all, commit as `wip: <task-id>` on the task branch, push as `refs/cogmo-wip/<task-id>`, then remove — in salvage containers, see [Worktree teardown](#worktree-teardown-proposed) |
-| Failed before first commit with no remote yet (new repo bootstrap) | Fall back: tar under `~/.cogmo/archives/<task-id>.tar.zst` with 14-day TTL; only case that keeps a local dump |
+| Failed before first commit with no remote yet (new repo bootstrap) | `[proposed]` Fall back: tar under `~/.cogmo/archives/<task-id>.tar.zst` with 14-day TTL; only case that keeps a local dump |
 
 Resume after full teardown replays this in reverse: re-materialize the clone on `<branch>` (or fetch the `refs/cogmo-wip/<id>` ref), cache volumes rewarm automatically, `--resume <session_id>` rehydrates the CLI. Costs a few extra seconds vs resume-within-TTL, which keeps the worktree live.
 
@@ -625,7 +619,7 @@ A timeout fire is mapped to a task-level failure by the caller. `runCommitAndPus
 
 ## Orchestration on Temporal `[confirmed]`
 
-Slice 5 of [orchestration-temporal.md → Migration plan](orchestration-temporal.md#migration-plan-proposed): the three orchestrators, their reconciler and Telegram's coding progress run on Temporal. The [Task lifecycle](#task-lifecycle-confirmed), its CHECKs, the stages and the [Skills-repo pre-submit](#skills-repo-pre-submit-proposed) state machine hold except where [Transitions the move changes](#transitions-the-move-changes) says.
+Slice 5 of [orchestration-temporal.md → Migration record](orchestration-temporal.md#migration-record-confirmed): the three orchestrators, their reconciler and Telegram's coding progress run on Temporal. The [Task lifecycle](#task-lifecycle-confirmed), its CHECKs, the stages and the [Skills-repo pre-submit](#skills-repo-pre-submit-proposed) state machine hold except where [Transitions the move changes](#transitions-the-move-changes) says.
 
 ### Functions and units
 
@@ -1278,8 +1272,8 @@ This keeps automated self-improvement flows non-blocking while preserving a huma
 During execute phase. **The sandbox container is the security boundary.** There is no runtime per-tool-call permission gate; the CLI runs to completion against its prompt without bidirectional control-channel back-pressure. Two reasons this is the right call:
 
 1. **The CLI doesn't expose the gate we'd need without explicit opt-in.** Anthropic's stream-json control protocol routes per-tool decisions through stdin/stdout only when `--permission-prompt-tool stdio` is passed (verified by reading the `@anthropic-ai/claude-agent-sdk` source: the SDK adds that flag only when a `canUseTool` callback is supplied, and OAuth-token auth is ToS-blocked from using the Agent SDK at all). Cogmo's CLI invocation doesn't pass it, so the CLI resolves every tool decision locally; a wrapper that reads `control_request` frames and writes `control_response` is reading frames that never arrive.
-2. **The blast radius is bounded by sandbox + credential hygiene.** The namespaces of the supported rootless daemon isolate the filesystem; the Docker API proxy rebuilds every container and exec create from an allowlist, so no child is privileged, joins a host namespace or mounts a host path, forwards container and exec requests only for the task's own containers, and lets image creates only pull; the network and volume routes and pulls' registry hosts keep the gaps listed under [sandbox.md → Proxy Design → Enforced today](sandbox.md#enforced-today-confirmed) until slice 5. The task container runs with no capabilities and under `no-new-privileges` ([sandbox.md → Hardening](sandbox.md#hardening-proposed)). The session holds the Claude OAuth token and no other credential. It has network access, so a hijacked session can use that token until the task ends. The verify container, which runs the repo's suite, also holds the configured `github_identity:<name>` PAT, whose GitHub permissions cap what `git push` / `gh` can do, and the SSH signing key. On a rootless daemon an escape from the container reaches the daemon's user ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)). The remaining surface has two parts:
-   - those gaps: a task can inspect any network or volume (a network inspect lists the names and addresses of the containers attached), delete another task's network once nothing is attached, create networks and volumes under no policy or cap, and pull or look up `/distribution` metadata from any registry host;
+2. **The blast radius is bounded by sandbox + credential hygiene.** The namespaces of the supported rootless daemon isolate the filesystem; the Docker API proxy rebuilds every container and exec create from an allowlist, so no child is privileged, joins a host namespace or mounts a host path, forwards container and exec requests only for the task's own containers, and lets image creates only pull and through the registry-host rule; networks and volumes are held to the task's own, under a create policy and a cap. What the proxy leaves open is under [sandbox.md → Enforced today](sandbox.md#enforced-today-confirmed). The task container runs with no capabilities and under `no-new-privileges` ([sandbox.md → Hardening](sandbox.md#hardening-proposed)). The session holds the Claude OAuth token and no other credential. It has network access, so a hijacked session can use that token until the task ends. The verify container, which runs the repo's suite, also holds the configured `github_identity:<name>` PAT, whose GitHub permissions cap what `git push` / `gh` can do, and the SSH signing key. On a rootless daemon an escape from the container reaches the daemon's user ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)). The remaining surface has two parts:
+   - what the proxy leaves open, such as a pull from any registry a public name reaches;
    - "Claude burns cycles on a long-running command", bounded by the per-task wall-clock and idle timeouts on `claude -p`.
 
 **CLI invocation contract:**
@@ -1439,7 +1433,7 @@ Diffs are not rendered in Telegram. Link to GitHub for review. GitHub Mobile (si
 
 ### Progress stream `[confirmed]`
 
-The orchestrators publish progress into `CodingStreamingRegistry` (`src/agent/coding/streaming-registry.ts`), an in-process fan-out: text deltas arrive at chat cadence, too often for events, whose payloads would also put model text into workflow history, and the orchestrators and the Telegram adapter share one process. The plan orchestrator writes through `planStream(taskId)` and the execute orchestrator through `executeStream(taskId)` (`progress-stream.ts`), each taking its handle right after its claim, so every failure the run handles itself reaches the message. On `coding/task/start`, the Telegram adapter subscribes one renderer per task whose conversation has a session on it (`progress-subscriber.ts`). The message ends at execute: verify publishes nothing, and its outcome isn't rendered.
+The orchestrators publish progress into `CodingStreamingRegistry` (`src/agent/coding/streaming-registry.ts`), an in-process fan-out: text deltas arrive at chat cadence, too often for events, whose payloads would also put model text into workflow history, and the orchestrators and the Telegram adapter share one process. The plan run writes through `planStream(taskId)` and the execute run through `executeStream(taskId)` (`progress-stream.ts`), and each activity that has something to show takes the handle itself. A run that ends in failure posts its last notice through `notifyCodingStream`, built from the row. On `coding/task/start`, the Telegram adapter subscribes one renderer per task and chat with an active session on the task's conversation (`progress-subscriber.ts`). The message ends at execute: verify publishes nothing, and its outcome isn't rendered.
 
 The registry holds a task only while something is subscribed to it, and the task's status in the database is the backstop that releases it:
 
