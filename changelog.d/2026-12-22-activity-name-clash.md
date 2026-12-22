@@ -1,0 +1,1 @@
+The Temporal worker refuses to start when two activity groups define one name. Boot hands it each module's activities as a group of its own; merged by object spread, a later group would silently replace an activity a workflow calls.

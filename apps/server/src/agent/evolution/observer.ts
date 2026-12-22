@@ -67,8 +67,6 @@ export type LoadedFire =
       fire: ObserverFire;
       /** The profile's extraction model, else its chat model; checked to resolve. */
       model: string;
-      /** Becomes a `profile_class:<class>` tag on every retained fact. */
-      profileClass: string | null;
       /** The conversation's active channels, which scope a new correction. */
       activeChannelTypes: ReadonlyArray<string>;
     };
@@ -124,7 +122,6 @@ export interface ObserverCalls {
     turn: OpenTurn;
     fire: ObserverFire;
     model: string;
-    profileClass: string | null;
     runId: string;
   }): Promise<Converted<MemoryTurnOutcome>>;
   loadPendingMemoryBatch(args: { fire: ObserverFire; limit: number }): Promise<PendingIdBatch>;
@@ -133,7 +130,7 @@ export interface ObserverCalls {
     model: string;
     ids: ReadonlyArray<string>;
   }): Promise<Converted<PendingClassification>>;
-  /** The ids retained: a row another fire's drain deleted since is not. */
+  /** The ids retained: neither a row deleted since, nor one whose custom compartment was. */
   retainPendingMemoryBatch(args: {
     userId: string;
     rows: ReadonlyArray<ClassifiedPending>;
@@ -299,11 +296,10 @@ async function observeMemories(
     limit: number;
     fire: ObserverFire;
     model: string;
-    profileClass: string | null;
     runId: string;
   },
 ): Promise<TurnPhase<MemoryExtractionResult>> {
-  const { limit, fire, model, profileClass, runId } = args;
+  const { limit, fire, model, runId } = args;
   const { conversationId } = fire;
   const walked = await walkTurns<MemoryTurnPlan, MemoryTurnOutcome>({
     conversationId,
@@ -313,7 +309,7 @@ async function observeMemories(
       steps.settle("discoverMemoryTurns", (c) => c.discoverMemoryTurns({ fire, limit })),
     observe: (turn) =>
       steps.settle("observeMemoryTurn", (c) =>
-        c.observeMemoryTurn({ turn, fire, model, profileClass, runId }).then(settledValue),
+        c.observeMemoryTurn({ turn, fire, model, runId }).then(settledValue),
       ),
     recordAttempt: (attempt) =>
       steps.settle("recordObservationAttempt", (c) => c.recordObservationAttempt(attempt)),
@@ -451,7 +447,7 @@ export async function runObserver(
     );
     return { status: "skipped", reason: loaded.reason };
   }
-  const { fire, model, profileClass, activeChannelTypes } = loaded;
+  const { fire, model, activeChannelTypes } = loaded;
   const limit = TURNS_PER_PHASE[triggeredBy];
 
   // Phase 1: corrections, one turn per step, from the turns no fire has
@@ -480,7 +476,6 @@ export async function runObserver(
     limit,
     fire,
     model,
-    profileClass,
     runId: run.runId,
   });
 

@@ -135,7 +135,6 @@ function assertScheduledRow(
 function firePayload(row: SkillRow & { nextRunAt: Date }): SkillCronFireData {
   return {
     skillId: row.id,
-    skillName: row.name,
     gitSha: row.gitSha,
     // The scheduled-for ts is the row's ORIGINAL fire time, not now() —
     // operators reading skill_runs can see "this fire was 3 days late" by

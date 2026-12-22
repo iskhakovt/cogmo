@@ -13,6 +13,7 @@ import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
 import type { ChatOptions, ChatParams, CountTokensParams } from "../../llm/types.js";
 import type { MemoryProvider } from "../../memory/provider.js";
+import { ClassifiedError } from "../../util/loggable-error.js";
 import type { VoiceBundle } from "../../voice/resolver.js";
 
 /**
@@ -121,9 +122,11 @@ export function withPlainFailures(provider: LlmProvider): LlmProvider {
 }
 
 /** The error a wrapped call rethrows: its kind and status, nothing the provider said. */
-function plain(failure: Omit<ProviderFailure, "step">): Error {
-  return new Error(
-    `provider call failed: ${failure.kind}${failure.status === null ? "" : ` (HTTP ${failure.status})`}`,
+function plain({ kind, status }: Omit<ProviderFailure, "step">): Error {
+  return new ClassifiedError(
+    `provider call failed: ${kind}${status === null ? "" : ` (HTTP ${status})`}`,
+    kind,
+    status,
   );
 }
 

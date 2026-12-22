@@ -19,7 +19,9 @@ slice that moves it.
   `createXActivities(deps)` returns `{ name: (args) => useCase(deps, args) }`,
   and the workflow reaches it through `proxyActivities<XActivities>()` over an
   `import type`. Activity names share one namespace per worker, so name each
-  for its use case; `createTemporalWorker` refuses the flow layer's own.
+  for its use case. Boot hands the worker each module's `activityGroups(...)`,
+  never one object spread from several, and `createTemporalWorker` refuses a
+  name two groups define, the flow layer's own included.
 
 ## Workflow code
 
@@ -55,7 +57,10 @@ slice that moves it.
   results, signal payloads, failure messages and details, and so every event
   that triggers a Temporal function or that a workflow emits. Workflow state
   is rebuilt from that history, and a query hands what its handler returns
-  to any client of the namespace, so neither holds any.
+  to any client of the namespace, so neither holds any. A label the user
+  chose (a skill's name, a compartment, a profile class) passes as its row's
+  id. `src/temporal/history-content.test.ts` fails on a recorded history with
+  a field that names such text.
 - **Every `proxyActivities` sets `startToCloseTimeout` and
   `retry.maximumAttempts`.** The SDK's default is unlimited, which only `emit`,
   `startRun`, `failTurnAndArm` and `interruptTurn` keep. `emit` and
@@ -109,13 +114,19 @@ slice that moves it.
   as [inngest.md](inngest.md) requires of `step.run`.
 - **An activity's error union holds kinds, ids, counts and statuses only.**
   The worker's activity interceptor (`src/temporal/scrub-failures.ts`) logs
-  what an activity's execution threw, with its ids, and replaces the message
-  with the failure's type, dropping the cause and stack, which can quote a
-  query's parameters. A typed error's type and details reach history
-  unchanged, so they must hold no text from a user, a provider or a parser:
-  log that text where it is produced. A result the SDK fails to encode after
-  the activity returns is outside the interceptor, so a result holds ids and
+  the class, codes and stack frames of what an activity's execution threw,
+  with its ids, and replaces the message with the failure's type, dropping
+  the cause and stack, which can quote a query's parameters. A typed error's
+  type and details reach history unchanged, so they must hold no text from a
+  user, a provider or a parser. A result the SDK fails to encode after the
+  activity returns is outside the interceptor, so a result holds ids and
   verdicts too.
+- **The flow layer, the chat turn and the Observer log a thrown error through
+  `loggableError`** (`src/util/loggable-error.ts`): its class, known codes and
+  script frames, never its text. In their directories
+  `biome-plugins/no-raw-logged-error.grit` fails a raw error under `err`, or
+  under `error` in a log call; it goes by the key, so review covers the rest.
+  The SDK's own logger (`src/temporal/client.ts`) keeps an error's text.
 - **The workflow's own cancellation is never swallowed.** A catch that can
   see it rethrows on `isCancellation(error)` once it has mapped the failures
   it is designed for (`report` in `src/temporal/flow/lane.workflow.ts`). A

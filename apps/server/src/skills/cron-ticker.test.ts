@@ -132,11 +132,10 @@ describe("advanceDueSkillSchedules", () => {
     expect(events.map((e) => e.skillId)).toEqual([b.id, a.id]);
     expect(events[0]).toEqual({
       skillId: b.id,
-      skillName: "earlier",
       gitSha: SHA,
       scheduledFor: "2026-06-01T08:00:00.000Z",
     });
-    expect(events[1]?.skillName).toBe("later");
+    expect(JSON.stringify(events)).not.toMatch(/earlier|later/);
   });
 
   it("advances next_run_at to the first occurrence AFTER now() — skip-ahead, no backfill", async () => {
@@ -296,7 +295,6 @@ describe("advanceDueSkillSchedules's owed fires", () => {
         name: "skills/cron.fire",
         data: {
           skillId: row.id,
-          skillName: "morning-brief",
           gitSha: SHA,
           scheduledFor: "2026-06-01T08:00:00.000Z",
         },

@@ -73,6 +73,7 @@
     "@temporalio/activity": "1.27.0",
     "@temporalio/client": "1.27.0",
     "@temporalio/common": "1.27.0",
+    "@temporalio/interceptors-opentelemetry-v2": "1.27.0",
     "@temporalio/worker": "1.27.0",
     "@temporalio/workflow": "1.27.0",
     "@vectorize-io/hindsight-client": "~1.3.2",

@@ -1,0 +1,1 @@
+The flow dispatcher forwards an event's data as its schema returns it. Lane signals, debounce windows and run arguments hold only the fields the event declares, so a field a schema no longer has can't reach Temporal's workflow history.

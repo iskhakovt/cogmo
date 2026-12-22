@@ -1763,6 +1763,7 @@ describe("prefix veto", () => {
 
   it("logs a summarization failure caught once the caller abandons, unless it is the caller's stop", async () => {
     const stop = new Error("stop");
+    const errors: unknown[] = [];
     const warned = async (thrown: Error) => {
       const warn = vi.spyOn(logger, "warn");
       try {
@@ -1778,6 +1779,12 @@ describe("prefix veto", () => {
           },
           false,
         );
+        errors.push(
+          ...warn.mock.calls
+            .map(([fields]) => fields)
+            .filter((fields) => typeof fields === "object" && fields !== null && "err" in fields)
+            .map((fields) => Reflect.get(fields, "err")),
+        );
         return warn.mock.calls.map((call) => call.at(-1));
       } finally {
         warn.mockRestore();
@@ -1787,6 +1794,8 @@ describe("prefix veto", () => {
     await expect(warned(new Error("provider down"))).resolves.toContain(
       "summarization failed, falling through to truncation",
     );
+    expect(errors).toEqual([expect.objectContaining({ name: "Error" })]);
+    expect(errors[0]).not.toBeInstanceOf(Error);
     await expect(warned(stop)).resolves.not.toContain(
       "summarization failed, falling through to truncation",
     );

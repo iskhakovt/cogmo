@@ -30,6 +30,8 @@ export const CORE_COMPARTMENTS = [
   "misc",
 ] as const;
 
+export type CoreCompartment = (typeof CORE_COMPARTMENTS)[number];
+
 /**
  * True when `name` is one of the curated core compartment values. Lifted
  * out of the various call sites that were doing `(CORE_COMPARTMENTS as
@@ -37,7 +39,7 @@ export const CORE_COMPARTMENTS = [
  * in exactly one place. Callers: store-side reserved-name guard, profile-
  * scope validation, and the Telegram custom-marker renderer.
  */
-export function isCoreCompartment(name: string): boolean {
+export function isCoreCompartment(name: string): name is CoreCompartment {
   return (CORE_COMPARTMENTS as ReadonlyArray<string>).includes(name);
 }
 

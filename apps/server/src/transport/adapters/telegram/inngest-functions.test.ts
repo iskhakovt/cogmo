@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { CodingStore } from "../../../agent/coding/store/index.js";
+import type { CodingStreamingRegistry } from "../../../agent/coding/streaming-registry.js";
 import {
   type CodingTaskFailureNoticeData,
   codingTaskFailureNotice,
@@ -6,6 +9,7 @@ import {
   skillsDeployOutcome,
 } from "../../../inngest/events.js";
 import { expectDefined } from "../../../test/assertions.js";
+import { codingTaskRow } from "../../../test/coding-fixtures.js";
 import {
   fakeRunInTx,
   mockAttachmentStore,
@@ -24,7 +28,7 @@ describe("telegramFunctions", () => {
   });
 
   describe("skill deploy outcome", () => {
-    function setupWith(skillsDeploy: boolean) {
+    function setupWith(wired: { skillsDeploy: boolean; codingProgress: boolean }) {
       const inngest = mockInngest();
       const transportStore = mockTransportStore({
         getActiveSessionsForConversation: vi
@@ -33,6 +37,13 @@ describe("telegramFunctions", () => {
             { id: "s-1", channelId: "tg-ch", platformAddress: "42", conversationId: "conv-1" },
           ]),
       });
+      const codingStore = mock<CodingStore>();
+      codingStore.getTask.mockResolvedValue(
+        codingTaskRow({
+          failureDetail: "ruff: E501",
+          worktreeAssignment: { type: "host-path", branch: "cogmo/abc12345", worktreePath: "/w" },
+        }),
+      );
       const ready = setup({
         channelId: "tg-ch",
         credentials: { token: "fake" },
@@ -40,13 +51,20 @@ describe("telegramFunctions", () => {
         attachments: mockAttachmentStore(),
         inngest,
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
-        ...(skillsDeploy && { skillsDeploy: { runInTx: fakeRunInTx, transportStore } }),
+        ...(wired.skillsDeploy && { skillsDeploy: { runInTx: fakeRunInTx, transportStore } }),
+        ...(wired.codingProgress && {
+          codingProgress: {
+            runInTx: fakeRunInTx,
+            codingStore,
+            streamingRegistry: mock<CodingStreamingRegistry>(),
+          },
+        }),
       });
       return { inngest, ready };
     }
 
     it("posts the outcome to this channel's session through bot.api.sendMessage", async () => {
-      const { inngest, ready } = setupWith(true);
+      const { inngest, ready } = setupWith({ skillsDeploy: true, codingProgress: true });
       await ready;
 
       const registration = vi
@@ -82,7 +100,7 @@ describe("telegramFunctions", () => {
     });
 
     it("posts a coding task's failure notice to the same session through bot.api.sendMessage", async () => {
-      const { inngest, ready } = setupWith(true);
+      const { inngest, ready } = setupWith({ skillsDeploy: true, codingProgress: true });
       await ready;
 
       const registration = vi
@@ -103,8 +121,6 @@ describe("telegramFunctions", () => {
             conversationId: "conv-1",
             taskId: "task-1",
             reason: "presubmit_refused",
-            detail: "ruff: E501",
-            branch: "cogmo/abc12345",
           },
         },
       });
@@ -117,11 +133,24 @@ describe("telegramFunctions", () => {
     });
 
     it("registers no outcome or failure-notice listener when skills are not wired", async () => {
-      const { inngest, ready } = setupWith(false);
+      const { inngest, ready } = setupWith({ skillsDeploy: false, codingProgress: true });
       await ready;
 
       const ids = vi.mocked(inngest.createFunction).mock.calls.map((call) => call[0]);
       expect(ids).not.toContainEqual(
+        expect.objectContaining({ id: "telegram-skills-deploy-outcome-tg-ch" }),
+      );
+      expect(ids).not.toContainEqual(
+        expect.objectContaining({ id: "telegram-coding-failure-notice-tg-ch" }),
+      );
+    });
+
+    it("registers the outcome listener alone when coding is not wired", async () => {
+      const { inngest, ready } = setupWith({ skillsDeploy: true, codingProgress: false });
+      await ready;
+
+      const ids = vi.mocked(inngest.createFunction).mock.calls.map((call) => call[0]);
+      expect(ids).toContainEqual(
         expect.objectContaining({ id: "telegram-skills-deploy-outcome-tg-ch" }),
       );
       expect(ids).not.toContainEqual(
