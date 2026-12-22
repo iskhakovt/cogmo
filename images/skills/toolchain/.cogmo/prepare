@@ -10,8 +10,8 @@ skill, it writes `requirements.lock` with register's compile command, or
 removes it when the skill declares no dependency, formats `skill.py` and
 `test_skill.py`, and fetches the locked wheels into uv's cache, from which
 `.cogmo/verify` runs with no network. Nothing the author wrote is imported
-or read as configuration, a path through a symlink is refused, and only
-wheels are installed, so no package's build code runs. Exits 0 when every
+or read as configuration, a path through a symlink is refused, only
+wheels are installed, and nothing imports them, so no package's code runs. Exits 0 when every
 skill is ready, 1 when one is not, 2 when the base is missing or unknown.
 
 Part of Cogmo's toolchain, which Cogmo replaces on each release.
@@ -21,6 +21,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -124,9 +125,11 @@ def format_code(skill: Path) -> None:
 
 
 def fetch(skill: Path) -> None:
-    """Fetch the locked wheels into uv's cache, with the command `.cogmo/verify` resolves them by."""
-    command = ["uv", "run", "--no-build", "--quiet", "--with-requirements", str(skill / LOCKFILE), "python", "-c", ""]
-    fetched = subprocess.run(command, cwd=TOOLCHAIN, capture_output=True, check=False)
+    """Fetch the locked wheels into uv's cache. No Python starts with them on its path, where a `.pth` file would run."""
+    with tempfile.TemporaryDirectory() as target:
+        command = ["uv", "pip", "install", "--quiet", "--python", sys.executable, "--require-hashes"]
+        command += ["--only-binary", ":all:", "--target", target, "-r", str(skill / LOCKFILE)]
+        fetched = subprocess.run(command, cwd=TOOLCHAIN, capture_output=True, check=False)
     if fetched.returncode != 0:
         raise Unready(f"the locked wheels do not install:\n{fetched.stderr.decode(errors='replace').strip()}")
 
@@ -136,6 +139,11 @@ def prepare(root: Path, name: str) -> None:
     for file in ("SKILL.md", "skill.py", "test_skill.py", LOCKFILE):
         refuse_symlink(root, f"{relative}/{file}")
     skill = root / relative
+    if [path.name for path in skill.iterdir()] == [LOCKFILE]:
+        # The author emptied a skill an earlier pass prepared.
+        (skill / LOCKFILE).unlink()
+        print(f"prepare: deleted {relative}/{LOCKFILE}, the skill is gone", flush=True)
+        return
     declared = dependencies(skill)
     lock(skill, declared)
     format_code(skill)

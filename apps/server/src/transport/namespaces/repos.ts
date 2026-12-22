@@ -12,6 +12,7 @@ import {
   resolveGitHubIdentity,
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { TransportError } from "../transport-error.js";
 
 /** Summary fields exposed to channel adapters for `/repo list`. */
@@ -256,6 +257,13 @@ function validateRepoInput(input: {
       code: "repo_invalid_input",
       field: "name",
       reason: "must not be '.' or '..'",
+    };
+  }
+  if (input.name === SKILLS_CODING_REPO_NAME) {
+    return {
+      code: "repo_invalid_input",
+      field: "name",
+      reason: "is the skills repo's, which `cogmo migrate-skills-remote` registers",
     };
   }
   if (!isAbsolute(input.localPath)) {

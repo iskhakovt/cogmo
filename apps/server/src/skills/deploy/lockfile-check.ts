@@ -65,7 +65,7 @@ export async function readManifestLockfile(
   if (snapshot.isErr()) {
     return err({
       kind: "invalid",
-      message: `requirements_lock_${snapshot.error.kind}: declared ${manifest.dependencies.length} dependencies but ${snapshot.error.message}. Run 'uv pip compile --generate-hashes --no-header' and commit the result.`,
+      message: `requirements_lock_${snapshot.error.kind}: declared ${manifest.dependencies.length} dependencies but ${snapshot.error.message}. Run 'uv pip compile --generate-hashes --no-header --only-binary :all:' and commit the result; a coding task's verify does both.`,
     });
   }
 
@@ -86,7 +86,7 @@ export async function readManifestLockfile(
       return err({
         kind: "invalid",
         message:
-          "requirements_lock_stale: committed requirements.lock differs from a fresh 'uv pip compile --generate-hashes --no-header'. Re-run the compile against your declared dependencies and recommit.",
+          "requirements_lock_stale: committed requirements.lock differs from a fresh 'uv pip compile --generate-hashes --no-header --only-binary :all:'. Re-run the compile against your declared dependencies and recommit; a coding task's verify does both.",
       });
     }
   }

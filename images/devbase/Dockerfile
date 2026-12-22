@@ -10,9 +10,9 @@
 # for the full contract.
 #
 # Today's image ships what plan-only Claude Code flows need plus the uv
-# toolchain skill-authoring tasks rely on (`uv pip compile` to produce a
+# toolchain a skills-repo task's verify relies on (`.cogmo/prepare` writes a
 # `requirements.lock` byte-identical to what `cogmo-skills` resolves at
-# register time):
+# register time, and `.cogmo/verify` runs the checks):
 #   - Node 26 + pnpm + git + gh + ripgrep + fd + jq + curl
 #   - @anthropic-ai/claude-code (pinned)
 #   - Python 3 (from devcontainers/base) + uv (pinned to match cogmo-skills)
@@ -98,7 +98,7 @@ RUN npm install -g --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/clau
  && claude --version \
  && npm cache clean --force
 
-# uv — shared pin with cogmo-skills so author-side `uv pip compile` produces
+# uv — shared pin with cogmo-skills so `.cogmo/prepare` writes
 # lockfiles byte-identical to what cogmo-skills re-resolves at register time.
 COPY --from=uv /uv /uvx /usr/local/bin/
 

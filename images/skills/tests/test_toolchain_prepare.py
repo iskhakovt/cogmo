@@ -118,8 +118,21 @@ def test_it_locks_with_registers_flags_and_fetches_what_it_locked(repo: Repo) ->
     assert fetch_call["cwd"] == str(repo.toolchain)
     argv = fetch_call["argv"]
     assert isinstance(argv, list)
-    assert "--no-build" in argv
-    assert argv[argv.index("--with-requirements") + 1] == str(lockfile)
+    # Never `uv run`, whose Python would run a package's `.pth` file.
+    assert argv[:2] == ["pip", "install"]
+    assert "--require-hashes" in argv
+    assert argv[argv.index("--only-binary") + 1] == ":all:"
+    assert argv[argv.index("-r") + 1] == str(lockfile)
+
+
+def test_it_deletes_the_lockfile_it_wrote_for_a_skill_the_author_then_emptied(repo: Repo) -> None:
+    skill_md = repo.write("skills/echo/SKILL.md", _SKILL_MD.format(extra='dependencies:\n  - "idna==3.10"\n'))
+    assert repo.prepare().returncode == 0
+    skill_md.write_text("")
+    result = repo.prepare()
+    assert result.returncode == 0, result.stderr
+    assert not (skill_md.parent / "requirements.lock").exists()
+    assert repo.status() == ""
 
 
 def test_it_removes_the_lockfile_of_a_skill_with_no_dependency(repo: Repo) -> None:

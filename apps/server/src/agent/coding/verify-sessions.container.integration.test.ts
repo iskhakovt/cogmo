@@ -32,7 +32,11 @@ import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { askpassMaterialsFor } from "../../sandbox/askpass.js";
-import { LocalDockerSandboxClient, type SandboxSession } from "../../sandbox/index.js";
+import {
+  LocalDockerSandboxClient,
+  type SandboxSession,
+  type SandboxSessionState,
+} from "../../sandbox/index.js";
 import { DrizzleSandboxStore } from "../../sandbox/store/index.js";
 import { InMemoryVolumeNameLock } from "../../sandbox/volume-name-lock.js";
 import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
@@ -77,7 +81,7 @@ const PAT = "marker-github-pat";
  * in. `/proc/*` covers each process's environment; `grep` skips `/proc` and
  * `/sys`, whose files don't end.
  */
-const SUITE = `
+const MARKERS = `
 set -u
 marker="marker""-"
 found=0
@@ -95,13 +99,26 @@ exit $found
 const REACHES_OUT = "curl -sS --max-time 15 -o /dev/null https://pypi.org/simple/idna/";
 
 /** Passes in a session with only a loopback, no Docker API and what the install command left. */
-const INSTALLED_SUITE = `
+const OFFLINE = `
 set -u
 [ "$(cat "$COGMO_VERIFY_CACHE/dependency")" = fetched ] || { echo "nothing was installed"; exit 1; }
 [ "$(ls /sys/class/net)" = lo ] || { echo "the session has a network"; exit 1; }
 if ${REACHES_OUT}; then echo "PyPI answers"; exit 1; fi
 if [ -S /var/run/docker.sock ] || [ -n "\${DOCKER_HOST:-}" ]; then echo "the Docker API is mounted"; exit 1; fi
 `;
+
+/** A repo whose suite keeps its network, and one whose suite gets none. Both search for the markers. */
+const PLAIN = {
+  commands: { verifyCommand: "bash markers.sh", verifyInstallCommand: null },
+  changes: { "markers.sh": MARKERS },
+};
+const INSTALLED = {
+  commands: {
+    verifyCommand: "bash markers.sh && bash offline.sh",
+    verifyInstallCommand: 'echo fetched > "$COGMO_VERIFY_CACHE/dependency"',
+  },
+  changes: { "markers.sh": MARKERS, "offline.sh": OFFLINE },
+};
 
 /** A skill as an author with no shell leaves it: no lockfile, laid out by hand. */
 const SKILL_WITH_DEPENDENCY = {
@@ -282,81 +299,66 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
   const sh = async (session: SandboxSession, script: string) =>
     session.exec(["bash", "-c", script], { timeoutMs: 60_000, idleTimeoutMs: 60_000 });
 
-  it("shows the author's markers to no session that runs the task's code", async () => {
-    const d = deps();
-    const { taskId, worktree } = await executingTask(
-      "markers",
-      (dir) => writeFileSync(join(dir, "README.md"), "hello\n"),
-      { "suite.sh": SUITE },
-      { verifyCommand: "bash suite.sh", verifyInstallCommand: null },
-    );
+  it.each([
+    { repo: "with no install command", name: "markers", ...PLAIN },
+    { repo: "with an install command", name: "installed", ...INSTALLED },
+  ])(
+    "shows the author's markers to no session that runs the code of a repo $repo",
+    async ({ name, commands, changes }) => {
+      const d = deps();
+      const { taskId, worktree } = await executingTask(
+        name,
+        (dir) => writeFileSync(join(dir, "README.md"), "hello\n"),
+        changes,
+        commands,
+      );
 
-    const author = await createTaskSandbox(
-      d,
-      { taskId, token: "coding-task-execute:x@run-1", phase: "execute" },
-      LIVE,
-    );
-    expectOk(author);
-    const authorSession = await live(taskId);
-    // The search finds what the author's session holds, so a pass below means absence.
-    await sh(authorSession, `echo ${HOME_MARKER} > ~/credentials`);
-    const inAuthor = await sh(authorSession, "cd /workspace && bash suite.sh");
-    expect(inAuthor.exitCode).toBe(1);
-    expect(inAuthor.stdout).toContain("found in the environment");
-    expect(inAuthor.stdout).toContain("credentials");
+      const author = await createTaskSandbox(
+        d,
+        { taskId, token: "coding-task-execute:x@run-1", phase: "execute" },
+        LIVE,
+      );
+      expectOk(author);
+      const authorSession = await live(taskId);
+      // The search finds what the author's session holds, so a pass below means absence.
+      await sh(authorSession, `echo ${HOME_MARKER} > ~/credentials`);
+      const inAuthor = await sh(authorSession, "cd /workspace && bash markers.sh");
+      expect(inAuthor.exitCode).toBe(1);
+      expect(inAuthor.stdout).toContain("found in the environment");
+      expect(inAuthor.stdout).toContain("credentials");
 
-    await toVerifying(taskId);
-    const owner = { taskId, token: TOKEN };
-    const stage = expectOk(await createTaskSandbox(d, { ...owner, phase: "stage" }, LIVE));
-    const inStage = await sh(await live(taskId), "cd /workspace && bash suite.sh");
-    expect(inStage).toMatchObject({ exitCode: 0, stdout: "" });
-    expect((await sh(await live(taskId), "test -S /var/run/docker.sock")).exitCode).toBe(1);
-    expectOk(await stageTree(d, { ...owner, state: stage }, BOUNDS));
+      await toVerifying(taskId);
+      const owner = { taskId, token: TOKEN };
+      const stage = expectOk(await createTaskSandbox(d, { ...owner, phase: "stage" }, LIVE));
+      const inStage = await sh(await live(taskId), "cd /workspace && bash markers.sh");
+      expect(inStage).toMatchObject({ exitCode: 0, stdout: "" });
+      expect((await sh(await live(taskId), "test -S /var/run/docker.sock")).exitCode).toBe(1);
+      // The offline suite's own probe, so its pass there means no network.
+      expect((await sh(await live(taskId), REACHES_OUT)).exitCode).toBe(0);
+      expect(expectOk(await stageTree(d, { ...owner, state: stage, fixPass: 0 }, BOUNDS))).toEqual({
+        sha: expect.stringMatching(/^[0-9a-f]{40}$/),
+      });
 
-    const suite = expectOk(await createTaskSandbox(d, { ...owner, phase: "suite" }, LIVE));
-    // As an earlier publish of the task would leave it.
-    const askpass = askpassMaterialsFor(d.askpassBaseDir, taskId);
-    mkdirSync(askpass.hostDir, { recursive: true });
-    writeFileSync(join(askpass.hostDir, "pat"), PAT);
-    const verified = await runVerify(d, { ...owner, state: suite, timeoutSeconds: 120 }, BOUNDS);
-    const row = await tx((trx) => store.getTask(trx, taskId));
-    expect(verified.isOk(), row?.failureDetail ?? "").toBe(true);
+      const suite = expectOk(await createTaskSandbox(d, { ...owner, phase: "suite" }, LIVE));
+      // As an earlier publish of the task would leave it.
+      const askpass = askpassMaterialsFor(d.askpassBaseDir, taskId);
+      mkdirSync(askpass.hostDir, { recursive: true });
+      writeFileSync(join(askpass.hostDir, "pat"), PAT);
+      await suitePasses(d, owner, suite);
 
-    // What the suite wrote stays in the scratch tree.
-    await sh(await live(taskId), "echo planted > /workspace/PLANTED && touch ~/PLANTED");
-    expect(existsSync(join(worktree, "PLANTED"))).toBe(false);
+      // What the suite wrote stays in the scratch tree.
+      await sh(await live(taskId), "echo planted > /workspace/PLANTED && touch ~/PLANTED");
+      expect(existsSync(join(worktree, "PLANTED"))).toBe(false);
 
-    expectOk(await createTaskSandbox(d, { ...owner, phase: "publish" }, LIVE));
-    const publish = await live(taskId);
-    expect((await sh(publish, "touch /workspace/x")).stderr).toMatch(/read-only/i);
-    expect((await sh(publish, "cat /tmp/cogmo-askpass/pat")).stdout.trim()).toBe(PAT);
-    expect((await sh(publish, "env")).stdout).not.toContain(CLAUDE_TOKEN);
-    expect((await sh(publish, "ls -a /workspace ~")).stdout).not.toContain("PLANTED");
-  }, 300_000);
-
-  it("gives the suite of a repo with an install command no network and no Docker API", async () => {
-    const d = deps();
-    const { taskId } = await executingTask(
-      "installed",
-      (dir) => writeFileSync(join(dir, "README.md"), "hello\n"),
-      { "suite.sh": INSTALLED_SUITE },
-      {
-        verifyCommand: "bash suite.sh",
-        verifyInstallCommand: 'echo fetched > "$COGMO_VERIFY_CACHE/dependency"',
-      },
-    );
-    await toVerifying(taskId);
-    const owner = { taskId, token: TOKEN };
-
-    const stage = expectOk(await createTaskSandbox(d, { ...owner, phase: "stage" }, LIVE));
-    // The same probe reaches out from the stage session, so a pass below means no network.
-    expect((await sh(await live(taskId), REACHES_OUT)).exitCode).toBe(0);
-    expect(expectOk(await stageTree(d, { ...owner, state: stage, fixPass: 0 }, BOUNDS))).toEqual({
-      sha: expect.stringMatching(/^[0-9a-f]{40}$/),
-    });
-
-    await suitePasses(d, owner);
-  }, 300_000);
+      expectOk(await createTaskSandbox(d, { ...owner, phase: "publish" }, LIVE));
+      const publish = await live(taskId);
+      expect((await sh(publish, "touch /workspace/x")).stderr).toMatch(/read-only/i);
+      expect((await sh(publish, "cat /tmp/cogmo-askpass/pat")).stdout.trim()).toBe(PAT);
+      expect((await sh(publish, "env")).stdout).not.toContain(CLAUDE_TOKEN);
+      expect((await sh(publish, "ls -a /workspace ~")).stdout).not.toContain("PLANTED");
+    },
+    300_000,
+  );
 
   it("prepares a skill with a dependency and runs its suite with no network", async () => {
     const d = deps();
@@ -378,15 +380,16 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
       "idna==3.10 ",
     );
 
-    await suitePasses(d, owner);
+    const suite = expectOk(await createTaskSandbox(d, { ...owner, phase: "suite" }, LIVE));
+    await suitePasses(d, owner, suite);
   }, 600_000);
 
-  /** Runs the task's verify command in a new suite session and expects it to pass. */
+  /** Runs the task's verify command in its suite session and expects it to pass. */
   async function suitePasses(
     d: ReturnType<typeof deps>,
     owner: { taskId: string; token: string },
+    state: SandboxSessionState,
   ): Promise<void> {
-    const state = expectOk(await createTaskSandbox(d, { ...owner, phase: "suite" }, LIVE));
     const verified = await runVerify(
       d,
       { ...owner, state, timeoutSeconds: 300, fixPass: 0 },
