@@ -3,7 +3,7 @@
  * turn `completed` with its rows `answered`, the reply's `reply_deliveries`
  * rows, the probed cooldown cleared where it is still the epoch the turn
  * probed, the settlement wake owed when rows were deferred to the turn, and
- * the run of a pipeline stage's turn at the ending, in one transaction behind
+ * the run of a pipeline stage's turn ended with it, in one transaction behind
  * the conversation write.
  */
 
@@ -19,8 +19,8 @@ import {
   endStageTurn,
   readStageTurnEnded,
   type StageTurnEnded,
+  type StageTurnFailure,
 } from "../pipeline/end-stage-turn.js";
-import type { StageTurnEnding } from "../pipeline/run-types.js";
 import type { StageRunStore } from "../pipeline/store/stage-runs.js";
 import type { TranscriptStore } from "../store/index.js";
 import type { TurnIterationStore } from "../store/turn-iterations.js";
@@ -35,7 +35,7 @@ export interface CompleteTurnDeps {
     Pick<TurnIterationStore, "listTurnIterations">;
   stageRuns: Pick<
     StageRunStore,
-    "findRunNamingTurn" | "lockStageRun" | "getStageCheckpoint" | "endStageTurn"
+    "findRunNamingTurn" | "lockStageRun" | "endStageTurn" | "failStageRun"
   >;
   transcriptStore: Pick<TranscriptStore, "insertMessages">;
   deliveryStore: Pick<ReplyDeliveryStore, "insertReplyDeliveries">;
@@ -160,7 +160,7 @@ async function endStage(
     .with("user", "scheduled", async () => null)
     .with("pipeline", () =>
       endStageTurn(tx, deps, { turnId: turn.id, conversationId: turn.conversationId }, async () =>
-        stageEnding(readTurnEnding(await deps.turnStore.listTurnIterations(tx, turn.id))),
+        stageFailure(readTurnEnding(await deps.turnStore.listTurnIterations(tx, turn.id))),
       ),
     )
     .exhaustive();
@@ -181,11 +181,12 @@ export async function completedStage(
     .exhaustive();
 }
 
-function stageEnding(ending: TurnEnding): StageTurnEnding {
+/** The run's failure for a turn that ended without a whole reply. */
+function stageFailure(ending: TurnEnding): StageTurnFailure | null {
   return match(ending)
-    .returnType<StageTurnEnding>()
-    .with({ kind: "final" }, () => ({ kind: "replied" }))
-    .with({ kind: "truncated" }, () => ({ kind: "truncated" }))
-    .with({ kind: "degraded" }, ({ reason }) => ({ kind: "degraded", reason }))
+    .returnType<StageTurnFailure | null>()
+    .with({ kind: "final" }, () => null)
+    .with({ kind: "truncated" }, () => ({ reason: "turn_truncated", detail: null }))
+    .with({ kind: "degraded" }, ({ reason }) => ({ reason: "turn_degraded", detail: reason }))
     .exhaustive();
 }

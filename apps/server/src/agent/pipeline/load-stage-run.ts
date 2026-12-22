@@ -13,8 +13,7 @@ export interface LoadStageRunDeps {
 
 /**
  * `loadStageRun` (design/stage-workflow.md → Activities): what is left to do
- * at the cursor. It writes nothing, and names an ending's owner for the
- * takeover to replace.
+ * at the cursor. It writes nothing.
  */
 export async function loadStageRun(
   deps: LoadStageRunDeps,
@@ -36,17 +35,7 @@ export async function loadStageRun(
         .with(undefined, () => ({ kind: "invalid", reason: "unknown_stage" }))
         .exhaustive();
     })
-    .with({ at: "ending" }, ({ owner }) =>
-      match(loaded?.run.stageCheckpoint)
-        .returnType<LoadStageRunVerdict>()
-        .with({ kind: "ended" }, ({ ending }) => ({ kind: "ending", owner, ending }))
-        .with({ kind: "extracted" }, ({ kind }) => ({ kind: "ending", owner, ending: { kind } }))
-        .with(P.nullish, { kind: P.union("gate", "turn") }, () => {
-          // One snapshot, and the CHECK holds the checkpoint's kind to the phase.
-          throw new Error(`run ${cursor.runId}: an ending with no ending checkpoint`);
-        })
-        .exhaustive(),
-    )
+    .with({ at: "ended" }, () => ({ kind: "ended" }))
     .with({ at: "over", status: "failed" }, () => ({ kind: "failed" }))
     .with({ at: P.union("gate", "over", "elsewhere") }, ({ run }) => ({
       kind: "stale",

@@ -98,7 +98,7 @@ describe("a pipeline turn's Fail", () => {
   });
 
   it("leaves a run whose stage the turn ended", async () => {
-    const run = await h.seedState("ended of J");
+    const run = await h.seedState("ended");
     const before = await h.rows();
     expect(await h.fail(run, J)).toMatchObject({ kind: "settled", status: "completed" });
     expect(await h.rows()).toEqual(before);
@@ -154,7 +154,7 @@ function failWith(over: Partial<Parameters<typeof failTurn>[0]>, run: SeededRun)
     { ...h.deps, ...over },
     {
       conversationId: run.conversationId,
-      executionKey: J.workflowId,
+      executionKey: J,
       kind: "internal",
       writeKey: "k",
     },

@@ -222,7 +222,7 @@ stateDiagram-v2
 | `open`, `paused` | same | `requestInterrupt`, by `routeWake` under `interrupt` | `WHERE id AND status IN ('open','paused') AND batch_source = 'user' AND interrupt_wake_id IS NULL` | `interrupt_wake_id`, beside the Defer |
 | `open` | `paused` | `pauseTurn(generation)` | `WHERE id AND status = 'open' AND pauses = generation - 1`; a retry that finds the turn `paused` at this generation is this pause, already applied, and returns `paused` | `pause_reason`; `pauses = generation` |
 | `paused` | `open` | `resumeTurn(generation)` | `WHERE id AND status = 'paused' AND pauses = generation AND interrupt_wake_id IS NULL`; a retry that finds the turn `open` at this generation is this resume, already applied, and returns `resumed`; one that finds it `paused` at this generation with a request returns `interrupt_requested` and writes nothing | `pause_reason = NULL`; `resumed_at = now()` |
-| `open` | `completed` | `persistTurn` | Complete | As Complete, whose rows are a chat turn's: a `pipeline` turn's own row stays `exempt`; the `reply_deliveries` rows |
+| `open` | `completed` | `persistTurn` | Complete | As Complete, whose rows are a chat turn's: a `pipeline` turn's own row stays `exempt`; the `reply_deliveries` rows; a `pipeline` turn's run `ended` or `failed` |
 | `open`, `paused` | `interrupted` | `interruptTurn` | `WHERE id AND status IN ('open','paused') AND interrupt_wake_id IS NOT NULL AND user_message_id IS NOT NULL` | `pause_reason = NULL`; the kept transcript; `reply_message_id`; rows `answered`; iterations closed ([below](#iteration)); the settlement wake |
 | `open`, `paused` | `failed` (`released`) | `interruptTurn` | The same, with `user_message_id IS NULL` | `pause_reason = NULL`; rows `pending`; the settlement wake |
 | `open`, `paused` | `failed` | `failTurn` (`turn/fail-turn.ts`, over the kind) | `WHERE execution_key AND status IN ('open','paused')` | `failure_kind`; `pause_reason = NULL`; a chat turn's rows `pending`; iterations `open`, `awaiting_tools`, `interrupted` to `failed`; `started` tool rows to `settled` `unknown`; per the kind table and for a chat turn only, the keyed cooldown write with the owed `conversation/cooldown/lapse-armed`; the settlement wake |
@@ -416,7 +416,7 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 | `degradedReply` | turn, reason, generation → — | Heartbeat, 5 min | 3 | `apology` set once |
 | `finishStream` | turn, `complete` \| `stopped` \| `failed` → `{ sessions }`: per session, `textCovered` and the positions of the media it sent | 2 min | 3 | Read-and-close of the process's handles |
 | `resolveReplyTargets` | turn → session ids, parts and `batch` | **Local**, 5 s | 3 | Read |
-| `persistTurn` | turn, targets, streamed → `persisted { replyMessageId, clearedCooldownEpoch, owedDeliveryIds }` \| `turn_failed` | 30 s | 5 | Complete's replay |
+| `persistTurn` | turn, targets, streamed → `persisted { replyMessageId, clearedCooldownEpoch, owedDeliveryIds, stage }`, `stage` null for a chat turn \| `turn_failed` | 30 s | 5 | Complete's replay |
 | `deliverToSession`, `failDelivery` | delivery row, conversation, turn, and for `deliverToSession` `finishStream`'s sessions (none from the reconciler) → `delivered` \| `skipped` / — | 2 min / 30 s | 5 | `WHERE status = 'owed'` |
 | `announceReply` | turn → `announced` \| `unannounced` | 30 s | 5 | Event id `response-ready-<replyMessageId>` |
 | `loadTurnFlags` | turn → `{ status, interruptRequested, generation }`; `interruptRequested` from `interrupt_wake_id` | **Local**, 5 s | 3 | Read |
@@ -491,7 +491,7 @@ The fence reads, in a transaction of its own, the turn `open` and the row `open`
 
 **`resolveReplyTargets(turn)`** (`resolve-reply-targets.ts`) reads the turn, its conversation and `turn_inputs` and asks the router for the routing's targets, each with its parts and whether its adapter has a batch `deliver`; it writes nothing.
 
-**`persistTurn(turn, targets, streamed)`** (`persist-turn-rows.ts`) is Complete (`turn/complete-turn.ts`). The messages it writes are the kept messages and a degraded turn's apology, each assistant row with its head over the rebuilt view (`compacted` when `pins.viewRewrite` is set), the usage summed over the drained responses. A degraded turn without its apology is a bug.
+**`persistTurn(turn, targets, streamed)`** (`persist-turn-rows.ts`) is Complete (`turn/complete-turn.ts`). The messages it writes are the kept messages and a degraded turn's apology, each assistant row with its head over the rebuilt view (`compacted` when `pins.viewRewrite` is set), the usage summed over the drained responses. A degraded turn without its apology is a bug. A pipeline turn's Complete also ends its stage: `stage` is `ended`, `failed` when the ending is degraded or truncated and the run failed with it, or `run_moved` ([stage-workflow.md → Run ownership](stage-workflow.md#run-ownership)).
 
 | Write | Guard | What a stale attempt can still do |
 |-|-|-|

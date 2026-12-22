@@ -28,18 +28,17 @@ const FAILED = '❌ Pipeline "issue-to-pr" failed at stage "gather-context": ';
 /** The failure notice of each failed state; every other state has none. */
 const FAILURES: Partial<Record<StageState, unknown>> = {
   "failed in none": `${FAILED}the stage is not in the pinned definition`,
-  "failed with J's turn": expect.stringContaining(`${FAILED}the stage failed`),
-  "failed on J's artifact": expect.stringContaining(
-    `${FAILED}the stage's result did not match its declared output`,
-  ),
-  "failed on O's artifact": expect.stringContaining(
+  "failed with its turn": expect.stringContaining(`${FAILED}the stage failed`),
+  "failed on a degraded turn": `${FAILED}the stage's agent turn could not finish (refusal)`,
+  "failed on a truncated turn": `${FAILED}the stage's reply was cut off at the model's output limit`,
+  "failed on its artifact": expect.stringContaining(
     `${FAILED}the stage's result did not match its declared output`,
   ),
 };
 
 describe("notifyStageRun", () => {
   it("tells the run's conversation that it completed", async () => {
-    const run = await h.seedState("completed by J");
+    const run = await h.seedState("completed");
     const notifyConversation = vi.fn().mockResolvedValue(undefined);
     await notifyStageRun(
       { ...h.deps, deliveryRouter: mockDeliveryRouter({ notifyConversation }) },

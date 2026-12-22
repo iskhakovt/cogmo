@@ -18,7 +18,6 @@ import {
 } from "../handle-message/create-turn-activities.js";
 import { conversations } from "../store/schema.js";
 import { createStageActivities } from "./create-stage-activities.js";
-import { stageOwner } from "./stage-activities.js";
 import type { StagePosition } from "./store/index.js";
 import type { PipelineDefinition } from "./types.js";
 
@@ -128,7 +127,7 @@ async function boundStage() {
 type BoundStage = Awaited<ReturnType<typeof boundStage>>;
 
 async function opened({ stage, run }: BoundStage): Promise<string> {
-  const result = await stage.openStageTurn({ ...run.cursor, job: J });
+  const result = await stage.openStageTurn(jobOf(run));
   if (!result.ok || result.value.kind !== "opened") throw new Error("the stage did not open");
   return result.value.turnId;
 }
@@ -145,7 +144,7 @@ async function throughPersist(bound: BoundStage): Promise<{ turnId: string; resu
   return { turnId, results };
 }
 
-const cursorOf = (run: SeededRun) => ({ ...run.cursor, job: J });
+const jobOf = (run: SeededRun) => ({ ...run.cursor, workflowId: J });
 
 async function failureOf(run: Promise<unknown>): Promise<ApplicationFailure> {
   const thrown = await run.then(
@@ -179,33 +178,28 @@ describe("createStageActivities", () => {
       { ok: true, value: { kind: "final" } },
       expect.objectContaining({
         kind: "persisted",
-        stage: { kind: "ended", ending: { kind: "replied" } },
+        stage: { kind: "ended" },
       }),
       // A replay reads the run's ending back.
       expect.objectContaining({
         kind: "persisted",
-        stage: { kind: "ended", ending: { kind: "replied" } },
+        stage: { kind: "ended" },
       }),
     ]);
     chat.mockResolvedValueOnce(summaryResponse(CONVERTED, "end_turn"));
     const rest = [
       await stage.loadStageRun(run.cursor),
-      await stage.takeStageEnding({ ...cursorOf(run), from: stageOwner(J) }),
-      await stage.extractStageArtifact(cursorOf(run)),
-      await stage.advanceRun(cursorOf(run)),
+      await stage.finishStage(run.cursor),
       await stage.failStageRun({
-        ...cursorOf(run),
-        replacing: null,
-        failure: { reason: "stage_error", detail: "advance_internal" },
+        ...jobOf(run),
+        failure: { reason: "stage_error", detail: "finish_internal" },
       }),
       await stage.notifyStageRun({ runId: run.cursor.runId, notice: "completed" }),
       await stage.notifyStageRun({ runId: run.cursor.runId, notice: "failed" }),
     ];
     expect(rest).toEqual([
-      { kind: "ending", owner: stageOwner(J), ending: { kind: "replied" } },
-      { kind: "taken" },
-      { ok: true, value: { kind: "extracted" } },
-      { kind: "completed" },
+      { kind: "ended" },
+      { ok: true, value: { kind: "completed" } },
       { kind: "already_completed" },
       undefined,
       undefined,
@@ -228,7 +222,7 @@ describe("createStageActivities", () => {
     await throughPersist(bound);
     bound.chat.mockResolvedValue(summaryResponse("{}", "end_turn"));
 
-    expect(await bound.stage.extractStageArtifact(cursorOf(bound.run))).toEqual({
+    expect(await bound.stage.finishStage(bound.run.cursor)).toEqual({
       ok: true,
       value: { kind: "invalid" },
     });
@@ -238,7 +232,7 @@ describe("createStageActivities", () => {
   });
 
   it.each(PROVIDER_FAILURES)(
-    "throws an HTTP $status as $kind from the preparation and the extraction, without its text",
+    "throws an HTTP $status as $kind from the preparation and the finish, without its text",
     async ({ status, kind, nonRetryable }) => {
       const logs = captureLogs();
       const refused = Object.assign(new Error(MARKER), { status });
@@ -253,9 +247,9 @@ describe("createStageActivities", () => {
       await bound.turn.llmIteration({ turnId, iteration: 1, generation: 0 });
       await bound.turn.persistTurn({ turnId, targets: [], streamed: [] });
       bound.chat.mockRejectedValueOnce(refused);
-      const extracted = await failureOf(stage.extractStageArtifact(cursorOf(run)));
+      const finished = await failureOf(stage.finishStage(run.cursor));
 
-      for (const failure of [prepared, extracted]) {
+      for (const failure of [prepared, finished]) {
         expect(failure).toMatchObject({ type: kind, nonRetryable, details: [{ kind }] });
         expect(JSON.stringify([failure.message, failure.details])).not.toContain(MARKER);
       }
@@ -269,13 +263,13 @@ describe("createStageActivities", () => {
       ...deps,
       turnStore: { ...h.deps.turnStore, lockConversationForTurn: async () => undefined },
     });
-    expect(await stage.openStageTurn(cursorOf(run))).toEqual({
+    expect(await stage.openStageTurn(jobOf(run))).toEqual({
       ok: false,
       error: { kind: "conversation_not_found" },
     });
   });
 
-  it("heartbeats the preparation and the extraction, and cancels the extraction", async () => {
+  it("heartbeats the preparation and the finish, and cancels the finish", async () => {
     const bound = await boundStage();
     const turnId = await opened(bound);
     heartbeat.mockClear();
@@ -289,7 +283,7 @@ describe("createStageActivities", () => {
     controller.abort(reason);
     asActivity(controller);
     heartbeat.mockClear();
-    await expect(bound.stage.extractStageArtifact(cursorOf(bound.run))).rejects.toBe(reason);
+    await expect(bound.stage.finishStage(bound.run.cursor)).rejects.toBe(reason);
     expect(heartbeat).toHaveBeenCalledTimes(1);
     expect(bound.chat).not.toHaveBeenCalled();
   });

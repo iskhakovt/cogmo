@@ -4,7 +4,7 @@ import type { Transaction, Transactor } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { ConversationNotFound } from "../handle-message/turn-activities.js";
 import type { LockedConversation, TurnStore } from "../store/turns.js";
-import { type OpenStageTurnVerdict, type StageJobArgs, stageOwner } from "./stage-activities.js";
+import type { OpenStageTurnArgs, OpenStageTurnVerdict } from "./stage-activities.js";
 import { buildStagePrompt, stageInboundKey } from "./stage-prompt.js";
 import { stageStandingOf } from "./stage-standing.js";
 import type { PipelineRunStore } from "./store/index.js";
@@ -24,13 +24,13 @@ export interface OpenStageTurnDeps {
 /**
  * `openStageTurn`: the stage's prompt, its turn and the run's `turn` phase in
  * one transaction behind the conversation write. It opens a run nothing is
- * opened on and replays its own open; a later phase is never its to take.
+ * opened on, and answers a held turn its workflow id owns as opened; a later
+ * phase is never its to take.
  */
 export async function openStageTurn(
   deps: OpenStageTurnDeps,
-  args: StageJobArgs,
+  args: OpenStageTurnArgs,
 ): Promise<Result<OpenStageTurnVerdict, ConversationNotFound>> {
-  const own = stageOwner(args.job);
   return deps.runInTx(async (tx) => {
     // Unlocked: the conversation's lock comes before the run's, and names the
     // run's conversation. A run moved since raises 40001 where it is locked.
@@ -42,13 +42,14 @@ export async function openStageTurn(
       await match(stageStandingOf(found, args))
         .returnType<Promise<OpenStageTurnVerdict>>()
         .with({ at: "none" }, ({ run }) => open(tx, deps, locked, run, args))
-        .with({ at: "turn", owner: P.when((owner) => owner === own) }, async ({ turnId }) => {
+        .with({ at: "turn" }, async ({ turnId }) => {
           const turn = await deps.turnStore.getTurn(tx, turnId);
           if (turn === undefined) throw new Error(`run ${args.runId}: names no turn ${turnId}`);
-          return { kind: "opened", turnId, openedAt: turn.createdAt.toISOString() };
+          return turn.executionKey === args.workflowId
+            ? { kind: "opened", turnId, openedAt: turn.createdAt.toISOString() }
+            : { kind: "held", turnId };
         })
-        .with({ at: "turn" }, async ({ turnId }) => ({ kind: "held", turnId }))
-        .with({ at: P.union("ending", "gate", "over", "elsewhere") }, async ({ run }) => ({
+        .with({ at: P.union("ended", "gate", "over", "elsewhere") }, async ({ run }) => ({
           kind: "stale",
           status: run.status,
         }))
@@ -63,7 +64,7 @@ async function open(
   deps: OpenStageTurnDeps,
   locked: LockedConversation,
   { runId, conversationId, status }: StageRunState,
-  args: StageJobArgs,
+  args: OpenStageTurnArgs,
 ): Promise<OpenStageTurnVerdict> {
   const loaded = await deps.runStore.getRunWithDefinition(tx, runId);
   const definition = loaded?.definition.compiled;
@@ -82,13 +83,13 @@ async function open(
     idempotencyKey: stageInboundKey(runId, stage.id, args.iteration),
   });
   const { turn, inserted } = await deps.turnStore.insertOrRecoverPipelineTurn(tx, locked, {
-    executionKey: args.job.workflowId,
+    executionKey: args.workflowId,
     promptInboundId: prompt.id,
   });
   // A cursor leaves `none` with its turn's insert and never returns to it.
   if (!inserted) throw new Error(`turn ${turn.id}: opened before, and run ${runId} names no turn`);
   const run = await deps.stageRuns.lockStageRun(tx, runId);
   if (run === undefined) throw new Error(`run ${runId}: gone since this transaction read it`);
-  await deps.stageRuns.openStageTurn(tx, run, { owner: stageOwner(args.job), turnId: turn.id });
+  await deps.stageRuns.openStageTurn(tx, run, turn.id);
   return { kind: "opened", turnId: turn.id, openedAt: turn.createdAt.toISOString() };
 }

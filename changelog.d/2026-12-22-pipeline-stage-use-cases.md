@@ -1,0 +1,1 @@
+A pipeline run records where it stands within its stage: nothing opened, parked at a gate, its turn running, or its turn completed with the artifact still owed. The steps an agentic stage takes on Temporal are in place, and a stage's run ends in the same transaction as its turn. The Inngest stage runner still runs stages.

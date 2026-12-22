@@ -4,8 +4,6 @@ import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
-  J,
-  O,
   type SeededRun,
   STAGE_STATES,
   type StageState,
@@ -13,7 +11,7 @@ import {
 } from "../../test/stage-runs.js";
 import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { loadStageRun } from "./load-stage-run.js";
-import { type LoadStageRunVerdict, stageOwner } from "./stage-activities.js";
+import type { LoadStageRunVerdict } from "./stage-activities.js";
 import { GATHER, IMPLEMENT, PLAN_GATE, validPipelineDefinition } from "./test-fixtures.js";
 
 let db: Database;
@@ -38,22 +36,18 @@ const load = (run: SeededRun) => loadStageRun(h.deps, run.cursor);
 
 const FAILED: LoadStageRunVerdict = { kind: "failed" };
 const AGENTIC: LoadStageRunVerdict = { kind: "agentic", originTurnId: null };
-const REPLIED = { kind: "replied" } as const;
 
 /** What each state reads as; one not here is `stale` with the run's status. */
 const VERDICTS: Partial<Record<StageState, LoadStageRunVerdict>> = {
   none: AGENTIC,
   "turn of J": AGENTIC,
   "turn of O": AGENTIC,
-  "ended of J": { kind: "ending", owner: stageOwner(J), ending: REPLIED },
-  "ended of O": { kind: "ending", owner: stageOwner(O), ending: REPLIED },
-  "truncated of J": { kind: "ending", owner: stageOwner(J), ending: { kind: "truncated" } },
-  "extracted of J": { kind: "ending", owner: stageOwner(J), ending: { kind: "extracted" } },
-  "extracted of O": { kind: "ending", owner: stageOwner(O), ending: { kind: "extracted" } },
+  ended: { kind: "ended" },
   "failed in none": FAILED,
-  "failed with J's turn": FAILED,
-  "failed on J's artifact": FAILED,
-  "failed on O's artifact": FAILED,
+  "failed with its turn": FAILED,
+  "failed on a degraded turn": FAILED,
+  "failed on a truncated turn": FAILED,
+  "failed on its artifact": FAILED,
 };
 
 describe("loadStageRun", () => {

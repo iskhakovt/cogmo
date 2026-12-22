@@ -11,10 +11,10 @@ import type { StageRunState } from "./store/stage-runs.js";
 export type StageStanding<R extends StageRunState> =
   /** `running` at the cursor, nothing opened. */
   | { at: "none"; run: R }
-  /** `running` at the cursor, `turnId` held by the job `owner`. */
-  | { at: "turn"; run: R; owner: string; turnId: string }
-  /** `running` at the cursor, the stage's turn completed. */
-  | { at: "ending"; run: R; phase: "ended" | "extracted"; owner: string; turnId: string }
+  /** `running` at the cursor, the stage's turn `turnId` held. */
+  | { at: "turn"; run: R; turnId: string }
+  /** `running` at the cursor, the stage's turn completed and its artifact owed. */
+  | { at: "ended"; run: R; turnId: string }
   /** Parked at the cursor's gate. */
   | { at: "gate"; run: R }
   /** Terminal at the cursor. */
@@ -40,27 +40,15 @@ export function stageStandingOf<R extends StageRunState>(
 }
 
 function runningStanding<R extends StageRunState>(run: R): StageStanding<R> {
-  const { owner, turnId } = run;
-  return match({ phase: run.phase, owner, turnId })
+  return match({ phase: run.phase, turnId: run.turnId })
     .returnType<StageStanding<R>>()
     .with({ phase: "none" }, () => ({ at: "none", run }))
-    .with({ phase: "turn", owner: P.string, turnId: P.string }, (turn) => ({
-      at: "turn",
+    .with({ phase: P.union("turn", "ended"), turnId: P.string }, ({ phase, turnId }) => ({
+      at: phase,
       run,
-      owner: turn.owner,
-      turnId: turn.turnId,
+      turnId,
     }))
-    .with(
-      { phase: P.union("ended", "extracted"), owner: P.string, turnId: P.string },
-      (ending) => ({
-        at: "ending",
-        run,
-        phase: ending.phase,
-        owner: ending.owner,
-        turnId: ending.turnId,
-      }),
-    )
-    .with({ phase: "gate" }, { owner: null }, { turnId: null }, ({ phase }) => {
+    .with({ phase: "gate" }, { turnId: null }, ({ phase }) => {
       // chk_pipeline_runs_stage_phase refuses both rows.
       throw new Error(`run ${run.runId}: running in phase ${phase} without its fields`);
     })

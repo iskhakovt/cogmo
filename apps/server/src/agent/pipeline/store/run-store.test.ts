@@ -653,9 +653,8 @@ describe("pipeline_runs CHECK constraints", () => {
 describe("chk_pipeline_runs_stage_phase", () => {
   const AT = { stageIndex: 1, iteration: 0 };
   const GATE = { kind: "gate", ...AT, waiter: 0 };
-  const TURN = { kind: "turn", ...AT, owner: "job@run", turnId: "t" };
-  const ENDED = { ...TURN, kind: "ended", ending: { kind: "replied" } };
-  const EXTRACTED = { ...TURN, kind: "extracted", artifact: null };
+  const TURN = { kind: "turn", ...AT, turnId: "t" };
+  const ENDED = { ...TURN, kind: "ended" };
 
   /** Write `status`, `phase` and `checkpoint` on a run at stage 1, iteration 0, bypassing the store. */
   async function write(status: string, phase: string, checkpoint: object | null): Promise<unknown> {
@@ -687,29 +686,23 @@ describe("chk_pipeline_runs_stage_phase", () => {
       (status): [string, string, object][] => [
         [status, "turn", TURN],
         [status, "ended", ENDED],
-        [status, "extracted", EXTRACTED],
-        [status, "extracted", { ...EXTRACTED, artifact: { kind: "text", text: "t" } }],
       ],
     ),
   ])("admits %s in phase %s with %o", async (status, phase, checkpoint) => {
     expect(await write(status, phase, checkpoint)).toBeNull();
   });
 
-  const { owner: _owner, ...noOwner } = TURN;
   const { turnId: _turnId, ...noTurnId } = TURN;
   const { waiter: _waiter, ...noWaiter } = GATE;
-  const { ending: _ending, ...noEnding } = ENDED;
-  const { artifact: _artifact, ...noArtifact } = EXTRACTED;
   it.each<[string, string, string, object | null]>([
     ["a phase with no checkpoint", "running", "turn", null],
     ["a checkpoint in none", "running", "none", TURN],
     ["a kind that isn't the phase", "running", "ended", TURN],
     ["only a kind", "running", "turn", { kind: "turn" }],
-    ["no owner", "running", "turn", noOwner],
     ["no turn id", "running", "turn", noTurnId],
+    ["an ended turn with no turn id", "running", "ended", { ...noTurnId, kind: "ended" }],
+    ["a turn id that is no string", "running", "turn", { ...TURN, turnId: 1 }],
     ["no waiter", "waiting_gate", "gate", noWaiter],
-    ["no ending", "running", "ended", noEnding],
-    ["no artifact", "running", "extracted", noArtifact],
     ["a string stage index", "waiting_gate", "gate", { ...GATE, stageIndex: "1" }],
     ["a string iteration", "waiting_gate", "gate", { ...GATE, iteration: "0" }],
     ["another stage's cursor", "waiting_gate", "gate", { ...GATE, stageIndex: 0 }],

@@ -10,7 +10,6 @@ import {
   type SeededRun,
   STAGE_STATES,
   type StageState,
-  stageJob,
   stageRunHarness,
 } from "../../test/stage-runs.js";
 import { openPipelineTurn } from "../../test/turn-preparation.js";
@@ -44,18 +43,14 @@ const VERDICTS: Record<StageState, OpenStageTurnVerdict["kind"]> = {
   none: "opened",
   "turn of J": "opened",
   "turn of O": "held",
-  "ended of J": "stale",
-  "ended of O": "stale",
-  "truncated of J": "stale",
-  "extracted of J": "stale",
-  "extracted of O": "stale",
+  ended: "stale",
   parked: "stale",
   "failed in none": "stale",
-  "failed with J's turn": "stale",
-  "failed on J's artifact": "stale",
-  "failed on O's artifact": "stale",
-  "completed by J": "stale",
-  "completed by O": "stale",
+  "failed with its turn": "stale",
+  "failed on a degraded turn": "stale",
+  "failed on a truncated turn": "stale",
+  "failed on its artifact": "stale",
+  completed: "stale",
   cancelled: "stale",
   "at another cursor": "stale",
   queued: "stale",
@@ -72,7 +67,7 @@ describe("openStageTurn", () => {
     const [turn] = await db.select().from(turns);
     expect(turn).toMatchObject({
       id: opened.turnId,
-      executionKey: J.workflowId,
+      executionKey: J,
       conversationId: run.conversationId,
       status: "open",
       batchSource: "pipeline",
@@ -104,7 +99,6 @@ describe("openStageTurn", () => {
         kind: "turn",
         stageIndex: 0,
         iteration: 0,
-        owner: `${J.workflowId}@${J.firstExecutionRunId}`,
         turnId: opened.turnId,
       },
     });
@@ -125,16 +119,10 @@ describe("openStageTurn", () => {
     },
   );
 
-  it("returns the same turn and opening time to a retry after its commit", async () => {
+  it("returns the same turn and opening time to a later call under its workflow id", async () => {
     const run = await h.seedRun();
     const first = await h.open(run, J);
     expect(await h.open(run, J)).toEqual(first);
-  });
-
-  it("holds a turn an earlier execution of its workflow id opened", async () => {
-    const run = await h.seedRun();
-    const turnId = await h.openTurnOf(run, J);
-    expect(await h.open(run, stageJob("asking", 2))).toEqual({ kind: "held", turnId });
   });
 
   it("opens nothing while another turn holds the conversation", async () => {
@@ -189,7 +177,7 @@ describe("openStageTurn", () => {
 
     const opened = await openStageTurn(
       { ...h.deps, runInTx, stageRuns: watched },
-      { ...run.cursor, job: J },
+      { ...run.cursor, workflowId: J },
     );
 
     expect(opened._unsafeUnwrap()).toEqual({ kind: "held", turnId: theirs });
@@ -205,7 +193,7 @@ describe("openStageTurn", () => {
           lockConversationForTurn: async () => undefined,
         }),
       },
-      { ...run.cursor, job: J },
+      { ...run.cursor, workflowId: J },
     );
     expect(opened._unsafeUnwrapErr()).toEqual({ kind: "conversation_not_found" });
     expect(

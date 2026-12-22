@@ -34,7 +34,7 @@ export async function parkStageAtGate(
         return { kind: "parked" };
       })
       .with({ at: "gate" }, async () => ({ kind: "parked" }))
-      .with({ at: P.union("turn", "ending", "over", "elsewhere") }, async ({ run: moved }) => ({
+      .with({ at: P.union("turn", "ended", "over", "elsewhere") }, async ({ run: moved }) => ({
         kind: "stale",
         status: moved.status,
       }))

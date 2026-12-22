@@ -8,12 +8,9 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { vi } from "vitest";
-import { advanceRun } from "../agent/pipeline/advance-run.js";
-import { extractStageArtifact } from "../agent/pipeline/extract-stage-artifact.js";
 import { failStageRun } from "../agent/pipeline/fail-stage-run.js";
+import { finishStage } from "../agent/pipeline/finish-stage.js";
 import { openStageTurn } from "../agent/pipeline/open-stage-turn.js";
-import type { StageTurnEnding } from "../agent/pipeline/run-types.js";
-import type { StageJob } from "../agent/pipeline/stage-activities.js";
 import {
   DrizzlePipelineRunStore,
   DrizzlePipelineStore,
@@ -44,35 +41,28 @@ import { seedConversation, TEST_MODEL } from "./agent-store-fixtures.js";
 import { assertKind, expectDefined } from "./assertions.js";
 import { mockProvider } from "./factories.js";
 
-/** An execution of a stage's workflow; a second `execution` reuses its workflow id. */
-export function stageJob(name: string, execution = 1): StageJob {
-  return {
-    workflowId: `pipeline-stage-runner:${name}`,
-    firstExecutionRunId: `${name}-execution-${execution}`,
-  };
+/** The workflow id of a stage job, its turn's `execution_key`. */
+export function stageJob(name: string): string {
+  return `pipeline-stage-runner:${name}`;
 }
 
-/** The job a test asks for, and the one whose phases it must not write. */
+/** The job a test asks for, and the one whose turn it must not write. */
 export const J = stageJob("asking");
 export const O = stageJob("other");
 
-/** The states of a run at a cursor, the asking job {@link J}'s and {@link O}'s. */
+/** The states of a run at a cursor; a held turn is the asking job {@link J}'s or {@link O}'s. */
 export const STAGE_STATES = [
   "none",
   "turn of J",
   "turn of O",
-  "ended of J",
-  "ended of O",
-  "truncated of J",
-  "extracted of J",
-  "extracted of O",
+  "ended",
   "parked",
   "failed in none",
-  "failed with J's turn",
-  "failed on J's artifact",
-  "failed on O's artifact",
-  "completed by J",
-  "completed by O",
+  "failed with its turn",
+  "failed on a degraded turn",
+  "failed on a truncated turn",
+  "failed on its artifact",
+  "completed",
   "cancelled",
   "at another cursor",
   "queued",
@@ -88,10 +78,20 @@ export interface SeededRun {
 }
 
 const REPLY = "the stage's reply";
-/** An ending whose last iteration {@link stageRunHarness}'s `runLoop` writes: every one but the cap's. */
-type LoopEnding =
-  | Exclude<StageTurnEnding, { kind: "degraded" }>
-  | { kind: "degraded"; reason: Exclude<TurnDegradeReasonValue, "iteration_cap"> };
+/**
+ * An ending whose last iteration {@link stageRunHarness}'s `runLoop` writes: a
+ * reply, a reply cut at the output cap, or a model call that ended the turn.
+ */
+export type LoopEnding =
+  | { kind: "replied" }
+  | { kind: "truncated" }
+  | {
+      kind: "degraded";
+      reason: Exclude<
+        TurnDegradeReasonValue,
+        "iteration_cap" | "stuck_loop" | "stuck_loop_cumulative"
+      >;
+    };
 
 const REPLIED: LoopEnding = { kind: "replied" };
 
@@ -162,10 +162,12 @@ export function stageRunHarness(db: Database, tx: Transactor) {
     definition: PipelineDefinition = validPipelineDefinition(),
   ) => startRun(await seedConversation(tx), stage, definition, null);
 
-  const open = (run: SeededRun, job: StageJob) =>
-    openStageTurn(deps, { ...run.cursor, job }).then((opened) => opened._unsafeUnwrap());
+  const open = (run: SeededRun, job: string) =>
+    openStageTurn(deps, { ...run.cursor, workflowId: job }).then((opened) =>
+      opened._unsafeUnwrap(),
+    );
 
-  async function openTurnOf(run: SeededRun, job: StageJob): Promise<string> {
+  async function openTurnOf(run: SeededRun, job: string): Promise<string> {
     const opened = await open(run, job);
     assertKind(opened, "opened");
     return opened.turnId;
@@ -236,27 +238,25 @@ export function stageRunHarness(db: Database, tx: Transactor) {
   /** The turn's Fail, as its exit, the lane report and the reconciler write it. */
   const fail = (
     run: SeededRun,
-    job: StageJob,
+    job: string,
     kind: Exclude<TurnFailureKindValue, "rows_deleted" | "released"> = "internal",
   ) =>
     failTurn(deps, {
       conversationId: run.conversationId,
-      executionKey: job.workflowId,
+      executionKey: job,
       kind,
-      writeKey: `turn-failed:${job.workflowId}`,
+      writeKey: `turn-failed:${job}`,
     }).then((failed) => failed._unsafeUnwrap());
 
-  async function end(run: SeededRun, job: StageJob, ending = REPLIED, text = REPLY) {
+  async function end(run: SeededRun, job: string, ending = REPLIED, text = REPLY) {
     const turnId = await openTurnOf(run, job);
     await runLoop(run, turnId, ending);
     await complete(run, turnId, text);
     return turnId;
   }
 
-  const extract = (run: SeededRun, job: StageJob, signal = new AbortController().signal) =>
-    extractStageArtifact(deps, { ...run.cursor, job, signal });
-
-  const advance = (run: SeededRun, job: StageJob) => advanceRun(deps, { ...run.cursor, job });
+  const finish = (run: SeededRun, signal = new AbortController().signal) =>
+    finishStage(deps, { ...run.cursor, signal });
 
   /** `reply` as the provider's answer to the next extraction call. */
   function converts(reply: string): void {
@@ -268,25 +268,19 @@ export function stageRunHarness(db: Database, tx: Transactor) {
     });
   }
 
-  async function failOnArtifact(job: StageJob): Promise<SeededRun> {
-    const run = await seedRun(GATHER, jsonOutputDefinition());
-    await end(run, job);
-    converts("not json");
-    converts("not json");
-    await extract(run, job);
+  async function ended(
+    stage: StagePosition = GATHER,
+    definition: PipelineDefinition = validPipelineDefinition(),
+    ending = REPLIED,
+  ): Promise<SeededRun> {
+    const run = await seedRun(stage, definition);
+    await end(run, J, ending);
     return run;
   }
 
-  async function extracted(stage: StagePosition, job: StageJob): Promise<SeededRun> {
-    const run = await seedRun(stage);
-    await end(run, job);
-    await extract(run, job);
-    return run;
-  }
-
-  async function completedBy(job: StageJob): Promise<SeededRun> {
-    const run = await extracted(IMPLEMENT, job);
-    await advance(run, job);
+  async function finished(stage: StagePosition): Promise<SeededRun> {
+    const run = await ended(stage);
+    (await finish(run))._unsafeUnwrap();
     return run;
   }
 
@@ -309,18 +303,7 @@ export function stageRunHarness(db: Database, tx: Transactor) {
         await openTurnOf(run, held === "turn of J" ? J : O);
         return run;
       })
-      .with("ended of J", "ended of O", async (ended) => {
-        const run = await seedRun();
-        await end(run, ended === "ended of J" ? J : O);
-        return run;
-      })
-      .with("truncated of J", async () => {
-        const run = await seedRun();
-        await end(run, J, { kind: "truncated" });
-        return run;
-      })
-      .with("extracted of J", () => extracted(GATHER, J))
-      .with("extracted of O", () => extracted(GATHER, O))
+      .with("ended", () => ended())
       .with("parked", async () => {
         const run = await seedRun(PLAN_GATE);
         await tx((trx) => deps.runStore.parkAtGate(trx, run.cursor));
@@ -330,29 +313,34 @@ export function stageRunHarness(db: Database, tx: Transactor) {
         const run = await seedRun();
         await failStageRun(deps, {
           ...run.cursor,
-          job: null,
-          replacing: null,
+          workflowId: J,
           failure: { reason: "unknown_stage", detail: null },
         });
         return run;
       })
-      .with("failed with J's turn", async () => {
+      .with("failed with its turn", async () => {
         const run = await seedRun();
         await openTurnOf(run, J);
         await fail(run, J);
         return run;
       })
-      .with("failed on J's artifact", () => failOnArtifact(J))
-      .with("failed on O's artifact", () => failOnArtifact(O))
-      .with("completed by J", () => completedBy(J))
-      .with("completed by O", () => completedBy(O))
-      .with("cancelled", () => withStatus("cancelled"))
-      .with("queued", () => withStatus("queued"))
-      .with("at another cursor", async () => {
-        const run = await extracted(GATHER, J);
-        await advance(run, J);
+      .with("failed on a degraded turn", () =>
+        ended(GATHER, validPipelineDefinition(), { kind: "degraded", reason: "refusal" }),
+      )
+      .with("failed on a truncated turn", () =>
+        ended(GATHER, validPipelineDefinition(), { kind: "truncated" }),
+      )
+      .with("failed on its artifact", async () => {
+        const run = await ended(GATHER, jsonOutputDefinition());
+        converts("not json");
+        converts("not json");
+        (await finish(run))._unsafeUnwrap();
         return run;
       })
+      .with("completed", () => finished(IMPLEMENT))
+      .with("cancelled", () => withStatus("cancelled"))
+      .with("queued", () => withStatus("queued"))
+      .with("at another cursor", () => finished(GATHER))
       .with("no row", async () => {
         const run = await seedRun();
         await db.delete(pipelineRuns).where(eq(pipelineRuns.id, run.cursor.runId));
@@ -385,8 +373,8 @@ export function stageRunHarness(db: Database, tx: Transactor) {
     complete,
     end,
     fail,
-    extract,
-    advance,
+    ended,
+    finish,
     converts,
     rows,
     readRun,
