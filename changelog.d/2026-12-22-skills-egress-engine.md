@@ -1,0 +1,1 @@
+The skills egress proxy's engine is in place: a mockttp listener behind a gate on loopback that admits only a run's own credential, refuses any host off the run's allowlist before resolving it, and connects only to an address it checked. Nothing starts it yet, so `ctx.http` is unchanged.

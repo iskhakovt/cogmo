@@ -1,0 +1,229 @@
+import type { CompletedRequest } from "mockttp";
+import { match } from "ts-pattern";
+import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
+import type { EgressAudit, EgressCompletion } from "./audit.js";
+import { credentialOfTags, type EgressSubject, verifyEgressCredential } from "./credential.js";
+import { type Gate, type GateLimits, openGate } from "./gate.js";
+import {
+  type PinTunnelOptions,
+  startPinTunnel,
+  type TunnelEnd,
+  type TunnelRecord,
+} from "./pin-tunnel.js";
+import { decideEgress, type EgressAdmission } from "./policy.js";
+import { type EgressRefusalReason, refusalReply, shadowReply } from "./reasons.js";
+
+/**
+ * The egress proxy: mockttp as the wire, behind the gate and in front of the
+ * pin tunnel (design/skills.md → Egress proxy).
+ */
+
+const log = logger.child({ component: "skills.egress" });
+
+/** The largest request body forwarded. */
+export const EGRESS_REQUEST_CAP_BYTES = 5 * 1024 * 1024;
+
+export interface EgressCa {
+  /** PEM. */
+  key: string;
+  cert: string;
+}
+
+export interface EgressProxyOptions {
+  /** The port on 127.0.0.1; 0 picks one. */
+  port: number;
+  ca: EgressCa;
+  credentialKey: Uint8Array;
+  audit: EgressAudit;
+  admit(subject: EgressSubject): Promise<EgressAdmission>;
+  gate: GateLimits;
+  tunnel: PinTunnelOptions;
+  /** Roots trusted upstream beside Node's; a test's own CA. */
+  upstreamCas?: ReadonlyArray<string>;
+}
+
+export interface EgressProxy {
+  readonly port: number;
+  close(): Promise<void>;
+}
+
+/** A forwarded request, until its response or abort completes its row. */
+interface InFlight {
+  rowId: string;
+  subject: EgressSubject;
+  host: string;
+  since: number;
+}
+
+export async function startEgressProxy(options: EgressProxyOptions): Promise<EgressProxy> {
+  // Loaded on use: a deployment without the proxy never pays for it.
+  const { getLocal } = await import("mockttp");
+  const tunnel = await startPinTunnel(options.tunnel);
+  const server = getLocal({
+    https: { key: options.ca.key, cert: options.ca.cert },
+    http2: false,
+    recordTraffic: false,
+    suggestChanges: false,
+    maxBodySize: EGRESS_REQUEST_CAP_BYTES,
+  });
+  const inFlight = new Map<string, InFlight>();
+  let gate: Gate | null = null;
+
+  /** Completes a request's row, once, from the tunnel's record of its connection. */
+  const settle = (
+    id: string,
+    completion: (end: TunnelEnd | null) => Outcome & { status: number | null },
+  ): TunnelRecord | null => {
+    const flight = inFlight.get(id);
+    if (flight === undefined) return null;
+    inFlight.delete(id);
+    const record = tunnel.claim(flight.subject.class, flight.host, flight.since);
+    const responseBytes = record?.responseBytes ?? 0;
+    options.audit
+      .complete(flight.rowId, { ...completion(record?.end ?? null), responseBytes })
+      .catch((e: unknown) => {
+        log.error({ err: loggableError(e) }, "completing an egress audit row failed");
+      });
+    return record;
+  };
+
+  const close = async () => {
+    await gate?.close();
+    await server.stop().catch((e: unknown) => {
+      // The gate closed mockttp's listening socket, which its own stop finds gone.
+      if (!(e instanceof Error && "code" in e && e.code === "ERR_SERVER_NOT_RUNNING")) throw e;
+    });
+    await tunnel.close();
+  };
+
+  try {
+    await server.start(0);
+    gate = await openGate(server, {
+      port: options.port,
+      credentialKey: options.credentialKey,
+      limits: options.gate,
+      admit: options.admit,
+      refused: (refusal) => options.audit.refused(refusal),
+      failed: (id, { clientGone, status }) => {
+        const record = settle(id, (end) => ({
+          ...(endedShort(end) ??
+            ({
+              kind: "failed",
+              reason: clientGone ? "client_aborted" : "upstream_error",
+            } as const)),
+          status,
+        }));
+        return record?.end.kind === "refused" ? record.end.reason : "upstream_error";
+      },
+    });
+    await server
+      .forAnyRequest()
+      .matching((request) => subjectOf(options.credentialKey, request.tags)?.class === "run")
+      .always()
+      .thenPassThrough({
+        proxyConfig: { proxyUrl: tunnel.urlFor("run") },
+        additionalTrustedCAs: (options.upstreamCas ?? []).map((cert) => ({ cert })),
+        beforeRequest: (request) => judge(options, inFlight, request),
+      });
+    const missing = refusalReply("credential_missing");
+    await server
+      .forUnmatchedRequest()
+      .always()
+      .thenReply(missing.statusCode, missing.body, missing.headers);
+
+    await server.on("response", ({ id, statusCode }) => {
+      settle(id, (end) => ({ ...(endedShort(end) ?? { kind: "forwarded" }), status: statusCode }));
+    });
+    await server.on("abort", ({ id }) => {
+      settle(id, (end) => ({
+        ...(endedShort(end) ?? { kind: "failed", reason: "client_aborted" }),
+        status: null,
+      }));
+    });
+  } catch (e) {
+    await close().catch(() => undefined);
+    throw e;
+  }
+  return { port: gate.port, close };
+}
+
+function subjectOf(key: Uint8Array, tags: ReadonlyArray<string>): EgressSubject | null {
+  const credential = credentialOfTags(tags);
+  return credential === null ? null : verifyEgressCredential(key, credential).unwrapOr(null);
+}
+
+/** `beforeRequest`: the policy's decision, audited before anything is forwarded. */
+async function judge(
+  options: Pick<EgressProxyOptions, "audit" | "admit" | "credentialKey">,
+  inFlight: Map<string, InFlight>,
+  request: CompletedRequest,
+) {
+  const refuse = (reason: EgressRefusalReason) => ({ response: refusalReply(reason) });
+  try {
+    const subject = subjectOf(options.credentialKey, request.tags);
+    const decision = decideEgress(
+      {
+        method: request.method,
+        url: request.url,
+        destinationHost: request.destination.hostname,
+        headers: request.rawHeaders,
+        heldBodyBytes: request.body.buffer.byteLength,
+      },
+      subject === null ? { kind: "missing" } : await options.admit(subject),
+      EGRESS_REQUEST_CAP_BYTES,
+    );
+    return await match(decision)
+      .with({ kind: "refuse", reason: "credential_missing" }, ({ reason }) => refuse(reason))
+      .with({ kind: "refuse" }, async ({ subject: known, target, reason }) => {
+        await options.audit.refused({ subject: known, target, reason });
+        return refuse(reason);
+      })
+      .with({ kind: "shadow" }, async ({ subject: known, target }) => {
+        await options.audit.shadowed({ subject: known, target });
+        return { response: shadowReply() };
+      })
+      .with({ kind: "forward" }, async ({ subject: known, target, url, host }) => {
+        const since = performance.now();
+        const rowId = await options.audit.begin({
+          subject: known,
+          target,
+          requestBytes: request.body.buffer.byteLength,
+        });
+        inFlight.set(request.id, { rowId, subject: known, host, since });
+        const headers = { ...request.headers };
+        delete headers["keep-alive"];
+        return { url, headers: { ...headers, connection: "close" } };
+      })
+      .exhaustive();
+  } catch (e) {
+    // No decision or no audit row: refused, never forwarded.
+    log.error({ err: loggableError(e) }, "egress request refused: it could not be judged");
+    return refuse("upstream_error");
+  }
+}
+
+type Outcome =
+  | Pick<Extract<EgressCompletion, { kind: "forwarded" }>, "kind">
+  | Pick<Extract<EgressCompletion, { kind: "denied" }>, "kind" | "reason">
+  | Pick<Extract<EgressCompletion, { kind: "failed" }>, "kind" | "reason">;
+
+/**
+ * How the tunnel ended a connection, or null when it did not. Its record
+ * decides, never a response's headers, which are the upstream's to write.
+ */
+function endedShort(end: TunnelEnd | null): Outcome | null {
+  return match(end)
+    .returnType<Outcome | null>()
+    .with(null, { kind: "open" }, { kind: "closed" }, () => null)
+    .with({ kind: "refused", reason: "blocked_address" }, ({ reason }) => ({
+      kind: "denied",
+      reason,
+    }))
+    .with({ kind: "refused" }, () => ({ kind: "failed", reason: "upstream_error" }))
+    .with({ kind: "timeout" }, { kind: "too_large" }, ({ kind }) => ({
+      kind: "failed",
+      reason: kind,
+    }))
+    .exhaustive();
+}

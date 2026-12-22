@@ -1,0 +1,57 @@
+/**
+ * What the egress proxy answers in place of an upstream (design/skills.md →
+ * Egress proxy → Per request). Every synthesised reply names its reason in
+ * `EGRESS_REASON_HEADER`.
+ */
+
+const EGRESS_REASON_HEADER = "x-cogmo-egress";
+
+/** Each reason with the status its reply carries. */
+export const EGRESS_REFUSAL_STATUS = {
+  credential_missing: 407,
+  credential_revoked: 407,
+  host_not_allowed: 403,
+  blocked_address: 403,
+  not_http: 403,
+  too_large: 413,
+  over_limit: 429,
+  upstream_error: 502,
+} as const;
+
+export type EgressRefusalReason = keyof typeof EGRESS_REFUSAL_STATUS;
+
+export interface EgressReply {
+  statusCode: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export function refusalReply(reason: EgressRefusalReason): EgressReply {
+  return {
+    statusCode: EGRESS_REFUSAL_STATUS[reason],
+    headers: { [EGRESS_REASON_HEADER]: reason, connection: "close", "content-length": "0" },
+    body: "",
+  };
+}
+
+/** Stands in for the answer to a shadow run's write. */
+export function shadowReply(): EgressReply {
+  const body = JSON.stringify({ shadowed: true });
+  return {
+    statusCode: 202,
+    headers: {
+      [EGRESS_REASON_HEADER]: "shadowed",
+      connection: "close",
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(body)),
+    },
+    body,
+  };
+}
+
+/** `refusalReply` as bytes, for a socket no HTTP response object owns. */
+export function rawRefusal(reason: EgressRefusalReason): string {
+  const { statusCode, headers } = refusalReply(reason);
+  const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}`);
+  return [`HTTP/1.1 ${statusCode} Refused`, ...lines, "", ""].join("\r\n");
+}

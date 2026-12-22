@@ -94,6 +94,7 @@
     "marked": "^18.4.2",
     "micro-key-producer": "^0.10.2",
     "mime-types": "^3.0.2",
+    "mockttp": "4.7.0",
     "neverthrow": "^8.2.0",
     "openai": "^7.74.1",
     "p-retry": "^9.0.0",
