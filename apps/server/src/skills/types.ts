@@ -122,9 +122,11 @@ const SkillSecretSchema = z.union([
 /**
  * Egress allowlist. Absent means the skill has no network at all — `ctx.http`
  * refuses every destination — so reaching the internet is opted into per host
- * rather than out of. Entries are bare hostnames, optionally prefixed `*.` to
+ * rather than out of. Entries are hostnames, optionally prefixed `*.` to
  * admit subdomains at any depth: `*.example.com` covers `api.example.com` and
  * `a.b.example.com`, but not `example.com` itself, which needs its own entry.
+ * An entry may end in `:port`, which admits that port alone; the ports of one
+ * without it are `BareEntryPorts`' (http-destination.ts).
  * A lone `*` does not parse — "anywhere" is the shape this block exists
  * to make unavailable. At least one label separator is required, which keeps
  * single-label internal names (`localhost`, a container alias) out — those
@@ -137,9 +139,10 @@ const SkillNetworkHostSchema = z
   .regex(
     // Each label is bounded at 63 octets per RFC 1035; a longer one parses
     // as a hostname but cannot resolve, so accepting it would defer a
-    // manifest error to a request failure.
-    /^(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i,
-    "must be a hostname with labels of 63 characters or fewer, optionally prefixed '*.' — no scheme, port or path",
+    // manifest error to a request failure. A port is 1 to 65535, with no
+    // leading zero.
+    /^(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5]))?$/i,
+    "must be a hostname with labels of 63 characters or fewer, optionally prefixed '*.' and followed by ':' and a port from 1 to 65535 — no scheme or path",
   );
 
 export const SkillNetworkSchema = z.object({
