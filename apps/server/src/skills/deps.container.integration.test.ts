@@ -39,10 +39,10 @@ out = sys.argv[1]
 os.makedirs(out)
 def digest(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
-def wheel(name, tag):
+def wheel(name, tag, extra={}):
     dist = f"{name}-1.0.dist-info"
     files = {f"{name}/__init__.py": b"", f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n".encode(),
-             f"{dist}/WHEEL": f"Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: {tag}\n".encode()}
+             f"{dist}/WHEEL": f"Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: {tag}\n".encode(), **extra}
     record = "".join(f"{p},sha256={base64.urlsafe_b64encode(hashlib.sha256(c).digest()).rstrip(b'=').decode()},{len(c)}\n" for p, c in files.items())
     files[f"{dist}/RECORD"] = (record + f"{dist}/RECORD,,\n").encode()
     path = os.path.join(out, f"{name}-1.0-{tag}.whl")
@@ -56,7 +56,11 @@ def sdist(name):
     with tarfile.open(path, "w:gz") as t:
         info = tarfile.TarInfo(f"{name}-1.0/PKG-INFO"); info.size = len(data); t.addfile(info, io.BytesIO(data))
     return path
-artefacts = {"okpkg": wheel("okpkg", "py3-none-any"), "cponly": wheel("cponly", "cp312-cp312-manylinux_2_17_x86_64"), "sdistonly": sdist("sdistonly")}
+def marks(name):
+    return f"import os; open('/tmp/ran-{name}', 'w').close()\n".encode()
+hooks = {"hooks.pth": marks("pth"), "sitecustomize.py": marks("sitecustomize"), "usercustomize.py": marks("usercustomize"),
+         "hooks/broken.py": b"def (\n"}
+artefacts = {"hooks": wheel("hooks", "py3-none-any", hooks), "okpkg": wheel("okpkg", "py3-none-any"), "cponly": wheel("cponly", "cp312-cp312-manylinux_2_17_x86_64"), "sdistonly": sdist("sdistonly")}
 for name, path in artefacts.items():
     os.makedirs(os.path.join(out, "simple", name))
     with open(os.path.join(out, "simple", name, "index.html"), "w") as f:
@@ -97,6 +101,23 @@ describe.skipIf(!RUNS)("the skills image's uv", () => {
     }
   }
 
+  /** Writes the packages to `/tmp/packages`, and returns a one-package lockfile per name. */
+  async function makePackages(session: SandboxSession) {
+    const made = await session.exec(["python3", "-I", "-c", MAKE_PACKAGES, "/tmp/packages"]);
+    expect(made.exitCode, made.stderr).toBe(0);
+    const digests = new Map(
+      made.stdout
+        .trim()
+        .split("\n")
+        .flatMap((line) => {
+          const [name, digest] = line.split(" ");
+          return name && digest ? [[name, digest] as const] : [];
+        }),
+    );
+    return (name: string, digest = expectDefined(digests.get(name), name)): string =>
+      `${name}==1.0 --hash=sha256:${digest}\n`;
+  }
+
   async function populateFailure(session: SandboxSession, lockfile: string): Promise<string> {
     const populated = await ensureVenvPopulated({
       session,
@@ -111,24 +132,11 @@ describe.skipIf(!RUNS)("the skills image's uv", () => {
 
   it("refuses a lockfile's content in the words register reads as a verdict on it", async () => {
     await withIndexSession("file:///tmp/packages/simple", async (session) => {
-      const made = await session.exec(["python3", "-I", "-c", MAKE_PACKAGES, "/tmp/packages"]);
-      expect(made.exitCode, made.stderr).toBe(0);
-      const digests = new Map(
-        made.stdout
-          .trim()
-          .split("\n")
-          .flatMap((line) => {
-            const [name, digest] = line.split(" ");
-            return name && digest ? [[name, digest] as const] : [];
-          }),
-      );
-      const digestOf = (name: string): string => expectDefined(digests.get(name), name);
-      const pin = (name: string, digest: string): string =>
-        `${name}==1.0 --hash=sha256:${digest}\n`;
+      const pin = await makePackages(session);
 
       const refusals = [
-        await populateFailure(session, pin("sdistonly", digestOf("sdistonly"))),
-        await populateFailure(session, pin("cponly", digestOf("cponly"))),
+        await populateFailure(session, pin("sdistonly")),
+        await populateFailure(session, pin("cponly")),
         await populateFailure(session, pin("okpkg", "0".repeat(64))),
       ];
 
@@ -137,6 +145,30 @@ describe.skipIf(!RUNS)("the skills image's uv", () => {
         true,
         true,
       ]);
+    });
+  }, 300_000);
+
+  it("compiles what it installs, and runs none of it", async () => {
+    await withIndexSession("file:///tmp/packages/simple", async (session) => {
+      const pin = await makePackages(session);
+      const lockfileContents = pin("hooks");
+
+      const populated = await ensureVenvPopulated({
+        session,
+        lockfileHash: hashLockfileContents(lockfileContents),
+        lockfileContents,
+        sessionId: "hooks",
+      });
+
+      expect(populated.isOk(), JSON.stringify(populated)).toBe(true);
+      const compiled = await session.exec([
+        "sh",
+        "-c",
+        "find /skill-venvs -path '*/site-packages/hooks/__pycache__/*.pyc' -printf '%f\n'",
+      ]);
+      expect(compiled.stdout.trim()).toMatch(/^__init__\.cpython-\d+\.pyc$/);
+      const ran = await session.exec(["find", "/tmp", "-name", "ran-*"]);
+      expect(ran.stdout).toBe("");
     });
   }, 300_000);
 

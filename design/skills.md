@@ -1835,12 +1835,14 @@ First task using a given lockfile hash populates the venv. Concurrent populators
 0. PY_ABI=$(/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.abi)
 1. if /skill-venvs/<hash>-$PY_ABI/.ready exists → done
 2. uv venv /skill-venvs/<hash>-$PY_ABI.tmp.<sessionId>
-3. uv pip sync --compile-bytecode --require-hashes --only-binary=:all: \
+3. uv pip sync --no-compile-bytecode --require-hashes --only-binary=:all: \
        --python /skill-venvs/<hash>-$PY_ABI.tmp.<sessionId>/bin/python -
                                   (lockfile contents streamed in on stdin from the host;
                                    hardlinks from .uv-cache/)
-4. touch /skill-venvs/<hash>-$PY_ABI.tmp.<sessionId>/.ready
-5. mv -T /skill-venvs/<hash>-$PY_ABI.tmp.<sessionId>
+4. /opt/cogmo-skills/.venv/bin/python3 -I -m compileall \
+       /skill-venvs/<hash>-$PY_ABI.tmp.<sessionId>/lib
+5. touch /skill-venvs/<hash>-$PY_ABI.tmp.<sessionId>/.ready
+6. mv -T /skill-venvs/<hash>-$PY_ABI.tmp.<sessionId>
        → /skill-venvs/<hash>-$PY_ABI
                                   (atomic; readers see the populated venv or nothing.
                                    `mv -T` refuses to nest on collision, so the loser's
@@ -1854,7 +1856,7 @@ First task using a given lockfile hash populates the venv. Concurrent populators
 - **A run** looks for `.ready` on its leased worker, which reads the volume, as the task uid that owns the venvs. On a hit the task is sent. On a miss a populate session runs, the worker `leased` meanwhile, and the task is sent once that session is deleted. A look that fails or takes over 30 s counts as a miss, since a populate finds a published venv and installs nothing.
 - **Register** runs one as its install session, for either tier ([Register-time CPython checks](#register-time-cpython-checks-confirmed-except-where-marked) → Which session). `[proposed]` S10's `verifyInstall` is one too.
 
-The populate compiles bytecode, since no task can cache what it imports: uncompiled, every run would compile its dependencies again.
+The populate compiles bytecode, since no task can cache what it imports: uncompiled, every run would compile its dependencies again. The runtime's interpreter compiles it. The venv's own, which `uv pip sync --compile-bytecode` starts, would run the `.pth` lines and the `sitecustomize` a package brings, in the one session that can write other skills' venvs. Nothing else in the script starts it once a package is installed, so no code of a dependency runs before a task imports it.
 
 **The volume.** The daemon creates a missing `COGMO_SKILLS_DEPS_VOLUME` when a session first mounts it, with the label `cogmo.skills_venvs=read-only` (`SKILLS_VENVS_VOLUME_LABEL`): every session that ran skill code has mounted this volume read-only. It carries no `cogmo.managed`, so the sandbox reaper leaves it alone. A configured volume that exists without the label is used, and `cogmo serve` warns once at boot, since a venv on it may hold what a skill wrote there. `[proposed]` S11's boot check for `containerTaskIsolated` reads the label ([Risk tiers without a human](#risk-tiers-without-a-human)).
 

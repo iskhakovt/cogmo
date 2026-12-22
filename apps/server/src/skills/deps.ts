@@ -431,8 +431,11 @@ export const PYTHON_ABI_TAG_COMMAND = `${RUNTIME_PYTHON} -I -m cogmo_skills_runt
  * after confirming `.ready` is present on the winning copy. No advisory
  * lock needed; the marker file is the synchronisation point.
  *
- * The sync compiles bytecode, which no task can write beside its
- * dependencies: uncompiled, every run would compile what it imports.
+ * It compiles bytecode, which no task can write beside its dependencies:
+ * uncompiled, every run would compile what it imports. The runtime's
+ * interpreter compiles it, not the venv's as `uv pip sync --compile-bytecode`
+ * has it: that one runs the `.pth` lines and the `sitecustomize` of the
+ * packages when it starts, here with the volume writable.
  *
  * Args are positional: $1 = lockfile hash, $2 = session id.
  */
@@ -461,7 +464,9 @@ mkdir -p "${DEPS_CACHE_VOLUME_TARGET}" "$UV_CACHE_DIR"
 # populates.
 find "${DEPS_CACHE_VOLUME_TARGET}" -maxdepth 1 -name '*.tmp.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
 uv venv --quiet "$TMP"
-uv pip sync --quiet --compile-bytecode --python "$TMP/bin/python" --require-hashes --only-binary=:all: -
+uv pip sync --quiet --no-compile-bytecode --python "$TMP/bin/python" --require-hashes --only-binary=:all: -
+# A file that does not compile fails when it is imported, if ever.
+${RUNTIME_PYTHON} -I -m compileall -qq "$TMP/lib" || true
 touch "$TMP/.ready"
 # -T (no-target-directory) makes mv fail rather than nest TMP inside
 # an existing VENV. Capture stderr so disk-full / permission failures
