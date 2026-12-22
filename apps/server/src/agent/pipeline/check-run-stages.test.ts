@@ -20,7 +20,7 @@ let db: Database;
 
 beforeAll(async () => {
   base = new PGlite();
-  await applyFirstMigrations(base, migrationIndex("0119_pipeline_stage_cursor"));
+  await applyFirstMigrations(base, migrationIndex("0120_pipeline_stage_cursor"));
 }, 60_000);
 afterAll(async () => {
   await base.close();

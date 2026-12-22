@@ -71,8 +71,12 @@ export const turnFailureKind = pgEnum("turn_failure_kind", [
 ]);
 export type TurnFailureKindValue = (typeof turnFailureKind.enumValues)[number];
 
-/** The class of every inbound a turn admitted: one per batch. */
-export const turnBatchSource = pgEnum("turn_batch_source", ["user", "scheduled"]);
+/**
+ * The class of every inbound of a turn, one per batch: `user` and `scheduled`
+ * rows a chat turn admitted, or the `exempt` prompt of a `pipeline` stage's
+ * turn (design/stage-workflow.md → Storage).
+ */
+export const turnBatchSource = pgEnum("turn_batch_source", ["user", "scheduled", "pipeline"]);
 export type TurnBatchSourceValue = (typeof turnBatchSource.enumValues)[number];
 
 /**
@@ -89,8 +93,7 @@ export const turnSettlementWake = pgEnum("turn_settlement_wake", [
 export type TurnSettlementWakeValue = (typeof turnSettlementWake.enumValues)[number];
 
 /**
- * One admitted chat turn's execution record (design/turn-batching.md →
- * Schema): its execution key, its status, the inbound ids it admitted
+ * One turn's execution record (design/turn-batching.md → Schema): its execution key, its status, the inbound ids it admitted
  * (never updated) and the rows it wrote. Each per-state CHECK names its
  * states as a list. Rows are kept: once a batch's inbounds are released, the
  * row is the only record of its membership.
@@ -237,12 +240,22 @@ const ViewRewriteSchema = z
 export type ViewRewrite = z.infer<typeof ViewRewriteSchema>;
 
 /**
+ * The system prompt a turn sends: its epoch's snapshot row, or the text a
+ * stage turn assembled over its own tools, which opens no epoch
+ * (design/stage-workflow.md → Storage).
+ */
+const PromptPinSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("epoch"), snapshotId: z.string() }).strict(),
+  z.object({ kind: z.literal("own"), rendered: z.string() }).strict(),
+]);
+
+/**
  * `turn_inputs.inputs`: what `prepareTurn` freezes for every later activity
  * of the turn. `lastTokens` is the previous reply's usage, null before the
  * first. The pins fix the view every iteration renders: the cutoff of the
  * summary its rows load under (null for none), the attachment cutoff, the
- * system-prompt epoch's snapshot row, and the rewrite the rows can't
- * reproduce (null when they reproduce the view).
+ * system prompt, and the rewrite the rows can't reproduce (null when they
+ * reproduce the view).
  */
 export const FrozenTurnInputsSchema = z
   .object({
@@ -259,7 +272,7 @@ export const FrozenTurnInputsSchema = z
       .object({
         compactionCutoff: z.string().nullable(),
         attachmentCutoff: z.string().nullable(),
-        systemPromptSnapshotId: z.string(),
+        prompt: PromptPinSchema,
         viewRewrite: ViewRewriteSchema.nullable(),
       })
       .strict(),

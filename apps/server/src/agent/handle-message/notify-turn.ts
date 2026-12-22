@@ -99,8 +99,8 @@ export async function notifyPaused(deps: NotifyTurnDeps, args: NotifyPausedArgs)
  * The failure notice (design/turn-workflow.md → `turns`, the kind table): sent
  * for a turn failed with a kind whose own rows wait for the next arrival, and
  * where no turn was admitted. A turn whose rows its settlement wake retries
- * (`abandoned`), one with none left (`rows_deleted`), a completed one and one
- * still open get none.
+ * (`abandoned`), one with none left (`rows_deleted`), a pipeline turn, which
+ * answers no message, a completed one and one still open get none.
  */
 export async function notifyTurnFailure(
   deps: NotifyTurnDeps,
@@ -118,11 +118,16 @@ export async function notifyTurnFailure(
   await deps.deliveryRouter.notifyConversation(args.conversationId, TURN_FAILURE_NOTICE);
 }
 
-/** No turn owes the notice; a failed one by its kind; a completed or held one none. */
+/** No turn owes the notice; a failed chat turn by its kind; a completed or held one none. */
 function turnOwesFailureNotice(turn: Turn | null): boolean {
   return match(turn)
     .with(null, () => true)
-    .with({ status: "failed" }, ({ failureKind }) => owesFailureNotice(failureKind))
+    .with({ status: "failed" }, ({ batchSource, failureKind }) =>
+      match(batchSource)
+        .with("user", "scheduled", () => owesFailureNotice(failureKind))
+        .with("pipeline", () => false)
+        .exhaustive(),
+    )
     .with(
       { status: "completed" },
       { status: "interrupted" },

@@ -1,5 +1,5 @@
 /**
- * The `0119_pipeline_stage_cursor` migration places each run in its pinned
+ * The `0120_pipeline_stage_cursor` migration places each run in its pinned
  * definition by index, marks a parked run's gate phase at waiter 0, and drops
  * the gate claims that name a gate by its stage's slug. Runs the committed file
  * over rows in the shape before it.
@@ -21,7 +21,7 @@ import type { Database, Transactor } from "./index.js";
 import * as schema from "./schemas.js";
 import { transactor } from "./transactor.js";
 
-const BEFORE = migrationIndex("0119_pipeline_stage_cursor");
+const BEFORE = migrationIndex("0120_pipeline_stage_cursor");
 
 let base: PGlite;
 let client: PGlite;
@@ -48,7 +48,7 @@ afterEach(async () => {
 const migrate = () => applyFirstMigrations(client, BEFORE + 1);
 const read = (runId: string) => tx((trx) => runStore.getRun(trx, runId));
 
-describe("migration 0119", { timeout: 30_000 }, () => {
+describe("migration 0120", { timeout: 30_000 }, () => {
   it.each([
     ["running", "implement", { stageIndex: 2, stagePhase: "none", stageCheckpoint: null }],
     [

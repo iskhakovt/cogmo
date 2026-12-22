@@ -450,7 +450,8 @@ interface CacheIntent {
 
 | Caller | Intent |
 |-|-|
-| `handle-message` → `runStreamingAgentLoop` | `{ key: conversationId, retention: "long" }` (`turnCacheIntent`; see [Retention](#retention-confirmed)) |
+| `llmIteration`, a `user` or `scheduled` turn | `{ key: conversationId, retention: "long" }` (`turnCacheIntent`; see [Retention](#retention-confirmed)) |
+| `llmIteration`, a `pipeline` turn | As `run-agentic-stage` below |
 | `run-agentic-stage` → `runStreamingAgentLoop` | `{ key: conversationId, retention: "short" }` until One Prefix per Conversation (see [Retention](#retention-confirmed)) |
 | The loop's in-step non-streaming replay | Reuses the iteration's `chatParams`, so it reads the same cache |
 | Summarization, degraded-reply synthesis, sub-agent calls, `typed.ts`, artifact extraction | None — a breakpoint on a tail that is never re-sent is a pure 1.25–2× write surcharge |

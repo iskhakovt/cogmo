@@ -984,6 +984,7 @@ describe("synthesizeDegradedReply", () => {
     reason: "stuck_loop",
     subtype: "stuck_loop" as const,
     clearToolResults: { triggerTokens: 120_000, keep: 5, clearAtLeastTokens: 20_000 },
+    site: "fork" as const,
     log: fakeLogger(),
   });
 
@@ -1028,7 +1029,7 @@ describe("synthesizeDegradedReply", () => {
     });
   });
 
-  it("counts the provider's input transformations once, under site fork", async () => {
+  it("counts the provider's input transformations once, under its site", async () => {
     const add = vi.spyOn(promptServerMismatches, "add");
     const dropped: InputTransformation = {
       type: "thinking_dropped",

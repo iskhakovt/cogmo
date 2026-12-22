@@ -31,8 +31,8 @@ describe("turnRouting", () => {
     expect(turnRouting("user", ["a", "b"])).toEqual({ kind: "reply", inboundIds: ["a", "b"] });
   });
 
-  it("broadcasts a scheduled batch", () => {
-    expect(turnRouting("scheduled", ["a"])).toEqual({ kind: "broadcast" });
+  it.each(["scheduled", "pipeline"] as const)("broadcasts a %s batch", (source) => {
+    expect(turnRouting(source, ["a"])).toEqual({ kind: "broadcast" });
   });
 });
 

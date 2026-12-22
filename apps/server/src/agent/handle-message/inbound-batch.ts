@@ -39,8 +39,8 @@ export function batchCursors(inboundMessages: ReadonlyArray<InboundRow>): {
 
 /**
  * How the turn's reply is routed, by its batch's class: a `user` batch
- * replies to the sessions that sent it, a `scheduled` one has no originating
- * session and broadcasts to every reachable one.
+ * replies to the sessions that sent it; a `scheduled` or `pipeline` one has no
+ * originating session and broadcasts to every reachable one.
  */
 export function turnRouting(
   batchSource: TurnBatchSource,
@@ -49,7 +49,7 @@ export function turnRouting(
   return match(batchSource)
     .returnType<TurnRouting>()
     .with("user", () => ({ kind: "reply", inboundIds }))
-    .with("scheduled", () => ({ kind: "broadcast" }))
+    .with("scheduled", "pipeline", () => ({ kind: "broadcast" }))
     .exhaustive();
 }
 

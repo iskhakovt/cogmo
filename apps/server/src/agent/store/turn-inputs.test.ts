@@ -81,7 +81,7 @@ function inputs(model: string): FrozenTurnInputsValue {
     pins: {
       compactionCutoff: null,
       attachmentCutoff: randomUUID(),
-      systemPromptSnapshotId: randomUUID(),
+      prompt: { kind: "epoch", snapshotId: randomUUID() },
       viewRewrite: null,
     },
   };
@@ -101,6 +101,19 @@ describe("DrizzleTurnInputStore", () => {
     expect(replay).toEqual(first);
     expect(await tx((trx) => store.getTurnInputs(trx, turnId))).toEqual(first);
     expect(await tx((trx) => store.getTurnInputs(trx, randomUUID()))).toBeUndefined();
+  });
+
+  it("stores a system prompt of the turn's own", async () => {
+    const turnId = await openTurnId();
+    const base = inputs("model-1");
+    const frozen: FrozenTurnInputsValue = {
+      ...base,
+      pins: { ...base.pins, prompt: { kind: "own", rendered: "a stage's prompt" } },
+    };
+
+    await tx((trx) => store.insertOrRecoverTurnInputs(trx, turnId, frozen));
+
+    expect(await tx((trx) => store.getTurnInputs(trx, turnId))).toEqual(frozen);
   });
 
   it("stores a previous reply with no input count", async () => {

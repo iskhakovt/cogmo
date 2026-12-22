@@ -14,6 +14,7 @@ import type {
   StopReason,
 } from "../../llm/types.js";
 import { logger } from "../../logger.js";
+import { promptServerMismatches } from "../../metrics.js";
 import {
   assertKind,
   assertStatus,
@@ -31,6 +32,7 @@ import {
 } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
+  makePipelineTurn,
   offerEveryTool,
   preparedTurn,
   type TurnPreparation,
@@ -239,6 +241,36 @@ describe("llmIteration", () => {
       stream.mock.calls.map(([params]) => JSON.stringify(params));
     expect(sent(rows.chatStream)).toEqual(sent(live.chatStream));
   });
+
+  it.each([
+    { source: "scheduled", retention: "long", site: "iteration" },
+    { source: "pipeline", retention: "short", site: "stage" },
+  ] as const)(
+    "sends a $source turn's request with $retention retention, counting mismatches under $site",
+    async ({ source, retention, site }) => {
+      const mismatch = { type: "thinking_dropped", reason: "prefix_binding_mismatch" };
+      const prep = await turnPreparation(tx);
+      const { turnId } = await preparedTurn(db, tx, prep, "question");
+      if (source === "pipeline") await makePipelineTurn(db, turnId);
+      const { provider, chatStream } = scripted(() =>
+        scriptedStream([{ type: "text_delta", text: "hi" }], {
+          type: "done",
+          meta: {
+            stopReason: "end_turn",
+            model: "mock-model",
+            usage: USAGE,
+            inputTransformations: [{ ...mismatch, path: "messages[0]" }],
+          },
+        }),
+      );
+      const add = vi.spyOn(promptServerMismatches, "add");
+
+      expectOk(await run(deps(prep, provider, streams().router), turnId, 1, 11));
+
+      expect(chatStream.mock.calls[0]?.[0].cache).toEqual({ key: prep.conversationId, retention });
+      expect(add.mock.calls).toEqual([[1, { ...mismatch, site }]]);
+    },
+  );
 
   it.each([
     { name: "awaiting tools", script: calls("tool_a"), expected: { kind: "tools" } },
@@ -887,6 +919,35 @@ describe("llmIteration", () => {
     await expect(run(d, turnId, 2, 11)).rejects.toBeInstanceOf(PrefixViolationError);
     expect(await iterationRow(turnId, 2)).toMatchObject({ status: "open" });
   });
+
+  it.each([
+    { source: "scheduled", site: "iteration" },
+    { source: "pipeline", site: "stage" },
+  ])(
+    "logs a $source turn's missing stored head under site $site and the reopen policy",
+    async ({ source, site }) => {
+      const prep = await turnPreparation(tx);
+      const { turnId } = await preparedTurn(db, tx, prep, "question");
+      if (source === "pipeline") await makePipelineTurn(db, turnId);
+      const { provider } = scripted(calls("tool_a"), says("done"));
+      const d: LlmIterationDeps = {
+        ...deps(prep, provider, streams().router),
+        prefixViolation: "reopen",
+      };
+      expectOk(await run(d, turnId, 1, 11));
+      await closeToolRound(turnId, 1, 1, "ok");
+      await db.execute(
+        sql`UPDATE turn_iterations SET outcome = jsonb_set(outcome, '{head,digest}', to_jsonb(repeat('0', 64))) WHERE turn_id = ${turnId}`,
+      );
+      const child = logger.child<string>({});
+      const warn = vi.spyOn(child, "warn");
+      vi.spyOn(logger, "child").mockReturnValue(child);
+
+      expectOk(await run(d, turnId, 2, 11));
+
+      expect(warn).toHaveBeenCalledWith({ site, diverged: 1 }, expect.any(String));
+    },
+  );
 
   it("sends no second fallback candidate once another attempt stores the outcome", async () => {
     const prep = await turnPreparation(tx);

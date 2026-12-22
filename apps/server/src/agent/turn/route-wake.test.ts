@@ -17,6 +17,7 @@ import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { mockDeliveryRouter } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { RouteWakeArgs, TurnWakeOrigin } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -629,6 +630,20 @@ describe("routeWake", () => {
 
       expect(routed._unsafeUnwrap()).toEqual({ kind: "deferred", turnId: held });
       expect(await turnRow(held)).toMatchObject({ deferredIds: [a, b], interruptWakeId: null });
+    });
+
+    it("records no request on a held pipeline turn, Deferring the user's rows to it", async () => {
+      const conv = await seedConversation(tx);
+      const { id: held } = await openPipelineTurn(db, tx, conv.conversationId);
+      const row = await userInbound(conv);
+
+      const routed = await routeWake(
+        deps(tx, "interrupt"),
+        args(conv, { origin: "window", triggerInboundId: row }, "ready-1"),
+      );
+
+      expect(routed._unsafeUnwrap()).toEqual({ kind: "deferred", turnId: held });
+      expect(await turnRow(held)).toMatchObject({ deferredIds: [row], interruptWakeId: null });
     });
 
     it("records no request for a user trigger no longer pending", async () => {

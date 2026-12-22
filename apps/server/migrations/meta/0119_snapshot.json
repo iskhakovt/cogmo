@@ -1,5 +1,5 @@
 {
-  "id": "85d641c6-b9b4-4993-b786-abc9ba6eae1a",
+  "id": "cd49bb5c-27f9-4d2a-99a9-4969dac4a14b",
   "prevId": "9e48dc18-b5c3-45c6-acde-185e6ed78047",
   "version": "7",
   "dialect": "postgresql",
@@ -533,36 +533,11 @@
           "primaryKey": false,
           "notNull": true
         },
-        "stage_index": {
-          "name": "stage_index",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
         "iteration": {
           "name": "iteration",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
-        },
-        "origin_turn_id": {
-          "name": "origin_turn_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "stage_phase": {
-          "name": "stage_phase",
-          "type": "stage_phase",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "stage_checkpoint": {
-          "name": "stage_checkpoint",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
         },
         "stage_outputs": {
           "name": "stage_outputs",
@@ -622,15 +597,6 @@
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
-        },
-        "pipeline_runs_origin_turn_id_turns_id_fk": {
-          "name": "pipeline_runs_origin_turn_id_turns_id_fk",
-          "tableFrom": "pipeline_runs",
-          "tableTo": "turns",
-          "columnsFrom": ["origin_turn_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -649,15 +615,7 @@
         },
         "chk_pipeline_runs_parked_gate_unclaimed": {
           "name": "chk_pipeline_runs_parked_gate_unclaimed",
-          "value": "\"pipeline_runs\".\"status\" <> 'waiting_gate' OR \"pipeline_runs\".\"gate_resolution\" IS NULL OR (\"pipeline_runs\".\"gate_resolution\" ->> 'gateKey') <> (\"pipeline_runs\".\"id\"::text || ':' || \"pipeline_runs\".\"stage_index\"::text || ':' || \"pipeline_runs\".\"iteration\"::text)"
-        },
-        "chk_pipeline_runs_stage_index": {
-          "name": "chk_pipeline_runs_stage_index",
-          "value": "\"pipeline_runs\".\"stage_index\" >= 0"
-        },
-        "chk_pipeline_runs_stage_phase": {
-          "name": "chk_pipeline_runs_stage_phase",
-          "value": "(\"pipeline_runs\".\"stage_phase\" = 'none') = (\"pipeline_runs\".\"stage_checkpoint\" IS NULL)\n  AND (\"pipeline_runs\".\"status\" <> 'waiting_gate' OR \"pipeline_runs\".\"stage_phase\" = 'gate')\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'gate' OR \"pipeline_runs\".\"status\" IN ('waiting_gate', 'failed', 'cancelled'))\n  AND (\"pipeline_runs\".\"stage_phase\" NOT IN ('turn', 'ended', 'extracted') OR \"pipeline_runs\".\"status\" IN ('running', 'completed', 'failed', 'cancelled'))\n  AND (\"pipeline_runs\".\"stage_checkpoint\" IS NULL OR (\"pipeline_runs\".\"stage_checkpoint\"->>'kind' = \"pipeline_runs\".\"stage_phase\"::text\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'stageIndex') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'stageIndex' = \"pipeline_runs\".\"stage_index\"::text\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'iteration') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'iteration' = \"pipeline_runs\".\"iteration\"::text) IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'gate' OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'waiter') = 'number'\n    AND \"pipeline_runs\".\"stage_checkpoint\"->>'waiter' ~ '^(0|[1-9][0-9]{0,8})$') IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" IN ('none', 'gate') OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'owner') = 'string'\n    AND jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'turnId') = 'string') IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'ended' OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'ending') = 'object') IS TRUE)\n  AND (\"pipeline_runs\".\"stage_phase\" <> 'extracted' OR (jsonb_typeof(\"pipeline_runs\".\"stage_checkpoint\"->'artifact') IN ('object', 'null')) IS TRUE)"
+          "value": "\"pipeline_runs\".\"status\" <> 'waiting_gate' OR \"pipeline_runs\".\"gate_resolution\" IS NULL OR (\"pipeline_runs\".\"gate_resolution\" ->> 'gateKey') <> (\"pipeline_runs\".\"id\"::text || ':' || \"pipeline_runs\".\"current_stage\" || ':' || \"pipeline_runs\".\"iteration\"::text)"
         }
       },
       "isRLSEnabled": false
@@ -6627,11 +6585,6 @@
         "cancelled"
       ]
     },
-    "public.stage_phase": {
-      "name": "stage_phase",
-      "schema": "public",
-      "values": ["none", "gate", "turn", "ended", "extracted"]
-    },
     "public.cutover_kind": {
       "name": "cutover_kind",
       "schema": "public",
@@ -6762,7 +6715,7 @@
     "public.turn_batch_source": {
       "name": "turn_batch_source",
       "schema": "public",
-      "values": ["user", "scheduled"]
+      "values": ["user", "scheduled", "pipeline"]
     },
     "public.turn_degrade_reason": {
       "name": "turn_degrade_reason",

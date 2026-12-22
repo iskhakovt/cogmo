@@ -527,6 +527,8 @@ export interface SynthesizeDegradedReplyDeps {
   subtype: DegradeSubtype | null;
   /** The turn's Strategy 1 intent, so the history is cleared as the loop's requests were. */
   clearToolResults: ToolResultClearing;
+  /** The site the request's server mismatches count under: `stage` for a pipeline turn. */
+  site: "fork" | "stage";
   log: Logger;
   /** Wall-clock cap; defaults to {@link DEGRADED_SYNTHESIS_TIMEOUT_MS}. */
   timeoutMs?: number;
@@ -574,7 +576,7 @@ export interface SynthesizeDegradedReplyResult {
  * string. A `synthesis ok: false` spike correlated with provider-outage
  * events is an upstream symptom, not a synthesis-logic bug.
  *
- * The provider's `input_transformations` count under `site: "fork"`, so the
+ * The provider's `input_transformations` count under `site`, so the
  * caller runs this inside the step that owns the reply, and a replay counts
  * nothing.
  *
@@ -587,7 +589,8 @@ export interface SynthesizeDegradedReplyResult {
 export async function synthesizeDegradedReply(
   deps: SynthesizeDegradedReplyDeps,
 ): Promise<SynthesizeDegradedReplyResult> {
-  const { provider, model, system, tools, messages, reason, subtype, clearToolResults, log } = deps;
+  const { provider, model, system, tools, messages, reason, subtype, clearToolResults, site, log } =
+    deps;
   const timeoutMs = deps.timeoutMs ?? DEGRADED_SYNTHESIS_TIMEOUT_MS;
 
   const reasonHuman = humanReasonForDegrade(subtype, reason);
@@ -616,7 +619,7 @@ export async function synthesizeDegradedReply(
       },
       { signal },
     );
-    countServerMismatches(response.inputTransformations ?? [], "fork");
+    countServerMismatches(response.inputTransformations ?? [], site);
 
     const text = extractText(response.content).trim();
 

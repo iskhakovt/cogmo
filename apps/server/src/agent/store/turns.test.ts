@@ -7,6 +7,7 @@ import { constraintNameOf, findPgErrorByCode } from "../../db/pg-errors.js";
 import { seedConversation, seedSession } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { openPipelineTurn } from "../../test/turn-preparation.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import { DrizzleConversationStore } from "./conversations.js";
 import { type TurnPauseReasonValue, turns } from "./schema.js";
@@ -838,6 +839,82 @@ describe("DrizzleTurnStore", () => {
       expect(await pauseReasonOf(turn.id)).toBeNull();
       expect(await batchStatuses([a])).toEqual([{ status: "pending", turnId: null }]);
       expect(await tx((trx) => store.findHeldTurn(trx, conv.conversationId))).toBeUndefined();
+    });
+  });
+
+  describe("a pipeline turn", () => {
+    const EXEMPT = { status: "exempt", turnId: null };
+
+    /** A chat row deferred to the held turn. */
+    async function deferOne(conv: Seeded, turnId: string): Promise<string> {
+      const row = await inbound(conv);
+      await tx(async (trx) => store.deferToTurn(trx, await lock(trx, conv), turnId, [row]));
+      return row;
+    }
+
+    it.each([
+      { name: "no rows", deferring: false, settlementWake: "none" },
+      { name: "rows", deferring: true, settlementWake: "owed" },
+    ] as const)(
+      "completes with $name deferred to it, leaving its own row exempt",
+      async ({ deferring, settlementWake }) => {
+        const conv = await seedConversation(tx);
+        const turn = await openPipelineTurn(db, tx, conv.conversationId);
+        const deferred = deferring ? [await deferOne(conv, turn.id)] : [];
+        const cursor = expectDefined(turn.inboundIds[0], "the prompt row");
+        const userRow = await message(conv, "user", cursor);
+        await tx((trx) => store.setTurnUserMessage(trx, turn.id, 0, userRow));
+        const reply = await message(conv, "assistant", cursor);
+
+        const completed = await tx(async (trx) =>
+          store.completeTurn(trx, await lock(trx, conv), turn.id, reply),
+        );
+
+        assertKind(completed, "transitioned");
+        expect(completed.turn).toMatchObject({ status: "completed", settlementWake });
+        expect(await batchStatuses([cursor, ...deferred])).toEqual([
+          EXEMPT,
+          ...deferred.map(() => ({ status: "pending", turnId: null })),
+        ]);
+      },
+    );
+
+    it.each([
+      { failureKind: "internal", deferring: false, settlementWake: "none" },
+      { failureKind: "internal", deferring: true, settlementWake: "owed" },
+      { failureKind: "abandoned", deferring: false, settlementWake: "owed" },
+      { failureKind: "abandoned", deferring: true, settlementWake: "owed" },
+    ] as const)(
+      "fails $failureKind, rows deferred: $deferring, leaving its own row exempt",
+      async ({ failureKind, deferring, settlementWake }) => {
+        const conv = await seedConversation(tx);
+        const turn = await openPipelineTurn(db, tx, conv.conversationId);
+        const deferred = deferring ? [await deferOne(conv, turn.id)] : [];
+        await pause(conv, turn.id, 1);
+
+        const failed = await tx(async (trx) =>
+          store.failTurn(trx, await lock(trx, conv), turn.executionKey, failureKind),
+        );
+
+        assertKind(failed, "transitioned");
+        expect(failed.turn).toMatchObject({ status: "failed", failureKind, settlementWake });
+        expect(await batchStatuses([...turn.inboundIds, ...deferred])).toEqual([
+          EXEMPT,
+          ...deferred.map(() => ({ status: "pending", turnId: null })),
+        ]);
+      },
+    );
+
+    it("is asked for no interrupt", async () => {
+      const conv = await seedConversation(tx);
+      const turn = await openPipelineTurn(db, tx, conv.conversationId);
+
+      const refused = await tx(async (trx) =>
+        store.requestInterrupt(trx, await lock(trx, conv), turn.id, "inbound-ready-1"),
+      );
+
+      assertKind(refused, "stale");
+      expect(refused.turn.interruptWakeId).toBeNull();
     });
   });
 

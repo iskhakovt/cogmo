@@ -8,12 +8,14 @@ import type { McpRegistry } from "../../mcp/registry.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import {
+  makePipelineTurn,
   offerEveryTool,
   preparedTurn,
   type TurnPreparation,
   turnPreparation,
 } from "../../test/turn-preparation.js";
 import { memoryRetain } from "../memory-tools.js";
+import type { PipelineStore } from "../pipeline/store/index.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
   defineTool,
@@ -135,7 +137,38 @@ async function failTurn(prep: TurnPreparation, turnId: string) {
   });
 }
 
+/** A `write` tool recording whether its `Service` has a `pipelines` namespace. */
+function pipelinesProbe() {
+  const offered: boolean[] = [];
+  const tool = defineTool({
+    retry: "safe",
+    name: "write",
+    description: "writes",
+    schema: z.object({ q: z.string() }),
+    handler: async (_input, service) => {
+      offered.push(service.pipelines !== undefined);
+      return ok("done");
+    },
+  });
+  return { tool, offered };
+}
+
 describe("toolCall", () => {
+  it.each([
+    { source: "scheduled", offers: true },
+    { source: "pipeline", offers: false },
+  ])("gives a $source turn's tools a pipelines namespace: $offers", async ({ source, offers }) => {
+    const { tool, offered } = pipelinesProbe();
+    const { turnId, deps } = await awaitingCallTo(tool, { q: "a" });
+    if (source === "pipeline") await makePipelineTurn(db, turnId);
+
+    expect(await call({ ...deps, pipelineStore: mock<PipelineStore>() }, turnId, 11)).toEqual({
+      kind: "ok",
+    });
+
+    expect(offered).toEqual([offers]);
+  });
+
   it("runs the handler with the call's key, signal and turn, and settles it under its lease", async () => {
     const { turnId, run, deps } = await awaitingCall(async () => ok("done"));
     const controller = new AbortController();
