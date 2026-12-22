@@ -10,6 +10,7 @@ import { admitEgress } from "../skills/egress/admission.js";
 import { createEgressAudit } from "../skills/egress/audit-store.js";
 import { type EgressCaDeps, generateEgressCa } from "../skills/egress/ca.js";
 import { IssuedSecrets } from "../skills/egress/issued-secrets.js";
+import { egressSocketIn } from "../skills/egress/listen.js";
 import {
   type EgressListener,
   type EgressListenerTiming,
@@ -26,6 +27,8 @@ import { egressProxyLock } from "../skills/egress/proxy-lock.js";
 import { createRunEgress, type RunEgress } from "../skills/egress/run-egress.js";
 import { takeUpEgressCa } from "../skills/egress/take-up-egress-ca.js";
 import type { SkillsRepo } from "../skills/skill-files.js";
+import { describeError } from "../util/describe-error.js";
+import { BootCheckError } from "./checks.js";
 import type { CoreDeps } from "./stages.js";
 
 const TIMING: EgressListenerTiming = {
@@ -62,17 +65,28 @@ type EgressCore = Pick<
   | "skillEgressStore"
 >;
 
-/** The proxy at `port`, or null where the deployment has none. */
-export function createSkillEgress(
+/**
+ * The proxy whose socket is in `dir`, or null where the deployment has none.
+ * Throws on a directory that is not this user's alone, for the client's sake
+ * as much as the listener's.
+ */
+export async function createSkillEgress(
   core: EgressCore,
   repo: SkillsRepo,
-  port: number | undefined,
-): SkillEgress | null {
-  if (port === undefined) return null;
+  dir: string | undefined,
+): Promise<SkillEgress | null> {
+  if (dir === undefined) return null;
+  const socketPath = await egressSocketIn(dir).catch((e: unknown) => {
+    throw new BootCheckError(
+      `COGMO_SKILLS_EGRESS_DIR has to be a directory only cogmo's user can enter (mode 0700). ` +
+        `Underlying error: ${describeError(e)}`,
+      { cause: e },
+    );
+  });
   const { runInTx, skillEgressStore: store, skillEgressKey: credentialKey } = core;
   const issued = new IssuedSecrets();
   return {
-    run: createRunEgress({ port, credentialKey, issued }),
+    run: createRunEgress({ socketPath, credentialKey, issued }),
     listen: () => {
       const loadAllow = skillAllowLoader(repo);
       return runEgressListener({
@@ -92,7 +106,7 @@ export function createSkillEgress(
         start: (ca) =>
           startEgressProxy({
             ...LIMITS,
-            port,
+            socketPath,
             ca,
             credentialKey,
             audit: createEgressAudit({ runInTx, store, issued }),

@@ -15,7 +15,7 @@ import {
   verifyEgressCredential,
 } from "./credential.js";
 import { currentExchange, type EgressExchange } from "./exchange.js";
-import { listenOnLoopback } from "./listen.js";
+import { listenOnSocket } from "./listen.js";
 import {
   type EgressAdmission,
   type EgressTarget,
@@ -54,7 +54,7 @@ export interface GateLimits {
 }
 
 export interface GateOptions {
-  port: number;
+  socketPath: string;
   credentialKey: Uint8Array;
   limits: GateLimits;
   admit(subject: EgressSubject): Promise<EgressAdmission>;
@@ -75,7 +75,6 @@ export interface BrokenResponse {
 }
 
 export interface Gate {
-  readonly port: number;
   /** Stops listening and destroys every open connection. */
   close(): Promise<void>;
 }
@@ -288,6 +287,10 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
   });
 
   const front = createServer((socket) => {
+    // mockttp reads the port a request arrived on, and without one asks for its
+    // own server's, which the gate has closed: it then answers a bare `400`. A
+    // Unix socket has none, and only a request that names no host would use it.
+    Object.defineProperty(socket, "localPort", { value: 0, writable: true, configurable: true });
     open.add(socket);
     socket.on("error", () => socket.destroy());
     socket.once("close", () => {
@@ -310,10 +313,9 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     });
   });
   front.maxConnections = limits.connections;
-  const port = await listenOnLoopback(front, options.port);
+  await listenOnSocket(front, options.socketPath);
 
   return {
-    port,
     close: async () => {
       const closed = new Promise<void>((done) => front.close(() => done()));
       for (const socket of open) socket.destroy();
@@ -324,10 +326,10 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
 
 const TLS_HANDSHAKE = 0x16;
 
-/** Resets the connection under `socket`, so its peer never reads a cut as a complete body. */
+/** Cuts the connection under `socket`; a body under way stays without the end its framing gives it (`framed`). */
 function drop(socket: Duplex): void {
   const connection = connectionUnder(socket);
-  if (connection !== null && !connection.destroyed) connection.resetAndDestroy();
+  connection?.destroy();
   socket.destroy();
 }
 
@@ -372,7 +374,7 @@ function replaceListeners<A extends unknown[]>(
   server.on(event, (...args: A) => handler(inner, ...args));
 }
 
-/** The TCP socket a request arrived on, under any TLS a tunnel added. */
+/** The gate's own connection a request arrived on, under any TLS a tunnel added. */
 function connectionUnder(socket: Duplex): Socket | null {
   let at: unknown = socket;
   while (at instanceof TLSSocket) at = Reflect.get(at, "_parent");
@@ -380,12 +382,11 @@ function connectionUnder(socket: Duplex): Socket | null {
 }
 
 /**
- * Corrects how mockttp ends a response it could not finish. It breaks one off
- * with a plain close, which reads as the end of a close-delimited body, so the
- * connection is reset instead. With nothing sent yet it answers a bare status
- * and the error's text, so the refusal's own reply goes out in their place.
- * An upstream's response loses the reason header, which is the proxy's to give,
- * and closes its connection, which carries one request.
+ * Corrects how mockttp ends a response it could not finish. With nothing sent
+ * yet it answers a bare status and the error's text, so the refusal's own reply
+ * goes out in their place. An upstream's response loses the reason header,
+ * which is the proxy's to give, closes its connection, which carries one
+ * request, and is framed, so that one broken off does not read as whole.
  */
 function guardResponse(
   request: IncomingMessage,
@@ -403,14 +404,18 @@ function guardResponse(
 
   response.destroy = (error) => {
     fail();
-    if (connection !== null && !connection.destroyed) connection.resetAndDestroy();
+    connection?.destroy();
     return Reflect.apply(destroy, response, [error]);
   };
   response.writeHead = (...args: unknown[]) => {
     // Only mockttp's own failures come with a status message and no header list.
-    const [, message, headers] = args;
+    const [status, message, headers] = args;
     if (typeof message !== "string" || headers !== undefined) {
-      const sent = exchange.ticket === null ? args : args.map(asClosing);
+      const chunkable = mayBeChunked(request, status);
+      const sent =
+        exchange.ticket === null
+          ? args
+          : args.map((arg) => (Array.isArray(arg) ? forwardedHeaders(arg, chunkable) : arg));
       return Reflect.apply(writeHead, response, sent);
     }
     const reply = refusalReply(fail());
@@ -421,9 +426,33 @@ function guardResponse(
 
 const DROPPED_HEADERS = new Set([EGRESS_REASON_HEADER, "connection", "keep-alive"]);
 
-/** `arg` with the headers a forwarded response goes out with, when it is a flat header list. */
-function asClosing(arg: unknown): unknown {
-  if (!Array.isArray(arg)) return arg;
-  const isDropped = (at: number) => DROPPED_HEADERS.has(String(arg[at]).toLowerCase());
-  return [...arg.filter((_value, at) => !isDropped(at - (at % 2))), "Connection", "close"];
+/** The flat header list a forwarded response goes out with, given its upstream's. */
+function forwardedHeaders(
+  upstream: ReadonlyArray<unknown>,
+  chunkable: boolean,
+): ReadonlyArray<unknown> {
+  const isDropped = (at: number) => DROPPED_HEADERS.has(String(upstream[at]).toLowerCase());
+  const kept = upstream.filter((_value, at) => !isDropped(at - (at % 2)));
+  return [...framed(kept, chunkable), "Connection", "close"];
+}
+
+/**
+ * `headers` with a body that would run to the end of the connection chunked
+ * instead. A Unix socket has no reset, so the end of a connection looks the
+ * same whether the body was whole or cut; a chunked one lacks its last chunk.
+ */
+function framed(headers: ReadonlyArray<unknown>, chunkable: boolean): ReadonlyArray<unknown> {
+  const valuesOf = (wanted: string) =>
+    headers.filter((_v, at) => at % 2 === 1 && String(headers[at - 1]).toLowerCase() === wanted);
+  const delimited =
+    valuesOf("content-length").length > 0 ||
+    /\bchunked\s*$/i.test(String(valuesOf("transfer-encoding").at(-1) ?? ""));
+  return delimited || !chunkable ? headers : [...headers, "Transfer-Encoding", "chunked"];
+}
+
+/** Whether the answer to `request` has a body, and a client that reads chunks. */
+function mayBeChunked(request: IncomingMessage, status: unknown): boolean {
+  return (
+    request.httpVersion === "1.1" && request.method !== "HEAD" && status !== 204 && status !== 304
+  );
 }

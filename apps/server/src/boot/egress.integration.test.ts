@@ -1,9 +1,7 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 import { execFile } from "node:child_process";
-import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -57,15 +55,6 @@ async function commit(message: string): Promise<string> {
   return (await git("git", ["-C", repoPath, "rev-parse", "HEAD"])).stdout.trim();
 }
 
-async function freePort(): Promise<number> {
-  const server = createServer().listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address() as AddressInfo;
-  server.close();
-  await once(server, "close");
-  return port;
-}
-
 beforeAll(async () => {
   repoPath = await mkdtemp(join(tmpdir(), "egress-skills-"));
   await git("git", ["init", "-q", "-b", "main", repoPath]);
@@ -105,7 +94,7 @@ beforeAll(async () => {
   runId = expectDefined(run, "run").id;
 
   egress = expectDefined(
-    createSkillEgress(
+    await createSkillEgress(
       {
         bootstrapLock: bootstrapLock(db.$client),
         runInTx,
@@ -115,7 +104,7 @@ beforeAll(async () => {
         skillEgressStore: new DrizzleSkillEgressStore(),
       },
       skillsRepoAt(repoPath, layout),
-      await freePort(),
+      join(repoPath, ".egress"),
     ),
     "egress",
   );

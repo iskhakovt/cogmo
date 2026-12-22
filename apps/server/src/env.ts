@@ -4,6 +4,7 @@ import { z } from "zod";
 import { LITELLM_REGISTRY_URL, OPENROUTER_MODELS_URL } from "./llm/catalog-urls.js";
 import { SandboxBackendSchema, SandboxRuntimeSchema } from "./sandbox/backend-config.js";
 import { resolveEnvFile } from "./secrets/env-file.js";
+import { EgressDirSchema } from "./skills/egress/listen.js";
 import { refineTemporalTlsEnv, temporalTlsEnvFields } from "./temporal/tls.js";
 
 /**
@@ -362,12 +363,13 @@ export const env = createEnv({
      */
     COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-deps-cache"),
     /**
-     * Port on 127.0.0.1 of the skills egress proxy. Unset, there is no proxy
-     * and `ctx.http` sends its requests itself; set, it sends them through
-     * the proxy and nowhere else. The same for `cogmo serve` and any
-     * `cogmo skills` command beside it (design/skills.md → Egress proxy).
+     * Directory of the skills egress proxy's Unix socket, which only Cogmo's
+     * user may enter. Unset, there is no proxy and `ctx.http` sends its
+     * requests itself; set, it sends them through the proxy and nowhere else.
+     * The same for `cogmo serve` and any `cogmo skills` command beside it
+     * (design/skills.md → Egress proxy).
      */
-    COGMO_SKILLS_EGRESS_PORT: z.coerce.number().int().min(1).max(65_535).optional(),
+    COGMO_SKILLS_EGRESS_DIR: EgressDirSchema.optional(),
     /** Host root for git clones registered via `/repo add`. */
     COGMO_REPOS_DIR: z.string().default("/var/lib/cogmo/repos"),
     /** Host root for per-task git worktrees. */

@@ -1,14 +1,17 @@
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer as createHttpServer, type RequestListener } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, createServer as createTcpServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { generateCACertificate } from "mockttp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type CtxHttpAnswer, type CtxHttpRequest, MAX_HTTP_RESPONSE_BYTES } from "../ctx-http.js";
 import type { EgressAudit } from "./audit.js";
 import { mintEgressCredential } from "./credential.js";
-import { listenOnLoopback } from "./listen.js";
+import { listenOnSocket } from "./listen.js";
 import type { EgressAdmission } from "./policy.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
 import { EGRESS_REQUEST_CAP_BYTES, startEgressProxy } from "./proxy.js";
@@ -32,7 +35,9 @@ const seen: Array<{ method: string; url: string; headers: Record<string, unknown
   [];
 const recorded: string[] = [];
 const closers: Array<() => unknown> = [];
-let port: number;
+let dir: string;
+/** The proxy's. */
+let socketPath: string;
 let tlsPort: number;
 let plainPort: number;
 
@@ -85,6 +90,9 @@ const answer: RequestListener = (request, response) => {
 };
 
 beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "ctx-"));
+  closers.push(() => rm(dir, { recursive: true, force: true }));
+  socketPath = join(dir, "proxy.sock");
   const [ca, own] = await Promise.all(
     ["egress test", "upstream.test"].map((commonName) =>
       generateCACertificate({ subject: { commonName } }),
@@ -105,7 +113,7 @@ beforeAll(async () => {
   plainPort = await listen(createHttpServer(answer));
   tlsPort = await listen(createHttpsServer({ key: own.key, cert: own.cert }, answer));
   const proxy = await startEgressProxy({
-    port: 0,
+    socketPath,
     ca,
     upstreamCas: [own.cert],
     credentialKey: KEY,
@@ -129,7 +137,6 @@ beforeAll(async () => {
       isBlocked: (address) => address !== "127.0.0.1",
     },
   });
-  port = proxy.port;
   closers.push(() => proxy.close());
 });
 
@@ -146,10 +153,10 @@ beforeEach(() => {
 function send(
   url: string,
   request: Partial<Omit<CtxHttpRequest, "url">> = {},
-  through: { port?: number; signal?: AbortSignal } = {},
+  through: { socketPath?: string; signal?: AbortSignal } = {},
 ): Promise<CtxHttpAnswer> {
   return proxiedCtxHttp({
-    port: through.port ?? port,
+    socketPath: through.socketPath ?? socketPath,
     credential: CREDENTIAL,
     signal: through.signal ?? new AbortController().signal,
   }).send({
@@ -292,11 +299,12 @@ describe("proxiedCtxHttp", () => {
 
   it("reaches nothing with the proxy down, and leaves the row to the caller", async () => {
     const free = createTcpServer();
-    const nobody = await listenOnLoopback(free, 0);
+    const nobody = join(dir, "nobody");
+    await listenOnSocket(free, nobody);
     free.close();
     await once(free, "close");
 
-    expect(await refused(send(secure("/"), {}, { port: nobody }))).toMatchObject({
+    expect(await refused(send(secure("/"), {}, { socketPath: nobody }))).toMatchObject({
       kind: "network_error",
       message: expect.stringContaining("egress proxy is not answering"),
       byProxy: false,
@@ -328,15 +336,15 @@ describe("proxiedCtxHttp", () => {
 
 describe("proxiedCtxHttp, to a bare listener", () => {
   /** A listener in the proxy's place, which shows what the client puts on the wire. */
-  async function listening(handle: RequestListener): Promise<number> {
+  async function listening(handle: RequestListener): Promise<string> {
     const server = createHttpServer(handle);
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
+    const at = join(dir, "bare");
+    await listenOnSocket(server, at);
     closers.push(() => {
       server.closeAllConnections();
       server.close();
     });
-    return (server.address() as AddressInfo).port;
+    return at;
   }
 
   it("names the url without its fragment, and frames the body itself", async () => {
@@ -348,7 +356,7 @@ describe("proxiedCtxHttp, to a bare listener", () => {
     await send(
       "https://upstream.test/a?b=1#top",
       { method: "POST", headers: { "transfer-encoding": "chunked", te: "trailers" }, body: "hé" },
-      { port: at },
+      { socketPath: at },
     );
 
     expect(got).toMatchObject([
@@ -363,7 +371,7 @@ describe("proxiedCtxHttp, to a bare listener", () => {
 
   it("asks for a row when the connection ends before any answer", async () => {
     const at = await listening((request) => request.socket.destroy());
-    expect(await refused(send(secure("/"), {}, { port: at }))).toMatchObject({
+    expect(await refused(send(secure("/"), {}, { socketPath: at }))).toMatchObject({
       kind: "network_error",
       message: expect.stringContaining("before a whole response"),
       byProxy: false,
@@ -379,7 +387,7 @@ describe("proxiedCtxHttp, to a bare listener", () => {
     const at = await listening((_request, response) => {
       response.writeHead(407, { [EGRESS_REASON_HEADER]: reason }).end();
     });
-    expect(await refused(send(secure("/"), {}, { port: at }))).toMatchObject({
+    expect(await refused(send(secure("/"), {}, { socketPath: at }))).toMatchObject({
       kind: "network_error",
       byProxy,
     });
@@ -389,7 +397,7 @@ describe("proxiedCtxHttp, to a bare listener", () => {
     const at = await listening((_request, response) => {
       response.writeHead(200, { "content-encoding": Array(6).fill("gzip").join(", ") }).end("raw");
     });
-    const { result } = await send(secure("/"), {}, { port: at });
+    const { result } = await send(secure("/"), {}, { socketPath: at });
     expect(result._unsafeUnwrap().body).toBe("raw");
   });
 
@@ -399,7 +407,7 @@ describe("proxiedCtxHttp, to a bare listener", () => {
       request.socket.once("close", () => closed.resolve());
       response.writeHead(403, { [EGRESS_REASON_HEADER]: "host_not_allowed" }).write("x");
     });
-    expect(await refused(send(secure("/"), {}, { port: at }))).toMatchObject({
+    expect(await refused(send(secure("/"), {}, { socketPath: at }))).toMatchObject({
       kind: "blocked_destination",
     });
     await closed.promise;
@@ -409,7 +417,7 @@ describe("proxiedCtxHttp, to a bare listener", () => {
     const at = await listening((_request, response) => {
       response.writeHead(200, { [EGRESS_REASON_HEADER]: "constructor" }).end("theirs");
     });
-    const { result } = await send(secure("/"), {}, { port: at });
+    const { result } = await send(secure("/"), {}, { socketPath: at });
     expect(result._unsafeUnwrap()).toMatchObject({ status: 200, body: "theirs" });
   });
 });
