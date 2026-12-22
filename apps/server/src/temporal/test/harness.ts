@@ -60,6 +60,8 @@ export interface FlowHarnessOptions {
   activities?: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
   /** Where the worker and its workflows log, in place of the process's logger. */
   logger?: typeof logger;
+  /** A namespace of the test's own, in place of its worker slot's, which files share. */
+  namespace?: string;
 }
 
 const NO_PLAN: HandlerPlan = { sleepMs: 0, fail: null };
@@ -69,7 +71,8 @@ export async function startFlowHarness(
   caps: FlowCaps,
   options: FlowHarnessOptions = {},
 ): Promise<FlowHarness> {
-  const { address, namespace, taskQueue } = fileTemporal();
+  const { address, taskQueue, ...file } = fileTemporal();
+  const namespace = options.namespace ?? file.namespace;
   const workerLogger = options.logger ?? logger;
   const temporal = await connectTemporal({ address, namespace, tls: null, logger });
   const dispatcher = createDispatcher({

@@ -373,6 +373,8 @@ docker run -d --name temporal \
   temporalio/server:1.32.2
 ```
 
+Leave `system.numConsecutiveWorkflowTaskProblemsToTriggerSearchAttribute` at its default of 5: at 0 the server doesn't report stalled workflows, and the health check warns `unsupported`.
+
 `BIND_ON_IP=0.0.0.0` makes the frontend listen beyond the container's loopback; publish no port, and put the container on the network Cogmo is on.
 
 **Namespace.** Create Cogmo's once the server answers, one per deployment: a second deployment in the same namespace shares its workflow ids, and each boot deletes the other's cron Schedules.
@@ -516,7 +518,7 @@ The token crosses the connection in cleartext (h2c). As with the web UI, keep th
 
 ## Health check
 
-`GET /health` on port 9090 returns 200 with an `application/health+json` body (IETF draft schema: `status`, `version`, `description`, `notes`, and `releaseId` when `GIT_SHA` is set), sent with `Cache-Control: no-store`. `status` is `warn` when a liveness check warns, such as a Telegram receive loop that has failed, stalled or wedged, another poller on the bot token, or a channel row this build has no adapter for, and `pass` otherwise ([`design/liveness.md`](design/liveness.md)). It answers 200 either way, so a supervisor probing the status code restarts cogmo only once the process stops answering, and a Postgres blip will not flap the container. Wire that to your supervisor (Docker `HEALTHCHECK`, k8s `livenessProbe`, systemd, etc.), and alert on `status` with a prober that reads the body, such as Gatus with `[BODY].status == pass`.
+`GET /health` on port 9090 returns 200 with an `application/health+json` body (IETF draft schema: `status`, `version`, `description`, `notes`, and `releaseId` when `GIT_SHA` is set), sent with `Cache-Control: no-store`. `status` is `warn` when a liveness check warns, such as a Telegram receive loop that has failed, stalled or wedged, another poller on the bot token, a Temporal workflow whose tasks keep failing, or a channel row this build has no adapter for, and `pass` otherwise ([`design/liveness.md`](design/liveness.md)). It answers 200 either way, so a supervisor probing the status code restarts cogmo only once the process stops answering, and a Postgres blip will not flap the container. Wire that to your supervisor (Docker `HEALTHCHECK`, k8s `livenessProbe`, systemd, etc.), and alert on `status` with a prober that reads the body, such as Gatus with `[BODY].status == pass`.
 
 A request with a valid web UI session also gets `checks`: entries keyed `telegram:polling` (one per Telegram channel) and `channels:adapter`, each with its `status`, a `reason` and `output` when it warns, and, for a receive loop, the seconds since its last progress (`observedValue`). Without a session, or when the session lookup fails or takes over 2 s, the body carries no `checks`. Each change of verdict also logs one line, `liveness check warn` or `liveness check pass`.
 
