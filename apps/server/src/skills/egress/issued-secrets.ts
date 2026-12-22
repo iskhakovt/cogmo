@@ -52,24 +52,53 @@ function redactValues(path: string, values: ReadonlyArray<string>): string {
 
 /** Every place `wanted` is in `path`, overlapping ones included. */
 function occurrences(path: string, wanted: string): Range[] {
-  const written = Array.from(wanted, inAnyEncoding).join("");
-  return Array.from(path.matchAll(new RegExp(`(?=(${written}))`, "gu")), ({ 1: match, index }) => ({
-    from: index,
-    to: index + (match?.length ?? 0),
-  }));
+  const characters = Array.from(wanted, (text) => ({ text, bytes: hexOf(text) }));
+  const found: Range[] = [];
+  for (let from = 0; from < path.length; from += 1) {
+    let ends = [from];
+    for (const character of characters) {
+      ends = ends.flatMap((at) => endsOf(path, at, character));
+      if (ends.length === 0) break;
+    }
+    if (ends.length > 0) found.push({ from, to: ends.reduce((a, b) => Math.max(a, b)) });
+  }
+  return found;
+}
+
+interface Character {
+  text: string;
+  /** Its UTF-8 bytes, each as two hex digits. */
+  bytes: ReadonlyArray<string>;
 }
 
 /**
- * A pattern for `character` as itself or percent-encoded, however many times
- * over. Each is matched by itself, so a value is found encoded in part, and
- * one that begins or ends like an escape is found whatever stands beside it.
+ * Where `character` can end when it starts at `at`: as itself, percent-encoded
+ * however many times over, or a space as a form writes it. Each character is
+ * matched by itself, so a value is found encoded in part, and one that begins
+ * or ends like an escape is found whatever stands beside it.
  */
-function inAnyEncoding(character: string): string {
-  const encoded = Array.from(Buffer.from(character), (byte) => {
-    const digits = byte.toString(16).padStart(2, "0");
-    return `%(?:25)*${digits.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`)}`;
-  }).join("");
-  return `(?:${encoded}|\\u{${(character.codePointAt(0) ?? 0).toString(16)}})`;
+function endsOf(path: string, at: number, { text, bytes }: Character): number[] {
+  const ends = bytes.reduce<number[]>(
+    (starts, byte) => starts.flatMap((start) => endsOfByte(path, start, byte)),
+    [at],
+  );
+  if (path.startsWith(text, at) || (text === " " && path[at] === "+")) ends.push(at + text.length);
+  return ends;
+}
+
+/** Where `%`, any number of `25`, then `byte` can end: more than once for a `%` itself. */
+function endsOfByte(path: string, at: number, byte: string): number[] {
+  const ends: number[] = [];
+  if (path[at] !== "%") return ends;
+  for (let next = at + 1; ; next += 2) {
+    const digits = path.slice(next, next + 2).toLowerCase();
+    if (digits === byte) ends.push(next + 2);
+    if (digits !== "25") return ends;
+  }
+}
+
+function hexOf(text: string): string[] {
+  return Array.from(Buffer.from(text), (byte) => byte.toString(16).padStart(2, "0"));
 }
 
 /** The ranges in order, those that overlap or touch made one. */
