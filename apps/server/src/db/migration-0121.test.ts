@@ -127,6 +127,18 @@ describe("migration 0121 — provider secret names", () => {
     expect(await db.select().from(secrets)).toHaveLength(3);
   });
 
+  it("leaves a provider on its row where its new name already holds the same encrypted value", async () => {
+    const old = await put("claude_api_key", "key-claude");
+    await llm("claude", old.id);
+    const [row] = await db.select().from(secrets).where(eq(secrets.id, old.id));
+    const { ciphertext, nonce } = expectDefined(row, "old row");
+    await db.insert(secrets).values({ name: llmProviderSecretName("claude"), ciphertext, nonce });
+
+    await migrate();
+
+    expect((await keyOf(llmProviders, "claude")).name).toBe("claude_api_key");
+  });
+
   it("keeps each provider's own key where an old row already has the new name", async () => {
     // A provider named `llm_provider:work` stored its key under the name `work_api_key` now takes.
     await llm("llm_provider:work", (await put("llm_provider:work_api_key", "key-odd")).id);
