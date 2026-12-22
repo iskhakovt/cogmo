@@ -193,7 +193,7 @@ A pipeline stage behaves the same, and the run goes on to the next stage. A stag
 | Case | What happens | Why it is safe, or the residual |
 |-|-|-|
 | Crash before the refusal settles | The `started` row runs again under the next lease and gets the same verdict, unless a deploy changed the declaration or the tool left the live catalog in between | No handler ran |
-| The attempts run out before the refusal settles | `completeIteration` settles the call `unknown`, as any call | Residual: the model reads that the call may have taken effect, though no handler ran. The turn context still names the tool as refused |
+| The attempts run out before the refusal settles | `completeIteration` settles the call `unknown`, as any call | Residual: the model reads that the call may have taken effect, though no handler ran. The turn context names the tool as refused if it was restricted at preparation |
 | Crash after the refusal settles, before Temporal records the activity | The retry finds the settled row and returns its verdict. The log line may be missing | The row holds the reason. As for any call ([turn-workflow.md → Tool call](turn-workflow.md#tool-call)) |
 | A deploy changes a declaration while a turn is open or paused | Later calls and retries meet the new declaration, whether it restricts the tool or frees it | The running build's policy is the one that applies. Residual: a call whose handler ran before a crash, retried after a deploy that restricts its tool, settles as refused and tells the model it did not run, though its effect may have happened |
 | Preparation is retried after a deploy or a catalog change | The stored turn context keeps its first list of refused tools | The list is guidance. Dispatch decides, and its refusal says why |
