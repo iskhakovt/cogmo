@@ -21,6 +21,7 @@ Some of cogmo's work fails by not happening: a Telegram receive loop that has ex
 | Scheduled-task fires | Yes: a fire nothing claims stays `owed` | `fires:unresolved`, one entry ([scheduling.md](scheduling.md#unresolved-fires)) |
 | Turn batching | Yes: an owner that ends with no report holds its conversation, and a `pending` row with no wake coming waits for the next message ([turn-batching.md](turn-batching.md#failure-modes)) | `turns:open`, one entry ([Open turns](#open-turns-confirmed)) |
 | Temporal workflows | Yes: the server retries a failing workflow task indefinitely, and every job behind the workflow waits | `workflows:stalled`, one entry ([Stalled workflows](#stalled-workflows-confirmed)) |
+| Skills egress proxy | Yes: a proxy that is down fails every skill's requests, and its listener retries by itself | `skills:egress`, one entry where the proxy is on ([Skills egress listener](#skills-egress-listener-confirmed)) |
 | Direct and web adapters | No loop: both are routes on the server that answers `/health`; direct writes its replies to a feed, web to the SSE registry | none |
 | Connector server | No: an inbound gRPC server; a connector that never dials in surfaces as `unavailable` at dispatch | none |
 | MCP pool, skills warm pool | Fail per call; pool spawn failures are a `todo.md` entry | none |
@@ -382,6 +383,21 @@ There is no further grace: five failures in a row are the server's threshold, an
 | e | A second workflow stalls while the first warns, or the first's listing failed | Both, in the count | The log line is written at a verdict change only. Residual: a workflow it didn't name is named once the entry passes and warns again; the query above lists every one. |
 | f | A workflow is terminated or times out while its attribute is set | Nothing: the closed run isn't running | — |
 | g | A restart of cogmo | Nothing until the first read | `pass` until then, and a stall still present warns on the next tick. |
+
+## Skills egress listener `[confirmed]`
+
+One entry, `skills:egress` / `egress-listener`, registered only where `COGMO_SKILLS_EGRESS_PORT` turns the proxy on ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)). It reads the listener's state in this process's memory. The first matching row decides:
+
+| Condition | Status | `reason` | `output` |
+|-|-|-|-|
+| Listening, or stopped by shutdown | pass | — | — |
+| Failed since it last listened, a retry under way included | warn | `failed` | `failed: the skills egress proxy could not read its CA`, `… could not start` or `… stopped answering` |
+| Not listening for 2 min | warn | `stale` | `stale: this process has waited too long to run the skills egress proxy` |
+| Otherwise | pass | — | — |
+
+The failure is held through the retries, so one outage is one log line. The 2 minutes cover a deploy, whose old process holds the proxy until it exits. **Residual:** a second `cogmo serve` left running beside the holder warns `stale` for as long as it waits.
+
+**Operator action:** `could not start` is usually the port in use, whose error code the log line carries; `could not read its CA`, a master key other than the one that sealed it. `stale` means another process holds the proxy lock, or the database is out of reach.
 
 ## Alerting `[proposed]`
 
