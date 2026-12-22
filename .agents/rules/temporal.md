@@ -19,7 +19,9 @@ slice that moves it.
   `createXActivities(deps)` returns `{ name: (args) => useCase(deps, args) }`,
   and the workflow reaches it through `proxyActivities<XActivities>()` over an
   `import type`. Activity names share one namespace per worker, so name each
-  for its use case; `createTemporalWorker` refuses the flow layer's own.
+  for its use case. Boot hands the worker each module's `activityGroups(...)`,
+  never one object spread from several, and `createTemporalWorker` refuses a
+  name two groups define, the flow layer's own included.
 
 ## Workflow code
 

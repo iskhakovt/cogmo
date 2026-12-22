@@ -45,6 +45,7 @@ import { skillVenvsReaperFunction } from "../skills/deps-reaper-function.js";
 import { skillsMirrorReconcileFunction } from "../skills/mirror-reconcile.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { skillRunsSweeperFunction } from "../skills/runs-sweeper.js";
+import { activityGroups } from "../temporal/activity-groups.js";
 import type { RegisteredFunction } from "../temporal/flow/define.js";
 import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
@@ -287,39 +288,42 @@ export async function bootstrapRuntime(
 
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
   const functions: any[] = [agent.pipelineStageRunner, ...transport.channelFunctions];
-  // The activities of `temporalFunctions()`, by name.
-  const temporalActivities: RuntimeDeps["temporalActivities"] = {
-    ...modelCatalogActivities(core),
-    ...boundaryActivities(core, owedRelay, transport.channelActions),
+  // The activities of `temporalFunctions()`, by the group that defines them.
+  const temporalActivities: RuntimeDeps["temporalActivities"] = [
     ...agent.activities,
     ...skills.activities,
     ...coding.codingActivities,
-    ...createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
-    ...createDirectReplySweepActivities({
-      runInTx: core.runInTx,
-      transportStore: core.transportStore,
-      attachments: core.attachmentStore,
-      retentionDays: env.DIRECT_REPLY_RETENTION_DAYS,
-    }),
-    ...createDebounceRouterActivities({
-      runInTx: core.runInTx,
-      transportStore: core.transportStore,
-    }),
-    ...createCodingProgressActivities({
-      runInTx: core.runInTx,
-      transportStore: core.transportStore,
-      channelActions: transport.channelActions,
-      taskConversation: async (taskId) =>
-        (await core.runInTx((tx) => core.codingStore.getTask(tx, taskId)))?.conversationId ?? null,
-    }),
-    ...createPipelineGatePromptActivities({
-      runInTx: core.runInTx,
-      transportStore: core.transportStore,
-      channelActions: transport.channelActions,
-      loadGatePrompt: (args) =>
-        loadGatePrompt({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
-    }),
-  };
+    ...activityGroups(
+      modelCatalogActivities(core),
+      boundaryActivities(core, owedRelay, transport.channelActions),
+      createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
+      createDirectReplySweepActivities({
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+        attachments: core.attachmentStore,
+        retentionDays: env.DIRECT_REPLY_RETENTION_DAYS,
+      }),
+      createDebounceRouterActivities({
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+      }),
+      createCodingProgressActivities({
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+        channelActions: transport.channelActions,
+        taskConversation: async (taskId) =>
+          (await core.runInTx((tx) => core.codingStore.getTask(tx, taskId)))?.conversationId ??
+          null,
+      }),
+      createPipelineGatePromptActivities({
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+        channelActions: transport.channelActions,
+        loadGatePrompt: (args) =>
+          loadGatePrompt({ runInTx: core.runInTx, runStore: core.pipelineRunStore }, args),
+      }),
+    ),
+  ];
 
   return {
     functions,
