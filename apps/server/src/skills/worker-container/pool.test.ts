@@ -245,28 +245,32 @@ describe("ContainerWorkerPool", () => {
 
   describe("with the egress proxy", () => {
     /** A pool whose workers trust the generation active when they were made. */
-    async function rotatingPool(min: number) {
+    async function rotatingPool(min: number, how: { max?: number; onSpawn?: () => void } = {}) {
       const active = { generation: 1 };
       const egress = mock<ContainerEgress>();
       egress.activeCaGeneration.mockImplementation(async () => active.generation);
       const ran: Array<{ task: string; trusts: number }> = [];
+      /** Holds each task that runs, once the test sets it. */
+      const hold: { until: Promise<void> } = { until: Promise.resolve() };
       const pool = await poolWith({
         min,
-        max: 3,
+        max: how.max ?? 3,
         egress,
         createWorker: async (opts) => {
           expect(opts.egress).toBe(egress);
           const caGeneration = active.generation;
+          how.onSpawn?.();
           return fakeWorker(opts.workerId, {
             caGeneration,
             invoke: async (params) => {
               ran.push({ task: params.taskId, trusts: caGeneration });
+              await hold.until;
               return succeed();
             },
           });
         },
       }).pool;
-      return { pool, active, ran };
+      return { pool, active, ran, egress, hold };
     }
 
     it("replaces a worker that lacks the active CA when a task would lease it", async () => {
@@ -283,6 +287,54 @@ describe("ContainerWorkerPool", () => {
         { task: "again", trusts: 2 },
       ]);
       expect(pool.stats()).toMatchObject({ total: 1, idle: 1, dead: 0, queued: 0 });
+      await pool.dispose();
+    });
+
+    it("replaces a worker the CA was rotated under while the task queued for it", async () => {
+      const { pool, active, ran, hold } = await rotatingPool(1, { max: 1 });
+      const held = gate();
+      hold.until = held.promise;
+      const running = pool.invoke(invokeParams("running"));
+      await vi.waitFor(() => expect(ran).toHaveLength(1));
+      const queued = pool.invoke(invokeParams("queued"));
+      await vi.waitFor(() => expect(pool.stats().queued).toBe(1));
+
+      active.generation = 2;
+      held.open();
+
+      for (const outcome of await Promise.all([running, queued])) assert(outcome.ok);
+      expect(ran).toEqual([
+        { task: "running", trusts: 1 },
+        { task: "queued", trusts: 2 },
+      ]);
+      await pool.dispose();
+    });
+
+    it("gives up before dispatch when no replacement trusts the active CA", async () => {
+      const { pool, active, ran } = await rotatingPool(0, {
+        max: 2,
+        onSpawn: () => {
+          active.generation += 1;
+        },
+      });
+
+      expect(await pool.invoke(invokeParams("t"))).toMatchObject({
+        ok: false,
+        errorKind: "egress_unavailable",
+      });
+
+      expect(ran).toEqual([]);
+      expect(active.generation).toBe(4);
+      await vi.waitFor(() => expect(pool.stats()).toMatchObject({ total: 0, queued: 0 }));
+      await pool.dispose();
+    });
+
+    it("gives the worker back when the active CA cannot be read", async () => {
+      const { pool, egress } = await rotatingPool(1, { max: 1 });
+      egress.activeCaGeneration.mockRejectedValueOnce(new Error("database down"));
+
+      await expect(pool.invoke(invokeParams("t"))).rejects.toThrow("database down");
+      assert((await pool.invoke(invokeParams("next"))).ok);
       await pool.dispose();
     });
 

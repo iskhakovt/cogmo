@@ -1,4 +1,4 @@
-import { pipeline } from "node:stream";
+import { pipeline, type Readable } from "node:stream";
 import { err, ok, type Result } from "neverthrow";
 import split2 from "split2";
 import { match, P } from "ts-pattern";
@@ -50,9 +50,17 @@ const SUPERVISOR_CMD = ["python3", "-I", "-u", "-m", "cogmo_skills_runtime"] as 
 
 const log = logger.child({ component: "skills.worker.container" });
 
-/** A longer line of the supervisor's stderr is dropped from the log. */
+/**
+ * The longest line of the supervisor's stderr that is logged behind the egress
+ * proxy, in characters of its decoded text, line break left out. A longer one
+ * is dropped whole.
+ */
 const MAX_STDERR_LINE_CHARS = 64 * 1024;
-/** Named, since split2's types leave `skipOverflow` out and a literal argument may not add it. */
+/**
+ * split2 stops buffering a line past `maxLength`, but passes on one whose end
+ * is in the same read, so `drainStderr` checks each line too. Named, since
+ * split2's types leave `skipOverflow` out and a literal argument may not add it.
+ */
 const STDERR_LINES = { maxLength: MAX_STDERR_LINE_CHARS, skipOverflow: true };
 
 /** A worker as the pool sees it: its channel's state, or `disposed` once its teardown has started. */
@@ -162,14 +170,39 @@ function taskFailureOutcome(
  * quote its proxy URL, and a skill can return its environment.
  */
 function withoutCredentials(outcome: TaskOutcome): TaskOutcome {
-  const masked =
-    outcome.ok || outcome.errorKind === "output_invalid"
-      ? {
-          ...outcome,
-          ...("output" in outcome && { output: redactEgressCredentialsIn(outcome.output) }),
-        }
-      : outcome;
-  return masked.ok ? masked : { ...masked, error: redactEgressCredentials(masked.error) };
+  return {
+    ...outcome,
+    ...("output" in outcome && { output: redactEgressCredentialsIn(outcome.output) }),
+    ...("error" in outcome && { error: redactEgressCredentials(outcome.error) }),
+  };
+}
+
+/**
+ * Drain the supervisor's stderr to the host log: its prints, tracebacks, and
+ * what tasks write to theirs. Behind the egress proxy that can be a task's
+ * environment, so it is logged by line, a credential cut in two not being
+ * recognised, with each credential masked.
+ */
+function drainStderr(stderr: Readable, workerId: string, behindEgress: boolean): void {
+  // A failing exec fails stderr along with stdout. Stdout's failure ends
+  // the channel and settles any task; stderr's must not go unhandled, or
+  // it crashes the process.
+  const failed = (e: Error): void =>
+    log.warn({ workerId, err: e.message }, "supervisor stderr failed");
+  if (!behindEgress) {
+    stderr.setEncoding("utf-8");
+    stderr.on("data", (chunk: string) => log.debug({ workerId }, chunk.trimEnd()));
+    stderr.on("error", failed);
+    return;
+  }
+  const lines = split2(STDERR_LINES);
+  lines.on("data", (line: string) => {
+    if (line.length > MAX_STDERR_LINE_CHARS) return;
+    log.debug({ workerId }, redactEgressCredentials(line.trimEnd()));
+  });
+  pipeline(stderr, lines, (e) => {
+    if (e) failed(e);
+  });
 }
 
 export interface InvokeParams {
@@ -304,7 +337,13 @@ export class ContainerSkillWorker {
     await opts.sandbox.ensureImagePresent(opts.image);
     opts.signal?.throwIfAborted();
 
-    const wayOut = await opts.egress?.session();
+    // Like any other step of a create, one that fails throws.
+    const wayOut = (await opts.egress?.session())?.match(
+      (session) => session,
+      ({ kind }) => {
+        throw new Error(`the worker has no way out: ${kind}`);
+      },
+    );
 
     const session = await opts.sandbox.create({
       taskId: opts.workerId,
@@ -347,19 +386,7 @@ export class ContainerSkillWorker {
       throw new Error("exec returned without stdin despite attachStdin=true");
     }
 
-    // Drain stderr to the host log: supervisor prints, tracebacks, and what
-    // tasks write to theirs, which can be their environment. By line, since
-    // a credential cut in two would not be recognised.
-    const stderrLines = split2(STDERR_LINES);
-    stderrLines.on("data", (line: string) => {
-      log.debug({ workerId: opts.workerId }, redactEgressCredentials(line.trimEnd()));
-    });
-    // A failing exec fails stderr along with stdout. Stdout's failure ends
-    // the channel and settles any task; stderr's must not go unhandled, or
-    // it crashes the process.
-    pipeline(exec.stderr, stderrLines, (e) => {
-      if (e) log.warn({ workerId: opts.workerId, err: e.message }, "supervisor stderr failed");
-    });
+    drainStderr(exec.stderr, opts.workerId, opts.egress !== undefined);
 
     const opened = await Dispatcher.open({
       transport: createNdjsonTransport(exec.stdin, exec.stdout),
@@ -470,10 +497,17 @@ export class ContainerSkillWorker {
         this.#taskCount += 1;
         this.#lastUsedAtMs = Date.now();
         this.retire();
+        const error = `skill_venv_${populate.error.kind}: ${populate.error.message}`;
+        // The proxy may have died since it was probed; uv sees only failed requests.
+        const egressDied = this.#egress !== undefined && !(await this.#egress.healthy());
         return {
           ok: false,
-          errorKind: "dependency_unavailable",
-          error: `skill_venv_${populate.error.kind}: ${populate.error.message}`,
+          ...(egressDied
+            ? {
+                errorKind: "egress_unavailable",
+                error: `the egress proxy is not answering; the install ended with: ${error}`,
+              }
+            : { errorKind: "dependency_unavailable", error }),
           workerReusable: false,
         };
       }
@@ -547,12 +581,14 @@ export class ContainerSkillWorker {
 
     const workerReusable = exit.kind === "confirmed" && !recycle;
     return result.match(
-      (delivered) => ({
-        ...withoutCredentials(fromTaskResult(delivered)),
-        workerReusable,
-      }),
+      (delivered) => ({ ...this.#reported(fromTaskResult(delivered)), workerReusable }),
       (failure) => ({ ...taskFailureOutcome(failure, gate), workerReusable }),
     );
+  }
+
+  /** `outcome`, masked where a task has a credential to report. */
+  #reported(outcome: TaskOutcome): TaskOutcome {
+    return this.#egress === undefined ? outcome : withoutCredentials(outcome);
   }
 
   /** Lease an idle worker for one task; errs with why any other can't be. */

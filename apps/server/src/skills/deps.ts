@@ -580,10 +580,12 @@ export async function ensureVenvPopulated(
     return err({ kind: "transport_failed", message: `stream error: ${streamError.message}` });
   }
   if (exitCode !== 0) {
+    const stderr = stderrChunks.join("").trim();
     return err({
       kind: "populate_failed",
       message:
-        redactEgressCredentials(stderrChunks.join("").trim()) || `uv pip sync exited ${exitCode}`,
+        (opts.proxyEnv ? redactEgressCredentials(stderr) : stderr) ||
+        `uv pip sync exited ${exitCode}`,
     });
   }
   return ok(undefined);

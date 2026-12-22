@@ -1,5 +1,5 @@
 import { PassThrough } from "node:stream";
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { SandboxClient, SandboxSession } from "../../sandbox/index.js";
@@ -80,7 +80,9 @@ beforeEach(() => {
   sandbox = mock<SandboxClient>();
   sandbox.create.mockResolvedValue(session);
   egress = mock<ContainerEgress>();
-  egress.session.mockResolvedValue({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 });
+  egress.session.mockResolvedValue(
+    ok({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 }),
+  );
   egress.healthy.mockResolvedValue(true);
   egress.proxyEnv.mockImplementation((subject) => envOf(subject.class));
 });
@@ -143,9 +145,9 @@ describe("a worker's session", () => {
   });
 
   it("is not created when it cannot have a way out", async () => {
-    egress.session.mockRejectedValue(new Error("no CA yet"));
+    egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
 
-    await expect(leased()).rejects.toThrow("no CA yet");
+    await expect(leased()).rejects.toThrow("no way out: no_active_ca");
     expect(sandbox.create).not.toHaveBeenCalled();
   });
 
@@ -242,6 +244,73 @@ describe("a task's credentials", () => {
       errorKind: "dependency_unavailable",
       error: "skill_venv_populate_failed: error: proxy [egress credential] refused",
     });
+  });
+});
+
+describe("with the proxy off", () => {
+  const [form = ""] = FORMS;
+
+  it("nothing a task reports or an install prints is masked", async () => {
+    const worker = await leased({});
+    result = { ok: true, output: { [form]: form } };
+    expect(await worker.invoke(params())).toMatchObject({ output: { [form]: form } });
+    result = { ok: false, errorKind: "skill_raised", error: form };
+    expect(await worker.invoke(params())).toMatchObject({ error: form });
+
+    populate = { exitCode: 1, stderr: form };
+    expect(await worker.invoke(params({ deps: DEPS }))).toMatchObject({
+      errorKind: "dependency_unavailable",
+      error: `skill_venv_populate_failed: ${form}`,
+    });
+  });
+
+  it("its stderr is logged as it is read, whatever its length", async () => {
+    const lines = captureLogLines("debug");
+    await leased({});
+    const text = `${form}\n${"x".repeat(70_000)}`;
+
+    stderr.write(`${text}\n`);
+
+    await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain(text));
+  });
+});
+
+describe("the worker's stderr behind the proxy", () => {
+  it.each([
+    ["with its end in one read", (line: string) => [`${line}\n`]],
+    ["over several reads", (line: string) => [line.slice(0, 60_000), line.slice(60_000), "\n"]],
+  ])("drops a line over 64 Ki characters %s, and logs the next", async (_name, reads) => {
+    const lines = captureLogLines("debug");
+    await leased();
+    const longest = "y".repeat(64 * 1024);
+
+    for (const read of reads("x".repeat(64 * 1024 + 1))) stderr.write(read);
+    stderr.write(`${longest}\nnext\n`);
+
+    await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain("next"));
+    const logged = lines().map(({ msg }) => String(msg));
+    expect(logged.filter((msg) => msg.includes("x".repeat(100)))).toEqual([]);
+    expect(logged).toContain(longest);
+  });
+});
+
+describe("an install the proxy dies under", () => {
+  it("ends as egress_unavailable, with what the install said", async () => {
+    egress.healthy.mockResolvedValueOnce(true).mockResolvedValue(false);
+    populate = { exitCode: 1, stderr: `connection refused by ${FORMS[4]}` };
+    const worker = await leased();
+    const dispatch = sendingGate();
+
+    expect(await worker.invoke(params({ networked: false, deps: DEPS, dispatch }))).toEqual({
+      ok: false,
+      errorKind: "egress_unavailable",
+      error:
+        "the egress proxy is not answering; the install ended with: " +
+        "skill_venv_populate_failed: connection refused by [egress credential]",
+      workerReusable: false,
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
   });
 });
 
