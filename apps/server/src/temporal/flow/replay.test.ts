@@ -8,9 +8,10 @@ import { expectDefined } from "../../test/assertions.js";
 import { bundleWorkflows } from "../worker.js";
 
 // Histories the integration tier records under RECORD=1, one per workflow and
-// mechanism. A workflow change that alters the commands an old history
-// expects fails here as nondeterminism. They replay against the test bundle,
-// whose interceptors shaped them.
+// mechanism, and one per branch chosen for commands no other history holds. A
+// workflow change that alters the commands an old history expects fails here
+// as nondeterminism. They replay against the test bundle, whose interceptors
+// shaped them.
 const FIXTURES = new URL("../../../test/fixtures/temporal/", import.meta.url);
 const NAMES = readdirSync(FIXTURES)
   .filter((file) => file.endsWith(".history.json"))
@@ -28,13 +29,21 @@ const EXPECTED = [
   "coding-progress",
   "coding-task-execute",
   "coding-task-execute-fix",
+  "coding-task-execute-lost-hand-off",
   "coding-task-execute-shutdown",
   "coding-task-run-failed",
   "coding-task-start",
   "coding-task-start-cancelled",
+  "coding-task-start-kept-worktree",
+  "coding-task-start-left",
+  "coding-task-start-lost-hand-off",
   "coding-task-start-shutdown",
   "coding-task-verify",
   "coding-task-verify-hand-back",
+  "coding-task-verify-lost-push-mark",
+  "coding-task-verify-pr-failed",
+  "coding-task-verify-presubmit-failed",
+  "coding-task-verify-unrecorded-failure",
   "cooldown-lapse-wake",
   "cooldown-lapse-wake-unconfirmed",
   "cron-tick",
@@ -47,6 +56,7 @@ const EXPECTED = [
   "lane-failures",
   "model-catalog-refresh",
   "observer",
+  "observer-consolidation",
   "pipeline-gate-prompt",
   "pipeline-gate-resolver",
   "pipeline-gate-resolver-failed",
@@ -69,7 +79,11 @@ const EXPECTED = [
   "skills-mirror-reconcile",
   "turn-abandoned",
   "turn-continue-as-new",
+  "turn-cooldown-cleared",
+  "turn-degraded",
+  "turn-delivery-failed",
   "turn-failed",
+  "turn-in-cooldown",
   "turn-interrupted",
   "turn-pause-ceiling",
   "turn-paused",

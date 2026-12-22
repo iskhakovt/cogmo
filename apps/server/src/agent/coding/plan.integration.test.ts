@@ -304,6 +304,7 @@ describe("codingPlanWorkflow", () => {
 
     expect(await result(workflowId)).toBe("failed");
     expect(names(taskId).slice(-2)).toEqual(["releaseTaskSandbox", "notifyCodingStream"]);
+    await recordHistory(flow, "coding-task-start-kept-worktree", workflowId, null);
   });
 
   it("leaves a task a successor holds without cleaning anything up", async () => {
@@ -313,6 +314,7 @@ describe("codingPlanWorkflow", () => {
 
     expect(await result(workflowId)).toBe("skipped");
     expect(names(taskId)).toEqual(FORWARD.slice(0, 6));
+    await recordHistory(flow, "coding-task-start-left", workflowId, null);
   });
 
   it("takes the exit a throw recorded at source carries, recording nothing again", async () => {
@@ -342,6 +344,7 @@ describe("codingPlanWorkflow", () => {
     expect(count(taskId, "parkPlan")).toBe(5);
     expect(names(taskId).slice(-2)).toEqual(["recordRunFailure", "notifyPlanFinalized"]);
     expect(count(taskId, "releaseTaskSandbox")).toBe(0);
+    await recordHistory(flow, "coding-task-start-lost-hand-off", workflowId, null);
   });
 
   it("fails the run once when an exit activity exhausts, without a second exit", async () => {

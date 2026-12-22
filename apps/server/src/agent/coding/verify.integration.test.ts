@@ -311,6 +311,7 @@ describe("codingVerifyWorkflow", () => {
     expect(await result(workflowId)).toBe("failed");
     expect(names(taskId)).toEqual([...TO_PRESUBMIT, "failPresubmit", ...EXIT]);
     expect(argsOf(taskId, "failPresubmit")).toEqual({ taskId, token: await token() });
+    await recordHistory(flow, "coding-task-verify-presubmit-failed", workflowId, null);
   });
 
   it("stops at a lost claim, running nothing else", async () => {
@@ -342,6 +343,9 @@ describe("codingVerifyWorkflow", () => {
       expect(await result(workflowId)).toBe("failed");
       expect(names(taskId).slice(-3)).toEqual([...EXIT, "reconcileTaskPr"]);
       expect(argsOf(taskId, "reconcileTaskPr")).toEqual({ taskId });
+      if (name === "openPullRequest") {
+        await recordHistory(flow, "coding-task-verify-pr-failed", workflowId, null);
+      }
     },
   );
 
@@ -387,6 +391,7 @@ describe("codingVerifyWorkflow", () => {
       "recordPrOpened",
     ]);
     expect(count(taskId, "recordRunFailure")).toBe(0);
+    await recordHistory(flow, "coding-task-verify-lost-push-mark", workflowId, null);
   });
 
   it("goes on to the PR when a lost markPushed is found pushed under the run's token", async () => {
@@ -522,6 +527,7 @@ describe("codingVerifyWorkflow", () => {
       cause: { kind: "failed", activity: "createTaskSandbox", type: "Error" },
     });
     expect(names(taskId).slice(-2)).toEqual(EXIT);
+    await recordHistory(flow, "coding-task-verify-unrecorded-failure", workflowId, null);
   });
 
   it("fails the run once when an exit activity exhausts, without a second exit", async () => {
