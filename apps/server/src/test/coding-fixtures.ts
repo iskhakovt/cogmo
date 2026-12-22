@@ -407,7 +407,7 @@ export async function parkCodingTaskAt(
 
 /**
  * A task in a repo of its own, parked at `status` with `assignment` written at
- * `planning`, where `allocate-worktree` writes it. Written to the column, not
+ * `planning`, where `allocateTaskWorktree` writes it. Written to the column, not
  * through the store, which writes only host-path assignments: a `git-remote`
  * one is a row an earlier release left.
  */

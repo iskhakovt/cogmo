@@ -317,7 +317,7 @@ export async function safeTeardownWorktree(
     // release holds, has no host worktree.
     log.info(
       { taskId, type: assignment.type },
-      "teardown-worktree: no host worktree for transport — skipping",
+      "teardownTaskWorktree: no host worktree for transport — skipping",
     );
     return { kind: "no_host_worktree" };
   }
@@ -330,7 +330,7 @@ export async function safeTeardownWorktree(
     if (resolved.isErr()) {
       log.warn(
         { taskId, reason: describeResolveIdentityError(resolved.error) },
-        "teardown-worktree: identity resolve failed — proceeding without WIP push",
+        "teardownTaskWorktree: identity resolve failed — proceeding without WIP push",
       );
     }
     return await teardownWorktree({
@@ -346,7 +346,7 @@ export async function safeTeardownWorktree(
       scratchGitDir: deps.salvageScratchGitDir ?? SCRATCH_GIT_DIR,
     });
   } catch (err) {
-    log.warn({ err, taskId }, "teardown-worktree threw — ignoring");
+    log.warn({ err, taskId }, "teardownTaskWorktree threw — ignoring");
     return { kind: "errored", reason: loggableErrorText(err) };
   }
 }

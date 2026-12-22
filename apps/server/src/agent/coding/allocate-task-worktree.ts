@@ -40,7 +40,7 @@ export async function allocateTaskWorktree(
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const persisted = task.worktreeAssignment;
   if (persisted !== null && persisted.type !== "host-path") {
-    throw new Error(`allocate-worktree requires a host-path assignment, got ${persisted.type}`);
+    throw new Error(`allocateTaskWorktree requires a host-path assignment, got ${persisted.type}`);
   }
   const assignment =
     persisted ??

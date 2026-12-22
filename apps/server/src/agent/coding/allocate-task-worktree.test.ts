@@ -168,7 +168,7 @@ describe("allocateTaskWorktree's invariants", () => {
 
     await expect(
       h.allocate({ type: "git-remote", branch: BRANCH, baseSha: SAVED }),
-    ).rejects.toThrow("allocate-worktree requires a host-path assignment, got git-remote");
+    ).rejects.toThrow("allocateTaskWorktree requires a host-path assignment, got git-remote");
 
     expect(effects).toEqual([]);
   });

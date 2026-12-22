@@ -24,7 +24,7 @@ Voice slots into the existing pipeline at four points, each consistent with how 
 | **User preference** | profile default + per-conversation override | `profiles.voice_mode`, nullable `conversations.voice_mode` |
 | **Per-turn resolution** | pure helper called at turn-start | `resolveVoiceMode(...)` |
 
-The agent loop stays modality-agnostic in terms of state; the turn's context states the reply modality, and a standing system-prompt section says how to write for voice. Voice mode is decided **once at turn-start** (durable step) and consumed in two places: (a) the turn context, (b) delivery-time TTS branching.
+The agent loop stays modality-agnostic in terms of state; the turn's context states the reply modality, and a standing system-prompt section says how to write for voice. Voice mode is decided **once at turn-start** (frozen in `turn_inputs`) and consumed in two places: (a) the turn context, (b) delivery-time TTS branching.
 
 ### Provider interfaces `[confirmed]`
 
@@ -83,7 +83,7 @@ Each provider implementation is interface-only — the per-turn `VoiceProviderRe
 
 `voice_config` is read **per turn** by `VoiceProviderResolver` (`src/voice/resolver.ts`) — not once at boot. Each call reads the singleton row + decrypts both secrets (sub-ms each), computes a content hash over `(provider, baseURL, key, voice, model)` for both directions, and returns a cached `VoiceBundle` on hit or rebuilds on miss. Operator changes (swap voice id, change TTS model, switch provider, rotate API key under the same `secret_id`) take effect on the next message with no process restart — the hash differs, the resolver discards the cached bundle, and the next turn picks up the new config.
 
-The bundle threads through three places per turn (STT in transcribe-voice step.run, voice-mode resolution, TTS in each `voice` row's `deliver-reply-<i>` step.run) from a single resolver call near the orchestrator top — provider construction is not memoized inside step.run boundaries, so an operator change between Inngest retries is picked up by the second attempt's fresh resolution. A completed step replays from cache, so STT is not re-billed; a `voice` row's step returns only its outcome, so each attempt synthesizes again: TTS is billed once per attempt, per voice session.
+The bundle serves three places in a turn: STT and the voice-mode decision, both in `prepareTurn`, and TTS in each `voice` row's `deliverToSession`. Each activity attempt resolves it afresh, so a retry picks up an operator's change. The transcript is stored with the turn's user row, so a retry after that commit doesn't bill STT again. `deliverToSession` keeps only its outcome, so each attempt synthesizes again: TTS is billed once per attempt, per voice session.
 
 ### Configuration `[confirmed]`
 
@@ -188,7 +188,7 @@ interface VoiceRef {
 }
 ```
 
-The orchestrator resolves `voice_ref` blocks to text via `step.run("transcribe-voice")` (see below) and replaces them with `text` blocks before passing to the LLM. The LLM never sees raw audio or a "voice block" — just plain text from transcription, like any other user input. A forwarded clip's transcript is forwarded text ([transport/telegram.md](transport/telegram.md#forwarded-messages)).
+The orchestrator resolves `voice_ref` blocks to text in `prepareTurn` (`transcribeVoice`, below) and replaces them with `text` blocks before passing to the LLM. The LLM never sees raw audio or a "voice block" — just plain text from transcription, like any other user input. A forwarded clip's transcript is forwarded text ([transport/telegram.md](transport/telegram.md#forwarded-messages)).
 
 **Modality detection** for `auto` mode is purely structural: the orchestrator scans the most recent inbound row's content; presence of a voice block the user recorded = `lastInboundWasVoice = true`. A forwarded voice block doesn't count (`isVoiceContent`).
 
@@ -202,17 +202,16 @@ bot.on("message:voice" | "message:audio")
 
 handle-message orchestrator (per-turn):
   ↓ inboundBlocks = contentToBlocks(...)  → has voice_ref
-  ↓ resolvedBlocks = step.run("transcribe-voice", async () => {
+  ↓ prepareTurn → transcribeVoice:
        for each voice_ref:
          bytes = attachments.download(ref.path)
          { text } = sttProvider.stt({ audio: bytes, mediaType: ref.mediaType })
-         return { type: "text", text }
-     })
-  ↓ feeds Message[] to runStreamingAgentLoop as normal user text
+  ↓ the transcripts are stored with the turn's user row
+  ↓ feeds Message[] to the turn's model calls as normal user text
 ```
 
 **Why orchestrator-side STT, not adapter-side:**
-- **Retry semantics:** STT is a paid LLM-adjacent call. Failure inside a grammY handler drops the inbound on the floor. Inside `step.run`, Inngest retries replay from the cache (exactly-once on second attempt).
+- **Retry semantics:** STT is a paid LLM-adjacent call. Failure inside a grammY handler drops the inbound on the floor. Inside `prepareTurn`, the activity's retry policy covers it, and once the user row holds the transcript a retry reads it back.
 - **Audit + re-transcription:** OGG persists in `AttachmentStore` indefinitely. A future Observer can re-transcribe with a better model, a language hint, or a domain-specific vocabulary.
 - **Domain-vs-infra split:** STT is a billable LLM-adjacent call — domain logic. Belongs in `src/voice/` invoked from `src/agent/`, not in `src/transport/adapters/telegram/`.
 
@@ -221,23 +220,23 @@ handle-message orchestrator (per-turn):
 **Voice plus transcript** — text streams normally to the Telegram message edit-loop, then the voice clip arrives as a follow-up. Mirrors the image-generation pattern (text + photo). Trade: mildly noisy (user gets both modalities), but TTS failures don't strand the user — text is already delivered.
 
 ```
-TelegramStreamHandle.finish()  // existing flow finishes the streamed text message
-  ↓ if voiceModeForTurn:
-      if result.text.length > channel.voice_max_reply_chars:
+TelegramStreamHandle.finish()  // finishes the streamed text message
+  ↓ if voiceMode: the session's `voice` row in reply_deliveries (deliverToSession)
+      if reply.text.length > the smallest voice_max_reply_chars of the conversation's channels:
         // Above cap → text-only fallback with one-line note
-        bot.api.sendMessage(chatId, "(too long for voice — text reply above)")
+        "(text reply too long for voice — see above)"
       else:
-        ttsProvider.tts({ text: result.text, voice, model, format: "ogg" })
+        ttsProvider.tts({ text: reply.text, voice, model, format: "ogg" })
         ↓ bot.api.sendVoice(chatId, new InputFile(audio, "voice.ogg"))
 ```
 
 The cap is a UX/cost fail-safe — the voice guidance should keep replies short already; the cap catches cases where the model ignores it. **No chunked-voice-plus-text-remainder mode** — simpler failure mode, fewer edge cases. 700 chars ≈ 60s of speech at conversational pace.
 
-For batch delivery (Direct CLI, future channels): same code path inside `deliverBatch`, gated by `adapterSupportsVoice`.
+For batch delivery (Direct CLI, future channels): the same `voice` row and code path, for each session whose adapter supports voice.
 
 ### Prompt injection `[confirmed]`
 
-The turn's voice decision (`voiceModeForTurn`, frozen in `freeze-turn-inputs`) is data in the turn's context block: `Reply modality: voice` or `Reply modality: text`, on the turn's user message and stored with it. The style guidance is a standing section of every system prompt (`# Turn context`, `TURN_CONTEXT_GUIDANCE` in `src/agent/turn-context.ts`) that applies when a turn says `voice`:
+The turn's voice decision (`voiceMode`, frozen in the turn's `turn_inputs`) is data in the turn's context block: `Reply modality: voice` or `Reply modality: text`, on the turn's user message and stored with it. The style guidance is a standing section of every system prompt (`# Turn context`, `TURN_CONTEXT_GUIDANCE` in `src/agent/turn-context.ts`) that applies when a turn says `voice`:
 
 ```
 When it says "Reply modality: voice", your reply will be spoken aloud. Keep it short and natural — one or two sentences when possible. Skip routine acknowledgments ("saved", "noted", "I'll remember") unless the acknowledgment IS the entire answer. Don't narrate background work (memory saves, file writes, web searches) — the user assumes those happened. Avoid markdown, lists, code fences, and tables — they don't translate to speech.
@@ -261,7 +260,7 @@ New `TransportError` code: `voice_unsupported` — adapter doesn't support voice
 
 ## Edge cases & policies `[confirmed]`
 
-- **Long replies.** See above. Cap = `channels.voice_max_reply_chars` (default 700, ~60s of speech). Above cap → text reply already streamed, plus a "(too long for voice)" note. No splitting.
+- **Long replies.** See above. Cap = `channels.voice_max_reply_chars` (default 700, ~60s of speech). Above cap → text reply already streamed, plus the note above. No splitting.
 - **Generated artifact + voice.** Agent calls `send_document` while in voice mode. Document goes through the existing `sendDocument` path; voice plays only the `result.text` preamble. No special case needed.
 - **Mixed turn (voice in, image out).** Generated image + assistant text. Image goes through `sendPhoto`; text goes to TTS as voice. Three Telegram messages: streamed text, voice clip, photo. Same shape as today's image-in-stream pattern.
 - **Voice in on a `never` profile.** STT still runs (we need the text); reply is text. No special "you sent voice but voice replies are off" hint — adds noise; the user's setting is the user's setting.
@@ -278,7 +277,7 @@ If a future provider doesn't support OGG (e.g. Deepgram Aura returns MP3), the a
 
 TTS adds ~500–800ms after the agent finishes generating. Perceived latency is dominated by the agent loop (multi-second for any turn with tool calls). Voice mode doesn't slow the *agent*; it adds a fixed overhead to delivery.
 
-For STT: `gpt-4o-mini-transcribe` is sub-second on Telegram-sized voice clips (typically <30s). The durable `step.run("transcribe-voice")` boundary adds ~50ms of Inngest overhead — negligible relative to the LLM call that follows.
+For STT: `gpt-4o-mini-transcribe` is sub-second on Telegram-sized voice clips (typically <30s). It runs inside `prepareTurn`, so it adds no activity of its own.
 
 ## Tests
 
@@ -288,9 +287,9 @@ For STT: `gpt-4o-mini-transcribe` is sub-second on Telegram-sized voice clips (t
 | `OpenAIVoiceProvider.stt` | Happy path; language hint passed; OGG input |
 | `resolveVoiceMode` | All gates; auto/always/never matrix; profile fallback; lastInbound text vs voice |
 | `contentToBlocks` voice branch | voice block → voice_ref; modality detection by content-block presence |
-| `handle-message` transcribe-voice step | voice_ref resolves to text via step.run; STT mock; retry replays from step cache |
+| `transcribeVoice` | voice_ref resolves to text; STT mock; a turn whose user row is stored transcribes nothing |
 | Telegram inbound voice handler | Successful upload → emit voice block; missing file_path / non-OK fetch → no upload (existing helper) |
-| Telegram outbound voice path | `voiceModeForTurn=true` → sendVoice with OGG; cap exceeded → text-only fallback note; `false` → existing text path |
+| Telegram outbound voice path | `voiceMode=true` → sendVoice with OGG; cap exceeded → text-only fallback note; `false` → existing text path |
 | `/voice` command | All five flag values + bare; identity check; bare `/voice` shows mode |
 | Transport `setVoiceMode` | Identity check; valid + invalid modes; null clears override; voice_unsupported error path |
 

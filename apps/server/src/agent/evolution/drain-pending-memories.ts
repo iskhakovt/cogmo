@@ -83,8 +83,8 @@ export interface ClassifyDeps {
   fire: ObserverFire;
   runInTx: Transactor;
   /**
-   * Reads the `memory`-category rules each row's staging profile sees, and
-   * the staging profile of a replayed row that lacks it.
+   * Reads the pending rows, and the `memory`-category rules each row's
+   * staging profile sees.
    */
   store: Pick<AgentStore, "getMemoryRules" | "getPendingMemories">;
 }

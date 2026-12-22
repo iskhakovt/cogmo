@@ -116,9 +116,9 @@ export const codingTasks = pgTable(
     triggerRef: text("trigger_ref"), // pointer into the originating subsystem (evolution proposal id, etc.)
     backend: codingBackend("backend").notNull(),
     // Worktree assignment — branch + host path derived from the task id by the
-    // orchestrator's `allocate-worktree` step. Stored as one JSONB blob with a Zod-validated
+    // `allocateTaskWorktree` activity. Stored as one JSONB blob with a Zod-validated
     // shape so the two fields are atomic by construction (no "half-allocated"
-    // state). Null until allocate-worktree runs — same lifecycle pattern as
+    // state). Null until it runs — same lifecycle pattern as
     // session_id, container_id, plan, etc. on this table.
     worktreeAssignment: jsonbZod("worktree_assignment", WorktreeAssignmentSchema),
     sessionId: text("session_id"), // CLI session id captured on first event

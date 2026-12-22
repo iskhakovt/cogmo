@@ -35,7 +35,7 @@ export const ACTIVE_SESSION = sql`status = 'active'::channel_session_status`;
 
 /**
  * `channel_sessions.receive` — which responses this session gets.
- * `routed` is normal source/lastInbound routing; `all` is Web-UI-style
+ * `routed` is the turn's reply or broadcast routing; `all` is Web-UI-style
  * "watch everything" (private only); `none` is input-only (muted).
  */
 export const channelSessionReceive = pgEnum("channel_session_receive", ["none", "routed", "all"]);

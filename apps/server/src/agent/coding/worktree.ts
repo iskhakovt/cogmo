@@ -55,7 +55,7 @@ export interface AllocateWorktreeResult {
  * an in-container write through a shared inode would corrupt the host's
  * objects.
  *
- * Idempotent, so `allocateTaskWorktree` can re-run after a lost result
+ * Idempotent, so a repeated allocation adopts the clone
  * (design/coding-delegation.md → Worktree teardown, the adopt check). Three cases:
  *
  *   1. A standalone clone already exists at the path with HEAD = `branch`

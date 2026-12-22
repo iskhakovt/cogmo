@@ -286,8 +286,8 @@ export const env = createEnv({
     /**
      * What happens to a chat message that arrives while a turn holds its
      * conversation (design/turn-batching.md → Busy policy). `queue`: the next
-     * turn answers it once the open one settles. `interrupt` is reserved for
-     * the turn workflow and refused until it ships.
+     * turn answers it once the open one settles. `interrupt`: it also stops
+     * the running turn at its next safe point.
      */
     TURN_BUSY_POLICY: TurnBusyPolicySchema,
     /**
