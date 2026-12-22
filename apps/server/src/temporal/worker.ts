@@ -16,6 +16,7 @@ import { temporalLogger } from "./client.js";
 import { createFlowActivities } from "./flow/activities.js";
 import type { Dispatcher } from "./flow/dispatcher.js";
 import { scrubActivityFailures } from "./scrub-failures.js";
+import { traceActivityAttempts } from "./trace-activities.js";
 
 /** The source of the production bundle's entry. */
 export const WORKFLOWS_ENTRY = fileURLToPath(new URL("./workflows.ts", import.meta.url));
@@ -95,9 +96,11 @@ export async function createTemporalWorker(
     workflowBundle: options.workflowBundle,
     activities: mergeActivityGroups([...options.activities, ...activityGroups(flowActivities)]),
     sinks: options.sinks,
-    // The attempt log wraps the scrub, so its end line reads the scrubbed failure.
+    // The attempt log and the span wrap the scrub, so both record the scrubbed
+    // failure; the span is outermost, so the attempt's lines carry its trace id.
     interceptors: {
       activity: [
+        traceActivityAttempts,
         logActivityAttempts(options.logger, options.attemptKeys),
         scrubActivityFailures(options.logger),
       ],

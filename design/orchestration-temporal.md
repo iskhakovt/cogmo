@@ -528,7 +528,7 @@ Image: the worker's native bridge and SDK grow cogmo's image from 991 to 1,074 M
 
 - **Durable edge emits.** [owed-events.md](owed-events.md) `[proposed]`: the edge records the event in its row's transaction, and a relay publishes it. Its decision rule says when an emit uses that, the `emit` activity, a reconcile from Postgres, or catch-and-log.
 - **Pausing the provider.** `auth` and `billing` are account-wide, so pausing the provider across conversations fits them better than pausing each turn that meets them.
-- **Tracing.** Whether `@temporalio/interceptors-opentelemetry-v2` gives one trace per turn across activities.
+- **One trace per turn.** The worker opens a span per activity attempt (`src/temporal/trace-activities.ts`), so a turn's traces are joined by `temporalWorkflowId`. One trace across the turn needs the workflow half of `@temporalio/interceptors-opentelemetry-v2`, which is not used: it puts every turn of a lane in the lane's trace, since the lane starts them as children; it samples every workflow's trace whatever `OTEL_TRACES_SAMPLER` says; its exporter copies the workflow's whole info onto each span; and it adds a header to every activity in history.
 - **A second worker.** Stream handles and the coding worktrees pin activities to one process. More than one worker needs a task queue per process.
 - **The scheduling ticker** could become one Temporal Schedule per task. Not planned.
 
