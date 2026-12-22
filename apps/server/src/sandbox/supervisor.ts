@@ -29,7 +29,13 @@ import type {
 } from "./index.js";
 import { DEPS_CACHE_VOLUME_TARGET, EGRESS_CA_BUNDLE_TARGET, EXEC_GROUPS_TARGET } from "./index.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
-import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK, MANAGED_FILTER } from "./labels.js";
+import {
+  LABEL_INSTANCE,
+  LABEL_MANAGED,
+  LABEL_ROOT_TASK,
+  MANAGED_FILTER,
+  SKILLS_VENVS_VOLUME_LABEL,
+} from "./labels.js";
 import { markContainerRunning } from "./mark-container-running.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
 import {
@@ -478,14 +484,20 @@ export class LocalDockerSandboxClient implements SandboxClient {
         Target: HOME_VOLUME_TARGET,
       });
     }
-    if (spec.depsCacheVolume) {
-      // Container-tier deps cache. Same volume on every worker in the
-      // pool, so a venv populated by worker A is visible to worker B.
-      // Coding-delegation sessions never set this field.
+    if (spec.dependencyCache) {
+      // The daemon creates a missing volume with these options, and leaves
+      // an existing one, its labels included, as it is. A new volume takes
+      // the mount point's owner from the image, on a read-only mount too.
       mounts.push({
         Type: "volume",
-        Source: spec.depsCacheVolume.volumeName,
+        Source: spec.dependencyCache.volume,
         Target: DEPS_CACHE_VOLUME_TARGET,
+        ReadOnly: spec.dependencyCache.readOnly,
+        VolumeOptions: {
+          NoCopy: false,
+          Labels: { [SKILLS_VENVS_VOLUME_LABEL.name]: SKILLS_VENVS_VOLUME_LABEL.value },
+          DriverConfig: { Name: "local", Options: {} },
+        },
       });
     }
 

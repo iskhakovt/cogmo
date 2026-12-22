@@ -72,7 +72,7 @@ function buildHarness(): ReaperHarness {
 }
 
 describe("reapSkillVenvs", () => {
-  it("creates a session with no network, threads `depsCacheVolume` onto it and pipes reachable hashes via stdin", async () => {
+  it("creates a session with no network, mounts the venv volume for writing and pipes reachable hashes via stdin", async () => {
     const h = buildHarness();
     const promise = reapSkillVenvs({
       sandbox: h.sandbox,
@@ -87,7 +87,7 @@ describe("reapSkillVenvs", () => {
     expect(h.sandbox.create).toHaveBeenCalledWith(
       expect.objectContaining({
         image: "cogmo-skills:test",
-        depsCacheVolume: { volumeName: "deps-vol-x" },
+        dependencyCache: { volume: "deps-vol-x", readOnly: false },
         network: "none",
         dockerSocket: false,
         // Local-Docker names the session's cgroup slice after its task id, which must be a UUID.

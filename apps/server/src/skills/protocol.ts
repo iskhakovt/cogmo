@@ -94,7 +94,7 @@ export const TaskInvokeSchema = z.object({
    * ABI -- the task process + populate script (same image, same runtime)
    * agree by construction.
    *
-   * Populated by the host via `ensureVenvPopulated` (see deps.ts) when the
+   * Set by the host once the venv is there (`isVenvReady`, deps.ts), when the
    * skill declares dependencies. Absent for skills with empty
    * `dependencies` — the task runs against the stdlib and the runtime's
    * pydantic.
