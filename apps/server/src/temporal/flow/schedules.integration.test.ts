@@ -13,7 +13,7 @@ import {
 } from "../test/harness.js";
 import { createRegistry, defineFunction, type RegisteredFunction } from "./define.js";
 import { FLOW_CAPS } from "./dispatcher.js";
-import { reconcileSchedules } from "./schedules.js";
+import { type FlowScheduleClient, reconcileSchedules } from "./schedules.js";
 
 const NEVER = "0 0 1 1 *";
 
@@ -126,5 +126,20 @@ describe("reconcileSchedules", () => {
     expect(summary).toEqual({ created: [], updated: [], deleted: ["cron:tick-b"] });
     await until(async () => !(await listed()).includes("cron:tick-b"), 10_000);
     expect(await listed()).toContain("cron:tick-a");
+  });
+
+  it("passes over a Schedule still listed after its deletion", async () => {
+    const schedules = flow.temporal.client.schedule;
+    const list = () => [{ scheduleId: "cron:gone" }];
+    const summary = await reconcileSchedules({
+      schedules: {
+        create: schedules.create.bind(schedules),
+        getHandle: schedules.getHandle.bind(schedules),
+        list,
+      } as unknown as FlowScheduleClient,
+      taskQueue: flow.taskQueue,
+      registry: createRegistry([cronAlone("0 0 2 1 *", false)]),
+    });
+    expect(summary).toEqual({ created: [], updated: [], deleted: [] });
   });
 });
