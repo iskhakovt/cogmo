@@ -41,6 +41,7 @@
         "**/src/agent/handle-message/**",
         "**/src/agent/turn/**",
         "**/src/agent/evolution/**",
+        "**/src/mcp/**",
         "**/src/memory/**",
         "**/src/voice/**",
         "!**/*.test.ts",

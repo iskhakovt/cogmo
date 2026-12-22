@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import pino from "pino";
+import { isDatabaseError, loggableError } from "./util/loggable-error.js";
 import {
   literalSecretPattern,
   redactLiterals,
@@ -104,6 +105,24 @@ function redactLine(line: string): string {
   return redactSecretsInText(redactLiterals(line, runtimeSecrets.values()));
 }
 
+const standardErr: pino.SerializerFn = pino.stdSerializers.err;
+
+/**
+ * pino's `err` serializer, but a database error is written as `loggableError`
+ * reads it: Drizzle's message quotes the statement's parameters, the server's
+ * `detail` the row, and either can sit under another error. An error whose
+ * accessors throw is reduced too.
+ */
+function serializeErr(err: unknown): unknown {
+  let reduce = true;
+  try {
+    reduce = isDatabaseError(err);
+  } catch {
+    // `reduce` stays true.
+  }
+  return reduce ? loggableError(err) : standardErr(err);
+}
+
 /**
  * Build a logger with cogmo's options, writing to `destination`.
  *
@@ -118,7 +137,11 @@ function redactLine(line: string): string {
  */
 export function createLogger(destination: pino.DestinationStream): pino.Logger {
   return pino(
-    { level: process.env.LOG_LEVEL ?? "info", hooks: { streamWrite: redactLine } },
+    {
+      level: process.env.LOG_LEVEL ?? "info",
+      serializers: { err: serializeErr },
+      hooks: { streamWrite: redactLine },
+    },
     destination,
   );
 }

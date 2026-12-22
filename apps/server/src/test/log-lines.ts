@@ -4,7 +4,7 @@ import { createLogger, logger } from "../logger.js";
 
 const LogLineSchema = z.record(z.string(), z.unknown());
 
-type Level = "debug" | "info" | "warn" | "error";
+type Level = "trace" | "debug" | "info" | "warn" | "error";
 
 /** What `logger` and its children log at `level` until the running test ends, as written lines. */
 export function captureLogLines(level: Level): () => ReadonlyArray<Record<string, unknown>> {

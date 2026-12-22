@@ -121,13 +121,15 @@ slice that moves it.
   user, a provider or a parser. A result the SDK fails to encode after the
   activity returns is outside the interceptor, so a result holds ids and
   verdicts too.
-- **The flow layer, the chat turn, the Observer, `src/memory/` and
+- **The flow layer, the chat turn, the Observer, `src/mcp/`, `src/memory/` and
   `src/voice/` log a thrown error through `loggableError`**
   (`src/util/loggable-error.ts`): its class, known codes and script frames,
   never its text. In their directories
   `biome-plugins/no-raw-logged-error.grit` fails a raw error under `err`, or
   under `error` in a log call; it goes by the key, so review covers the rest.
-  The SDK's own logger (`src/temporal/client.ts`) keeps an error's text.
+  Elsewhere, and in the SDK's own logger (`src/temporal/client.ts`), a raw
+  `err` keeps its text unless it is or holds a database error, which the
+  logger reduces itself (`serializeErr`, `src/logger.ts`).
 - **The workflow's own cancellation is never swallowed.** A catch that can
   see it rethrows on `isCancellation(error)` once it has mapped the failures
   it is designed for (`report` in `src/temporal/flow/lane.workflow.ts`). A

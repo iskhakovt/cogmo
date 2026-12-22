@@ -166,6 +166,14 @@ describe("otel.ts preloaded with --import", () => {
     expect(byDefault.stdout).not.toContain(FAKE_SECRET);
   });
 
+  it("exports a Direct session close's route, never the address in its path", () => {
+    probeLine(byDefault);
+    const traces = exported(byDefault, "/v1/traces");
+
+    expect(traces.includes("/api/direct/sessions/{address}")).toBe(true);
+    expect(traces.includes("private-chat")).toBe(false);
+  });
+
   it("exports no log records unless OTEL_LOGS_EXPORTER asks for them", () => {
     probeLine(byDefault);
 

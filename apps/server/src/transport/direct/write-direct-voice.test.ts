@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
+import { failedStatement } from "../../test/database-error.js";
 import { mockAttachmentStore, mockTransportStore } from "../../test/factories.js";
 import type { DirectReplyAppend, DirectReplyProbe } from "../store/index.js";
 import { DirectAppendQueue } from "./append-queue.js";
@@ -99,13 +100,7 @@ describe("writeDirectVoice", () => {
     const { deps, transportStore } = setup({ kind: "absent" });
     const address = `${CLIENT_ID}/a private address`;
     vi.mocked(transportStore.probeDirectReply).mockRejectedValue(
-      Object.assign(new Error(`Failed query: select\nparams: ${CLIENT_ID},${address},m-1,voice`), {
-        query: 'select "id" from "direct_replies"',
-        params: [CLIENT_ID, address, "m-1", "voice"],
-        cause: Object.assign(new Error("canceling statement due to statement timeout"), {
-          code: "57014",
-        }),
-      }),
+      failedStatement([CLIENT_ID, address, "m-1", "voice"], "57014"),
     );
 
     const thrown = await writeDirectVoice(deps, { platformAddress: address, voice: VOICE }).then(

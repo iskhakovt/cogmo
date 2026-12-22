@@ -1,12 +1,12 @@
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect } from "node:net";
 import { SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { HttpInstrumentation } from "@opentelemetry/instrumentation-http";
 import { UndiciInstrumentation } from "@opentelemetry/instrumentation-undici";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { RedactingSpanExporter } from "./otel-redaction.js";
+import { incomingSpanAttributes, RedactingSpanExporter } from "./otel-redaction.js";
 import { expectDefined } from "./test/assertions.js";
 import { setupOtelHarness } from "./test/otel-harness.js";
 
@@ -18,7 +18,10 @@ const FAKE_TOKEN = `123456789:${FAKE_SECRET}`;
 // loaded or made: instrumentation-http patches `http` as it is required, and
 // the tracer is resolved through the global provider the harness installs.
 const harness = setupOtelHarness({ wrapExporter: (inner) => new RedactingSpanExporter(inner) });
-const instrumentations = [new HttpInstrumentation(), new UndiciInstrumentation()];
+const instrumentations = [
+  new HttpInstrumentation({ startIncomingSpanHook: incomingSpanAttributes }),
+  new UndiciInstrumentation(),
+];
 
 let server: Server;
 let base: string;
@@ -155,6 +158,34 @@ describe("RedactingSpanExporter with the HTTP instrumentations", () => {
     const span = clientSpan("@opentelemetry/instrumentation-undici");
     expect(span.attributes["url.full"]).toBe(`${base}/v1/messages`);
     expect(span.attributes["url.path"]).toBe("/v1/messages");
+  });
+
+  it.each([
+    ["the close's path", "/api/direct/sessions/private-chat"],
+    ["with a query", "/api/direct/sessions/private-chat?x=private-chat"],
+    ["percent-encoded", "/api/direct/sessions/private-chat%2Fa%20b"],
+    ["an absolute-form target", "http://localhost/api/direct/sessions/private-chat"],
+    ["a doubled slash", "//api/direct/sessions/private-chat"],
+    ["dot segments that lead to it", "/api/direct/x/../sessions/private-chat"],
+    ["dot segments that lead off it", "/api/direct/sessions/a/../../private-chat"],
+  ])("records a Direct session close's route, not its address: %s", async (_case, target) => {
+    // A raw request: `fetch` normalizes the target it is given.
+    await new Promise<void>((resolve, reject) => {
+      const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
+      socket.on("error", reject).on("close", () => resolve());
+      socket.resume();
+      socket.write(`DELETE ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`);
+    });
+
+    const span = expectDefined(
+      harness.getSpans().find((s) => s.kind === SpanKind.SERVER),
+      "server span",
+    );
+    expect(span.attributes).toMatchObject({
+      "url.path": "/api/direct/sessions/{address}",
+      "http.route": "/api/direct/sessions/{address}",
+    });
+    expect(exportedText(span)).not.toContain("private-chat");
   });
 
   it("cuts every URL attribute at its query or fragment and drops query and fragment attributes", () => {

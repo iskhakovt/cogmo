@@ -1,11 +1,13 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import type { McpServer } from "../config.js";
+import { SdkMcpConnection } from "./client.js";
 import { HostRunner } from "./runner.js";
 
 const fakeRunInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
@@ -117,6 +119,36 @@ describe("HostRunner.spawn", () => {
     await connection.close();
     expect(closed).toHaveBeenCalledOnce();
     expect(log.lines().at(-1)).toBe("exit");
+  });
+
+  it("logs a close that fails after a failed connect without its text, and rejects with the connect's", async () => {
+    vi.spyOn(SdkMcpConnection.prototype, "connect").mockRejectedValueOnce(
+      new Error("no handshake"),
+    );
+    vi.spyOn(SdkMcpConnection.prototype, "close").mockRejectedValueOnce(
+      new RangeError("PLANTED-TEXT"),
+    );
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    const lines = captureLogLines("debug");
+
+    await expect(
+      new HostRunner().spawn(
+        stdioServer(process.execPath, []),
+        mock<SecretsStore>(),
+        fakeRunInTx,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("no handshake");
+
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        err: { name: "RangeError", frames: expect.any(Array) },
+        serverId: "s1",
+      }),
+    ]);
+    expect(JSON.stringify(lines())).not.toContain("PLANTED-TEXT");
   });
 
   it("starts nothing under a signal that has already aborted", async () => {

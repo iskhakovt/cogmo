@@ -2,7 +2,7 @@ import { fitFindings, splitFindings } from "../../../agent/coding/presubmit-find
 import { describeTaskFailure } from "../../../agent/coding/task-failure.js";
 import type { CodingTaskFailureReason } from "../../../agent/coding/types.js";
 import { logger } from "../../../logger.js";
-import { loggableSendError } from "../../send-error.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 import { fitTelegramMessage, TELEGRAM_MAX_MESSAGE_LENGTH } from "./message-limit.js";
 
@@ -92,7 +92,7 @@ export async function postCodingFailure(args: {
     return "posted";
   } catch (err) {
     logger.warn(
-      { err: loggableSendError(err), taskId: action.taskId, reason: action.reason },
+      { err: loggableError(err), taskId: action.taskId, reason: action.reason },
       "telegram: failed to post a coding task's failure notice",
     );
     return "post_failed";

@@ -29,6 +29,7 @@ import {
   TEST_PREFIX_VIOLATION,
   testTranscript,
 } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import type {
   AgentLoopParams,
@@ -5001,30 +5002,34 @@ describe("tool rejections", () => {
     const tools = new ToolRegistry();
     tools.register(
       writer(async () => {
-        throw new Error("undefined is not a function");
+        throw new Error("no row for PLANTED-TEXT");
       }),
     );
-    const turnLogger = mock<Logger>();
+    const lines = captureLogLines("error");
 
     const result = await testRunAgentLoop({
       provider: mockProvider([toolUseResponse("writer", "t1", { path: "x" }), textResponse("ok")]),
       messages: [{ role: "user", content: "go" }],
       tools,
-      turnLogger,
+      turnLogger: logger,
     });
 
     expect(result.messages[2]?.content).toEqual([
       {
         type: "tool_result",
         toolUseId: "t1",
-        content: "Error: undefined is not a function",
+        content: "Error: no row for PLANTED-TEXT",
         isError: true,
       },
     ]);
-    expect(turnLogger.error).toHaveBeenCalledWith(
-      expect.objectContaining({ tool: "writer" }),
-      "tool handler threw",
-    );
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        msg: "tool handler threw",
+        tool: "writer",
+        err: { name: "Error", frames: expect.any(Array) },
+      }),
+    ]);
+    expect(JSON.stringify(lines())).not.toContain("PLANTED-TEXT");
   });
 
   it("returns a durable tool's rejection as its step result rather than failing the step", async () => {

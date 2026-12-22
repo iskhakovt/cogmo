@@ -5,6 +5,7 @@ import { Bot, HttpError } from "grammy";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createLogger, createLogRouter, type LogStream, maskInLogs } from "./logger.js";
+import { failedStatement, serverError } from "./test/database-error.js";
 
 /** Shaped like a Bot API token (numeric id, colon, URL-safe base64), but not one. */
 const FAKE_SECRET = "AAFake-TokenForTests_0123456789abcdef";
@@ -105,6 +106,72 @@ describe("createLogger", () => {
     pino(stream).error({ err: networkFailure }, "telegram polling loop failed");
 
     expect(lines.join("")).toContain(FAKE_SECRET);
+  });
+});
+
+describe("a database error under `err`", () => {
+  const CONTENT = "PLANTED-TEXT";
+
+  function written(err: unknown): string {
+    const { stream, lines } = capture();
+    createLogger(stream).child({ component: "sandbox" }).error({ err }, "write failed");
+    return lines.join("");
+  }
+
+  it.each([
+    ["a failed statement", failedStatement([CONTENT], "23505", "uq_x"), "DrizzleQueryError"],
+    ["the driver's own error", serverError(CONTENT, "23505", "uq_x"), "PostgresError"],
+    [
+      "one nested under another error",
+      new Error(`turn failed: ${CONTENT}`, { cause: failedStatement([CONTENT], "23505", "uq_x") }),
+      "Error",
+    ],
+  ])("writes %s as its class, SQLSTATE, constraint and frames", (_case, error, name) => {
+    const line = written(error);
+
+    expect(JSON.parse(line)).toMatchObject({
+      err: { name, code: "23505", constraint: "uq_x", frames: expect.any(Array) },
+      component: "sandbox",
+      msg: "write failed",
+    });
+    expect(line).not.toContain(CONTENT);
+  });
+
+  const failed = failedStatement([CONTENT], "40001");
+  it.each([
+    ["an AggregateError's", new AggregateError([new Error("first"), failed], "all failed")],
+    ["one in a field", Object.assign(new Error("wrapped"), { error: failed })],
+    [
+      "one under five causes",
+      [1, 2, 3, 4, 5].reduce<Error>((cause, n) => new Error(`level ${n}`, { cause }), failed),
+    ],
+    [
+      "one in a cycle",
+      (() => {
+        const outer = new Error("outer", { cause: failed });
+        return Object.assign(outer, { self: outer });
+      })(),
+    ],
+  ])("writes none of the text of %s", (_case, error) => {
+    expect(written(error)).not.toContain(CONTENT);
+  });
+
+  it("writes an error it can't read by its kind", () => {
+    const hostile = Object.defineProperty(new Error(CONTENT), "cause", {
+      get: () => {
+        throw new Error("no");
+      },
+    });
+
+    const line = written(hostile);
+    expect(JSON.parse(line)).toMatchObject({ err: { name: "unreadable" } });
+    expect(line).not.toContain(CONTENT);
+  });
+
+  it("writes any other error as pino does", () => {
+    expect(JSON.parse(written(new TypeError("bad input")))).toMatchObject({
+      err: { type: "TypeError", message: "bad input", stack: expect.any(String) },
+    });
   });
 });
 

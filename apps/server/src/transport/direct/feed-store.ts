@@ -1,5 +1,5 @@
 import type { Transactor } from "../../db/index.js";
-import { loggableDbError } from "../../db/pg-errors.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type {
   DirectReplyAppend,
   DirectReplyProbe,
@@ -31,8 +31,8 @@ export interface DirectFeedStore {
 
 /**
  * The feed store over `transportStore`. A failed statement throws an error
- * that names only its failure: its SQLSTATE and constraint, as
- * `loggableDbError` keeps them.
+ * that names only its failure: the class, SQLSTATE, constraint and frames
+ * `loggableError` keeps.
  */
 export function createDirectFeedStore(deps: {
   runInTx: Transactor;
@@ -42,7 +42,7 @@ export function createDirectFeedStore(deps: {
     try {
       return await statement();
     } catch (error) {
-      throw new Error("direct feed write failed", { cause: loggableDbError(error) });
+      throw new Error("direct feed write failed", { cause: loggableError(error) });
     }
   }
   return {

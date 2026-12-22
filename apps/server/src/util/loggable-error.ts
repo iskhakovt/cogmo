@@ -73,6 +73,7 @@ const SYSTEM_CODES: ReadonlySet<unknown> = new Set([
 ]);
 /** The names a platform error carries where its class says less: an abort's `DOMException`, a plain `Error`. */
 const PLATFORM_NAMES: ReadonlySet<unknown> = new Set(["AbortError", "TimeoutError"]);
+const DATABASE_ERRORS: ReadonlySet<string> = new Set(["DrizzleQueryError", "PostgresError"]);
 /** V8's frame in a script: `at name (location:line:column)` or `at location:line:column`. */
 const FRAME =
   /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s:\d+:\d+\)?$/;
@@ -157,6 +158,29 @@ export function causeChain(error: unknown): ReadonlyArray<object> {
     current = wrappedBy(current);
   }
   return chain;
+}
+
+/**
+ * Whether `error`, or an error it holds, came from the database: Drizzle's
+ * wrapper, the server's own error, or any error postgres-js rejected a
+ * statement with, a lost connection's included, which it marks with the
+ * statement. Follows what pino's `err` serializer writes: every cause, every
+ * error in a field and an `AggregateError`'s. Throws what an accessor throws.
+ */
+export function isDatabaseError(error: unknown): boolean {
+  const seen = new Set<object>();
+  const pending: unknown[] = [error];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (typeof current !== "object" || current === null || seen.has(current)) continue;
+    if (DATABASE_ERRORS.has(classOf(current)) || ("query" in current && "parameters" in current)) {
+      return true;
+    }
+    seen.add(current);
+    pending.push(wrappedBy(current), ...Object.values(current).filter((v) => v instanceof Error));
+    if (current instanceof AggregateError) pending.push(...current.errors);
+  }
+  return false;
 }
 
 function wrappedBy(link: object): unknown {
