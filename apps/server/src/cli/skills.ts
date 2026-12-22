@@ -18,13 +18,13 @@ import { describeDenyDeployError } from "../skills/deploy/deny.js";
 import type {
   CheckSkillsEgressError,
   SkillEgressReport,
+  SkillReadError,
 } from "../skills/egress/check-skills-egress.js";
 import { describeEgressFinding } from "../skills/egress/egress-findings.js";
 import type { RotateEgressCaError } from "../skills/egress/rotate-egress-ca.js";
 import { describeInvokeRejection } from "../skills/invoke-rejection.js";
 import type { SkillRunAs } from "../skills/run-as.js";
 import type { RegisterResult, SkillDeployOrigin, SkillRunner } from "../skills/runner.js";
-import type { SkillSourceError } from "../skills/skill-source.js";
 import { identifier } from "./args.js";
 import type { CliIo, LoadDeps } from "./run.js";
 
@@ -310,6 +310,10 @@ async function checkEgress(deps: EgressCheckCliDeps, io: CliIo): Promise<number>
   if (checked.isErr()) {
     const why = match(checked.error)
       .with({ kind: "repo_not_found" }, ({ path }) => `no skills repo at ${path}`)
+      .with(
+        { kind: "layout_not_recorded" },
+        () => "the skills repo is not set up; start `cogmo serve` once",
+      )
       .exhaustive();
     io.err(`egress-check failed: ${why}`);
     return 1;
@@ -320,7 +324,7 @@ async function checkEgress(deps: EgressCheckCliDeps, io: CliIo): Promise<number>
   for (const { name, findings } of reports) {
     if (findings.isErr()) {
       unread += 1;
-      io.err(`${name}: not checked: ${describeSourceError(findings.error)}`);
+      io.err(`${name}: not checked: ${describeReadError(findings.error)}`);
     } else if (findings.value.length > 0) {
       affected += 1;
       io.out(name);
@@ -331,15 +335,19 @@ async function checkEgress(deps: EgressCheckCliDeps, io: CliIo): Promise<number>
     `container-tier skills: ${reports.length - unread} checked, ${affected} with findings, ${unread} unreadable`,
   );
   io.out(
+    "Container-tier skills are not limited to the egress proxy: the restriction is not in force yet.",
+  );
+  io.out(
     "The code is read, not run: hosts built at run time and what a dependency does are not seen.",
   );
   return unread === 0 ? 0 : 1;
 }
 
-function describeSourceError(error: SkillSourceError): string {
+function describeReadError(error: SkillReadError): string {
   return match(error)
     .with({ kind: "commit_not_found" }, () => "its deployed commit is not in the skills repo")
     .with({ kind: "missing_file" }, ({ file }) => `its deployed commit has no ${file}`)
+    .with({ kind: "read_failed" }, ({ detail }) => detail.trim().replace(/\s+/g, " "))
     .with({ kind: "invalid_manifest" }, ({ issues }) => `invalid SKILL.md: ${issues.join("; ")}`)
     .exhaustive();
 }

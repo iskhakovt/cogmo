@@ -239,14 +239,11 @@ async function loadEgressCheckDeps(): Promise<EgressCheckCliDeps> {
   const { db, transactor } = await import("./db/index.js");
   const { env } = await import("./env.js");
   const { checkSkillsEgress } = await import("./skills/egress/check-skills-egress.js");
-  const { recordedSkillsRepo } = await import("./skills/skill-files.js");
   const { DrizzleSkillStore } = await import("./skills/store/index.js");
   const runInTx = transactor(db);
   const store = new DrizzleSkillStore();
-  const repo = recordedSkillsRepo(env.COGMO_SKILLS_PATH, () =>
-    runInTx((tx) => store.getLayoutCommitSha(tx)),
-  );
-  return { checkEgress: () => checkSkillsEgress({ runInTx, store, repo }) };
+  const repoPath = env.COGMO_SKILLS_PATH;
+  return { checkEgress: () => checkSkillsEgress({ runInTx, store, repoPath }) };
 }
 
 async function loadMigrationDeps(): Promise<MigrationCliDeps> {

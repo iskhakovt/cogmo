@@ -63,6 +63,16 @@ async def run(inputs, ctx):
       "no entry for 'feeds.example.com'",
     ],
     [
+      "a host with a trailing dot",
+      '"https://unlisted.example.org./path"',
+      "no entry for 'unlisted.example.org'",
+    ],
+    [
+      "a whole host that is an operand of +",
+      '"https://other.example.org/" + path',
+      "no entry for 'other.example.org'",
+    ],
+    [
       "an f-string's fixed host",
       'f"https://other.example.org/{x}"',
       "no entry for 'other.example.org'",
@@ -78,8 +88,24 @@ async def run(inputs, ctx):
     ["a template's host", '"https://{}.example.org/x".format(region)'],
     ["the start of a host", '"https://api." + region + ".example.org"'],
     ["a scheme alone", '"https://" + host'],
+    ["a host ending in a dot", '"https://api."'],
+    ["a host that is an operand of +", '"https://api" + suffix'],
+    ["a host that is part of a concatenation", '"https://api" ".example.org/x"'],
   ])("claims nothing about %s, built at run time", async (_what, url) => {
     expect(await findings(`u = ${url}\n`)).toEqual([]);
+  });
+
+  it("judges a listed host with a trailing dot as the proxy does", async () => {
+    expect(await findings('u = "https://api.example.com./v1"\n')).toEqual([]);
+  });
+
+  it.each([
+    ["an IPv6 address", "https://[2606:4700::1111]/x", "2606:4700::1111"],
+    ["a single label", "http://printer/x", "printer"],
+  ])("says no entry can admit %s", async (_what, url, host) => {
+    expect(await findings(`u = "${url}"\n`)).toEqual([
+      `skill.py:1: '${host}' is refused, and network.allow can hold no entry for it`,
+    ]);
   });
 
   it.each([
@@ -88,7 +114,7 @@ async def run(inputs, ctx):
     ["loopback by name", "http://localhost:3000/x", "localhost"],
     ["link-local", "http://169.254.169.254/latest", "169.254.169.254"],
     ["tailnet", "http://100.100.1.1/x", "100.100.1.1"],
-    ["IPv6 unique-local", "http://[fd7a:115c:a1e0::1]/x", "[fd7a:115c:a1e0::1]"],
+    ["IPv6 unique-local", "http://[fd7a:115c:a1e0::1]/x", "fd7a:115c:a1e0::1"],
     ["another scheme's private", "redis://192.168.1.5:6379/0", "192.168.1.5"],
   ])("reports a %s address in the code", async (_what, url, host) => {
     expect(await findings(`u = "${url}"\n`)).toEqual([
@@ -130,11 +156,30 @@ async def run(inputs, ctx):
     ["import aiohttp", 'aiohttp.request("GET", u)', "aiohttp.request"],
     ["import httpx", "httpx.Client(transport=t)", "httpx.Client"],
     ["import httpx as h", "h.AsyncClient(transport=t)", "httpx.AsyncClient"],
+    ["import httpx", "httpx.Client(trust_env=False)", "httpx.Client"],
+    ["import httpx", "httpx.AsyncClient(trust_env=False)", "httpx.AsyncClient"],
+    ["import httpx", "httpx.get(u, trust_env=False)", "httpx.get"],
+    ["import httpx", 'httpx.stream("GET", u, trust_env=False)', "httpx.stream"],
     ["import urllib3", "urllib3.PoolManager()", "urllib3.PoolManager"],
   ])("reports `%s` with `%s`", async (statement, call, target) => {
     expect(await findings(`${statement}\nc = ${call}\n`)).toEqual([
       expect.stringContaining(`skill.py:2: ${target} does not use the proxy`),
     ]);
+  });
+
+  it.each(["httpx.Client(transport=None)", "httpx.Client(trust_env=True)", "httpx.get(u)"])(
+    "finds nothing in `%s`",
+    async (call) => {
+      expect(await findings(`import httpx\nc = ${call}\n`)).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["import httplib2", /trusts its own CA list \(HTTPLIB2_CA_CERTS\)/],
+    ["import googleapiclient", /trusts its own CA list \(HTTPLIB2_CA_CERTS\)/],
+    ["import http.client", /does not read the proxy variables.*set_tunnel/],
+  ])("says what `%s` needs", async (statement, reason) => {
+    expect(await findings(`${statement}\n`)).toEqual([expect.stringMatching(reason)]);
   });
 
   it("reports a raw asyncio connection", async () => {

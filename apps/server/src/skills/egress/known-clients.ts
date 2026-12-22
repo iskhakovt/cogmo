@@ -33,7 +33,10 @@ interface CalledClient extends KnownClientBase {
 
 export type CallCondition =
   | { kind: "always" }
+  /** The keyword is there, and not a literal `None`. */
   | { kind: "keyword_given"; name: string }
+  /** The keyword is a literal `False`. */
+  | { kind: "keyword_false"; name: string }
   /** The keyword is absent, or anything but a literal `True`. */
   | { kind: "keyword_not_true"; name: string };
 
@@ -47,6 +50,15 @@ function notHttp(protocol: string, targets: readonly string[]): ImportedClient[]
     reason: `${protocol}, not HTTP/1.1`,
   }));
 }
+
+const HTTPX_CLIENTS = ["httpx.Client", "httpx.AsyncClient"];
+const HTTPX_CALLS = "get options head post put patch delete request stream"
+  .split(" ")
+  .map((name) => `httpx.${name}`);
+
+/** `SSL_CERT_FILE` does not reach it: httplib2 reads its own variable, else certifi's or its own list. */
+const HTTPLIB2_NEEDS =
+  "needs PySocks to use a proxy at all, and trusts its own CA list (HTTPLIB2_CA_CERTS)";
 
 export const KNOWN_CLIENTS: readonly KnownClient[] = [
   ...notHttp("a database protocol", [
@@ -105,19 +117,19 @@ export const KNOWN_CLIENTS: readonly KnownClient[] = [
     on: "import",
     target: "http.client",
     problem: "ignores_proxy",
-    reason: "has no proxy setting; urllib.request, httpx and requests read the environment's",
+    reason: "does not read the proxy variables; only a set_tunnel call sends it through a proxy",
   },
   {
     on: "import",
     target: "httplib2",
     problem: "ignores_proxy",
-    reason: "needs PySocks to use a proxy at all",
+    reason: HTTPLIB2_NEEDS,
   },
   {
     on: "import",
     target: "googleapiclient",
     problem: "ignores_proxy",
-    reason: "sends its requests through httplib2, which needs PySocks to use a proxy at all",
+    reason: `sends its requests through httplib2, which ${HTTPLIB2_NEEDS}`,
   },
   {
     on: "call",
@@ -133,7 +145,16 @@ export const KNOWN_CLIENTS: readonly KnownClient[] = [
     problem: "ignores_proxy",
     reason: "takes no trust_env; use a ClientSession with trust_env=True",
   },
-  ...["httpx.Client", "httpx.AsyncClient"].map(
+  ...[...HTTPX_CLIENTS, ...HTTPX_CALLS].map(
+    (target): CalledClient => ({
+      on: "call",
+      target,
+      when: { kind: "keyword_false", name: "trust_env" },
+      problem: "ignores_proxy",
+      reason: "trust_env=False turns the proxy variables off",
+    }),
+  ),
+  ...HTTPX_CLIENTS.map(
     (target): CalledClient => ({
       on: "call",
       target,

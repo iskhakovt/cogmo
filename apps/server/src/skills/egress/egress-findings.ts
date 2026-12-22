@@ -13,7 +13,9 @@ import {
 } from "../python-ast.js";
 import { withPythonTree } from "../python-parser.js";
 import type { SkillSource } from "../skill-source.js";
+import { SkillNetworkSchema } from "../types.js";
 import { type CallCondition, type ClientProblem, KNOWN_CLIENTS } from "./known-clients.js";
+import { normalizeHost } from "./policy.js";
 
 /** One thing in a skill the egress proxy would refuse or never carry; `line` is `skill.py`'s. */
 export type EgressFinding =
@@ -21,6 +23,8 @@ export type EgressFinding =
   | { kind: "private_allow_entry"; entry: string }
   | { kind: "private_address"; line: number; host: string }
   | { kind: "host_not_allowed"; line: number; destination: Destination }
+  /** A host whose entry the manifest schema refuses. */
+  | { kind: "host_not_listable"; line: number; host: string }
   | { kind: "client"; line: number; target: string; problem: ClientProblem; reason: string };
 
 /** A finding with a place in `skill.py`. */
@@ -76,6 +80,11 @@ export function describeEgressFinding(finding: EgressFinding): string {
       ({ line, destination }) =>
         `skill.py:${line}: network.allow has no entry for '${entryFor(destination)}'`,
     )
+    .with(
+      { kind: "host_not_listable" },
+      ({ line, host }) =>
+        `skill.py:${line}: '${host}' is refused, and network.allow can hold no entry for it`,
+    )
     .with({ kind: "client" }, ({ line, target, problem, reason }) => {
       const what = match(problem)
         .with("not_http1", () => "has no route through the proxy")
@@ -98,11 +107,30 @@ function entryFor({ host, port }: Destination): string {
  */
 const HAS_AUTHORITY = /^[a-z][a-z0-9+.-]*:\/\//i;
 
+/** A normalised host's characters; a template's braces are not among them. */
+const PLAIN_HOST = /^[a-z0-9._:-]+$/;
+
 /**
- * A host the source fixes. One that ends in a dot, or holds a template's
- * braces, is a piece of a host the code completes at run time.
+ * The host of a URL the source fixes, spelled as the proxy spells it; null
+ * for a piece of one. Text that ends inside its authority is a piece when it
+ * ends in a dot, is an operand of `+` or is part of a concatenated string,
+ * none of which is evaluated.
  */
-const WHOLE_HOST = /^(?:\[[0-9a-f:.]+\]|[a-z0-9._-]*[a-z0-9])$/i;
+function wholeHost(node: Node, text: string): string | null {
+  const hostname = URL.parse(text)?.hostname;
+  if (hostname === undefined) return null;
+  const open = URL.parse(`${text}x`)?.hostname !== hostname;
+  if (open && (hostname.endsWith(".") || isJoined(node))) return null;
+  const host = normalizeHost(hostname);
+  return PLAIN_HOST.test(host) ? host : null;
+}
+
+function isJoined({ parent }: Node): boolean {
+  return (
+    parent?.type === "concatenated_string" ||
+    (parent?.type === "binary_operator" && parent.childForFieldName("operator")?.text === "+")
+  );
+}
 
 /** The literal URLs in `skill.py` whose host is private, or is one `allow` does not admit. */
 function urlFindings(root: Node, allow: readonly string[]): CodeFinding[] {
@@ -111,16 +139,17 @@ function urlFindings(root: Node, allow: readonly string[]): CodeFinding[] {
     if (node.parent?.type === "expression_statement") return [];
     const text = literalUrl(node)?.head;
     if (text === undefined || !HAS_AUTHORITY.test(text)) return [];
-    const host = URL.parse(text)?.hostname;
-    if (host === undefined || !WHOLE_HOST.test(host)) return [];
+    const host = wholeHost(node, text);
+    if (host === null) return [];
     const { line } = positionOf(node);
     if (isPrivateHost(host)) return [{ kind: "private_address", line, host }];
     return parseHttpUrl(text).match(
       (url): CodeFinding[] => {
         const destination = { host, port: portOf(url) };
-        return destinationAllowed(destination, allow, "web")
-          ? []
-          : [{ kind: "host_not_allowed", line, destination }];
+        if (destinationAllowed(destination, allow, "web")) return [];
+        return SkillNetworkSchema.safeParse({ allow: [entryFor(destination)] }).success
+          ? [{ kind: "host_not_allowed", line, destination }]
+          : [{ kind: "host_not_listable", line, host }];
       },
       // Another scheme's client is what `clientFindings` reports.
       () => [],
@@ -134,9 +163,8 @@ function urlFindings(root: Node, allow: readonly string[]): CodeFinding[] {
  */
 function isPrivateHost(host: string): boolean {
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  const address = host.replace(/^\[|\]$/g, "");
-  const family = isIP(address);
-  return family !== 0 && isBlockedAddress(address, family);
+  const family = isIP(host);
+  return family !== 0 && isBlockedAddress(host, family);
 }
 
 /** The imports and calls in `skill.py` that `KNOWN_CLIENTS` lists. */
@@ -191,7 +219,11 @@ function holds(condition: CallCondition, call: Node): boolean {
   const given = (name: string) => callArgument(call, Number.POSITIVE_INFINITY, name);
   return match(condition)
     .with({ kind: "always" }, () => true)
-    .with({ kind: "keyword_given" }, ({ name }) => given(name) !== null)
+    .with(
+      { kind: "keyword_given" },
+      ({ name }) => (given(name) ?? { type: "none" }).type !== "none",
+    )
+    .with({ kind: "keyword_false" }, ({ name }) => given(name)?.type === "false")
     .with({ kind: "keyword_not_true" }, ({ name }) => given(name)?.type !== "true")
     .exhaustive();
 }

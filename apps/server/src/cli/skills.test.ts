@@ -550,12 +550,17 @@ describe("skillsCli", () => {
       expect(out).not.toContain("quiet");
       expect(out).toContain("2 checked, 1 with findings, 0 unreadable");
       expect(out).toMatch(/hosts built at run time and what a dependency does are not seen/);
+      expect(out).toMatch(/not in force yet/);
       expect(errors).toBe("");
     });
 
     it.each([
       [{ kind: "commit_not_found" }, /mail: not checked: its deployed commit is not in/],
       [{ kind: "missing_file", file: "skill.py" }, /mail: not checked: .* has no skill\.py/],
+      [
+        { kind: "read_failed", detail: "git show failed:\nfatal: bad object" },
+        /mail: not checked: git show failed: fatal: bad object$/m,
+      ],
       [{ kind: "invalid_manifest", issues: ["tier: bad"] }, /invalid SKILL\.md: tier: bad/],
     ] as const)("exits 1 on a skill it could not read: %j", async (error, why) => {
       const { code, out, errors } = await check(
@@ -569,10 +574,13 @@ describe("skillsCli", () => {
       expect(out).toContain("1 checked, 1 with findings, 1 unreadable");
     });
 
-    it("exits 1 when there is no skills repo", async () => {
-      const { code, errors } = await check(err({ kind: "repo_not_found", path: "/srv/skills" }));
+    it.each([
+      [{ kind: "repo_not_found", path: "/srv/skills" }, "no skills repo at /srv/skills"],
+      [{ kind: "layout_not_recorded" }, "the skills repo is not set up; start `cogmo serve` once"],
+    ] as const)("exits 1 when it cannot run: %j", async (error, why) => {
+      const { code, errors } = await check(err(error));
       expect(code).toBe(1);
-      expect(errors).toBe("egress-check failed: no skills repo at /srv/skills");
+      expect(errors).toBe(`egress-check failed: ${why}`);
     });
   });
 });
