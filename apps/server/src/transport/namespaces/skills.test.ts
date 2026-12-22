@@ -20,7 +20,7 @@ import type {
 import type { SkillDeployRow, SkillRow, SkillStore } from "../../skills/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { liveRegisterResult } from "../../test/skills-fixtures.js";
-import type { Session, TransportStore } from "../store/index.js";
+import type { ActiveSession, TransportStore } from "../store/index.js";
 import { createSkills } from "./skills.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -46,7 +46,7 @@ function makeTransportStore(): TransportStore {
 }
 
 /** The chat's active session, on conversation `conversationId`. */
-function chatSession(conversationId: string): Session {
+function chatSession(conversationId: string): ActiveSession {
   return {
     id: "session-1",
     channelId: "ch-1",
@@ -54,6 +54,7 @@ function chatSession(conversationId: string): Session {
     conversationId,
     status: "active",
     receive: "routed",
+    openedAt: new Date("2026-01-01T00:00:00Z"),
   };
 }
 

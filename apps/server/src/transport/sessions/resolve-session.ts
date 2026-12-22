@@ -12,35 +12,35 @@ export interface ResolveSessionDeps {
 export interface ResolveSessionArgs {
   channelId: string;
   platformAddress: string;
-  /** Idle window after the conversation's last message; `0` disables rotation. */
+  /** Idle window after the later of the session's opening and the conversation's last message; `0` disables rotation. */
   idleTimeoutMs: number;
 }
 
 /**
- * The address's active session, or null. A session whose conversation has
- * been quiet past the idle window is closed here (lazy rotation) and null is
- * returned, so the inbound that found it starts a fresh conversation. The
- * lookup, the idle check and the close share the caller's transaction; two
- * inbounds reading the same stale session both end up with null, whichever
- * one's close lands.
+ * The address's active session, or null. A session quiet past the idle window
+ * is closed here (lazy rotation) and null is returned, so the inbound that
+ * found it starts a fresh conversation. Opening a session counts as activity:
+ * a user who resumes an old conversation is engaged with it before the first
+ * message. A `receive: "all"` session never rotates: it lives as long as its
+ * stream. The lookup, the idle check and the close share the caller's
+ * transaction; two inbounds reading the same stale session both end up with
+ * null, whichever one's close lands.
  */
 export async function resolveSession(
   deps: ResolveSessionDeps,
   tx: Transaction,
   args: ResolveSessionArgs,
 ): Promise<Session | null> {
-  const session = await deps.transportStore.resolveSession(
-    tx,
-    args.channelId,
-    args.platformAddress,
-  );
-  if (!session) return null;
-  if (args.idleTimeoutMs <= 0) return session;
+  const active = await deps.transportStore.resolveSession(tx, args.channelId, args.platformAddress);
+  if (!active) return null;
+  const { openedAt, ...session } = active;
+  if (args.idleTimeoutMs <= 0 || session.receive === "all") return session;
 
-  const lastActivity = await deps.agentStore.getLastMessageTime(tx, session.conversationId);
-  if (!lastActivity || Date.now() - lastActivity.getTime() <= args.idleTimeoutMs) {
-    return session;
-  }
+  const lastMessageAt = await deps.agentStore.getLastMessageTime(tx, session.conversationId);
+  if (!lastMessageAt) return session;
+  const lastActivityMs = Math.max(openedAt.getTime(), lastMessageAt.getTime());
+  if (Date.now() - lastActivityMs <= args.idleTimeoutMs) return session;
+
   const fields = { sessionId: session.id, conversationId: session.conversationId };
   match(await deps.transportStore.closeSession(tx, session.id))
     .with({ kind: "closed" }, () =>
