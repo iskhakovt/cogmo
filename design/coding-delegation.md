@@ -1205,14 +1205,48 @@ A skill draft authors each attempt through a coding task of its own ([skills.md 
 | Addition | Why |
 |-|-|
 | `skill_draft` in `coding_trigger_source`, the draft's id in `trigger_ref` | The plan run clears its own gate ([Plan gate](#plan-gate-confirmed)); the re-arm and the rebuild treat the task as `evolution`'s |
-| Admission that takes the caller's transaction | The task, its owed `coding/task/start` and the draft's attempt row commit together, so neither exists without the other. A refusal is a value: the draft retries it every five minutes and parks after 24 h |
+| Admission that takes the caller's transaction | The task, its owed `coding/task/start` and the draft's attempt row commit together, so neither exists without the other. A refusal is a value: the draft retries it every five minutes |
 | `baseRef` on the task | An attempt starts from the previous attempt's tip with local `main` merged in on the host and pushed with the task, in a fresh session seeded with the findings |
 | `closeTaskPr(taskId)`, idempotent | The draft closes the PR of an attempt it superseded |
 | The auto-register and the failure announcer skip a `skill_draft` task | The draft registers and reports its own attempts |
+| [Tests without credentials](#tests-without-credentials-proposed), built first | A draft's code is written from a spec nobody reads as code, so it must never run beside a credential |
 
 Not added: draft ids in `coding/task/*` events, since the draft reads the row and a Cancel emits none; and a per-source quota, failure backoff or priority ([Admission & Rate Limiting](#admission--rate-limiting-proposed)), since a draft starts from a user turn and its rounds and attempts bound it.
 
 A draft's Abandon cancels its task through `cancelTaskIfActive` in the Abandon's transaction, and a task not terminal 8 h after its insert is cancelled the same way by the draft.
+
+## Tests without credentials `[proposed]`
+
+The verify container runs the repo's suite and then Cogmo's commit and push, so the suite runs holding the Claude token (container environment), the git identity's PAT and the signing key (the askpass mount), on the sandbox's network with the task's Docker socket. The author's session holds the Claude token and runs what it wrote: the prompt asks it to run the verify command. A coding task's tests are code the task just wrote, and for a skill draft nobody reads that code before it runs. Skill drafting is not enabled until this section is built (todo.md → Skills autonomy).
+
+**The rule.** Code a task wrote runs only in a session that holds no credential, and a session that holds one runs no code from the worktree.
+
+| Session | Runs | Holds | Network |
+|-|-|-|-|
+| Author (plan, execute, fix) | the CLI | the Claude token | the sandbox's |
+| Suite | Cogmo's staging commit, then the repo's verify command | nothing: no token in its environment, no askpass mount, a home volume of its own | the sandbox's; for a repo with an install command, none once the install ends |
+| Publish | Cogmo's git commands, in a repository it created | the PAT and the signing key | the sandbox's |
+
+**Order.** Verify runs: the suite session → `stageTree` → `runVerify` → release; then the publish session → `publishTree` → release; then the pre-submit and the PR as today.
+
+- **`stageTree`** runs `git add -A` and an unsigned commit in the suite session, with hooks off (`core.hooksPath=/dev/null`), before the suite, and returns the commit's sha. The suite can change the worktree and its `.git` afterwards, but not what that sha names.
+- **`publishTree`** never runs git inside the worktree's repository, whose config and hooks the task could write. In a scratch repository of its own it fetches the staged sha from the worktree, writes the signed commit over the same tree and pushes it: the shape the failure salvage has. The tree the suite judged is the tree that is pushed.
+- **A failed suite gets a fix pass.** `runVerify`'s failure hands the task back to a fresh execute session with the suite's output tail as findings, through `pending_fix`, as a pre-submit refusal does; the two share `presubmit_fix_passes` and its cap of two. Past the cap the task fails `verify_failed` or `verify_timed_out` as today.
+
+**A repo whose author runs no code.** Two `coding_repos` settings, both set for the skills repo:
+
+| Column | Effect |
+|-|-|
+| `author_runs_code BOOLEAN NOT NULL` | `false`: every author session is started with `--tools "Read,Edit,Write,Grep,Glob"`, `--setting-sources user` and `--strict-mcp-config`, so it has no shell and loads no hook, setting or MCP server from the worktree; the prompt drops the instruction to run the verify command. The author learns a test's result from a fix pass |
+| `verify_install_command TEXT`, nullable: null leaves the suite on the sandbox's network | set: the suite session runs it first, then Cogmo disconnects the container's network and runs the verify command; the session mounts no Docker socket |
+
+For the skills repo the install command syncs the locked toolchain and writes `requirements.lock` for a skill whose dependencies changed, with register's compile command, since an author without a shell cannot; `stageTree` runs after it. Its tests then run with no credential, no network and no Docker socket, whoever asked for them.
+
+**Scope**, the owner's decision. Recommended: the three sessions and the fix pass for every repo, since no repo's suite needs the token or the push identity and one commit path is simpler than two; `author_runs_code = false` and the install command for the skills repo only, since coding on any other repo needs a shell and its owner reads the PR. **Cost:** one more container start per verify; on the skills repo a failing test costs a fix pass, a fresh session of minutes and tokens, where the author's own loop would have run it in seconds, and two such passes are all a task gets.
+
+**Residuals.** The suite and its install step can read the worktree and reach whatever the sandbox's network reaches, as an author with a shell can; the egress proxy narrows that for the skills repo ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)). A dependency's build code runs in the install step, on the network and with no credential.
+
+**Test.** An integration test plants a marker token in the author's environment and marker files in the askpass directory and the task's home volume, and runs a task whose test file searches its environment, `/proc`, its mounts and its network for them and tries the Docker socket: it finds none, on a repo of either setting. A unit test pins the author's flags per setting.
 
 ## Autonomy Gates `[proposed]`
 
