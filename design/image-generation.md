@@ -349,11 +349,10 @@ async push(event: StreamEvent): Promise<void> {
     if (!payload) return;
     const { path, mediaType } = payload;
 
-    // Dedup on Inngest retry — same runId + path = already sent.
-    // Only marked sent AFTER successful sendPhoto so a transient failure
-    // leaves the next retry free to deliver.
-    const dedupKey = `${this.#runId}:${path}`;
-    if (this.#sentImages.has(dedupKey)) return;
+    // Every handle the run opens shares `#sentMedia`, so one replacing a
+    // failed handle doesn't send the photo again. A path is added only after
+    // sendPhoto succeeds, so a transient failure leaves it to be sent.
+    if (this.#sentMedia.has(path)) return;
 
     try {
       const bytes = await this.#attachments.download(path);
@@ -361,7 +360,7 @@ async push(event: StreamEvent): Promise<void> {
         this.#chatId,
         new InputFile(bytes, `image.${ext(mediaType)}`),
       );
-      this.#sentImages.add(dedupKey);
+      this.#sentMedia.add(path);
       // Strip the "🔍 generate_image..." placeholder the tool_start event
       // added — otherwise it lingers in the final text edit alongside the
       // delivered image.
@@ -376,7 +375,7 @@ async push(event: StreamEvent): Promise<void> {
 }
 ```
 
-Requires injecting `AttachmentStore` into the Telegram adapter setup. Retry dedup uses the existing `runId` pattern from streaming.md — the in-memory `#sentImages` set survives across Inngest retries in connect mode.
+Requires injecting `AttachmentStore` into the Telegram adapter setup. The set of sent paths is kept in memory per run, so a retry in the same process doesn't send a photo twice.
 
 ### Batch delivery (non-streaming channels)
 
@@ -466,7 +465,7 @@ Three tiers, same pattern as the rest of the codebase.
 
 llmock (`@copilotkit/aimock`) is LLM-API-specific (Anthropic Messages, OpenAI chat/embeddings) — it doesn't support fal.ai's endpoints or CDN downloads. We add a mock that intercepts fal HTTP traffic specifically, **without patching global `fetch`**.
 
-**Design:** `createFalFetch({ mode, fixturePath })` returns a function with fetch signature. Pass it to `createFal({ fetch })` via `BootstrapOptions.falFetchOverride` in tests. The wrapper handles fal endpoints; everything else delegates to `globalThis.fetch`, so the Anthropic SDK (through llmock), Hindsight, RustFS, Inngest — all untouched.
+**Design:** `createFalFetch({ mode, fixturePath })` returns a function with fetch signature. Pass it to `createFal({ fetch })` via `BootstrapOptions.falFetchOverride` in tests. The wrapper handles fal endpoints; everything else delegates to `globalThis.fetch`, so the Anthropic SDK (through llmock), Hindsight, RustFS and Temporal — all untouched.
 
 **Why not MSW:** MSW patches `globalThis.fetch` process-wide. When we tried it, `onUnhandledRequest: "bypass"` was not transparent for the Anthropic SDK's streaming requests going through llmock — auth headers came back mangled even with a valid key. A library-scoped `fetch` option eliminates this class of interaction. Prefer per-library fetch injection over global patching when the library supports it; MSW is the fallback when it doesn't.
 

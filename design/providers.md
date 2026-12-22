@@ -199,7 +199,7 @@ async function buildProvider(model: string, deps): Promise<LlmProvider> {
 }
 ```
 
-`handle-message` calls the resolver immediately after `load-turn-snapshot` and uses the returned provider for streaming, summarization, and `countTokens`. When `summarization_model` differs from `model`, summarization gets its own resolution — which can land on a different provider entirely (e.g., main turn on Anthropic, summarization on a cheap haiku via OpenRouter). The Observer resolves once per fire against its fixed extraction model.
+`handle-message` resolves the turn's model in each activity that calls it, and uses the returned provider for streaming, summarization, and `countTokens`. When `summarization_model` differs from `model`, summarization gets its own resolution — which can land on a different provider entirely (e.g., main turn on Anthropic, summarization on a cheap haiku via OpenRouter). The Observer resolves once per fire against its fixed extraction model.
 
 ## Fallback `[confirmed]`
 

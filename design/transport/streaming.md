@@ -16,7 +16,7 @@ Agent loop (handle-message)
   → response/ready emitted (notification only — not a delivery trigger)
 ```
 
-A single delivery router resolves all targets upfront and handles both paths. The orchestrator calls the router once; it doesn't know about channels, adapters, or delivery mechanisms. The separate per-channel respond Inngest function is eliminated — delivery is inline.
+A single delivery router resolves all targets upfront and handles both paths. The orchestrator calls the router once; it doesn't know about channels, adapters, or delivery mechanisms. Delivery is inline: no function runs per channel.
 
 ## Stream Events
 
@@ -73,8 +73,6 @@ LLM call 3:  tool_result, text_delta, text_delta, ...
 ## No Broadcaster
 
 Earlier iterations included a `StreamBroadcaster` (pub/sub interface for external subscribers). This was dropped — every consumer that needs stream events should be an adapter going through the `DeliveryRouter`. If raw observation is needed for debugging later, `DeliveryHandle.push()` is the natural hook point.
-
-If Inngest Realtime becomes available for self-hosted ([PR #2537](https://github.com/inngest/inngest/pull/2537)), it would replace the in-process delivery router, not layer on top of it.
 
 ## Streaming Adapter
 
@@ -394,13 +392,7 @@ If the LLM call fails mid-stream, the orchestrator calls `delivery.abort(error)`
 
 ### `response/ready` is a notification
 
-With unified delivery, `response/ready` no longer triggers per-channel respond functions. It becomes a pure signal that the response is persisted:
-
-- Observer listens for idle detection (correction extraction, future memory extraction)
-- Metrics/logging
-- External integrations
-
-The per-channel `createRespond()` Inngest functions are eliminated.
+`response/ready` signals that the reply is persisted; it delivers nothing. `idle-timer` consumes it, to start the Observer once the conversation goes idle.
 
 ## Dependencies
 

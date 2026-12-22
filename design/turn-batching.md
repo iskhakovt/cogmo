@@ -247,7 +247,7 @@ The wake knows its epoch by the write that armed it, not by `lastErroredAt`, whi
 
 ### Interrupt (slice 6) `[confirmed]`
 
-`interrupt` stops a running `user` turn so the next turn answers newer input. A running Inngest function can't be told to stop, so it executes from slice 6, when the turn is a workflow that can be signalled; its state machine is [turn-workflow.md → Busy policy and interrupt](turn-workflow.md#busy-policy-and-interrupt). Decided here:
+`interrupt` stops a running `user` turn so the next turn answers newer input. The turn is a workflow, so it can be signalled; its state machine is [turn-workflow.md → Busy policy and interrupt](turn-workflow.md#busy-policy-and-interrupt). Decided here:
 
 - **One owner throughout.** The stopped turn settles before the next one opens; nothing takes its rows while it runs.
 - **Two stops.** Before the turn's user row exists, nothing was written or shown, so the turn releases its rows and the next turn admits them with the arrival. After it, the turn settles `interrupted` and keeps its progress: its rows are `answered`, and what it sent, received and streamed stays in the transcript, so the model sees what the user read and no tool effect repeats. *Rejected: releasing after the user row*, which would put the words in two user rows and repeat effects wherever the new batch moves a call's coordinates.
@@ -265,8 +265,8 @@ The wake knows its epoch by the write that armed it, not by `lastErroredAt`, whi
 |-|-|
 | Each iteration's check, and persist | The turn's status. `open` continues; `failed` (abandoned while its run lived) stops the run (`src/agent/loop.ts:1081-1095`). The range and content checks are deleted, and `superseded` with them. |
 | Persist re-run after its commit | `completed` with `reply_message_id`: `persisted`, nothing written |
-| `create-user-message` | Inserts the user row and sets `user_message_id` in one transaction; a re-run finds it set. One user row per execution. |
-| `load-turn-transcript` | The row `user_message_id` names |
+| `writeTurnUserRow` | Inserts the user row and sets `user_message_id` in one transaction; a re-run finds it set. One user row per execution. |
+| `loadTurnHistoryUnder` | The row `user_message_id` names |
 | Reply routing | The sessions of `inbound_ids`, with the live session filters, the receive-all overlay and the scheduled broadcast unchanged |
 | `mark-rejected-attachments` (`src/agent/handle-message/mark-rejected-attachments.ts:76-81`) | The user rows after the last reply up to the failed turn's `user_message_id` by row id, not by cursor |
 | Tool-retry token (`src/agent/loop.ts:355-371`) | Unchanged: the batch's first inbound, the iteration and position, and the request digest. It names a retry, not an effect; nothing dedups across memberships. |
@@ -286,7 +286,7 @@ Nothing writes or reads `messages.first_inbound_message_id` for a turn with a `t
 | A skip's result is lost | At most a Defer, and a settlement wake spent | The retry goes through Admission again; what the first decision wrote stands, and appending the same ids twice changes nothing a wake reads |
 | Two admissions at once, or an admission and a settlement, or a cooldown write | One serial order | The conversation write: `40001` on the later, which the transactor re-runs on inputs it re-reads: an admission goes through Admission again, a Complete or a cooldown write retries its own guarded transition |
 | Between the claim and the reply: STT, a provider call or a keyed tool effect runs and its result is lost | Turn `open` | The step retries inside the same turn and batch. Re-billing and the per-tool windows are [turn-workflow.md](turn-workflow.md)'s. |
-| `create-user-message` commits unrecorded | `user_message_id` set | The re-run inserts nothing |
+| `writeTurnUserRow` commits unrecorded | `user_message_id` set | The re-run inserts nothing |
 | The persist transaction dies | No reply, no answer; the claim, the user row and what streamed remain | The retry persists |
 | It commits unrecorded | `completed`, `answered` | The re-run returns the stored reply id |
 | The run fails for good after the reply committed (delivery, `response/ready`) | `completed` | Fail reads `stale`: no cooldown, no "try again". Residual: batch targets undelivered and the idle timer unarmed. The settlement wake, if `deferred_ids` held any, was recorded with the reply; with none the turn owes no wake: its rows are `answered`, and any other `pending` row waits on its own arrival wake or, where a cooldown spent that, is the quiet-conversation residual. |
@@ -310,7 +310,7 @@ One, on the Temporal path, built and reviewed with slice 6: a Schedule that, eve
 
 ## Steps
 
-Admission is `admitTurn` and returns its outcome; `notifyInCooldown` runs on a `cooldown` outcome that owes the [notice](#admission); `prepareTurn` (`create-user-message`, `load-turn-transcript`), `llmIteration` and `persistTurn` read the turn as [What reads the turn](#what-reads-the-turn) says; Fail runs in the turn's exit and the lane report ([turn-workflow.md → Activities](turn-workflow.md#activities)). Every outcome comes from committed rows, so a retried activity returns what the first attempt committed.
+Admission is `admitTurn` and returns its outcome; `notifyInCooldown` runs on a `cooldown` outcome that owes the [notice](#admission); `prepareTurn` (`writeTurnUserRow`, `loadTurnHistoryUnder`), `llmIteration` and `persistTurn` read the turn as [What reads the turn](#what-reads-the-turn) says; Fail runs in the turn's exit and the lane report ([turn-workflow.md → Activities](turn-workflow.md#activities)). Every outcome comes from committed rows, so a retried activity returns what the first attempt committed.
 
 ## Backfill
 

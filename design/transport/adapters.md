@@ -222,13 +222,13 @@ transport.extendSession(session.id, now + TTL)
 
 ## Web UI Delivery `[confirmed]`
 
-SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel AI SDK). POST for inbound (calls `transport.emit()`), SSE for outbound (pushes `outbound/deliver` events). Consider WebSocket if bidirectional needs emerge (streaming tokens, typing indicators).
+SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel AI SDK). POST for inbound (calls `transport.emit()`), SSE for outbound (stream events). Consider WebSocket if bidirectional needs emerge (streaming tokens, typing indicators).
 
-The bridge between Inngest and SSE is an in-memory EventEmitter — the `respond` Inngest function writes to DB and emits on the bus, the SSE handler picks up and pushes to the browser. Single process, zero additional infra.
+The turn's activities and the SSE handler share the process: the `WebUiAdapter` is a `StreamingAdapter` that writes each stream event to the open responses it holds in memory ([web-ui.md](../web-ui.md)). Zero additional infra.
 
 On reconnect, `EventSource` auto-sends `Last-Event-ID`. Server replays missed messages from DB before resuming the live stream.
 
-Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem), Inngest Realtime (no self-hosted support — [inngest/inngest#2537](https://github.com/inngest/inngest/pull/2537)).
+Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem).
 
 ## Adapter Interface
 
@@ -245,7 +245,7 @@ interface Adapter {
 }
 ```
 
-The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, and calls the registered `StartAdapter` for that channel type. It also registers a delivery handler (Inngest function filtered by channelId) that calls `adapter.deliver()` for each `outbound/deliver` event.
+The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, and calls the registered `StartAdapter` for that channel type. The `DeliveryRouter` calls the running adapters directly ([streaming.md](streaming.md)).
 
 Adapters manage their own platform connection (polling, webhooks, WebSocket) — this is internal to `start()`.
 

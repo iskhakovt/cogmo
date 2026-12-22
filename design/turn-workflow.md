@@ -878,6 +878,6 @@ After the chat turn's series: [stage-workflow.md → Build order](stage-workflow
 - **Interrupt authority by the window's membership:** it needs a record of what each window saw, to interrupt for a `user` row in a window a scheduled row closed; that reply waits as under `queue` instead.
 - **At-most-once delivery** (the row `sending` before the send, a retry marking it `failed`): it loses a reply silently where at-least-once repeats it visibly.
 - **The stage runner in slice 6's series:** its design would hold the chat turn's.
-- **A stage turn as one activity with no stored rows:** a retry re-bills every iteration and repeats `once` effects that Inngest memoizes today.
+- **A stage turn as one activity with no stored rows:** a retry re-bills every iteration and repeats `once` effects whose results the turn's rows keep.
 - **Stage tool rows keyed by the call's digest alone:** every iteration re-bills, and a `once` call displaced from its position leaves its effect unreported.
 - **Stage-owned rows for a pipeline stage's turn:** every store guard, lease and scan is bound to the `turns` row, so it needs a second copy of each or an owner union through all of them ([stage-workflow.md](stage-workflow.md#decision-the-stage-turn-is-a-turn)).

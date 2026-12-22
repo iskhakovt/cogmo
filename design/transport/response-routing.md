@@ -2,18 +2,9 @@
 
 How agent responses reach the right platform chats.
 
-> **Note:** The per-channel respond function pattern described here is superseded by the unified `DeliveryRouter` in [streaming.md](streaming.md). The `DeliveryRouter` resolves targets once and handles both streaming and batch delivery inline in the orchestrator. `response/ready` becomes a notification event (Observer, metrics), not a delivery trigger. The routing strategies and source routing logic below remain valid — they're extracted into `resolveRoutingTargets()` used by the `DeliveryRouter`.
+The turn delivers its own reply. The `DeliveryRouter` (`src/transport/delivery-router.ts`) resolves the target sessions once per turn and serves both streaming and batch adapters ([streaming.md](streaming.md)); `response/ready` announces the reply and delivers nothing. This doc covers how targets are chosen.
 
-## Flow (legacy — see streaming.md for unified flow)
-
-```
-response/ready { conversationId, messageId }
-  → router (resolve targets, dedup)
-  → outbound/deliver per session
-  → per-channel adapter delivers
-```
-
-The orchestrator emits `response/ready` after persisting the assistant message. A single channel-agnostic router resolves target sessions and emits `outbound/deliver` events. Per-channel adapters listen for their own deliveries.
+The router never touches channel implementations: a new channel registers an adapter ([adapters.md](adapters.md)), and the turn doesn't change.
 
 ## Strategies
 
@@ -66,44 +57,3 @@ WHERE im.conversation_id = ?
   AND cs.status = 'active'
   AND cs.receive <> 'none';
 ```
-
-## Respond Function
-
-A single channel-agnostic respond function resolves targets and emits delivery events. Per-channel adapters pick up their own events.
-
-```typescript
-inngest.createFunction({
-  id: "respond",
-  triggers: [{ event: "response/ready" }],
-}, async ({ event, step }) => {
-  const { conversationId, messageId } = event.data;
-
-  // Resolve target sessions (all flags, deduped)
-  const { sessions, conversation } = await step.run("find-targets", () =>
-    getTargetSessions(conversationId, messageId, routingConfig));
-
-  // Private conversations also deliver to receive:"all" sessions.
-  // See sessions.md for receive modes and TTL lifecycle.
-  if (conversation.isPrivate) {
-    const allReceivers = await step.run("receive-all", () =>
-      getReceiveAllSessions(conversationId));
-    sessions.push(...allReceivers);
-    dedup(sessions);
-  }
-
-  // Non-private conversations must route to exactly one session (source).
-  // Multiple targets would leak group context into other chats.
-  if (!conversation.isPrivate && sessions.length > 1) {
-    logger.error({ conversationId, sessionIds: sessions.map(s => s.id) }, "non-private conversation routed to multiple sessions");
-  }
-
-  // Emit one delivery event per session — channel adapters listen for their own
-  await fromStepTools(step, publisher).sendEvent("deliver", sessions.map(s => ({
-    name: "outbound/deliver",
-    data: { messageId, channelSessionId: s.id, channelId: s.channelId, platformAddress: s.platformAddress },
-  })));
-});
-```
-
-The router never touches channel implementations. Adding a channel means registering a delivery handler (see [adapters.md](adapters.md)). The orchestrator never changes.
-

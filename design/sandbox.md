@@ -819,7 +819,7 @@ stateDiagram-v2
 | From | To | By (reason) | Guard | Writes |
 |-|-|-|-|-|
 | — | `created` | proxy network create, after the daemon's 201 | `INSERT`; `docker_id` UNIQUE | row: parent = the task's depth-0 row, depth 1, the task's `root_task_id` and TTL, this instance, the labels the policy injected |
-| — | `created` | proxy volume create (`insertOrSupersedeVolume`), after a 201 whose labels name this task and this instance | `INSERT … ON CONFLICT (docker_id) WHERE status = 'created'::volume_status DO UPDATE`, the predicate a literal (`CREATED_VOLUME`), since Postgres cannot match a bound parameter to the partial index's predicate under a generic plan with a no-op SET, its `targetWhere` matching the partial index, returning the live row (inngest.md) | as for a network |
+| — | `created` | proxy volume create (`insertOrSupersedeVolume`), after a 201 whose labels name this task and this instance | `INSERT … ON CONFLICT (docker_id) WHERE status = 'created'::volume_status DO UPDATE`, the predicate a literal (`CREATED_VOLUME`), since Postgres cannot match a bound parameter to the partial index's predicate under a generic plan with a no-op SET, its `targetWhere` matching the partial index, returning the live row ([store-pattern.md](../.agents/rules/store-pattern.md#keyed-inserts)) | as for a network |
 | `created` | `reaped` | proxy volume create (`superseded`), when the conflict arm returns a row of another task or instance: the 201 is labelled with this task and this instance, so the name holds a volume labelled for this task and the row's object is gone, whether or not this request created the volume | `WHERE id = $1 AND status = 'created'` | `reaped_reason`; then the new row, in the same transaction |
 | `created` | `reaped` | proxy `DELETE`, after the daemon's 204 (`removed_by_task`) | `WHERE id = $1 AND status = 'created'` | `reaped_reason` |
 | `created` | `reaped` | proxy `DELETE` answered 404, or an ownership inspect answered 404 for a ref equal to the row's `docker_id` (`gone`); the request is answered with the daemon's 404 | `WHERE id = $1 AND status = 'created'` | `reaped_reason` |
@@ -938,7 +938,7 @@ Matches how Kubernetes pod-level cgroups enforce pod resource limits under the h
 
 #### In-process proxy
 
-Default shipping configuration. `cogmo serve` boots the proxy as a module on its own event loop — no IPC, no separate service. Crashes in either part bring down the other, acceptable at personal scale because Cogmo restarts are rare and Inngest's durable resume handles task-state recovery across the outage window.
+Default shipping configuration. `cogmo serve` boots the proxy as a module on its own event loop — no IPC, no separate service. Crashes in either part bring down the other, acceptable at personal scale because Cogmo restarts are rare and Temporal's durable resume handles task-state recovery across the outage window.
 
 #### Extracted sidecar
 
@@ -1150,4 +1150,3 @@ The tRPC control plane for an extracted proxy (Deployment Topology) is not built
 ## Open Questions
 
 - **Whether to support topology 2** for the Local-Docker backend (nested `dockerd` inside the task container). Use case not yet concrete; keep as future escalation.
-- **Whether to adopt Inngest sandboxes as a backend** `[research]`. The SDK's experimental `step.sandbox` runs only on Inngest Cloud, on a paid plan: only the dev server forwards it there ([`cloudsandboxes.go`](https://github.com/inngest/inngest/blob/6a6416a0463c09cae59fb57722f779b4db28b7bc/cmd/internal/cloudsandboxes/cloudsandboxes.go)), and self-hosted `inngest start` doesn't serve it. It offers sandbox operations as memoized steps and an in-sandbox `inngest-tool` CLI that calls back into function-defined tools, at the cost of a Cloud account beside the self-hosted server and a sandbox provider tied to the orchestrator vendor. Its program shims need the static `inngest-tool` binary the SDK bundles, which the cogmo image drops (`Dockerfile`); `INNGEST_SANDBOX_TOOL` can point the SDK at a copy shipped another way.

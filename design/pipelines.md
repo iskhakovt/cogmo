@@ -64,7 +64,7 @@ interface Stage {
   };
   wait?: {                            // kind: "wait" — external event, e.g. PR review submitted
     event: string;
-    filter?: string;                  // CEL expression, evaluated with @marcbachmann/cel-js (zero-dep, actively maintained) — the same dialect as Inngest `if` expressions, so short waits pass the filter through to waitForEvent's `if` verbatim and parked waits evaluate it locally
+    filter?: string;                  // CEL expression, evaluated with @marcbachmann/cel-js (zero-dep, actively maintained), against the event a parked wait receives
     timeout: string;                  // same duration grammar as gate.timeout
     onTimeout: TimeoutAction;
   };
@@ -116,8 +116,8 @@ Compiler hardening (n8n's lesson): the LLM never emits the definition as freefor
 
 | Why not one big function with waits | |
 |-|-|
-| Mid-flight code/definition drift | Inngest versioning is fail-soft: step-ID memoization, warnings not errors. A run sleeping a week inside one function while Cogmo redeploys risks silent drift. Stage boundaries as event seams make every deploy safe. |
-| Unbounded review loops | Each loop iteration consumes steps from a single 1000-step budget; event-chained stages give every stage its own budget. |
+| Mid-flight code/definition drift | A deploy replays every open workflow on the new code, so a run sleeping a week inside one workflow would need every change in between behind `patched()`. Stage boundaries as event seams keep the open histories short. |
+| Unbounded review loops | Each loop iteration would grow a single workflow's history toward its limit; event-chained stages give every stage its own. |
 | Observability & admin | `pipeline_runs.current_stage` is queryable for `/status` and the web UI without going through the engine's API. |
 | Fit | Matches the event-decoupling philosophy and the immutable-rows rule. |
 

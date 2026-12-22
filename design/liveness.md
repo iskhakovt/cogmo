@@ -73,7 +73,6 @@ The public body, and the same with a session:
 | One projection alone | `/health` alone needs a JSON exporter for a metrics-based alerting stack; the gauge alone leaves operators without one nothing to probe; log rules alone miss a state reached without a transition (a stale poll, a cron that stops). |
 | A Prometheus scrape endpoint | A runtime dependency and a second export path beside OTLP, and the scraper needs a route to a port deploy.md publishes on loopback only; `absent_over_time` covers the missing `up`. |
 | Dead-man's-switch pings per cron | A ping URL and key per check in cogmo, an outbound call per fire, and crons only. |
-| Inngest's run history | No documented self-hosted API returns a function's last run. |
 | Persisting channel state | [Not persisted](#not-persisted). |
 
 ## Channel contract `[confirmed]`
