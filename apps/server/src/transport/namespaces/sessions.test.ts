@@ -1,11 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { DrizzleAgentStore } from "../../agent/store/index.js";
+import { messages } from "../../agent/store/schema.js";
 import type { Transactor } from "../../db/index.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
-import { expectDefined } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
+import { createTestDatabase } from "../../test/pglite.js";
 import type { AttachmentStore } from "../attachment-store.js";
+import { DrizzleTransportStore } from "../store/index.js";
+import type { ChannelSessionReceive } from "../store/schema.js";
 import { createSessions } from "./sessions.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -52,7 +57,10 @@ function setup(overrides?: {
 describe("resolveSession", () => {
   it("runs the lookup, the idle check and any rotation in one transaction", async () => {
     const ts = mockTransportStore({
-      resolveSession: vi.fn().mockResolvedValue(activeSession),
+      resolveSession: vi.fn().mockResolvedValue({
+        ...activeSession,
+        openedAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
+      }),
     });
     const as = mockAgentStore({
       getLastMessageTime: vi.fn().mockResolvedValue(new Date(Date.now() - 2 * 60 * 60 * 1000)),
@@ -498,5 +506,97 @@ describe("closeDirectSession", () => {
     const [lockOrder] = vi.mocked(ts.lockActiveDirectClient).mock.invocationCallOrder;
     const [closeOrder] = vi.mocked(ts.closeActiveSession).mock.invocationCallOrder;
     expect(expectDefined(lockOrder, "lock")).toBeLessThan(expectDefined(closeOrder, "close"));
+  });
+});
+
+// Real stores: the opening time the idle check reads is the row's own `created_at`.
+describe("a conversation resumed after the idle window", () => {
+  const HOUR_MS = 60 * 60 * 1000;
+  const transportStore = new DrizzleTransportStore();
+  const agentStore = new DrizzleAgentStore();
+  let tx: Transactor;
+  let close: () => Promise<void>;
+  let channelId: string;
+  let conversationId: string;
+
+  beforeAll(async () => {
+    ({ tx, close } = await createTestDatabase());
+    await tx(async (trx) => {
+      const { id: userId } = await agentStore.createUser(trx);
+      const profile = expectOk(
+        await agentStore.createProfile(trx, {
+          userId: null,
+          name: "assistant",
+          basePrompt: "prompt",
+          model: "model",
+          toolSet: [],
+        }),
+      );
+      channelId = (
+        await transportStore.createChannel(trx, {
+          type: "direct",
+          credentials: {},
+          identityMode: "fixed",
+        })
+      ).id;
+      await transportStore.createWildcardIdentity(trx, { userId, channelId });
+      conversationId = (
+        await agentStore.createConversation(trx, {
+          userId,
+          profileId: profile.id,
+          isPrivate: true,
+        })
+      ).id;
+      expectOk(await agentStore.setAlias(trx, userId, conversationId, "work"));
+      await trx.insert(messages).values({
+        conversationId,
+        role: "user",
+        content: "hello",
+        profileId: profile.id,
+        model: "model",
+        lastInboundMessageId: "00000000-0000-7000-8000-000000000001",
+        outputTokens: -1,
+        createdAt: new Date(Date.now() - 2 * HOUR_MS),
+      });
+    });
+  });
+
+  afterAll(async () => {
+    await close();
+  });
+
+  it.each<{ by: "alias" | "id"; sessionReceive: Exclude<ChannelSessionReceive, "none"> }>([
+    { by: "alias", sessionReceive: "routed" },
+    { by: "id", sessionReceive: "routed" },
+    { by: "id", sessionReceive: "all" },
+  ])("takes the first message, by $by with receive $sessionReceive", async (scenario) => {
+    const owedEvents = mock<OwedEventStore>();
+    owedEvents.record.mockResolvedValue([]);
+    const sessions = createSessions({
+      channelId,
+      runInTx: tx,
+      transportStore,
+      agentStore,
+      defaultProfileId: "unused",
+      owedEvents,
+      relay: mock<OwedEventRelay>(),
+      attachments: mock<AttachmentStore>(),
+      idleTimeoutMs: HOUR_MS,
+      sessionReceive: scenario.sessionReceive,
+    });
+    const address = `${scenario.by}-${scenario.sessionReceive}`;
+
+    const resumed = expectOk(
+      await sessions.resumeConversation(
+        address,
+        "handle",
+        scenario.by === "alias" ? { alias: "work" } : { conversationId },
+      ),
+    );
+    const resolved = expectDefined(await sessions.resolveSession(address), "resumed session");
+
+    expect(resolved).toEqual(resumed);
+    expect(resolved.conversationId).toBe(conversationId);
+    expect((await sessions.emit(resolved.id, "hi again", new Date())).isOk()).toBe(true);
   });
 });
