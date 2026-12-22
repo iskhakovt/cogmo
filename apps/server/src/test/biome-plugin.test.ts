@@ -312,6 +312,8 @@ describe("biome plugin: no-raw-logged-error", () => {
       "src/agent/turn/d.ts",
       "export const f = (error: Error) => ({ err: error.message });\n",
     ],
+    ["the memory provider's directory", "src/memory/m.ts", SHORTHAND],
+    ["the voice providers' directory", "src/voice/n.ts", SHORTHAND],
     [
       "an `error` field of a log call",
       "src/temporal/i.ts",

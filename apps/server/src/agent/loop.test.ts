@@ -1,6 +1,6 @@
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
@@ -29,6 +29,7 @@ import {
   TEST_PREFIX_VIOLATION,
   testTranscript,
 } from "../test/factories.js";
+import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import type {
   AgentLoopParams,
   AgentLoopResult,
@@ -5648,5 +5649,56 @@ describe("runLlmIteration", () => {
         { signal: controller.signal },
       ),
     ).rejects.toBe(refusal);
+  });
+});
+
+describe("tool.execute span of a handler that throws", () => {
+  let harness: OtelHarness;
+  beforeAll(() => {
+    harness = setupOtelHarness();
+  });
+  afterAll(async () => {
+    await harness.shutdown();
+  });
+
+  it("records the tool and the error's class, code and frames, not its message", async () => {
+    const tools = new ToolRegistry();
+    tools.register({
+      name: "writer",
+      description: "Writes",
+      retry: "safe",
+      inputSchema: { type: "object", properties: {} },
+      handler: async () => {
+        throw Object.assign(new TypeError("SENTINEL quoted input"), { code: "ECONNRESET" });
+      },
+    });
+
+    const result = await testRunAgentLoop({
+      provider: mockProvider([toolUseResponse("writer", "t1", {}), textResponse("ok")]),
+      messages: [{ role: "user", content: "go" }],
+      tools,
+      turnLogger: mock<Logger>(),
+    });
+
+    // The model still reads the message.
+    expect(result.messages[2]?.content).toEqual([
+      expect.objectContaining({ content: "Error: SENTINEL quoted input", isError: true }),
+    ]);
+    const span = expectDefined(
+      harness.getSpans().find((s) => s.name === "tool.execute"),
+      "tool.execute span",
+    );
+    expect(JSON.stringify([span.attributes, span.events, span.status])).not.toContain("SENTINEL");
+    expect(span.attributes).toEqual({
+      "cogmo.tool.name": "writer",
+      "cogmo.tool.error": true,
+      "error.type": "TypeError",
+      "cogmo.error.code": "ECONNRESET",
+    });
+    expect(span.status).toEqual({ code: 2, message: "TypeError" });
+    expect(span.events[0]?.attributes).toEqual({
+      "exception.type": "TypeError",
+      "exception.stacktrace": expect.stringMatching(/^TypeError\n {4}at /),
+    });
   });
 });

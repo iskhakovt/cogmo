@@ -5,6 +5,7 @@ import { z } from "zod";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { toolCallContext } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import type { ResolveHost } from "../util/blocked-address.js";
 import type { Service } from "./service.js";
 import type { ToolSpec } from "./tools.js";
@@ -1057,5 +1058,119 @@ describe("fetch_url", () => {
     expect(outcome._unsafeUnwrapErr().message).toBe(
       "Failed to fetch URL. Direct fetch: Fetch failed: 403 Forbidden. Tavily fallback: Tavily Extract error: 432 plan limit exceeded",
     );
+  });
+});
+
+describe("web tool log lines", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { tool: "web_search", input: { query: "q" }, status: 432 },
+    { tool: "web_search", input: { query: "q" }, status: 503 },
+    { tool: "web_answer", input: { question: "q" }, status: 400 },
+    { tool: "web_answer", input: { question: "q" }, status: 502 },
+  ])("$tool logs a $status by status, not by the reply the model reads", async (failure) => {
+    const warned = captureLogLines("warn");
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: failure.status,
+      text: async () => "SENTINEL reply",
+    });
+    const tool = expectDefined(
+      createWebTools("key", "key", publicHost).find((t) => t.name === failure.tool),
+      failure.tool,
+    );
+
+    const outcome = await tool.handler(failure.input, stubService());
+
+    expect(outcome._unsafeUnwrapErr().message).toContain(`${failure.status} SENTINEL reply`);
+    expect(JSON.stringify(warned())).not.toContain("SENTINEL");
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        tool: failure.tool,
+        err: { name: "UpstreamError", status: failure.status, frames: expect.any(Array) },
+      }),
+    ]);
+  });
+
+  it.each([
+    {
+      failure: "a bot block",
+      page: () => new Response("", { status: 403, statusText: "SENTINEL" }),
+      cause: { reason: "threw", err: expect.objectContaining({ status: 403 }) },
+    },
+    {
+      failure: "a dropped connection",
+      page: () => {
+        throw new TypeError("SENTINEL", {
+          cause: Object.assign(new Error("SENTINEL"), { code: "ECONNRESET" }),
+        });
+      },
+      cause: {
+        reason: "threw",
+        err: expect.objectContaining({ name: "TypeError", code: "ECONNRESET" }),
+      },
+    },
+    {
+      failure: "a redirect loop",
+      page: () => new Response(null, { status: 302, headers: { location: "/SENTINEL" } }),
+      cause: { reason: "redirect_loop" },
+    },
+    {
+      failure: "an unparseable redirect",
+      page: () => new Response(null, { status: 302, headers: { location: "http://[SENTINEL" } }),
+      cause: { reason: "unparseable_location" },
+    },
+  ])(
+    "fetch_url logs why it falls back on $failure, and Tavily's refusal by status",
+    async (page) => {
+      const informed = captureLogLines("info");
+      const warned = captureLogLines("warn");
+      mockFetch.mockImplementation(async (url) =>
+        url.startsWith("https://api.tavily.com/")
+          ? { ok: false, status: 432, text: async () => "SENTINEL reply" }
+          : page.page(),
+      );
+
+      const outcome = await fetchUrlTool("key", publicHost).handler(
+        { url: "https://example.com/a?token=SENTINEL" },
+        stubService(),
+      );
+
+      expect(outcome._unsafeUnwrapErr().message).toContain("SENTINEL reply");
+      expect(JSON.stringify([informed(), warned()])).not.toContain("SENTINEL");
+      expect(informed()).toEqual([
+        expect.objectContaining({
+          msg: "fetch_url falling back to Tavily Extract",
+          url: "example.com",
+          ...page.cause,
+        }),
+      ]);
+      expect(warned()).toEqual([
+        expect.objectContaining({
+          tool: "fetch_url",
+          err: expect.objectContaining({ name: "UpstreamError", status: 432 }),
+        }),
+      ]);
+    },
+  );
+
+  it("fetch_url logs a failed lookup by host and code", async () => {
+    const informed = captureLogLines("info");
+    const failing: ResolveHost = async () => {
+      throw Object.assign(new Error("SENTINEL"), { code: "ENOTFOUND" });
+    };
+
+    await fetchUrlTool(undefined, failing).handler({ url: "https://example.com/" }, stubService());
+
+    expect(JSON.stringify(informed())).not.toContain("SENTINEL");
+    expect(informed()).toEqual([
+      expect.objectContaining({
+        host: "example.com",
+        err: { name: "Error", code: "ENOTFOUND", frames: expect.any(Array) },
+      }),
+    ]);
   });
 });

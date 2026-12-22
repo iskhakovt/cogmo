@@ -1,4 +1,4 @@
-import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import * as R from "remeda";
 import { match } from "ts-pattern";
@@ -22,6 +22,7 @@ import type {
 } from "../llm/types.js";
 import { sumUsage, ZERO_USAGE } from "../llm/usage.js";
 import { canonicalJson, sha256 } from "../util/canonical-json.js";
+import { failSpan } from "../util/fail-span.js";
 import {
   closeIteration,
   decideIteration,
@@ -525,8 +526,7 @@ async function runOne(
         // `stepRun` re-throws on replay.
         const message = err instanceof Error ? err.message : String(err);
         log.error({ err, tool: block.name }, "tool handler threw");
-        span.recordException(err instanceof Error ? err : new Error(message));
-        span.setStatus({ code: SpanStatusCode.ERROR, message });
+        failSpan(span, err);
         span.setAttribute("cogmo.tool.error", true);
         return {
           type: "tool_result",

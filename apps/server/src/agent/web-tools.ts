@@ -9,7 +9,9 @@ import { logger } from "../logger.js";
 import { abortable } from "../util/abortable.js";
 import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
+import { ClassifiedError, type LoggableError, loggableError } from "../util/loggable-error.js";
 import { type CappedBody, readCapped } from "../util/read-capped.js";
+import { UpstreamError } from "../util/upstream-error.js";
 import { AbortError, withRetry } from "../util/with-retry.js";
 import { defineTool, reject, type ToolRejection, type ToolSpec } from "./tools.js";
 
@@ -157,12 +159,10 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
             signal: signal ?? null,
           });
           if (r.status >= 500) {
-            throw new Error(
-              `Tavily API server error: ${r.status} ${(await r.text()).slice(0, 200)}`,
-            );
+            throw await responseError("Tavily API server error", r);
           }
           if (!r.ok) {
-            throw new AbortError(`Tavily API error: ${r.status} ${(await r.text()).slice(0, 200)}`);
+            throw new AbortError(await responseError("Tavily API error", r));
           }
           return r;
         },
@@ -220,14 +220,10 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
             signal: signal ?? null,
           });
           if (r.status >= 500) {
-            throw new Error(
-              `OpenRouter API server error: ${r.status} ${(await r.text()).slice(0, 200)}`,
-            );
+            throw await responseError("OpenRouter API server error", r);
           }
           if (!r.ok) {
-            throw new AbortError(
-              `OpenRouter API error: ${r.status} ${(await r.text()).slice(0, 200)}`,
-            );
+            throw new AbortError(await responseError("OpenRouter API error", r));
           }
           return r;
         },
@@ -319,7 +315,12 @@ type DirectFetchFailure =
   | { kind: "refused"; message: string }
   | { kind: "unresolvable"; host: string }
   | { kind: "permanent"; message: string }
-  | { kind: "transient"; message: string };
+  | { kind: "transient"; message: string; cause: TransientCause };
+
+/** What the log records of a `transient` failure, whose message can quote the page or its server. */
+type TransientCause =
+  | { reason: "threw"; err: LoggableError }
+  | { reason: "attempt_timed_out" | "unparseable_location" | "redirect_loop" };
 
 /**
  * A failed attempt the next one may clear: the resolver briefly unavailable
@@ -352,10 +353,10 @@ function afterDirectFailure(
   return match(failure)
     .with({ kind: "refused" }, { kind: "permanent" }, async ({ message }) => reject(message))
     .with({ kind: "unresolvable" }, async ({ host }) => reject(`Could not resolve ${host}.`))
-    .with({ kind: "transient" }, async ({ message }) => {
+    .with({ kind: "transient" }, async ({ message, cause }) => {
       if (!tavilyApiKey) return reject(message);
       logger.info(
-        { url: new URL(url).hostname, originalError: message },
+        { url: new URL(url).hostname, ...cause },
         "fetch_url falling back to Tavily Extract",
       );
       return tavilyExtract(url, tavilyApiKey, message, signal);
@@ -390,7 +391,7 @@ async function directFetch(
         return match(hops.error)
           .with({ kind: "lookup_unavailable" }, { kind: "attempt_timed_out" }, (failure) => {
             retrying = failure;
-            throw new Error(failure.message);
+            throw new ClassifiedError(`fetch_url: ${failure.kind}`, failure.kind, null);
           })
           .with(
             { kind: "refused" },
@@ -407,7 +408,9 @@ async function directFetch(
       // through. 5xx is the usual transient-server case. Other 4xx
       // (404, 401, etc.) are permanent.
       if (r.status >= 500 || r.status === 403 || r.status === 429) {
-        throw new Error(`Fetch failed: ${r.status} ${r.statusText}`);
+        throw new UpstreamError(`Fetch failed: ${r.status} ${r.statusText}`, {
+          httpStatus: r.status,
+        });
       }
       if (!r.ok) {
         return err({ kind: "permanent", message: `Fetch failed: ${r.status} ${r.statusText}` });
@@ -453,12 +456,20 @@ function within(signal: AbortSignal | undefined, ms: number): AbortSignal {
 function retriesExhausted(failure: RetryableFailure): DirectFetchFailure {
   return match<RetryableFailure, DirectFetchFailure>(failure)
     .with({ kind: "lookup_unavailable" }, ({ host }) => ({ kind: "unresolvable", host }))
-    .with({ kind: "attempt_timed_out" }, ({ message }) => ({ kind: "transient", message }))
+    .with({ kind: "attempt_timed_out" }, ({ message }) => ({
+      kind: "transient",
+      message,
+      cause: { reason: "attempt_timed_out" },
+    }))
     .exhaustive();
 }
 
 function transientFailure(e: unknown): DirectFetchFailure {
-  return { kind: "transient", message: messageOf(e) };
+  return {
+    kind: "transient",
+    message: messageOf(e),
+    cause: { reason: "threw", err: loggableError(e) },
+  };
 }
 
 function messageOf(e: unknown): string {
@@ -497,11 +508,16 @@ async function fetchCheckingEachHop(
       return err({
         kind: "transient",
         message: `Fetch failed: ${current.hostname} redirected to an unparseable location.`,
+        cause: { reason: "unparseable_location" },
       });
     }
     current = next;
   }
-  return err({ kind: "transient", message: `Fetch failed: more than ${MAX_REDIRECTS} redirects.` });
+  return err({
+    kind: "transient",
+    message: `Fetch failed: more than ${MAX_REDIRECTS} redirects.`,
+    cause: { reason: "redirect_loop" },
+  });
 }
 
 /**
@@ -558,7 +574,7 @@ function lookupFailure(host: string, e: unknown, attemptSignal: AbortSignal): At
   if (attemptSignal.aborted) {
     return { kind: "attempt_timed_out", message: messageOf(attemptSignal.reason) };
   }
-  logger.info({ host, err: describeError(e) }, "fetch_url could not resolve a host");
+  logger.info({ host, err: loggableError(e) }, "fetch_url could not resolve a host");
   return isLookupTimeout(e) || errorCode(e) === "EAI_AGAIN"
     ? { kind: "lookup_unavailable", host, message: describeError(e) }
     : { kind: "unresolvable", host };
@@ -608,12 +624,10 @@ async function tavilyExtract(
         signal: within(signal, 30_000),
       });
       if (r.status >= 500) {
-        throw new Error(
-          `Tavily Extract server error: ${r.status} ${(await r.text()).slice(0, 200)}`,
-        );
+        throw await responseError("Tavily Extract server error", r);
       }
       if (!r.ok) {
-        throw new AbortError(`Tavily Extract error: ${r.status} ${(await r.text()).slice(0, 200)}`);
+        throw new AbortError(await responseError("Tavily Extract error", r));
       }
       return r;
     },
@@ -637,7 +651,7 @@ async function tavilyExtract(
   if (result?.raw_content) return ok(result.raw_content);
 
   const tavilyError = data.failed_results?.[0]?.error ?? "Tavily returned no content";
-  // Surface both errors so the agent (and logs) know the direct path
+  // Surface both errors so the agent knows the direct path
   // failed AND the fallback failed — useful for diagnosing whether to
   // tweak headers further or accept that this site needs a real
   // browser.
@@ -659,8 +673,14 @@ function upstreamFailure(
   signal: AbortSignal | undefined,
 ): Err<never, string> {
   signal?.throwIfAborted();
-  logger.warn({ err: e, tool }, "web tool upstream request failed");
+  logger.warn({ err: loggableError(e), tool }, "web tool upstream request failed");
   return err(e instanceof Error ? e.message : String(e));
+}
+
+/** A failed response's error, quoting the head of its body for the model. */
+async function responseError(what: string, response: Response): Promise<UpstreamError> {
+  const body = (await response.text()).slice(0, 200);
+  return new UpstreamError(`${what}: ${response.status} ${body}`, { httpStatus: response.status });
 }
 
 function extractArticle(html: string, url: string): string {

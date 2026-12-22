@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import type { McpServer } from "../config.js";
 import type { McpPoolError } from "../errors.js";
 import type { McpStore } from "../store/index.js";
@@ -412,6 +413,32 @@ describe("McpConnectionPool.evict / close", () => {
     await pool.evict("s1");
     expect(conn.openSubscriptions()).toBe(0);
     await pool.close();
+  });
+
+  it("logs a failed close and a failed store write by server and error class, not by message", async () => {
+    const warned = captureLogLines("warn");
+    const conn = fakeConnection();
+    vi.spyOn(conn, "close").mockRejectedValue(new TypeError("SENTINEL close"));
+    const store = makeStore([makeServer("s1")]);
+    vi.mocked(store.recordLastConnected).mockRejectedValue(new Error("SENTINEL params"));
+    const pool = makePool({ spawn: vi.fn(async () => conn) }, store);
+
+    await connected(pool, "s1");
+    await pool.close();
+
+    expect(JSON.stringify(warned())).not.toContain("SENTINEL");
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        serverId: "s1",
+        err: { name: "Error", frames: expect.any(Array) },
+        msg: "recordLastConnected failed",
+      }),
+      expect.objectContaining({
+        serverId: "s1",
+        err: { name: "TypeError", frames: expect.any(Array) },
+        msg: "closing an MCP connection failed",
+      }),
+    ]);
   });
 
   it("evict waits for an abandoned spawn to reject", async () => {

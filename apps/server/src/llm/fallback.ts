@@ -34,9 +34,11 @@
  */
 
 import { logger } from "../logger.js";
+import { loggableError } from "../util/loggable-error.js";
 import { type AttachmentLimits, strictestLimits } from "./attachment-limits.js";
 import { ProviderProtocolError } from "./errors.js";
 import type { LlmProvider } from "./provider.js";
+import { providerErrorCode } from "./provider-error-code.js";
 import type {
   ChatOptions,
   ChatParams,
@@ -233,7 +235,11 @@ export class FallbackLlmProvider implements LlmProvider {
       logger.error(
         {
           op,
-          attempts: attempts.map((a) => ({ provider: a.provider, err: describeError(a.error) })),
+          attempts: attempts.map((a) => ({
+            provider: a.provider,
+            err: loggableError(a.error),
+            providerCode: providerErrorCode(a.error),
+          })),
         },
         "all llm providers failed",
       );
@@ -244,8 +250,8 @@ export class FallbackLlmProvider implements LlmProvider {
         op,
         fromProvider: provider.name,
         toProvider: next.name,
-        errClass: err instanceof Error ? err.name : typeof err,
-        errMessage: err instanceof Error ? err.message : String(err),
+        err: loggableError(err),
+        providerCode: providerErrorCode(err),
       },
       "llm provider failed, falling back",
     );

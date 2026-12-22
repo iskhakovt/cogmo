@@ -268,7 +268,7 @@ export async function prepareRegister(
   // the AST path read it (design/skills.md → Register-time gates).
   const checked = await checkRegisterBody(
     { runGates: runSkillGates, classify: classifyWithAst },
-    { name, manifest, body, testBody },
+    { name, gitSha: sha, manifest, body, testBody },
     deps.capabilities,
   );
   if (checked.isErr()) return err(bodyRejection(checked.error));
@@ -298,7 +298,7 @@ export async function prepareRegister(
   // session populated (design/skills.md → Register-time CPython checks).
   const cpython = await checkRegisterCpython(
     deps.cpythonChecks,
-    { name, manifest, body, testBody, lockfile },
+    { name, gitSha: sha, manifest, body, testBody, lockfile },
     { releaseVersion: deps.releaseVersion, signal },
   );
   if (cpython.isErr()) return err(cpythonRejection(cpython.error));
@@ -321,6 +321,7 @@ export async function prepareRegister(
     deps.skillTests,
     {
       name,
+      gitSha: sha,
       manifest,
       lockfile,
       files:

@@ -4045,7 +4045,7 @@ async def run(inputs, ctx):
         expect(deploy?.classifierLog.toolchain_version).toBeNull();
         expect(deploy?.classifierLog.suppressions).toEqual([]);
         expect(warn).toHaveBeenCalledWith(
-          { skillName: "echo" },
+          { gitSha: result.gitSha },
           "no sandbox backend is configured: register skips the lockfile compile and the CPython checks",
         );
       } finally {
@@ -4136,7 +4136,7 @@ async def run(inputs, ctx):
 
         assertStatus(result, "live");
         expect(warn).toHaveBeenCalledWith(
-          { skillName: "echo", toolchainVersion: "2.16.0", releaseVersion: VERSION },
+          { gitSha: result.gitSha, toolchainVersion: "2.16.0", releaseVersion: VERSION },
           "the skills image's toolchain belongs to another release than the server's",
         );
       } finally {

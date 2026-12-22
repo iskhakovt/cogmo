@@ -130,7 +130,7 @@ Hand-rolled, not via the AI SDK. Venice exposes an OpenAI-compat path (`/v1/imag
 | not `true` | `true` | explicitly `false` | Throw `ImageGenerationFailedError` (`kind: "blur_unexpected"`). Non-retryable. |
 | not `true` | not `true` | any | Pass through — clean response. |
 
-`ImageGenerationFailedError` extends `AbortError` so `withRetry` still treats it as fatal; the `failure` field carries the structured `{ kind, reason, provider }` the tool handler surfaces uniformly across all detection paths.
+`ImageGenerationFailedError` extends `AbortError` so `withRetry` still treats it as fatal; the `failure` field carries the structured `{ kind, reason, provider, httpStatus? }` the tool handler surfaces uniformly across all detection paths. The model reads `reason`; the log records the other fields, since `reason` can quote the provider.
 
 **Aspect ratio → sizing fields** `[confirmed]`. Venice sizes each model one of two ways, and its models listing (`GET /models?type=image`) says which in `model_spec.constraints`. A model with a non-empty `aspectRatios` list takes the `aspect_ratio` token (the Qwen Image family rejects `width`/`height` with a 400). A model with no listed ratios is sized in pixels: it takes `width`/`height`, each a multiple of its `widthHeightDivisor` (8 for `chroma` and the `lustify-*` line, 16 for `venice-sd35`) and at most 1280 (the endpoint's `maximum`). Given an `aspectRatio`, the adapter reads the listing and sends whichever the model takes. For a pixel-sized model, `venicePixelSize` keeps the area of Venice's default 1024×1024, reshapes it to the ratio, scales it down until the long side fits 1280, and rounds each side to the nearest multiple of the divisor:
 
@@ -288,7 +288,7 @@ Two surfaces produce it:
 
 3. **Classified SDK errors** on the AI SDK path (fal, openai-compat): a non-retryable `APICallError` becomes an `ImageFailure` value in `generateViaAiSdk`. A body matching `content_policy_violation` / `safety system` (gpt-image-1) → `kind: "moderation_blocked"`; any other → `kind: "provider_error"`.
 
-All three paths converge in the tool handler's `surfaceFailure(failure, row, slug)` helper: it emits one `logger.warn` carrying `{ kind, provider, rowName, providerId, slug, reason }` for operator filtering, and rejects the call with `reason`, which the LLM reads as `Error: <reason>` on an `is_error` tool_result. The LLM sees one shape regardless of which surface detected the failure, and can rephrase, switch model, or report back to the user. No bytes touch the attachment store on failure; no Telegram delivery is attempted.
+All three paths converge in the tool handler's `surfaceFailure(failure, row, slug)` helper: it emits one `logger.warn` carrying `{ kind, provider, rowName, providerId, slug, httpStatus }` for operator filtering, and rejects the call with `reason`, which the LLM reads as `Error: <reason>` on an `is_error` tool_result. The LLM sees one shape regardless of which surface detected the failure, and can rephrase, switch model, or report back to the user. No bytes touch the attachment store on failure; no Telegram delivery is attempted.
 
 **Non-goal: pixel-level analysis.** No runtime image-processing dependency. Decoding bytes to inspect luminance variance or detect a known-stub bitmap is deferred until production traffic shows a real case the cheap signals miss — the heavy decode dep isn't worth carrying for hypothetical coverage.
 

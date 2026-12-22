@@ -12,7 +12,7 @@
 
 import { ApplicationFailure } from "@temporalio/common";
 
-/** How far down the `cause` chain a code, status or constraint is looked for. */
+/** How far down the chain of causes a code, status or constraint is looked for. */
 const MAX_CAUSE_DEPTH = 4;
 const MAX_FRAMES = 12;
 
@@ -109,8 +109,9 @@ export interface LoggableError {
 
 /**
  * `error` as its class, type, code, status, constraint and stack frames. A
- * wrapper (Drizzle's, `fetch`'s) names none of these itself, so each is the
- * first found down the `cause` chain. Total: whatever was thrown, it returns.
+ * wrapper (Drizzle's, `fetch`'s, the AI SDK's `RetryError`) names none of these
+ * itself, so each is the first found down the chain of causes. Total: whatever
+ * was thrown, it returns.
  */
 export function loggableError(error: unknown): LoggableError {
   try {
@@ -143,14 +144,26 @@ export function loggableError(error: unknown): LoggableError {
   }
 }
 
-function causeChain(error: unknown): ReadonlyArray<object> {
+/**
+ * `error`, then what each link wraps, the outermost first: its `cause`, or the
+ * `lastError` an AI SDK `RetryError` keeps in place of one. Throws what a
+ * link's accessor throws.
+ */
+export function causeChain(error: unknown): ReadonlyArray<object> {
   const chain: object[] = [];
   let current = error;
   while (typeof current === "object" && current !== null && chain.length < MAX_CAUSE_DEPTH) {
     chain.push(current);
-    current = "cause" in current ? current.cause : undefined;
+    current = wrappedBy(current);
   }
   return chain;
+}
+
+function wrappedBy(link: object): unknown {
+  const cause: unknown = Reflect.get(link, "cause");
+  if (cause !== undefined && cause !== null) return cause;
+  const last: unknown = Reflect.get(link, "lastError");
+  return last instanceof Error ? last : undefined;
 }
 
 /** The first value `read` accepts under one of `keys`, the outermost error's first. */

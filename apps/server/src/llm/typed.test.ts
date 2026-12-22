@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { expectDefined } from "../test/assertions.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { anthropicAttachmentLimits } from "./attachment-limits.js";
 import { MissingToolCallError, OutputCutOffError, ProviderProtocolError } from "./errors.js";
 import { RefusalError } from "./fallback.js";
@@ -569,5 +570,44 @@ describe("chatTyped", () => {
         repair: { jsonrepair: false },
       }),
     ).rejects.toBeInstanceOf(ProviderProtocolError);
+  });
+});
+
+describe("chatTyped log lines", () => {
+  it("name a rejected answer's issues by code and schema path, not by what the answer said", async () => {
+    const schema = z.strictObject({
+      scores: z.record(z.string(), z.number()),
+      facts: z.array(z.object({ kind: z.literal("fact") })),
+    });
+    const text = JSON.stringify({
+      scores: { "SENTINEL key": "high" },
+      facts: [{ kind: "other" }],
+      "SENTINEL extra": 1,
+    });
+    const debugged = captureLogLines("debug");
+    const warned = captureLogLines("warn");
+    const provider = mockProvider([{ text }, { text }]);
+
+    await expect(
+      chatTyped({ provider, model: "m", system: "s", messages: [], schema, name: "scores" }),
+    ).rejects.toThrow("SENTINEL extra");
+
+    // The model still reads the whole error.
+    expect(JSON.stringify(vi.mocked(provider.chat).mock.calls[1])).toContain("SENTINEL extra");
+    expect(JSON.stringify([debugged(), warned()])).not.toContain("SENTINEL");
+    const issues = [
+      { code: "invalid_type", path: "scores.*" },
+      { code: "invalid_value", path: "facts.0.kind" },
+      { code: "unrecognized_keys", path: "" },
+    ];
+    expect(debugged()).toEqual([expect.objectContaining({ name: "scores", retry: 1, issues })]);
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        name: "scores",
+        retries: 1,
+        issues,
+        err: expect.objectContaining({ name: expect.stringContaining("ZodError") }),
+      }),
+    ]);
   });
 });

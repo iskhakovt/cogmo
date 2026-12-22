@@ -1,5 +1,8 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { doneFrame, mockProvider, scriptedStream } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
+import { UpstreamError } from "../util/upstream-error.js";
 import { ProviderProtocolError } from "./errors.js";
 import {
   AllProvidersFailedError,
@@ -94,6 +97,11 @@ const chatParams: ChatParams = {
 describe("isRetriableProviderError", () => {
   const cases: Array<[string, unknown, boolean]> = [
     ["400 bad request", apiError(400), false],
+    [
+      "another upstream's status, which is not a model provider's",
+      new UpstreamError("recall 422", { httpStatus: 422 }),
+      true,
+    ],
     ["401 unauthorized", apiError(401), false],
     ["403 forbidden", apiError(403), false],
     ["404 not found", apiError(404), false],
@@ -558,5 +566,84 @@ describe("FallbackLlmProvider before each request", () => {
     const first = frames.next();
     expect(chatStream).toHaveBeenCalledOnce();
     await expect(first).rejects.toThrow("HTTP 400");
+  });
+});
+
+describe("FallbackLlmProvider log lines", () => {
+  /** An error event before a stream's first frame: no HTTP status, and a message quoting the prompt. */
+  function streamError(type: "overloaded_error" | "api_error"): Error {
+    const body = { type: "error", error: { type, message: "SENTINEL quoted prompt" } };
+    return new Anthropic.APIError(undefined, body, undefined, new Headers(), type);
+  }
+
+  function failing(name: string, error: Error): LlmProvider {
+    return { ...mockProvider(), name, chat: vi.fn().mockRejectedValue(error) };
+  }
+
+  it("still reach the next provider when the failure's accessors throw", async () => {
+    const warned = captureLogLines("warn");
+    const hostile = Object.defineProperty(new Error("reset"), "code", {
+      get: () => {
+        throw new Error("SENTINEL");
+      },
+    });
+    const answer: LlmResponse = {
+      content: [{ type: "text", text: "ok" }],
+      stopReason: "end_turn",
+      model: "m",
+      usage: { inputTokens: 1, outputTokens: 1 },
+    };
+    const provider = new FallbackLlmProvider([
+      failing("first", hostile),
+      { ...mockProvider(), name: "second", chat: vi.fn().mockResolvedValue(answer) },
+    ]);
+
+    await expect(provider.chat({ model: "m", system: "s", messages: [] })).resolves.toEqual(answer);
+
+    expect(warned()).toEqual([
+      expect.objectContaining({ toProvider: "second", err: { name: "unreadable" } }),
+    ]);
+  });
+
+  it("names both providers and each failure's class and code, not its message", async () => {
+    const warned = captureLogLines("warn");
+    const failed = captureLogLines("error");
+    const provider = new FallbackLlmProvider([
+      failing("first", streamError("overloaded_error")),
+      failing("second", Object.assign(streamError("api_error"), { status: 503 })),
+    ]);
+
+    // The caller still reads what each provider said.
+    await expect(provider.chat({ model: "m", system: "s", messages: [] })).rejects.toThrow(
+      "SENTINEL",
+    );
+
+    expect(JSON.stringify([warned(), failed()])).not.toContain("SENTINEL");
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        op: "chat",
+        fromProvider: "first",
+        toProvider: "second",
+        err: { name: "APIError", frames: expect.any(Array) },
+        providerCode: "overloaded_error",
+      }),
+    ]);
+    expect(failed()).toEqual([
+      expect.objectContaining({
+        op: "chat",
+        attempts: [
+          {
+            provider: "first",
+            err: { name: "APIError", frames: expect.any(Array) },
+            providerCode: "overloaded_error",
+          },
+          {
+            provider: "second",
+            err: { name: "APIError", status: 503, frames: expect.any(Array) },
+            providerCode: "api_error",
+          },
+        ],
+      }),
+    ]);
   });
 });

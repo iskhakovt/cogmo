@@ -7,6 +7,7 @@ import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import type { ReleaseToolchain } from "../../skills/toolchain.js";
 import type { TransportStore } from "../../transport/store/index.js";
+import { ElevenLabsRequestError } from "../../voice/elevenlabs-request-error.js";
 
 // Sentinel-tx token — fakeRunInTx passes it through to every store call so
 // assertions on call args can use it directly (vs. `expect.anything()`).
@@ -252,5 +253,29 @@ describe("stepConfigureVoice", () => {
     // Distinguishes a known-good-but-flaky save from a probe-validated save.
     expect(deps.secretsStore.markValidated).not.toHaveBeenCalled();
     expect(deps.agentStore.upsertVoiceConfig).toHaveBeenCalledOnce();
+  });
+
+  it("shows the operator what ElevenLabs said of a refused probe", async () => {
+    const deps = buildDeps();
+    const stop = vi.fn();
+    vi.mocked(p.spinner).mockReturnValueOnce({ ...p.spinner(), stop });
+    vi.mocked(p.confirm).mockResolvedValueOnce(true); // initial confirm
+    vi.mocked(p.select).mockResolvedValueOnce("elevenlabs"); // tts type
+    vi.mocked(p.password).mockResolvedValueOnce("xi-elevenlabs-key-xxxxxxxx");
+    vi.mocked(p.text).mockResolvedValueOnce("eleven_turbo_v2_5");
+    vi.mocked(p.text).mockResolvedValueOnce("voice-id");
+    vi.mocked(p.select).mockResolvedValueOnce("openai"); // stt type
+    vi.mocked(p.password).mockResolvedValueOnce("sk-openai-key");
+    vi.mocked(p.text).mockResolvedValueOnce("gpt-4o-mini-transcribe");
+    elevenlabsTtsProbe.mockRejectedValueOnce(
+      new ElevenLabsRequestError(404, '{"detail":"voice_not_found"}'),
+    );
+    vi.mocked(p.confirm).mockResolvedValueOnce(false); // save anyway
+
+    await stepConfigureVoice(deps);
+
+    expect(stop).toHaveBeenCalledWith(
+      'TTS probe failed: ElevenLabs TTS failed (404): {"detail":"voice_not_found"}',
+    );
   });
 });
