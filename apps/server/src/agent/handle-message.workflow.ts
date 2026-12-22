@@ -62,6 +62,7 @@ import {
   proxyActivities,
   proxyLocalActivities,
   setHandler,
+  TemporalFailure,
   workflowInfo,
 } from "@temporalio/workflow";
 import * as R from "remeda";
@@ -715,7 +716,8 @@ async function confirmInterrupt(run: Run, turnId: string): Promise<void> {
     const flags = await loadTurnFlags({ turnId });
     if (flags.interruptRequested) return;
   } catch (error) {
-    rethrowUnlessActivityFailure(error);
+    // A local activity out of attempts fails with its own failure, not an `ActivityFailure`.
+    if (isCancellation(error) || !(error instanceof TemporalFailure)) throw error;
     log.warn("turn: interrupt read out of attempts", {
       conversationId: run.conversationId,
       turnId,
