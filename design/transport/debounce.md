@@ -141,14 +141,14 @@ t=10  msg6 → a new window
 
 ```
 t=0   msg1 → window fires at t=3
-t=3   inbound/ready(msg1) → orchestrator starts, turn T1 claims msg1
+t=3   inbound/ready(msg1) → route-wake → turn/wake → turn T1 claims msg1
 t=5   msg2 → new window → fires at t=8
-t=8   inbound/ready(msg2) → QUEUED (concurrency lock)
-t=30  T1 completes → lock releases → queued inbound/ready(msg2) fires
-      → admits msg2
+t=8   inbound/ready(msg2) → route-wake → Defers msg2 to T1 (queue policy)
+t=30  T1 completes → settlement inbound/ready → route-wake → turn/wake
+      → the conversation's lane starts T2, which claims msg2
 ```
 
-A wake that reaches admission while T1 is open (the concurrency key is best-effort) Defers msg2 to T1, and T1's Complete records the settlement wake that admits it. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
+A wake that reaches admission while T1 is still open also Defers its rows to T1. The turn's settlement, by Complete, Interrupt or Fail, records the wake for deferred rows. [turn-batching.md → Messages that arrive while a turn runs](../turn-batching.md#messages-that-arrive-while-a-turn-runs) has the failure case.
 
 ### Observability
 
@@ -156,7 +156,7 @@ A wake that reaches admission while T1 is open (the concurrency key is best-effo
 
 ## The Conversation's Lane
 
-A wake that arrives while a turn or a pipeline stage runs on its conversation is **queued on the conversation's lane** ([orchestration-temporal.md](../orchestration-temporal.md#lane)), not dropped: the lane is durable, first in first out, and starts the wake's job when the running one closes.
+A `turn/wake` recorded while a job runs on its conversation is **queued on the conversation's lane** ([orchestration-temporal.md](../orchestration-temporal.md#lane)), not dropped: the lane is durable, first in first out, and starts the wake's job when the running one closes. A window wake that finds a turn held, a chat message's or a pipeline stage's, records no `turn/wake`: its messages are deferred to that turn.
 
 ## Failed Turn Recovery
 

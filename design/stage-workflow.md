@@ -187,7 +187,7 @@ Every cell is a value: no actor throws on a row it can read. The one unlimited w
 | `pipeline/gate.pending` | `pipeline-gate-pending-<gateKey>:w<waiter>`; data `{ runId, gateKey, waiter, conversationId, timeoutMs, onTimeout }` | Recorded owed with the park, the resume and the re-arm |
 | The waiter | `pipeline-gate-waiter:<gateKey>:w<waiter>` | The dispatcher's idempotency on `<gateKey>:w<waiter>`; `cancelOn` `pipeline/gate.settled` keyed the same |
 | The gate prompt | `pipeline-gate-prompt:<event id>` | `where: waiter === 0`: a later generation posts no keyboard |
-| The timeout's `pipeline/gate.resolved` | `<gate.pending id>:pipeline-gate-waiter:emit-timeout-resolution` (`agent/pipeline/gate-waiter.workflow.ts:74-84`); data `{ runId, gateKey, decision, waiter }` | The waiter's own event, so each generation's is distinct |
+| The timeout's `pipeline/gate.resolved` | `<gate.pending id>:pipeline-gate-waiter:emit-timeout-resolution` (`agent/pipeline/gate-waiter.workflow.ts:104-110`); data `{ runId, gateKey, decision, waiter }` | The waiter's own event, so each generation's is distinct |
 | A tap's `pipeline/gate.resolved` | Keyed on the gate and the decision; data `{ runId, gateKey, decision }` | The tap edge |
 | `pipeline/gate.settled` | `pipeline-gate-settled-<gateKey>:w<waiter>`; data `{ gateKey, waiter }` | Recorded owed with the claim, for the waiter it found |
 | The settlement wake | `turn-settled-<turnId>` | The turn's |

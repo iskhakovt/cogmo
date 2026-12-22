@@ -522,9 +522,7 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
 }
 
 /**
- * Push `event`, throwing when a target failed: the throw fails the attempt
- * that pushed, whose retry reopens the streams. The failed handle has left its
- * adapter, so the retry streams into a fresh one.
+ * Push `event`, throwing when a target failed.
  */
 export async function pushOrThrow(delivery: DeliveryHandle, event: StreamEvent): Promise<void> {
   const pushed = await delivery.push(event);

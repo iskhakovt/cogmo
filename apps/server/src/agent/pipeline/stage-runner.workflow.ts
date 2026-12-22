@@ -9,10 +9,9 @@
  * What precedes the turn runs inside the body's `open`, so the turn's query
  * and controls answer from the job's start. The turn's parts only record what
  * the stage owes; it is paid once the body has returned, in the cancellable
- * root scope. So a cancel that arrives any time before the stage's finish
- * commits, or that the body throws, ends the run `cancelled` in place of it,
- * with its notice, and ends the workflow cancelled whatever became of that
- * write.
+ * root scope. So a cancel ends the run `cancelled` in place of the finish, with
+ * its notice, unless the finish commits first, which stands. Either way the
+ * workflow ends cancelled.
  */
 
 import {
