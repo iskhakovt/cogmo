@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerFacade, DockerNetwork } from "./docker-facade.js";
 import type { NetworkRecord } from "./proxy/index.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -84,7 +85,7 @@ async function recordOf(
 }
 
 async function newInstance(): Promise<string> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   return instance.id;
 }
 

@@ -10,7 +10,12 @@ import {
   SKILL_BODY_MAX_LINES,
   SKILL_FILE_MAX_BYTES,
 } from "./ast-rules.js";
-import { hostAllowed, parseHttpUrl } from "./http-destination.js";
+import {
+  describeNotAllowed,
+  destinationAllowed,
+  parseHttpUrl,
+  portOf,
+} from "./http-destination.js";
 import type { CheckFinding } from "./protocol.js";
 import {
   callArgument,
@@ -467,10 +472,11 @@ function isReference({ node: id, parent: up }: Lineage): boolean {
 
 /**
  * A `ctx.http` request whose literal URL does not parse, is not `http:` or
- * `https:`, or names a host `network.allow` does not admit; a
+ * `https:`, or names a host or port `network.allow` does not admit; a
  * `ctx.secrets.get` whose literal name `secrets:` does not declare. Each is
  * refused as the handler would refuse the call at run time; a non-literal URL
- * or name is left to the run.
+ * or name is left to the run. So is any port of a host listed without one,
+ * which only the egress proxy, where it runs, limits.
  */
 function effectsFindings(path: string, tree: SkillTree, manifest: SkillManifest): SkillFinding[] {
   const allow = manifest.network?.allow ?? [];
@@ -488,17 +494,19 @@ function effectsFindings(path: string, tree: SkillTree, manifest: SkillManifest)
     const url = literalUrl(urlNode);
     if (urlNode === null || url === null) return [];
     return parseHttpUrl(url.head).match(
-      (destination) =>
-        hostAllowed(destination.hostname, allow)
+      (parsed) => {
+        const destination = { host: parsed.hostname, port: portOf(parsed) };
+        return destinationAllowed(destination, allow, "any")
           ? []
           : [
               at(
                 urlNode,
                 allow.length === 0
                   ? "this skill declares no 'network:' block, so ctx.http reaches no host"
-                  : `'${destination.hostname}' is not in this skill's network.allow list`,
+                  : describeNotAllowed(destination, allow),
               ),
-            ],
+            ];
+      },
       (refusal) => [
         at(
           urlNode,

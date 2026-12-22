@@ -954,6 +954,34 @@ describe("DefaultCtxHandler", () => {
         }
       });
 
+      it("admits every port of a host listed without one, and only the port an entry names", async () => {
+        const fetchMock = vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementation(async () => okResponse("{}"));
+        try {
+          const h = makeHandler(
+            manifest("network:\n  allow:\n    - api.example.com\n    - ported.example:8443"),
+            deps(),
+            publicAddress,
+          );
+          const get = (url: string) =>
+            h.handle({ method: "http.request", args: { method: "GET", url } });
+          for (const url of ["https://api.example.com:9000/", "https://ported.example:8443/"]) {
+            expect(await served(get(url))).toMatchObject({ status: 200 });
+          }
+          fetchMock.mockClear();
+          expect(await refusal(get("https://ported.example/planted"))).toEqual({
+            kind: "blocked_destination",
+            message:
+              "http.request refused https://ported.example: port 443 of 'ported.example' is not in " +
+              "this skill's network.allow list; an entry 'ported.example:443' allows it",
+          });
+          expect(fetchMock).not.toHaveBeenCalled();
+        } finally {
+          fetchMock.mockRestore();
+        }
+      });
+
       it("admits a subdomain under a '*.' entry", async () => {
         const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(okResponse("{}"));
         try {

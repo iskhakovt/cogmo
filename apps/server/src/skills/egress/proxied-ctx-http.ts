@@ -43,7 +43,9 @@ export function proxiedCtxHttp(options: ProxiedCtxHttpOptions): CtxHttp {
 const REFUSALS: Readonly<Record<EgressRefusalReason, { kind: CtxErrorKind; why: string }>> = {
   host_not_allowed: {
     kind: "blocked_destination",
-    why: "the host is not in this skill's network.allow list",
+    why:
+      "this skill's network.allow list does not admit this host on this port. " +
+      "An entry `host` admits ports 80 and 443, and `host:port` that port alone",
   },
   blocked_address: {
     kind: "blocked_destination",

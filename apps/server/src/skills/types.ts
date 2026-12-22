@@ -122,9 +122,11 @@ const SkillSecretSchema = z.union([
 /**
  * Egress allowlist. Absent means the skill has no network at all — `ctx.http`
  * refuses every destination — so reaching the internet is opted into per host
- * rather than out of. Entries are bare hostnames, optionally prefixed `*.` to
+ * rather than out of. Entries are hostnames, optionally prefixed `*.` to
  * admit subdomains at any depth: `*.example.com` covers `api.example.com` and
  * `a.b.example.com`, but not `example.com` itself, which needs its own entry.
+ * An entry may end in `:port`, which admits that port alone; the ports of one
+ * without it are `BareEntryPorts`' (http-destination.ts).
  * A lone `*` does not parse — "anywhere" is the shape this block exists
  * to make unavailable. At least one label separator is required, which keeps
  * single-label internal names (`localhost`, a container alias) out — those
@@ -133,17 +135,24 @@ const SkillSecretSchema = z.union([
 const SkillNetworkHostSchema = z
   .string()
   .min(1)
-  .max(253)
   .regex(
-    // Each label is bounded at 63 octets per RFC 1035; a longer one parses
-    // as a hostname but cannot resolve, so accepting it would defer a
-    // manifest error to a request failure.
-    /^(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i,
-    "must be a hostname with labels of 63 characters or fewer, optionally prefixed '*.' — no scheme, port or path",
+    // The host is bounded at 253 characters, whatever port follows. Each label
+    // is bounded at 63 octets per RFC 1035; a longer one parses as a hostname
+    // but cannot resolve, so accepting it would defer a manifest error to a
+    // request failure. A port is 1 to 65535, with no leading zero. Both cases
+    // and the digits are spelled out, since the generated JSON Schema has no
+    // flags and Python's `\d` takes any script's digits.
+    /^(?=[^:]{1,253}(?::|$))(\*\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/,
+    "must be a hostname of 253 characters or fewer, with labels of 63 or fewer, optionally prefixed '*.' and followed by ':' and a port from 1 to 65535 — no scheme or path",
   );
 
 export const SkillNetworkSchema = z.object({
-  allow: z.array(SkillNetworkHostSchema).min(1),
+  allow: z
+    .array(SkillNetworkHostSchema)
+    .min(1)
+    .describe(
+      "An entry stands for ports 80 and 443; name any other, as in api.example.com:8443, which admits that port alone.",
+    ),
 });
 
 const SkillResourcesSchema = z.object({

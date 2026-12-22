@@ -12,6 +12,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
+import { serveInstances } from "../../serve/store/schema.js";
 import { ContainerLabelsSchema, ResourceLimitsSchema } from "../types.js";
 
 // --- Enums ---
@@ -55,7 +56,7 @@ export const sandboxObjectReapedReason = pgEnum("sandbox_object_reaped_reason", 
 // --- Tables ---
 
 /**
- * One row per Cogmo process lifetime. `created_at` is the boot time;
+ * One row per sandbox client a Cogmo process builds. `created_at` is when;
  * `stopped_at` is set on graceful shutdown, or by the next boot's reconcile
  * once it has reaped the instance's containers. Crash detection joins
  * `containers.instance_id → cogmo_instances.id` — any container whose instance
@@ -67,6 +68,10 @@ export const cogmoInstances = pgTable("cogmo_instances", {
   host: text("host").notNull(),
   pid: integer("pid").notNull(),
   stoppedAt: timestamp("stopped_at", { withTimezone: true }),
+  /** The process that built the client. */
+  serveInstanceId: uuid("serve_instance_id")
+    .notNull()
+    .references(() => serveInstances.id),
   createdAt: ts(),
 });
 
