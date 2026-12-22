@@ -31,7 +31,8 @@ Read `design/` for the full picture. Key docs:
 | [observation.md](design/observation.md) | Observer by turn — turn unit, per-turn state machine, failure modes, backfill, rollout |
 | [scheduling.md](design/scheduling.md) | Inngest, event-driven orchestration, job types, agent self-scheduling |
 | [orchestration-temporal.md](design/orchestration-temporal.md) | Plan for moving orchestration from Inngest to Temporal (decided, shipping in the next major release) — engine evaluation, declarative flow layer, activity step model, turn state per iteration, migration slices |
-| [turn-workflow.md](design/turn-workflow.md) | The chat turn on Temporal — turn, iteration and tool-call tables, the turn workflow and its activities, pauses, per-session delivery, interrupt, failure modes; the pipeline stage's starting design for its own series |
+| [turn-workflow.md](design/turn-workflow.md) | The chat turn on Temporal — turn, iteration and tool-call tables, the turn workflow and its activities, pauses, per-session delivery, interrupt, failure modes |
+| [stage-workflow.md](design/stage-workflow.md) | The pipeline stage on Temporal — the stage turn as a `turns` row on the turn lane, the stage checkpoint, the origin wait, gates by index, the stage's activities, failure modes and PR series |
 | [owed-events.md](design/owed-events.md) | Owed events (transactional outbox) — recording an event in the committing transaction, the relay, and the rule for choosing it over the `emit` activity, a reconcile or catch-and-log |
 | [agents.md](design/agents.md) | Agentic loop, sub-agents, crash recovery |
 | [crash-recovery.md](design/crash-recovery.md) | Durability map of a pipeline stage's turn on Inngest, what re-executes on retry, test contract |
