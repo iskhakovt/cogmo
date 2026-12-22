@@ -663,7 +663,7 @@ Cogmo accepts Hindsight 1.3 and 1.4 from the Temporal major on. The releases bef
 4. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)). It runs five migrations, all first shipped in 1.3.3. They add tables and columns and change none that hold memories.
 5. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
 
-**Going back to 1.3.** Start the 1.3 image on the same database. 1.3.1 logs that the database is at a newer revision, skips its migrations and starts. This was tested on a small throwaway database, 1.3.1 → 1.4.1 → 1.3.1: retain and recall worked at each step, and the older server's start changed no memory row. The test ran without an LLM, so it did not cover consolidation. Going back to a Cogmo release before the major needs Hindsight 1.3 first.
+**Going back to 1.3.** Start the 1.3 image on the same database. 1.3.1 logs that the database is at a newer revision, skips its migrations and starts. This was tested on a small throwaway database, 1.3.1 → 1.4.1 → 1.3.1: retain and recall worked at each step, and the older server's start changed no memory row. The test ran without an LLM, so it did not cover consolidation. Cogmo itself stays on the major: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
 
 ### Upgrading to the Temporal major
 
