@@ -557,6 +557,12 @@ export async function ensureVenvPopulated(
   opts: EnsureVenvPopulatedOptions,
 ): Promise<Result<void, VenvPopulateError>> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_POPULATE_TIMEOUT_MS;
+  // Any message may quote the exec's environment, which holds the credential.
+  const failed = (
+    kind: VenvPopulateError["kind"],
+    message: string,
+  ): Result<never, VenvPopulateError> =>
+    err({ kind, message: opts.egress?.mask.text(message) ?? message });
 
   // `sh -c <script> <argv0> <args...>` runs the script with the
   // trailing values bound to $0/$1/$2. Lockfile body goes through
@@ -575,17 +581,14 @@ export async function ensureVenvPopulated(
       },
     );
   } catch (e) {
-    return err({
-      kind: "transport_failed",
-      message: e instanceof Error ? e.message : String(e),
-    });
+    return failed("transport_failed", e instanceof Error ? e.message : String(e));
   }
   if (!handle.stdin) {
     await handle.dispose().catch(() => {});
-    return err({
-      kind: "transport_failed",
-      message: "execStreaming returned without stdin despite attachStdin=true",
-    });
+    return failed(
+      "transport_failed",
+      "execStreaming returned without stdin despite attachStdin=true",
+    );
   }
 
   // Script runs with `--quiet` flags everywhere; uv stays silent
@@ -615,20 +618,14 @@ export async function ensureVenvPopulated(
   try {
     ({ exitCode } = await handle.wait());
   } catch (e) {
-    return err({
-      kind: "transport_failed",
-      message: e instanceof Error ? e.message : String(e),
-    });
+    return failed("transport_failed", e instanceof Error ? e.message : String(e));
   }
   if (streamError) {
-    return err({ kind: "transport_failed", message: `stream error: ${streamError.message}` });
+    return failed("transport_failed", `stream error: ${streamError.message}`);
   }
   if (exitCode !== 0) {
     const stderr = stderrChunks.join("").trim();
-    return err({
-      kind: "populate_failed",
-      message: (opts.egress?.mask.text(stderr) ?? stderr) || `uv pip sync exited ${exitCode}`,
-    });
+    return failed("populate_failed", stderr || `uv pip sync exited ${exitCode}`);
   }
   return ok(undefined);
 }

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { expectDefined } from "../../test/assertions.js";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { SkillEgressStore } from "../store/egress.js";
 import { type ContainerEgress, createContainerEgress } from "./container-egress.js";
@@ -75,6 +76,14 @@ describe("createContainerEgress", () => {
       HTTP_PROXY: url,
       http_proxy: url,
     });
+  });
+
+  it("masks the password of the proxy URL it hands out", () => {
+    const { proxyEnv, mask } = egress.grant({ class: "run", runId: RUN });
+    const { password } = new URL(expectDefined(proxyEnv.HTTPS_PROXY, "the proxy's URL"));
+
+    expect(password).not.toBe("");
+    expect(mask.text(`as ${password}.`)).toBe("as [egress credential].");
   });
 
   it("is unhealthy with nothing on the socket", async () => {

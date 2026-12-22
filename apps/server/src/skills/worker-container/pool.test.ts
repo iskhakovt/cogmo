@@ -3,7 +3,9 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { SandboxClient } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
+import { failedStatement } from "../../test/database-error.js";
 import { sendingGate } from "../../test/factories.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { seededRandom } from "../../test/seeded-random.js";
 import type { CtxHandler } from "../dispatcher.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
@@ -330,10 +332,22 @@ describe("ContainerWorkerPool", () => {
     });
 
     it("gives the worker back when the active CA cannot be read", async () => {
-      const { pool, egress } = await rotatingPool(1, { max: 1 });
-      egress.activeCaGeneration.mockRejectedValueOnce(new Error("database down"));
+      const lines = captureLogLines("warn");
+      const { pool, egress, ran } = await rotatingPool(1, { max: 1 });
+      egress.activeCaGeneration.mockRejectedValueOnce(failedStatement(["the row's text"], "57P01"));
 
-      await expect(pool.invoke(invokeParams("t"))).rejects.toThrow("database down");
+      expect(await pool.invoke(invokeParams("t"))).toEqual({
+        ok: false,
+        errorKind: "egress_unavailable",
+        error: "the egress proxy's active CA could not be read",
+        workerReusable: true,
+      });
+      expect(ran).toEqual([]);
+      expect(pool.stats()).toMatchObject({ total: 1, idle: 1 });
+      expect(lines()).toContainEqual(
+        expect.objectContaining({ err: expect.objectContaining({ name: "DrizzleQueryError" }) }),
+      );
+      expect(JSON.stringify(lines())).not.toContain("the row's text");
       assert((await pool.invoke(invokeParams("next"))).ok);
       await pool.dispose();
     });

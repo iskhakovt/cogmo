@@ -173,7 +173,7 @@ const WORKER_ERROR_KINDS = [
  * The kinds a task's outcome can carry: a worker's; `result_lost`, which a
  * runtime host gives a task it sent that reported nothing; or
  * `egress_unavailable`, for one the container host did not send because the
- * egress proxy it needs is not answering.
+ * egress proxy it needs is not answering, or no worker is known to trust its CA.
  */
 export type TaskErrorKind = WorkerErrorKind | "result_lost" | "egress_unavailable";
 
