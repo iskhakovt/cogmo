@@ -29,7 +29,8 @@ import { codingTaskFunctions } from "./task-functions.js";
 /**
  * What a scripted activity does: its default, an exit, a recorded throw, a
  * plain throw, wait for its cancel, fail with a recorded exit once cancelled,
- * take `ms` before its default, or (the release) report `unconfirmed`.
+ * take `ms` before its default, fail as a worker shutdown stops it, or (the
+ * release) report `unconfirmed`.
  */
 type Step =
   | { kind: "exit"; exit: RunExit }
@@ -38,6 +39,7 @@ type Step =
   | { kind: "until_cancelled" }
   | { kind: "fail_on_cancel"; exit: RunExit }
   | { kind: "sleep"; ms: number }
+  | { kind: "worker_shutdown" }
   | { kind: "unconfirmed" };
 
 type ActivityName = keyof CodingTaskActivities;
@@ -68,6 +70,9 @@ async function scripted<T>(
   if (step.kind === "recorded") throw recordedAtSource(step.exit);
   if (step.kind === "throw") throw new Error(`${name} broke`);
   if (step.kind === "unconfirmed") return { ok: true, value };
+  if (step.kind === "worker_shutdown") {
+    throw ApplicationFailure.create({ type: "WorkerShutdown", message: "WorkerShutdown" });
+  }
   if (step.kind === "sleep") {
     await new Promise((resolve) => setTimeout(resolve, step.ms));
     return { ok: true, value };
@@ -417,6 +422,23 @@ describe("codingPlanWorkflow", () => {
       "teardownTaskWorktree",
       "notifyCodingStream",
     ]);
+  });
+
+  it("keeps the worktree of an allocation a worker shutdown stopped, and records it lost", async () => {
+    const { taskId, workflowId } = await start({
+      allocateTaskWorktree: { kind: "worker_shutdown" },
+    });
+
+    expect(await result(workflowId)).toBe("failed");
+    expect(names(taskId)).toEqual([
+      ...FORWARD.slice(0, 3),
+      "recordRunFailure",
+      "releaseTaskSandbox",
+      "notifyCodingStream",
+    ]);
+    expect(argsOf(taskId, "recordRunFailure")).toMatchObject({
+      cause: { kind: "lost", activity: "allocateTaskWorktree" },
+    });
   });
 
   it("on its own cancellation, records it, runs the exit, and ends cancelled", async () => {

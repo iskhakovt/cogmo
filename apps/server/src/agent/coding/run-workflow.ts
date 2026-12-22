@@ -73,14 +73,24 @@ export function endUnlessCancelled<R>(result: R): R {
   return result;
 }
 
+/** The type the SDK's core gives the failure of an activity that a worker shutdown cancelled. */
+const WORKER_SHUTDOWN = "WorkerShutdown";
+
+/** Whether the activity ended before it could report: timed out, cancelled, or stopped by a worker shutdown. */
+function wasLost({ cause }: ActivityFailure): boolean {
+  return (
+    cause instanceof TimeoutFailure ||
+    cause instanceof CancelledFailure ||
+    (cause instanceof ApplicationFailure && cause.type === WORKER_SHUTDOWN)
+  );
+}
+
 /** What reached the catch, as the exit's cause (Failure exits and cleanup). */
 export function causeOf(error: unknown): ExitCause {
   if (ownCancellation(error)) return { kind: "cancelled" };
   if (!(error instanceof ActivityFailure)) throw error;
   const activity = error.activityType ?? "unknown";
-  if (error.cause instanceof TimeoutFailure || error.cause instanceof CancelledFailure) {
-    return { kind: "lost", activity };
-  }
+  if (wasLost(error)) return { kind: "lost", activity };
   return match(readActivityFailure(error, RecordedAtSourceSchema))
     .returnType<ExitCause>()
     .with({ kind: RECORDED_AT_SOURCE }, ({ exit }) => ({ kind: "exit", exit }))
