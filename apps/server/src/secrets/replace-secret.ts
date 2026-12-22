@@ -7,14 +7,13 @@ import type { SecretsStore } from "./store/index.js";
 export interface ReplaceSecretDeps {
   runInTx: Transactor;
   secretsStore: Pick<SecretsStore, "getSecretMeta" | "listSecrets" | "replaceSecretValue">;
-  readValue: (name: string) => Promise<Result<string, ReadValueError>>;
+  readValue: () => Promise<Result<string, ReadValueError>>;
 }
 
 export type ReadValueError =
-  | { kind: "cancelled" }
-  /** A prompt takes one line, and more was pasted. */
-  | { kind: "several_lines" }
-  /** Piped bytes that aren't UTF-8. */
+  /** Nothing is piped in. */
+  | { kind: "terminal" }
+  /** Bytes that aren't UTF-8. */
   | { kind: "not_text" };
 
 export type ReplaceSecretError =
@@ -41,7 +40,7 @@ export async function replaceSecret(
   const secret = await deps.runInTx((tx) => deps.secretsStore.getSecretMeta(tx, name));
   if (secret === undefined) return err(await unknownName(deps));
 
-  const value = await deps.readValue(name);
+  const value = await deps.readValue();
   if (value.isErr()) return err(value.error);
   if (value.value.trim() === "") return err({ kind: "empty_value" });
 

@@ -16,13 +16,12 @@ import type { CliIo, CommandTree, LoadDeps } from "./run.js";
 export type SecretsCliDeps = ReplaceSecretDeps;
 
 const USAGE =
-  "use `cogmo secrets set <name>`, with the secret's name and nothing else. The value is never an argument, where other processes and the shell's history can see it: pipe it in, or run the command on a terminal.";
+  "use `cogmo secrets set <name>`, with the secret's name and nothing else. The value is never an argument, where other processes and the shell's history can see it: pipe it in.";
 
 export function secretsCli(io: CliIo, loadDeps: LoadDeps<SecretsCliDeps>) {
   const set = command({
     name: "set",
-    description:
-      "Replace a stored secret's value, read from standard input or, on a terminal, asked for without showing it.",
+    description: "Replace a stored secret's value with the one piped in.",
     args: {
       name: positional({
         type: identifier("name"),
@@ -86,11 +85,14 @@ function describe(e: ReplaceSecretError, name: string): string {
         `"${name}" holds a GitHub token together with its account and signing key: replace it with \`cogmo setup\`.`,
     )
     .with({ kind: "empty_value" }, () => "The value is empty. Nothing changed.")
-    .with(
-      { kind: "several_lines" },
-      () => "The prompt takes one line. Pipe a value of several in. Nothing changed.",
+    .with({ kind: "terminal" }, () =>
+      [
+        "The value is read from standard input, and a terminal would show it as you type. From a file:",
+        `  cogmo secrets set ${name} < key.txt`,
+        "Or typed unseen, in bash or zsh:",
+        `  read -rs KEY && printf %s "$KEY" | cogmo secrets set ${name}; unset KEY`,
+      ].join("\n"),
     )
     .with({ kind: "not_text" }, () => "The value isn't UTF-8 text. Nothing changed.")
-    .with({ kind: "cancelled" }, () => "Cancelled. Nothing changed.")
     .exhaustive();
 }

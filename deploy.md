@@ -464,14 +464,16 @@ The image entrypoint dispatches based on the first arg:
 
 ### Replacing a secret
 
-`cogmo secrets set <name>` replaces the value of a secret that is already stored, and leaves everything that uses it as it is: a provider keeps its models, and Telegram its chats. It asks for the value on a terminal, showing nothing of it, and otherwise reads it from standard input, never from an argument:
+`cogmo secrets set <name>` replaces the value of a secret that is already stored, and leaves everything that uses it as it is: a provider keeps its models, and Telegram its chats. It reads the value from standard input, never from an argument:
 
 ```bash
-docker exec -it cogmo cogmo secrets set llm_provider:anthropic
+# Typed or pasted unseen, in bash or zsh
+read -rs KEY && printf %s "$KEY" | docker exec -i cogmo cogmo secrets set llm_provider:anthropic; unset KEY
+# From a file
 docker exec -i cogmo cogmo secrets set telegram_bot_token < token.txt
 ```
 
-The prompt takes one line: pipe a value of several, such as a private key. An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
+A value of several lines has to come from a file: `read` takes one. An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
 
 **Restart `serve` afterwards.** The Claude Code token, voice keys and the secrets skills read apply from their next use, but for anything else it may go on using the old value until then.
 

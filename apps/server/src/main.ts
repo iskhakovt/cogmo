@@ -151,7 +151,7 @@ async function loadSecretsDeps(): Promise<SecretsCliDeps> {
   return {
     runInTx,
     secretsStore,
-    readValue: (name) => readSecretValue(name, process.stdin, process.stderr),
+    readValue: () => readSecretValue(process.stdin),
   };
 }
 

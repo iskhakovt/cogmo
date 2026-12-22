@@ -83,15 +83,14 @@ describe("replaceSecret", () => {
   it.each([
     [ok(""), "empty_value"],
     [ok(" \n"), "empty_value"],
-    [err({ kind: "cancelled" } as const), "cancelled"],
-    [err({ kind: "several_lines" } as const), "several_lines"],
+    [err({ kind: "not_text" } as const), "not_text"],
   ])("keeps the old value when given %j", async (value, kind) => {
     await store(NAME, "old");
     expect((await replace(NAME, async () => value))._unsafeUnwrapErr()).toEqual({ kind });
     expect(await stored(NAME)).toBe("old");
   });
 
-  it("leaves alone a secret stored anew under the name while the value was typed", async () => {
+  it("leaves alone a secret stored anew under the name while the value was read", async () => {
     await store(NAME, "old");
     const refused = await replace(NAME, async () => {
       await runInTx((tx) => secretsStore.deleteSecret(tx, NAME));
@@ -102,7 +101,7 @@ describe("replaceSecret", () => {
     expect(await stored(NAME)).toBe("another's");
   });
 
-  it("creates no row for a secret deleted while the value was typed", async () => {
+  it("creates no row for a secret deleted while the value was read", async () => {
     await store(NAME, "old");
     const refused = await replace(NAME, async () => {
       await runInTx((tx) => secretsStore.deleteSecret(tx, NAME));
