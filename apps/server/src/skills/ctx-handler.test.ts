@@ -12,6 +12,7 @@ import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
 import { DefaultCtxHandler } from "./ctx-handler.js";
 import { type CtxHttp, type DirectCtxHttpOptions, directCtxHttp } from "./ctx-http.js";
 import type { CtxFailure } from "./dispatcher.js";
+import { mintEgressCredential, proxyAuthorization } from "./egress/credential.js";
 import { parseManifest } from "./manifest.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -1489,6 +1490,30 @@ describe("DefaultCtxHandler", () => {
         ok: true,
         error: null,
       });
+    });
+
+    it("log.info masks the run's egress credential in the message and the fields", async () => {
+      const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
+        class: "run",
+        runId: "0190a5f0-0000-7000-8000-000000000001",
+      });
+      const header = proxyAuthorization(credential);
+      const h = makeHandler(manifest(), deps());
+      const infos = captureLogLines("info");
+      await served(
+        h.handle({
+          method: "log.info",
+          args: { message: `sent ${header}`, fields: { sent: [credential], count: 1 } },
+        }),
+      );
+      expect(infos()).toEqual([
+        expect.objectContaining({
+          msg: "sent Basic [egress credential]",
+          sent: ["[egress credential]"],
+          count: 1,
+          skillRunId: "run-1",
+        }),
+      ]);
     });
 
     it("log.info with empty message accepted (z.string() allows empty)", async () => {

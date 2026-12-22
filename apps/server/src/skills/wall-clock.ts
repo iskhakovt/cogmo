@@ -46,7 +46,7 @@ export function timeoutSignal(ms: number): AbortSignal {
 /**
  * How long a run may sit at `started`: past the 60 s worker init and the
  * populate's 180 s (whose own class allows 10 min), and a bound on the
- * pool's queue, which nothing else bounds beyond `max`. The sweeper ends a run past it, and a
- * `populate` credential is refused past it.
+ * pool's queue, which nothing else bounds beyond `max`. Past it, the sweeper
+ * ends the run and its `populate` credential is refused.
  */
 export const STARTED_RUN_BOUND_MS = 15 * 60 * 1000;

@@ -94,6 +94,14 @@ export function redactEgressCredentials(text: string): string {
   return text.replace(CREDENTIAL_FORMS, "[egress credential]");
 }
 
+/**
+ * A JSON value with every egress credential in it masked, keys included. It is
+ * masked as its text: neither a credential nor its mask has a character JSON escapes.
+ */
+export function redactEgressCredentialsIn<T>(value: T): T {
+  return value === undefined ? value : JSON.parse(redactEgressCredentials(JSON.stringify(value)));
+}
+
 /** The credential in a `Proxy-Authorization` value of exactly `proxyAuthorization`'s form. */
 export function credentialOfAuthorization(value: string): string | null {
   const basic = /^Basic +(\S+)$/i.exec(value.trim())?.[1];

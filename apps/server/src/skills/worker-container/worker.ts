@@ -18,7 +18,7 @@ import {
   unreportedTaskKind,
 } from "../dispatcher.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
-import { redactEgressCredentials } from "../egress/credential.js";
+import { redactEgressCredentials, redactEgressCredentialsIn } from "../egress/credential.js";
 import {
   type DispatchGate,
   fromTaskResult,
@@ -164,16 +164,12 @@ function taskFailureOutcome(
 function withoutCredentials(outcome: TaskOutcome): TaskOutcome {
   const masked =
     outcome.ok || outcome.errorKind === "output_invalid"
-      ? { ...outcome, ...("output" in outcome && { output: maskedJson(outcome.output) }) }
+      ? {
+          ...outcome,
+          ...("output" in outcome && { output: redactEgressCredentialsIn(outcome.output) }),
+        }
       : outcome;
   return masked.ok ? masked : { ...masked, error: redactEgressCredentials(masked.error) };
-}
-
-/** Masked as its text, keys included: neither a credential nor its mask has a character JSON escapes. */
-function maskedJson(value: unknown): unknown {
-  return value === undefined
-    ? undefined
-    : JSON.parse(redactEgressCredentials(JSON.stringify(value)));
 }
 
 export interface InvokeParams {
