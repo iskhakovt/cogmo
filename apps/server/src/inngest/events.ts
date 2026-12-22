@@ -671,16 +671,14 @@ export function buildCodingTaskFailedEvent(data: z.infer<typeof codingTaskFailed
  * (design/coding-delegation.md → Skills-repo pre-submit → Announcing). A
  * channel renders it in the session on `conversationId` as a coding-task
  * failure, so a `skills/deploy/outcome` stays a register result alone.
- * `detail` is the failure's, masked and at most 8 KiB; `branch` is the
- * pushed `cogmo/<idShort>`.
+ * The channel reads the failure's detail and the pushed branch from the task
+ * row, so neither is in the event.
  */
 export const codingTaskFailureNotice = eventType("coding/task/failure-notice", {
   schema: z.object({
     conversationId: z.string(),
     taskId: z.string(),
     reason: z.enum(codingTaskFailureReasons),
-    detail: z.string(),
-    branch: z.string(),
   }),
 });
 

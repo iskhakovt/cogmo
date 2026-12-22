@@ -33,8 +33,12 @@ export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResu
           }),
       ),
     );
-    // A skills-repo coding task's failure that no run renders (a pre-submit
-    // refusal or stale base), posted where its deploy outcome would be.
+  }
+  // A skills-repo coding task's failure that no run renders (a pre-submit
+  // refusal or stale base), posted where its deploy outcome would be.
+  if (deps.skillsDeploy && deps.codingProgress) {
+    const { runInTx, transportStore } = deps.skillsDeploy;
+    const { codingStore } = deps.codingProgress;
     functions.push(
       inngest.createFunction(
         {
@@ -48,6 +52,7 @@ export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResu
             channelId,
             runInTx,
             transportStore,
+            codingStore,
             sendMessage: (chatId, text) => bot.api.sendMessage(chatId, text),
           }),
       ),
