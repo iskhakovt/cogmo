@@ -200,6 +200,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -260,6 +261,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "fail_tool",
         description: "always fails",
         schema: z.object({}),
@@ -299,6 +301,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "a",
         description: "a",
         schema: z.object({}),
@@ -308,6 +311,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "b",
         description: "b",
         schema: z.object({}),
@@ -340,6 +344,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -377,6 +382,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -418,6 +424,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -476,6 +483,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "spy",
         description: "captures service",
         schema: z.object({}),
@@ -526,6 +534,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "gen",
         description: "gen",
         schema: z.object({ n: z.number() }),
@@ -594,6 +603,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "safe",
         description: "safe",
         schema: z.object({ n: z.number() }),
@@ -609,6 +619,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "unsafe",
         description: "unsafe",
         schema: z.object({}),
@@ -659,6 +670,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "step",
         description: "side-effecting step",
         schema: z.object({ tag: z.string() }),
@@ -712,6 +724,7 @@ describe("runAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "safe",
         description: "safe",
         schema: z.object({}),
@@ -824,6 +837,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -893,6 +907,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "generate_image",
         description: "draws",
         schema: z.object({ prompt: z.string(), aspectRatio: z.enum(["1:1", "16:9"]).optional() }),
@@ -994,6 +1009,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -1033,6 +1049,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -1094,6 +1111,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "look",
         description: "look",
         schema: z.object({}),
@@ -1103,6 +1121,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -1137,6 +1156,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -1178,6 +1198,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "look",
         description: "look",
         schema: z.object({}),
@@ -1285,6 +1306,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -1343,6 +1365,7 @@ describe("runStreamingAgentLoop", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -1526,6 +1549,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1565,6 +1589,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1608,6 +1633,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1644,6 +1670,7 @@ describe("tool steps (stepRun)", () => {
       const tools = new ToolRegistry();
       tools.register({
         retry: "safe",
+        requires: "any_turn",
         name: "paid",
         description: "expensive",
         inputSchema: { type: "object" },
@@ -1680,6 +1707,7 @@ describe("tool steps (stepRun)", () => {
       tools.register(
         defineTool({
           retry: "safe",
+          requires: "any_turn",
           name: "paid",
           description: "expensive",
           schema,
@@ -1710,6 +1738,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1747,6 +1776,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1773,6 +1803,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1812,6 +1843,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1847,6 +1879,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -1891,6 +1924,7 @@ describe("tool steps (stepRun)", () => {
       const tools = new ToolRegistry();
       tools.register({
         retry: "safe",
+        requires: "any_turn",
         name: "paid",
         description: "expensive",
         inputSchema: { type: "object" },
@@ -1939,6 +1973,7 @@ describe("tool steps (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "read_a",
       description: "read A",
       inputSchema: { type: "object" },
@@ -1946,6 +1981,7 @@ describe("tool steps (stepRun)", () => {
     });
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "read_b",
       description: "read B",
       inputSchema: { type: "object" },
@@ -2142,6 +2178,7 @@ describe("durable LLM iterations (stepRun)", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -2186,6 +2223,7 @@ describe("durable LLM iterations (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -2253,6 +2291,7 @@ describe("durable LLM iterations (stepRun)", () => {
     const tools = new ToolRegistry();
     tools.register({
       retry: "safe",
+      requires: "any_turn",
       name: "paid",
       description: "expensive",
       inputSchema: { type: "object" },
@@ -2308,6 +2347,7 @@ describe("durable LLM iterations (stepRun)", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -2343,6 +2383,7 @@ describe("turnFailed check", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2551,6 +2592,7 @@ describe("cache intent", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2636,6 +2678,7 @@ describe("Strategy 1 edit intent", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2710,6 +2753,7 @@ describe("usage totals", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2759,6 +2803,7 @@ describe("usage totals", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2813,6 +2858,7 @@ describe("usage totals", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echoes",
         schema: z.object({ text: z.string() }),
@@ -2900,6 +2946,7 @@ describe("the registry the loop dispatches on", () => {
   function echoTool(name: string) {
     return defineTool({
       retry: "safe",
+      requires: "any_turn",
       name,
       description: "echo",
       schema: z.object({}),
@@ -2996,6 +3043,7 @@ describe("turnLogger plumbing", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3238,6 +3286,7 @@ describe("in-loop model-misbehavior repair", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -3398,6 +3447,7 @@ describe("in-loop model-misbehavior repair", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "write",
         description: "write",
         schema: z.object({ content: z.string() }),
@@ -3507,6 +3557,7 @@ describe("in-loop model-misbehavior repair", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3630,6 +3681,7 @@ describe("in-loop model-misbehavior repair", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3701,6 +3753,7 @@ describe("in-loop model-misbehavior repair", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({}),
@@ -3734,6 +3787,7 @@ describe("in-loop model-misbehavior repair", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -3788,6 +3842,7 @@ describe("loop-pathology fingerprint", () => {
   function readOnlyTool() {
     return defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "read_file",
       description: "read a file",
       schema: z.object({ path: z.string() }),
@@ -3799,6 +3854,7 @@ describe("loop-pathology fingerprint", () => {
   function writeTool() {
     return defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "write_file",
       description: "write a file",
       schema: z.object({ path: z.string() }),
@@ -4053,6 +4109,7 @@ describe("loop-pathology fingerprint", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "list_files",
         description: "list",
         schema: z.object({ path: z.string() }),
@@ -4079,6 +4136,7 @@ describe("loop-pathology fingerprint", () => {
     // the fail-safe guarantee third-party tools depend on.
     const unflaggedTool = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "mystery",
       description: "no flag",
       schema: z.object({}),
@@ -4116,6 +4174,7 @@ describe("loop-pathology fingerprint", () => {
     // spec flag in isolation.
     const erroringTool = defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "writer",
       description: "writes",
       schema: z.object({ path: z.string() }),
@@ -4198,6 +4257,7 @@ describe("volume-cluster trigger", () => {
   function budgetedTool(name: string, budget: number, sideEffectful = false) {
     return defineTool({
       retry: "safe",
+      requires: "any_turn",
       name,
       description: `mock ${name}`,
       schema: z.object({ q: z.string() }),
@@ -4698,6 +4758,7 @@ describe("canonical tool inputs", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "generate_image",
         description: "draws",
         schema: z.record(z.string(), z.unknown()),
@@ -4850,6 +4911,7 @@ describe("tool rejections", () => {
   function writer(handler: () => Promise<ToolOutcome>) {
     return defineTool({
       retry: "safe",
+      requires: "any_turn",
       name: "writer",
       description: "writes",
       schema: z.object({ path: z.string() }),
@@ -5064,6 +5126,7 @@ describe("transcript heads", () => {
     tools.register(
       defineTool({
         retry: "safe",
+        requires: "any_turn",
         name: "echo",
         description: "echo",
         schema: z.object({ text: z.string() }),
@@ -5372,6 +5435,7 @@ describe("transcript heads", () => {
       tools.register(
         defineTool({
           retry: "safe",
+          requires: "any_turn",
           name: "echo",
           description: "echo",
           schema: z.object({ text: z.string() }),
@@ -5572,6 +5636,7 @@ describe("tool.execute span of a handler that throws", () => {
       name: "writer",
       description: "Writes",
       retry: "safe",
+      requires: "any_turn",
       inputSchema: { type: "object", properties: {} },
       handler: async () => {
         throw Object.assign(new TypeError("SENTINEL quoted input"), { code: "ECONNRESET" });

@@ -68,6 +68,7 @@ export function createDocumentTools(attachments: AttachmentStore): ToolSpec[] {
       description: TOOL_DESCRIPTION,
       // Retry safe: a second upload of the same bytes is a stray object; the row names the one the transcript uses.
       retry: "safe",
+      requires: "any_turn",
       parallelSafe: true,
       schema: z.object({
         filename: z
