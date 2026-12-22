@@ -3,6 +3,7 @@ import type { Transactor } from "../../db/index.js";
 import type { SkillEgressStore } from "../store/egress.js";
 import type { ContainerEgress } from "./container-egress.js";
 import { type EgressSubject, REGISTER_PHASE_OF } from "./credential.js";
+import type { EgressUnavailable } from "./egress-unavailable.js";
 
 /** What a register's sessions need of the egress proxy. */
 export interface RegisterEgressDeps {
@@ -27,11 +28,11 @@ export type RegisterEgressSubject = Extract<EgressSubject, { registerSessionId: 
 export async function registerEgressDown(
   deps: RegisterEgressDeps,
   subject?: RegisterEgressSubject,
-): Promise<string | null> {
+): Promise<EgressUnavailable | null> {
   if ((await deps.containers.activeCaGeneration()) === null) {
-    return "the egress proxy has no CA yet: cogmo serve mints it when it starts one";
+    return { kind: "no_active_ca" };
   }
-  if (!(await deps.containers.healthy())) return "the egress proxy does not answer";
+  if (!(await deps.containers.healthy())) return { kind: "no_answer" };
   if (subject === undefined) return null;
   const { registerSessionId } = subject;
   const session = await deps.runInTx((tx) =>
@@ -41,9 +42,10 @@ export async function registerEgressDown(
     }),
   );
   return match(session)
+    .returnType<EgressUnavailable | null>()
     .with({ kind: "admitted" }, () => null)
-    .with({ kind: "missing" }, { kind: "not_admitted" }, () => {
-      return "the register's egress credential ran out";
-    })
+    .with({ kind: "missing" }, { kind: "not_admitted" }, () => ({
+      kind: "credential_refused",
+    }))
     .exhaustive();
 }

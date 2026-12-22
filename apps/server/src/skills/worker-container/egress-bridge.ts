@@ -1,7 +1,7 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
-import { match } from "ts-pattern";
 import type { SandboxSession, SessionSpec } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
+import type { CaBundleError } from "../egress/ca-bundle.js";
 import type { ContainerEgress } from "../egress/container-egress.js";
 import { RUNTIME_PYTHON } from "../protocol.js";
 
@@ -26,15 +26,13 @@ const LISTEN_TIMEOUT_MS = 10_000;
 export async function sessionNetwork(
   egress: ContainerEgress | undefined,
   unproxied: SessionSpec["network"],
-): Promise<Result<Pick<SessionSpec, "network" | "egressSocket" | "env">, string>> {
+): Promise<Result<Pick<SessionSpec, "network" | "egressSocket" | "env">, CaBundleError>> {
   if (egress === undefined) return ok({ network: unproxied });
-  return (await egress.session())
-    .map(({ egressSocket, env }) => ({ network: "none" as const, egressSocket, env }))
-    .mapErr((error) =>
-      match(error)
-        .with({ kind: "no_active_ca" }, () => "the egress proxy has no CA yet")
-        .exhaustive(),
-    );
+  return (await egress.session()).map(({ egressSocket, env }) => ({
+    network: "none",
+    egressSocket,
+    env,
+  }));
 }
 
 /**

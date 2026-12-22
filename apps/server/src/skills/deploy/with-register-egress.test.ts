@@ -34,7 +34,7 @@ beforeEach(() => {
 });
 
 const run = (checks: (egress: RegisterEgress) => Promise<Result<string, string>>) =>
-  withRegisterEgress(deps, TIP, (detail) => `unavailable: ${detail}`, checks);
+  withRegisterEgress(deps, TIP, ({ kind }) => `unavailable: ${kind}`, checks);
 
 describe("withRegisterEgress", () => {
   it("gives each phase its own credential, and ends the session once the checks have", async () => {
@@ -56,13 +56,13 @@ describe("withRegisterEgress", () => {
   });
 
   it.each([
-    ["has no CA yet", () => containers.activeCaGeneration.mockResolvedValue(null), "no CA yet"],
-    ["does not answer", () => containers.healthy.mockResolvedValue(false), "does not answer"],
-  ])("starts no check while the proxy %s", async (_what, arrange, detail) => {
+    ["has no CA yet", () => containers.activeCaGeneration.mockResolvedValue(null), "no_active_ca"],
+    ["does not answer", () => containers.healthy.mockResolvedValue(false), "no_answer"],
+  ])("starts no check while the proxy %s", async (_what, arrange, kind) => {
     arrange();
     const checks = vi.fn(async () => ok("passed"));
 
-    expect((await run(checks))._unsafeUnwrapErr()).toMatch(new RegExp(`^unavailable: .*${detail}`));
+    expect((await run(checks))._unsafeUnwrapErr()).toBe(`unavailable: ${kind}`);
     expect(checks).not.toHaveBeenCalled();
     expect(store.insertRegisterSession).not.toHaveBeenCalled();
   });
@@ -77,7 +77,7 @@ describe("withRegisterEgress", () => {
       return err("resolver_failed");
     });
 
-    expect(ran._unsafeUnwrapErr()).toBe("unavailable: the egress proxy does not answer");
+    expect(ran._unsafeUnwrapErr()).toBe("unavailable: no_answer");
     expect(store.endRegisterSession).toHaveBeenCalledOnce();
   });
 
@@ -88,7 +88,7 @@ describe("withRegisterEgress", () => {
       return err("tests_failed");
     });
 
-    expect(ran._unsafeUnwrapErr()).toContain("credential ran out");
+    expect(ran._unsafeUnwrapErr()).toBe("unavailable: credential_refused");
     expect(store.getEgressRegisterSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
       phase: "register_code",
       registerSessionId: ID,
@@ -99,10 +99,10 @@ describe("withRegisterEgress", () => {
     store.startRegisterCode.mockResolvedValue(false);
 
     const ran = await run(async ({ startCode }) =>
-      (await startCode()).map(() => "code ran").mapErr((detail) => `refused: ${detail}`),
+      (await startCode()).map(() => "code ran").mapErr(({ kind }) => `refused: ${kind}`),
     );
 
-    expect(ran._unsafeUnwrapErr()).toContain("had already ended");
+    expect(ran._unsafeUnwrapErr()).toBe("refused: install_phase_over");
   });
 
   it("ends the session when the checks throw, and lets a failed end stand aside", async () => {
@@ -121,7 +121,7 @@ describe("withRegisterEgress", () => {
     const ran = await withRegisterEgress(
       undefined,
       TIP,
-      (detail) => detail,
+      ({ kind }) => kind,
       async ({ installGrant, startCode }) =>
         ok([installGrant, (await startCode())._unsafeUnwrap()]),
     );

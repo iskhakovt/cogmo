@@ -1183,7 +1183,7 @@ class Input(BaseModel):
       const ran = await withRegisterEgress<null, string>(
         { runInTx: tx, store: egressStore, containers },
         TIP,
-        (detail) => detail,
+        ({ kind }) => kind,
         async (egress) => {
           await checks(host, egress);
           return ok(null);

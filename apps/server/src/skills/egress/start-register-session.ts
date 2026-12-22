@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
+import type { EgressUnavailable } from "./egress-unavailable.js";
 import { type RegisterEgressDeps, registerEgressDown } from "./register-egress-down.js";
 
 /**
@@ -9,7 +10,7 @@ import { type RegisterEgressDeps, registerEgressDown } from "./register-egress-d
 export async function startRegisterSession(
   deps: RegisterEgressDeps,
   tip: { skillName: string; tipSha: string },
-): Promise<Result<string, string>> {
+): Promise<Result<string, EgressUnavailable>> {
   const down = await registerEgressDown(deps);
   if (down !== null) return err(down);
   return ok(await deps.runInTx((tx) => deps.store.insertRegisterSession(tx, tip)));

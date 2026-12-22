@@ -17,6 +17,7 @@ import { loggableError } from "../../util/loggable-error.js";
 import { DEPENDENCY_EXEC_OPTIONS } from "../deps.js";
 import type { ContainerEgress, EgressGrant } from "../egress/container-egress.js";
 import type { EgressMask } from "../egress/credential.js";
+import { describeEgressUnavailable } from "../egress/egress-unavailable.js";
 import { sessionNetwork, withEgressBridge } from "./egress-bridge.js";
 
 const log = logger.child({ component: "skills.register-session" });
@@ -78,7 +79,8 @@ export async function withOneShotSession<T, E>(
     await (signal ? abortable(image, signal) : image);
     const network = await sessionNetwork(host.egress, spec.network);
     if (network.isErr()) {
-      return err(unavailable(`${spec.name} session did not start: ${network.error}`));
+      const why = describeEgressUnavailable(network.error);
+      return err(unavailable(`${spec.name} session did not start: ${why}`));
     }
     session = await host.sandbox.create({
       taskId,

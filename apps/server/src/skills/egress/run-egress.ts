@@ -1,10 +1,10 @@
 import type { CtxHttp } from "../ctx-http.js";
-import type { SkillEgressStore } from "../store/egress.js";
 import type { ContainerEgress } from "./container-egress.js";
 import { type EgressMask, egressMask, mintEgressCredential } from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
 import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "./probe.js";
 import { proxiedCtxHttp } from "./proxied-ctx-http.js";
+import type { RegisterEgressDeps } from "./register-egress-down.js";
 
 /** What the runner needs of the egress proxy, set where a deployment turns it on. */
 export interface RunEgress {
@@ -15,7 +15,7 @@ export interface RunEgress {
   /** The container tier's way out, which its workers have wherever `ctx.http` has this one. */
   containers: ContainerEgress;
   /** Where a register's sessions are kept, which its credentials name. */
-  registerSessions: SkillEgressStore;
+  registerSessions: RegisterEgressDeps["store"];
 }
 
 export interface RunEgressSession {
@@ -32,7 +32,7 @@ export function createRunEgress(deps: {
   credentialKey: Uint8Array;
   issued: IssuedSecrets;
   containers: ContainerEgress;
-  registerSessions: SkillEgressStore;
+  registerSessions: RegisterEgressDeps["store"];
 }): RunEgress {
   const { socketPath, credentialKey, issued, containers, registerSessions } = deps;
   return {

@@ -34,7 +34,9 @@ describe("sessionNetwork", () => {
     const egress = stubContainerEgress();
     egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
 
-    expect((await sessionNetwork(egress, "bridge"))._unsafeUnwrapErr()).toContain("no CA yet");
+    expect((await sessionNetwork(egress, "bridge"))._unsafeUnwrapErr()).toEqual({
+      kind: "no_active_ca",
+    });
   });
 });
 

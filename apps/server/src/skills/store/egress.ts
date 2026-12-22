@@ -77,7 +77,7 @@ type LiveRegisterPhase = Exclude<SkillRegisterPhase, "done">;
  * phases).
  */
 const REGISTER_PHASE_BOUND_MINUTES: Readonly<Record<LiveRegisterPhase, number>> = {
-  register_install: 10,
+  register_install: 12,
   register_code: 15,
 };
 
