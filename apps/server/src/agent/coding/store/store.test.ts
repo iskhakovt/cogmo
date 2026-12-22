@@ -1683,6 +1683,25 @@ describe("DrizzleCodingStore", () => {
       ).toBe("chk_coding_tasks_pr_metadata_after_push");
     });
 
+    it("holds a published commit only past the gate, and only of its shape", async () => {
+      const id = await seedTask();
+      const published = { commitSha: "a".repeat(40), treeSha: "b".repeat(40) };
+      const setPublished = () =>
+        db.execute(
+          sql`UPDATE coding_tasks SET published_commit = ${JSON.stringify(published)}::jsonb WHERE id = ${id}`,
+        );
+      expect(await violatedCheck(setPublished())).toBe("chk_coding_tasks_queued_bare");
+      await parkCodingTaskAt(tx, store, id, "planning");
+      expect(await violatedCheck(setPublished())).toBe("chk_coding_tasks_published_after_gate");
+      await parkCodingTaskAt(tx, store, id, "verifying");
+      await setPublished();
+      expect((await tx((trx) => store.getTask(trx, id)))?.publishedCommit).toEqual(published);
+      await db.execute(
+        sql`UPDATE coding_tasks SET published_commit = '{"commitSha":"x"}'::jsonb WHERE id = ${id}`,
+      );
+      await expect(tx((trx) => store.getTask(trx, id))).rejects.toThrow();
+    });
+
     it("holds verify output only from verifying on", async () => {
       const id = await seedTask();
       const setOutput = () =>

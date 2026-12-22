@@ -7,8 +7,7 @@
  *   `get`): Gitea's API is not GitHub's. A created PR's head is the branch's
  *   tip on Gitea.
  * - **A host-exec sandbox**: the "container" runs `git` and `bash` on the
- *   host, `/workspace` mapped to the test's worktree and the askpass dir's
- *   container path to its host path.
+ *   host, each path its spec mounts mapped to the host's.
  *
  * Pins: a passing suite pushes, opens the PR and parks at `pr_open` with its
  * events owed; a failing one fails the task, pushes nothing and salvages the
@@ -67,6 +66,7 @@ import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { CodingBackend } from "./backend.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
+import type { PublishTreeDeps } from "./publish-tree.js";
 import { DrizzleCodingStore } from "./store/index.js";
 import { type CodingTaskActivityDeps, createCodingTaskActivities } from "./task-activities.js";
 import { codingTaskFunctions } from "./task-functions.js";
@@ -154,11 +154,12 @@ const suites = new Set<string>();
 function hostSandbox(): SandboxClient {
   const live = new Map<string, SessionSpec>();
   const rewrite = (s: string, spec: SessionSpec) => {
-    const mapped =
-      spec.askpass === undefined
-        ? s
-        : s.split(spec.askpass.containerDir).join(spec.askpass.hostDir);
-    return mapped === "/workspace" ? worktreePath : mapped;
+    const mount = spec.scratch?.find((m) => m.containerPath === s);
+    if (mount !== undefined) return mount.hostPath;
+    if (s === "/workspace" && spec.worktree !== undefined) return spec.worktree.hostPath;
+    return spec.askpass === undefined
+      ? s
+      : s.split(spec.askpass.containerDir).join(spec.askpass.hostDir);
   };
   const handle = (spec: SessionSpec): SandboxSession => ({
     state: {
@@ -181,13 +182,13 @@ function hostSandbox(): SandboxClient {
           ),
         ),
         ...Object.fromEntries(
-          Object.entries(execOpts?.env ?? {}).map(([k, v]) => [k, rewrite(v, spec)]),
+          Object.entries({ ...spec.env, ...execOpts?.env }).map(([k, v]) => [k, rewrite(v, spec)]),
         ),
       };
       const args = cmd.map((a) => rewrite(a, spec));
       const cwd = rewrite(execOpts?.workingDir ?? "/workspace", spec);
       const signal = execOpts?.signal;
-      if (cmd[0] === "bash") suites.add(spec.taskId);
+      if (spec.worktree?.hostPath !== worktreePath) suites.add(spec.taskId);
       signal?.addEventListener("abort", () => aborts.set(spec.taskId, Date.now()), { once: true });
       const exited = execFileP(args[0] ?? "", args.slice(1), {
         cwd,
@@ -280,7 +281,9 @@ beforeAll(async () => {
 
   pg = postgres(fileDatabaseUrl(), { max: 4 });
   runInTx = transactor(drizzle(pg, { schema }));
-  const deps: CodingTaskActivityDeps & Pick<TeardownDeps, "salvageScratchGitDir"> = {
+  const deps: CodingTaskActivityDeps &
+    Pick<TeardownDeps, "salvageScratchGitDir"> &
+    Pick<PublishTreeDeps, "publishScratchGitDir"> = {
     runInTx,
     store,
     owedEvents: new DrizzleOwedEventStore(),
@@ -299,8 +302,9 @@ beforeAll(async () => {
     presubmit: idlePresubmitDeps(),
     octokitFactory: fakeOctokit,
     githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
-    // The "container" is the host: the salvage's scratch repo goes in the
-    // test's own directory.
+    // The "container" is the host: the scratch repos go in the test's own
+    // directory.
+    publishScratchGitDir: join(SCRATCH_ROOT, "publish.git"),
     salvageScratchGitDir: join(SCRATCH_ROOT, "scratch.git"),
   };
   flow = await startFlowHarness(codingTaskFunctions(), FLOW_CAPS, {
@@ -360,9 +364,15 @@ async function seedTask(verifyCommand: string): Promise<{ taskId: string; branch
   });
   const branch = `cogmo/${task.id.slice(0, 8)}`;
   await execFileP("git", ["-C", worktreePath, "checkout", "-q", "-b", branch]);
+  const { stdout: head } = await execFileP("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
   await parkCodingTaskAt(runInTx, store, task.id, "planning");
   await runInTx((tx) =>
-    store.setTaskWorktreeAssignment(tx, task.id, { type: "host-path", branch, worktreePath }),
+    store.setTaskWorktreeAssignment(tx, task.id, {
+      type: "host-path",
+      branch,
+      worktreePath,
+      baseSha: head.trim(),
+    }),
   );
   await runInTx((tx) => store.setTaskPlan(tx, task.id, "1. add a file\n2. verify"));
   await parkCodingTaskAt(runInTx, store, task.id, "pending_verify");
@@ -400,7 +410,8 @@ async function owedNames(taskId: string): Promise<string[]> {
 describe("the verify run's real activities: gitea and a scoped octokit", () => {
   it("a passing suite pushes the branch, opens the PR and parks at pr_open", async () => {
     writeFileSync(join(worktreePath, "TASK.md"), "fixture change\n");
-    const { taskId, branch } = await seedTask("true");
+    // The suite's own writes stay out of what is published.
+    const { taskId, branch } = await seedTask("test -f TASK.md && touch FROM-SUITE.md");
     await execFileP("git", ["-C", worktreePath, "add", "."]);
 
     const workflowId = await startVerify(taskId);
@@ -420,7 +431,18 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
     expect(row?.status).toBe("pr_open");
     expect(row?.prMetadata).toMatchObject({ number: prs.length, branchSha: pushedSha });
     expect(row?.verifyOutput).not.toBeNull();
+    expect(row?.publishedCommit?.commitSha).toBe(pushedSha);
     expect(await owedNames(taskId)).toEqual(["coding/task/pr-opened"]);
+    const { stdout: files } = await execFileP("git", [
+      "-C",
+      worktreePath,
+      "ls-tree",
+      "--name-only",
+      expectDefined(row?.publishedCommit, "the published commit").treeSha,
+    ]);
+    expect(files.split("\n")).toContain("TASK.md");
+    expect(files).not.toContain("FROM-SUITE.md");
+    expect(existsSync(`${worktreePath}.verify`)).toBe(false);
 
     await deleteGiteaBranch(gitea, GITEA_REPO, branch);
   }, 120_000);
@@ -441,7 +463,7 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
     expect(createdBodies).toHaveLength(created);
     expect(await owedNames(taskId)).toEqual(["coding/task/failed"]);
 
-    // The salvage committed the tree, pushed it under the WIP ref and removed it.
+    // The salvage pushed the staged commit under the WIP ref and removed it.
     const wipRef = `refs/cogmo-wip/${taskId}`;
     const { stdout: remote } = await execFileP("git", ["ls-remote", authedUrl(), wipRef]);
     expect(remote.trim()).toMatch(new RegExp(`^[0-9a-f]{40}\\t${wipRef}$`));
@@ -463,7 +485,7 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
       "--format=%s",
       wipRef,
     ]);
-    expect(subject.trim()).toBe(`wip: ${taskId}`);
+    expect(subject.trim()).toBe(`staged: ${taskId}`);
     const { stdout: files } = await execFileP("git", [
       "--git-dir",
       check,

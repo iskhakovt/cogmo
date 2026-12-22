@@ -109,10 +109,8 @@ async function attachContainer(
   if (live !== null) return ok(live);
   const removed = await removeTaskContainers(deps, owner, signal);
   if (removed.isErr()) return err(removed.error);
-  return createTaskContainer(
-    deps,
-    { ...owner, phase: "plan" },
-    { askpass: undefined, fence: () => fenceEffect(deps, owner, signal) },
+  return createTaskContainer(deps, { ...owner, phase: "plan" }, () =>
+    fenceEffect(deps, owner, signal),
   );
 }
 

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { promisify } from "node:util";
@@ -435,6 +435,29 @@ describe("teardownWorktree", () => {
     });
     expect(existsSync(worktreePath)).toBe(true);
     expect(existsSync(join(askpassBaseDir, taskId))).toBe(false);
+  });
+
+  it("removes a worktree whose tree was published, though no remote ref holds its HEAD", async () => {
+    const taskId = uniqueTaskId();
+    const { worktreePath } = await allocatedWorktree(taskId);
+    mkdirSync(join(`${worktreePath}.verify`, "tree"), { recursive: true });
+    const { sandbox, calls } = salvageSandbox({
+      status: { stdout: "" },
+      "rev-parse": REV_PARSE,
+      "rev-list": { stdout: "1\n" },
+    });
+
+    const result = await teardown(sandbox, {
+      taskId,
+      worktreePath,
+      identity: IDENTITY,
+      publishedTreeSha: TREE_SHA,
+    });
+
+    expect(result).toEqual({ kind: "removed_clean" });
+    expect(calls).not.toContain("create:askpass");
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(`${worktreePath}.verify`)).toBe(false);
   });
 
   it("refuses to push when the tree's HEAD moved after the commit", async () => {

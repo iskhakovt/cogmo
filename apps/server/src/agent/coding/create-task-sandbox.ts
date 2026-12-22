@@ -4,12 +4,13 @@
  * token, with the execute phase's sandbox usage block. A verify run's
  * sessions write neither: `stage` and `suite` hold no credential and share the
  * scratch directory, created anew for `stage`; `publish` mounts the task's
- * askpass dir, written after the removal, which wipes it. The task's containers are removed first: a container
- * another process instance started may still run that instance's execs, and
- * one a hand-back failed to remove shares the task's worktree. The Claude
- * token is loaded here, where it is used, and goes no further than the
- * container's env. Each effect is fenced (`fenceEffect`), so an attempt that
- * outlived its timeout creates nothing after the run's exit.
+ * askpass dir, written after the removal, which wipes it. The task's
+ * containers are removed first: a container another process instance started
+ * may still run that instance's execs, and one a hand-back failed to remove
+ * shares the task's worktree. The Claude token is loaded here, where it is
+ * used, and goes no further than the container's env. Each effect is fenced
+ * (`fenceEffect`), so an attempt that outlived its timeout creates nothing
+ * after the run's exit.
  */
 
 import { err, ok, type Result, ResultAsync } from "neverthrow";
@@ -26,6 +27,7 @@ import type { ResourceLimits } from "../../sandbox/types.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import {
   exitOfFailure,
+  failedExit,
   failOwnedTask,
   fenceEffect,
   type OwnedWriteDeps,
@@ -58,8 +60,9 @@ export interface CreateTaskSandboxDeps extends OwnedWriteDeps, SandboxAuthDeps {
 
 /**
  * What a container is created for: the plan run; the execute run, which
- * records its usage; one of the verify run's three sessions; or `verify`, the
- * one container of a run from before those, which mounts the askpass dir.
+ * records its usage; or one of the verify run's three sessions. `verify` is
+ * scheduled only by a run from before those, whose one container would hold
+ * the push credentials beside the suite, so none is created for it.
  */
 export interface CreateTaskSandboxArgs extends RunOwner {
   phase: "plan" | "execute" | "verify" | "stage" | "suite" | "publish";
@@ -69,6 +72,11 @@ export interface CreateTaskSandboxArgs extends RunOwner {
 const PREVIOUS_CONTAINER_UNREMOVED: TaskFailure = {
   reason: "sandbox_not_released",
   detail: "the task's previous container could not be removed",
+};
+
+const SINGLE_VERIFY_CONTAINER_REFUSED: TaskFailure = {
+  reason: "sandbox_not_released",
+  detail: "Cogmo was upgraded while the task was being verified",
 };
 
 type CreateTaskSandboxUseCaseDeps = CreateTaskSandboxDeps & {
@@ -92,21 +100,21 @@ export async function createTaskSandbox(
   if (removed.isErr()) return err(removed.error);
   return match(args.phase)
     .returnType<Promise<Result<SandboxSessionState, RunExit>>>()
-    .with("verify", () =>
-      withVerifyAskpass(deps, args, signal, (askpass, fence) =>
-        createTaskContainer(deps, { ...args, phase: "verify" }, { askpass, fence }),
-      ),
-    )
+    .with("verify", () => failedExit(deps, args, SINGLE_VERIFY_CONTAINER_REFUSED))
     .with("publish", async () => {
-      await removeVerifyScratch(await taskWorktreePath(deps, args.taskId));
+      const worktreePath = await taskWorktreePath(deps, args.taskId);
+      const fenced = await fenceEffect(deps, args, signal);
+      if (fenced.isErr()) return err(fenced.error);
+      await removeVerifyScratch(worktreePath);
       return withVerifyAskpass(deps, args, signal, (askpass, fence) =>
         createVerifySession(deps, args, () => ({ phase: "publish", askpass }), fence),
       );
     })
     .with("stage", async () => {
+      const worktreePath = await taskWorktreePath(deps, args.taskId);
       const fenced = await fenceEffect(deps, args, signal);
       if (fenced.isErr()) return err(fenced.error);
-      const scratch = await recreateVerifyScratch(await taskWorktreePath(deps, args.taskId));
+      const scratch = await recreateVerifyScratch(worktreePath);
       const created = await createVerifySession(
         deps,
         args,
@@ -125,13 +133,8 @@ export async function createTaskSandbox(
       return created.map((session) => session.state);
     })
     .with("plan", "execute", async (phase) => {
-      const created = await createTaskContainer(
-        deps,
-        { ...args, phase },
-        {
-          askpass: undefined,
-          fence: () => fenceEffect(deps, args, signal),
-        },
+      const created = await createTaskContainer(deps, { ...args, phase }, () =>
+        fenceEffect(deps, args, signal),
       );
       return created.map((session) => session.state);
     })
@@ -169,10 +172,10 @@ async function createVerifySession(
 }
 
 /**
- * A create that mounts the askpass dir: the dir written behind a fence, then the fence
- * again immediately before the create and after it, since a create writes no
- * row that would refuse a run that lost the task. A refused fence removes the dir this
- * attempt wrote, unless a successor holds the task; a container created
+ * A create that mounts the askpass dir: the dir written behind a fence, then
+ * the fence again immediately before the create and after it, since the create
+ * writes no row that would refuse a run that lost the task. A refused fence
+ * removes the dir this attempt wrote, unless a successor holds the task; a container created
  * before the refusal is left to the reaper's TTL pass, since a removal by the
  * task's label could take the exit's salvage container.
  */
@@ -252,8 +255,8 @@ export async function removeTaskContainers(
  */
 export async function createTaskContainer(
   deps: CreateTaskSandboxDeps,
-  args: RunOwner & { phase: "plan" | "execute" | "verify" },
-  opts: { askpass: AskpassSpec | undefined; fence: () => Promise<Result<void, RunExit>> },
+  args: RunOwner & { phase: "plan" | "execute" },
+  fence: () => Promise<Result<void, RunExit>>,
 ): Promise<Result<SandboxSession, RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
   const assignment = task.worktreeAssignment;
@@ -267,32 +270,27 @@ export async function createTaskContainer(
   const spec = taskSessionSpec({
     task,
     assignment,
-    askpass: opts.askpass,
     image: taskImage(repo, deps.devbaseImage),
     resourceLimits: limits,
     taskTtlMs: deps.taskTtlMs,
     env: env.value,
   });
-  const fenced = await opts.fence();
+  const fenced = await fence();
   if (fenced.isErr()) return err(fenced.error);
   const session = await deps.sandbox.create(spec);
   const createdAt = new Date().toISOString();
   const { state } = session;
   const written = await deps.runInTx(async (tx) => {
-    // `containers` is the column's FK target. Verify's container is
-    // short-lived and records nothing.
-    const container =
-      args.phase !== "verify"
-        ? await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
-            containerId: state.containerRowId,
-          })
-        : ({ kind: "written" } as const);
+    // `containers` is the column's FK target.
+    const container = await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
+      containerId: state.containerRowId,
+    });
     return match(container)
       .returnType<Promise<{ kind: "written" } | TaskLeftRow>>()
       .with({ kind: "written" }, () =>
         match(args.phase)
           .returnType<Promise<{ kind: "written" } | TaskLeftRow>>()
-          .with("plan", "verify", async () => ({ kind: "written" }))
+          .with("plan", async () => ({ kind: "written" }))
           .with("execute", () =>
             // The sandbox's raw telemetry: backend, start time, reserved resources.
             deps.store.setTaskResourceUsage(tx, args.taskId, args.token, {

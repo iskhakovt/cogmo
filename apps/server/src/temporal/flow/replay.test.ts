@@ -43,6 +43,8 @@ const EXPECTED = [
   "coding-task-verify-lost-push-mark",
   "coding-task-verify-pr-failed",
   "coding-task-verify-presubmit-failed",
+  "coding-task-verify-publish-failed",
+  "coding-task-verify-sessions",
   "coding-task-verify-unrecorded-failure",
   "cooldown-lapse-wake",
   "cooldown-lapse-wake-unconfirmed",

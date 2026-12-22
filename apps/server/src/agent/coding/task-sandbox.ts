@@ -87,7 +87,6 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
 export function taskSessionSpec(args: {
   task: Pick<CodingTaskRow, "id">;
   assignment: WorktreeAssignment;
-  askpass: AskpassSpec | undefined;
   image: string;
   resourceLimits: ResourceLimits;
   taskTtlMs: number;
@@ -97,9 +96,6 @@ export function taskSessionSpec(args: {
     taskId: args.task.id,
     worktree: buildWorktreeSpec(args.assignment),
     homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
-    ...(args.askpass && {
-      askpass: { hostDir: args.askpass.hostDir, containerDir: args.askpass.containerDir },
-    }),
     image: args.image,
     resourceLimits: args.resourceLimits,
     expiresAt: new Date(Date.now() + args.taskTtlMs),

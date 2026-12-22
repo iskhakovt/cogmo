@@ -87,7 +87,9 @@ export interface PublishStagedParams {
 
 export type PublishStagedResult =
   | ({ kind: "pushed" } & PublishedCommit)
-  | { kind: "branch_conflict" | "auth_failed" | "failed"; output: string }
+  | { kind: "branch_conflict"; output: string }
+  | { kind: "auth_failed"; output: string }
+  | { kind: "failed"; output: string }
   | Aborted;
 
 type Failed = Extract<PublishStagedResult, { output: string }>;

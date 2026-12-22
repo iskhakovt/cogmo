@@ -99,6 +99,26 @@ describe("releaseVerifySandbox", () => {
     expect(existsSync(join(askpassBaseDir, taskId))).toBe(false);
   });
 
+  it("removes the scratch directory once the containers' removal is confirmed, else keeps it", async () => {
+    const worktreePath = join(askpassBaseDir, "wt");
+    const taskId = await insertCodingTaskAt(tx, store, "pending_verify", {
+      ...ASSIGNMENT,
+      worktreePath,
+    });
+    await tx((trx) =>
+      store.transitionTaskStatus(trx, taskId, "pending_verify", "verifying", { claim: TOKEN }),
+    );
+    const d = deps();
+    mkdirSync(`${worktreePath}.verify`);
+
+    vi.mocked(d.fake.sandbox.deleteByTaskId).mockRejectedValueOnce(new Error("daemon refused"));
+    expectOk(await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }, LIVE));
+    expect(existsSync(`${worktreePath}.verify`)).toBe(true);
+
+    expectOk(await releaseVerifySandbox(d.deps, { taskId, token: TOKEN }, LIVE));
+    expect(existsSync(`${worktreePath}.verify`)).toBe(false);
+  });
+
   it("removes nothing of a task the run no longer holds", async () => {
     const taskId = await refusedTask();
     const d = deps();

@@ -169,7 +169,8 @@ beforeAll(async () => {
       return { ok: true, value: "completed" };
     },
     runVerify: async () => ({ ok: true, value: "passed" }),
-    commitAndPush: async () => ({ ok: true, value: { branchSha: BRANCH_SHA } }),
+    stageTree: async () => ({ ok: true, value: { sha: BRANCH_SHA } }),
+    publishTree: async () => ({ ok: true, value: { branchSha: BRANCH_SHA } }),
     releaseVerifySandbox: async () => ({ ok: true, value: "released" }),
     runPresubmit: async ({ taskId, token, fixPass }) => {
       if (decision === "hand_back") {

@@ -1,18 +1,15 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { err, ok, type Result } from "neverthrow";
+import { err } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  type ExecExit,
-  type ExecFailure,
   type ExecOptions,
   type ExecStreamingHandle,
   execFailureError,
   type SandboxSession,
-  unwrapExit,
 } from "../../sandbox/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import {
@@ -20,6 +17,7 @@ import {
   lifecycleExec,
   SETTLED_EXEC_FAILURES,
 } from "../../test/coding-fixtures.js";
+import { hostSession } from "../../test/host-session.js";
 import { runCommitAndPush, runWipCommit, runWipPush } from "./commit-push.js";
 
 interface FakeExecResult {
@@ -606,41 +604,6 @@ describe("runCommitAndPush under an abort signal", () => {
   });
 });
 
-/**
- * A container stand-in that runs each exec on the host, with `/workspace`
- * mapped to `root` in the working directory and the argv: real git against a
- * real clone, for the salvage's argv.
- */
-function hostSession(root: string): Pick<SandboxSession, "execStreaming"> {
-  return {
-    execStreaming: async (cmd, opts) => {
-      const [file, ...args] = cmd;
-      if (file === undefined) throw new Error("empty argv");
-      const child = spawn(
-        file,
-        args.map((a) => (a === "/workspace" ? root : a)),
-        {
-          cwd: opts?.workingDir === "/workspace" ? root : opts?.workingDir,
-          env: { ...process.env, ...opts?.env },
-        },
-      );
-      const exited = new Promise<Result<ExecExit, ExecFailure>>((resolve) => {
-        child.on("error", (error) => resolve(err({ kind: "transport_failed", error })));
-        child.on("close", (code) => resolve(ok({ exitCode: code ?? 1 })));
-      });
-      return {
-        stdout: child.stdout,
-        stderr: child.stderr,
-        exited,
-        wait: () => exited.then(unwrapExit),
-        dispose: async () => {
-          child.kill();
-        },
-      };
-    },
-  };
-}
-
 describe("the WIP salvage against a real clone", () => {
   const execFileP = promisify(execFile);
   const branch = "cogmo/abc12345";
@@ -684,7 +647,7 @@ describe("the WIP salvage against a real clone", () => {
 
   function commit(publishedTreeSha: string | null = null) {
     return runWipCommit({
-      container: hostSession(clone),
+      container: hostSession({ "/workspace": clone }),
       worktreeDir: "/workspace",
       taskId,
       publishedTreeSha,
@@ -693,7 +656,7 @@ describe("the WIP salvage against a real clone", () => {
 
   function push(sha: string) {
     return runWipPush({
-      container: hostSession(clone),
+      container: hostSession({ "/workspace": clone }),
       worktreeDir: "/workspace",
       scratchGitDir: join(dir, "scratch.git"),
       remoteUrl: bare,
@@ -742,6 +705,17 @@ describe("the WIP salvage against a real clone", () => {
     await execFileP("git", ["-C", clone, "push", "origin", branch]);
 
     expect(await commit()).toEqual({ kind: "clean" });
+  });
+
+  it("reports a tree equal to the published commit's as clean, whatever HEAD's history", async () => {
+    writeFileSync(join(clone, "done.ts"), "// published\n");
+    assertKind(await commit(), "needs_push");
+    const { stdout } = await execFileP("git", ["-C", clone, "rev-parse", "HEAD^{tree}"]);
+    const published = stdout.trim();
+
+    expect(await commit(published)).toEqual({ kind: "clean" });
+    writeFileSync(join(clone, "after.ts"), "// not published\n");
+    assertKind(await commit(published), "needs_push");
   });
 
   it("reports a never-pushed branch cut from a pushed tip as clean", async () => {
@@ -821,7 +795,7 @@ describe("the WIP salvage against a real clone", () => {
 
   it("reports the failing stage when the push is refused", async () => {
     const result = await runWipPush({
-      container: hostSession(clone),
+      container: hostSession({ "/workspace": clone }),
       worktreeDir: "/workspace",
       scratchGitDir: join(dir, "scratch.git"),
       remoteUrl: join(dir, "missing.git"),
@@ -974,7 +948,7 @@ describe("runWipPush", () => {
     expect(fetch.args).toEqual(
       expect.arrayContaining([
         "--no-recurse-submodules",
-        "--upload-pack=env GIT_NO_LAZY_FETCH=1 git -c protocol.allow=never -c protocol.ext.allow=never -c protocol.fd.allow=never -c protocol.file.allow=never -c protocol.git.allow=never -c protocol.http.allow=never -c protocol.https.allow=never -c protocol.ssh.allow=never -c protocol.ftp.allow=never -c protocol.ftps.allow=never upload-pack",
+        "--upload-pack=env GIT_NO_LAZY_FETCH=1 git -c protocol.allow=never -c protocol.ext.allow=never -c protocol.fd.allow=never -c protocol.file.allow=never -c protocol.git.allow=never -c protocol.http.allow=never -c protocol.https.allow=never -c protocol.ssh.allow=never -c protocol.ftp.allow=never -c protocol.ftps.allow=never -c uploadpack.allowAnySHA1InWant=true upload-pack",
       ]),
     );
   });
