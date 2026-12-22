@@ -138,7 +138,7 @@ describe("reconcileSchedules", () => {
         list,
       } as unknown as FlowScheduleClient,
       taskQueue: flow.taskQueue,
-      registry: createRegistry([cronAlone("0 0 2 1 *", false)]),
+      registry: createRegistry([]),
     });
     expect(summary).toEqual({ created: [], updated: [], deleted: [] });
   });

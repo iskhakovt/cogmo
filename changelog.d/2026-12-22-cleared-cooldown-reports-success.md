@@ -1,1 +1,1 @@
-`/repair`, a profile switch and a model switch no longer fail when the telemetry event for the cooldown they cleared can't be sent: the clear had already committed. The failed send is logged. Boot no longer fails when a Temporal Schedule it is deleting is already gone.
+`/repair`, a profile switch and a model switch succeed once the cooldown they clear is committed: a telemetry event that can't be sent is logged. Boot passes over a Temporal Schedule that is already gone when it deletes it.
