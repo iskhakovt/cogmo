@@ -12,6 +12,7 @@ bridge. `TestSupervisorProtocol` pins the frames, failure reporting and
 teardown around that.
 """
 
+import io
 import json
 import math
 import os
@@ -19,15 +20,18 @@ import queue
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cogmo_skills_runtime import supervisor
 
 from .egress_upstream import Upstream, free_port
 
@@ -701,6 +705,72 @@ class TestTaskUser:
         assert run.returncode == 1
         assert run.stdout == ""
         assert "refusing to serve tasks in this session" in run.stderr
+
+    @pytest.mark.parametrize(
+        ("change", "gap"),
+        [
+            ({}, None),
+            ({"uid": 1000}, "it does not run as container root"),
+            ({"root_flags": 0}, "its root filesystem is writable"),
+            ({"unmounted": "/var/tmp"}, "/var/tmp is not a mount of its own"),
+            ({"owner": 1000}, "/tmp is not container root's with mode 1777"),
+            ({"mode": 0o777}, "/tmp is not container root's with mode 1777"),
+            ({"drops": False}, "it cannot run a process as uid 1000"),
+        ],
+    )
+    def test_serves_only_in_a_session_laid_out_for_the_wipe(
+        self, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], gap: str | None
+    ) -> None:
+        session = {
+            "uid": 0,
+            "root_flags": os.ST_RDONLY,
+            "unmounted": None,
+            "owner": 0,
+            "mode": 0o1777,
+            "drops": True,
+        } | change
+        status = SimpleNamespace(st_uid=session["owner"], st_mode=stat.S_IFDIR | session["mode"])
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "geteuid", lambda: session["uid"])
+            patch.setattr(os, "statvfs", lambda _path: SimpleNamespace(f_flag=session["root_flags"]))
+            patch.setattr(os.path, "ismount", lambda path: path != session["unmounted"])
+            patch.setattr(os, "stat", lambda _path: status)
+            patch.setattr(supervisor, "_run_as_task_user", lambda _body, _deadline_s: session["drops"])
+            found = supervisor._isolation_gap()
+        assert found == gap
+
+    @pytest.mark.parametrize(
+        ("left", "refused"),
+        [
+            ({}, False),
+            ({"CapInh": "20"}, True),
+            ({"CapPrm": "20"}, True),
+            ({"CapEff": "20"}, True),
+            ({"CapAmb": "20"}, True),
+            ({"groups": [0]}, True),
+            ({"uids": (1000, 1000, 0)}, True),
+            ({"gids": (1000, 1000, 0)}, True),
+        ],
+    )
+    def test_a_drop_that_leaves_a_privilege_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, left: dict[str, Any], refused: bool
+    ) -> None:
+        caps = {name: left.get(name, "0") for name in ("CapInh", "CapPrm", "CapEff", "CapAmb")}
+        status = "".join(f"{name}:\t{value}\n" for name, value in caps.items())
+        monkeypatch.setenv("HOME", "/before")
+        with monkeypatch.context() as patch:
+            for call in ("setgroups", "setresgid", "setresuid"):
+                patch.setattr(os, call, lambda *_ids: None)
+            patch.setattr(os, "getgroups", lambda: left.get("groups", []))
+            patch.setattr(os, "getresuid", lambda: left.get("uids", (1000,) * 3))
+            patch.setattr(os, "getresgid", lambda: left.get("gids", (1000,) * 3))
+            patch.setattr(supervisor, "open", lambda _path: io.StringIO(status), raising=False)
+            if refused:
+                with pytest.raises(RuntimeError, match="left privileges behind"):
+                    supervisor._become_task_user()
+            else:
+                supervisor._become_task_user()
+        assert os.environ["HOME"] == ("/before" if refused else "/home/cogmo")
 
 
 class TestSupervisorProtocol:

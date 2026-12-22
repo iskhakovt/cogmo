@@ -40,7 +40,7 @@ Architecture (see design/skills.md "Warm pool"):
   - The supervisor and relay are also non-dumpable (`PR_SET_DUMPABLE` 0).
     Task processes start a new session (so `kill(0, …)` stays inside the
     task) with `PR_SET_NO_NEW_PRIVS`.
-    Their stderr is the supervisor's: a write-only log pipe the host never
+    A task process's stderr is the supervisor's: a write-only log pipe the host never
     parses for frames.
   - Where the session's egress socket is mounted, the supervisor forks the
     egress bridge (`bridge.py`) before the first relay, and the sweep spares

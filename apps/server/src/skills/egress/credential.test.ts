@@ -232,8 +232,7 @@ describe("egressMask, on text", () => {
               if (at >= open * width + Math.max(1, width - 1))
                 expect(kept).toMatch(/^saw \[egress credential\]/);
               // What comes before the MAC is no secret, and other text can end in it.
-              // The character it begins in may be the same for every MAC.
-              if (at <= (open - 1) * width) expect(kept).toBe(`saw ${start}${mark}`);
+              if (at <= open * width) expect(kept).toBe(`saw ${start}${mark}`);
             }
             // Short of 16 characters of the form, and its padding, it is left.
             if (form.length - at >= 18 * width) {

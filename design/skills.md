@@ -290,7 +290,7 @@ Skills are written by the agent and reviewed by agents, and any of them may carr
 |-|-|-|
 | The wipe fails, or leaves an entry | the worker discarded | the supervisor exits before `task_exited`, so no later task runs on the worker |
 | The supervisor dies mid-wipe | the worker discarded | the channel closes before `task_exited` |
-| A task leaves a tree nested past the interpreter's recursion limit, or more files than 2 s removes | the worker discarded | as a failed wipe; the task keeps its result |
+| A task leaves a tree nested past the interpreter's recursion limit, or more files than 2 s removes | the worker discarded | as a failed wipe; the task keeps its result. Counting what is left has no limit of its own: the host's bound on the supervisor ends it |
 | A task fills a tmpfs | its own writes fail with `ENOSPC` | each mount is sized within the container's memory limit, and the wipe empties it before the next task |
 | An image without the wipe | no worker starts on it | the handshake refuses its protocol version |
 | A task process cannot be dropped to the task uid | no worker starts, or the worker is discarded before any skill code runs | the supervisor tries a drop before `supervisor_ready`, so a session that can't fails the handshake and a waiting run ends as `runtime_unavailable`. For a later failure the relay, which forks the task process ahead of the next `task_invoke`, reads no task and the supervisor exits; a run sent in that instant ends as `result_lost`, though no skill code ran |
