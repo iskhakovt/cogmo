@@ -32,8 +32,8 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
 - **No I/O, in `catch` and `finally` too:** every read and write is an
   activity. So is anything expensive, billable or non-deterministic, an LLM
   call above all. An activity's body may stream to a channel or post a banner:
-  replay reuses its recorded result, but an attempt that didn't finish is paid
-  for again, so bound its attempts. Cleanup runs as activities inside
+  replay reuses its recorded result, but an attempt that died before it stored
+  one is paid for again, so bound its attempts. Cleanup runs as activities inside
   `CancellationScope.nonCancellable`, so a cancelled workflow still releases
   what it holds. Log through the SDK's `log`.
 - **A counter counts once.** Workflow code has no metrics, so they are recorded
@@ -54,8 +54,8 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   idempotent by itself is a keyed insert ([store-pattern.md](store-pattern.md)
   → Keyed inserts). An effect no key can dedup takes one attempt, and the
   workflow settles the unknown outcome when it is lost: `completeIteration`
-  records a lost `once` call as `unknown`, and a coding run fails the task it
-  still owns, keeping a worktree it can't prove is free.
+  records a `once` call whose row is still `started` as `unknown`, and a coding
+  run fails the task it still owns, keeping a worktree it can't prove is free.
 - **Ids in, verdicts out, no secrets.** Arguments and results are stored in
   history in the clear, each payload under the server's 2 MB limit. Content
   and credentials stay in Postgres, object storage and the secrets store; the
