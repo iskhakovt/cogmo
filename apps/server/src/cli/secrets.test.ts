@@ -1,0 +1,92 @@
+import { describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { SecretsStore } from "../secrets/store/index.js";
+import { captureIo, fakeRunInTx } from "../test/factories.js";
+import { type LoadDeps, runCli } from "./run.js";
+import { type SecretsCliDeps, secretsCli } from "./secrets.js";
+
+const VALUE = "sk-new-value";
+
+function setup(value: string | null) {
+  const secretsStore = mock<SecretsStore>();
+  secretsStore.getSecretMeta.mockImplementation(async (_tx, name) =>
+    name === "tavily_api_key"
+      ? { id: "s1", name, description: null, validatedAt: null }
+      : undefined,
+  );
+  secretsStore.listSecrets.mockResolvedValue([
+    { id: "s1", name: "tavily_api_key", description: null, validatedAt: null },
+  ]);
+  const loadDeps = vi.fn<LoadDeps<SecretsCliDeps>>(async () => ({
+    runInTx: fakeRunInTx,
+    secretsStore,
+    readValue: async () => value,
+  }));
+  const { io, out, err } = captureIo();
+  return {
+    run: (argv: readonly string[]) => runCli(secretsCli(io, loadDeps), argv, io),
+    secretsStore,
+    loadDeps,
+    out,
+    err,
+  };
+}
+
+describe("secretsCli set", () => {
+  it("replaces the secret and says to restart serve, never showing the value (exit 0)", async () => {
+    const { run, secretsStore, out, err } = setup(VALUE);
+
+    expect(await run(["set", "tavily_api_key"])).toBe(0);
+
+    expect(secretsStore.putSecret).toHaveBeenCalledWith(expect.anything(), {
+      name: "tavily_api_key",
+      plaintext: VALUE,
+    });
+    expect(out.join("\n")).toContain('Replaced the secret "tavily_api_key".');
+    expect(out.join("\n")).toContain("Restart `cogmo serve`");
+    expect([...out, ...err].join("\n")).not.toContain(VALUE);
+  });
+
+  it.each([
+    ["tavily", VALUE, /No secret named "tavily" is stored[\s\S]*Stored: tavily_api_key/],
+    ["egress-ca/1", VALUE, /cogmo skills rotate-egress-ca/],
+    ["github_identity:default", VALUE, /cogmo setup/],
+    ["tavily_api_key", "", /The value is empty\. Nothing changed\./],
+    ["tavily_api_key", null, /Cancelled\. Nothing changed\./],
+  ])("reports a refusal of %s given %j, writing nothing (exit 1)", async (name, value, message) => {
+    const { run, secretsStore, out, err } = setup(value);
+
+    expect(await run(["set", name])).toBe(1);
+
+    expect(err.join("\n")).toMatch(message);
+    expect(err.join("\n")).not.toContain(VALUE);
+    expect(out).toEqual([]);
+    expect(secretsStore.putSecret).not.toHaveBeenCalled();
+  });
+
+  it("refuses a value given as an argument without repeating it (exit 2)", async () => {
+    const { run, loadDeps, out, err } = setup(VALUE);
+
+    expect(await run(["set", "tavily_api_key", VALUE])).toBe(2);
+
+    expect(err.join("\n")).toContain("the value is never an argument");
+    expect([...out, ...err].join("\n")).not.toContain(VALUE);
+    expect(loadDeps).not.toHaveBeenCalled();
+  });
+
+  it.each([[["--help"]], [["set", "--help"]]])(
+    "prints help for %j, loading nothing",
+    async (argv) => {
+      const { run, loadDeps, out } = setup(VALUE);
+      expect(await run(argv)).toBe(0);
+      expect(out.join("\n")).toContain("secrets");
+      expect(loadDeps).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requires a name (exit 2)", async () => {
+    const { run, err } = setup(VALUE);
+    expect(await run(["set"])).toBe(2);
+    expect(err.join("\n")).toContain("No value provided for name");
+  });
+});

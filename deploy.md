@@ -447,6 +447,7 @@ The image entrypoint dispatches based on the first arg:
 | `gen-key` | Print a fresh `COGMO_MASTER_KEY` to stdout. |
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
+| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`. See [Replacing a secret](#replacing-a-secret). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
@@ -460,6 +461,21 @@ The image entrypoint dispatches based on the first arg:
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
 
 `serve` logs to stdout. Every other command logs to stderr, so its stdout carries only its output.
+
+### Replacing a secret
+
+`cogmo secrets set <name>` replaces the value of a secret that is already stored, and leaves everything that uses it as it is: a provider keeps its models, and Telegram its chats. It asks for the value on a terminal, showing nothing of it, and otherwise reads it from standard input, never from an argument:
+
+```bash
+docker exec -it cogmo cogmo secrets set llm_provider:anthropic
+docker exec -i cogmo cogmo secrets set telegram_bot_token < token.txt
+```
+
+An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
+
+**Restart `serve` afterwards.** It keeps the old value of a model, image, web search, MCP or channel key until then. The Claude Code token, voice keys and the secrets skills read apply from their next use.
+
+A GitHub identity (`github_identity:<name>`) is replaced with `cogmo setup`, and the skills egress proxy's CA (`egress-ca/<n>`) with `cogmo skills rotate-egress-ca`. If a skill or an MCP server reads a provider's key under its old name, `<provider>_api_key`, replace that one too.
 
 ## Web UI
 
@@ -627,7 +643,7 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 4. Change the settings, keeping a copy of the previous release's for going back. Set `TEMPORAL_ADDRESS` and whichever other [Temporal variables](#temporal-connection) your setup needs. Unset `DEBOUNCE_RESUME_POLICY`, and set `SANDBOX_RUNTIME` to `runc` if it is `sysbox`: the major refuses to start on either. If you pin `COGMO_SKILLS_IMAGE`, set it to the image of the same release as Cogmo, whether or not the skills egress proxy is on: container-tier workers refuse one that speaks another supervisor protocol. Then start its `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't carry over](#pipeline-runs-the-major-cant-carry-over).
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis, and remove every `INNGEST_*` setting with its key files. Keep them until this step: going back needs them. The major ignores any left behind and names them in a warning at boot.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
-7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo provider remove` and `add` (or `cogmo image-provider remove` and `add`), then add its models again: removing it deletes them.
+7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo secrets set llm_provider:<name>` or `cogmo secrets set image_provider:<name>`, then restart `serve`.
 8. Check saved prompts. A scheduled task's turn and a pipeline stage can no longer call `schedule_task`, `remove_task`, `delegate_coding`, `core_memory_update`, `register_skill`, `define_pipeline`, `activate_pipeline` or `start_pipeline` ([design](design/agents.md#turn-authority-confirmed)). The turn still runs and replies; the reply may say what was refused. Ask for the same thing in chat instead. Until pipelines have cron triggers, a pipeline can't run on a schedule. This lists the past turns that called one of these tools, newest first, each with the start of its prompt:
 
    ```sql
@@ -720,9 +736,9 @@ Expect some repeats: an answer or pipeline stage that was in progress starts aga
 4. If a release before the Temporal major made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
 5. Before starting `serve`, repeat every revocation, key change and switch-off made since the backup:
    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
-   - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL WHERE approved_by IN (SELECT i.id FROM user_identities i JOIN channels c ON c.id = i.channel_id WHERE c.type = 'telegram');`.
-   - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
-   - **GitHub, Claude Code, fal, voice and search keys:** `cogmo setup`.
+   - **Provider, fal, voice, search and Claude Code keys, and Telegram's bot token:** `cogmo secrets set <name>` for each ([Replacing a secret](#replacing-a-secret)).
+   - **Telegram's allowed users:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL WHERE approved_by IN (SELECT i.id FROM user_identities i JOIN channels c ON c.id = i.channel_id WHERE c.type = 'telegram');`.
+   - **GitHub's token:** `cogmo setup`.
    - **The egress proxy's CA:** `cogmo skills rotate-egress-ca`.
    - **Skills:** `cogmo skills list` shows which are enabled; `cogmo skills deregister <name>` switches one off.
    - **MCP servers:** `UPDATE mcp_servers SET enabled = false WHERE name = '<name>';`.

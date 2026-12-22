@@ -1,6 +1,6 @@
 /**
- * Names of the `secrets` rows that hold provider and web-tool keys
- * (design/infrastructure.md → Secret names). A provider's row carries its kind
+ * Names of the `secrets` rows that hold provider and web-tool keys and the
+ * egress proxy's CA (design/infrastructure.md → Secret names). A provider's row carries its kind
  * as a prefix, so no provider name an operator picks can reach another row.
  */
 
@@ -24,4 +24,13 @@ export function imageProviderSecretName(provider: { name: string; type: string }
   return provider.type === "fal" && provider.name === "fal"
     ? FAL_SECRET
     : `image_provider:${provider.name}`;
+}
+
+/** The secret of an egress CA generation, which is the proxy's own and never a skill's. */
+export function egressCaSecretName(generation: number): string {
+  return `egress-ca/${generation}`;
+}
+
+export function isEgressCaSecret(name: string): boolean {
+  return /^egress-ca\/\d+$/.test(name);
 }

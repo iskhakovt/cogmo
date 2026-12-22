@@ -65,6 +65,15 @@ Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention)
 | `tavily_api_key` | Setup | By name at boot |
 | `openrouter_api_key`, other `<name>_api_key` | Nothing. Rows from before migration 0121 stay | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
 
+### Replacing a secret `[confirmed]`
+
+`cogmo secrets set <name>` (`src/secrets/replace-secret.ts`) writes a new value over a stored row through `putSecret`, which keeps the row's id, so a provider, voice config or channel that points at it needs no change, and clears `validated_at`.
+
+- **The value** comes from standard input or a prompt that shows nothing, never from an argument or an environment variable. It is neither printed nor logged, nor checked with its provider. A blank one is refused.
+- **An unknown name is refused**, with the names stored: a mistyped one would leave a row nothing reads and the old key in use. The write never creates a row.
+- **Two kinds are refused:** `github_identity:<name>`, a JSON bundle setup builds, and `egress-ca/<n>`, which only a rotation may replace, since a running proxy signs with it.
+- **A running `serve` isn't told.** LLM providers are kept for the life of the process, image providers, tool keys and channel tokens are read at boot, and an MCP server's when it connects. The Claude Code token, voice keys and `ctx.secrets.get` read the row at each use. The command says to restart.
+
 ### Encryption scheme
 
 AES-256-GCM via `@noble/ciphers`, HKDF-SHA256 key derivation via `@noble/hashes`.
