@@ -13,14 +13,14 @@
 
 ## Local Development `[confirmed]`
 
-Testcontainers via `scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), RustFS, Temporal and Hindsight as reusable containers, applies migrations, then spawns the app with injected env vars. No Docker Compose files needed. Temporal is the CLI's dev server with the `cogmo` namespace; it keeps its state in memory, so recreating its container drops every workflow.
+Testcontainers via `scripts/dev-infra.ts` — starts PostgreSQL (with pgvector), RustFS, Temporal and Hindsight as reusable containers, applies migrations, then spawns the backend and the web UI's dev server with injected env vars. No Docker Compose files needed. Temporal is the CLI's dev server with the `cogmo` namespace; it keeps its state in memory, so recreating its container drops every workflow.
 
 ```bash
-pnpm dev:infra          # start infra + app
-pnpm dev:infra --only   # start infra only (prints env vars)
+pnpm dev         # start infra, the backend and the web UI
+pnpm dev:infra   # start infra only (prints env vars)
 ```
 
-Containers survive across restarts (`withReuse()`). `Ctrl+C` stops the app; containers keep running. Use `docker stop` to kill them.
+Containers survive across restarts (`withReuse()`). `Ctrl+C` stops the backend and web UI; containers keep running. Use `docker stop` to kill them.
 
 From source, the worker bundles the workflow code at boot (`productionWorkflowBundle` in `src/temporal/worker.ts`). The build writes the bundle to `dist/workflow-bundle.js` beside the server bundle, and the image's worker reads that, so the image ships neither webpack nor SWC (`scripts/prune-deploy.ts`).
 
@@ -136,7 +136,7 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 - Master-key presence (`COGMO_MASTER_KEY` check)
 - User + profile load
 - Dependency probes — they fail loudly at deploy time and, against healthy dependencies, finish in well under a second.
-  - **Where they run.** `checkUuidv7`, `checkS3KeyPair` and the Hindsight client-version check in `bootstrapCore`; `checkS3Bucket`, `checkHindsightAuth`, `checkHindsightVersion` and `checkTemporal` concurrently from `verifyDependencies` in `bootstrap` (`cogmo serve`, integration harness). `checkTemporal` opens the connection boot then keeps, and a missing namespace is a deterministic verdict. `migrate-memories` and `backfill` run the two Hindsight checks too, and `model refresh` runs `checkTemporal` before it publishes an event a function concerns, and connects to nothing otherwise; other one-shot CLIs run none.
+  - **Where they run.** `checkUuidv7`, `checkS3KeyPair` and the Hindsight client-version check in `bootstrapCore`; `checkS3Bucket`, `checkHindsightAuth`, `checkHindsightVersion` and `checkTemporal` concurrently from `verifyDependencies` in `bootstrap` (`cogmo serve`, integration harness). `checkTemporal` opens the connection boot then keeps, and a missing namespace is a deterministic verdict. `migrate-memories` and `backfill` run the two Hindsight checks too, and `model refresh`, `turn resume` and `turn abandon` run `checkTemporal` before they send anything, and connect to nothing when they have nothing to send; other one-shot CLIs run none.
   - **Policy.** A deterministic verdict (rejected key, unkeyed server, version out of range, missing or wrong-region bucket, half-set S3 key pair) fails at once. Anything else is retried with backoff for up to `BOOT_PROBE_DEADLINE_MS` (60 s) per check, each attempt capped at `BOOT_PROBE_ATTEMPT_TIMEOUT_MS` (5 s), then boot fails closed with the last reason. The first failure cancels the other checks. Classification and retry mechanics: `src/boot/checks.ts`.
 - Channel adapter startup (`startChannels`) — without channels open we can't receive anything
 - The Temporal worker (`startTemporalWorker` in `src/boot/temporal.ts`): Schedules reconciled with the registry, then the worker started. `serve` starts it after `bootstrap` returns, so after the stores, the persisted model catalog and the channel adapters, and before the web UI and the connector server. A worker that fails later ends `serve`.
@@ -152,14 +152,14 @@ Keys don't close every route — see `deploy.md` → Securing internal services.
 
 ## Shutdown `[confirmed]`
 
-`runServe` (`src/boot/serve.ts`) owns `SIGTERM` and `SIGINT` from its first line. It runs until a signal arrives or the Temporal worker ends, then tears down; a signal while it is still starting does the same. There is no drain ahead of the teardown: an activity cut short is retried, and a workflow resumes from its history. A second signal ends the process by its default action.
+`runServe` (`src/boot/serve.ts`) owns `SIGTERM` and `SIGINT` from its first line. It runs until a signal arrives or the Temporal worker ends, then tears down; a signal while it is still starting does the same. There is no drain ahead of the teardown: a workflow resumes from its history, and an activity cut short is retried while it has attempts left. A second signal ends the process by its default action.
 
 The teardown runs in this order (`src/boot/shutdown.ts`), each step finishing before the next starts:
 
 1. **Owed-event relay.** Waits up to 3 s for the pass in flight and abandons a publish still running then, whose rows stay pending for the next process ([owed-events.md → Relay](owed-events.md#relay-confirmed)). First, so no pass starts a publish once the Temporal connection closes.
 2. **Web server and Temporal worker**, concurrently, so no request or activity reaches a stopped dependency.
    - **Web server** (`close(drainMs)` in `src/web/server.ts`). End every chat stream cleanly: the browser reconnects to the next process either way, and a clean end avoids a network error. Then `close()`, which refuses new connections, while idle keep-alive connections are closed every 50 ms as their requests finish. A request still in flight after 3 s has its connection closed (`closeAllConnections()`, called after `close()` as Node's docs recommend). Last, wait for the session closes the ended streams started.
-   - **Temporal worker.** Stops polling, gives activities in flight 5 s (`shutdownGraceTime`), then cancels what is left and waits for the worker to stop. A workflow it was running resumes on the next process from its history; an activity attempt it cut short is retried under the activity's retry policy.
+   - **Temporal worker.** Stops polling, gives activities in flight 5 s (`shutdownGraceTime`), then cancels what is left and waits for the worker to stop. A workflow it was running resumes on the next process from its history; an activity attempt it cut short is retried if the activity has attempts left, and fails to its workflow otherwise.
 3. **Liveness** tick, so a tick while the adapters stop can't log their `stopped` as a recovery.
 4. **Connector server** (`close()` in `src/connector/server.ts`). Ends every connector session with `UNAVAILABLE`, then closes the server and every HTTP/2 connection, destroying any whose streams are still open after 2 s. It runs after the worker's stop, so an activity that finished inside the stop grace has received its `FinishJob` ([connectors.md → Serving](connectors.md#wire-contract-confirmed)).
 5. **Channel adapters**, concurrently. Telegram confirms the update offset past every update it handled, so none is redelivered on restart.
@@ -186,11 +186,9 @@ A step that overruns or throws doesn't stop the next, and `serve` logs each step
 
 How the codecs are patched and confined: [transport/attachments.md](transport/attachments.md#security-confirmed) → Security.
 
-## Deployment `[proposed]`
+## Deployment `[confirmed]`
 
-Build TypeScript -> `dist/`. Deploy however suits the host — systemd service, Docker, etc. The app is a standard Node.js process with no special requirements beyond the services in [Runtime Requirements](#runtime-requirements-confirmed).
-
-Future: containerised deployment with Docker.
+Each release is one Docker image: the Node.js process and the built web UI. It needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
 
 ### Rolling back the epoch reason
 
@@ -214,7 +212,7 @@ Monitor RAM usage — avoid bloat, but don't prematurely optimise. Address when 
 
 ## Web UI (Optional) `[proposed]`
 
-Temporal's own UI (`temporalio/ui`) shows workflows, Schedules and failures. It has no authentication, so it stays on a private network. Cogmo doesn't need it.
+Temporal's own UI (`temporalio/ui`) shows workflows, Schedules and failures. It authenticates nobody unless its OAuth sign-in is on (`TEMPORAL_AUTH_ENABLED`), so without that it stays on a private network. Cogmo doesn't need it.
 
 ## Scaling Triggers `[proposed]`
 
