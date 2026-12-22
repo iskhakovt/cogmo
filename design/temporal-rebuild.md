@@ -127,6 +127,8 @@ The run and its finished stages stay, and only the current stage starts again:
 | **An `owed` reply delivery** | The reconciler, changed: an unknown owner of a row created before the current handover is lost with its Temporal, so the reply is sent, up to 50 a run, every 5 minutes. A later row's is left, as today. The scan reads only rows younger than the namespace's retention (720 h): an older reply stays in the transcript alone |
 | Boundary holds; skill runs; Observer fires; Schedules and cron ticks | `boundary-janitor`; `skill-runs-sweeper`; the next idle timer; the Schedules' reconcile at boot, and the tickers' due rows |
 
+**Skill drafts** `[proposed]`, with the draft lifecycle (todo.md → Skills autonomy S10). A tenth step, after the coding tasks', records `skills/draft.wake` for every non-terminal `skill_drafts` row under `skill-draft-wake-<draftId>:handover-<cutoverId>`. Each wake starts the draft's workflow, which reads its row and carries on; a repeat records the same ids. What each state resumes as is in [skills.md → Losing Temporal](skills.md#losing-temporal). A draft's register then runs from its row, so the registration lost below is a draftless task's alone.
+
 ## The command
 
 `cogmo temporal rebuild`, run while `serve` is stopped, once the new namespace exists. It takes no option, sends nothing, and checks in this order, from the second row under the bootstrap lock:

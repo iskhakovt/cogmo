@@ -980,7 +980,7 @@ Each activity is a use case with its deps bound at boot (`createSkillDraftActivi
 | `postDraftCard`, `remindDraftPark` | A channel action on each active session of the requester's conversation (the owner's when there is none), then `card.postedAt` or `reminders + 1`, guarded on `park_seq` | 1 min / — | 3 | The stamp; a crash between the post and the stamp posts twice |
 | `expireDraftPark`, `settleAuthoring`, `settleVerify`, `settleReview`, `settleApproval`, `parkDraft` | One transition | 30 s / — | 10 | Its guard: a repeat reads the row moved and returns `stale` |
 | `startDraftAttempt` | Admission and the attempt's inserts, or the park | 1 min / — | 10 | The task's key and the attempt row's unique key |
-| `verifyInstall`, `verifyCode` | A sandbox session each ([Verify phases](#verify-phases)) | 15 min / 1 min | 2 | The attempt's phase and generation |
+| `verifyInstall`, `verifyCode` | The verify-install and verify-code sandbox sessions ([Verify phases](#verify-phases)) | 15 min / 1 min | 2 | The attempt's phase and generation |
 | `reviewDraft` | One reviewer's session and its review row ([Review stage](#review-stage)) | 12 min / 1 min | 2 | The review row, first write winning; a repeat bills the session again |
 | `registerDraft` | Register, then the transition its result or the deploy at the tip names | 10 min / 1 min | 2 | Reads the deploy at the tip first |
 | `closeDraftPrs` | Closes each ended attempt's PR that is owed and stamps `pr_closed_at` | 2 min / — | 3 | The stamp; closing a closed PR is a no-op |

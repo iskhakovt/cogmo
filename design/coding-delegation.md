@@ -194,7 +194,7 @@ Wiring this into `DefaultPromptSource` is P2 — P1 prompts are hardcoded templa
 ```sql
 -- Enumerated types (Drizzle pgEnum in the store schema)
 CREATE TYPE coding_backend AS ENUM ('claude', 'codex');
-CREATE TYPE coding_trigger_source AS ENUM ('user', 'evolution', 'signal_pipeline');  -- [proposed] + 'skill_draft' (skills.md → Skill lifecycle)
+CREATE TYPE coding_trigger_source AS ENUM ('user', 'evolution', 'signal_pipeline');  -- [proposed] + 'skill_draft' (Draft tasks)
 -- Naming convention: `awaiting_X` = waiting on a human gate;
 -- `pending_X` = automatic transient (queued for the orchestrator, no human in the loop).
 CREATE TYPE coding_task_status AS ENUM (
@@ -1197,6 +1197,22 @@ An `unavailable` verdict judged nothing.
 - **Slice 3** adds two files. The first is `ADD VALUE 'pending_fix'`. The second holds the `presubmit_fix_passes` column, `chk_coding_tasks_fix_passes_bound`, `chk_coding_tasks_fix_owed`, the count in `chk_coding_tasks_queued_bare`, and `pending_fix` in the two gate CHECKs.
 
 That is 1.11k to 1.32k production lines. Tests run two to three times that: replay tests on both orchestrators, PGlite tests of the guards and CHECKs, a migration test, and a test that a tip the dry run passes registers. The skill-authoring e2e dry-runs the commit its task container pushes ([testing.md](testing.md#skill-authoring-integration-confirmed) → What runs and what replays). Slice 3 holds together, since a `pending_fix` with no claimant strands the task; `cogmo coding cancel` is the owner's way out, as for a task stuck at `pending_verify`. Nothing here is new infrastructure.
+
+## Draft tasks `[proposed]`
+
+A skill draft authors each attempt through a coding task of its own ([skills.md → The coding task](skills.md#the-coding-task)). The draft's workflow starts the task and reads its row until it is terminal, so the coding workflows, their events and their cancel stay as they are. What this module adds (todo.md → Skills autonomy S9, which designs each with its CHECKs and failure rows before building):
+
+| Addition | Why |
+|-|-|
+| `skill_draft` in `coding_trigger_source`, the draft's id in `trigger_ref` | The plan run clears its own gate ([Plan gate](#plan-gate-confirmed)); the re-arm and the rebuild treat the task as `evolution`'s |
+| Admission that takes the caller's transaction | The task, its owed `coding/task/start` and the draft's attempt row commit together, so neither exists without the other. A refusal is a value: the draft retries it every five minutes and parks after 24 h |
+| `baseRef` on the task | An attempt starts from the previous attempt's tip with local `main` merged in on the host and pushed with the task, in a fresh session seeded with the findings |
+| `closeTaskPr(taskId)`, idempotent | The draft closes the PR of an attempt it superseded |
+| The auto-register and the failure announcer skip a `skill_draft` task | The draft registers and reports its own attempts |
+
+Not added: draft ids in `coding/task/*` events, since the draft reads the row and a Cancel emits none; and a per-source quota, failure backoff or priority ([Admission & Rate Limiting](#admission--rate-limiting-proposed)), since a draft starts from a user turn and its rounds and attempts bound it.
+
+A draft's Abandon cancels its task through `cancelTaskIfActive` in the Abandon's transaction, and a task not terminal 8 h after its insert is cancelled the same way by the draft.
 
 ## Autonomy Gates `[proposed]`
 
