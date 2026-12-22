@@ -7,8 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { Database, Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import type { ChatStreamFrame, ContentFrame, StopReason } from "../../llm/types.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { seedSession } from "../../test/agent-store-fixtures.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
 import {

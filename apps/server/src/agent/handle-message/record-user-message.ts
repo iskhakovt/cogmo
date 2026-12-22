@@ -14,7 +14,7 @@ import {
   recordTurnUserMessage,
 } from "../turn/record-turn-user-message.js";
 import type { InboundRow, SubstitutedInbound } from "./inbound-batch.js";
-import { freezeLimits, limitsPolicy, resolveOrFail } from "./resolve-turn-model.js";
+import { freezeLimits, limitsPolicy } from "./resolve-turn-model.js";
 
 export interface RecordUserMessageDeps extends Omit<NormalizeArrivalDeps, "attachments"> {
   agentStore: Pick<AgentStore, "insertMessage" | "getTurn" | "setTurnUserMessage">;
@@ -97,22 +97,19 @@ export async function writeTurnUserRow(
 
 /**
  * The route the turn's attachments are capped to: the snapshot's model, as
- * `freeze-model-limits` will resolve it. A routing change between the two is
+ * `resolveTurnModel` will resolve it. A routing change between the two is
  * a concurrent operator action, and the cutoff absorbs any overrun.
  */
 async function arrivalRoute(
   resolveProvider: LlmProviderResolver,
   model: string,
 ): Promise<ArrivalRoute> {
-  const { provider, limits: rowLimits } = await resolveOrFail(resolveProvider, model);
+  const { provider, limits: rowLimits } = await resolveProvider(model);
   const limits = freezeLimits(model, provider, rowLimits);
   const { budget, attachmentBudget } = limitsPolicy(limits);
-  if (attachmentBudget === null) {
-    throw new Error("freezeLimits resolved no attachment limits");
-  }
   return {
     budget: attachmentBudget,
-    textDocumentBytes: limits.attachments?.textDocumentBytes,
+    textDocumentBytes: limits.attachments.textDocumentBytes,
     textDocumentTokens: Math.floor(budget / 4),
     countTokens: (text) =>
       provider.countTokens({ model, system: "", messages: [{ role: "user", content: text }] }),

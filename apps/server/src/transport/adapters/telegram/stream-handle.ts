@@ -90,9 +90,8 @@ export interface SettlingStreamHandle extends StreamHandle {
  * failed. `finish` and `abort` resolve with `done`.
  *
  * Generated images and documents go out mid-stream via `sendPhoto` /
- * `sendDocument`, once per path across the run: a push that repeats one — an
- * Inngest retry re-emitting it, on this handle or its replacement — sends
- * nothing.
+ * `sendDocument`, once per path across the run: a push that repeats one — a
+ * retry re-emitting it, on this handle or its replacement — sends nothing.
  */
 export class TelegramStreamHandle implements SettlingStreamHandle {
   readonly #bot: Bot;

@@ -1,7 +1,7 @@
 import { ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
-import { buildPipelineStageDueEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import { buildPipelineStageDueEvent } from "../../temporal/events.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import type { PipelineRunStore } from "../pipeline/store/index.js";

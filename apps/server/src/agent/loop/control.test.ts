@@ -100,12 +100,12 @@ describe("recordSent", () => {
       streamed: { text: "hi", toolUseIds: ["t1"] },
     });
     const diverging = recordSent(plain, {
-      head: { length: 3, digest: null },
+      head: { length: 3, digest: "later" },
       transformations: [{ type: "thinking_dropped", reason: "prefix_binding_mismatch", path: "p" }],
       emitted: { text: " there", toolUseIds: [] },
     });
     expect(diverging.diverged).toBe(true);
-    expect(diverging.sent).toEqual([HEAD, { length: 3, digest: null }]);
+    expect(diverging.sent).toEqual([HEAD, { length: 3, digest: "later" }]);
     expect(diverging.streamed.text).toBe("hi there");
     expect(start).toEqual(initialLoopControl());
   });

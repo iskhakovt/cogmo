@@ -99,8 +99,8 @@ describe("scheduleTask tool", () => {
       "schedule_task:inbound-42:deadbeefdeadbeef",
     );
 
-    // No context (CLI, wizard, loops outside Inngest): the service sees a
-    // one-argument call, so an unkeyed row is inserted as before.
+    // No context (CLI, wizard): the service sees a one-argument
+    // call, so an unkeyed row is inserted.
     await scheduleTask.handler(args, buildService({ create }));
     expect(create).toHaveBeenLastCalledWith(expect.anything());
   });

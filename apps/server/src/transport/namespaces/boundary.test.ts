@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
@@ -80,7 +80,7 @@ function boundaryWith(send: EventPublisher["send"]) {
     runInTx,
     transportStore,
     agentStore,
-    inngest: { send },
+    publisher: { send },
     owedEvents,
     relay,
     defaultProfileId: "profile-default",
@@ -109,7 +109,9 @@ describe("boundary.start", () => {
   });
 
   it("returns the committed hold when the announcement fails: the janitor resolves it", async () => {
-    const { boundary } = boundaryWith(vi.fn().mockRejectedValue(new Error("inngest unreachable")));
+    const { boundary } = boundaryWith(
+      vi.fn().mockRejectedValue(new Error("publisher unreachable")),
+    );
 
     await expect(boundary.start(START)).resolves.toEqual({ boundaryId: "b1" });
   });

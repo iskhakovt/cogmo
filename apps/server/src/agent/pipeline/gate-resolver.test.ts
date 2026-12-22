@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PipelineGateDecision } from "../../inngest/events.js";
+import type { PipelineGateDecision } from "../../temporal/events.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import { failedResolutionNotice, gateNotice, timeoutWaiterOf } from "./gate-resolver.js";
 import type { ResolveGateOutcome } from "./resolve-gate.js";

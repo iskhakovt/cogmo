@@ -4,7 +4,7 @@ import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 
 /**
  * Discriminated union of events a `CodingBackend` yields while a CLI runs.
- * The orchestrator translates these into Inngest events and Telegram
+ * The orchestrator translates these into events and Telegram
  * stream-handle calls; tests assert on them directly.
  *
  * Plan flows produce `session_started` → many `text_delta` → `plan_ready`

@@ -1,30 +1,23 @@
 /**
- * Orchestration on Temporal while Inngest runs beside it
- * (design/orchestration-temporal.md → Migration plan): the connection and its
- * boot check, the function registry and its dispatcher, the publisher every
- * module emits through, and the worker `cogmo serve` runs.
+ * Orchestration on Temporal (design/orchestration-temporal.md): the
+ * connection and its boot check, the function registry and its dispatcher, the
+ * publisher every module emits through, and the worker `cogmo serve` runs.
  */
 
 import { readFileSync } from "node:fs";
 import { turnAttemptKeys } from "../agent/handle-message/attempt-keys.js";
 import { env } from "../env.js";
-import type { EventPublisher } from "../inngest/durable.js";
-import { inngest } from "../inngest/index.js";
 import { logger } from "../logger.js";
 import { connectTemporal, type TemporalConnection } from "../temporal/client.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import {
   createRegistry,
   type FunctionRegistry,
   type RegisteredFunction,
 } from "../temporal/flow/define.js";
-import {
-  createDispatcher,
-  type Dispatcher,
-  FLOW_CAPS,
-  type FlowWorkflowClient,
-} from "../temporal/flow/dispatcher.js";
+import { createDispatcher, type Dispatcher, FLOW_CAPS } from "../temporal/flow/dispatcher.js";
 import { reconcileSchedules } from "../temporal/flow/schedules.js";
-import { createDualPublisher } from "../temporal/publisher.js";
+import { createPublisher } from "../temporal/publisher.js";
 import {
   describeTemporalTlsError,
   type TemporalTlsEnv,
@@ -48,7 +41,7 @@ export interface Orchestration {
   temporal: TemporalConnection;
   registry: FunctionRegistry;
   dispatcher: Dispatcher;
-  /** Inngest and the dispatcher behind one `send`: what every module emits through. */
+  /** What every module emits through. */
   publisher: EventPublisher;
 }
 
@@ -118,54 +111,8 @@ export function createOrchestration(
     temporal,
     registry,
     dispatcher,
-    publisher: createDualPublisher({ inngest, dispatcher }),
+    publisher: createPublisher({ dispatcher }),
   };
-}
-
-/** A client for a dispatcher asked only what it concerns: anything else is a bug. */
-const UNCONNECTED: FlowWorkflowClient = {
-  start: () => Promise.reject(new Error("the dispatcher is not connected to Temporal")),
-  signalWithStart: () => Promise.reject(new Error("the dispatcher is not connected to Temporal")),
-  getHandle: () => {
-    throw new Error("the dispatcher is not connected to Temporal");
-  },
-};
-
-/**
- * A one-shot command's publisher. It connects to Temporal, behind the boot
- * check, only for a batch a registered function concerns, and closes the
- * connection once `publish` settles; any other batch goes to Inngest alone.
- * Residual: `publish` must await every send it starts; one that rejects while a
- * sibling send is in flight closes the connection under that send.
- */
-export async function withPublisher(
-  functions: ReadonlyArray<RegisteredFunction>,
-  publish: (publisher: EventPublisher) => Promise<void>,
-): Promise<void> {
-  const registry = createRegistry(functions);
-  const { concerns } = createDispatcher({
-    client: UNCONNECTED,
-    taskQueue: env.TEMPORAL_TASK_QUEUE,
-    registry,
-    caps: FLOW_CAPS,
-  });
-  // The promise, not the connection, so overlapping sends share one connect.
-  const opened: { temporal: Promise<TemporalConnection> | null } = { temporal: null };
-  const publisher: EventPublisher = {
-    async send(events) {
-      const batch = Array.isArray(events) ? events : [events];
-      if (!batch.some((event) => concerns(event.name))) return inngest.send(events);
-      opened.temporal ??= connectOrchestration(temporalTarget(), independentProbeContext());
-      return createOrchestration(await opened.temporal, functions).publisher.send(events);
-    },
-  };
-  try {
-    await publish(publisher);
-  } finally {
-    // A failed connect has nothing to close; the send that awaited it rejected with why.
-    const temporal = await opened.temporal?.catch(() => null);
-    await temporal?.close();
-  }
 }
 
 /**
@@ -181,6 +128,19 @@ export async function withTemporalClient<T>(
   } finally {
     await temporal.close();
   }
+}
+
+/**
+ * A one-shot command's publisher over `functions`, on a connection that closes
+ * once `publish` settles: `publish` must await every send it starts.
+ */
+export async function withPublisher(
+  functions: ReadonlyArray<RegisteredFunction>,
+  publish: (publisher: EventPublisher) => Promise<void>,
+): Promise<void> {
+  await withTemporalClient((temporal) =>
+    publish(createOrchestration(temporal, functions).publisher),
+  );
 }
 
 /** The in-process worker, running. */

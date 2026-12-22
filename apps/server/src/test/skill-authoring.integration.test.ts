@@ -70,7 +70,6 @@ import {
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
 import { type BootstrapOptions, bootstrap } from "../index.js";
-import { buildInboundArrivedEvent } from "../inngest/events.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
 import { LocalDockerSandboxClient } from "../sandbox/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
@@ -81,6 +80,7 @@ import { withGitAskpass } from "../secrets/git-askpass.js";
 import { secrets } from "../secrets/store/schema.js";
 import { bootstrapSkillsRepo } from "../skills/repo.js";
 import { skillRuns, skills } from "../skills/store/schema.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { assertKind, expectDefined } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "./cassette-model.js";

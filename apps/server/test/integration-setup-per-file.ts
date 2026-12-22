@@ -6,8 +6,7 @@
 //
 // Each file gets its own database, llmock and skills repo: files sharing a
 // worker run one after another, so worker-scoped state would carry one file's
-// rows and recordings into the next. Inngest is per worker slot, since each
-// dev server is a container; each file registers under its own app id.
+// rows and recordings into the next.
 // Temporal is one server with a namespace per worker slot; each file polls
 // its own task queue. See
 // `.agents/rules/testing.md` → Integration Test Isolation.
@@ -18,14 +17,6 @@ import { basename, join } from "node:path";
 import { afterAll, afterEach, expect, inject, type RunnerTestSuite } from "vitest";
 import { cloneDatabase, seedDatabase } from "./integration-database.js";
 import { createMock, suiteCassette } from "./llmock-setup.js";
-
-const endpoint = inject("inngestWorkers")[Number(process.env.VITEST_POOL_ID) - 1];
-if (endpoint === undefined) {
-  throw new Error(`no Inngest server for worker slot ${process.env.VITEST_POOL_ID}`);
-}
-process.env.INNGEST_BASE_URL = endpoint.baseUrl;
-process.env.INNGEST_CONNECT_GATEWAY_URL = endpoint.gatewayUrl;
-process.env.INNGEST_APP_ID = `cogmo-test-${randomUUID()}`;
 
 const temporalNamespace = inject("temporalNamespaces")[Number(process.env.VITEST_POOL_ID) - 1];
 if (temporalNamespace === undefined) {

@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { ContentFrame } from "../../llm/types.js";
 import { logger } from "../../logger.js";
 import { testTranscript } from "../../test/factories.js";
+import type { TurnLoopResult } from "../../test/run-turn-loop.js";
 import { runLive, type ScriptStep, scriptRows } from "../../test/turn-ending.js";
-import type { AgentLoopResult } from "../loop.js";
 import type { TurnIterationWithResults } from "../store/turn-iterations.js";
 import { defineTool, ToolRegistry } from "../tools.js";
 import { replayTurnEnding, replyText, streamShowsKept } from "./replay-turn-ending.js";
@@ -63,7 +63,7 @@ async function live(script: ReadonlyArray<ScriptStep>, maxIterations?: number) {
 function expectEndingMatchesLive(
   rows: ReadonlyArray<TurnIterationWithResults>,
   tools: ToolRegistry,
-  result: AgentLoopResult,
+  result: TurnLoopResult,
 ) {
   const replayed = replayTurnEnding(rows, tools);
   expect(replayed.kept).toEqual(result.newMessages);

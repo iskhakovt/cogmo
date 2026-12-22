@@ -1,7 +1,7 @@
 import { match } from "ts-pattern";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { buildSkillsDeployOutcomeEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import { buildSkillsDeployOutcomeEvent } from "../../temporal/events.js";
 import { loggableError } from "../../util/loggable-error.js";
 import type { RegisterResult } from "./register-result.js";
 

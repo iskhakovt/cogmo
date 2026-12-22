@@ -1,11 +1,11 @@
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { ToolDefinition } from "../../llm/types.js";
 import type { MemoryProvider } from "../../memory/provider.js";
 import type { SkillRunner } from "../../skills/runner.js";
 import { createSkillsService } from "../../skills/skills-service.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
@@ -72,7 +72,7 @@ export async function buildChatTurnService(
   const skillsService = deps.skillRunner
     ? createSkillsService({
         runner: deps.skillRunner,
-        inngest: deps.publisher,
+        publisher: deps.publisher,
         conversationId,
         origin: { userId, profileId },
       })

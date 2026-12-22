@@ -30,7 +30,6 @@ import {
   type ScopedCoreMemoryBlock,
 } from "../agent/core-memory/scope.js";
 import { createDocumentTools } from "../agent/document-tools.js";
-import { type AgentLoopResult, runStreamingAgentLoop } from "../agent/loop.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import type { SectionedRule } from "../agent/rule-sections.js";
 import type { CoreMemoryBlock, Service } from "../agent/service.js";
@@ -49,9 +48,9 @@ import { sumUsage, ZERO_USAGE } from "../llm/usage.js";
 import { logger } from "../logger.js";
 import { DEFAULT_BASE_PROMPT } from "../setup/seed.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
-import { expectFinished } from "./assertions.js";
 import { type EvalFailure, type EvalMetric, summariseRates } from "./eval-checks.js";
-import { TEST_PREFIX_VIOLATION, testTranscript } from "./factories.js";
+import { testTranscript } from "./factories.js";
+import { runTurnLoop, type TurnLoopResult } from "./run-turn-loop.js";
 
 export type { EvalFailure, EvalMetric } from "./eval-checks.js";
 export { isFailure } from "./eval-checks.js";
@@ -245,7 +244,7 @@ export interface EvalTurn {
   systemPrompt: string;
   /** The user message as sent: led by its turn context, as production sends it. */
   userMessage: Message;
-  result: AgentLoopResult;
+  result: TurnLoopResult;
 }
 
 /** One turn: assemble the prompt from the current core memory and `rules`, then run the loop. */
@@ -282,7 +281,7 @@ export async function runEvalTurn(params: {
     }),
   );
 
-  const result = await runStreamingAgentLoop({
+  const result = await runTurnLoop({
     provider: params.provider,
     model: EVAL_MODEL,
     transcript: testTranscript({
@@ -294,13 +293,9 @@ export async function runEvalTurn(params: {
     tools,
     service: { memory: mock<Service["memory"]>(), files: mock<Service["files"]>(), coreMemory },
     maxTokens: resolveLimits(EVAL_MODEL).maxOutputTokens,
-    turnId: null,
-    onEvent: async () => {},
     cache: { key: params.cacheKey, retention: "short" },
-    site: "iteration",
-    prefixViolation: TEST_PREFIX_VIOLATION,
     turnLogger: logger,
-  }).then(expectFinished);
+  });
   return { systemPrompt, userMessage, result };
 }
 
@@ -333,7 +328,7 @@ export async function runEvalConversation(params: {
 }
 
 /** Every assistant text block of the turn, in order: what the user was shown. */
-export function shownText(result: AgentLoopResult): string {
+export function shownText(result: TurnLoopResult): string {
   return result.newMessages
     .filter((m) => m.role === "assistant")
     .flatMap((m) =>

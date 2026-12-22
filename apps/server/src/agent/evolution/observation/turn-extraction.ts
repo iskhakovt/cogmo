@@ -26,7 +26,7 @@ export type StoredMemory = z.infer<typeof StoredMemorySchema>;
 
 export const TurnExtractionSchema = z.object({
   phase: z.literal("memories"),
-  /** The run that extracted it: Inngest's run id, or a fresh uuid per `/reflect`. */
+  /** The run that extracted it: a workflow id, or a fresh uuid per `/reflect`. */
   runId: z.string().min(1),
   /** The profile the extraction ran under, whose class tags every fact. */
   profileId: z.string().uuid(),

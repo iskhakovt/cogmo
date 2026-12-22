@@ -32,7 +32,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock } from "vitest-mock-extended";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
-import { buildCodingTaskCliDoneEvent } from "../../inngest/events.js";
 import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type {
   ExecStreamingHandle,
@@ -48,6 +47,7 @@ import {
 } from "../../secrets/github.js";
 import { generateSshKeyPair } from "../../secrets/ssh-keygen.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { buildCodingTaskCliDoneEvent } from "../../temporal/events.js";
 import { FLOW_CAPS } from "../../temporal/flow/dispatcher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";

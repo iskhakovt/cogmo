@@ -40,7 +40,7 @@ export interface ContextManagerDeps {
   /** Maximum input tokens before rejection (contextWindow - maxOutputTokens - safetyBuffer). */
   budget: number;
   /**
-   * The most a view's canonical JSON may weigh, in bytes (`MAX_VIEW_BYTES`).
+   * The most a view's canonical JSON may weigh, in bytes (`viewBytesFor`).
    * A view past 80% of it summarizes, then takes the first of
    * {@link truncations} within 80%, else the first within the cap. It goes as
    * it is when no cut would fit it better: it is within the cap and its
@@ -52,11 +52,8 @@ export interface ContextManagerDeps {
   /**
    * Make a summarization LLM call. Receives system prompt + messages to summarize.
    *
-   * Contract: called **at most once** per `compactMessages` invocation. Callers
-   * rely on this to wrap the call in a single step with a fixed step ID
-   * (`summarize-prefix-outcome`). If a future strategy ever
-   * needs segmented summarization, this contract — and the hardcoded step ID at
-   * the call site — must change in lockstep.
+   * Contract: called **at most once** per `compactMessages` invocation: the
+   * caller stores one summary per turn.
    */
   summarize?: (system: string, messages: Message[]) => Promise<string>;
   /**
@@ -181,9 +178,9 @@ const DEFAULT_KEEP_TOOL_RESULTS = 5;
 const CLEAR_AT_LEAST = 0.1;
 
 /**
- * Where a turn's compaction fires, in input tokens. `freeze-model-limits`
- * memoizes it with the limits, so a run keeps its token thresholds across a
- * deploy that moves them (design/crash-recovery.md → Turn inputs are frozen).
+ * Where a turn's compaction fires, in input tokens. `turn_inputs`
+ * stores it with the limits, so a turn keeps its token thresholds across a
+ * deploy that moves them.
  */
 export interface CompactionPolicy {
   /**
@@ -218,24 +215,6 @@ export function compactionPolicy(budget: number): CompactionPolicy {
     summarizeAboveTokens: Math.floor(compactionBudget * SUMMARIZE_THRESHOLD),
     truncateAboveTokens: Math.floor(budget * TRUNCATE_THRESHOLD),
     skipCountingBelowTokens: Math.ceil(compactionBudget * SKIP_COUNTING_THRESHOLD),
-  };
-}
-
-/**
- * The policy for a `freeze-model-limits` memo that carries none: every
- * fraction of the full budget, written out at the values the build that wrote
- * such memos used, so a change to the constants above leaves its runs alone.
- */
-export function uncappedCompactionPolicy(budget: number): CompactionPolicy {
-  return {
-    clearToolResults: {
-      triggerTokens: Math.floor(budget * 0.6),
-      keep: 5,
-      clearAtLeastTokens: Math.floor(budget * 0.1),
-    },
-    summarizeAboveTokens: Math.floor(budget * 0.8),
-    truncateAboveTokens: Math.floor(budget * 0.95),
-    skipCountingBelowTokens: Math.ceil(budget * 0.5),
   };
 }
 

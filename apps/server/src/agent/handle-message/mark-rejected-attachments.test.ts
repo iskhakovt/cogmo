@@ -63,7 +63,7 @@ function mark(d: ReturnType<typeof deps>, rejection: "bad_request" | "too_large"
   });
 }
 
-const FIRST_REQUEST: ProviderRefusal = { status: 400, step: "llm-iter1" };
+const FIRST_REQUEST: ProviderRefusal = { status: 400, first: true };
 
 describe("rejectionOf", () => {
   it.each([
@@ -71,22 +71,12 @@ describe("rejectionOf", () => {
     [413, "too_large"],
   ] as const)("reads a %i on the turn's first request as %s", (status, rejection) => {
     expect(rejectionOf({ ...FIRST_REQUEST, status })).toBe(rejection);
-    expect(rejectionOf({ status, step: "count-tokens-1" })).toBe(rejection);
   });
 
-  it.each<[string, ProviderRefusal | null]>([
+  it.each<[string, ProviderRefusal]>([
     ["a 401", { ...FIRST_REQUEST, status: 401 }],
     ["a 429", { ...FIRST_REQUEST, status: 429 }],
-    [
-      "a later iteration, after the provider accepted the rows",
-      { ...FIRST_REQUEST, step: "llm-iter2" },
-    ],
-    [
-      "a later count, after the provider counted the rows",
-      { ...FIRST_REQUEST, step: "count-tokens-2" },
-    ],
-    ["the degraded reply's fork", { ...FIRST_REQUEST, step: "degraded-reply" }],
-    ["a failure that wasn't a refusal", null],
+    ["a later request, after the provider accepted the rows", { ...FIRST_REQUEST, first: false }],
   ])("reads nothing from %s", (_label, refusal) => {
     expect(rejectionOf(refusal)).toBeNull();
   });

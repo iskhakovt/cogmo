@@ -26,7 +26,7 @@ export interface ToolCallContext {
    *
    * Side-effectful tools pass it to whatever DB-level idempotency their
    * domain provides (`coding_tasks.idempotency_key`,
-   * `skill_runs.idempotency_key`). Absent outside a retrying context.
+   * `skill_runs.idempotency_key`).
    */
   idempotencyKey: string;
   /**
@@ -35,17 +35,16 @@ export interface ToolCallContext {
    */
   signal: AbortSignal;
   /**
-   * The `turns` row making the call, a chat turn's or a pipeline stage's; null
-   * outside one. A run `start_pipeline` opens records it as its origin, whose
-   * reply the run's first stage waits for.
+   * The `turns` row making the call, a chat turn's or a pipeline stage's. A run
+   * `start_pipeline` opens records it as its origin, whose reply the run's
+   * first stage waits for.
    */
-  turnId: string | null;
+  turnId: string;
   /**
    * Which attempt of which call of the turn this is, unique within the turn:
-   * a tool that writes an object keys it by attempt. Null on a loop whose
-   * calls hold no lease.
+   * a tool that writes an object keys it by attempt.
    */
-  attempt: ToolCallAttempt | null;
+  attempt: ToolCallAttempt;
 }
 
 /** A turn's tool call and the lease its running attempt holds (design/turn-workflow.md → Units). */
@@ -97,7 +96,7 @@ export interface ToolSpec {
   inputSchema: JsonSchema;
   handler: ToolHandler;
   /**
-   * How often a turn on Temporal may run this handler for one call
+   * How often a turn may run this handler for one call
    * (design/turn-workflow.md → Tools under activities): `safe` where a second
    * run returns or converges on the first's effect (a downstream key, an
    * idempotent write, a read), `in_settle` where the handler's only effect is

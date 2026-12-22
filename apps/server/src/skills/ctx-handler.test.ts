@@ -310,7 +310,7 @@ describe("DefaultCtxHandler", () => {
     ])(
       "refuses a host resolving to %s, which is the deployment's own network",
       async (address, family) => {
-        // The host's `fetch` can see Hindsight, Inngest and cloud metadata;
+        // The host's `fetch` can see Hindsight, Temporal and cloud metadata;
         // a container skill in its remote sandbox cannot. Without this the
         // more-isolated tier would reach strictly further.
         const fetchMock = vi.spyOn(globalThis, "fetch");

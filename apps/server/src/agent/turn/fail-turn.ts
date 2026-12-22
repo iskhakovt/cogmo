@@ -39,12 +39,12 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import {
   buildTurnSettledEvent,
   type CooldownCauseClass,
   conversationCooldownLapseArmed,
-} from "../../inngest/events.js";
-import { logger } from "../../logger.js";
+} from "../../temporal/events.js";
 import type { OwedEvent } from "../../temporal/owed/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";

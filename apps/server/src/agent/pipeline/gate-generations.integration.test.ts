@@ -10,16 +10,16 @@ import { WorkflowNotFoundError } from "@temporalio/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { type Database, db as fileDb, transactor } from "../../db/index.js";
-import type { DefinedEvent } from "../../inngest/durable.js";
-import { buildPipelineGateTapEvent, pipelineGateKey } from "../../inngest/events.js";
 import { createLogger } from "../../logger.js";
+import type { DefinedEvent } from "../../temporal/event-publisher.js";
+import { buildPipelineGateTapEvent, pipelineGateKey } from "../../temporal/events.js";
 import { FLOW_CAPS, flowWorkflowId } from "../../temporal/flow/dispatcher.js";
 import {
   OWED_RELAY_BOUNDS,
   type OwedEventRelay,
   startOwedEventRelay,
 } from "../../temporal/owed/relay.js";
-import { createDualPublisher } from "../../temporal/publisher.js";
+import { createPublisher } from "../../temporal/publisher.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import {
   type FlowHarness,
@@ -117,18 +117,16 @@ beforeAll(async () => {
     FLOW_CAPS,
     { activities: { ...faulty(gateActivities), ...promptActivities }, logger: workerLogger },
   );
+  const dispatching = createPublisher({ dispatcher: flow.dispatcher });
   relay = startOwedEventRelay({
     runInTx: tx,
     store: owedEvents,
-    publisher: createDualPublisher({
-      inngest: {
-        send: async (events) => {
-          relayed.push(...(Array.isArray(events) ? events : [events]));
-          return { ids: [] };
-        },
+    publisher: {
+      send: async (events) => {
+        relayed.push(...(Array.isArray(events) ? events : [events]));
+        await dispatching.send(events);
       },
-      dispatcher: flow.dispatcher,
-    }),
+    },
     dispatcher: flow.dispatcher,
     bounds: OWED_RELAY_BOUNDS,
   });

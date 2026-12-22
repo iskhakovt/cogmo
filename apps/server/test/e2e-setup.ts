@@ -116,14 +116,12 @@ export async function setup({ provide }: GlobalSetupContext) {
   console.log(`llmock at ${mock.url}, reachable from containers at ${llmockBase}`);
 
   console.log("Starting containers...");
-  const [pg, _rd, inn, rfs, tmp] = await Promise.all([
+  const [pg, rfs, tmp] = await Promise.all([
     c.postgres(network).start(),
-    c.redis(network).start(),
-    c.inngest(network).start(),
     c.rustfs(network).start(),
     c.temporal([TEMPORAL_NAMESPACE]).withNetwork(network).withNetworkAliases("temporal").start(),
   ]);
-  containers.push(pg, _rd, inn, rfs, tmp);
+  containers.push(pg, rfs, tmp);
 
   // Slim Hindsight
   const llmockUrl = `${llmockBase}/v1`;
@@ -141,7 +139,6 @@ export async function setup({ provide }: GlobalSetupContext) {
 
   const { hindsightUrl, s3Endpoint, ...urls } = c.getUrls({
     postgres: pg,
-    inngest: inn,
     hindsight: hindsightContainer,
     rustfs: rfs,
   });
@@ -241,7 +238,7 @@ export async function setup({ provide }: GlobalSetupContext) {
   });
   await sql.end();
 
-  console.log("Starting app container (connect mode)...");
+  console.log("Starting app container...");
   const appContainer = await appImage
     .withNetwork(network)
     .withCommand(["serve"])
@@ -250,8 +247,6 @@ export async function setup({ provide }: GlobalSetupContext) {
     .withEnvironment({
       DATABASE_URL: inNetworkDatabaseUrl,
       COGMO_MASTER_KEY: masterKey,
-      INNGEST_BASE_URL: "http://inngest:8288",
-      INNGEST_CONNECT_GATEWAY_URL: "ws://inngest:8289/v0/connect",
       HINDSIGHT_URL: "http://hindsight:8888",
       HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
       S3_ENDPOINT: "http://rustfs:9000",
@@ -261,7 +256,6 @@ export async function setup({ provide }: GlobalSetupContext) {
       TEMPORAL_ADDRESS: "temporal:7233",
       TEMPORAL_NAMESPACE,
       TEMPORAL_TASK_QUEUE,
-      INNGEST_DEV: "true",
       DEBOUNCE_IDLE_SECONDS: "0",
       DEBOUNCE_MAXWAIT_SECONDS: "0",
       LOG_LEVEL: "info",
@@ -275,21 +269,14 @@ export async function setup({ provide }: GlobalSetupContext) {
       // No fetch from GitHub on the dev server's cron tick.
       MODEL_CATALOG_URL: "off",
     })
-    // The worker starts before Inngest connects; both lines mean a serving app.
-    .withWaitStrategy(
-      Wait.forAll([
-        Wait.forLogMessage(/temporal worker running/),
-        Wait.forLogMessage(/inngest connected/i),
-      ]),
-    )
+    // Logged once the worker polls and the web server listens.
+    .withWaitStrategy(Wait.forLogMessage(/cogmo ready/))
     .withStartupTimeout(60_000)
     .start();
   containers.push(appContainer);
   console.log("App container ready.");
 
   provide("e2eDatabaseUrl", urls.databaseUrl);
-  provide("inngestBaseUrl", urls.inngestBaseUrl);
-  provide("inngestEventKey", "test");
   provide("hindsightUrl", hindsightUrl);
   provide("hindsightApiKey", c.HINDSIGHT_TEST_API_KEY);
   provide("e2eDefaultUserId", defaultUserId);

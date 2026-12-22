@@ -35,16 +35,16 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
+import { logger } from "../../logger.js";
+import { cleanupAskpass } from "../../sandbox/askpass.js";
+import type { SandboxClient } from "../../sandbox/index.js";
 import {
   buildCodingTaskCliDoneEvent,
   buildCodingTaskFailedEvent,
   buildCodingTaskPlanApprovedEvent,
   buildCodingTaskPresubmitRefusedEvent,
   buildCodingTaskStartEvent,
-} from "../../inngest/events.js";
-import { logger } from "../../logger.js";
-import { cleanupAskpass } from "../../sandbox/askpass.js";
-import type { SandboxClient } from "../../sandbox/index.js";
+} from "../../temporal/events.js";
 import type { DispatchError, Dispatcher } from "../../temporal/flow/dispatcher.js";
 import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
 import { loadTaskAndRepo } from "../coding/coding-run.js";

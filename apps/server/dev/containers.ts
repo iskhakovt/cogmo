@@ -99,53 +99,6 @@ export function postgres(network: StartedNetwork) {
     .withStartupTimeout(60_000);
 }
 
-export function redis(network: StartedNetwork) {
-  return new GenericContainer("mirror.gcr.io/library/redis:8-alpine")
-    .withNetwork(network)
-    .withNetworkAliases("redis")
-    .withExposedPorts(6379)
-    .withWaitStrategy(Wait.forSuccessfulCommand("redis-cli ping"))
-    .withStartupTimeout(30_000);
-}
-
-const INNGEST_IMAGE = "mirror.gcr.io/inngest/inngest:v1.53.0";
-
-/** `appUrl` pointing at the host must come from `exposeHostPort()` — there is no
- * `host.docker.internal` mapping on these containers. */
-export function inngest(network: StartedNetwork, opts?: { appUrl?: string }) {
-  const cmd = ["inngest", "dev", "--host", "0.0.0.0", "--port", "8288", "--no-discovery"];
-  if (opts?.appUrl) {
-    cmd.push("-u", opts.appUrl);
-  }
-  return new GenericContainer(INNGEST_IMAGE)
-    .withNetwork(network)
-    .withNetworkAliases("inngest")
-    .withExposedPorts(8288, 8289)
-    .withCommand(cmd)
-    .withWaitStrategy(Wait.forHttp("/health", 8288))
-    .withStartupTimeout(60_000);
-}
-
-/**
- * `inngest start` — keyed, in-memory state, no UI: the production shape, where
- * `inngest()` is the unauthenticated dev server.
- */
-export function inngestKeyed(opts: { eventKey: string; signingKey: string }) {
-  return new GenericContainer(INNGEST_IMAGE)
-    .withExposedPorts(8288)
-    .withCommand([
-      "inngest",
-      "start",
-      "--no-ui",
-      "--event-key",
-      opts.eventKey,
-      "--signing-key",
-      opts.signingKey,
-    ])
-    .withWaitStrategy(Wait.forHttp("/health", 8288))
-    .withStartupTimeout(60_000);
-}
-
 /** Temporal CLI's dev server: server 1.32.2, in-memory persistence. */
 const TEMPORAL_IMAGE = "mirror.gcr.io/temporalio/temporal:1.10.1";
 
@@ -340,13 +293,11 @@ interface ContainerEndpoint {
 /** Get mapped URLs from started containers. */
 export function getUrls(containers: {
   postgres: ContainerEndpoint;
-  inngest: ContainerEndpoint;
   hindsight?: ContainerEndpoint;
   rustfs?: ContainerEndpoint;
 }) {
   return {
     databaseUrl: `postgresql://cogmo@${containers.postgres.getHost()}:${containers.postgres.getMappedPort(5432)}/cogmo`,
-    inngestBaseUrl: `http://${containers.inngest.getHost()}:${containers.inngest.getMappedPort(8288)}`,
     ...(containers.hindsight && {
       hindsightUrl: `http://${containers.hindsight.getHost()}:${containers.hindsight.getMappedPort(8888)}`,
     }),

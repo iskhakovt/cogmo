@@ -17,8 +17,7 @@
  * - Every other module in `dist/`, and every package a `dist/` module imports
  *   dynamically or requires (`require`, tsup's `__require`, a `createRequire`
  *   one): what commands load lazily, `serve`'s chunk, the server
- *   (`index.js`), `inngest/connect` and `sharp` among them, which `--help`
- *   never reaches. Skipped: the entrypoint and the preload (run above), the
+ *   (`index.js`) and `sharp` among them, which `--help` never reaches. Skipped: the entrypoint and the preload (run above), the
  *   workflow bundle (the workflow VM's, above), the wasm child and its worker
  *   (self-contained bundles a forked process loads; the worker's string
  *   imports are Python's), and the child bundler (imported only when running
@@ -69,8 +68,6 @@ Object.assign(process.env, {
   DATABASE_URL: "postgresql://check@localhost/check",
   HINDSIGHT_URL: "http://localhost:8888",
   HINDSIGHT_API_KEY: "check",
-  INNGEST_BASE_URL: "http://localhost:8288",
-  INNGEST_DEV: "true",
   TEMPORAL_ADDRESS: "localhost:7233",
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4318",
 });

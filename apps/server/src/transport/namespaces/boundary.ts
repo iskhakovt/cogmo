@@ -1,7 +1,7 @@
 import type { Result } from "neverthrow";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { buildBoundaryPendingEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import { buildBoundaryPendingEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import {
@@ -76,14 +76,14 @@ export interface BoundaryNamespace {
 }
 
 interface BoundaryDeps extends TransportContext {
-  inngest: EventPublisher;
+  publisher: EventPublisher;
   owedEvents: OwedEventStore;
   relay: Pick<OwedEventRelay, "wake">;
   defaultProfileId: string;
 }
 
 export function createBoundary(deps: BoundaryDeps): BoundaryNamespace {
-  const { channelId, runInTx, transportStore, agentStore, inngest, defaultProfileId } = deps;
+  const { channelId, runInTx, transportStore, agentStore, publisher, defaultProfileId } = deps;
   return {
     async peek(platformAddress, minUserTurns, snippetMaxChars) {
       const row = await runInTx((tx) =>
@@ -126,7 +126,7 @@ export function createBoundary(deps: BoundaryDeps): BoundaryNamespace {
         }),
       );
       try {
-        await inngest.send(
+        await publisher.send(
           buildBoundaryPendingEvent({
             boundaryId: id,
             channelId,

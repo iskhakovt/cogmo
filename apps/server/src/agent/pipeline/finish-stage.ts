@@ -11,10 +11,10 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
-import { buildPipelineStageDueEvent } from "../../inngest/events.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
+import { buildPipelineStageDueEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { cancellable, writeUnlessCancelled } from "../handle-message/attempt-guards.js";
@@ -69,7 +69,7 @@ interface EndedStage {
 type Conversion =
   | { kind: "converted"; result: Result<StageArtifact | null, ArtifactExtractionError> }
   | { kind: "settled"; verdict: FinishStageVerdict }
-  | { kind: "provider_failed"; failure: Omit<ProviderFailure, "step"> };
+  | { kind: "provider_failed"; failure: Omit<ProviderFailure, "firstCount"> };
 
 export function finishStage(
   deps: FinishStageDeps,

@@ -1,9 +1,9 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
-import { buildBoundaryResolvedEvent, buildInboundArrivedEvent } from "../../inngest/events.js";
 import { assertKind, expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { buildBoundaryResolvedEvent, buildInboundArrivedEvent } from "../events.js";
 import type { OwedEvent } from "../owed/events.js";
 import { DrizzleOwedEventStore } from "./index.js";
 import { owedEvents } from "./schema.js";

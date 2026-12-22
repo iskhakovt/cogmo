@@ -190,7 +190,8 @@ describe("prepareStageTurn", () => {
     expect(prep.deps.memory.recall).not.toHaveBeenCalled();
     const [context] = await db.select().from(turnContexts);
     expect(context?.context).toMatchObject({ recalledMemories: [], voiceMode: false });
-    expect(prep.deliveryRouter.prepare).not.toHaveBeenCalled();
+    expect(prep.deliveryRouter.prepareIteration).not.toHaveBeenCalled();
+    expect(prep.deliveryRouter.prepareAppend).not.toHaveBeenCalled();
   });
 
   it("answers a repeat from the stored inputs, with no provider call and no write", async () => {

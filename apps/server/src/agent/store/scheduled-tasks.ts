@@ -153,9 +153,8 @@ export interface ScheduledTaskStore {
    * transaction via `advanceScheduledTask` before commit, otherwise the
    * row will re-fire on the next tick.
    *
-   * Replay-safety note: this method does NOT need to be deterministic
-   * across invocations — its return value is the ticker's activity
-   * result, which Temporal records, so the workflow never re-reads it.
+   * This method does NOT need to be deterministic across calls: its
+   * return value is the ticker's activity result, which Temporal records, so the workflow never re-reads it.
    * `now` is just the timestamp the caller snapshots once and passes in
    * so the SQL predicate is explicit, not a determinism mechanism.
    */

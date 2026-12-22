@@ -71,7 +71,7 @@ describe("registerCallbackQueries", () => {
     });
 
     it("plan: editMessageText 'message is not modified' is swallowed (idempotent re-tap)", async () => {
-      // A user double-tapping or Inngest replaying the callback hits the
+      // A user double-tapping hits the
       // same message with the same body — Telegram returns 400 "message is
       // not modified". The handler must not rethrow.
       const { transport } = await createAdapter();

@@ -13,7 +13,7 @@
  *   level (the tx-serialization retry in `src/db/transactor.ts` is a
  *   targeted exception: it retries only SQLSTATE 40001 from REPEATABLE
  *   READ snapshot conflicts, not connection-level transience)
- * - Inngest function steps — Inngest retries failed steps itself
+ * - Whole activities — Temporal retries a failed activity itself
  *
  * Use AbortError to mark permanent failures (e.g. HTTP 4xx) that should
  * NOT be retried — but only when the caller just needs the loop to stop.

@@ -109,9 +109,8 @@ export interface PendingMemoryStore {
   /**
    * Read pending rows for a user, oldest first (FIFO drain order).
    *
-   * `limit` caps the result size — callers running inside an Inngest step
-   * pass a bounded value so the row payload never exceeds the run-state
-   * size limit. Omit to read every pending row (tests, ad-hoc tooling).
+   * `limit` caps the result size — the drain passes a bounded value
+   * so one pass stays small. Omit to read every pending row (tests, ad-hoc tooling).
    * `filter` narrows the rows before the limit applies.
    */
   getPendingMemories(

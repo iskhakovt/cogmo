@@ -853,7 +853,7 @@ describe("createImageTools", () => {
     const ctx = toolCallContext("k");
     mockGenerateImage.mockResolvedValueOnce({ image: healthyImage() });
     const fal = fakeFalProvider();
-    const falAttachments = fakeAttachments();
+    const falAttachments = mockAttachmentStore();
     const [falTool] = createImageTools({
       models: [falModel()],
       providers: new Map([["provider-1", fal.provider]]),
@@ -876,7 +876,7 @@ describe("createImageTools", () => {
         }),
       ],
       providers: new Map([["provider-3", venice.provider]]),
-      attachments: fakeAttachments(),
+      attachments: mockAttachmentStore(),
     });
     await expectDefined(veniceTool, "venice tool").handler(
       { prompt: "hello", model: "flux-dev" },
@@ -887,10 +887,10 @@ describe("createImageTools", () => {
     expect(mockGenerateImage).toHaveBeenCalledWith(
       expect.objectContaining({ abortSignal: ctx.signal }),
     );
-    expect(falAttachments.upload).toHaveBeenCalledWith(
+    expect(falAttachments.put).toHaveBeenCalledWith(
+      expect.any(String),
       expect.any(Buffer),
       "image/png",
-      "generated",
       { signal: ctx.signal },
     );
     expect(venice.generateFn).toHaveBeenCalledWith(expect.objectContaining({ signal: ctx.signal }));

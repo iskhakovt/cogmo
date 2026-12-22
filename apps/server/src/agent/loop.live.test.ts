@@ -4,8 +4,8 @@
  * (design/prompt-caching.md → Implementation Plan, step 1).
  *
  * `anthropic.live.test.ts` shows the relation for plain text turns through
- * the adapter. This drives `runStreamingAgentLoop` itself, as production
- * does: a real `AnthropicProvider` behind the wire recorder, the caller's
+ * the adapter. This drives the loop's own requests
+ * (`runTurnLoop`): a real `AnthropicProvider` behind the wire recorder, the caller's
  * `long` cache intent, and no `thinking` parameter, so the model thinks as
  * its default has it. The prompt makes the model call one tool twice in
  * sequence — the second key is only in the first result — so a turn runs
@@ -30,10 +30,10 @@ import { z } from "zod";
 import { AnthropicProvider } from "../llm/anthropic.js";
 import { logger } from "../logger.js";
 import { DEFAULT_PROFILE_MODEL } from "../setup/seed.js";
-import { expectDefined, expectFinished } from "../test/assertions.js";
-import { TEST_PREFIX_VIOLATION, testTranscript } from "../test/factories.js";
+import { expectDefined } from "../test/assertions.js";
+import { testTranscript } from "../test/factories.js";
+import { runTurnLoop } from "../test/run-turn-loop.js";
 import { createWireRecorder, type WireResponse } from "../test/wire-recorder.js";
-import { runStreamingAgentLoop } from "./loop.js";
 import type { Service } from "./service.js";
 import { defineTool, ToolRegistry } from "./tools.js";
 
@@ -100,7 +100,7 @@ function lookupTools(calls: string[]): ToolRegistry {
   return tools;
 }
 
-describe.skipIf(API_KEY === undefined)("runStreamingAgentLoop prompt caching (live)", () => {
+describe.skipIf(API_KEY === undefined)("the loop's prompt caching (live)", () => {
   it.each(MODELS)(
     "on %s, each tool iteration reads exactly what the one before it cached",
     async (model) => {
@@ -130,7 +130,7 @@ describe.skipIf(API_KEY === undefined)("runStreamingAgentLoop prompt caching (li
       const calls: string[] = [];
       const tools = lookupTools(calls);
 
-      const result = await runStreamingAgentLoop({
+      const result = await runTurnLoop({
         provider,
         model,
         transcript: testTranscript({
@@ -142,13 +142,9 @@ describe.skipIf(API_KEY === undefined)("runStreamingAgentLoop prompt caching (li
         tools,
         service: mock<Service>(),
         maxTokens: 8000,
-        onEvent: async () => {},
         cache: { key: nonce, retention: "long" },
-        site: "iteration",
-        prefixViolation: TEST_PREFIX_VIOLATION,
-        turnId: null,
         turnLogger: logger,
-      }).then(expectFinished);
+      });
 
       // The SDK retries overloads, rate limits and dropped connections; each
       // attempt is its own exchange, and only those that succeeded are

@@ -47,15 +47,8 @@ RUN pnpm --filter cogmo build
 # packages (`@img/sharp-<platform>`, `@img/sharp-libvips-<platform>`), resolved for
 # the platform this stage runs on, and without them sharp fails to load. The
 # devDependency peers (TypeScript, PGlite) stay out under `--prod`. The optional
-# extras that come with them are inert: inngest's react peer, neverthrow's stray
-# rollup binary, and ssh2's cpu-features, which `allowBuilds` leaves unbuilt.
-#
-# inngest's `sandbox-tool/` holds `inngest-tool`, a static Go binary its
-# sandbox feature uploads into an Inngest Cloud sandbox for program shims.
-# Cogmo doesn't use the feature, so the binary goes, and with it the Go CVEs
-# image scans report against it; without it the SDK refuses only program
-# shims. The `rm` fails the build once inngest stops shipping the directory,
-# so the line goes then.
+# extras that come with them are inert: neverthrow's stray rollup binary, and
+# ssh2's cpu-features, which `allowBuilds` leaves unbuilt.
 #
 # `prune-deploy.ts` then drops what the Temporal SDK ships for building rather
 # than running: the native core bridge's other platforms and Rust source, and
@@ -67,7 +60,6 @@ RUN pnpm --filter cogmo build
 COPY apps/server/scripts/prune-deploy.ts apps/server/scripts/check-deploy.mjs apps/server/scripts/
 COPY apps/server/test/fixtures/temporal/ apps/server/test/fixtures/temporal/
 RUN pnpm --filter cogmo deploy --prod /deploy \
- && rm -r /deploy/node_modules/.pnpm/inngest@*/node_modules/inngest/sandbox-tool \
  && pnpm --filter cogmo exec tsx scripts/prune-deploy.ts /deploy \
  && cp apps/server/scripts/check-deploy.mjs /deploy/
 WORKDIR /deploy

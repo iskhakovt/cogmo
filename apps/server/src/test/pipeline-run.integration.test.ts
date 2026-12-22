@@ -25,14 +25,14 @@ import type { PipelineDefinition, Stage } from "../agent/pipeline/types.js";
 import { profiles, turns } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
+import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
+import type { LlmProvider } from "../llm/provider.js";
+import type { ChatParams, LlmResponse } from "../llm/types.js";
 import {
   buildPipelineGateTapEvent,
   pipelineGateKey,
   pipelineGateWaiterKey,
-} from "../inngest/events.js";
-import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
-import type { LlmProvider } from "../llm/provider.js";
-import type { ChatParams, LlmResponse } from "../llm/types.js";
+} from "../temporal/events.js";
 import { flowWorkflowId } from "../temporal/flow/dispatcher.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { hashBearerToken } from "../util/bearer-token.js";

@@ -1,15 +1,13 @@
-import { ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { resolveLimits } from "../../llm/models.js";
 import { MAX_REQUEST_BYTES } from "../../llm/request-size.js";
 import { logger } from "../../logger.js";
 import { fakeRunInTx, mockProvider } from "../../test/factories.js";
-import type { DeliveryHandle } from "../../transport/delivery-router.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { compactionPolicy } from "../context.js";
 import type { AgentStore } from "../store/index.js";
 import { type CompactTurnDeps, compactTurn } from "./compact-turn.js";
+import { freezeLimits } from "./resolve-turn-model.js";
 
 const MODEL = "claude-sonnet-4-6";
 
@@ -42,18 +40,16 @@ async function warningsWhenPersistThrows(
     abandoned = true;
     throw thrown;
   });
-  const delivery = mock<DeliveryHandle>();
-  delivery.push.mockResolvedValue(ok(undefined));
   const turnLogger = logger.child({});
   const warn = vi.spyOn(turnLogger, "warn");
 
   await compactTurn(
-    (_id, body) => body(),
     {
       runInTx: fakeRunInTx,
       attachmentReader: mock<AttachmentReader>(),
       agentStore,
       resolveProvider: vi.fn(),
+      viewCount: (_n, count) => count(),
       shouldSummarize: async () => true,
       abandoned: () => abandoned,
       isStop,
@@ -63,10 +59,10 @@ async function warningsWhenPersistThrows(
       turnModel: {
         model: MODEL,
         provider,
-        limits: resolveLimits(MODEL),
+        limits: freezeLimits(MODEL, provider, { contextWindow: null, maxOutputTokens: null }),
         budget: 1000,
         compaction: compactionPolicy(1000),
-        attachmentBudget: null,
+        attachmentBudget: { bytes: MAX_REQUEST_BYTES, images: 100 },
         maxViewBytes: MAX_REQUEST_BYTES,
       },
       summarizationModel: MODEL,
@@ -78,7 +74,6 @@ async function warningsWhenPersistThrows(
       attachmentCutoff: null,
       newContentChars: 1_000_000,
       forkSite: "fork",
-      delivery,
       turnLogger,
     },
   );

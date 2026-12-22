@@ -565,7 +565,7 @@ describe("prepareTurn's compaction", () => {
     expect(inputs?.pins.viewRewrite).toMatchObject({ summary: null });
   });
 
-  it("logs its own failure line with the kind, status and step only", async () => {
+  it("logs its own failure line with the kind, status and first count only", async () => {
     const warn = vi.spyOn(logger, "warn");
     const error = vi.spyOn(logger, "error");
     const child = logger.child<string>({});
@@ -597,7 +597,7 @@ describe("prepareTurn's compaction", () => {
     expect(logged).toContain("summarization failed");
     expect(logged).not.toContain("echo");
     expect(childWarn).toHaveBeenCalledWith(
-      { kind: "billing", status: 402, step: "count-tokens-2" },
+      { kind: "billing", status: 402, firstCount: false },
       "the turn's preparation failed",
     );
     vi.restoreAllMocks();
@@ -944,7 +944,6 @@ describe("prepareTurn's delivery", () => {
 
     expect(prepared).toEqual(ok({ kind: "prepared", voice: true }));
     expect(prep.chat).toHaveBeenCalledTimes(1);
-    expect(prep.deliveryRouter.prepare).not.toHaveBeenCalled();
     expect(prep.deliveryRouter.prepareIteration).not.toHaveBeenCalled();
     expect(prep.deliveryRouter.prepareAppend).not.toHaveBeenCalled();
   });

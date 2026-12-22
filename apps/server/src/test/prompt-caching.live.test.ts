@@ -1,6 +1,6 @@
 /**
  * Live scenarios A–C (design/prompt-caching.md → Test Plan → Live tier),
- * through `runStreamingAgentLoop` on a real `AnthropicProvider` behind the
+ * through `runTurnLoop` on a real `AnthropicProvider` behind the
  * wire recorder.
  *
  * Skipped unless `LIVE=1` and `ANTHROPIC_API_KEY` are set. A and B cost cents;
@@ -17,7 +17,6 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { BUILT_IN_SERVICE_GUIDANCE } from "../agent/built-ins.js";
 import { compactionPolicy } from "../agent/context.js";
-import { runStreamingAgentLoop } from "../agent/loop.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
 import type { Service } from "../agent/service.js";
 import { defineTool, ToolRegistry } from "../agent/tools.js";
@@ -38,8 +37,9 @@ import {
 } from "../llm/types.js";
 import { logger } from "../logger.js";
 import { DEFAULT_BASE_PROMPT, DEFAULT_PROFILE_MODEL } from "../setup/seed.js";
-import { expectDefined, expectFinished } from "./assertions.js";
-import { TEST_PREFIX_VIOLATION, testTranscript } from "./factories.js";
+import { expectDefined } from "./assertions.js";
+import { testTranscript } from "./factories.js";
+import { runTurnLoop } from "./run-turn-loop.js";
 import { createWireRecorder, type WireRequestInit, type WireResponse } from "./wire-recorder.js";
 
 // An empty `ANTHROPIC_API_KEY=` line in `.env` counts as unset.
@@ -220,7 +220,7 @@ async function converse(params: {
       }),
     );
     const before = recorder.exchanges.length;
-    const result = await runStreamingAgentLoop({
+    const result = await runTurnLoop({
       provider,
       model: params.model,
       transcript: testTranscript({
@@ -232,14 +232,10 @@ async function converse(params: {
       tools,
       service: mock<Service>(),
       maxTokens: 16000,
-      onEvent: async () => {},
       cache: turnCacheIntent(nonce, "chat"),
-      site: "iteration",
-      prefixViolation: TEST_PREFIX_VIOLATION,
       ...(params.clearToolResults && { clearToolResults: params.clearToolResults }),
-      turnId: null,
       turnLogger: logger,
-    }).then(expectFinished);
+    });
     expect(result.degraded, `turn ${i + 1} degraded`).toBeUndefined();
     turnOf.push(...Array.from({ length: recorder.exchanges.length - before }, () => i + 1));
     history = [...history, message, ...result.newMessages.map(reloaded)];

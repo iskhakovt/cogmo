@@ -8,9 +8,9 @@
 import { ok, type Result } from "neverthrow";
 import type { Logger } from "pino";
 import { match } from "ts-pattern";
-import type { DefinedEvent, EventPublisher } from "../../inngest/durable.js";
 import { flowLaneAlarms } from "../../metrics.js";
 import { type ActivityOutcome, resultActivity } from "../activity.js";
+import type { DefinedEvent, EventPublisher } from "../event-publisher.js";
 import type { DispatchError, Dispatcher } from "./dispatcher.js";
 import type { FlowEvent, FunctionFailedData, LaneAlarm } from "./types.js";
 
@@ -18,7 +18,7 @@ import type { FlowEvent, FunctionFailedData, LaneAlarm } from "./types.js";
 type EmittedEvent = DefinedEvent & { id: string };
 
 export interface FlowActivities {
-  /** Publish to both engines, as any module does, so an Inngest-only consumer still hears it. */
+  /** Publish through the publisher, as any module does. */
   emit(events: EmittedEvent[]): Promise<ActivityOutcome<void, never>>;
   /** `runKey`, from an orderless window, names the run in place of the event's id. */
   startRun(args: {

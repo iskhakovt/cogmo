@@ -125,11 +125,11 @@ async function persistable(
 }
 
 /**
- * The rows the Inngest turn persists for the ended turn's loop, the apology
- * appended as `withDegradedReply` does, with its view's start computed as
- * `handle-message` does: from the loaded rows and the summary cutoff it stored.
+ * The rows and heads `ended`'s in-memory loop gives, the apology last, over a
+ * view whose start is computed from the loaded rows and the summary cutoff the
+ * preparation stored.
  */
-function inngestRows(
+function loopRows(
   ended: Pick<Awaited<ReturnType<typeof endedTurn>>, "result" | "historyIds" | "inputs">,
   opts: { apology: string | null; compacted: boolean },
 ) {
@@ -199,7 +199,7 @@ async function epochsAfterNextTurn(ended: Awaited<ReturnType<typeof persistable>
 }
 
 describe("persistTurnRows", () => {
-  it("persists the rows and heads the Inngest turn persists for the same loop, and completes the turn", async () => {
+  it("persists the rows and heads its loop gives, and completes the turn", async () => {
     const record = vi.spyOn(agentIterations, "record");
     const add = vi.spyOn(promptPrefixViolations, "add");
     const ended = await persistable([TOOL_ROUND, REPLY]);
@@ -224,7 +224,7 @@ describe("persistTurnRows", () => {
       stage: null,
     });
     const persisted = await rowsAfter(ended.userMessageId);
-    expect(persisted).toEqual(inngestRows(ended, { apology: null, compacted: false }));
+    expect(persisted).toEqual(loopRows(ended, { apology: null, compacted: false }));
     expect(persisted.map(({ role, transcriptHead }) => [role, transcriptHead?.status])).toEqual([
       ["assistant", "intact"],
       ["user", undefined],
@@ -257,34 +257,31 @@ describe("persistTurnRows", () => {
     });
 
     expect(await rowsAfter(ended.userMessageId)).toEqual(
-      inngestRows(ended, { apology: "Sorry.", compacted: false }),
+      loopRows(ended, { apology: "Sorry.", compacted: false }),
     );
   });
 
   it.each([
     ["led by the summary it stored", "end_turn", false],
     ["led by a summary capped at max_tokens, which no row holds", "max_tokens", true],
-  ] as const)(
-    "persists the Inngest turn's rows and heads for a view %s",
-    async (_, stop, compacted) => {
-      const ended = await persistable([REPLY], {
-        history: FOUR_EXCHANGES,
-        beforePrepare: (prep) => {
-          prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
-          prep.chat.mockResolvedValueOnce(summaryResponse("a summary", stop));
-        },
-      });
-      expect(ended.inputs.pins.viewRewrite !== null).toBe(compacted);
+  ] as const)("persists the loop's rows and heads for a view %s", async (_, stop, compacted) => {
+    const ended = await persistable([REPLY], {
+      history: FOUR_EXCHANGES,
+      beforePrepare: (prep) => {
+        prep.countTokens.mockResolvedValueOnce(OVER_BUDGET);
+        prep.chat.mockResolvedValueOnce(summaryResponse("a summary", stop));
+      },
+    });
+    expect(ended.inputs.pins.viewRewrite !== null).toBe(compacted);
 
-      await persistTurnRows(ended.deps, { turnId: ended.turnId, targets: TARGETS, streamed: [] });
+    await persistTurnRows(ended.deps, { turnId: ended.turnId, targets: TARGETS, streamed: [] });
 
-      const persisted = await rowsAfter(ended.userMessageId);
-      expect(persisted).toEqual(inngestRows(ended, { apology: null, compacted }));
-      expect(persisted.map(({ transcriptHead }) => transcriptHead?.status)).toEqual([
-        compacted ? "compacted" : "intact",
-      ]);
-    },
-  );
+    const persisted = await rowsAfter(ended.userMessageId);
+    expect(persisted).toEqual(loopRows(ended, { apology: null, compacted }));
+    expect(persisted.map(({ transcriptHead }) => transcriptHead?.status)).toEqual([
+      compacted ? "compacted" : "intact",
+    ]);
+  });
 
   it.each(REPLY_DELIVERY_CASES)("records the shared case's text row: $name", async (c) => {
     const ended = await persistable([IMAGE_ROUND, c.hasText ? REPLY : THOUGHT_ONLY], {

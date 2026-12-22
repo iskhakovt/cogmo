@@ -13,16 +13,14 @@ import type {
   StopReason,
 } from "../../llm/types.js";
 import { logger } from "../../logger.js";
-import { assertKind, expectDefined, expectFinished } from "../../test/assertions.js";
+import { assertKind, expectDefined } from "../../test/assertions.js";
 import {
   doneFrame,
   mockFilesService,
   scriptedStream,
-  TEST_PREFIX_VIOLATION,
   testTranscript,
 } from "../../test/factories.js";
-import type { AgentLoopResult } from "../loop.js";
-import { runStreamingAgentLoop } from "../loop.js";
+import { runTurnLoop, type TurnLoopResult } from "../../test/run-turn-loop.js";
 import type { Service } from "../service.js";
 import { TurnIterationOutcomeSchema, TurnToolOutcomeSchema } from "../store/schema.js";
 import type {
@@ -208,7 +206,7 @@ function rowsFor(
     usage: USAGE,
     repaired: drained.repaired,
     emitted: { text: drained.emitted.text, toolUseIds: [...drained.emitted.toolUseIds] },
-    head: { length: drained.head.length, digest: expectDefined(drained.head.digest, "digest") },
+    head: { length: drained.head.length, digest: drained.head.digest },
     ...(drained.transformations.length > 0 && { transformations: [...drained.transformations] }),
     verdict: out.postStream,
     syntheticMessages: out.verdict.kind === "continue" ? [out.verdict.continuation] : [],
@@ -251,29 +249,23 @@ async function runScript(
   script: ReadonlyArray<ScriptTurn>,
   tools: ToolRegistry,
 ): Promise<{
-  result: AgentLoopResult;
+  result: TurnLoopResult;
   decisions: SeenDecision[];
   rows: TurnIterationWithResults[];
 }> {
-  const result = expectFinished(
-    await runStreamingAgentLoop({
-      provider: scriptedProvider(script),
-      model: "test",
-      transcript: testTranscript({
-        system: "sys",
-        tools,
-        messages: [{ role: "user", content: "go" }],
-        log: logger,
-      }),
+  const result = await runTurnLoop({
+    provider: scriptedProvider(script),
+    model: "test",
+    transcript: testTranscript({
+      system: "sys",
       tools,
-      service: stubService(),
-      turnId: null,
-      turnLogger: logger,
-      onEvent: async () => {},
-      site: "iteration",
-      prefixViolation: TEST_PREFIX_VIOLATION,
+      messages: [{ role: "user", content: "go" }],
+      log: logger,
     }),
-  );
+    tools,
+    service: stubService(),
+    turnLogger: logger,
+  });
   const decisions = [...seen.decisions];
   const toolRounds = decisions.flatMap((d, i) => (d.out.verdict.kind === "tools" ? [i] : []));
   expect(toolRounds).toHaveLength(seen.closes.length);

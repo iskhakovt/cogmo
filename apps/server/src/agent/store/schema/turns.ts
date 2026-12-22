@@ -102,7 +102,7 @@ export const turns = pgTable(
   "turns",
   {
     id: pk(),
-    // `inngest:<runId>`, or the turn workflow's id.
+    // The turn workflow's id, or `inngest:<runId>` on a turn from before the major.
     executionKey: text("execution_key").notNull().unique("uq_turns_execution_key"),
     conversationId: uuid("conversation_id")
       .notNull()
