@@ -33,6 +33,7 @@ import {
   startFakeDockerDaemon,
 } from "../../test/fake-docker-daemon.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import { runReap } from "../reaper.js";
 import { DrizzleSandboxStore } from "../store/index.js";
 import { storeChildContainers } from "../store-child-containers.js";
@@ -115,7 +116,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const own = await tx((trx) =>
     store.insertContainer(trx, {
       dockerId: OWN_DOCKER_ID,

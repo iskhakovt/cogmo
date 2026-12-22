@@ -4,6 +4,7 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectDefined, resolvesWithin } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
 import { insertChildContainer } from "./insert-child-container.js";
 import type { ChildRecord } from "./proxy/index.js";
@@ -83,7 +84,7 @@ const UNKNOWN_INSTANCE = "019d0000-0000-7000-8000-000000000bad";
 
 /** A child of a fresh depth-0 row, under a fresh instance row. */
 async function childOf(): Promise<ChildRecord> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const parent = await tx((trx) =>
     store.insertContainer(trx, {
       dockerId: "task-container",

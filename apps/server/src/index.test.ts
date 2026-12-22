@@ -7,7 +7,9 @@ import { bootstrapSandbox } from "./boot/sandbox.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { CoreDeps, RuntimeDeps, SandboxDeps, SkillRunnerHandle } from "./boot/stages.js";
 import { connectOrchestration, createOrchestration, type Orchestration } from "./boot/temporal.js";
+import type { Transactor } from "./db/index.js";
 import { bootstrap } from "./index.js";
+import type { DrizzleServeStore } from "./serve/store/index.js";
 import type { TemporalConnection } from "./temporal/client.js";
 
 vi.mock("./boot/checks.js", () => ({
@@ -54,6 +56,34 @@ describe("bootstrap", () => {
       expect.anything(),
     );
     expect(booted.orchestration).toBe(orchestration);
+  });
+
+  it("records the process once, for its sandbox and its egress listener", async () => {
+    const serveStore = mock<DrizzleServeStore>();
+    serveStore.insertInstance.mockResolvedValue("process-1");
+    const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
+    const listen = vi.fn(() => ({ state: vi.fn(), stop: vi.fn(async () => {}) }));
+    vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>({ runInTx, serveStore }));
+    vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
+      for (const check of checks) await check(context);
+    });
+    vi.mocked(connectOrchestration).mockResolvedValue(mock<TemporalConnection>());
+    vi.mocked(createOrchestration).mockReturnValue(mock<Orchestration>());
+    vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
+    vi.mocked(bootstrapSkillRunner).mockResolvedValue({
+      skillRunner: mock<SkillRunnerHandle["skillRunner"]>(),
+      egress: { run: { open: vi.fn(), healthy: vi.fn() }, listen },
+    });
+    vi.mocked(bootstrapRuntime).mockResolvedValue(mock<RuntimeDeps>());
+
+    await bootstrap();
+
+    expect(serveStore.insertInstance).toHaveBeenCalledTimes(1);
+    expect(listen).toHaveBeenCalledWith("process-1");
+    expect(bootstrapSandbox).toHaveBeenCalledWith(
+      expect.objectContaining({ serveInstanceId: "process-1" }),
+      expect.anything(),
+    );
   });
 
   it("closes the Temporal connection when another boot check fails after it connected", async () => {

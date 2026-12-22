@@ -199,6 +199,12 @@ export interface CoreDeps {
   hindsightCompat: HindsightCompat;
 }
 
+/** The data layer of a `cogmo serve`, recorded as a process of its own. */
+export interface ServeCoreDeps extends CoreDeps {
+  /** The process's `serve_instances` row, which every record of this process keys on. */
+  serveInstanceId: string;
+}
+
 /**
  * Sandbox client + lifecycle handles. Returned by `bootstrapSandbox`.
  *
