@@ -14,6 +14,7 @@ function setup(value: string | null) {
       ? { id: "s1", name, description: null, validatedAt: null }
       : undefined,
   );
+  secretsStore.replaceSecretValue.mockResolvedValue(true);
   secretsStore.listSecrets.mockResolvedValue([
     { id: "s1", name: "tavily_api_key", description: null, validatedAt: null },
   ]);
@@ -38,10 +39,7 @@ describe("secretsCli set", () => {
 
     expect(await run(["set", "tavily_api_key"])).toBe(0);
 
-    expect(secretsStore.putSecret).toHaveBeenCalledWith(expect.anything(), {
-      name: "tavily_api_key",
-      plaintext: VALUE,
-    });
+    expect(secretsStore.replaceSecretValue).toHaveBeenCalledWith(expect.anything(), "s1", VALUE);
     expect(out.join("\n")).toContain('Replaced the secret "tavily_api_key".');
     expect(out.join("\n")).toContain("Restart `cogmo serve`");
     expect([...out, ...err].join("\n")).not.toContain(VALUE);
@@ -61,7 +59,7 @@ describe("secretsCli set", () => {
     expect(err.join("\n")).toMatch(message);
     expect(err.join("\n")).not.toContain(VALUE);
     expect(out).toEqual([]);
-    expect(secretsStore.putSecret).not.toHaveBeenCalled();
+    expect(secretsStore.replaceSecretValue).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -70,6 +68,8 @@ describe("secretsCli set", () => {
     [["tavily_api_key", "--value", VALUE]],
     [[`--value=${VALUE}`, "tavily_api_key"]],
     [["tavily_api_key", `-h${VALUE}`]],
+    [["tavily_api_key", VALUE, "--help", "--help"]],
+    [["tavily_api_key", VALUE, "--help=yes"]],
   ])("refuses a value among the arguments without repeating it (exit 2)", async (args) => {
     const { run, loadDeps, out, err } = setup(VALUE);
 

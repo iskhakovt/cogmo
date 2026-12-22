@@ -1,12 +1,12 @@
 import { err, ok, type Result } from "neverthrow";
-import type { Transaction, Transactor } from "../db/index.js";
+import type { Transactor } from "../db/index.js";
 import { isGitHubIdentitySecret } from "./github.js";
 import { isEgressCaSecret } from "./names.js";
 import type { SecretsStore } from "./store/index.js";
 
 export interface ReplaceSecretDeps {
   runInTx: Transactor;
-  secretsStore: Pick<SecretsStore, "getSecretMeta" | "listSecrets" | "putSecret">;
+  secretsStore: Pick<SecretsStore, "getSecretMeta" | "listSecrets" | "replaceSecretValue">;
   /** The new value, or null when the operator cancels. */
   readValue: (name: string) => Promise<string | null>;
 }
@@ -24,38 +24,34 @@ export type ReplaceSecretError =
 /**
  * Replace the value of a stored secret in place, so whatever points at its row
  * keeps pointing there. The name is judged before the value is asked for, and
- * again in the transaction that writes, which never creates a row.
+ * only that row is written: one deleted meanwhile stays deleted.
  */
 export async function replaceSecret(
   deps: ReplaceSecretDeps,
   { name }: { name: string },
 ): Promise<Result<void, ReplaceSecretError>> {
-  const asked = await deps.runInTx((tx) => checkReplaceable(deps.secretsStore, tx, name));
-  if (asked.isErr()) return err(asked.error);
+  if (isEgressCaSecret(name)) return err({ kind: "egress_ca" });
+  if (isGitHubIdentitySecret(name)) return err({ kind: "github_identity" });
+  const secret = await deps.runInTx((tx) => deps.secretsStore.getSecretMeta(tx, name));
+  if (secret === undefined) return err(await unknownName(deps));
 
   const value = await deps.readValue(name);
   if (value === null) return err({ kind: "cancelled" });
   if (value.trim() === "") return err({ kind: "empty_value" });
 
-  return deps.runInTx(async (tx) => {
-    const current = await checkReplaceable(deps.secretsStore, tx, name);
-    if (current.isErr()) return err(current.error);
-    await deps.secretsStore.putSecret(tx, { name, plaintext: value });
-    return ok();
-  });
+  const replaced = await deps.runInTx((tx) =>
+    deps.secretsStore.replaceSecretValue(tx, secret.id, value),
+  );
+  return replaced ? ok() : err(await unknownName(deps));
 }
 
-async function checkReplaceable(
-  store: ReplaceSecretDeps["secretsStore"],
-  tx: Transaction,
-  name: string,
-): Promise<Result<void, ReplaceSecretError>> {
-  if (isEgressCaSecret(name)) return err({ kind: "egress_ca" });
-  if (isGitHubIdentitySecret(name)) return err({ kind: "github_identity" });
-  if ((await store.getSecretMeta(tx, name)) !== undefined) return ok();
-  const known = (await store.listSecrets(tx))
+async function unknownName({
+  runInTx,
+  secretsStore,
+}: ReplaceSecretDeps): Promise<ReplaceSecretError> {
+  const known = (await runInTx((tx) => secretsStore.listSecrets(tx)))
     .map((secret) => secret.name)
     .filter((stored) => !isEgressCaSecret(stored) && !isGitHubIdentitySecret(stored))
     .sort();
-  return err({ kind: "unknown_name", known });
+  return { kind: "unknown_name", known };
 }

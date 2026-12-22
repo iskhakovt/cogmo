@@ -89,6 +89,17 @@ describe("replaceSecret", () => {
     expect(await stored(NAME)).toBe("old");
   });
 
+  it("leaves alone a secret stored anew under the name while the value was typed", async () => {
+    await store(NAME, "old");
+    const refused = await replace(NAME, async () => {
+      await runInTx((tx) => secretsStore.deleteSecret(tx, NAME));
+      await store(NAME, "another's");
+      return "new";
+    });
+    expect(refused.isErr()).toBe(true);
+    expect(await stored(NAME)).toBe("another's");
+  });
+
   it("creates no row for a secret deleted while the value was typed", async () => {
     await store(NAME, "old");
     const refused = await replace(NAME, async () => {

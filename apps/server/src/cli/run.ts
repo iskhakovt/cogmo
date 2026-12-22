@@ -59,10 +59,10 @@ export async function runCli(cli: Cli, argv: readonly string[], io: CliIo): Prom
 }
 
 /**
- * The index of a token before `--`, or -1, that cmd-ts reads as a cluster of short flags
- * including `-h`: an API key like `-q8hZ` would otherwise print help and exit
- * 0 without running the command. A cluster alongside an explicit `-h` or
- * `--help` never gets here — cmd-ts rejects the repeated help flag.
+ * The index of the first token before `--` that cmd-ts reads as a cluster of
+ * short flags including `-h`, or -1: an API key like `-q8hZ` would otherwise
+ * print help and exit 0 without running the command. A cluster alongside an
+ * explicit `-h` or `--help` never gets here — cmd-ts rejects the repeated flag.
  */
 function helpCluster(argv: readonly string[]): number {
   const end = argv.indexOf("--");

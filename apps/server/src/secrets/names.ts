@@ -1,7 +1,8 @@
 /**
  * Names of the `secrets` rows that hold provider and web-tool keys and the
- * egress proxy's CA (design/infrastructure.md → Secret names). A provider's row carries its kind
- * as a prefix, so no provider name an operator picks can reach another row.
+ * egress proxy's CA (design/infrastructure.md → Secret names). A provider's row
+ * carries its kind as a prefix, so no provider name an operator picks can reach
+ * another row.
  */
 
 /** Web search. */

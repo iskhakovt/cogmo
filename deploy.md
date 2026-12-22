@@ -473,9 +473,19 @@ docker exec -i cogmo cogmo secrets set telegram_bot_token < token.txt
 
 An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
 
-**Restart `serve` afterwards.** It keeps the old value of a model, image, web search, MCP or channel key until then. The Claude Code token, voice keys and the secrets skills read apply from their next use.
+**Restart `serve` afterwards.** The Claude Code token, voice keys and the secrets skills read apply from their next use, but for anything else it may go on using the old value until then.
 
-A GitHub identity (`github_identity:<name>`) is replaced with `cogmo setup`, and the skills egress proxy's CA (`egress-ca/<n>`) with `cogmo skills rotate-egress-ca`. If a skill or an MCP server reads a provider's key under its old name, `<provider>_api_key`, replace that one too.
+A GitHub identity (`github_identity:<name>`) is replaced with `cogmo setup`, and the skills egress proxy's CA (`egress-ca/<n>`) with `cogmo skills rotate-egress-ca`.
+
+A provider's key is `llm_provider:<name>` or `image_provider:<name>`, except the built-in fal's, `fal_api_key`, and that of a provider the upgrade to the Temporal major left on its earlier row. This shows which row each uses:
+
+```sql
+SELECT 'llm' AS kind, p.name, s.name AS secret FROM llm_providers p JOIN secrets s ON s.id = p.secret_id
+UNION ALL
+SELECT 'image', p.name, s.name FROM image_providers p JOIN secrets s ON s.id = p.secret_id;
+```
+
+A skill or an MCP server may still read a provider's key under its old name, `<provider>_api_key`. Point it at the provider's own row instead of replacing the old one: `tavily_api_key` and `fal_api_key` are also web search's and the built-in fal's.
 
 ## Web UI
 
@@ -643,7 +653,7 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 4. Change the settings, keeping a copy of the previous release's for going back. Set `TEMPORAL_ADDRESS` and whichever other [Temporal variables](#temporal-connection) your setup needs. Unset `DEBOUNCE_RESUME_POLICY`, and set `SANDBOX_RUNTIME` to `runc` if it is `sysbox`: the major refuses to start on either. If you pin `COGMO_SKILLS_IMAGE`, set it to the image of the same release as Cogmo, whether or not the skills egress proxy is on: container-tier workers refuse one that speaks another supervisor protocol. Then start its `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't carry over](#pipeline-runs-the-major-cant-carry-over).
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis, and remove every `INNGEST_*` setting with its key files. Keep them until this step: going back needs them. The major ignores any left behind and names them in a warning at boot.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
-7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo secrets set llm_provider:<name>` or `cogmo secrets set image_provider:<name>`, then restart `serve`.
+7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo secrets set` on the row it uses ([Replacing a secret](#replacing-a-secret)), then restart `serve`.
 8. Check saved prompts. A scheduled task's turn and a pipeline stage can no longer call `schedule_task`, `remove_task`, `delegate_coding`, `core_memory_update`, `register_skill`, `define_pipeline`, `activate_pipeline` or `start_pipeline` ([design](design/agents.md#turn-authority-confirmed)). The turn still runs and replies; the reply may say what was refused. Ask for the same thing in chat instead. Until pipelines have cron triggers, a pipeline can't run on a schedule. This lists the past turns that called one of these tools, newest first, each with the start of its prompt:
 
    ```sql
