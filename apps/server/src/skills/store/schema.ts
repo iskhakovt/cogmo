@@ -3,11 +3,13 @@ import {
   boolean,
   check,
   index,
+  integer,
   pgEnum,
   pgTable,
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { profiles, users } from "../../agent/store/schema.js";
@@ -459,4 +461,97 @@ export const skillContextCalls = pgTable(
     createdAt: ts(),
   },
   (t) => [index("idx_skill_context_calls_run_id").on(t.runId)],
+);
+
+/** What became of a request through the egress proxy (design/skills.md → Egress proxy → Audit). */
+export const skillEgressOutcome = pgEnum("skill_egress_outcome", [
+  "pending",
+  "forwarded",
+  "shadowed",
+  "denied",
+  "failed",
+]);
+
+/** The classes of egress credential a request can carry. */
+export const skillEgressClass = pgEnum("skill_egress_class", ["run"]);
+
+export const skillEgressFailureReason = pgEnum("skill_egress_failure_reason", [
+  "host_not_allowed",
+  "blocked_address",
+  "credential_revoked",
+  "not_http",
+  "too_large",
+  "over_limit",
+  "timeout",
+  "upstream_error",
+  "client_aborted",
+  "process_lost",
+]);
+
+/** Predicate of `idx_skill_egress_pending`, a literal the sweep repeats. */
+export const PENDING_EGRESS = sql`outcome = 'pending'`;
+
+/**
+ * One row per request a skill sent through the egress proxy. A forwarded
+ * request's row commits `pending` before the request leaves, and completes
+ * once; any other is inserted at its outcome. It holds no query string,
+ * header or body.
+ */
+export const skillEgress = pgTable(
+  "skill_egress",
+  {
+    id: pk(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => skillRuns.id),
+    credentialClass: skillEgressClass("credential_class").notNull(),
+    method: text("method").notNull(),
+    /** Empty when the request named no `http` or `https` URL, as `path` is. */
+    origin: text("origin").notNull(),
+    /** A raw secret issued to the run reads `{{raw}}`. */
+    path: text("path").notNull(),
+    /** The request body's. */
+    requestBytes: integer("request_bytes").notNull(),
+    /** Null while pending, and for a request whose end nobody saw. */
+    responseBytes: integer("response_bytes"),
+    /** The upstream's, or the shadow reply's; null when no response began. */
+    status: integer("status"),
+    outcome: skillEgressOutcome("outcome").notNull(),
+    failureReason: skillEgressFailureReason("failure_reason"),
+    createdAt: ts(),
+  },
+  (t) => [
+    index("idx_skill_egress_run_id").on(t.runId),
+    index("idx_skill_egress_pending").on(t.id).where(PENDING_EGRESS),
+    check(
+      "chk_skill_egress_failure_reason",
+      sql`(${t.outcome} IN ('denied', 'failed')) = (${t.failureReason} IS NOT NULL)`,
+    ),
+    check(
+      "chk_skill_egress_response",
+      sql`(${t.outcome} <> 'pending' OR (${t.status} IS NULL AND ${t.responseBytes} IS NULL)) AND (${t.outcome} NOT IN ('forwarded', 'shadowed') OR (${t.status} IS NOT NULL AND ${t.responseBytes} IS NOT NULL))`,
+    ),
+  ],
+);
+
+export const egressCaStatus = pgEnum("egress_ca_status", ["active", "retiring", "retired"]);
+
+/**
+ * The generations of the CA the egress proxy signs with (design/skills.md →
+ * Egress proxy → CA rotation). Each one's key and certificate are in the
+ * secrets row `secret_name` names.
+ */
+export const egressCaGenerations = pgTable(
+  "egress_ca_generations",
+  {
+    id: pk(),
+    generation: integer("generation").notNull().unique(),
+    status: egressCaStatus("status").notNull(),
+    secretName: text("secret_name").notNull().unique(),
+    createdAt: ts(),
+  },
+  (t) => [
+    uniqueIndex("uq_egress_ca_generations_active").on(t.status).where(sql`status = 'active'`),
+    uniqueIndex("uq_egress_ca_generations_retiring").on(t.status).where(sql`status = 'retiring'`),
+  ],
 );

@@ -79,10 +79,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   };
 
   /** Completes a request's row, once, from the tunnel's record of its connection. */
-  const settle = (
-    id: string,
-    completion: (end: TunnelEnd) => Outcome & { status: number | null },
-  ): TunnelEnd | null => {
+  const settle = (id: string, completion: (end: TunnelEnd) => Ending): TunnelEnd | null => {
     const flight = inFlight.get(id);
     if (flight === undefined) return null;
     inFlight.delete(id);
@@ -109,14 +106,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       admit: options.admit,
       refused: (refusal) => options.audit.refused(refusal),
       failed: (id, { clientGone, status }) => {
-        const ended = settle(id, (end) => ({
-          ...(endedShort(end) ??
-            ({
-              kind: "failed",
-              reason: clientGone ? "client_aborted" : "upstream_error",
-            } as const)),
-          status,
-        }));
+        const reason = clientGone ? "client_aborted" : "upstream_error";
+        const ended = settle(
+          id,
+          (end) => endedShort(end, status) ?? { kind: "failed", reason, status },
+        );
         return match(ended)
           .returnType<EgressRefusalReason>()
           .with({ kind: "refused" }, ({ reason }) => reason)
@@ -144,13 +138,14 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       .thenReply(missing.statusCode, missing.body, missing.headers);
 
     await server.on("response", ({ id, statusCode }) => {
-      settle(id, (end) => ({ ...(endedShort(end) ?? { kind: "forwarded" }), status: statusCode }));
+      settle(id, (end) => endedShort(end, statusCode) ?? { kind: "forwarded", status: statusCode });
     });
     await server.on("abort", ({ id }) => {
-      settle(id, (end) => ({
-        ...(endedShort(end) ?? { kind: "failed", reason: "client_aborted" }),
-        status: null,
-      }));
+      settle(
+        id,
+        (end) =>
+          endedShort(end, null) ?? { kind: "failed", reason: "client_aborted", status: null },
+      );
     });
   } catch (e) {
     await close().catch((closing: unknown) => {
@@ -229,27 +224,27 @@ function proxyUrlOf(exchange: EgressExchange | undefined): string {
   return exchange.ticket.proxyUrl;
 }
 
-type Outcome =
-  | Pick<Extract<EgressCompletion, { kind: "forwarded" }>, "kind">
-  | Pick<Extract<EgressCompletion, { kind: "denied" }>, "kind" | "reason">
-  | Pick<Extract<EgressCompletion, { kind: "failed" }>, "kind" | "reason">;
+type WithoutBytes<T> = T extends unknown ? Omit<T, "responseBytes"> : never;
+type Ending = WithoutBytes<EgressCompletion>;
 
 /**
  * How the tunnel ended a connection, or null when it did not. Its record
  * decides, never a response's headers, which are the upstream's to write.
  */
-function endedShort(end: TunnelEnd): Outcome | null {
+function endedShort(end: TunnelEnd, status: number | null): Ending | null {
   return match(end)
-    .returnType<Outcome | null>()
+    .returnType<Ending | null>()
     .with({ kind: "open" }, { kind: "closed" }, () => null)
     .with({ kind: "refused", reason: "blocked_address" }, ({ reason }) => ({
       kind: "denied",
       reason,
+      status: null,
     }))
-    .with({ kind: "refused" }, () => ({ kind: "failed", reason: "upstream_error" }))
+    .with({ kind: "refused" }, () => ({ kind: "failed", reason: "upstream_error", status }))
     .with({ kind: "timeout" }, { kind: "too_large" }, ({ kind }) => ({
       kind: "failed",
       reason: kind,
+      status,
     }))
     .exhaustive();
 }

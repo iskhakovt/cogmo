@@ -10,6 +10,7 @@ import { inArray, ne } from "drizzle-orm";
 import type { Database } from "../db/index.js";
 import { logger } from "../logger.js";
 import { secrets } from "../secrets/store/schema.js";
+import { egressCaGenerations } from "../skills/store/schema.js";
 import {
   channelSessions,
   channels,
@@ -37,6 +38,8 @@ export async function applyReset(scope: ResetScope, deps: ResetDeps): Promise<vo
   await deps.db.transaction(async (tx) => {
     if (scope === "all" || scope === "secrets") {
       await tx.delete(secrets);
+      // Their keys went with the secrets; the egress proxy mints a new CA.
+      await tx.delete(egressCaGenerations);
       logger.info("all secrets deleted");
     }
     if (scope === "all" || scope === "channels") {
