@@ -1,0 +1,1 @@
+**CI runs five integration files at once, the slowest first.** The files mostly wait on retry delays, timeouts and containers, so five share the runner's four cores. `test/slow-files-first.ts` lists the slowest, which Vitest would otherwise order by file size. The job prints the runner's CPU use every five seconds. A local run keeps its default, one worker per core but one.
