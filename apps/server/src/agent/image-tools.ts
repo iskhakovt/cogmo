@@ -8,6 +8,7 @@ import { logger } from "../logger.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import { withRetry } from "../util/with-retry.js";
 import { type ProbeFailure, probeImage } from "./attachments/normalize-image.js";
+import { writeGeneratedObject } from "./generated-objects.js";
 import {
   detectImageFailure,
   type ImageFailure,
@@ -641,12 +642,7 @@ export function createImageTools(deps: {
         }
 
         const buffer = Buffer.from(image.uint8Array);
-        const path = await deps.attachments.upload(
-          buffer,
-          image.mediaType,
-          "generated",
-          signal !== undefined ? { signal } : {},
-        );
+        const path = await writeGeneratedObject(deps.attachments, buffer, image.mediaType, ctx);
         return ok(JSON.stringify({ path, mediaType: image.mediaType, model: row.name }));
       },
     }),

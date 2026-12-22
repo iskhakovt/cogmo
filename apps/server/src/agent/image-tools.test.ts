@@ -7,7 +7,7 @@ import type { ImageProvider } from "../llm/image-providers.js";
 import type { VeniceImageProvider } from "../llm/venice.js";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
-import { toolCallContext } from "../test/factories.js";
+import { mockAttachmentStore, toolCallContext } from "../test/factories.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { RetryOptions } from "../util/with-retry.js";
 import { loadSharp } from "./attachments/image-runtime.js";
@@ -893,6 +893,26 @@ describe("createImageTools", () => {
       { signal: ctx.signal },
     );
     expect(venice.generateFn).toHaveBeenCalledWith(expect.objectContaining({ signal: ctx.signal }));
+  });
+
+  it("keys a turn's image by its turn, call and attempt, and names that path to the model", async () => {
+    mockGenerateImage.mockResolvedValueOnce({ image: healthyImage() });
+    const [tool] = createImageTools({
+      models: [falModel()],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments: mockAttachmentStore(),
+    });
+
+    const result = await expectDefined(tool, "the tool").handler(
+      { prompt: "hello", model: "flux-dev" },
+      FAKE_SERVICE,
+      toolCallContext("k", { turnId: "turn-7", attempt: { iteration: 2, position: 1, lease: 12 } }),
+    );
+
+    expect(JSON.parse(result._unsafeUnwrap())).toMatchObject({
+      path: "generated/turn-7/2/1/12.png",
+      mediaType: "image/png",
+    });
   });
 
   it("rejects referenceImage for venice (non-fal) providers", async () => {

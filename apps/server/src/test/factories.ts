@@ -563,6 +563,8 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     listOwedSettlementTurns: vi.fn().mockResolvedValue([]),
     listOwedTurnDeliveries: vi.fn().mockResolvedValue([]),
     redriveSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    listSweepableTurns: vi.fn().mockResolvedValue([]),
+    listSettledToolCalls: vi.fn().mockResolvedValue([]),
     sweepTerminalTurns: vi.fn().mockResolvedValue({ turns: 0, deliveries: 0 }),
     listAgedDeliveries: vi.fn().mockResolvedValue([]),
     deleteAgedDeliveries: vi.fn().mockResolvedValue({ deleted: 0, owed: 0 }),
@@ -1058,12 +1060,18 @@ export function mockFileWorkspace(): FileWorkspace {
   return { forConversation: () => files, forRun: () => files };
 }
 
-/** A tool call's context: `idempotencyKey`, a signal nothing aborts, no turn. */
+/** A tool call's context: `idempotencyKey`, a signal nothing aborts, no turn and no attempt. */
 export function toolCallContext(
   idempotencyKey: string,
   overrides?: Partial<ToolCallContext>,
 ): ToolCallContext {
-  return { idempotencyKey, signal: new AbortController().signal, turnId: null, ...overrides };
+  return {
+    idempotencyKey,
+    signal: new AbortController().signal,
+    turnId: null,
+    attempt: null,
+    ...overrides,
+  };
 }
 
 export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryProvider {
@@ -1327,6 +1335,7 @@ export function mockAttachmentStore(overrides?: Partial<AttachmentStore>): Attac
     download: vi.fn().mockResolvedValue(Buffer.from([1, 2, 3])),
     read: vi.fn().mockResolvedValue(ok(Buffer.from([1, 2, 3]))),
     delete: vi.fn().mockResolvedValue(undefined),
+    list: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
 }

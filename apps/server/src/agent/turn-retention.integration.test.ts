@@ -10,6 +10,7 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
+import { S3Client } from "@aws-sdk/client-s3";
 import { isGrpcCancelledError, isGrpcDeadlineError } from "@temporalio/client";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -22,6 +23,7 @@ import { type FlowHarness, recordHistory, startFlowHarness } from "../temporal/t
 import { seedSession } from "../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js";
+import { type AttachmentStore, createAttachmentStore } from "../transport/attachment-store.js";
 import { inboundMessages, replyDeliveries } from "../transport/store/schema.js";
 import { DrizzleAgentStore } from "./store/index.js";
 import { turnIterations, turns, turnToolResults } from "./store/schema.js";
@@ -35,6 +37,8 @@ let flow: FlowHarness;
 let client: ReturnType<typeof postgres>;
 let db: ReturnType<typeof drizzle<typeof schema>>;
 let runInTx: Transactor;
+let s3: S3Client;
+let bucket: AttachmentStore;
 /** A time older than the namespace's retention by an hour. */
 let pastRetention: Date;
 
@@ -44,6 +48,16 @@ const running: string[] = [];
 
 beforeAll(async () => {
   client = postgres(fileDatabaseUrl(), { max: 2 });
+  s3 = new S3Client({
+    ...(process.env.S3_ENDPOINT && { endpoint: process.env.S3_ENDPOINT }),
+    region: process.env.S3_REGION ?? "us-east-1",
+    forcePathStyle: true,
+    credentials: {
+      accessKeyId: expectDefined(process.env.S3_ACCESS_KEY, "S3_ACCESS_KEY"),
+      secretAccessKey: expectDefined(process.env.S3_SECRET_KEY, "S3_SECRET_KEY"),
+    },
+  });
+  bucket = createAttachmentStore(s3, process.env.S3_BUCKET ?? "cogmo-files");
   db = drizzle(client, { schema });
   runInTx = transactor(db);
   const retentionFunction = turnFunctions().filter((fn) => fn.id === "turn-retention");
@@ -52,6 +66,7 @@ beforeAll(async () => {
       ...createTurnRetentionActivities({
         runInTx,
         turnRetentionStore: agentStore,
+        attachments: bucket,
         // The harness's connection, which exists by the time an activity runs.
         owners: {
           status: (id, deadline) => temporalOwnerWorkflows(flow.temporal).status(id, deadline),
@@ -74,6 +89,7 @@ afterAll(async () => {
   }
   await flow?.close();
   await client?.end();
+  s3?.destroy();
 });
 
 /** An owner workflow id: started and left running, started and terminated, or never started. */
@@ -257,7 +273,14 @@ describe("turn-retention", () => {
 
     const first = await runRetention();
 
-    expect(first.summary).toEqual({ turns: 1, deliveries: 3, lostDeliveries: 2 });
+    expect(first.summary).toEqual({
+      turns: 1,
+      deliveries: 3,
+      lostDeliveries: 2,
+      objects: 0,
+      objectTurnsFailed: 0,
+      objectTurnsWaiting: 0,
+    });
     expect(await iterationsOf(held.id)).toBe(1);
     expect(await iterationsOf(lost.id)).toBe(1);
     expect(await iterationsOf(abandoned.id)).toBe(0);
@@ -270,13 +293,65 @@ describe("turn-retention", () => {
 
     const second = await runRetention();
 
-    expect(second.summary).toEqual({ turns: 1, deliveries: 0, lostDeliveries: 0 });
+    expect(second.summary).toEqual({
+      turns: 1,
+      deliveries: 0,
+      lostDeliveries: 0,
+      objects: 0,
+      objectTurnsFailed: 0,
+      objectTurnsWaiting: 0,
+    });
     expect(await iterationsOf(lost.id)).toBe(0);
     expect(await iterationsOf(held.id)).toBe(1);
     expect(await remaining([owedRunning, owedYoung])).toEqual([owedRunning, owedYoung].sort());
     expect(await db.select({ id: turns.id }).from(turns).where(eq(turns.id, lost.id))).toEqual([
       { id: lost.id },
     ]);
+  });
+
+  it("deletes a terminal turn's stray generated objects, keeping the settled one, a younger turn's and those under no turn", {
+    timeout: 60_000,
+  }, async () => {
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60_000);
+    const attempt = (turnId: string, lease: number) =>
+      bucket.put(`generated/${turnId}/1/0/${lease}`, Buffer.from("x"), "image/png");
+    /** The turn's call as `generate_image`'s, claimed at `createdAt`, its second attempt settled or not. */
+    const imageCall = (turnId: string, createdAt: Date, settled: string | null) =>
+      db
+        .update(turnToolResults)
+        .set({
+          toolName: "generate_image",
+          lease: 2,
+          createdAt,
+          ...(settled !== null && {
+            status: "settled" as const,
+            outcome: { kind: "ok" as const, content: JSON.stringify({ path: settled }) },
+          }),
+        })
+        .where(eq(turnToolResults.turnId, turnId));
+
+    const done = await turn({ status: "completed" }, pastRetention);
+    const superseded = await attempt(done.id, 1);
+    const kept = await attempt(done.id, 2);
+    await imageCall(done.id, hoursAgo(2), kept);
+    const abandoned = await turn({ status: "abandoned" }, hoursAgo(2));
+    const lost = await attempt(abandoned.id, 1);
+    await imageCall(abandoned.id, hoursAgo(2), null);
+    // Its last attempt may still be uploading.
+    const recent = await turn({ status: "abandoned" }, hoursAgo(2));
+    const uploading = await attempt(recent.id, 1);
+    await imageCall(recent.id, hoursAgo(0.5), null);
+    const unkeyed = await bucket.upload(Buffer.from("x"), "image/png", "generated");
+
+    const { summary } = await runRetention();
+
+    expect(summary).toMatchObject({ turns: 2, objects: 2, objectTurnsFailed: 0 });
+    const present = async (path: string) => (await bucket.read(path)).isOk();
+    expect(await Promise.all([superseded, lost].map(present))).toEqual([false, false]);
+    expect(await Promise.all([kept, uploading, unkeyed].map(present))).toEqual([true, true, true]);
+    expect(await iterationsOf(done.id)).toBe(0);
+    expect(await iterationsOf(abandoned.id)).toBe(0);
+    expect(await iterationsOf(recent.id)).toBe(1);
   });
 
   it("bounds an owner read by its deadline on the worker's connection", async () => {

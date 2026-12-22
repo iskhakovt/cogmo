@@ -258,6 +258,7 @@ export function createAgentFunctions(
     createTurnRetentionActivities({
       runInTx: core.runInTx,
       turnRetentionStore: core.agentStore,
+      attachments: core.attachmentStore,
       owners: temporalOwnerWorkflows(temporal),
       now: () => new Date(),
     }),

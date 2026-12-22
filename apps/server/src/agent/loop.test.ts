@@ -1709,7 +1709,7 @@ describe("tool durability (stepRun)", () => {
     expect(await keyFor({ goal: "ship something else" })).not.toBe(plain);
   });
 
-  it("hands each call the turn's id and a signal nothing aborts", async () => {
+  it("hands each call the turn's id, no attempt and a signal nothing aborts", async () => {
     const seen: Array<ToolCallContext | undefined> = [];
     const tools = new ToolRegistry();
     tools.register({
@@ -1734,6 +1734,7 @@ describe("tool durability (stepRun)", () => {
 
     const ctx = expectDefined(seen[0], "call context");
     expect(ctx.turnId).toBe("turn-7");
+    expect(ctx.attempt).toBeNull();
     expect(ctx.signal).toBeInstanceOf(AbortSignal);
     expect(ctx.signal.aborted).toBe(false);
   });

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
+  type ListObjectsV2CommandOutput,
   NoSuchKey,
   PutObjectCommand,
   type S3Client,
@@ -38,9 +40,14 @@ export interface AttachmentStore {
    * and return the path: the stem plus the extension the store gives
    * `mediaType`, as `upload` does. A stem derived from durable state (an
    * original's key, a content digest) makes a retried write land on the same
-   * object.
+   * object. `signal` aborts the request.
    */
-  put(stem: string, data: Buffer, mediaType: string): Promise<string>;
+  put(
+    stem: string,
+    data: Buffer,
+    mediaType: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<string>;
   /** `signal` aborts the GET. */
   download(path: string, opts?: { signal?: AbortSignal }): Promise<Buffer>;
   /**
@@ -55,8 +62,15 @@ export interface AttachmentStore {
   /**
    * Remove the object at `path`. A missing object is already removed, so a
    * repeat, or two calls at once, succeed; a transient failure throws.
+   * `signal` aborts the request.
    */
-  delete(path: string): Promise<void>;
+  delete(path: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  /**
+   * Every path that starts with `prefix`, read to the listing's end; a
+   * failure on any page throws. End the prefix in `/`: `a/1` also matches
+   * `a/10`. `signal` aborts the request.
+   */
+  list(prefix: string, opts?: { signal?: AbortSignal }): Promise<ReadonlyArray<string>>;
 }
 
 const MIME_EXT: Record<string, string> = {
@@ -71,6 +85,11 @@ const MIME_EXT: Record<string, string> = {
 
 export function mediaTypeToExt(mediaType: string): string {
   return MIME_EXT[mediaType] ?? mediaType.split("/")[1]?.split("+")[0] ?? "bin";
+}
+
+/** A key as `EncodingType: "url"` returns it: percent-encoded, a space as `+`. */
+function decodeKey(key: string): string {
+  return decodeURIComponent(key.replaceAll("+", " "));
 }
 
 /**
@@ -114,7 +133,7 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
       return putObject(`${prefix}/${randomUUID()}`, data, mediaType, opts?.signal);
     },
 
-    put: (stem, data, mediaType) => putObject(stem, data, mediaType, undefined),
+    put: (stem, data, mediaType, opts) => putObject(stem, data, mediaType, opts?.signal),
 
     async download(path, opts) {
       const bytes = await getObject(path, opts?.signal);
@@ -124,9 +143,38 @@ export function createAttachmentStore(client: S3Client, bucket: string): Attachm
 
     read: (path, opts) => getObject(path, opts?.signal),
 
-    async delete(path) {
+    async delete(path, opts) {
       // S3 answers a missing key's delete with success.
-      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: path }));
+      await client.send(
+        new DeleteObjectCommand({ Bucket: bucket, Key: path }),
+        opts?.signal !== undefined ? { abortSignal: opts.signal } : {},
+      );
+    },
+
+    async list(prefix, opts) {
+      const paths: string[] = [];
+      let token: string | undefined;
+      do {
+        const page: ListObjectsV2CommandOutput = await client.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: prefix,
+            // A key can hold characters XML can't, such as a control character.
+            EncodingType: "url",
+            ...(token !== undefined && { ContinuationToken: token }),
+          }),
+          opts?.signal !== undefined ? { abortSignal: opts.signal } : {},
+        );
+        const encoded = page.EncodingType === "url";
+        for (const { Key: key } of page.Contents ?? []) {
+          if (key !== undefined) paths.push(encoded ? decodeKey(key) : key);
+        }
+        token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
+        if (page.IsTruncated === true && !token) {
+          throw new Error("a truncated listing carried no continuation token");
+        }
+      } while (token !== undefined);
+      return paths;
     },
   };
 }

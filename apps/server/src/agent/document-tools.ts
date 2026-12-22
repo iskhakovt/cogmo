@@ -1,6 +1,7 @@
 import { ok } from "neverthrow";
 import { z } from "zod";
 import type { AttachmentStore } from "../transport/attachment-store.js";
+import { writeGeneratedObject } from "./generated-objects.js";
 import { defineTool, type ToolSpec } from "./tools.js";
 
 /**
@@ -85,12 +86,7 @@ export function createDocumentTools(attachments: AttachmentStore): ToolSpec[] {
       handler: async (input, _service, ctx) => {
         const mediaType = input.mediaType ?? inferMediaType(input.filename);
         const buffer = Buffer.from(input.content, "utf-8");
-        const path = await attachments.upload(
-          buffer,
-          mediaType,
-          "generated",
-          ctx !== undefined ? { signal: ctx.signal } : {},
-        );
+        const path = await writeGeneratedObject(attachments, buffer, mediaType, ctx);
         return ok(JSON.stringify({ path, mediaType, name: input.filename }));
       },
     }),
