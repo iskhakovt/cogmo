@@ -21,7 +21,7 @@ import { extractText } from "../../llm/content.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import type { Message } from "../../llm/types.js";
 import { compileOutputSchema } from "./output-schema.js";
-import type { StageArtifact } from "./run-types.js";
+import { JsonArtifactValueSchema, type StageArtifact } from "./run-types.js";
 import type { StageOutput } from "./types.js";
 
 /** One initial attempt plus this many feedback retries. */
@@ -77,19 +77,14 @@ export async function extractStageArtifact(args: {
 
     const parsed = parseObject(text);
     const refused = unstorable(parsed);
-    // As the column keeps it, so what is validated is what a later stage reads. The checks run
-    // ahead of the validator, whose errors can quote a key into the stored detail.
-    const stored =
-      parsed === null || refused !== null
-        ? null
-        : parseObject(stringifyWellFormedJson(parsed, "stage_outputs"));
     if (parsed === null) {
       lastDetail = "reply was not a JSON object";
-    } else if (stored === null) {
+    } else if (refused !== null) {
+      // Ahead of the validator, whose errors can quote a key into the stored detail.
       lastDetail = `the JSON ${refused}`;
-    } else if (validate(stored)) {
-      return ok({ kind: "json", value: stored });
     } else {
+      const stored = asStored(parsed);
+      if (validate(stored)) return ok({ kind: "json", value: stored });
       lastDetail = (validate.errors ?? [])
         .map((e) => `${e.instancePath || "/"} ${e.message ?? "is invalid"}`)
         .join("; ");
@@ -115,6 +110,15 @@ function parseObject(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * `value` as the `stage_outputs` column reads it back, through its schema and
+ * its encoding, so what is validated is what a later stage gets.
+ */
+function asStored(value: Record<string, unknown>): Record<string, unknown> {
+  const encoded = stringifyWellFormedJson(JsonArtifactValueSchema.parse(value), "stage_outputs");
+  return JsonArtifactValueSchema.parse(JSON.parse(encoded));
 }
 
 /**
