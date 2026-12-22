@@ -13,6 +13,8 @@ import { assertStatus, expectDefined } from "../test/assertions.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
+import type { ContainerEgress } from "./egress/container-egress.js";
+import type { RunEgress, RunEgressSession } from "./egress/run-egress.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl, type SkillRunnerOptions } from "./runner.js";
 import { DrizzleSkillStore, type SkillRunIdentity } from "./store/index.js";
@@ -1254,6 +1256,85 @@ const CONTAINER_BODY = `
 def main(inputs, ctx):
     return {"ok": True}
 `;
+
+describe("SkillRunnerImpl with the egress proxy", () => {
+  /** A runner behind the proxy, with a container skill `container-test` registered. */
+  async function containerRunner(
+    sandbox: SandboxClient,
+    containers: ContainerEgress,
+    resources: string,
+  ) {
+    const egress = mock<RunEgress>({ containers });
+    egress.open.mockReturnValue(mock<RunEgressSession>());
+    const runner = await SkillRunnerImpl.create({
+      releaseVersion: "dev",
+      store,
+      runInTx: tx,
+      secretsStore: makeMockSecrets(),
+      userTimezone: "UTC",
+      defaultRunAs: DEFAULT_RUN_AS,
+      ...offlineWasm(wasmRoot),
+      sandbox,
+      egress,
+    });
+    await runner.__registerForTests({
+      name: "container-test",
+      manifestSource: CONTAINER_MANIFEST.replace("inputs:", `${resources}inputs:`),
+      body: CONTAINER_BODY,
+    });
+    return runner;
+  }
+
+  const CONTAINERS = [
+    ["the pool", ""],
+    ["a one-shot worker", "resources:\n  memory_mb: 1024\n"],
+  ] as const;
+
+  it.each(CONTAINERS)(
+    "ends a run for %s before dispatch while there is no CA",
+    async (_name, resources) => {
+      const sandbox = mock<SandboxClient>();
+      const containers = mock<ContainerEgress>();
+      containers.activeCaGeneration.mockResolvedValue(null);
+      containers.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+      const runner = await containerRunner(sandbox, containers, resources);
+
+      const result = (
+        await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() })
+      )._unsafeUnwrap();
+
+      const run = expectDefined(await tx((trx) => store.getRun(trx, result.runId)), "run");
+      expect(run).toMatchObject({ status: "error", errorKind: "egress_unavailable" });
+      expect(run.error).toMatch(/no CA yet.*\(no skill code ran\)/);
+      expect(sandbox.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(CONTAINERS)("gives %s's container no network", async (_name, resources) => {
+    const sandbox = mock<SandboxClient>();
+    sandbox.create.mockRejectedValue(new Error("no containers here"));
+    const containers = mock<ContainerEgress>();
+    containers.activeCaGeneration.mockResolvedValue(1);
+    containers.session.mockResolvedValue(
+      ok({
+        egressSocket: { targetPath: "/egress/proxy.sock", caBundlePath: "/ca.pem" },
+        env: {},
+        caGeneration: 1,
+      }),
+    );
+    const runner = await containerRunner(sandbox, containers, resources);
+
+    await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }).catch(() => {});
+
+    expect(sandbox.create).toHaveBeenCalled();
+    for (const [spec] of sandbox.create.mock.calls) {
+      expect(spec).toMatchObject({
+        network: "none",
+        egressSocket: { targetPath: "/egress/proxy.sock" },
+      });
+    }
+  });
+});
 
 describe("SkillRunnerImpl container pool lifecycle", () => {
   let createSpy: ReturnType<typeof vi.spyOn>;

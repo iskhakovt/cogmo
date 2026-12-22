@@ -53,6 +53,15 @@
         "lockfileHash": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "required": [

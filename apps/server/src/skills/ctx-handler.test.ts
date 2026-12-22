@@ -12,6 +12,12 @@ import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
 import { DefaultCtxHandler } from "./ctx-handler.js";
 import { type CtxHttp, type DirectCtxHttpOptions, directCtxHttp } from "./ctx-http.js";
 import type { CtxFailure } from "./dispatcher.js";
+import {
+  type EgressMask,
+  egressMask,
+  mintEgressCredential,
+  proxyAuthorization,
+} from "./egress/credential.js";
 import { parseManifest } from "./manifest.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -72,6 +78,7 @@ interface Deps {
   files: Service["files"];
   recordContextCall: DefaultCtxHandlerOptions["recordContextCall"];
   secretIssued: DefaultCtxHandlerOptions["secretIssued"];
+  egressMask: EgressMask | undefined;
 }
 
 function deps(overrides?: Partial<Deps>): Deps {
@@ -83,6 +90,7 @@ function deps(overrides?: Partial<Deps>): Deps {
     files: mockFilesService(),
     recordContextCall: vi.fn().mockResolvedValue(undefined),
     secretIssued: vi.fn(),
+    egressMask: undefined,
     ...overrides,
   };
 }
@@ -116,6 +124,7 @@ function handlerOver(m: SkillManifest, d: Deps, http: CtxHttp): DefaultCtxHandle
     runInTx: fakeRunInTx,
     service: { memory: d.memory, files: d.files },
     recordContextCall: d.recordContextCall,
+    egressMask: d.egressMask,
     now: () => "2026-01-01T00:00:00.000Z",
   });
 }
@@ -175,6 +184,108 @@ describe("DefaultCtxHandler", () => {
           target: "https://api.example.com/v1",
         }),
       );
+    });
+  });
+
+  describe("a call that names the run's egress credential", () => {
+    const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
+      class: "run",
+      runId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    const calls = async (d: Deps) => {
+      const h = makeHandler(manifest(), d);
+      await refusal(h.handle({ method: "files.read", args: { path: `/${credential}` } }));
+      await refusal(h.handle({ method: credential, args: {} }));
+    };
+    const rows = (d: Deps) =>
+      vi.mocked(d.recordContextCall).mock.calls.map(([{ method, target }]) => ({ method, target }));
+
+    it("has it masked in its audit row", async () => {
+      const d = deps({ egressMask: egressMask(credential) });
+      await calls(d);
+      expect(rows(d)).toEqual([
+        { method: "files.read", target: "/[egress credential]" },
+        { method: "[egress credential]", target: null },
+      ]);
+    });
+
+    it("has it masked in the log when the row cannot be written", async () => {
+      const warnings = captureLogLines("warn");
+      const recordContextCall = vi.fn().mockRejectedValue(new Error("down"));
+      await calls(deps({ egressMask: egressMask(credential), recordContextCall }));
+      expect(warnings().map(({ method }) => method)).toEqual(["files.read", "[egress credential]"]);
+    });
+
+    /** A handler that may do all, and what reached the memory, the workspace and the network. */
+    const writing = (mask: EgressMask | undefined) => {
+      const d = deps({ egressMask: mask });
+      const fetched = vi.fn<Fetch>().mockImplementation(async () => new Response("ok"));
+      const all = httpManifest(
+        "effects:\n  - writes_memory\n  - reads_filesystem\n  - writes_filesystem",
+      );
+      return { d, fetched, h: makeHandler(all, d, undefined, fetched) };
+    };
+    const write = async (h: DefaultCtxHandler) => {
+      const args = { path: "report.txt", content: `proxy ${credential}` };
+      await served(h.handle({ method: "files.write", args }));
+      const note = { content: `saw ${credential}`, tags: [credential] };
+      await served(h.handle({ method: "memory.remember", args: note }));
+    };
+
+    it.each([
+      ["has it masked in", egressMask(credential), "[egress credential]"],
+      ["with the proxy off, reaches", undefined, credential],
+    ])("%s the memory and the workspace", async (_name, mask, kept) => {
+      const { d, h } = writing(mask);
+      await write(h);
+      expect(d.files.write).toHaveBeenCalledWith("report.txt", `proxy ${kept}`);
+      expect(d.memory.stageRetain).toHaveBeenCalledWith(
+        `saw ${kept}`,
+        expect.objectContaining({ context: `from skill 'test-skill', tagged ${kept}` }),
+      );
+    });
+
+    // Masked, two of them would be one file.
+    it.each([
+      ["files.write", { path: `${credential}.txt`, content: "a" }],
+      ["files.write", { path: "[egress credential].txt", content: "b" }],
+      ["files.read", { path: `${credential}.txt` }],
+      ["files.list", { prefix: credential }],
+    ])("is refused in a workspace path (%s %#)", async (method, args) => {
+      const { d, h } = writing(egressMask(credential));
+      const { kind, message } = await refusal(h.handle({ method, args }));
+      expect(kind).toBe("invalid_args");
+      expect(message).not.toContain(credential);
+      expect(d.files.write).not.toHaveBeenCalled();
+      expect(d.files.read).not.toHaveBeenCalled();
+      expect(d.files.list).not.toHaveBeenCalled();
+    });
+
+    it("may be in a workspace path where the proxy is off", async () => {
+      const { d, h } = writing(undefined);
+      const args = { path: `${credential}.txt`, content: "a" };
+      await served(h.handle({ method: "files.write", args }));
+      expect(d.files.write).toHaveBeenCalledWith(args.path, "a");
+    });
+
+    it("leaves a request as the skill wrote it", async () => {
+      const { h, fetched } = writing(egressMask(credential));
+      const args = { method: "POST", url: "https://api.example.com/", body: credential };
+      await served(h.handle({ method: "http.request", args }));
+      expect(fetched.mock.calls[0]?.[1]?.body).toBe(credential);
+    });
+
+    it("is recorded and logged as it is where the proxy is off", async () => {
+      const d = deps();
+      await calls(d);
+      expect(rows(d)).toEqual([
+        { method: "files.read", target: `/${credential}` },
+        { method: credential, target: null },
+      ]);
+      const infos = captureLogLines("info");
+      const args = { message: credential };
+      await served(makeHandler(manifest(), d).handle({ method: "log.info", args }));
+      expect(infos()).toEqual([expect.objectContaining({ msg: credential })]);
     });
   });
 
@@ -1489,6 +1600,30 @@ describe("DefaultCtxHandler", () => {
         ok: true,
         error: null,
       });
+    });
+
+    it("log.info masks the run's egress credential in the message and the fields", async () => {
+      const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
+        class: "run",
+        runId: "0190a5f0-0000-7000-8000-000000000001",
+      });
+      const header = proxyAuthorization(credential);
+      const h = makeHandler(manifest(), deps({ egressMask: egressMask(credential) }));
+      const infos = captureLogLines("info");
+      await served(
+        h.handle({
+          method: "log.info",
+          args: { message: `sent ${header}`, fields: { sent: [credential], count: 1 } },
+        }),
+      );
+      expect(infos()).toEqual([
+        expect.objectContaining({
+          msg: "sent Basic [egress credential]",
+          sent: ["[egress credential]"],
+          count: 1,
+          skillRunId: "run-1",
+        }),
+      ]);
     });
 
     it("log.info with empty message accepted (z.string() allows empty)", async () => {

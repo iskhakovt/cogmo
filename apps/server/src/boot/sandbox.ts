@@ -383,6 +383,7 @@ function localDockerCliSandbox(
     row.closing ??= closeRow(row.id);
     return row.closing;
   };
+  let client: SandboxClient | null = null;
   let listening = false;
   const closeOnSignals = (): void => {
     if (listening) return;
@@ -411,14 +412,16 @@ function localDockerCliSandbox(
     row = { id: instance.id, closing: null };
     closeOnSignals();
     try {
-      return await opts.createBackend({
+      client = await opts.createBackend({
         docker,
         store: core.sandboxStore,
         runInTx: core.runInTx,
         instanceId: instance.id,
         // The CLI runs no proxy and no reaper, so its sessions' cascades are the lock's only holders.
         volumeNameLock: new InMemoryVolumeNameLock(),
+        socketDir: env.SANDBOX_PROXY_SOCKET_DIR,
       });
+      return client;
     } catch (e) {
       // No container carries the row's id yet; the next attempt inserts its own.
       await close();
@@ -430,6 +433,8 @@ function localDockerCliSandbox(
     sandbox,
     close: async () => {
       await awaitOpenSessions();
+      // Its egress sockets, before the row that keeps them from serve's orphan pass.
+      await client?.shutdown();
       await close();
     },
   };

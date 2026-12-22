@@ -164,7 +164,7 @@ export function skillsCli(
       "egress-check": command({
         name: "egress-check",
         description:
-          "Report what the enabled container-tier skills would lose if the egress proxy were their only way out, which it is not yet. Reads their deployed code and changes nothing.",
+          "Report what the enabled container-tier skills would lose with the egress proxy as their only way out, as it is where COGMO_SKILLS_EGRESS_DIR is set. Reads their deployed code and changes nothing.",
         args: {},
         handler: async () => checkEgress(await loadEgressCheckDeps(), io),
       }),
@@ -335,7 +335,7 @@ async function checkEgress(deps: EgressCheckCliDeps, io: CliIo): Promise<number>
     `container-tier skills: ${reports.length - unread} checked, ${affected} with findings, ${unread} unreadable`,
   );
   io.out(
-    "Container-tier skills are not limited to the egress proxy: the restriction is not in force yet.",
+    "Where COGMO_SKILLS_EGRESS_DIR is set, the egress proxy is the only way out of container-tier skills, and what is listed does not work; elsewhere they reach the network directly.",
   );
   io.out(
     "The code is read, not run: hosts built at run time and what a dependency does are not seen.",

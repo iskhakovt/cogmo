@@ -11,6 +11,7 @@ import {
 } from "../sandbox/index.js";
 import { abortable } from "../util/abortable.js";
 import { loggableError } from "../util/loggable-error.js";
+import type { EgressGrant } from "./egress/container-egress.js";
 import { readSkillFile, type SkillsRepo } from "./skill-files.js";
 
 const log = logger.child({ component: "skills.deps" });
@@ -459,6 +460,26 @@ export interface EnsureVenvPopulatedOptions {
   timeoutMs?: number;
   /** Aborting it disposes the populate's exec. */
   signal?: AbortSignal;
+  /** The install's way out, in the exec's own environment. Without it, it needs the session's network. */
+  egress?: EgressGrant;
+}
+
+/**
+ * uv opens this many connections at most, under the proxy's cap for one
+ * credential, which would refuse the rest.
+ */
+const PROXIED_UV_ENV = { UV_CONCURRENT_DOWNLOADS: "8" } as const;
+
+/** Exits 0 when the venv the populate script would make is published already. */
+const VENV_READY_SCRIPT = `PY_ABI=$(${PYTHON_ABI_TAG_COMMAND}) && [ -f "${DEPS_CACHE_VOLUME_TARGET}/$1-$PY_ABI/.ready" ]`;
+
+/** Whether the lockfile's venv is there, so that a populate would install nothing. */
+export async function isVenvReady(session: SandboxSession, lockfileHash: string): Promise<boolean> {
+  const { exitCode } = await session.exec(
+    ["sh", "-c", VENV_READY_SCRIPT, "venv-ready", lockfileHash],
+    DEPENDENCY_EXEC_OPTIONS,
+  );
+  return exitCode === 0;
 }
 
 /**
@@ -486,6 +507,12 @@ export async function ensureVenvPopulated(
   opts: EnsureVenvPopulatedOptions,
 ): Promise<Result<void, VenvPopulateError>> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_POPULATE_TIMEOUT_MS;
+  // Any message may quote the exec's environment, which holds the credential.
+  const failed = (
+    kind: VenvPopulateError["kind"],
+    message: string,
+  ): Result<never, VenvPopulateError> =>
+    err({ kind, message: opts.egress?.mask.text(message) ?? message });
 
   // `sh -c <script> <argv0> <args...>` runs the script with the
   // trailing values bound to $0/$1/$2. Lockfile body goes through
@@ -497,23 +524,24 @@ export async function ensureVenvPopulated(
       ["sh", "-c", POPULATE_SCRIPT, "populate", opts.lockfileHash, opts.workerId],
       {
         ...DEPENDENCY_EXEC_OPTIONS,
+        env: {
+          ...DEPENDENCY_EXEC_OPTIONS.env,
+          ...(opts.egress && { ...PROXIED_UV_ENV, ...opts.egress.proxyEnv }),
+        },
         attachStdin: true,
         timeoutMs,
         ...(opts.signal && { signal: opts.signal }),
       },
     );
   } catch (e) {
-    return err({
-      kind: "transport_failed",
-      message: e instanceof Error ? e.message : String(e),
-    });
+    return failed("transport_failed", e instanceof Error ? e.message : String(e));
   }
   if (!handle.stdin) {
     await handle.dispose().catch(() => {});
-    return err({
-      kind: "transport_failed",
-      message: "execStreaming returned without stdin despite attachStdin=true",
-    });
+    return failed(
+      "transport_failed",
+      "execStreaming returned without stdin despite attachStdin=true",
+    );
   }
 
   // Script runs with `--quiet` flags everywhere; uv stays silent
@@ -543,19 +571,14 @@ export async function ensureVenvPopulated(
   try {
     ({ exitCode } = await handle.wait());
   } catch (e) {
-    return err({
-      kind: "transport_failed",
-      message: e instanceof Error ? e.message : String(e),
-    });
+    return failed("transport_failed", e instanceof Error ? e.message : String(e));
   }
   if (streamError) {
-    return err({ kind: "transport_failed", message: `stream error: ${streamError.message}` });
+    return failed("transport_failed", `stream error: ${streamError.message}`);
   }
   if (exitCode !== 0) {
-    return err({
-      kind: "populate_failed",
-      message: stderrChunks.join("").trim() || `uv pip sync exited ${exitCode}`,
-    });
+    const stderr = stderrChunks.join("").trim();
+    return failed("populate_failed", stderr || `uv pip sync exited ${exitCode}`);
   }
   return ok(undefined);
 }

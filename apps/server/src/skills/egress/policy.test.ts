@@ -12,6 +12,7 @@ const admitted: EgressAdmission = {
   kind: "admitted",
   subject,
   shadow: false,
+  limits: "container_run",
   allow: ["api.test", "*.zone.test", "xn--bcher-kva.test", "ported.test:8443"],
 };
 const CAP = 100;
@@ -38,6 +39,7 @@ describe("decideEgress", () => {
       kind: "forward",
       subject,
       target: { method: "GET", origin: "https://ported.test:8443", path: "/a/b" },
+      limits: "container_run",
       url: "https://ported.test:8443/a/b?token=x",
     });
   });
@@ -136,7 +138,9 @@ describe("decideEgress", () => {
   ])("answers a shadow run's request: %s", (_name, over, kind) => {
     const allow = ["api.test", "api.telegram.org"];
 
-    expect(decide(over, { kind: "admitted", subject, shadow: true, allow }).kind).toBe(kind);
+    expect(
+      decide(over, { kind: "admitted", subject, shadow: true, limits: "run", allow }).kind,
+    ).toBe(kind);
   });
 
   it("refuses a revoked subject by name, and a missing one without", () => {

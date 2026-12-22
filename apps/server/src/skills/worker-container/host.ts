@@ -2,6 +2,7 @@ import { logger } from "../../logger.js";
 import type { ResourceLimits, SandboxClient } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
 import type { CtxHandler } from "../dispatcher.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
 import type { DispatchGate, TaskRun } from "../protocol.js";
 import { ContainerSkillWorker, type InvokeResult } from "./worker.js";
 
@@ -44,6 +45,10 @@ export interface RunOnContainerParams {
   /** Wall-clock cap in seconds (`wallClockSOf`), the one `deadline_at` counts from. */
   wallClockS: number;
   resourceLimits?: Partial<ResourceLimits>;
+  /** The worker's one way out; without it, the container has the bridge network. */
+  egress?: ContainerEgress;
+  /** Whether the manifest has a `network:` block (`InvokeParams.networked`). */
+  networked: boolean;
   image: string;
   sandbox: SandboxClient;
   ctxHandler: CtxHandler;
@@ -108,6 +113,7 @@ export async function runOnContainer(params: RunOnContainerParams): Promise<Invo
       ...(params.depsCacheVolumeName !== undefined && {
         depsCacheVolumeName: params.depsCacheVolumeName,
       }),
+      ...(params.egress !== undefined && { egress: params.egress }),
     });
   } catch (e) {
     // The worker could not be created, so nothing was sent. `invoke` fails
@@ -137,6 +143,7 @@ export async function runOnContainer(params: RunOnContainerParams): Promise<Invo
       skillName: params.skillName,
       body: params.body,
       inputs: params.inputs,
+      networked: params.networked,
       wallClockS,
       ...(params.isolation !== undefined && { isolation: params.isolation }),
       ...(params.deps !== undefined && { deps: params.deps }),

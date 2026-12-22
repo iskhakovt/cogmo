@@ -1,11 +1,15 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:https";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import Docker from "dockerode";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { generateCACertificate } from "mockttp";
+import { ok } from "neverthrow";
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { profiles, users } from "../agent/store/schema.js";
@@ -25,15 +29,20 @@ import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertStatus, expectDefined } from "../test/assertions.js";
 import { daemonSocketPath } from "../test/daemon-socket.js";
+import { everyLimits } from "../test/egress-limits.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { hashLockfileContents } from "./deps.js";
+import { createContainerEgress } from "./egress/container-egress.js";
+import { startEgressProxy } from "./egress/proxy.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl } from "./runner.js";
+import type { SkillEgressStore } from "./store/egress.js";
 import { DrizzleSkillStore } from "./store/index.js";
 import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
+import { runOnContainer } from "./worker-container/host.js";
 import { makeSandboxSchemaImporter } from "./worker-container/schema-import.js";
 
 function stubSecrets(): SecretsStore {
@@ -62,6 +71,7 @@ const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
  *   - `$HOME`, which tasks on a worker share and can write, reaches neither
  *     a later task's imports nor the venv populate's uv configuration, and
  *     a task cannot replace the runtime venv's `python3`.
+ *   - A worker behind the egress proxy has no way out but through it.
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
  * its rootless daemon; the main integration job leaves it unset, so this file
@@ -224,6 +234,42 @@ async def run(inputs, ctx):
     seen_before = "_cogmo_test_marker" in sys.modules
     sys.modules["_cogmo_test_marker"] = object()
     return {"seen_before": seen_before}
+`;
+
+/** Every way out a task finds with its proxy variables unset, then the one with them. */
+const WAYS_OUT_BODY = `
+import os, socket, urllib.error, urllib.request
+
+def _succeeds(attempt):
+    try:
+        attempt()
+        return True
+    except OSError:
+        return False
+
+def _uncredentialed(origin):
+    proxy = urllib.request.ProxyHandler({"http": "http://127.0.0.1:3128"})
+    try:
+        return [urllib.request.build_opener(proxy).open(f"http://{origin}/", timeout=10).status, None]
+    except urllib.error.HTTPError as e:
+        return [e.code, e.headers["x-cogmo-egress"]]
+
+async def run(inputs, ctx):
+    with urllib.request.urlopen(f"https://{inputs['origin']}/", timeout=10) as r:
+        proxied = [r.status, r.read().decode()]
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        del os.environ[name]
+    with open("/proc/net/route") as f:
+        routes = len(f.readlines()) - 1
+    return {
+        "interfaces": [name for _, name in socket.if_nameindex()],
+        "routes": routes,
+        "resolves": _succeeds(lambda: socket.getaddrinfo("example.com", 443)),
+        "connects": _succeeds(lambda: socket.create_connection(("1.1.1.1", 443), 3)),
+        "dockerSocket": os.path.exists("/var/run/docker.sock"),
+        "uncredentialed": _uncredentialed(inputs["origin"]),
+        "proxied": proxied,
+    }
 `;
 
 const containerManifest = (name: string) => `---
@@ -963,6 +1009,115 @@ class Input(BaseModel):
       expect(result.output).toEqual({ replaced: false });
     } finally {
       await runner.shutdown();
+    }
+  }, 180_000);
+
+  it("a worker behind the egress proxy has it as its one way out", async () => {
+    // Not under `tmpdir()`: a socket's path has to fit a Unix address.
+    const dir = await mkdtemp("/tmp/cogmo-eg-");
+    const closers = [() => rm(dir, { recursive: true, force: true })];
+    try {
+      const [ca, served] = await Promise.all([
+        generateCACertificate({ subject: { commonName: "egress test" } }),
+        generateCACertificate({ subject: { commonName: "upstream.test" } }),
+      ]);
+      const upstream = createServer({ key: served.key, cert: served.cert }, (_request, response) =>
+        response.end("hello"),
+      );
+      upstream.listen(0, "127.0.0.1");
+      await once(upstream, "listening");
+      closers.push(async () => void upstream.close());
+      const address = upstream.address();
+      assert(typeof address === "object" && address !== null);
+      const origin = `upstream.test:${address.port}`;
+
+      const credentialKey = new Uint8Array(32).fill(7);
+      const socketPath = join(dir, "proxy.sock");
+      const egressProxy = await startEgressProxy({
+        socketPath,
+        ca,
+        upstreamCas: [served.cert],
+        credentialKey,
+        audit: {
+          begin: async () => "row",
+          complete: async () => undefined,
+          refused: async () => undefined,
+          shadowed: async () => undefined,
+        },
+        admit: async (subject) => ({
+          kind: "admitted",
+          subject,
+          allow: [origin],
+          limits: "container_run",
+          shadow: false,
+        }),
+        gate: { connections: 20, connectionsPerCredential: 10, unauthenticatedMs: 5_000 },
+        tunnel: {
+          limits: everyLimits({ responseBytes: 1024 * 1024, connectionMs: 30_000 }),
+          dnsTimeoutMs: 1_000,
+          connectTimeoutMs: 1_000,
+          resolve: async () => ["127.0.0.1"],
+          isBlocked: () => false,
+        },
+      });
+      closers.push(() => egressProxy.close());
+
+      const instance = await tx((trx) =>
+        insertSandboxInstance(trx, { host: hostname(), pid: process.pid }),
+      );
+      const socketDir = join(dir, "s");
+      const client = await LocalDockerSandboxClient.create({
+        volumeNameLock: new InMemoryVolumeNameLock(),
+        docker,
+        store: agentStore,
+        runInTx: tx,
+        instanceId: instance.id,
+        proxy,
+        socketDir,
+      });
+      closers.push(() => client.shutdown());
+      const store = mock<SkillEgressStore>();
+      store.listTrustedCas.mockResolvedValue([
+        { generation: 1, secretName: "ca", status: "active" },
+      ]);
+      const secretsStore = stubSecrets();
+      vi.mocked(secretsStore.getSecret).mockResolvedValue(JSON.stringify(ca));
+      const run = randomUUID();
+
+      const outcome = await runOnContainer({
+        taskId: run,
+        run: { id: run, key: run },
+        skillName: "ways-out",
+        body: WAYS_OUT_BODY,
+        inputs: { origin },
+        networked: true,
+        wallClockS: 60,
+        image: SKILLS_IMAGE,
+        sandbox: client,
+        egress: createContainerEgress({
+          socketPath,
+          credentialKey,
+          store,
+          bundle: { runInTx: tx, secretsStore, dir: join(socketDir, "egress-ca") },
+        }),
+        ctxHandler: { handle: async () => ok(null) },
+        dispatch: async () => ({ kind: "send" }),
+      });
+
+      expect(outcome).toMatchObject({
+        ok: true,
+        output: {
+          interfaces: ["lo"],
+          routes: 0,
+          resolves: false,
+          connects: false,
+          dockerSocket: false,
+          uncredentialed: [407, "credential_missing"],
+          proxied: [200, "hello"],
+        },
+      });
+    } finally {
+      for (const close of closers.reverse()) await close();
     }
   }, 180_000);
 });

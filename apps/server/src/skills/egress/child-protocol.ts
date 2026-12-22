@@ -7,7 +7,8 @@ import {
   MAX_FRAMES,
 } from "../../util/loggable-error.js";
 import type { EgressCompletion } from "./audit.js";
-import type { EgressSubject } from "./credential.js";
+import { EGRESS_CLASSES, type EgressSubject } from "./credential.js";
+import { EGRESS_LIMITS_KEYS } from "./pin-tunnel.js";
 import type { EgressTarget } from "./policy.js";
 import { isEgressRefusal, isRecordedRefusal, type RecordedRefusalReason } from "./reasons.js";
 
@@ -22,7 +23,7 @@ const Count = z.number().int().nonnegative();
 const CallId = Count;
 
 const SubjectSchema = z.object({
-  class: z.literal("run"),
+  class: z.enum(EGRESS_CLASSES),
   runId: z.uuid(),
 }) satisfies z.ZodType<EgressSubject>;
 
@@ -85,6 +86,7 @@ export const AdmitAnswerSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("admitted"),
     allow: z.array(z.string()).readonly(),
+    limits: z.enum(EGRESS_LIMITS_KEYS),
     shadow: z.boolean(),
   }),
 ]);
@@ -105,9 +107,10 @@ const StartSchema = z.object({
     unauthenticatedMs: PositiveInt,
   }),
   tunnel: z.object({
-    limits: z.object({
-      run: z.object({ responseBytes: PositiveInt, connectionMs: PositiveInt }),
-    }),
+    limits: z.record(
+      z.enum(EGRESS_LIMITS_KEYS),
+      z.object({ responseBytes: PositiveInt, connectionMs: PositiveInt }),
+    ),
     dnsTimeoutMs: PositiveInt,
     connectTimeoutMs: PositiveInt,
   }),

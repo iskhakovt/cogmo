@@ -13,6 +13,7 @@ import { connect as connectTls, type PeerCertificate, type TLSSocket } from "nod
 import { generateCACertificate } from "mockttp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
+import { everyLimits } from "../../test/egress-limits.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
 import { type EgressSubject, mintEgressCredential, proxyAuthorization } from "./credential.js";
 import type { EgressAdmission } from "./policy.js";
@@ -87,7 +88,7 @@ const admit = async (subject: EgressSubject): Promise<EgressAdmission> => {
   if (admission.fails) throw new Error("database down");
   return subject.runId === ENDED
     ? { kind: "revoked", subject }
-    : { kind: "admitted", subject, allow, shadow: subject.runId === SHADOW };
+    : { kind: "admitted", subject, allow, limits: subject.class, shadow: subject.runId === SHADOW };
 };
 
 /** The one address the tunnel under test takes for public: where the upstreams listen. */
@@ -131,6 +132,8 @@ function answer(request: IncomingMessage, response: import("node:http").ServerRe
       socket?.write("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
       const timer = setInterval(() => socket?.write(Buffer.alloc(16_384, "x")), 1);
       socket?.once("close", () => clearInterval(timer));
+    } else if (path === "/large") {
+      response.end(Buffer.alloc(2 * RESPONSE_CAP, "x"));
     } else if (path === "/drip") {
       response.socket?.write("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nsome");
     } else if (path === "/cut") {
@@ -217,7 +220,10 @@ beforeAll(async () => {
     admit,
     gate: { connections: 40, connectionsPerCredential: 8, unauthenticatedMs: 400 },
     tunnel: {
-      limits: { run: { responseBytes: RESPONSE_CAP, connectionMs: CONNECTION_MS } },
+      limits: {
+        ...everyLimits({ responseBytes: RESPONSE_CAP, connectionMs: CONNECTION_MS }),
+        populate: { responseBytes: 4 * RESPONSE_CAP, connectionMs: CONNECTION_MS },
+      },
       dnsTimeoutMs: 300,
       connectTimeoutMs: 300,
       resolve: async (host) => {
@@ -794,6 +800,16 @@ describe("limits", () => {
     );
   });
 
+  it("holds each response to what its credential's admission allows", async () => {
+    const url = `http://upstream.test:${plainPort}/large`;
+    const populate = mintEgressCredential(KEY, { class: "populate", runId: RUN });
+
+    await expect(send(url)).rejects.toThrow("aborted");
+    const installed = await send(url, { auth: proxyAuthorization(populate) });
+
+    expect(installed.body).toHaveLength(2 * RESPONSE_CAP);
+  });
+
   it("breaks one off inside a tunnel too, short of its last chunk", async () => {
     const tls = await tlsOver(await openTunnel(`upstream.test:${tlsPort}`), "upstream.test");
     const got = await exchange(
@@ -1048,7 +1064,7 @@ describe("failing closed", () => {
       admit,
       gate: { connections: 4, connectionsPerCredential: 4, unauthenticatedMs: 400 },
       tunnel: {
-        limits: { run: { responseBytes: 1, connectionMs: 1 } },
+        limits: everyLimits({ responseBytes: 1, connectionMs: 1 }),
         dnsTimeoutMs: 1,
         connectTimeoutMs: 1,
       },

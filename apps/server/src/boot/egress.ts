@@ -3,10 +3,12 @@
  * out in every process that runs skills, and the listener `cogmo serve` runs.
  */
 
+import { join } from "node:path";
 import postgres from "postgres";
 import { connectionTarget } from "../db/connection-name.js";
 import { pinoNoticeHandler } from "../db/helpers.js";
 import { env } from "../env.js";
+import { MAX_EGRESS_SOCKET_DIR_BYTES } from "../sandbox/egress-sockets.js";
 import { admitEgress } from "../skills/egress/admission.js";
 import { createEgressAudit } from "../skills/egress/audit-store.js";
 import { type EgressCaDeps, generateEgressCa } from "../skills/egress/ca.js";
@@ -16,6 +18,7 @@ import {
   type EgressChildTiming,
   startEgressChild,
 } from "../skills/egress/child-host.js";
+import { createContainerEgress } from "../skills/egress/container-egress.js";
 import { IssuedSecrets } from "../skills/egress/issued-secrets.js";
 import { egressSocketIn } from "../skills/egress/listen.js";
 import {
@@ -23,7 +26,7 @@ import {
   type EgressListenerTiming,
   runEgressListener,
 } from "../skills/egress/listener.js";
-import { skillAllowLoader } from "../skills/egress/load-skill-allow.js";
+import { skillEgressLoader } from "../skills/egress/load-skill-egress.js";
 import { EGRESS_PROBE_TIMEOUT_MS, probeEgressProxy } from "../skills/egress/probe.js";
 import { EGRESS_REQUEST_CAP_BYTES } from "../skills/egress/proxy.js";
 import { egressProxyLock } from "../skills/egress/proxy-lock.js";
@@ -48,11 +51,18 @@ const TIMING: EgressListenerTiming = {
  */
 const CHILD_TIMING: EgressChildTiming = { startMs: 15_000, callMs: 5_000, stopMs: 2_000 };
 
+const KIB = 1024;
+const MIB = 1024 * KIB;
+
 /** What a connection may cost (design/skills.md → Egress proxy → Credential classes). */
 const LIMITS: Pick<EgressChildOptions, "gate" | "tunnel"> = {
   gate: { connections: 100, connectionsPerCredential: 16, unauthenticatedMs: 10_000 },
   tunnel: {
-    limits: { run: { responseBytes: EGRESS_REQUEST_CAP_BYTES + 64 * 1024, connectionMs: 130_000 } },
+    limits: {
+      run: { responseBytes: EGRESS_REQUEST_CAP_BYTES + 64 * KIB, connectionMs: 130_000 },
+      container_run: { responseBytes: 64 * MIB, connectionMs: 130_000 },
+      populate: { responseBytes: 512 * MIB, connectionMs: 10 * 60_000 },
+    },
     dnsTimeoutMs: 5_000,
     connectTimeoutMs: 10_000,
   },
@@ -84,12 +94,14 @@ type EgressCore = Pick<
 /**
  * The proxy whose socket is in `dir`, or null where the deployment has none.
  * Throws on a directory that is not this user's alone, for the client's sake
- * as much as the listener's.
+ * as much as the listener's. `socketDir` is `SANDBOX_PROXY_SOCKET_DIR`, whose
+ * files the sandbox's daemon can mount: container sessions' CA bundles are in it.
  */
 export async function createSkillEgress(
   core: EgressCore,
   repo: SkillsRepo,
   dir: string | undefined,
+  socketDir: string,
 ): Promise<SkillEgress | null> {
   if (dir === undefined) return null;
   const socketPath = await egressSocketIn(dir).catch((e: unknown) => {
@@ -102,9 +114,23 @@ export async function createSkillEgress(
   const { runInTx, skillEgressStore: store, skillEgressKey: credentialKey } = core;
   const issued = new IssuedSecrets();
   return {
-    run: createRunEgress({ socketPath, credentialKey, issued }),
+    run: createRunEgress({
+      socketPath,
+      credentialKey,
+      issued,
+      containers: createContainerEgress({
+        socketPath,
+        credentialKey,
+        store,
+        bundle: {
+          runInTx,
+          secretsStore: core.secretsStore,
+          dir: join(socketDir, "egress-ca"),
+        },
+      }),
+    }),
     listen: (serveInstanceId) => {
-      const loadAllow = skillAllowLoader(repo);
+      const loadPolicy = skillEgressLoader(repo);
       const calls = new EgressCalls(MAX_CALLS);
       const { url, connection } = connectionTarget(env.DATABASE_URL);
       return runEgressListener({
@@ -130,8 +156,8 @@ export async function createSkillEgress(
             socketPath,
             ca,
             credentialKey,
-            audit: createEgressAudit({ runInTx, store, issued }),
-            admit: (subject) => admitEgress({ runInTx, store, loadAllow }, subject),
+            audit: createEgressAudit({ runInTx, store, issued, credentialKey }),
+            admit: (subject) => admitEgress({ runInTx, store, loadPolicy }, subject),
             timing: CHILD_TIMING,
             signal,
           }),
@@ -140,6 +166,20 @@ export async function createSkillEgress(
       });
     },
   };
+}
+
+/**
+ * Throws where a session's egress socket under `socketDir`, which is
+ * `SANDBOX_PROXY_SOCKET_DIR`, would have no address, so that the boot says so
+ * and not each session.
+ */
+export function assertEgressSocketsFit(socketDir: string): void {
+  const bytes = Buffer.byteLength(socketDir);
+  if (bytes <= MAX_EGRESS_SOCKET_DIR_BYTES) return;
+  throw new BootCheckError(
+    `SANDBOX_PROXY_SOCKET_DIR is ${bytes} bytes long. With COGMO_SKILLS_EGRESS_DIR set it may ` +
+      `be at most ${MAX_EGRESS_SOCKET_DIR_BYTES}, for the skills sessions' sockets in it to have an address.`,
+  );
 }
 
 /** What minting and rotating the proxy's CA needs. */
