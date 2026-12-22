@@ -1,11 +1,18 @@
 import { eq } from "drizzle-orm";
+import type { Bot } from "grammy";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
-import { expectDefined } from "../../test/assertions.js";
-import { mockDeliveryRouter } from "../../test/factories.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
+import {
+  mockAttachmentStore,
+  mockDeliveryRouter,
+  mockStreamingAdapter,
+} from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { admitScheduledTurn } from "../../test/turn-preparation.js";
+import { TelegramStreamHandle } from "../../transport/adapters/telegram/stream-handle.js";
+import { createFencedStreams } from "../../transport/fenced-streams.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import { turns } from "../store/schema.js";
 import { type PauseTurnDeps, pauseTurn } from "./pause-turn.js";
@@ -27,15 +34,15 @@ afterAll(async () => {
   await close();
 });
 
-/**
- * The use case's deps, carrying a delivery router it must never reach: the
- * notice is the workflow's.
- */
+/** The use case's deps, with the router's sends exposed: the notice is the workflow's. */
 function deps() {
   const deliveryRouter = mockDeliveryRouter();
-  const withRouter = { runInTx: tx, agentStore: store, deliveryRouter };
-  const d: PauseTurnDeps = withRouter;
-  return { ...d, notified: vi.mocked(deliveryRouter.notifyConversation) };
+  const d: PauseTurnDeps = { runInTx: tx, agentStore: store, deliveryRouter };
+  return {
+    ...d,
+    notified: vi.mocked(deliveryRouter.notifyConversation),
+    quieted: vi.mocked(deliveryRouter.quietStream),
+  };
 }
 
 async function openTurn() {
@@ -95,6 +102,11 @@ describe("pauseTurn", () => {
 
     expect(await pauseTurn(d, args)).toEqual({ kind: "paused", generation: 2 });
     expect(await pauseTurn(d, args)).toEqual({ kind: "paused", generation: 2 });
+    const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
+    expect(d.quieted.mock.calls).toEqual([
+      [turn.executionKey, 20],
+      [turn.executionKey, 20],
+    ]);
     expect(await row(turnId)).toEqual({ status: "paused", pauseReason: "timed_out", pauses: 2 });
   });
 
@@ -106,6 +118,7 @@ describe("pauseTurn", () => {
     const late = { conversationId, turnId, reason: "auth", generation: 1 } as const;
 
     expect(await pauseTurn(d, late)).toEqual({ kind: "stale", status: "open", generation: 1 });
+    expect(d.quieted).not.toHaveBeenCalled();
     await pauseTurn(d, { ...late, reason: "provider_unavailable", generation: 2 });
     expect(await pauseTurn(d, late)).toEqual({ kind: "stale", status: "paused", generation: 2 });
     expect(await pauseTurn(d, { ...late, generation: 3 })).toEqual({
@@ -161,6 +174,69 @@ describe("pauseTurn", () => {
       pauseReason: "provider_unavailable",
       pauses: 1,
     });
+  });
+
+  it("stops an append-only Telegram stream's typing until the resumed turn streams", async () => {
+    const { conversationId, turnId } = await openTurn();
+    const turn = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const api = {
+        sendChatAction: vi.fn().mockResolvedValue(true),
+        sendMessage: vi.fn().mockResolvedValue({ message_id: 100 }),
+      };
+      const handle = new TelegramStreamHandle(
+        // The handle reads `bot.api` alone.
+        { api } as unknown as Bot,
+        mockAttachmentStore(),
+        42,
+        turn.executionKey,
+        { chunkChars: 4000, allowEdits: false },
+        new Set<string>(),
+      );
+      const adapter = mockStreamingAdapter({ openStream: vi.fn().mockResolvedValue(handle) });
+      const streams = createFencedStreams({
+        adapters: new Map([["ch-1", { adapter }]]),
+        resolveSessions: async () => [
+          {
+            id: "s1",
+            channelId: "ch-1",
+            platformAddress: "42",
+            conversationId,
+            status: "active",
+            receive: "routed",
+          },
+        ],
+        callDeadlineMs: 60_000,
+      });
+      const ctx = {
+        conversationId,
+        streamKey: turn.executionKey,
+        isPrivate: true,
+        routing: { kind: "broadcast" },
+      } as const;
+      const before = expectOk(await streams.prepareIteration(ctx, { iteration: 1, lease: 1 }));
+      await before.push({ type: "text_delta", text: "Hel" });
+      expect(api.sendChatAction).toHaveBeenCalledTimes(1);
+
+      const d = { runInTx: tx, agentStore: store, deliveryRouter: mockDeliveryRouter(streams) };
+      await pauseTurn(d, { conversationId, turnId, reason: "timed_out", generation: 1 });
+      await before.push({ type: "text_delta", text: "lo" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api.sendChatAction).toHaveBeenCalledTimes(1);
+
+      const resumed = expectOk(await streams.prepareIteration(ctx, { iteration: 1, lease: 11 }));
+      expect(api.sendChatAction).toHaveBeenCalledTimes(1);
+      await resumed.push({ type: "text_delta", text: "Hello again" });
+      expect(api.sendChatAction).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(api.sendChatAction).toHaveBeenCalledTimes(3);
+
+      await streams.closeStream(turn.executionKey, { kind: "finish" });
+      expect(api.sendMessage.mock.calls.map(([, sent]) => sent)).toEqual(["Hello again"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("throws for a turn or a conversation that doesn't exist", async () => {

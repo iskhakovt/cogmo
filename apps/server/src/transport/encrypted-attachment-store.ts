@@ -57,8 +57,8 @@ export function wrapAttachmentStoreWithEncryption(
       return inner.upload(encrypted, "application/octet-stream", prefix, opts);
     },
 
-    async put(stem: string, data: Buffer, _mediaType: string): Promise<string> {
-      return inner.put(stem, encryptBuffer(data, key), "application/octet-stream");
+    async put(stem, data, _mediaType, opts): Promise<string> {
+      return inner.put(stem, encryptBuffer(data, key), "application/octet-stream", opts);
     },
 
     async download(path, opts) {
@@ -78,6 +78,8 @@ export function wrapAttachmentStoreWithEncryption(
       }
     },
 
-    delete: (path) => inner.delete(path),
+    delete: (path, opts) => inner.delete(path, opts),
+
+    list: (prefix, opts) => inner.list(prefix, opts),
   };
 }

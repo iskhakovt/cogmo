@@ -32,7 +32,7 @@ import {
 import { type GitHubDeps, getPullRequest, parseRemoteUrl } from "./open-pr.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
-import { leftRow } from "./store/index.js";
+import { type CodingTaskRow, leftRow } from "./store/index.js";
 import { maskTaskFailure } from "./task-failure.js";
 import { CONTAINER_NOT_LIVE, liveRunContainer, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import { watchedWork } from "./task-watch.js";
@@ -168,7 +168,11 @@ export interface MarkPushedArgs extends RunOwner {
   branchSha: string;
 }
 
-/** The `markPushed` activity: `verifying → pushed` under the run's token, with `pushed-<taskId>` owed. */
+/**
+ * The `markPushed` activity: `verifying → pushed` under the run's token, with
+ * `pushed-<taskId>` owed. `pushed` under the same token is an earlier
+ * attempt's commit, so a repeat reads it as its own success.
+ */
 export async function markPushed(
   deps: OwnedWriteDeps,
   args: MarkPushedArgs,
@@ -187,6 +191,9 @@ export async function markPushed(
         if (refused.length > 0) log.error({ taskId: args.taskId, refused }, "pushed refused");
         return ok("advanced");
       })
+      .with({ kind: "stale", status: "pushed", claimedByRunId: args.token }, async () =>
+        ok("advanced"),
+      )
       .with({ kind: "stale" }, async ({ status }) => err(exitOfLeft(leftRow(status))))
       .with({ kind: "not_found" }, async (row) => err(exitOfLeft(row)))
       .exhaustive();
@@ -208,7 +215,14 @@ export interface RecordPrOpenedArgs extends RunOwner {
  * PR and, on `attached` or `already`, moves `pushed → pr_open` under the
  * run's token with `pr-opened-<taskId>` owed; a task that left `pushed`
  * keeps the attached PR. A row holding another PR fails the task. Every
- * failure is `pr_open_failed`.
+ * failure is `pr_open_failed`, bar a missing GitHub identity's
+ * `credentials_unavailable`.
+ *
+ * A repeat whose earlier attempt committed returns that attempt's outcome,
+ * the advance or the failure, before it asks GitHub again. An aborted attempt
+ * throws its signal's reason and starts no write: after a worker shutdown
+ * another attempt follows, and after a cancel or a timeout the workflow's exit
+ * records the failure.
  */
 export async function recordPrOpened(
   deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
@@ -216,19 +230,24 @@ export async function recordPrOpened(
   signal: AbortSignal,
 ): Promise<Result<"advanced", RunExit>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  const earlier = recordedEarlier(task, args.token);
+  if (earlier !== null) {
+    void deps.relay.wake();
+    return earlier;
+  }
   const remote = parseRemoteUrl(repo.remoteUrl);
   if (remote === null) throw new Error(`coding repo ${repo.id}'s remote URL does not parse`);
   const identity = await loadRepoIdentity(deps, repo);
-  if (identity.isErr()) return failedExit(deps, args, identity.error);
+  if (identity.isErr()) return fail(identity.error);
   const pr = await getPullRequest(deps, identity.value, remote, args.prNumber, signal);
   if (pr.isErr()) {
-    return failedExit(deps, args, {
+    return fail({
       reason: "pr_open_failed",
       detail: `PR #${args.prNumber} could not be read: ${describeError(pr.error)}`,
     });
   }
   if (pr.value.headSha !== args.branchSha) {
-    return failedExit(deps, args, {
+    return fail({
       reason: "pr_open_failed",
       detail: `PR #${args.prNumber} head ${pr.value.headSha} is not the published ${args.branchSha}`,
     });
@@ -239,6 +258,7 @@ export async function recordPrOpened(
     branchSha: args.branchSha,
     openedAt: pr.value.createdAt,
   };
+  if (signal.aborted) throw signal.reason;
   const recorded = await deps.runInTx(async (tx) => {
     const attached = await deps.store.attachTaskPr(tx, task.id, metadata);
     return match(attached)
@@ -256,6 +276,10 @@ export async function recordPrOpened(
             logRefused(task.id, refusedOf(owed));
             return { result: ok("advanced"), owed: true };
           })
+          .with({ kind: "stale", status: "pr_open", claimedByRunId: args.token }, async () => ({
+            result: ok("advanced"),
+            owed: true,
+          }))
           .with({ kind: "stale" }, async ({ status }) => ({
             result: err(exitOfLeft(leftRow(status))),
             owed: false,
@@ -295,6 +319,41 @@ export async function recordPrOpened(
   });
   if (recorded.owed) void deps.relay.wake();
   return recorded.result;
+
+  /** The failure recorded, unless the attempt was aborted. */
+  async function fail(failure: TaskFailure): Promise<Result<never, RunExit>> {
+    if (signal.aborted) throw signal.reason;
+    return failedExit(deps, args, failure);
+  }
+}
+
+/** What an earlier attempt of this run committed, or null when none did. */
+function recordedEarlier(
+  task: Pick<CodingTaskRow, "status" | "claimedByRunId" | "failureReason">,
+  token: string,
+): Result<"advanced", RunExit> | null {
+  if (task.claimedByRunId !== token) return null;
+  return match(task.status)
+    .returnType<Result<"advanced", RunExit> | null>()
+    .with("pr_open", () => ok("advanced"))
+    .with("failed", () =>
+      task.failureReason === null ? null : err({ kind: "recorded", reason: task.failureReason }),
+    )
+    .with(
+      P.union(
+        "queued",
+        "planning",
+        "awaiting_approval",
+        "executing",
+        "pending_verify",
+        "verifying",
+        "pending_fix",
+        "pushed",
+        "cancelled",
+      ),
+      () => null,
+    )
+    .exhaustive();
 }
 
 function logRefused(taskId: string, refused: ReadonlyArray<unknown>): void {

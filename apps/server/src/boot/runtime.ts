@@ -51,6 +51,10 @@ import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import {
+  codingFailureNoticeFunction,
+  createCodingFailureNoticeActivities,
+} from "../transport/coding-failure-notice.js";
+import {
   codingProgressFunction,
   createCodingProgressActivities,
 } from "../transport/coding-progress.js";
@@ -62,8 +66,12 @@ import {
   createPipelineGatePromptActivities,
   pipelineGatePromptFunction,
 } from "../transport/pipeline-gate-prompt.js";
+import {
+  createSkillDeployOutcomeActivities,
+  skillDeployOutcomeFunction,
+} from "../transport/skill-deploy-outcome.js";
 import { createAgentFunctions, createAgentTools, createConversationTriggers } from "./agent.js";
-import { createCodingRuntime } from "./coding.js";
+import { codingLeafActivities, createCodingRuntime } from "./coding.js";
 import { loadLiveModelCatalog, modelCatalogActivities, modelCatalogFunctions } from "./llm.js";
 import { seedRuntimeDefaults } from "./locked-bootstrap.js";
 import { startMcpRegistry } from "./mcp.js";
@@ -93,6 +101,8 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...codingLeafFunctions(),
     ...codingTaskFunctions(),
     codingProgressFunction,
+    codingFailureNoticeFunction,
+    skillDeployOutcomeFunction,
     idleTimerFunction(sessionTiming().idleTimeoutMs),
     debounceRouterFunction(sessionTiming().debounceConfig),
     ...pipelineGateFunctions(),
@@ -220,7 +230,7 @@ export async function bootstrapRuntime(
     bounds: OWED_RELAY_BOUNDS,
   });
   // After the relay, which the plan run's owed writes wake.
-  const coding = createCodingRuntime(core, sandbox, skillRunner, publisher, owedRelay, opts);
+  const coding = createCodingRuntime(core, sandbox, skillRunner, owedRelay, opts);
 
   const transport = await startTransport(core, {
     publisher,
@@ -287,7 +297,7 @@ export async function bootstrapRuntime(
   };
 
   // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  const functions: any[] = [agent.pipelineStageRunner, ...transport.channelFunctions];
+  const functions: any[] = [agent.pipelineStageRunner];
   // The activities of `temporalFunctions()`, by the group that defines them.
   const temporalActivities: RuntimeDeps["temporalActivities"] = [
     ...agent.activities,
@@ -296,6 +306,7 @@ export async function bootstrapRuntime(
     ...activityGroups(
       modelCatalogActivities(core),
       boundaryActivities(core, owedRelay, transport.channelActions),
+      codingLeafActivities(core, skillRunner, publisher, transport.channelActions),
       createIdleTimerActivities({ runInTx: core.runInTx, agentStore: core.agentStore }),
       createDirectReplySweepActivities({
         runInTx: core.runInTx,
@@ -314,6 +325,18 @@ export async function bootstrapRuntime(
         taskConversation: async (taskId) =>
           (await core.runInTx((tx) => core.codingStore.getTask(tx, taskId)))?.conversationId ??
           null,
+      }),
+      createCodingFailureNoticeActivities({
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+        codingStore: core.codingStore,
+        channelActions: transport.channelActions,
+      }),
+      createSkillDeployOutcomeActivities({
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+        channelActions: transport.channelActions,
+        skillRunner,
       }),
       createPipelineGatePromptActivities({
         runInTx: core.runInTx,

@@ -36,6 +36,19 @@ export interface ToolCallContext {
   signal: AbortSignal;
   /** The chat turn making the call; null for a pipeline stage's turn. */
   turnId: string | null;
+  /**
+   * Which attempt of which call of the turn this is, unique within the turn:
+   * a tool that writes an object keys it by attempt. Null on a loop whose
+   * calls hold no lease (the pipeline stage runner's).
+   */
+  attempt: ToolCallAttempt | null;
+}
+
+/** A turn's tool call and the lease its running attempt holds (design/turn-workflow.md → Units). */
+export interface ToolCallAttempt {
+  iteration: number;
+  position: number;
+  lease: number;
 }
 
 /**

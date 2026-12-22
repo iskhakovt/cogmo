@@ -126,6 +126,24 @@ describe("withRetry", () => {
     expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("secret detail");
   });
 
+  it("logs a failed attempt's class, status and frames, not its message", async () => {
+    const failure = Object.assign(new RangeError("SENTINEL quoted text"), { status: 503 });
+    const fn = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue("ok");
+
+    await withRetry(fn, { minTimeoutMs: 1, maxTimeoutMs: 5, context: "upstream.call" });
+
+    expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
+      {
+        err: { name: "RangeError", status: 503, frames: expect.any(Array) },
+        attempt: 1,
+        retriesLeft: 3,
+        context: "upstream.call",
+      },
+      "retry attempt 1 failed (upstream.call)",
+    );
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("SENTINEL");
+  });
+
   it("passes maxRetryTimeMs through to the underlying retry library", async () => {
     // Smoke test for the conditional spread of maxRetryTimeMs. Tests the
     // wiring, not pRetry's cap behaviour itself (that's pRetry's job).

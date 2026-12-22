@@ -1,11 +1,11 @@
 /**
  * One run of the `turn-retention` Schedule (design/turn-workflow.md →
- * Retention), hourly: `sweepTurnRows` deletes the child rows of terminal
- * turns past the namespace's retention or failed by the reconciler, and the
- * delivery rows past retention whose owner is closed or unknown. Each path
- * deletes at most `TURN_RETENTION_BATCHES` batches of
- * `TURN_RETENTION_BATCH_SIZE` rows; the rest are the next run's. History
- * holds counts only.
+ * Retention), hourly: `sweepTurnRows` deletes the stray generated objects
+ * and the child rows of terminal turns past the namespace's retention or
+ * failed by the reconciler, and the delivery rows past retention whose owner
+ * is closed or unknown. Each path deletes at most `TURN_RETENTION_BATCHES`
+ * batches of `TURN_RETENTION_BATCH_SIZE` rows; the rest are the next run's.
+ * History holds counts only.
  */
 
 import { proxyActivities } from "@temporalio/workflow";

@@ -10,7 +10,6 @@ import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
 import { env } from "../env.js";
 import type { EventPublisher } from "../inngest/durable.js";
-import { inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
@@ -90,13 +89,11 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
   };
 
   const {
-    functions: channelFunctions,
     adapters,
     unsupported: unsupportedChannels,
     adapterMap,
   } = await startChannels({
     ...transportDeps,
-    inngest,
     publisher: wiring.publisher,
     webStream: webStreamRegistry,
     codingStreamingRegistry: wiring.codingStreamingRegistry,
@@ -137,7 +134,6 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
 
   return {
     webStreamRegistry,
-    channelFunctions,
     adapters,
     unsupportedChannels,
     deliveryRouter,

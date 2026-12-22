@@ -11,6 +11,9 @@ import {
 import { getEncoding, type Tiktoken } from "js-tiktoken";
 import { z } from "zod";
 import { logger } from "../logger.js";
+import { failSpan } from "../util/fail-span.js";
+import { loggableError } from "../util/loggable-error.js";
+import { UpstreamError } from "../util/upstream-error.js";
 import { AbortError, withRetry } from "../util/with-retry.js";
 import { createHindsightClients, describeHindsightError } from "./hindsight-clients.js";
 import type {
@@ -99,6 +102,18 @@ function isClientError(statusCode: number | undefined): boolean {
   // 429 is transient (rate limiting) — let withRetry's backoff handle it
   // rather than treating it as a deterministic 4xx that aborts immediately.
   return statusCode !== undefined && statusCode >= 400 && statusCode < 500 && statusCode !== 429;
+}
+
+/** A failed request's error: its text for the caller, its status and network code for a log line. */
+function requestError(
+  operation: string,
+  httpStatus: number | undefined,
+  error: unknown,
+): UpstreamError {
+  return new UpstreamError(`${operation} ${httpStatus ?? "?"}: ${describeHindsightError(error)}`, {
+    httpStatus,
+    code: loggableError(error).code,
+  });
 }
 
 export interface HindsightMemoryProviderOptions {
@@ -250,16 +265,14 @@ export class HindsightMemoryProvider implements MemoryProvider {
                 // has nothing retained yet has no bank to recall from. That is
                 // an empty memory, not a failure.
                 if (isMissingBank(status, res.error, bankId)) return { results: [] };
-                const detail = describeHindsightError(res.error);
+                const failure = requestError("recall", status, res.error);
                 // Hindsight 4xx is deterministic — bad request, malformed bank,
                 // etc. Retrying just burns latency before failing the same way.
                 // Surface as AbortError so withRetry stops, and let the caller
                 // decide whether to fail-soft (auto-recall) or propagate (LLM
                 // tool, skill).
-                if (isClientError(status)) {
-                  throw new AbortError(`recall ${status}: ${detail}`);
-                }
-                throw new Error(`recall ${status ?? "?"}: ${detail}`);
+                if (isClientError(status)) throw new AbortError(failure);
+                throw failure;
               }
               return res.data;
             },
@@ -284,8 +297,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
 
           return { memories };
         } catch (err) {
-          span.recordException(err instanceof Error ? err : new Error(String(err)));
-          span.setStatus({ code: SpanStatusCode.ERROR });
+          failSpan(span, err);
           throw err;
         } finally {
           span.end();
@@ -305,11 +317,9 @@ export class HindsightMemoryProvider implements MemoryProvider {
         });
         if (res.error !== undefined) {
           const status = res.response?.status;
-          const detail = describeHindsightError(res.error);
-          if (isClientError(status)) {
-            throw new AbortError(`reflect ${status}: ${detail}`);
-          }
-          throw new Error(`reflect ${status ?? "?"}: ${detail}`);
+          const failure = requestError("reflect", status, res.error);
+          if (isClientError(status)) throw new AbortError(failure);
+          throw failure;
         }
         return res.data;
       },

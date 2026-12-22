@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
+import { captureLogLines } from "../../test/log-lines.js";
 import { BUILD_CAPABILITIES } from "../capabilities.js";
 import { classifyManifestStub } from "../classifier.js";
 import type { SkillFinding } from "../skill-gates.js";
@@ -22,6 +23,7 @@ const MANIFEST: SkillManifest = {
 
 const SKILL = {
   name: "echo",
+  gitSha: "sha-1",
   manifest: MANIFEST,
   body: "async def run(inputs, ctx):\n    pass\n",
   testBody: null,
@@ -97,6 +99,24 @@ describe("checkRegisterBody", () => {
       kind: "classifier_rejected",
       validationErrors: ["first", "second"],
     });
+  });
+
+  it("logs a throw by the tip and the error's class, not by the skill or the message", async () => {
+    const failed = captureLogLines("error");
+    const fakes = checks(
+      () => Promise.reject(new TypeError("SENTINEL source")),
+      () => classifierLog([]),
+    );
+
+    await checkRegisterBody(fakes, SKILL, BUILD_CAPABILITIES);
+
+    expect(JSON.stringify(failed())).not.toMatch(/SENTINEL|echo/);
+    expect(failed()).toEqual([
+      expect.objectContaining({
+        gitSha: "sha-1",
+        err: { name: "TypeError", frames: expect.any(Array) },
+      }),
+    ]);
   });
 
   it("pauses when a gate's parse or walk throws", async () => {

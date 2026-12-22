@@ -719,6 +719,98 @@ describe("createFencedStreams", () => {
     });
   });
 
+  describe("a quiet key", () => {
+    /** What `handle` was told, in order. */
+    const told = (handle: StreamHandle) =>
+      vi.mocked(handle.setQuiet).mock.calls.map(([quiet]) => quiet);
+
+    it("lifts at the first push from the lease on, which lands on the same handles", async () => {
+      const { streams, handle, openStream } = fenced([S1, S2], LONG);
+      const before = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 1 }));
+      await before.push(text("a"));
+
+      streams.quietStream("run-1", 10);
+      streams.quietStream("run-1", 10);
+      const resumed = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      expect(new Set(told(handle(0)))).toEqual(new Set([true]));
+      await resumed.push(text("b"));
+      await resumed.push(text("c"));
+
+      expect(told(handle(0))).toEqual([true, true, false]);
+      expect(told(handle(1))).toEqual([true, true, false]);
+      expect(pushed(handle(0))).toEqual([text("a"), retract("a", []), text("b"), text("c")]);
+      expect(openStream).toHaveBeenCalledTimes(4);
+    });
+
+    it("stays quiet through a smaller lease's push and an append, which still show", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const stale = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 9 }));
+
+      streams.quietStream("run-1", 10);
+      await stale.push(text("a"));
+      const append = expectOk(await streams.prepareAppend(RUN));
+      await append.push(card);
+
+      expect(told(handle(0))).toEqual([true]);
+      expect(pushed(handle(0))).toEqual([text("a"), card]);
+    });
+
+    it("quiets a handle a smaller lease opens later, on a key nothing had reached", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+
+      streams.quietStream("run-1", 10);
+      const stale = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 2 }));
+      await stale.push(text("a"));
+
+      expect(told(handle(0))).toEqual([true]);
+    });
+
+    it("ignores a late quiet the resumed lease has already pushed past", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      const resumed = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await resumed.push(text("a"));
+
+      streams.quietStream("run-1", 10);
+
+      expect(told(handle(0))).toEqual([]);
+    });
+
+    it("keeps the larger lease when a smaller one is asked for after it", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      streams.quietStream("run-1", 20);
+      streams.quietStream("run-1", 10);
+      const stale = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 11 }));
+      await stale.push(text("a"));
+
+      expect(told(handle(0))).toEqual([true]);
+    });
+
+    it("takes effect while a push hangs, on every handle, whichever of them throws", async () => {
+      const { streams, handle } = fenced([S1, S2], LONG);
+      const live = expectOk(await streams.prepareIteration(RUN, { iteration: 1, lease: 1 }));
+      vi.mocked(handle(0).push).mockImplementation(() => never());
+      vi.mocked(handle(0).setQuiet).mockImplementation(() => {
+        throw new Error("adapter bug");
+      });
+      void live.push(text("a"));
+      await vi.waitFor(() => expect(handle(0).push).toHaveBeenCalled());
+
+      streams.quietStream("run-1", 10);
+
+      expect(told(handle(1))).toEqual([true]);
+    });
+
+    it("leaves a closed key's handles alone", async () => {
+      const { streams, handle } = fenced([S1], LONG);
+      await streams.prepareIteration(RUN, { iteration: 1, lease: 1 });
+      await streams.closeStream("run-1", { kind: "finish" });
+
+      streams.quietStream("run-1", 10);
+
+      expect(told(handle(0))).toEqual([]);
+    });
+  });
+
   describe("the key's lifecycle", () => {
     it("refuses prepares on a closed key, opening no handle, and drops pushes from handles already open", async () => {
       const { streams, handle, openStream } = fenced([S1], LONG);

@@ -4,6 +4,7 @@ import type { Transaction, Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { McpServer } from "../config.js";
 import type { McpPoolError } from "../errors.js";
 import type { McpStore } from "../store/index.js";
@@ -230,7 +231,7 @@ export class McpConnectionPool {
     try {
       await connection.close();
     } catch (e) {
-      log.warn({ err: e, serverId }, "closing an MCP connection failed");
+      log.warn({ err: loggableError(e), serverId }, "closing an MCP connection failed");
     }
   }
 
@@ -243,7 +244,7 @@ export class McpConnectionPool {
     try {
       await this.#runInTx(write);
     } catch (e) {
-      log.warn({ err: e, serverId }, `${what} failed`);
+      log.warn({ err: loggableError(e), serverId }, `${what} failed`);
     }
   }
 

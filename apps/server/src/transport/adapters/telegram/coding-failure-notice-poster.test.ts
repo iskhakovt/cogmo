@@ -1,69 +1,45 @@
-import { describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
+import { GrammyError } from "grammy";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fitFindings } from "../../../agent/coding/presubmit-findings.js";
-import type { CodingStore } from "../../../agent/coding/store/index.js";
-import type { CodingTaskFailureNoticeData } from "../../../inngest/events.js";
 import { expectDefined } from "../../../test/assertions.js";
-import { codingTaskRow } from "../../../test/coding-fixtures.js";
-import { fakeRunInTx, mockTransportStore } from "../../../test/factories.js";
-import { postCodingFailureNotice } from "./coding-failure-notice-poster.js";
+import { captureLogLines } from "../../../test/telegram/harness.js";
+import type { ChannelAction } from "../../types.js";
+import { postCodingFailure } from "./coding-failure-notice-poster.js";
 import { TELEGRAM_MAX_MESSAGE_LENGTH } from "./message-limit.js";
 
-const CONV_ID = "019d0000-0000-7000-8000-000000000777";
+type PostCodingFailure = Extract<ChannelAction, { kind: "post_coding_failure" }>;
 
-const TASK_ID = "019d0000-0000-7000-8000-0000000000aa";
-const EVENT: CodingTaskFailureNoticeData = {
-  conversationId: CONV_ID,
-  taskId: TASK_ID,
+const ACTION: PostCodingFailure = {
+  kind: "post_coding_failure",
+  platformAddress: "42",
+  taskId: "019d0000-0000-7000-8000-0000000000aa",
   reason: "presubmit_refused",
+  detail: "ruff: E501",
+  branch: "cogmo/abc12345",
 };
 
 const LINT_FINDING = "ruff: skills/echo/skill.py:1:1: E501 Line too long";
 
-/** A store whose task row holds `detail` and the pushed branch. */
-function taskStore(detail: string | null) {
-  const store = mock<CodingStore>();
-  store.getTask.mockResolvedValue(
-    codingTaskRow({
-      id: TASK_ID,
-      failureDetail: detail,
-      worktreeAssignment: { type: "host-path", branch: "cogmo/abc12345", worktreePath: "/w" },
-    }),
-  );
-  return store;
-}
-
-function sessionStore() {
-  return mockTransportStore({
-    getActiveSessionsForConversation: vi.fn().mockResolvedValue([
-      { id: "s-web", channelId: "ch-web", platformAddress: "web", conversationId: CONV_ID },
-      { id: "s-tg", channelId: "ch-tg", platformAddress: "42", conversationId: CONV_ID },
-    ]),
-  });
-}
-
-/** Posts a failure whose row holds `detail` to `ch-tg` and returns the one text sent. */
+/** Posts a failure with `detail` to chat 42 and returns the one text sent. */
 async function postedText(
   detail: string | null,
-  reason: CodingTaskFailureNoticeData["reason"],
+  reason: PostCodingFailure["reason"],
 ): Promise<string> {
   const sendMessage = vi.fn().mockResolvedValue(undefined);
-  const result = await postCodingFailureNotice({
-    event: { ...EVENT, reason },
-    channelId: "ch-tg",
-    runInTx: fakeRunInTx,
-    transportStore: sessionStore(),
-    codingStore: taskStore(detail),
-    sendMessage,
-  });
-  expect(result).toEqual({ posted: true });
+  expect(await postCodingFailure({ action: { ...ACTION, detail, reason }, sendMessage })).toBe(
+    "posted",
+  );
   expect(sendMessage).toHaveBeenCalledTimes(1);
   const [chatId, text] = expectDefined(sendMessage.mock.calls[0], "the send");
   expect(chatId).toBe(42);
   return text;
 }
 
-describe("postCodingFailureNotice", () => {
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("postCodingFailure", () => {
   it("renders a refusal as the task's failure, with its branch", async () => {
     expect(await postedText(LINT_FINDING, "presubmit_refused")).toBe(
       `❌ The pre-submit refused the skill: ${LINT_FINDING}\nBranch: cogmo/abc12345`,
@@ -121,58 +97,35 @@ describe("postCodingFailureNotice", () => {
     expect(text).not.toContain("more findings");
   });
 
-  it("posts the reason alone for a row with no detail", async () => {
+  it("posts the reason alone for a failure with no detail", async () => {
     expect(await postedText(null, "presubmit_refused")).toBe(
       "❌ The pre-submit refused the skill\nBranch: cogmo/abc12345",
     );
   });
 
-  it.each([
-    ["no row", undefined],
-    ["a row with no branch", codingTaskRow({ id: TASK_ID, worktreeAssignment: null })],
-  ])("throws on %s, sending nothing", async (_label, row) => {
-    const codingStore = mock<CodingStore>();
-    codingStore.getTask.mockResolvedValue(row);
-    const sendMessage = vi.fn();
-
-    await expect(
-      postCodingFailureNotice({
-        event: EVENT,
-        channelId: "ch-tg",
-        runInTx: fakeRunInTx,
-        transportStore: sessionStore(),
-        codingStore,
-        sendMessage,
-      }),
-    ).rejects.toThrow(`coding task ${TASK_ID} has no row or no branch to announce`);
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("posts nothing without a session on this channel", async () => {
-    const sendMessage = vi.fn();
-    const result = await postCodingFailureNotice({
-      event: EVENT,
-      channelId: "ch-other",
-      runInTx: fakeRunInTx,
-      transportStore: sessionStore(),
-      codingStore: taskStore(LINT_FINDING),
-      sendMessage,
+  it("reports a refused send as post_failed, logging its name, code and task but no text", async () => {
+    const lines = captureLogLines();
+    const outcome = await postCodingFailure({
+      action: { ...ACTION, detail: "PLANTED-DETAIL" },
+      sendMessage: async (chatId, text) => {
+        throw new GrammyError(
+          "Call to 'sendMessage' failed!",
+          { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" },
+          "sendMessage",
+          { chat_id: chatId, text },
+        );
+      },
     });
 
-    expect(result).toEqual({ posted: false, reason: "no_telegram_session" });
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("reports a failed send instead of throwing", async () => {
-    const result = await postCodingFailureNotice({
-      event: EVENT,
-      channelId: "ch-tg",
-      runInTx: fakeRunInTx,
-      transportStore: sessionStore(),
-      codingStore: taskStore(LINT_FINDING),
-      sendMessage: vi.fn().mockRejectedValue(new Error("Forbidden: bot was blocked")),
+    expect(outcome).toBe("post_failed");
+    expect(lines).toHaveLength(1);
+    const line = expectDefined(lines[0], "the log line");
+    expect(JSON.parse(line)).toMatchObject({
+      err: { name: "GrammyError", code: 403 },
+      taskId: ACTION.taskId,
+      reason: "presubmit_refused",
     });
-
-    expect(result).toEqual({ posted: false, reason: "send_failed" });
+    expect(line).not.toContain("PLANTED-DETAIL");
+    expect(line).not.toContain(ACTION.branch);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Transactor } from "../../db/index.js";
+import { failedStatement } from "../../test/database-error.js";
 import { mockTransportStore } from "../../test/factories.js";
 import type { DirectReplyAppend } from "../store/index.js";
 import type { AppendDirectReplyDeps } from "./append-direct-reply.js";
@@ -30,21 +31,6 @@ function setup(appended: DirectReplyAppend) {
     signal,
   };
   return { deps, order, notify, transportStore };
-}
-
-/** Drizzle's statement error: it quotes the statement's bound parameters in its message, `params` and stack. */
-function statementError(params: ReadonlyArray<string>): Error {
-  return Object.assign(
-    new Error(`Failed query: insert into "direct_replies"\nparams: ${params.join(",")}`),
-    {
-      query: 'insert into "direct_replies"',
-      params,
-      cause: Object.assign(new Error("violates foreign key constraint"), {
-        code: "23503",
-        constraint_name: "direct_replies_message_id_messages_id_fk",
-      }),
-    },
-  );
 }
 
 describe("writeDirectReply", () => {
@@ -99,7 +85,7 @@ describe("writeDirectReply", () => {
   it("throws a failed write's error without the entry's text or address, keeping its SQLSTATE", async () => {
     const { deps, transportStore, notify } = setup({ kind: "appended", position: 1 });
     vi.mocked(transportStore.appendDirectReply).mockRejectedValue(
-      statementError(["secret notice text", SESSION]),
+      failedStatement(["secret notice text", SESSION], "23503", "direct_replies_message_id_fk"),
     );
 
     const thrown = await writeDirectReply(deps, {
@@ -115,7 +101,9 @@ describe("writeDirectReply", () => {
     expect(logged).not.toContain("secret notice text");
     expect(logged).not.toContain(CLIENT_ID);
     expect(thrown instanceof Error ? thrown.stack : "").not.toContain("secret notice text");
-    expect(thrown).toMatchObject({ cause: { code: "23503" } });
+    expect(thrown).toMatchObject({
+      cause: { code: "23503", constraint: "direct_replies_message_id_fk" },
+    });
     expect(notify).not.toHaveBeenCalled();
   });
 

@@ -22,21 +22,23 @@ import {
 import { expectDefined } from "../../test/assertions.js";
 import type { HandOffDisposition } from "./execute-outcomes.js";
 import type { PresubmitDecision } from "./presubmit-stage.js";
-import { RECORDED_AT_SOURCE, type RunExit } from "./run-exit.js";
+import type { RunExit } from "./run-exit.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 import { codingTaskFunctions } from "./task-functions.js";
 import { codingVerifyStateQuery } from "./verify.workflow.js";
 
 /**
- * What a scripted activity does: its default, an exit, a recorded throw, a
- * plain throw, a plain throw on its first attempt only, wait for its cancel,
- * take `ms` before its default, or (the release) report `unconfirmed`.
+ * What a scripted activity does: its default, an exit, a plain throw, a plain
+ * throw or a hang to its timeout on its first attempt only, wait for its
+ * cancel, take `ms` before its default, fail as a worker shutdown stops it, or
+ * (the release) report `unconfirmed`.
  */
 type Step =
   | { kind: "exit"; exit: RunExit }
-  | { kind: "recorded"; exit: RunExit }
   | { kind: "throw" }
   | { kind: "throw_first" }
+  | { kind: "hang_first" }
+  | { kind: "worker_shutdown" }
   | { kind: "until_cancelled" }
   | { kind: "sleep"; ms: number }
   | { kind: "unconfirmed" };
@@ -77,12 +79,15 @@ async function scripted<T>(
   const step = scripts.get(args.taskId)?.steps[name];
   if (step === undefined || step.kind === "unconfirmed") return { ok: true, value };
   if (step.kind === "exit") return { ok: false, error: step.exit };
-  if (step.kind === "recorded") throw recordedAtSource(step.exit);
   if (step.kind === "throw") throw new Error(`${name} broke`);
   if (step.kind === "throw_first") {
     if (Context.current().info.attempt === 1) throw new Error(`${name} broke once`);
     return { ok: true, value };
   }
+  if (step.kind === "worker_shutdown") {
+    throw ApplicationFailure.create({ type: "WorkerShutdown", message: "WorkerShutdown" });
+  }
+  if (step.kind === "hang_first" && Context.current().info.attempt > 1) return { ok: true, value };
   if (step.kind === "sleep") {
     await new Promise((resolve) => setTimeout(resolve, step.ms));
     return { ok: true, value };
@@ -95,15 +100,6 @@ async function scripted<T>(
     clearInterval(beat);
   }
   throw new Error("unreachable: a cancelled activity rejects");
-}
-
-function recordedAtSource(exit: RunExit): ApplicationFailure {
-  return ApplicationFailure.create({
-    type: RECORDED_AT_SOURCE,
-    message: RECORDED_AT_SOURCE,
-    nonRetryable: true,
-    details: [{ kind: RECORDED_AT_SOURCE, exit }],
-  });
 }
 
 /** The value of a scripted call whose outcome isn't a `Result`. */
@@ -245,6 +241,9 @@ const TO_PRESUBMIT: ActivityName[] = [
 
 const PUBLISH: ActivityName[] = ["markPushed", "openPullRequest", "recordPrOpened"];
 
+/** Every attempt of a hand-on write that never succeeds. */
+const attempts = (name: ActivityName): ActivityName[] => Array(5).fill(name);
+
 const EXIT: ActivityName[] = ["releaseTaskSandbox", "teardownTaskWorktree"];
 
 describe("codingVerifyWorkflow", () => {
@@ -366,10 +365,17 @@ describe("codingVerifyWorkflow", () => {
     expect(count(taskId, "recordRunFailure")).toBe(0);
   });
 
-  it("goes on to the PR when a markPushed that timed out is found pushed under the run's token", async () => {
+  it("retries a markPushed that timed out and goes on to the PR", async () => {
+    const { taskId, workflowId } = await start(0, { markPushed: { kind: "hang_first" } });
+
+    expect(await result(workflowId)).toBe("pr_open");
+    expect(names(taskId)).toEqual([...TO_PRESUBMIT, "markPushed", ...PUBLISH]);
+  });
+
+  it("goes on to the PR when a markPushed worker shutdowns stopped is found pushed under the run's token", async () => {
     const { taskId, workflowId } = await start(
       0,
-      { markPushed: { kind: "until_cancelled" } },
+      { markPushed: { kind: "worker_shutdown" } },
       { handOff: "handed_off" },
     );
 
@@ -381,7 +387,7 @@ describe("codingVerifyWorkflow", () => {
       "recordPrOpened",
     ]);
     expect(count(taskId, "recordRunFailure")).toBe(0);
-  }, 60_000);
+  });
 
   it("goes on to the PR when a lost markPushed is found pushed under the run's token", async () => {
     const { taskId, workflowId, token } = await start(
@@ -393,7 +399,7 @@ describe("codingVerifyWorkflow", () => {
     expect(await result(workflowId)).toBe("pr_open");
     expect(names(taskId)).toEqual([
       ...TO_PRESUBMIT,
-      "markPushed",
+      ...attempts("markPushed"),
       "readVerifyHandOff",
       "openPullRequest",
       "recordPrOpened",
@@ -456,7 +462,7 @@ describe("codingVerifyWorkflow", () => {
     expect(await result(workflowId)).toBe("pending_fix");
     expect(names(taskId)).toEqual([
       ...TO_PRESUBMIT,
-      "handBackForFix",
+      ...attempts("handBackForFix"),
       "recordRunFailure",
       "readVerifyHandOff",
     ]);
@@ -471,17 +477,22 @@ describe("codingVerifyWorkflow", () => {
   it("parks at pr_open when a lost PR record is found recorded", async () => {
     const { taskId, workflowId } = await start(
       0,
+      { recordPrOpened: { kind: "throw" } },
       {
-        recordPrOpened: {
-          kind: "recorded",
-          exit: { kind: "left", via: "moved", status: "pr_open" },
-        },
+        failureExit: { kind: "left", via: "ended", status: "pr_open" },
+        handOff: "handed_off",
       },
-      { handOff: "handed_off" },
     );
 
     expect(await result(workflowId)).toBe("pr_open");
-    expect(names(taskId)).toEqual([...TO_PRESUBMIT, ...PUBLISH, "readVerifyHandOff"]);
+    expect(names(taskId)).toEqual([
+      ...TO_PRESUBMIT,
+      "markPushed",
+      "openPullRequest",
+      ...attempts("recordPrOpened"),
+      "recordRunFailure",
+      "readVerifyHandOff",
+    ]);
     expect(argsOf(taskId, "readVerifyHandOff")).toMatchObject({ handOff: "pr_open" });
   });
 

@@ -1,6 +1,6 @@
 import { err, ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mockAttachmentStore, mockInngest, mockTransport } from "../../../test/factories.js";
+import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
 import { handlers, mockBotApi, resetGrammyMock } from "../../../test/telegram/grammy-mock.js";
 import { createAdapter, makeCtx } from "../../../test/telegram/harness.js";
 import { setup } from "./index.js";
@@ -176,7 +176,6 @@ describe("createInboundDispatch", () => {
         credentials: { token: "fake" },
         transport,
         attachments: mockAttachmentStore(),
-        inngest: mockInngest(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
       });
       return { transport };

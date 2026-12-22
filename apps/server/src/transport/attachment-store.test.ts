@@ -1,10 +1,12 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
   NoSuchKey,
   PutObjectCommand,
   type S3Client,
 } from "@aws-sdk/client-s3";
+import { err, ok } from "neverthrow";
 import { describe, expect, it, type Mock, vi } from "vitest";
 import { expectDefined } from "../test/assertions.js";
 import { type AttachmentStore, createAttachmentStore, mediaTypeToExt } from "./attachment-store.js";
@@ -311,5 +313,81 @@ describe("createAttachmentStore().download", () => {
 
     expect(objectAt(path)).toEqual(Uint8Array.from([1, 2, 3]));
     expect(await store.download(path)).toEqual(Buffer.from([1, 2, 3]));
+  });
+});
+
+describe("createAttachmentStore().list", () => {
+  function listing(pages: ReadonlyArray<unknown>) {
+    const send = vi.fn();
+    for (const page of pages) send.mockResolvedValueOnce(page);
+    // Only `send` is exercised.
+    return { send, store: createAttachmentStore({ send } as unknown as S3Client, BUCKET) };
+  }
+
+  it("follows the continuation token to the listing's end, sending the signal with each page", async () => {
+    const { send, store } = listing([
+      { IsTruncated: true, NextContinuationToken: "t1", Contents: [{ Key: "generated/t/1" }] },
+      { IsTruncated: false, Contents: [{ Key: "generated/t/2" }] },
+    ]);
+    const { signal } = new AbortController();
+
+    expect(await store.list("generated/t/", { signal })).toEqual(
+      ok(["generated/t/1", "generated/t/2"]),
+    );
+    expect(send).toHaveBeenCalledTimes(2);
+    const [first, second] = send.mock.calls;
+    expect(expectDefined(first, "page 1")[0]).toBeInstanceOf(ListObjectsV2Command);
+    expect(expectDefined(first, "page 1")[0].input).toEqual({
+      Bucket: BUCKET,
+      Prefix: "generated/t/",
+      EncodingType: "url",
+    });
+    expect(expectDefined(second, "page 2")[0].input).toMatchObject({ ContinuationToken: "t1" });
+    expect(expectDefined(second, "page 2")[1]).toEqual({ abortSignal: signal });
+  });
+
+  it("decodes keys only when the store says it encoded them", async () => {
+    const key = "generated/t/1.a+b%2B%25";
+    const encoded = listing([{ EncodingType: "url", Contents: [{ Key: key }] }]);
+    const plain = listing([{ Contents: [{ Key: key }] }]);
+
+    expect(await encoded.store.list("generated/t/")).toEqual(ok(["generated/t/1.a b+%"]));
+    expect(await plain.store.list("generated/t/")).toEqual(ok([key]));
+  });
+
+  it("returns nothing for an empty prefix listing", async () => {
+    expect(await listing([{}]).store.list("generated/t/")).toEqual(ok([]));
+  });
+
+  it("answers a listing cut short as a failure, whichever page it was", async () => {
+    expect(await listing([{ IsTruncated: true }]).store.list("generated/t/")).toEqual(
+      err({ kind: "cut_short" }),
+    );
+    const cause = new Error("socket hang up");
+    const { send, store } = listing([{ IsTruncated: true, NextContinuationToken: "t1" }]);
+    send.mockRejectedValueOnce(cause);
+    expect(await store.list("generated/t/")).toEqual(err({ kind: "request_failed", cause }));
+  });
+
+  it("answers a key it can't decode as a failure of its own", async () => {
+    const { store } = listing([{ EncodingType: "url", Contents: [{ Key: "generated/t/%" }] }]);
+
+    expect(await store.list("generated/t/")).toEqual(err({ kind: "undecodable_key" }));
+  });
+});
+
+describe("createAttachmentStore() signals", () => {
+  it("sends the caller's signal with a put and a delete", async () => {
+    const send = vi.fn().mockResolvedValue({});
+    const store = createAttachmentStore({ send } as unknown as S3Client, BUCKET);
+    const { signal } = new AbortController();
+
+    await store.put("generated/t/1/0/1", Buffer.from("x"), "image/png", { signal });
+    await store.delete("generated/t/1/0/1.png", { signal });
+
+    expect(send.mock.calls.map(([, options]) => options)).toEqual([
+      { abortSignal: signal },
+      { abortSignal: signal },
+    ]);
   });
 });

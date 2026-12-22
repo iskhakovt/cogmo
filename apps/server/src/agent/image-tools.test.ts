@@ -7,7 +7,8 @@ import type { ImageProvider } from "../llm/image-providers.js";
 import type { VeniceImageProvider } from "../llm/venice.js";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
-import { toolCallContext } from "../test/factories.js";
+import { mockAttachmentStore, toolCallContext } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { RetryOptions } from "../util/with-retry.js";
 import { loadSharp } from "./attachments/image-runtime.js";
@@ -895,6 +896,26 @@ describe("createImageTools", () => {
     expect(venice.generateFn).toHaveBeenCalledWith(expect.objectContaining({ signal: ctx.signal }));
   });
 
+  it("keys a turn's image by its turn, call and attempt, and names that path to the model", async () => {
+    mockGenerateImage.mockResolvedValueOnce({ image: healthyImage() });
+    const [tool] = createImageTools({
+      models: [falModel()],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments: mockAttachmentStore(),
+    });
+
+    const result = await expectDefined(tool, "the tool").handler(
+      { prompt: "hello", model: "flux-dev" },
+      FAKE_SERVICE,
+      toolCallContext("k", { turnId: "turn-7", attempt: { iteration: 2, position: 1, lease: 12 } }),
+    );
+
+    expect(JSON.parse(result._unsafeUnwrap())).toMatchObject({
+      path: "generated/turn-7/2/1/12.png",
+      mediaType: "image/png",
+    });
+  });
+
   it("rejects referenceImage for venice (non-fal) providers", async () => {
     const { provider } = fakeVeniceProvider();
     const model = falModel({
@@ -1071,7 +1092,7 @@ describe("createImageTools", () => {
     expect(attachments.upload).not.toHaveBeenCalled();
   });
 
-  it("logs the failure with operator-filterable fields (rowName, providerId, slug, reason)", async () => {
+  it("logs the failure with operator-filterable fields (rowName, providerId, slug), not its reason", async () => {
     // The warn-log shape is the operator's primary observability surface
     // when moderation fires. Pin every field so a future refactor that
     // re-labels them (e.g. accidentally putting the model name under
@@ -1096,7 +1117,7 @@ describe("createImageTools", () => {
           rowName: "fal/flux-dev",
           providerId: "provider-1",
           slug: "flux-dev",
-          reason: expect.stringMatching(/flagged as nsfw by fal/),
+          httpStatus: undefined,
         },
         "image generation failed",
       );
@@ -1154,34 +1175,39 @@ describe("createImageTools", () => {
     // generation block and returned as a typed failure, so the LLM gets
     // a rejection carrying the provider's message instead of an
     // exception propagating up the agent loop.
-    const apiError = new FakeAPICallError("auth failed", false);
+    const apiError = Object.assign(new FakeAPICallError("auth failed: SENTINEL", false), {
+      statusCode: 401,
+      requestBodyValues: { prompt: "SENTINEL" },
+      data: { error: { code: "invalid_api_key", message: "SENTINEL" } },
+    });
     mockGenerateImage.mockRejectedValueOnce(apiError);
-    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => logger);
-    try {
-      const [tool] = createImageTools({
-        models: [falModel()],
-        providers: new Map([["provider-1", fakeFalProvider().provider]]),
-        attachments: fakeAttachments(),
-      });
-      const outcome = await expectDefined(tool, "generate_image").handler(
-        { prompt: "x", model: "flux-dev" },
-        FAKE_SERVICE,
-      );
-      expect(outcome._unsafeUnwrapErr().message).toBe("auth failed");
-      expect(mockGenerateImage).toHaveBeenCalledTimes(1);
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: "provider_error", provider: "fal" }),
-        "image generation failed",
-      );
-      // The SDK error carries the request URL, status and response body;
-      // the classified failure keeps only its message.
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ err: apiError, provider: "fal" }),
-        "image provider rejected the request",
-      );
-    } finally {
-      warnSpy.mockRestore();
-    }
+    const warned = captureLogLines("warn");
+    const [tool] = createImageTools({
+      models: [falModel()],
+      providers: new Map([["provider-1", fakeFalProvider().provider]]),
+      attachments: fakeAttachments(),
+    });
+    const outcome = await expectDefined(tool, "generate_image").handler(
+      { prompt: "x", model: "flux-dev" },
+      FAKE_SERVICE,
+    );
+    expect(outcome._unsafeUnwrapErr().message).toBe("auth failed: SENTINEL");
+    expect(mockGenerateImage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warned())).not.toContain("SENTINEL");
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        msg: "image provider rejected the request",
+        provider: "fal",
+        err: expect.objectContaining({ name: "FakeAPICallError", status: 401 }),
+        providerCode: "invalid_api_key",
+      }),
+      expect.objectContaining({
+        msg: "image generation failed",
+        kind: "provider_error",
+        provider: "fal",
+        httpStatus: 401,
+      }),
+    ]);
   });
 
   it("surfaces a venice-thrown ImageGenerationFailedError through surfaceFailure (symmetry)", async () => {

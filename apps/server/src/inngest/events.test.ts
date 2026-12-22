@@ -2,13 +2,11 @@ import { describe, expect, it } from "vitest";
 import { CODING_TASK_FAILURE_REASONS } from "../agent/coding/types.js";
 import { MAX_GATE_REMINDERS } from "../agent/pipeline/types.js";
 import { turnDegradeReason } from "../agent/store/schema.js";
-import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
-import { skillRiskTier } from "../skills/store/schema.js";
-import { SKILL_EFFECTS } from "../skills/types.js";
 import { boundaryResolvedReason } from "../transport/boundary/resolved-reason.js";
 import {
   boundaryResolvedEvent,
   buildConversationCooldownClearedEvent,
+  buildSkillsDeployOutcomeEvent,
   buildTurnResumeRequestedEvent,
   buildTurnWakeEvent,
   codingTaskFailed,
@@ -254,51 +252,18 @@ describe("coding/task/failed", () => {
 });
 
 describe("skills/deploy/outcome", () => {
-  const deployed = {
-    conversationId: "conv-1",
-    skillId: "skill-1",
-    deployId: "deploy-1",
-    skillName: "briefing",
-    riskTier: "notify",
-    reasons: ["wasm_unhardened"],
-    gitSha: "abc1234",
-    priorGitSha: null,
-    description: "A morning briefing.",
-    effects: { declared: ["reads_memory"], detected: [] },
-    hosts: ["api.example.com"],
-    secrets: [{ name: "api_key", bound: true }],
-    dependencies: ["httpx==0.27.0"],
-    schedule: "0 9 * * *",
-  };
-  const rejected = {
-    outcome: "rejected",
-    conversationId: "conv-1",
-    skillName: "",
-    gitSha: "abc1234",
-    errors: ["missing_skill_md: SKILL.md not found at branch tip"],
-  };
-  const parse = (data: unknown) => skillsDeployOutcome.schema.safeParse(data).success;
+  const data = { conversationId: "conv-1", deployId: "deploy-1" };
 
-  it("accepts each outcome", () => {
-    expect(parse({ outcome: "live", ...deployed })).toBe(true);
-    expect(parse({ outcome: "pending_approval", ...deployed })).toBe(true);
-    expect(parse({ outcome: "live", ...deployed, schedule: null, priorGitSha: null })).toBe(true);
-    expect(parse(rejected)).toBe(true);
+  it("carries the conversation and the deploy, under the deploy's id", () => {
+    expect(buildSkillsDeployOutcomeEvent(data)).toMatchObject({
+      name: "skills/deploy/outcome",
+      id: "skill-deploy-outcome-deploy-1",
+      data,
+    });
   });
 
-  it("rejects a mixed outcome", () => {
-    // A rejection carrying a deploy's fields, and a deploy missing its facts.
-    expect(parse({ ...rejected, deployId: "deploy-1", facts: {} })).toBe(false);
-    expect(parse({ ...rejected, outcome: "live" })).toBe(false);
-    expect(parse({ ...deployed, outcome: "rejected", errors: [] })).toBe(false);
-    expect(parse({ outcome: "no_op", ...deployed })).toBe(false);
-  });
-
-  it("names exactly the domain's effects and risk reasons", () => {
-    const live = skillsDeployOutcome.schema.options[0];
-    expect(live.shape.riskTier.options).toEqual([...skillRiskTier.enumValues]);
-    expect(live.shape.reasons.element.options).toEqual([...SKILL_RISK_REASONS]);
-    expect(live.shape.effects.shape.declared.element.options).toEqual([...SKILL_EFFECTS]);
-    expect(live.shape.effects.shape.detected.element.options).toEqual([...SKILL_EFFECTS]);
+  it("refuses anything more, such as the skill's name", () => {
+    expect(skillsDeployOutcome.schema.safeParse(data).success).toBe(true);
+    expect(skillsDeployOutcome.schema.safeParse({ ...data, skillName: "x" }).success).toBe(false);
   });
 });

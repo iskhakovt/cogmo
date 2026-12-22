@@ -1,11 +1,9 @@
-import type { Inngest } from "inngest";
 import type { JsonValue } from "type-fest";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { Transactor } from "../db/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
 import type { AttachmentStore } from "./attachment-store.js";
-import type { TransportStore } from "./store/index.js";
 import type { Transport } from "./transport.js";
 import type { Adapter, StreamingAdapter } from "./types.js";
 
@@ -13,27 +11,12 @@ import type { Adapter, StreamingAdapter } from "./types.js";
  * Coding-progress wiring — optional adapter dependency. An adapter that
  * follows coding tasks (today: Telegram's `follow_coding_task`) subscribes
  * to the streaming registry and renders the task's row, which it loads
- * through these. With `SkillsDeployDeps`, Telegram also registers its
- * `coding/task/failure-notice` listener, whose text is the row's. Adapters
- * that don't show coding output ignore the field.
+ * through these. Adapters that don't show coding output ignore the field.
  */
 export interface CodingProgressDeps {
   runInTx: Transactor;
   codingStore: CodingStore;
   streamingRegistry: Pick<CodingStreamingRegistry, "subscribe">;
-}
-
-/**
- * Skill deploy-outcome wiring — adapters that render deploy outcomes
- * (today: Telegram) use this to register Inngest functions listening on
- * `skills/deploy/outcome`, which posts the outcome and its buttons into the
- * originating conversation's active session, and, given `CodingProgressDeps`
- * too, on `coding/task/failure-notice`, a skills-repo coding task's failure
- * that no run renders. Adapters without skills UX leave it undefined.
- */
-export interface SkillsDeployDeps {
-  runInTx: Transactor;
-  transportStore: TransportStore;
 }
 
 /**
@@ -56,19 +39,11 @@ export interface AdapterDeps {
   channelId: string;
   credentials: JsonValue;
   transport: Transport;
-  /**
-   * Inngest client — adapters register event-driven listeners with it (e.g.
-   * Telegram's skill deploy outcomes).
-   * Returned in `AdapterSetupResult.functions` for the runtime to serve.
-   */
-  inngest: Inngest;
   /** Binary storage — adapters may download generated attachments for outbound delivery. */
   attachments: AttachmentStore;
   boundary: BoundaryConfig;
   /** Optional — present only when the sandbox module is initialized. */
   codingProgress?: CodingProgressDeps;
-  /** Optional — present only when the skills module is wired. */
-  skillsDeploy?: SkillsDeployDeps;
   /**
    * SSE stream registry — present only for the web channel. The bridge the
    * `WebUiAdapter` writes streamed turns through to a tab's open connection;
@@ -86,9 +61,6 @@ export interface AdapterSetupResult {
    * adapter (openStream + stop), or both — the web channel is streaming-only.
    */
   adapter: Adapter | StreamingAdapter;
-  /** Inngest functions the adapter needs registered (e.g., event-driven inbound). */
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  functions: any[];
 }
 
 /**

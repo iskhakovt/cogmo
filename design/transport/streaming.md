@@ -104,6 +104,7 @@ interface StreamHandle {
   push(event: StreamEvent): Promise<Result<void, string>>;
   finish(): Promise<Result<void, string>>;   // resolves once the stream has settled
   abort(error: string): Promise<Result<void, string>>;
+  setQuiet(quiet: boolean): void;  // keep the handle's own progress hint (typing) off the chat; local, never throws
   sentMedia(): ReadonlyArray<string>;  // generated media the run's stream delivered; [] if it shows none
 }
 ```
@@ -130,7 +131,7 @@ Each adapter decides how to render `StreamEvent`s. The interface delivers typed 
 - `tool_start` / `status` → append status text (e.g. "Searching..."). **Append-only mode (`allowEdits=false`) drops these** — the typing heartbeat carries progress instead
 - `tool_result` → skip (LLM will summarize); image/document results deliver out-of-band via `sendPhoto` / `sendDocument`
 - `retract` → cut the named text — and anything the buffer holds after it, i.e. that iteration's own banners — out of the accumulated buffer, keeping the message id so the next text edits the message the fragment was in. Text from earlier iterations stays buffered and visible. Chunks that already overflowed into their own messages can't be edited back, so a retraction reaching into one clears the editable remainder and leaves the chunk. When nothing follows a retraction that emptied the buffer, finish deletes the live message; a buffer emptied by a sent photo's or file's banner leaves the message as it is
-- First push in append-only mode also kicks `sendChatAction("typing")` on a 3.5s refresh loop, cleared on `finish` / `abort`
+- First push in append-only mode also kicks `sendChatAction("typing")` on a 3.5s refresh loop, cleared on `finish` / `abort`, and off while the handle is quiet (a paused turn: [turn-workflow.md → Pauses](../turn-workflow.md#pauses))
 - `finish()` → emit any remaining buffer with HTML formatting; in edit mode this is the final `editMessage`, in append-only mode it's a fresh `sendMessage`
 - `abort(error)` → append `⚠️ ${error}` and emit (edit in edit mode, fresh send in append-only mode)
 - Write failures: see [Telegram stream handle](#telegram-stream-handle-confirmed)
@@ -387,7 +388,7 @@ Each failure has one answer:
 
 The delete at finish is one attempt: whatever its failure, it is logged, the message stays and the stream finishes. A send can't find its edit target gone, so a lost message costs one resend. The 60s close budget is two of the longest waits, or a whole transient backoff with room for the writes; waits while streaming don't count against it, since nothing awaits them. A throw inside `transition` fails the handle rather than leave a write it thinks is in flight, and a chunk whose HTML render throws is written as plain text.
 
-A failed handle resolves `done` with `err(reason)`, stops the typing heartbeat, leaves `#activeStreams`, and answers every later call with its failure without writing. The heartbeat is bound to the handle's `AbortSignal`, which aborts once the stream takes no more content, and its interval is unref'd.
+A failed handle resolves `done` with `err(reason)`, stops the typing heartbeat, leaves `#activeStreams`, and answers every later call with its failure without writing. The heartbeat runs from `start_typing` until `stopped`, once the stream takes no more content, except while the handle is quiet; its interval is unref'd.
 
 Accepted:
 

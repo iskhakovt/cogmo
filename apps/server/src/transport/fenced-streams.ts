@@ -5,14 +5,15 @@
  * without one. Every operation on a key runs one at a time, in arrival order,
  * so each sees the settled effect of the one before; a close takes effect when
  * it is called, so a push or seal queued before it finds the key closing and
- * sends and records nothing. What a handle was shown is recorded per physical
- * handle and iteration once the handle took it; sessions link onto handles,
- * and an adapter may hand two sessions one handle. A lease that takes over an
- * iteration takes back, on every handle the key holds, what that handle was
- * shown under the leases it superseded; an append stream takes back a whole
- * iteration the same way. Every adapter call runs under a
- * deadline: a handle whose call runs out is quarantined, skipped by every
- * later push, and sent its ending at close without the close waiting for it.
+ * sends and records nothing; a quiet takes effect when called too. What a
+ * handle was shown is recorded per physical handle and iteration once the
+ * handle took it; sessions link onto handles, and an adapter may hand two
+ * sessions one handle. A lease that takes over an iteration takes back, on
+ * every handle the key holds, what that handle was shown under the leases it
+ * superseded; an append stream takes back a whole iteration the same way.
+ * Every adapter call runs under a deadline: a handle whose call runs out is
+ * quarantined, skipped by every later push, and sent its ending at close
+ * without the close waiting for it.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -169,6 +170,7 @@ export interface FencedStreams {
     at: { iteration: number; lease: number },
   ): Promise<Result<IterationStream, StreamClosed>>;
   prepareAppend(ctx: RoutingContext): Promise<Result<AppendStream, StreamClosed>>;
+  quietStream(streamKey: string, belowLease: number): void;
   closeStream(streamKey: string, ending: StreamEnding): Promise<ClosedStream>;
 }
 
@@ -226,6 +228,8 @@ interface FencedKey {
   appends: number;
   /** The pushes each lease made for each iteration, by iteration then lease. */
   pushes: Map<number, Map<number, number>>;
+  /** The key's handles are quiet until an iteration push at this lease or above; null when they aren't. */
+  quietBelow: number | null;
 }
 
 /** How a close left one handle: ended cleanly or not, and the media it reports sent (null when that read threw). */
@@ -255,6 +259,7 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       sessions: new Map(),
       appends: 0,
       pushes: new Map(),
+      quietBelow: null,
     };
     keys.set(streamKey, key);
     return key;
@@ -372,6 +377,7 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       quarantined: false,
     };
     key.records.set(handle, record);
+    if (held === undefined && key.quietBelow !== null) setQuiet(record, true);
     const prior = key.sessions.get(sessionId);
     if (prior !== undefined && prior.record === record) return prior;
     const linked: SessionLink = {
@@ -518,6 +524,10 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
           const made = key.pushes.get(iteration) ?? new Map<number, number>();
           made.set(lease, (made.get(lease) ?? 0) + 1);
           key.pushes.set(iteration, made);
+          if (key.quietBelow !== null && lease >= key.quietBelow) {
+            key.quietBelow = null;
+            for (const record of key.records.values()) setQuiet(record, false);
+          }
           return pushEach(key, links, event, iteration);
         }),
       seal: () =>
@@ -673,6 +683,15 @@ export function createFencedStreams(deps: FencedStreamsDeps): FencedStreams {
       });
     },
 
+    quietStream(streamKey, belowLease) {
+      const key = keyFor(streamKey);
+      if (!isOpen(key.status)) return;
+      const leases = [...key.pushes.values()].flatMap((made) => [...made.keys()]);
+      if (leases.some((lease) => lease >= belowLease)) return;
+      key.quietBelow = Math.max(key.quietBelow ?? belowLease, belowLease);
+      for (const record of key.records.values()) setQuiet(record, true);
+    },
+
     async closeStream(streamKey, ending) {
       const key = keyFor(streamKey);
       return match(key.status)
@@ -709,6 +728,16 @@ function endQuarantined(
     );
   } catch {
     settled("threw");
+  }
+}
+
+/** Quiet the handle or lift it. One that throws, a bug in its adapter, is logged and keeps the others going. */
+function setQuiet(record: HandleRecord, quiet: boolean): void {
+  try {
+    record.handle.setQuiet(quiet);
+  } catch (e) {
+    const errorName = e instanceof Error ? e.name : typeof e;
+    logger.warn({ quiet, errorName }, "fenced stream: setQuiet threw");
   }
 }
 

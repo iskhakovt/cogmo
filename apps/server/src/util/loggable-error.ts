@@ -11,8 +11,9 @@
  */
 
 import { ApplicationFailure } from "@temporalio/common";
+import { describeError } from "./describe-error.js";
 
-/** How far down the `cause` chain a code, status or constraint is looked for. */
+/** How far down the chain of causes a code, status or constraint is looked for. */
 const MAX_CAUSE_DEPTH = 4;
 const MAX_FRAMES = 12;
 
@@ -73,6 +74,11 @@ const SYSTEM_CODES: ReadonlySet<unknown> = new Set([
 ]);
 /** The names a platform error carries where its class says less: an abort's `DOMException`, a plain `Error`. */
 const PLATFORM_NAMES: ReadonlySet<unknown> = new Set(["AbortError", "TimeoutError"]);
+const DATABASE_ERRORS: ReadonlySet<string> = new Set(["DrizzleQueryError", "PostgresError"]);
+/** What postgres-js sets on every error it rejects a statement with. */
+const STATEMENT_FIELDS = ["query", "parameters", "args", "types"] as const;
+/** How many values `isDatabaseError` reads before it gives up. */
+const MAX_SEARCHED_VALUES = 10_000;
 /** V8's frame in a script: `at name (location:line:column)` or `at location:line:column`. */
 const FRAME =
   /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/)?\/[^\s()]+\.[cm]?[jt]s:\d+:\d+\)?$/;
@@ -109,8 +115,9 @@ export interface LoggableError {
 
 /**
  * `error` as its class, type, code, status, constraint and stack frames. A
- * wrapper (Drizzle's, `fetch`'s) names none of these itself, so each is the
- * first found down the `cause` chain. Total: whatever was thrown, it returns.
+ * wrapper (Drizzle's, `fetch`'s, the AI SDK's `RetryError`) names none of these
+ * itself, so each is the first found down the chain of causes. Total: whatever
+ * was thrown, it returns.
  */
 export function loggableError(error: unknown): LoggableError {
   try {
@@ -143,14 +150,87 @@ export function loggableError(error: unknown): LoggableError {
   }
 }
 
-function causeChain(error: unknown): ReadonlyArray<object> {
+/**
+ * `error`, then what each link wraps, the outermost first: its `cause`, or the
+ * `lastError` an AI SDK `RetryError` keeps in place of one. Throws what a
+ * link's accessor throws.
+ */
+export function causeChain(error: unknown): ReadonlyArray<object> {
   const chain: object[] = [];
   let current = error;
   while (typeof current === "object" && current !== null && chain.length < MAX_CAUSE_DEPTH) {
     chain.push(current);
-    current = "cause" in current ? current.cause : undefined;
+    current = wrappedBy(current);
   }
   return chain;
+}
+
+/**
+ * `error`'s text, but a database error's class and SQLSTATE or network code:
+ * for a failure passed on as text that a log line carries.
+ */
+export function loggableErrorText(error: unknown): string {
+  if (!isDatabaseError(error)) return describeError(error);
+  const { name, code } = loggableError(error);
+  return code === undefined ? name : `${name} (${code})`;
+}
+
+/**
+ * Whether `error`, or anything it holds, came from the database: Drizzle's
+ * wrapper, the server's own error, or any error postgres-js rejected a
+ * statement with, a lost connection's included. Searches what a logger would
+ * write: every cause, an `errors` list, and every field, through plain objects
+ * and arrays. Total: an error it can't read, or can't finish searching within
+ * `MAX_SEARCHED_VALUES`, counts as one.
+ */
+export function isDatabaseError(error: unknown): boolean {
+  try {
+    return holdsDatabaseError(error);
+  } catch {
+    return true;
+  }
+}
+
+function holdsDatabaseError(error: unknown): boolean {
+  const seen = new Set<object>();
+  const pending: unknown[] = [error];
+  let searched = 0;
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (typeof current !== "object" || current === null || seen.has(current)) continue;
+    if (DATABASE_ERRORS.has(classOf(current)) || STATEMENT_FIELDS.every((f) => f in current)) {
+      return true;
+    }
+    seen.add(current);
+    // pino calls a `cause` that is a function, and writes what it returns.
+    if (typeof Reflect.get(current, "cause") === "function") return true;
+    for (const value of valuesIn(current)) {
+      searched += 1;
+      if (searched > MAX_SEARCHED_VALUES) return true;
+      pending.push(value);
+    }
+  }
+  return false;
+}
+
+/** What `holder` holds, read one at a time: a list can be of any length. */
+function* valuesIn(holder: object): Generator<unknown> {
+  if (ArrayBuffer.isView(holder)) return;
+  if (Array.isArray(holder)) {
+    yield* holder;
+    return;
+  }
+  // Not enumerable on the errors the runtime makes.
+  yield Reflect.get(holder, "cause");
+  yield Reflect.get(holder, "errors");
+  for (const key in holder) yield Reflect.get(holder, key);
+}
+
+function wrappedBy(link: object): unknown {
+  const cause: unknown = Reflect.get(link, "cause");
+  if (cause !== undefined && cause !== null) return cause;
+  const last: unknown = Reflect.get(link, "lastError");
+  return last instanceof Error ? last : undefined;
 }
 
 /** The first value `read` accepts under one of `keys`, the outermost error's first. */

@@ -1,14 +1,17 @@
 /**
  * Coding delegation: the progress streams, the per-conversation coding
- * service, and the Temporal activities of the leaf functions and the coding
- * runs, the runs' sandbox activities registered when a coding-capable
+ * service, and the Temporal activities of the coding runs and the leaf
+ * functions, the runs' sandbox activities registered when a coding-capable
  * sandbox is configured.
  */
 
 import { ClaudeCodeBackend } from "../agent/coding/claude.js";
 import { findEndedCodingTasks } from "../agent/coding/find-ended-coding-tasks.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "../agent/coding/github-budgets.js";
-import { createCodingLeafActivities } from "../agent/coding/leaf-activities.js";
+import {
+  type CodingLeafActivities,
+  createCodingLeafActivities,
+} from "../agent/coding/leaf-activities.js";
 import { createCodingService } from "../agent/coding/service.js";
 import { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import {
@@ -22,6 +25,8 @@ import { createSandboxReaperActivities } from "../sandbox/reaper.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
 import { activityGroups } from "../temporal/activity-groups.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { ChannelActions } from "../transport/channel-actions.js";
+import { postSkillRejection } from "../transport/post-skill-rejection.js";
 import { DEFAULT_CODING_RESOURCE_LIMITS } from "./limits.js";
 import type { BootstrapOptions, CoreDeps, SandboxDeps } from "./stages.js";
 
@@ -29,7 +34,6 @@ export function createCodingRuntime(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
-  publisher: EventPublisher,
   owedRelay: Pick<OwedEventRelay, "wake">,
   opts: BootstrapOptions,
 ) {
@@ -50,22 +54,6 @@ export function createCodingRuntime(
       },
       conversationId,
     );
-
-  // The coding leaf functions' activities (`codingLeafFunctions`) on a task's
-  // terminal events: auto-register a skills-repo PR, and announce a failure
-  // no run renders.
-  const leafActivities = createCodingLeafActivities({
-    autoRegister: {
-      runInTx: core.runInTx,
-      store: core.codingStore,
-      agentStore: core.agentStore,
-      secretsStore: core.secretsStore,
-      skillRunner,
-      publisher,
-      skillsRepoPath: env.COGMO_SKILLS_PATH,
-    },
-    announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
-  });
 
   // Register the coding runs' sandbox activities only when a sandbox is
   // configured. The database-only activities, and a sandbox release with
@@ -109,7 +97,6 @@ export function createCodingRuntime(
   const coding = sandbox.codingSandbox !== null;
   const { sandboxDocker, sandboxInstanceId, sandboxVolumeNameLock } = sandbox;
   const codingActivities = activityGroups(
-    leafActivities,
     taskActivities,
     // Sandbox reaper — runs every minute, kills TTL-expired containers,
     // discovers orphans tagged with dead instance ids, marks stale DB rows
@@ -128,4 +115,35 @@ export function createCodingRuntime(
   );
 
   return { codingStreamingRegistry, codingServiceFactory, codingActivities };
+}
+
+/**
+ * The coding leaf functions' activities (`codingLeafFunctions`) on a task's
+ * terminal events: auto-register a skills-repo PR, and announce a failure no
+ * run renders. A rejected register is posted on the channels `startTransport`
+ * started, so these are built after it.
+ */
+export function codingLeafActivities(
+  core: CoreDeps,
+  skillRunner: SkillRunnerImpl,
+  publisher: EventPublisher,
+  channelActions: ChannelActions,
+): CodingLeafActivities {
+  return createCodingLeafActivities({
+    autoRegister: {
+      runInTx: core.runInTx,
+      store: core.codingStore,
+      agentStore: core.agentStore,
+      secretsStore: core.secretsStore,
+      skillRunner,
+      publisher,
+      postRejection: (rejection) =>
+        postSkillRejection(
+          { runInTx: core.runInTx, transportStore: core.transportStore, channelActions },
+          rejection,
+        ),
+      skillsRepoPath: env.COGMO_SKILLS_PATH,
+    },
+    announce: { runInTx: core.runInTx, store: core.codingStore, publisher },
+  });
 }

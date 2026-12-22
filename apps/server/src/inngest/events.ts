@@ -668,11 +668,11 @@ export function buildCodingTaskFailedEvent(data: z.infer<typeof codingTaskFailed
 /**
  * Coding delegation — a skills-repo task's failure that no run renders,
  * emitted by `coding-announce-task-failure` on `coding/task/failed`
- * (design/coding-delegation.md → Skills-repo pre-submit → Announcing). A
- * channel renders it in the session on `conversationId` as a coding-task
- * failure, so a `skills/deploy/outcome` stays a register result alone.
- * The channel reads the failure's detail and the pushed branch from the task
- * row, so neither is in the event.
+ * (design/coding-delegation.md → Skills-repo pre-submit → Announcing).
+ * `coding-failure-notice` posts it to every active session on
+ * `conversationId` as a coding-task failure, so a `skills/deploy/outcome`
+ * stays a register's deploy alone. It reads the failure's detail and the pushed
+ * branch from the task row, so neither is in the event.
  */
 export const codingTaskFailureNotice = eventType("coding/task/failure-notice", {
   schema: z.object({
@@ -685,8 +685,8 @@ export const codingTaskFailureNotice = eventType("coding/task/failure-notice", {
 export type CodingTaskFailureNoticeData = z.infer<typeof codingTaskFailureNotice.schema>;
 
 /**
- * Build a `coding/task/failure-notice` event. The bus-dedup `id` covers a
- * re-run of the emitting step after a lost result: one notice per task.
+ * Build a `coding/task/failure-notice` event. The `id` names the notice's run,
+ * so a re-run of the emitting activity after a lost result posts nothing twice.
  */
 export function buildCodingTaskFailureNoticeEvent(data: CodingTaskFailureNoticeData) {
   return { ...codingTaskFailureNotice.create(data), id: `failure-notice-${data.taskId}` };
@@ -740,111 +740,26 @@ export const inngestFunctionFailed = eventType("inngest/function.failed", {
 });
 
 /**
- * The skill effects (`SKILL_EFFECTS` in `src/skills/types.ts`), risk tiers
- * and risk reasons (`SKILL_RISK_REASONS` in `src/skills/risk-reasons.ts`) a
- * deploy outcome names. The event schema doesn't import domain code;
- * events.test.ts pins them together.
- */
-const skillEffects = [
-  "reads_memory",
-  "writes_memory",
-  "reads_user_data",
-  "writes_user_data",
-  "sends_email",
-  "sends_message",
-  "posts_public",
-  "deletes_external",
-  "financial",
-  "reads_filesystem",
-  "writes_filesystem",
-  "spawns_subprocess",
-] as const;
-
-const skillRiskTiers = ["auto", "notify", "approve"] as const;
-
-const skillRiskReasons = [
-  "binding_unenforced",
-  "egress_network_missing",
-  "egress_listener_missing",
-  "opted_in",
-  "first_deploy",
-  "manifest_widened",
-  "wasm_unhardened",
-  "container_unenforced",
-  "container_shared_worker",
-  "acting_effect",
-  "unlisted_dependency",
-  "sensitive_dependency",
-  "paid_call",
-  "raw_secret",
-  "reads_and_egress",
-  "no_review_panel",
-  "container_tier",
-  "approve_gating_effect",
-  "secrets_with_network",
-  "secret_breadth",
-  "declared_effect",
-  "network_declared",
-  "classifier_fallback",
-] as const;
-
-/** What a `live` or `pending_approval` outcome tells the user about the deployed version. */
-const skillsDeployedOutcomeFields = {
-  conversationId: z.string(),
-  skillId: z.string(),
-  /** The `skill_deploys` row; on `pending_approval`, the id approve and deny name. */
-  deployId: z.string(),
-  skillName: z.string(),
-  riskTier: z.enum(skillRiskTiers),
-  reasons: z.array(z.enum(skillRiskReasons)),
-  gitSha: z.string(),
-  /** The live version the deploy replaces; null when none was live before it. */
-  priorGitSha: z.string().nullable(),
-  description: z.string(),
-  effects: z.object({
-    declared: z.array(z.enum(skillEffects)),
-    detected: z.array(z.enum(skillEffects)),
-  }),
-  /** The manifest's `network.allow`; empty without a `network:` block. */
-  hosts: z.array(z.string()),
-  secrets: z.array(z.object({ name: z.string(), bound: z.boolean() })),
-  dependencies: z.array(z.string()),
-  /** The manifest's cron schedule; a scheduled run runs as whoever registered it. */
-  schedule: z.string().nullable(),
-};
-
-/**
- * The outcome of a skill register (design/skills.md → Notifications and
- * undo), emitted by `announceDeployOutcome` after the deploy commits, for
- * every register caller: the agent's `register_skill` tool and the coding
- * task's auto-register. A `no_op` and an `auto` deploy emit nothing; a
- * rejection is emitted only by the auto-register. A channel renders it in the
- * session on `conversationId`; a `pending_approval` message carries the
- * Approve / Deny keyboard, whose taps go straight to
- * `transport.skills.approveDeploy` / `denyDeploy`. Nothing replays a lost
- * emit: `/skills` names every skill and its pending deploy.
- *
- * `rejected` carries `skillName` empty when the rejection precedes reading
- * the manifest; `gitSha` is the branch tip, empty when the branch did not
- * resolve.
+ * A register's deploy, `live` or `pending_approval`, to post in the
+ * conversation that asked for it (design/skills.md → Notifications and undo).
+ * `skill-deploy-outcome` reads what the message shows from the deploy's row
+ * and its version's manifest, so the event carries ids alone. A rejection has
+ * no deploy and no event.
  */
 export const skillsDeployOutcome = eventType("skills/deploy/outcome", {
-  schema: z.discriminatedUnion("outcome", [
-    z.object({ outcome: z.literal("live"), ...skillsDeployedOutcomeFields }).strict(),
-    z.object({ outcome: z.literal("pending_approval"), ...skillsDeployedOutcomeFields }).strict(),
-    z
-      .object({
-        outcome: z.literal("rejected"),
-        conversationId: z.string(),
-        skillName: z.string(),
-        gitSha: z.string(),
-        errors: z.array(z.string()),
-      })
-      .strict(),
-  ]),
+  schema: z.strictObject({
+    conversationId: z.string(),
+    /** The `skill_deploys` row. */
+    deployId: z.string(),
+  }),
 });
 
 export type SkillsDeployOutcomeData = z.infer<typeof skillsDeployOutcome.schema>;
+
+/** Build a `skills/deploy/outcome` event under `skill-deploy-outcome-<deployId>`: a deploy is announced once. */
+export function buildSkillsDeployOutcomeEvent(data: SkillsDeployOutcomeData) {
+  return { ...skillsDeployOutcome.create(data), id: `skill-deploy-outcome-${data.deployId}` };
+}
 
 /**
  * Run the model catalog refresh (`src/agent/model-catalog/refresh-function.ts`)

@@ -9,6 +9,7 @@ import { StepError } from "inngest";
 import type { Durable } from "../../inngest/durable.js";
 import { logger } from "../../logger.js";
 import type { DeliveryRouter } from "../../transport/delivery-router.js";
+import { loggableError } from "../../util/loggable-error.js";
 
 const log = logger.child({ component: "pipeline.notify" });
 
@@ -26,7 +27,7 @@ export async function notifyAfterRetries(
   } catch (error) {
     if (!(error instanceof StepError)) throw error;
     log.warn(
-      { ...logContext, err: error, conversationId, stepId },
+      { ...logContext, err: loggableError(error), conversationId, stepId },
       "pipeline notice not delivered after retries",
     );
   }

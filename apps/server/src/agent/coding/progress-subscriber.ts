@@ -1,5 +1,6 @@
 import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { buildPlanKeyboard, type PlanInlineKeyboardMarkup } from "./plan-keyboard.js";
 import {
   describeToolCall,
@@ -92,7 +93,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
         const msg = err instanceof Error ? err.message : "";
         // Telegram returns 400 on no-op edits; benign.
         if (msg.includes("message is not modified")) return;
-        log.warn({ err, taskId, chatId }, "telegram: progress edit failed");
+        log.warn({ err: loggableError(err), taskId, chatId }, "telegram: progress edit failed");
       }
     });
     await pending;
@@ -157,7 +158,7 @@ export function startCodingProgressSubscriber(args: SubscriberArgs): void {
     .then(() => args.snapshot())
     .then(applySnapshot)
     .catch((err: unknown) => {
-      log.warn({ err, taskId, chatId }, "coding progress snapshot failed");
+      log.warn({ err: loggableError(err), taskId, chatId }, "coding progress snapshot failed");
     });
 
   registry.subscribe(taskId, async (event) => {

@@ -14,6 +14,8 @@ const log = logger.child({ component: "skills.register" });
 /** The skill register's CPython checks read. */
 interface CheckedSkill {
   name: string;
+  /** The tip, which the log names in place of the skill. */
+  gitSha: string;
   manifest: SkillManifest;
   body: string;
   testBody: string | null;
@@ -43,7 +45,7 @@ interface CpythonChecked {
  * `skill.py`, or a null version and none where none ran: with no sandbox
  * backend configured, register skips them, logged at warn. A version other
  * than the server's `releaseVersion` is logged at warn; a check that cannot
- * run at error.
+ * run at error, without its detail, which the rejection carries.
  */
 export async function checkRegisterCpython(
   checks: CpythonChecks | undefined,
@@ -52,7 +54,7 @@ export async function checkRegisterCpython(
 ): Promise<Result<CpythonChecked, RegisterCpythonRejection>> {
   if (checks === undefined) {
     log.warn(
-      { skillName: skill.name },
+      { gitSha: skill.gitSha },
       "no sandbox backend is configured: register skips the lockfile compile and the CPython checks",
     );
     return ok({ record: { toolchain_version: null, suppressions: [] }, testRunner: false });
@@ -71,7 +73,7 @@ export async function checkRegisterCpython(
         .with({ kind: "lockfile_invalid" }, ({ detail }) => ({ kind: "lockfile_invalid", detail }))
         .with({ kind: "unavailable" }, ({ detail }) => {
           log.error(
-            { skillName: skill.name, detail },
+            { gitSha: skill.gitSha },
             "the CPython checks could not run; the register pauses",
           );
           return { kind: "registrar_unavailable", cause: "sandbox", detail };
@@ -82,7 +84,7 @@ export async function checkRegisterCpython(
   const { findings, suppressions, toolchainVersion, testRunner } = checked.value;
   if (toolchainVersion !== opts.releaseVersion) {
     log.warn(
-      { skillName: skill.name, toolchainVersion, releaseVersion: opts.releaseVersion },
+      { gitSha: skill.gitSha, toolchainVersion, releaseVersion: opts.releaseVersion },
       "the skills image's toolchain belongs to another release than the server's",
     );
   }

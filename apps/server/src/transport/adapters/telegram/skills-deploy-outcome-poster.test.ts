@@ -1,39 +1,41 @@
-import { describe, expect, it, vi } from "vitest";
-import type { Transactor } from "../../../db/index.js";
-import type { SkillsDeployOutcomeData } from "../../../inngest/events.js";
-import { mockTransportStore } from "../../../test/factories.js";
-import { postSkillsDeployOutcome } from "./skills-deploy-outcome-poster.js";
+import { GrammyError } from "grammy";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseSkillsDeployCallback } from "../../../skills/skills-keyboard.js";
+import { expectDefined } from "../../../test/assertions.js";
+import { deployFactsFixture } from "../../../test/skills-fixtures.js";
+import { captureLogLines } from "../../../test/telegram/harness.js";
+import type { ChannelAction } from "../../types.js";
+import { postSkillDeployOutcome } from "./skills-deploy-outcome-poster.js";
 
-const FAKE_TX = { __mockTx: true } as never;
-const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
+type PostSkillDeployOutcome = Extract<ChannelAction, { kind: "post_skill_deploy_outcome" }>;
+type Outcome = PostSkillDeployOutcome["outcome"];
+type Deployed = Extract<Outcome, { status: "live" | "pending_approval" }>;
+type Rejected = Extract<Outcome, { status: "rejected" }>;
 
 const DEPLOY_ID = "019d0000-0000-7000-8000-000000000001";
 const SKILL_ID = "019d0000-0000-7000-8000-0000000000ab";
-const CONV_ID = "019d0000-0000-7000-8000-000000000777";
+const TASK_ID = "019d0000-0000-7000-8000-0000000000aa";
 
-type Deployed = Extract<SkillsDeployOutcomeData, { outcome: "live" | "pending_approval" }>;
-
-/** A first deploy of `briefing` declaring nothing beyond its description. */
-function deployed(
-  outcome: Deployed["outcome"],
-  overrides: Partial<Omit<Deployed, "outcome">> = {},
-): SkillsDeployOutcomeData {
+/** A first deploy of `briefing` declaring nothing beyond its description, or with `facts`. */
+function deployed(status: Deployed["status"], facts: Partial<Deployed["facts"]> = {}): Deployed {
   return {
-    outcome,
-    conversationId: CONV_ID,
+    status,
     skillId: SKILL_ID,
     deployId: DEPLOY_ID,
     skillName: "briefing",
-    riskTier: outcome === "live" ? "notify" : "approve",
-    reasons: [],
+    riskTier: status === "live" ? "notify" : "approve",
     gitSha: "def5678def5678def5678",
-    priorGitSha: null,
-    description: "Posts the morning briefing.",
-    effects: { declared: [], detected: [] },
-    hosts: [],
-    secrets: [],
-    dependencies: [],
-    schedule: null,
+    facts: deployFactsFixture({ description: "Posts the morning briefing.", ...facts }),
+  };
+}
+
+function rejected(overrides: Partial<Omit<Rejected, "status">>): Rejected {
+  return {
+    status: "rejected",
+    taskId: TASK_ID,
+    skillName: "briefing",
+    gitSha: "def5678def5678",
+    errors: ["bad"],
     ...overrides,
   };
 }
@@ -49,43 +51,30 @@ const FULL_FACTS = {
   ],
   dependencies: ["httpx==0.27.0"],
   schedule: "0 9 * * *",
-} satisfies Partial<Deployed>;
+} satisfies Partial<Deployed["facts"]>;
 
-function telegramSessionStore() {
-  return mockTransportStore({
-    getActiveSessionsForConversation: vi.fn().mockResolvedValue([
-      {
-        id: "session-other-tg",
-        channelId: "ch-telegram-other",
-        platformAddress: "111",
-        conversationId: CONV_ID,
-      },
-      {
-        id: "session-tg",
-        channelId: "ch-telegram",
-        platformAddress: "424242",
-        conversationId: CONV_ID,
-      },
-    ]),
-  });
+/** Post `outcome` to chat 42 and return the one send. */
+async function posted(outcome: Outcome) {
+  const sendMessage = vi.fn<Parameters<typeof postSkillDeployOutcome>[0]["sendMessage"]>();
+  expect(
+    await postSkillDeployOutcome({
+      action: { kind: "post_skill_deploy_outcome", platformAddress: "42", outcome },
+      sendMessage,
+    }),
+  ).toBe("posted");
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  const [chatId, text, opts] = expectDefined(sendMessage.mock.calls[0], "the send");
+  expect(chatId).toBe(42);
+  return { text, opts };
 }
 
-/** The text the poster sends this channel's session for `event`. */
-async function textOf(event: SkillsDeployOutcomeData): Promise<string> {
-  const sendMessage = vi.fn().mockResolvedValue(undefined);
-  await postSkillsDeployOutcome({
-    event,
-    channelId: "ch-telegram",
-    runInTx: fakeRunInTx,
-    transportStore: telegramSessionStore(),
-    sendMessage,
-  });
-  const [call] = sendMessage.mock.calls;
-  if (!call) throw new Error("nothing was sent");
-  const [, text] = call;
-  if (typeof text !== "string") throw new Error("the message text is not a string");
-  return text;
+async function textOf(outcome: Outcome): Promise<string> {
+  return (await posted(outcome)).text;
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("the message text", () => {
   it("live, first deploy: headline, description and every fact", async () => {
@@ -99,8 +88,15 @@ describe("the message text", () => {
         "Hosts: api.example.com, *.cdn.example.com",
         "Secrets: api_key (bound), legacy_token (raw)",
         "Dependencies: httpx==0.27.0",
-        "Schedule: 0 9 * * * — runs as whoever registered it",
+        "Schedule: 0 9 * * * — deployed to run as whoever registered it",
       ].join("\n"),
+    );
+  });
+
+  it("live once approved: the schedule runs as the approver", async () => {
+    const approved = { ...deployed("live", FULL_FACTS), riskTier: "approve" as const };
+    expect(await textOf(approved)).toContain(
+      "Schedule: 0 9 * * * — deployed to run as whoever approved it",
     );
   });
 
@@ -154,13 +150,12 @@ describe("the message text", () => {
 
   it("rejected: the skill's name and each error on its own line", async () => {
     expect(
-      await textOf({
-        outcome: "rejected",
-        conversationId: CONV_ID,
-        skillName: "briefing",
-        gitSha: "def5678def5678",
-        errors: ['inputs.type: expected literal "object"', "undeclared effect: sends_message"],
-      }),
+      await textOf(
+        rejected({
+          skillName: "briefing",
+          errors: ['inputs.type: expected literal "object"', "undeclared effect: sends_message"],
+        }),
+      ),
     ).toBe(
       [
         "❌ Skill register rejected: briefing",
@@ -171,180 +166,101 @@ describe("the message text", () => {
   });
 
   it("rejected before the manifest was read: the branch's sha stands in for the name", async () => {
-    const text = await textOf({
-      outcome: "rejected",
-      conversationId: CONV_ID,
-      skillName: "",
-      gitSha: "def5678def5678",
-      errors: ["missing_skill_md: SKILL.md not found at branch tip"],
-    });
+    const text = await textOf(
+      rejected({
+        skillName: "",
+        errors: ["missing_skill_md: SKILL.md not found at branch tip"],
+      }),
+    );
     expect(text.split("\n")[0]).toBe("❌ Skill register rejected: def5678");
   });
 
   it("rejected with no sha either: says the branch is unknown", async () => {
-    const text = await textOf({
-      outcome: "rejected",
-      conversationId: CONV_ID,
-      skillName: "",
-      gitSha: "",
-      errors: ["branch_not_found: skill/x"],
-    });
+    const text = await textOf(
+      rejected({ skillName: "", gitSha: "", errors: ["branch_not_found: skill/x"] }),
+    );
     expect(text.split("\n")[0]).toBe("❌ Skill register rejected: unknown branch");
   });
 });
 
-describe("postSkillsDeployOutcome", () => {
-  it("live: posts to this channel's session with a Disable button", async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
-
-    const result = await postSkillsDeployOutcome({
-      event: deployed("live"),
-      channelId: "ch-telegram",
-      runInTx: fakeRunInTx,
-      transportStore: telegramSessionStore(),
-      sendMessage,
-    });
-
-    expect(result).toEqual({ posted: true });
-    expect(sendMessage).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith(
-      424242,
-      expect.stringContaining("✅ Skill briefing is live"),
-      {
-        reply_markup: {
-          inline_keyboard: [[{ text: "🚫 Disable", callback_data: `skill:${SKILL_ID}:disable` }]],
-        },
-      },
+describe("the buttons", () => {
+  /** Each button's label, and what a tap on it asks for. */
+  async function buttonsOf(outcome: Outcome) {
+    const { opts } = await posted(outcome);
+    return opts.reply_markup?.inline_keyboard.map((row) =>
+      row.map(({ text, callback_data }) => [text, parseSkillsDeployCallback(callback_data)]),
     );
+  }
+
+  it("live: Disable, keyed by the skill", async () => {
+    expect(await buttonsOf(deployed("live"))).toEqual([
+      [["🚫 Disable", { action: "disable", skillId: SKILL_ID }]],
+    ]);
   });
 
-  it("live edit: adds Roll back keyed by the deploy id", async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
-    await postSkillsDeployOutcome({
-      event: deployed("live", { priorGitSha: "abc1234abc1234" }),
-      channelId: "ch-telegram",
-      runInTx: fakeRunInTx,
-      transportStore: telegramSessionStore(),
-      sendMessage,
-    });
-
-    expect(sendMessage).toHaveBeenCalledWith(424242, expect.any(String), {
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "🚫 Disable", callback_data: `skill:${SKILL_ID}:disable` },
-            { text: "↩️ Roll back", callback_data: `skill:${DEPLOY_ID}:rollback` },
-          ],
-        ],
-      },
-    });
+  it("live edit: adds Roll back, keyed by the deploy", async () => {
+    expect(await buttonsOf(deployed("live", { priorGitSha: "abc1234abc1234" }))).toEqual([
+      [
+        ["🚫 Disable", { action: "disable", skillId: SKILL_ID }],
+        ["↩️ Roll back", { action: "rollback", deployId: DEPLOY_ID }],
+      ],
+    ]);
   });
 
-  it("live at the version it replaced: says it is live, with Disable alone", async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
-    await postSkillsDeployOutcome({
-      // The default deploy's own sha.
-      event: deployed("live", { priorGitSha: "def5678def5678def5678" }),
-      channelId: "ch-telegram",
-      runInTx: fakeRunInTx,
-      transportStore: telegramSessionStore(),
-      sendMessage,
-    });
+  it("live at the version it replaced: Disable alone", async () => {
+    expect(await buttonsOf(deployed("live", { priorGitSha: "def5678def5678def5678" }))).toEqual([
+      [["🚫 Disable", { action: "disable", skillId: SKILL_ID }]],
+    ]);
+  });
 
-    expect(sendMessage).toHaveBeenCalledWith(
-      424242,
-      expect.stringMatching(/^✅ Skill briefing is live\n/),
-      {
-        reply_markup: {
-          inline_keyboard: [[{ text: "🚫 Disable", callback_data: `skill:${SKILL_ID}:disable` }]],
+  it("pending: Approve and Deny, keyed by the deploy", async () => {
+    expect(await buttonsOf(deployed("pending_approval"))).toEqual([
+      [
+        ["✅ Approve", { action: "approve", pendingId: DEPLOY_ID }],
+        ["❌ Deny", { action: "deny", pendingId: DEPLOY_ID }],
+      ],
+    ]);
+  });
+
+  it("rejected: none", async () => {
+    expect((await posted(rejected({}))).opts).toEqual({});
+  });
+});
+
+describe("a refused send", () => {
+  it.each([
+    [
+      "a deploy",
+      { ...deployed("live", { description: "PLANTED-FACT" }), skillName: "PLANTED-NAME" },
+      { status: "live", deployId: DEPLOY_ID },
+    ],
+    [
+      "a rejection",
+      rejected({ skillName: "PLANTED-NAME", errors: ["PLANTED-ERROR"] }),
+      { status: "rejected", taskId: TASK_ID },
+    ],
+  ] satisfies Array<[string, Outcome, object]>)(
+    "of %s is post_failed, logged by name, code and ids but no text",
+    async (_label, outcome, ids) => {
+      const lines = captureLogLines();
+
+      const result = await postSkillDeployOutcome({
+        action: { kind: "post_skill_deploy_outcome", platformAddress: "42", outcome },
+        sendMessage: async (chatId, text) => {
+          throw new GrammyError(
+            "Call to 'sendMessage' failed!",
+            { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" },
+            "sendMessage",
+            { chat_id: chatId, text },
+          );
         },
-      },
-    );
-  });
+      });
 
-  it("pending: posts Approve / Deny keyed by the deploy id", async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
-
-    await postSkillsDeployOutcome({
-      event: deployed("pending_approval"),
-      channelId: "ch-telegram",
-      runInTx: fakeRunInTx,
-      transportStore: telegramSessionStore(),
-      sendMessage,
-    });
-
-    expect(sendMessage).toHaveBeenCalledWith(424242, expect.any(String), {
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "✅ Approve", callback_data: `skill:${DEPLOY_ID}:approve` },
-            { text: "❌ Deny", callback_data: `skill:${DEPLOY_ID}:deny` },
-          ],
-        ],
-      },
-    });
-  });
-
-  it("rejected: posts with no keyboard", async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
-
-    await postSkillsDeployOutcome({
-      event: {
-        outcome: "rejected",
-        conversationId: CONV_ID,
-        skillName: "briefing",
-        gitSha: "def5678",
-        errors: ["bad"],
-      },
-      channelId: "ch-telegram",
-      runInTx: fakeRunInTx,
-      transportStore: telegramSessionStore(),
-      sendMessage,
-    });
-
-    expect(sendMessage).toHaveBeenCalledWith(424242, expect.stringContaining("rejected"), {});
-  });
-
-  it("skips when no Telegram session exists for the conversation", async () => {
-    const transportStore = mockTransportStore({
-      getActiveSessionsForConversation: vi.fn().mockResolvedValue([
-        // A direct-channel session, but no telegram one.
-        {
-          id: "session-direct",
-          channelId: "ch-direct",
-          platformAddress: "addr",
-          conversationId: CONV_ID,
-        },
-      ]),
-    });
-    const sendMessage = vi.fn();
-
-    const result = await postSkillsDeployOutcome({
-      event: deployed("live"),
-      channelId: "ch-telegram",
-      runInTx: fakeRunInTx,
-      transportStore,
-      sendMessage,
-    });
-
-    expect(result).toEqual({ posted: false, reason: "no_telegram_session" });
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("returns send_failed when bot.sendMessage throws (closed chat / blocked bot)", async () => {
-    const sendMessage = vi
-      .fn()
-      .mockRejectedValue(new Error("Forbidden: bot was blocked by the user"));
-
-    const result = await postSkillsDeployOutcome({
-      event: deployed("pending_approval"),
-      channelId: "ch-telegram",
-      runInTx: fakeRunInTx,
-      transportStore: telegramSessionStore(),
-      sendMessage,
-    });
-
-    expect(result).toEqual({ posted: false, reason: "send_failed" });
-    expect(sendMessage).toHaveBeenCalledTimes(1);
-  });
+      expect(result).toBe("post_failed");
+      expect(lines).toHaveLength(1);
+      const line = expectDefined(lines[0], "the log line");
+      expect(JSON.parse(line)).toMatchObject({ err: { name: "GrammyError", code: 403 }, ...ids });
+      expect(line).not.toContain("PLANTED");
+    },
+  );
 });

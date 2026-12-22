@@ -23,6 +23,8 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { announceDeployOutcome } from "../../skills/deploy/announce-outcome.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { RegisterResult, SkillDeployOrigin, SkillRunner } from "../../skills/runner.js";
+import { finishesWithin } from "../../util/finishes-within.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { AgentStore } from "../store/index.js";
 import type { CodingStore } from "./store/index.js";
 
@@ -37,6 +39,24 @@ const log = logger.child({ component: "coding.auto-register-skill" });
  */
 export const REGISTER_TIMEOUT_MS = 300_000;
 
+/**
+ * How long the auto-register waits on a rejection's post, as long as
+ * `skill-deploy-outcome` gives a deploy's: the activity's own limit has to
+ * cover the fetch and the register too.
+ */
+const POST_REJECTION_TIMEOUT_MS = 60_000;
+
+/** A rejected register to post in its task's conversation. */
+export interface SkillRejection {
+  conversationId: string;
+  taskId: string;
+  /** Empty when register refused before it read the manifest. */
+  skillName: string;
+  /** The branch's tip; empty when it did not resolve. */
+  gitSha: string;
+  errors: readonly string[];
+}
+
 export interface AutoRegisterSkillDeps {
   runInTx: Transactor;
   store: CodingStore;
@@ -44,8 +64,10 @@ export interface AutoRegisterSkillDeps {
   agentStore: Pick<AgentStore, "getConversation">;
   secretsStore: SecretsStore;
   skillRunner: SkillRunner;
-  /** Emits the register's `skills/deploy/outcome` into the task's conversation. */
+  /** Emits the deploy's `skills/deploy/outcome`. */
   publisher: EventPublisher;
+  /** Posts a rejection on the conversation's channels: it has no row an event could name. */
+  postRejection(rejection: SkillRejection): Promise<void>;
   /**
    * Bare repo path for the skills library. Production passes
    * `env.COGMO_SKILLS_PATH`; tests inject a tmpdir.
@@ -65,7 +87,7 @@ export type AutoRegisterSkipReason =
 /**
  * What a register attempt did, as ids and enums: it is the workflow's result,
  * in history. The register's names, description and errors stay in its deploy
- * row, the worker's log and the `skills/deploy/outcome` it announces.
+ * row, the worker's log and the message posted.
  */
 export type AutoRegisterResult =
   | { kind: "skipped"; reason: AutoRegisterSkipReason }
@@ -83,6 +105,27 @@ function skipped(
 ): Extract<AutoRegisterResult, { kind: "skipped" }> {
   log.info({ taskId, reason, ...detail }, "auto-register skipped");
   return { kind: "skipped", reason };
+}
+
+/**
+ * Post a rejection, which changes nothing about the register: a post that
+ * throws is logged, and one still pending at the limit is left to finish.
+ */
+async function postRejection(
+  deps: Pick<AutoRegisterSkillDeps, "postRejection">,
+  rejection: SkillRejection,
+): Promise<void> {
+  const { taskId } = rejection;
+  try {
+    const posted = Promise.try(() => deps.postRejection(rejection));
+    if (await finishesWithin(posted, POST_REJECTION_TIMEOUT_MS)) return;
+    log.error(
+      { taskId, timeoutMs: POST_REJECTION_TIMEOUT_MS },
+      "auto-register: rejection still being posted; not awaited",
+    );
+  } catch (err) {
+    log.error({ taskId, err: loggableError(err) }, "auto-register: rejection not posted");
+  }
 }
 
 export async function autoRegisterSkill(
@@ -159,13 +202,23 @@ export async function autoRegisterSkill(
     "auto-register fired",
   );
   // A task with no conversation (an automated trigger) has nowhere to post
-  // the outcome; `/skills` lists the deploy. A rejection is announced too:
-  // no model relays it on this path.
+  // the outcome; `/skills` lists the deploy.
   if (conversationId !== null) {
-    await announceDeployOutcome(
-      { publisher: deps.publisher },
-      { result, conversationId, announceRejections: true },
-    );
+    await match(result)
+      // No model relays a rejection on this path.
+      .with({ status: "rejected" }, ({ name, gitSha, errors }) =>
+        postRejection(deps, {
+          conversationId,
+          taskId: args.taskId,
+          skillName: name,
+          gitSha,
+          errors,
+        }),
+      )
+      .with({ status: P.union("live", "pending_approval", "no_op") }, (deployed) =>
+        announceDeployOutcome({ publisher: deps.publisher }, { result: deployed, conversationId }),
+      )
+      .exhaustive();
   }
   return match(result)
     .with({ status: P.union("live", "pending_approval") }, ({ status, skillId, deployId }) => ({

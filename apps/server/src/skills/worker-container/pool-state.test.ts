@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { expectDefined } from "../../test/assertions.js";
+import { failedStatement } from "../../test/database-error.js";
 import { seededRandom } from "../../test/seeded-random.js";
 import type { Death } from "../worker-state.js";
 import {
@@ -305,6 +306,23 @@ describe("the pool machine", () => {
         { type: "spawn" },
       ]);
       expect(next.state.queue).toEqual(["q2"]);
+    });
+
+    it("logs a spawn that failed in the database without the statement's text", () => {
+      const { effects } = transition<WorkerRef, Waiter>(STATES.dying, {
+        type: "spawn_failed",
+        error: failedStatement(["PLANTED-PARAM"], "23505"),
+      });
+
+      expect(effects).toEqual([
+        expect.objectContaining({
+          type: "log",
+          fields: {
+            err: expect.objectContaining({ name: "DrizzleQueryError", code: "23505" }),
+          },
+        }),
+      ]);
+      expect(JSON.stringify(effects)).not.toContain("PLANTED");
     });
 
     it("fails one waiter per probe that dies early, and probes for the next", () => {

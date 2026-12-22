@@ -6,6 +6,7 @@ import { CorrectionExtractionSchema } from "../agent/evolution/extraction-schema
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { drainFrames } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { AnthropicProvider, type AnthropicProviderOptions } from "./anthropic.js";
 import { extractText } from "./content.js";
@@ -2747,6 +2748,7 @@ describe("AnthropicProvider", () => {
         "output_config.format.schema: Unsupported regex feature in pattern field: pattern is too complex for structured output: reduce the {n,m} upper bound, narrow the character class range, or avoid nesting quantified groups",
       ],
     ])("retries once on the tool path past the grammar's %s limit", async (_limit, message) => {
+      const lines = captureLogLines("warn");
       const provider = createProvider();
       mockCreate
         .mockRejectedValueOnce(apiError(400, "invalid_request_error", message))
@@ -2768,6 +2770,14 @@ describe("AnthropicProvider", () => {
       expect(retry.tools).toEqual([expect.objectContaining({ name: "extract_data" })]);
       expect(result.content).toEqual([{ type: "text", text: '{"name":"Alice","age":30}' }]);
       expect(result.stopReason).toBe("end_turn");
+      expect(lines()).toEqual([
+        expect.objectContaining({
+          model: "claude-opus-5-5",
+          format: "extract_data",
+          err: { name: "BadRequestError", status: 400, frames: expect.any(Array) },
+        }),
+      ]);
+      expect(JSON.stringify(lines())).not.toContain(message);
     });
 
     it.each([

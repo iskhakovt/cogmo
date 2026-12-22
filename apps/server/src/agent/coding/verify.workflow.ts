@@ -36,6 +36,7 @@ import {
   endUnlessCancelled,
   exitOf,
   FORWARD,
+  HAND_ON_WRITE,
   type RunState,
   releaseTaskSandbox,
   reported,
@@ -95,7 +96,9 @@ const { runPresubmit } = proxyActivities<CodingTaskActivities>({
   retry: { maximumAttempts: 3 },
 });
 
-const { handBackForFix, failPresubmit, markPushed } = proxyActivities<CodingTaskActivities>({
+const { handBackForFix, markPushed } = proxyActivities<CodingTaskActivities>(HAND_ON_WRITE);
+
+const { failPresubmit } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
   startToCloseTimeout: "30s",
   retry: { maximumAttempts: 1 },
@@ -107,10 +110,13 @@ const { openPullRequest } = proxyActivities<CodingTaskActivities>({
   retry: { maximumAttempts: 1 },
 });
 
+// It can fail the task, so two attempts must never overlap. With both timeouts
+// equal, an attempt that times out has used up the retries' time: only one that
+// reported its end is retried.
 const { recordPrOpened } = proxyActivities<CodingTaskActivities>({
-  ...FORWARD,
+  ...HAND_ON_WRITE,
   startToCloseTimeout: RECORD_PR_OPENED_TIMEOUT_MS,
-  retry: { maximumAttempts: 1 },
+  scheduleToCloseTimeout: RECORD_PR_OPENED_TIMEOUT_MS,
 });
 
 const { readVerifyHandOff } = proxyActivities<CodingTaskActivities>({

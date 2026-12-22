@@ -4,10 +4,13 @@ import { match, P } from "ts-pattern";
 import { z } from "zod";
 import type { ImageModelWithProvider } from "../agent/store/index.js";
 import { type ImageProvider, openAiCompatibleOptionsKey } from "../llm/image-providers.js";
+import { providerErrorCode } from "../llm/provider-error-code.js";
 import { logger } from "../logger.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
+import { loggableError } from "../util/loggable-error.js";
 import { withRetry } from "../util/with-retry.js";
 import { type ProbeFailure, probeImage } from "./attachments/normalize-image.js";
+import { writeGeneratedObject } from "./generated-objects.js";
 import {
   detectImageFailure,
   type ImageFailure,
@@ -304,13 +307,20 @@ async function generateViaAiSdk(args: {
     // safety-system text) are tagged `kind: "moderation_blocked"`
     // so the LLM sees the same shape it would from venice or fal.
     if (APICallError.isInstance(e) && e.isRetryable === false) {
-      // The failure keeps only the message; the request URL, status and
-      // response body an operator needs live on the SDK error.
-      logger.warn({ err: e, provider: args.provider.kind }, "image provider rejected the request");
+      // The SDK error also holds the prompt and the provider's reply.
+      logger.warn(
+        {
+          err: loggableError(e),
+          providerCode: providerErrorCode(e),
+          provider: args.provider.kind,
+        },
+        "image provider rejected the request",
+      );
       return err({
         kind: looksLikeModerationBlock(e) ? "moderation_blocked" : "provider_error",
         provider: args.provider.kind,
         reason: e.message,
+        ...(e.statusCode !== undefined && { httpStatus: e.statusCode }),
       });
     }
     throw e;
@@ -336,8 +346,8 @@ function looksLikeModerationBlock(err: APICallError): boolean {
 
 /**
  * Single-format point for both failure paths (generation, post-generation
- * via `detectImageFailure`). Logs the structured failure for operator
- * filtering and rejects the call with its reason.
+ * via `detectImageFailure`). Logs the failure's kind and status for operator
+ * filtering and rejects the call with its reason, which can quote the provider.
  */
 function surfaceFailure(
   failure: ImageFailure,
@@ -351,7 +361,7 @@ function surfaceFailure(
       rowName: row.name,
       providerId: row.providerId,
       slug,
-      reason: failure.reason,
+      httpStatus: failure.httpStatus,
     },
     "image generation failed",
   );
@@ -641,12 +651,7 @@ export function createImageTools(deps: {
         }
 
         const buffer = Buffer.from(image.uint8Array);
-        const path = await deps.attachments.upload(
-          buffer,
-          image.mediaType,
-          "generated",
-          signal !== undefined ? { signal } : {},
-        );
+        const path = await writeGeneratedObject(deps.attachments, buffer, image.mediaType, ctx);
         return ok(JSON.stringify({ path, mediaType: image.mediaType, model: row.name }));
       },
     }),

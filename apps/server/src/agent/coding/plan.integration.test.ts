@@ -131,18 +131,20 @@ const activities: Omit<CodingTaskActivities, VerifyActivityName> = {
   ensureTaskImage: (args) => plain("ensureTaskImage", args, undefined),
   createTaskSandbox: (args) => scripted("createTaskSandbox", args, STATE),
   runPlanSession: (args) => scripted("runPlanSession", args, "completed" as const),
-  parkPlan: (args) => scripted("parkPlan", args, { gate: "human_tap" as const }),
+  parkPlan: (args) => scripted("parkPlan", args, "parked" as const),
   checkExecutable: (args) => plain("checkExecutable", args, { session: "resume" as const }),
   tryResumeTaskSandbox: (args) => plain("tryResumeTaskSandbox", args, null),
   runExecuteSession: (args) => scripted("runExecuteSession", args, { tokens: null }),
   handOffToVerify: (args) => scripted("handOffToVerify", args, "handed_off" as const),
   readHandOff: (args) => plain("readHandOff", args, "moved" as const),
   notifyPlanFinalized: (args) => plain("notifyPlanFinalized", args, undefined),
-  recordRunFailure: async (args) =>
-    plain("recordRunFailure", args, {
+  recordRunFailure: async (args) => {
+    const outcome = await scripted("recordRunFailure", args, {
       kind: "recorded",
       reason: args.cause.kind === "failed" ? "unexpected_error" : "run_terminated",
-    } as const),
+    } as const);
+    return outcome.ok ? outcome.value : outcome.error;
+  },
   releaseTaskSandbox: async (args) => {
     const removed = await plain("releaseTaskSandbox", args, "removed" as const);
     return scripts.get(args.taskId)?.releaseTaskSandbox?.kind === "unconfirmed"
@@ -315,12 +317,12 @@ describe("codingPlanWorkflow", () => {
 
   it("takes the exit a throw recorded at source carries, recording nothing again", async () => {
     const { taskId, workflowId } = await start({
-      parkPlan: { kind: "recorded", exit: { kind: "recorded", reason: "unexpected_error" } },
+      runPlanSession: { kind: "recorded", exit: { kind: "recorded", reason: "unexpected_error" } },
     });
 
     expect(await result(workflowId)).toBe("failed");
     expect(names(taskId)).toEqual([
-      ...FORWARD,
+      ...FORWARD.slice(0, 6),
       "releaseTaskSandbox",
       "teardownTaskWorktree",
       "notifyCodingStream",
@@ -329,14 +331,17 @@ describe("codingPlanWorkflow", () => {
 
   it("notifies the plan once a lost hand-off is found parked, touching nothing else", async () => {
     const { taskId, workflowId } = await start({
-      parkPlan: {
-        kind: "recorded",
+      parkPlan: { kind: "throw" },
+      recordRunFailure: {
+        kind: "exit",
         exit: { kind: "left", via: "moved", status: "awaiting_approval" },
       },
     });
 
     expect(await result(workflowId)).toBe("awaiting_approval");
-    expect(names(taskId)).toEqual([...FORWARD, "notifyPlanFinalized"]);
+    expect(count(taskId, "parkPlan")).toBe(5);
+    expect(names(taskId).slice(-2)).toEqual(["recordRunFailure", "notifyPlanFinalized"]);
+    expect(count(taskId, "releaseTaskSandbox")).toBe(0);
   });
 
   it("fails the run once when an exit activity exhausts, without a second exit", async () => {

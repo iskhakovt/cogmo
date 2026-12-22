@@ -101,6 +101,9 @@ class WebStreamHandle implements StreamHandle {
     return ok(undefined);
   }
 
+  /** The handle runs no progress hint; the tab's running state follows the turn's frames. */
+  setQuiet(): void {}
+
   /** The handle forwards events and sends no media of its own. */
   sentMedia(): ReadonlyArray<string> {
     return [];
@@ -203,7 +206,7 @@ const web: AdapterModule = {
     if (!deps.webStream) {
       throw new Error("web adapter requires a WebStreamRegistry (deps.webStream)");
     }
-    return { adapter: new WebUiAdapter(deps.webStream), functions: [] };
+    return { adapter: new WebUiAdapter(deps.webStream) };
   },
 };
 

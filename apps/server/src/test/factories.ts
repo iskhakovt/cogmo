@@ -565,6 +565,8 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     listOwedSettlementTurns: vi.fn().mockResolvedValue([]),
     listOwedTurnDeliveries: vi.fn().mockResolvedValue([]),
     redriveSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    listSweepableTurns: vi.fn().mockResolvedValue([]),
+    readSettledToolCalls: vi.fn().mockResolvedValue({ kind: "gone" }),
     sweepTerminalTurns: vi.fn().mockResolvedValue({ turns: 0, deliveries: 0 }),
     listAgedDeliveries: vi.fn().mockResolvedValue([]),
     deleteAgedDeliveries: vi.fn().mockResolvedValue({ deleted: 0, owed: 0 }),
@@ -1061,12 +1063,18 @@ export function mockFileWorkspace(): FileWorkspace {
   return { forConversation: () => files, forRun: () => files };
 }
 
-/** A tool call's context: `idempotencyKey`, a signal nothing aborts, no turn. */
+/** A tool call's context: `idempotencyKey`, a signal nothing aborts, no turn and no attempt. */
 export function toolCallContext(
   idempotencyKey: string,
   overrides?: Partial<ToolCallContext>,
 ): ToolCallContext {
-  return { idempotencyKey, signal: new AbortController().signal, turnId: null, ...overrides };
+  return {
+    idempotencyKey,
+    signal: new AbortController().signal,
+    turnId: null,
+    attempt: null,
+    ...overrides,
+  };
 }
 
 export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryProvider {
@@ -1272,6 +1280,7 @@ export function mockStreamHandle(overrides?: Partial<StreamHandle>): StreamHandl
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
+    setQuiet: vi.fn(),
     sentMedia: vi.fn().mockReturnValue([]),
     ...overrides,
   };
@@ -1312,6 +1321,7 @@ export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): Deliver
     prepareAppend: vi
       .fn()
       .mockResolvedValue(ok({ push: vi.fn().mockResolvedValue(ok(undefined)) })),
+    quietStream: vi.fn(),
     closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
     resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
@@ -1330,6 +1340,7 @@ export function mockAttachmentStore(overrides?: Partial<AttachmentStore>): Attac
     download: vi.fn().mockResolvedValue(Buffer.from([1, 2, 3])),
     read: vi.fn().mockResolvedValue(ok(Buffer.from([1, 2, 3]))),
     delete: vi.fn().mockResolvedValue(undefined),
+    list: vi.fn().mockResolvedValue(ok([])),
     ...overrides,
   };
 }
@@ -1422,18 +1433,6 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
 export function spyOnInngestSend(client: Inngest) {
   type InngestSendShape = { _send(args: unknown): Promise<{ ids: string[] }> };
   return vi.spyOn(client as unknown as InngestSendShape, "_send");
-}
-
-/**
- * Inngest client stub for adapter-setup tests. Adapters touch two methods:
- * `createFunction` to collect their event listeners into `AdapterSetupResult.
- * functions` (tests exercise those handlers directly, not through the returned
- * function objects), and `send` for outbound delivery (the Direct adapter's
- * `deliver`/`sendVoice`). Both land as `vi.fn()`s on the proxy, so `send`
- * calls are assertable and `createFunction` records its `(opts, handler)` args.
- */
-export function mockInngest(): Inngest {
-  return mock<Inngest>();
 }
 
 /** A `CliIo` that records every line, for asserting on a CLI's output. */

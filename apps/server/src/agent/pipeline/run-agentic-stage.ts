@@ -41,6 +41,7 @@ import { buildSkillTools, composeTurnTools } from "../../skills/skill-tool-build
 import { createSkillsService } from "../../skills/skills-service.js";
 import { type DeliveryRouter, pushOrThrow } from "../../transport/delivery-router.js";
 import type { TransportStore } from "../../transport/store/index.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { type FixedCutoff, fixAttachmentCutoff } from "../attachments/attachment-cutoff.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { renderForkSpan } from "../attachments/render-fork-span.js";
@@ -486,7 +487,10 @@ export async function runAgenticStage(
       });
       storedCutoff = span.cutoff;
     } catch (err) {
-      log.warn({ err }, "failed to persist stage conversation summary, continuing the stage");
+      log.warn(
+        { err: loggableError(err) },
+        "failed to persist stage conversation summary, continuing the stage",
+      );
     }
   }
   // What the stage's assistant rows record of the view its requests sent,

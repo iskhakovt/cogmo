@@ -77,7 +77,7 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
     { HttpInstrumentation },
     { UndiciInstrumentation },
     { PinoInstrumentation },
-    { RedactingSpanExporter },
+    { incomingSpanAttributes, RedactingSpanExporter },
   ] = await Promise.all([
     import("@opentelemetry/sdk-node"),
     import("@opentelemetry/exporter-trace-otlp-proto"),
@@ -102,7 +102,7 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT && process.env.OTEL_SDK_DISABLED !==
       }),
     ],
     instrumentations: [
-      new HttpInstrumentation(),
+      new HttpInstrumentation({ startIncomingSpanHook: incomingSpanAttributes }),
       new UndiciInstrumentation(),
       // With no logs exporter, a record goes nowhere: pino isn't handed the
       // stream that parses each line into one.

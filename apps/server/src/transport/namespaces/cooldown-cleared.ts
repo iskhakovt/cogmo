@@ -5,6 +5,8 @@ import {
   buildConversationCooldownClearedEvent,
   type CooldownClearedBy,
 } from "../../inngest/events.js";
+import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
 
 /**
  * Telemetry for the three transport clear-trigger sites (`/repair`,
@@ -21,6 +23,9 @@ import {
  * belt-and-braces against a caller-side retry (e.g. a Telegram
  * command retried by the user) double-firing downstream consumers.
  * See design/agent-resilience.md → Telemetry.
+ *
+ * A failed send is logged, not thrown: the clear has committed, so the
+ * caller's command succeeded.
  */
 export async function emitCooldownClearedIfAny(
   inngest: EventPublisher,
@@ -29,14 +34,20 @@ export async function emitCooldownClearedIfAny(
   clearedBy: CooldownClearedBy,
 ): Promise<void> {
   if (priorState === null) return;
-  await inngest.send(
-    buildConversationCooldownClearedEvent(
-      {
-        conversationId,
-        clearedBy,
-        elapsedCooldownSeconds: calculateElapsedCooldown(priorState.lastErroredAt),
-      },
-      cooldownClearedEventId(conversationId, priorState.lastErroredAt),
-    ),
+  const event = buildConversationCooldownClearedEvent(
+    {
+      conversationId,
+      clearedBy,
+      elapsedCooldownSeconds: calculateElapsedCooldown(priorState.lastErroredAt),
+    },
+    cooldownClearedEventId(conversationId, priorState.lastErroredAt),
   );
+  try {
+    await inngest.send(event);
+  } catch (error) {
+    logger.warn(
+      { conversationId, clearedBy, err: loggableError(error) },
+      "cooldown cleared, but its telemetry event was not sent",
+    );
+  }
 }

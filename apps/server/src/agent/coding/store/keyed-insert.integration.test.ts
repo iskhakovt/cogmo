@@ -14,7 +14,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { findPgErrorByCode } from "../../../db/pg-errors.js";
 import * as schema from "../../../db/schemas.js";
 import { type Transaction, transactor } from "../../../db/transactor.js";
-import { assertKind, expectDefined } from "../../../test/assertions.js";
+import { createLogger } from "../../../logger.js";
+import { assertInstanceOf, assertKind, expectDefined } from "../../../test/assertions.js";
 import { fileDatabaseUrl } from "../../../test/integration-file.js";
 import { DrizzleCodingStore, type InsertRepoParams } from "./index.js";
 import { codingRepos } from "./schema.js";
@@ -108,6 +109,16 @@ describe("keyed insert against a concurrent writer (real Postgres)", () => {
     expect(findPgErrorByCode(loser.error, ["23505"])).toMatchObject({
       constraint_name: "coding_repos_name_unique",
     });
+    // The driver's own error too, as a failed `commit` surfaces it: its `detail` names the row.
+    assertInstanceOf(loser.error, Error);
+    for (const err of [loser.error, loser.error.cause]) {
+      const lines: string[] = [];
+      createLogger({ write: (line) => lines.push(line) }).error({ err }, "insert failed");
+      expect(JSON.parse(lines.join(""))).toMatchObject({
+        err: { code: "23505", constraint: "coding_repos_name_unique" },
+      });
+      expect(lines.join("")).not.toContain(params.name);
+    }
     expect(attempts).toBe(1);
   });
 

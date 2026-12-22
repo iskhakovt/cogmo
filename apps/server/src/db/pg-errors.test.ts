@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { constraintNameOf, findPgErrorByCode, loggableDbError } from "./pg-errors.js";
+import { constraintNameOf, findPgErrorByCode } from "./pg-errors.js";
 
 /** A driver error: SQLSTATE on a top-level `code`. */
 function driverError(code: string, fields: Record<string, string> = {}): Error {
@@ -76,22 +76,5 @@ describe("constraintNameOf", () => {
     expect(constraintNameOf({ code: "23505", constraint_name: "uq_a" })).toBe("uq_a");
     expect(constraintNameOf({ code: "23505", constraint: "uq_b" })).toBe("uq_b");
     expect(constraintNameOf({ code: "23505" })).toBe("unknown");
-  });
-});
-
-describe("loggableDbError", () => {
-  it("reduces a statement failure to its name, SQLSTATE and constraint", () => {
-    const err = wrapped(driverError("23505", { constraint_name: "uq_x" }));
-    expect(loggableDbError(err)).toEqual({ name: "Error", code: "23505", constraint_name: "uq_x" });
-  });
-
-  it("keeps only the name when the chain carries no SQLSTATE", () => {
-    expect(loggableDbError(wrapped(new Error("socket closed")))).toEqual({ name: "Error" });
-  });
-
-  it("returns any other value as it is", () => {
-    const err = new Error("boom");
-    expect(loggableDbError(err)).toBe(err);
-    expect(loggableDbError("text")).toBe("text");
   });
 });

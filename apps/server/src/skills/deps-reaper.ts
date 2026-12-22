@@ -6,6 +6,7 @@ import {
   type SandboxClient,
   type SandboxSession,
 } from "../sandbox/index.js";
+import { loggableErrorText } from "../util/loggable-error.js";
 import { DEPENDENCY_EXEC_OPTIONS, PYTHON_ABI_TAG_COMMAND } from "./deps.js";
 
 const log = logger.child({ component: "skills.deps-reaper" });
@@ -136,7 +137,7 @@ export async function reapSkillVenvs(
   } catch (e) {
     return err({
       kind: "transport_failed",
-      message: e instanceof Error ? e.message : String(e),
+      message: loggableErrorText(e),
     });
   }
 

@@ -1,4 +1,6 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { expectDefined } from "../test/assertions.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { failChatSpan, recordChatUsage, recordReasoningChars, startChatSpan } from "./otel.js";
 
@@ -201,6 +203,30 @@ describe("llm/otel", () => {
     const byType = await tokensByType();
     expect(byType.get("input")).toBe(0);
     expect(byType.get("cache_read")).toBe(150);
+  });
+
+  it("records a failure's class, status, provider code and frames, not its message", () => {
+    const body = { type: "error", error: { type: "overloaded_error", message: "SENTINEL" } };
+    const span = startChatSpan("anthropic", "claude-sonnet-4-6");
+    failChatSpan(
+      span,
+      new Anthropic.APIError(529, body, undefined, new Headers(), "overloaded_error"),
+    );
+    span.end();
+
+    const finished = expectDefined(harness.getSpans()[0], "chat span");
+    expect(JSON.stringify([finished.attributes, finished.events, finished.status])).not.toContain(
+      "SENTINEL",
+    );
+    expect(finished.status).toEqual({ code: 2, message: "APIError (HTTP 529)" });
+    expect(finished.attributes).toMatchObject({
+      "error.type": "529",
+      "cogmo.llm.error_code": "overloaded_error",
+    });
+    expect(finished.events[0]?.attributes).toEqual({
+      "exception.type": "APIError",
+      "exception.stacktrace": expect.stringMatching(/^APIError\n {4}at /),
+    });
   });
 
   it("marks the span as ERROR when failChatSpan is called", () => {

@@ -41,6 +41,17 @@ describe("WebUiAdapter", () => {
     ]);
   });
 
+  it("sends the tab nothing when quieted and streams on over the same handle", async () => {
+    const { adapter, connect } = setup();
+    const frames = connect("tab-1");
+    const handle = await adapter.openStream("tab-1", "run-1");
+    handle.setQuiet(true);
+    expect(frames).toEqual([]);
+    expect(await adapter.openStream("tab-1", "run-1")).toBe(handle);
+    await handle.push({ type: "text_delta", text: "hi" });
+    expect(frames).toEqual([{ data: JSON.stringify({ type: "text_delta", text: "hi" }) }]);
+  });
+
   it("emits named lifecycle frames on finish and abort", async () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");

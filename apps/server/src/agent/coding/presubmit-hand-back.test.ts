@@ -186,6 +186,55 @@ describe("handBackForFix", () => {
     ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
     expect(await owed()).toEqual([]);
   });
+
+  describe("repeated under the token that already handed the task back", () => {
+    const FIX_RUN = "coding-task-execute-fix-t@run-2";
+
+    async function handedBackTask(): Promise<string> {
+      const taskId = await refusedTask();
+      expectOk(await handBackForFix(deps().deps, { taskId, token: TOKEN, fixPass: 0 }));
+      return taskId;
+    }
+
+    it("returns its success, moving no pass and owing nothing more", async () => {
+      const taskId = await handedBackTask();
+      const d = deps();
+
+      expect(expectOk(await handBackForFix(d.deps, { taskId, token: TOKEN, fixPass: 0 }))).toBe(
+        "handed_off",
+      );
+
+      expect(await row(taskId)).toMatchObject({ status: "pending_fix", presubmitFixPasses: 1 });
+      expect(await owed()).toEqual([`presubmit-refused-${taskId}-f1`]);
+      expect(d.deps.relay.wake).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns its success once the fix pass holds the task", async () => {
+      const taskId = await handedBackTask();
+      await tx((trx) =>
+        store.transitionTaskStatus(trx, taskId, "pending_fix", "executing", {
+          claim: FIX_RUN,
+          fixPasses: 1,
+        }),
+      );
+
+      expect(
+        expectOk(await handBackForFix(deps().deps, { taskId, token: TOKEN, fixPass: 0 })),
+      ).toBe("handed_off");
+      expect(await row(taskId)).toMatchObject({ status: "executing", claimedByRunId: FIX_RUN });
+    });
+
+    it("returns ended for a task cancelled before the fix pass took it", async () => {
+      const taskId = await handedBackTask();
+      await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
+
+      expect(
+        (
+          await handBackForFix(deps().deps, { taskId, token: TOKEN, fixPass: 0 })
+        )._unsafeUnwrapErr(),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+    });
+  });
 });
 
 describe("failPresubmit", () => {

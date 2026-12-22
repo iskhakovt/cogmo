@@ -46,13 +46,15 @@ export type ImageFailureKind =
 
 /**
  * Structured image-generation failure. `reason` is the LLM-facing
- * message; `kind` + `provider` are the structured fields operators
- * filter logs on.
+ * message, which can quote the provider and stays out of logs; `kind`,
+ * `provider` and `httpStatus` are the fields operators filter logs on.
  */
 export interface ImageFailure {
   kind: ImageFailureKind;
   reason: string;
   provider: ImageProviderKind;
+  /** The status of the response that refused the request; absent when none did. */
+  httpStatus?: number;
 }
 
 /**

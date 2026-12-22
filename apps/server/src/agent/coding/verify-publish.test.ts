@@ -1,6 +1,7 @@
 import { RequestError } from "@octokit/request-error";
 import type { Octokit } from "@octokit/rest";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { CancelledFailure } from "@temporalio/common";
+import { afterAll, afterEach, beforeAll, describe, expect, it, type Mock, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
@@ -76,6 +77,7 @@ function writeDeps() {
   };
 }
 
+type PullsGet = (params: { request: { signal: AbortSignal } }) => Promise<unknown>;
 type PrAnswer = { number: number; sha: string } | Error;
 
 /**
@@ -84,10 +86,10 @@ type PrAnswer = { number: number; sha: string } | Error;
  */
 function prClient(...answers: [PrAnswer, ...PrAnswer[]]): {
   factory: (pat: string) => Octokit;
-  get: ReturnType<typeof vi.fn>;
+  get: Mock<PullsGet>;
 } {
   const queue = [...answers];
-  const get = vi.fn(async () => {
+  const get = vi.fn<PullsGet>(async () => {
     const pr = expectDefined(queue.length > 1 ? queue.shift() : queue[0], "an answer");
     if (pr instanceof Error) throw pr;
     return {
@@ -137,6 +139,33 @@ describe("markPushed", () => {
     ).toEqual({ kind: "left", via: "moved", status: "verifying" });
     expect((await row(taskId)).status).toBe("verifying");
     expect(await owed()).toEqual([]);
+  });
+
+  it("a repeat after its own commit returns its success, owing nothing more", async () => {
+    const taskId = await pushedTask();
+
+    expect(expectOk(await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))).toBe(
+      "advanced",
+    );
+    expect((await row(taskId)).status).toBe("pushed");
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
+
+  it("a repeat after its own commit and a Cancel returns ended", async () => {
+    const taskId = await pushedTask();
+    await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
+
+    expect(
+      (await markPushed(writeDeps(), { taskId, token: TOKEN, branchSha: SHA }))._unsafeUnwrapErr(),
+    ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+  });
+
+  it("a repeat under another run's token leaves the pushed task alone", async () => {
+    const taskId = await pushedTask();
+
+    expect(
+      (await markPushed(writeDeps(), { taskId, token: OTHER, branchSha: SHA }))._unsafeUnwrapErr(),
+    ).toEqual({ kind: "left", via: "moved", status: "pushed" });
   });
 });
 
@@ -211,21 +240,133 @@ describe("recordPrOpened", () => {
     expect(task.prMetadata).toBeNull();
   });
 
-  it("a re-run after its own record leaves the pr_open row as it was, owing nothing more", async () => {
+  it("a repeat after its own record returns its success with GitHub down, owing nothing more", async () => {
     const taskId = await pushedTask();
     const args = { taskId, token: TOKEN, prNumber: 9, branchSha: SHA };
     const client = prClient({ number: 9, sha: SHA }).factory;
     expectOk(await recordPrOpened(deps(client), args, LIVE));
 
-    expect((await recordPrOpened(deps(client), args, LIVE))._unsafeUnwrapErr()).toEqual({
-      kind: "left",
-      via: "ended",
-      status: "pr_open",
-    });
+    const down = prClient(requestError(404, "Not Found")).factory;
+    expect(expectOk(await recordPrOpened(deps(down), args, LIVE))).toBe("advanced");
     const task = await row(taskId);
     expect(task.status).toBe("pr_open");
     expect(task.claimedByRunId).toBe(TOKEN);
     expect(await owed()).toEqual([`pushed-${taskId}`, `pr-opened-${taskId}`]);
+  });
+
+  it("a repeat after its own failure returns that failure, though the PR now reads", async () => {
+    const taskId = await pushedTask();
+    const args = { taskId, token: TOKEN, prNumber: 9, branchSha: SHA };
+    const down = prClient(requestError(404, "Not Found")).factory;
+    await recordPrOpened(deps(down), args, LIVE);
+
+    const repeated = await recordPrOpened(
+      deps(prClient({ number: 9, sha: SHA }).factory),
+      args,
+      LIVE,
+    );
+
+    expect(repeated._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
+    expect(await owed()).toEqual([`pushed-${taskId}`, `task-failed-${taskId}`]);
+  });
+
+  it("another run's token advances nothing", async () => {
+    const taskId = await pushedTask();
+    const args = { taskId, token: OTHER, prNumber: 9, branchSha: SHA };
+    const client = prClient({ number: 9, sha: SHA }).factory;
+
+    expect((await recordPrOpened(deps(client), args, LIVE))._unsafeUnwrapErr()).toEqual({
+      kind: "left",
+      via: "moved",
+      status: "pushed",
+    });
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
+
+  it.each(["TIMED_OUT", "NOT_FOUND", "CANCELLED", "WORKER_SHUTDOWN"])(
+    "an attempt aborted by %s records no failure for the read it cut off",
+    async (reason) => {
+      const taskId = await pushedTask();
+      const aborted = new AbortController();
+      const cancelled = new CancelledFailure(reason);
+      aborted.abort(cancelled);
+
+      await expect(
+        recordPrOpened(
+          deps(prClient(new Error("aborted")).factory),
+          { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+          aborted.signal,
+        ),
+      ).rejects.toBe(cancelled);
+      expect((await row(taskId)).status).toBe("pushed");
+      expect(await owed()).toEqual([`pushed-${taskId}`]);
+    },
+  );
+
+  it("an attempt aborted while it looked the identity up records no failure for a miss", async () => {
+    const taskId = await pushedTask();
+    const controller = new AbortController();
+    const cancelled = new CancelledFailure("TIMED_OUT");
+    const secretsStore = identitySecrets();
+    secretsStore.getSecret.mockImplementation(async () => {
+      controller.abort(cancelled);
+      return undefined;
+    });
+
+    await expect(
+      recordPrOpened(
+        { ...deps(prClient({ number: 9, sha: SHA }).factory), secretsStore },
+        { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+        controller.signal,
+      ),
+    ).rejects.toBe(cancelled);
+    expect((await row(taskId)).status).toBe("pushed");
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
+
+  it("an attempt aborted as GitHub answers with another head records no failure", async () => {
+    const taskId = await pushedTask();
+    const controller = new AbortController();
+    const cancelled = new CancelledFailure("TIMED_OUT");
+    const client = prClient({ number: 9, sha: "c".repeat(40) });
+    const answered = client.get({ request: { signal: controller.signal } });
+    client.get.mockImplementation(async () => {
+      controller.abort(cancelled);
+      return answered;
+    });
+
+    await expect(
+      recordPrOpened(
+        deps(client.factory),
+        { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+        controller.signal,
+      ),
+    ).rejects.toBe(cancelled);
+    expect((await row(taskId)).status).toBe("pushed");
+    expect(await owed()).toEqual([`pushed-${taskId}`]);
+  });
+
+  it("an attempt aborted as the PR reads attaches nothing", async () => {
+    const taskId = await pushedTask();
+    const controller = new AbortController();
+    const cancelled = new CancelledFailure("TIMED_OUT");
+    const client = prClient({ number: 9, sha: SHA });
+    const answered = client.get({ request: { signal: controller.signal } });
+    client.get.mockImplementation(async () => {
+      controller.abort(cancelled);
+      return answered;
+    });
+
+    await expect(
+      recordPrOpened(
+        deps(client.factory),
+        { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+        controller.signal,
+      ),
+    ).rejects.toBe(cancelled);
+    const task = await row(taskId);
+    expect(task.status).toBe("pushed");
+    expect(task.prMetadata).toBeNull();
   });
 
   it("fails the task pr_open_failed when the PR cannot be read, without retrying a 404", async () => {

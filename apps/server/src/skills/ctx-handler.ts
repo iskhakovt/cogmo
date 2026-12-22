@@ -8,6 +8,7 @@ import { logger } from "../logger.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
+import { loggableError } from "../util/loggable-error.js";
 import { type CappedBody, readCapped } from "../util/read-capped.js";
 import {
   CTX_CONTRACT,
@@ -613,7 +614,7 @@ export class DefaultCtxHandler implements CtxHandler {
         error: errorKind,
       });
     } catch (e) {
-      log.warn({ err: describeError(e), method }, "failed to record ctx audit row");
+      log.warn({ err: loggableError(e), method }, "failed to record ctx audit row");
     }
   }
 }

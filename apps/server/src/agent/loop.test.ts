@@ -1,6 +1,6 @@
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
@@ -29,6 +29,8 @@ import {
   TEST_PREFIX_VIOLATION,
   testTranscript,
 } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
+import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import type {
   AgentLoopParams,
   AgentLoopResult,
@@ -1709,7 +1711,7 @@ describe("tool durability (stepRun)", () => {
     expect(await keyFor({ goal: "ship something else" })).not.toBe(plain);
   });
 
-  it("hands each call the turn's id and a signal nothing aborts", async () => {
+  it("hands each call the turn's id, no attempt and a signal nothing aborts", async () => {
     const seen: Array<ToolCallContext | undefined> = [];
     const tools = new ToolRegistry();
     tools.register({
@@ -1734,6 +1736,7 @@ describe("tool durability (stepRun)", () => {
 
     const ctx = expectDefined(seen[0], "call context");
     expect(ctx.turnId).toBe("turn-7");
+    expect(ctx.attempt).toBeNull();
     expect(ctx.signal).toBeInstanceOf(AbortSignal);
     expect(ctx.signal.aborted).toBe(false);
   });
@@ -4999,30 +5002,34 @@ describe("tool rejections", () => {
     const tools = new ToolRegistry();
     tools.register(
       writer(async () => {
-        throw new Error("undefined is not a function");
+        throw new Error("no row for PLANTED-TEXT");
       }),
     );
-    const turnLogger = mock<Logger>();
+    const lines = captureLogLines("error");
 
     const result = await testRunAgentLoop({
       provider: mockProvider([toolUseResponse("writer", "t1", { path: "x" }), textResponse("ok")]),
       messages: [{ role: "user", content: "go" }],
       tools,
-      turnLogger,
+      turnLogger: logger,
     });
 
     expect(result.messages[2]?.content).toEqual([
       {
         type: "tool_result",
         toolUseId: "t1",
-        content: "Error: undefined is not a function",
+        content: "Error: no row for PLANTED-TEXT",
         isError: true,
       },
     ]);
-    expect(turnLogger.error).toHaveBeenCalledWith(
-      expect.objectContaining({ tool: "writer" }),
-      "tool handler threw",
-    );
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        msg: "tool handler threw",
+        tool: "writer",
+        err: { name: "Error", frames: expect.any(Array) },
+      }),
+    ]);
+    expect(JSON.stringify(lines())).not.toContain("PLANTED-TEXT");
   });
 
   it("returns a durable tool's rejection as its step result rather than failing the step", async () => {
@@ -5647,5 +5654,56 @@ describe("runLlmIteration", () => {
         { signal: controller.signal },
       ),
     ).rejects.toBe(refusal);
+  });
+});
+
+describe("tool.execute span of a handler that throws", () => {
+  let harness: OtelHarness;
+  beforeAll(() => {
+    harness = setupOtelHarness();
+  });
+  afterAll(async () => {
+    await harness.shutdown();
+  });
+
+  it("records the tool and the error's class, code and frames, not its message", async () => {
+    const tools = new ToolRegistry();
+    tools.register({
+      name: "writer",
+      description: "Writes",
+      retry: "safe",
+      inputSchema: { type: "object", properties: {} },
+      handler: async () => {
+        throw Object.assign(new TypeError("SENTINEL quoted input"), { code: "ECONNRESET" });
+      },
+    });
+
+    const result = await testRunAgentLoop({
+      provider: mockProvider([toolUseResponse("writer", "t1", {}), textResponse("ok")]),
+      messages: [{ role: "user", content: "go" }],
+      tools,
+      turnLogger: mock<Logger>(),
+    });
+
+    // The model still reads the message.
+    expect(result.messages[2]?.content).toEqual([
+      expect.objectContaining({ content: "Error: SENTINEL quoted input", isError: true }),
+    ]);
+    const span = expectDefined(
+      harness.getSpans().find((s) => s.name === "tool.execute"),
+      "tool.execute span",
+    );
+    expect(JSON.stringify([span.attributes, span.events, span.status])).not.toContain("SENTINEL");
+    expect(span.attributes).toEqual({
+      "cogmo.tool.name": "writer",
+      "cogmo.tool.error": true,
+      "error.type": "TypeError",
+      "cogmo.error.code": "ECONNRESET",
+    });
+    expect(span.status).toEqual({ code: 2, message: "TypeError" });
+    expect(span.events[0]?.attributes).toEqual({
+      "exception.type": "TypeError",
+      "exception.stacktrace": expect.stringMatching(/^TypeError\n {4}at /),
+    });
   });
 });

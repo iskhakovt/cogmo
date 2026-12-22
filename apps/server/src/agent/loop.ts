@@ -1,4 +1,4 @@
-import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import * as R from "remeda";
 import { match } from "ts-pattern";
@@ -22,6 +22,8 @@ import type {
 } from "../llm/types.js";
 import { sumUsage, ZERO_USAGE } from "../llm/usage.js";
 import { canonicalJson, sha256 } from "../util/canonical-json.js";
+import { failSpan } from "../util/fail-span.js";
+import { loggableError } from "../util/loggable-error.js";
 import {
   closeIteration,
   decideIteration,
@@ -481,7 +483,12 @@ async function runOne(
         const runHandler = (): Promise<ToolOutcome> => {
           const callCtx: ToolCallContext | undefined =
             turnKey !== undefined && spec.durable === true
-              ? { idempotencyKey: toolCallKey(turnKey, stepKey, spec, block), signal, turnId }
+              ? {
+                  idempotencyKey: toolCallKey(turnKey, stepKey, spec, block),
+                  signal,
+                  turnId,
+                  attempt: null,
+                }
               : undefined;
           return spec.handler(block.input as Record<string, unknown>, service, callCtx);
         };
@@ -519,9 +526,8 @@ async function runOne(
         // Class D counts no progress. Also catches the failure a durable
         // `stepRun` re-throws on replay.
         const message = err instanceof Error ? err.message : String(err);
-        log.error({ err, tool: block.name }, "tool handler threw");
-        span.recordException(err instanceof Error ? err : new Error(message));
-        span.setStatus({ code: SpanStatusCode.ERROR, message });
+        log.error({ err: loggableError(err), tool: block.name }, "tool handler threw");
+        failSpan(span, err);
         span.setAttribute("cogmo.tool.error", true);
         return {
           type: "tool_result",

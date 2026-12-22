@@ -8,6 +8,7 @@ import { type GitEnv, runGit, withGitAskpass } from "../../secrets/git-askpass.j
 import { DEFAULT_GITHUB_IDENTITY_NAME, resolveGitHubIdentity } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { describeError } from "../../util/describe-error.js";
+import { loggableError, loggableErrorText } from "../../util/loggable-error.js";
 import { getMainSha, isAncestor, revParse } from "../git-ops.js";
 import { readOriginUrl } from "../repo.js";
 import type { SkillStore, SkillsMirrorFailure } from "../store/index.js";
@@ -64,13 +65,13 @@ export async function mirrorMain(
     (e: unknown): MirrorPushOutcome => ({
       kind: "failed",
       failure: "unreachable",
-      detail: describeError(e),
+      detail: loggableErrorText(e),
     }),
   );
   try {
     await recordPush(deps, repoPath, outcome, options);
   } catch (e) {
-    log.warn({ sha, error: describeError(e) }, "skills mirror push not recorded");
+    log.warn({ sha, err: loggableError(e) }, "skills mirror push not recorded");
   }
   return outcome;
 }
@@ -94,7 +95,7 @@ export async function readRemoteMain(
       ["ls-remote", "--", remoteUrl, "refs/heads/main"],
       remoteCallSignal(options),
     ),
-    (e): RemoteUnreadable => ({ kind: "unreadable", detail: describeError(e) }),
+    (e): RemoteUnreadable => ({ kind: "unreadable", detail: loggableErrorText(e) }),
   ).map(({ stdout }) => stdout.split("\t")[0]?.trim() || null);
 }
 
@@ -117,7 +118,11 @@ async function pushMain(
     );
     return { kind: "landed", sha };
   } catch (e) {
-    return { kind: "failed", failure: classifyPushFailure(e, signal), detail: describeError(e) };
+    return {
+      kind: "failed",
+      failure: classifyPushFailure(e, signal),
+      detail: loggableErrorText(e),
+    };
   }
 }
 

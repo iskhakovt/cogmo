@@ -24,6 +24,7 @@
 
 import pRetry, { AbortError } from "p-retry";
 import { logger } from "../logger.js";
+import { loggableError } from "./loggable-error.js";
 
 export interface RetryOptions {
   /** Number of retry attempts after the initial call. Default: 3. */
@@ -42,9 +43,9 @@ export interface RetryOptions {
   /** Label included in retry log lines for observability. */
   context?: string;
   /**
-   * What a failed attempt's log line records as `err`, in place of the
-   * error's name and message. For an error whose message can carry content
-   * that must stay out of logs, such as a statement's bound parameters.
+   * What a failed attempt's log line records as `err`, in place of
+   * `loggableError`'s fields. It must keep out the error's message, which can
+   * carry content.
    */
   describeError?: (error: Error) => Record<string, unknown>;
   /**
@@ -116,7 +117,7 @@ export function withRetry<T>(fn: () => Promise<T>, opts?: RetryOptions): Promise
       if (userShouldRetry !== undefined && !userShouldRetry(error)) return;
       logger.warn(
         {
-          err: opts?.describeError?.(error) ?? { name: error.name, message: error.message },
+          err: opts?.describeError?.(error) ?? loggableError(error),
           attempt: attemptNumber,
           retriesLeft,
           context: opts?.context,

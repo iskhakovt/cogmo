@@ -25,7 +25,14 @@ const FILES = {
 const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\n" };
 const WASM: SkillManifest = { ...MANIFEST, tier: "wasm" };
 /** A container-tier skill with a test file, off `main`, which a capable deployment tests. */
-const SKILL = { name: "echo", manifest: MANIFEST, lockfile: null, files: FILES, atMain: false };
+const SKILL = {
+  name: "echo",
+  gitSha: "sha-1",
+  manifest: MANIFEST,
+  lockfile: null,
+  files: FILES,
+  atMain: false,
+};
 const OPTS = { testRunner: true, signal: undefined };
 
 /** A deployment's tests: sharing a venv volume unless told otherwise. */
@@ -173,7 +180,7 @@ describe("checkRegisterTests", () => {
       detail,
     });
     expect(error).toHaveBeenCalledWith(
-      { skillName: "echo", detail },
+      { gitSha: "sha-1" },
       "the skill's tests could not run; the register pauses",
     );
   });

@@ -1,4 +1,5 @@
 import { ApplicationFailure } from "@temporalio/common";
+import { APICallError, RetryError } from "ai";
 import { DrizzleQueryError } from "drizzle-orm/errors";
 import { describe, expect, it } from "vitest";
 import { ClassifiedError, loggableError } from "./loggable-error.js";
@@ -193,6 +194,26 @@ describe("loggableError", () => {
     expect(loggableError(thrown)).toEqual(expected);
   });
 
+  it("reads the status and network code of the last error an AI SDK RetryError holds", () => {
+    const refused = new APICallError({
+      message: MARKER,
+      url: "https://provider.test/images",
+      requestBodyValues: { prompt: MARKER },
+      statusCode: 503,
+      cause: Object.assign(new Error(MARKER), { code: "ECONNRESET" }),
+    });
+    const reduced = loggableError(
+      new RetryError({
+        message: MARKER,
+        reason: "maxRetriesExceeded",
+        errors: [new Error("first"), refused],
+      }),
+    );
+
+    expect(reduced).toMatchObject({ name: "RetryError", status: 503, code: "ECONNRESET" });
+    expect(JSON.stringify(reduced)).not.toContain(MARKER);
+  });
+
   it("returns for a value whose accessors throw, and for a cause that is itself", () => {
     const hostile = Object.defineProperty(new Error("x"), "code", {
       enumerable: true,
@@ -205,5 +226,9 @@ describe("loggableError", () => {
     const cyclic = new Error("x");
     cyclic.cause = cyclic;
     expect(loggableError(cyclic).name).toBe("Error");
+
+    const retried = Object.assign(new Error("x"), { lastError: cyclic });
+    cyclic.cause = retried;
+    expect(loggableError(retried).name).toBe("Error");
   });
 });

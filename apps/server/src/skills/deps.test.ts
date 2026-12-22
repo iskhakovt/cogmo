@@ -10,6 +10,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { failedStatement } from "../test/database-error.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { repoRoot } from "../test/repo-root.js";
 import { skillsRepoAt } from "../test/skills-repo.js";
 import {
@@ -489,6 +491,29 @@ describe("makeSandboxLockfileCompiler", () => {
     await promise;
 
     expect(order).toEqual(["exec torn down", "session deleted"]);
+  });
+
+  it("logs a session delete that failed in the database without the statement's text", async () => {
+    const warnings = captureLogLines("warn");
+    const h = buildCompilerHarness(makeFakeExec);
+    h.sandbox.delete.mockRejectedValue(failedStatement(["PLANTED-PARAM"], "57014"));
+    const compiler = makeSandboxLockfileCompiler({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+    });
+
+    const promise = compiler.compile(["httpx==0.27.0"]);
+    await new Promise((r) => setImmediate(r));
+    h.exec.waitReject(new Error("exec was disposed"));
+    await promise;
+
+    expect(warnings()).toEqual([
+      expect.objectContaining({
+        msg: "lockfile compile: sandbox.delete failed",
+        err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+      }),
+    ]);
+    expect(JSON.stringify(warnings())).not.toContain("PLANTED");
   });
 
   it("captures a stream 'error' event as transport_failed (no unhandled exception)", async () => {

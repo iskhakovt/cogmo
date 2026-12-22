@@ -11,7 +11,6 @@
 import { randomBytes } from "node:crypto";
 import { S3Client } from "@aws-sdk/client-s3";
 import { drizzle } from "drizzle-orm/postgres-js";
-import type { Inngest } from "inngest";
 import postgres from "postgres";
 import * as R from "remeda";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -330,21 +329,19 @@ describe("the reply feed's media round trips (real Postgres, RustFS)", () => {
   async function adapterAndTransport() {
     const attachments = bucket();
     const transport = feedTransport(observer(), attachments);
-    const inngest = mock<Inngest>();
     const { adapter } = await setupDirectAdapter({
       channelId,
       credentials: {},
       transport,
-      inngest,
       attachments,
       boundary: { promptTimeoutMs: 30_000, minUserTurns: 3 },
     });
-    return { adapter: asBatchAdapter(adapter), transport, attachments, inngest };
+    return { adapter: asBatchAdapter(adapter), transport, attachments };
   }
 
   it("a reply's image and its voice clip come back over the feed with their media types", async () => {
     const client = await addClient("media");
-    const { adapter, transport, attachments, inngest } = await adapterAndTransport();
+    const { adapter, transport, attachments } = await adapterAndTransport();
     const png = randomBytes(64);
     const ogg = randomBytes(96);
     const imagePath = await attachments.upload(png, "image/png", "generated");
@@ -382,7 +379,6 @@ describe("the reply feed's media round trips (real Postgres, RustFS)", () => {
     expect(reply.images).toEqual([{ data: png.toString("base64"), mediaType: "image/png" }]);
     expect(voice).toMatchObject({ messageId: client.messageId, expired: false });
     expect(voice.voice).toEqual({ data: ogg.toString("base64"), mediaType: "audio/ogg" });
-    expect(inngest.send).not.toHaveBeenCalled();
   });
 
   it("a client's two addresses rotated onto one conversation each get the reply and its clip", async () => {

@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { McpToolDescriptor } from "../config.js";
 
 /**
@@ -35,16 +36,16 @@ export interface McpConnection {
 export class SdkMcpConnection implements McpConnection {
   #client: Client;
   #transport: Transport;
-  #serverName: string;
+  #serverId: string;
   #closed = false;
   #closing: Promise<void> | undefined;
   #closeListeners = new Set<() => void>();
   #toolsChangedListeners = new Set<() => void>();
 
-  constructor(client: Client, transport: Transport, serverName: string) {
+  constructor(client: Client, transport: Transport, serverId: string) {
     this.#client = client;
     this.#transport = transport;
-    this.#serverName = serverName;
+    this.#serverId = serverId;
   }
 
   /**
@@ -72,7 +73,7 @@ export class SdkMcpConnection implements McpConnection {
     // handler it finds rather than replacing it, so registering before
     // `connect()` keeps the SDK's own error routing intact.
     this.#transport.onerror = (err) => {
-      logger.warn({ err, mcpServer: this.#serverName }, "MCP transport error");
+      logger.warn({ err: loggableError(err), serverId: this.#serverId }, "MCP transport error");
     };
     await this.#client.connect(this.#transport);
 
@@ -89,7 +90,7 @@ export class SdkMcpConnection implements McpConnection {
       const rl = createInterface({ input: stderr, crlfDelay: Infinity });
       rl.on("line", (line) => {
         if (line.length > 0)
-          logger.warn({ mcpStderr: line, mcpServer: this.#serverName }, "MCP server stderr");
+          logger.warn({ mcpStderr: line, serverId: this.#serverId }, "MCP server stderr");
       });
     }
   }
@@ -167,7 +168,10 @@ export class SdkMcpConnection implements McpConnection {
       try {
         await this.#transport.terminateSession();
       } catch (err) {
-        logger.debug({ err }, "MCP streamable-http terminateSession failed; continuing close");
+        logger.debug(
+          { err: loggableError(err), serverId: this.#serverId },
+          "MCP streamable-http terminateSession failed; continuing close",
+        );
       }
     }
     // Don't pre-set #closed — let `client.close()` propagate to the
