@@ -400,7 +400,7 @@ One PR per slice. S5 to S8 and S14 in order. The draft's slices (design/skills.m
 
 ### Testing, fixtures & CI
 
-- [ ] `p2` Composite setup action for the jobs that repeat pnpm, Node and install (design/ci.md → Rollout step 2): CI's seven Node jobs repeat them.
+- [ ] `p2` Composite setup action for the jobs that repeat pnpm, Node and install (design/ci.md → Rollout step 2): CI's Node jobs repeat them.
 - [ ] `p2` Shorten Unit Tests (Pyodide). Its three files run on 2 workers, `skills/runner.register.test.ts` on one and `worker-wasm/host.test.ts` with `runner.test.ts` on the other, each side 2.5–4.5 min on CI. `runner.register.test.ts` starts ~45 `git` processes per test, and each costs 6–17 ms on CI under official Node's fork-based libuv 1.52: building its git fixture once per file saves ~3,400 spawns (an estimated 25–65 s on CI, git's own run time included), and caching `skillPrefixAt`'s `merge-base --is-ancestor` answers saves ~1,100 more, in production too. The other side needs its files split, or `PYODIDE_MAX_WORKERS` raised for the job (its comment assumes 2-core runners; CI's have 4 vCPUs).
 - [ ] `p2` Lint workflows with actionlint and zizmor, fixing what zizmor reports first; adopt `actions.lock` once `gh actions-lock` reaches 1.0 (design/ci.md → Rollout step 4).
 - [ ] `p2` Re-measure Gemini through OpenRouter for scenario D. OpenRouter retired `google/gemini-2.5-flash`, so the live route 404s. On `google/gemini-3.8-flash` the same three requests (~3.6k-token prompt) wrote and read nothing (2026-12-02). Find whether Gemini 3 caches through the system marker at all, then pick the route's model and relation, and update [design/prompt-caching.md](design/prompt-caching.md) → Open questions.

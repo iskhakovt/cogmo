@@ -368,8 +368,9 @@ jobs:
           # A rerun of a failed shard replaces its blob.
           overwrite: true
 
-  # One JUnit report and one coverage upload for both shards. It runs after a
-  # failed shard too, to report the failure, and fails with it.
+  # One JUnit report and, on a push, one coverage upload for both shards. It
+  # runs after a failed shard too, to report the failure. Each blob is
+  # downloaded by name, so a missing one fails the job.
   unit-report:
     name: Unit Test Report
     needs: [unit]
@@ -389,9 +390,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: unit-blob-*
+          name: unit-blob-1
           path: apps/server/unit-blobs
-          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unit-blob-2
+          path: apps/server/unit-blobs
       - name: Merge reports (with coverage)
         if: github.event_name == 'push'
         run: pnpm test:unit --merge-reports=unit-blobs --coverage --coverage.reportsDirectory=coverage/unit
