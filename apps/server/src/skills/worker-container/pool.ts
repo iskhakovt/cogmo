@@ -33,9 +33,8 @@ export interface ContainerWorkerPoolOptions {
   /**
    * Named Docker volume mounted at `/skill-venvs` on every worker. Same
    * value passed to all workers in the pool so a venv populated by
-   * worker A is reused by worker B and survives recycle. Omit to run
-   * without a persisted cache — each worker then populates its venvs
-   * into its container overlay FS (and loses them on recycle).
+   * worker A is reused by worker B and survives recycle. Without it a
+   * worker can install nothing: its root is read-only.
    */
   depsCacheVolumeName?: string;
   /**

@@ -18,7 +18,7 @@ import { SkillSuppressionSchema } from "./types.js";
  * `images/skills/src/cogmo_skills_runtime/supervisor.py` on a protocol
  * change, and when the host comes to run something new in the image.
  */
-export const SUPERVISOR_PROTOCOL_VERSION = 9;
+export const SUPERVISOR_PROTOCOL_VERSION = 10;
 
 /**
  * The loopback port the egress bridge listens on inside a skills session,

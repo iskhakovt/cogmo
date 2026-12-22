@@ -73,8 +73,8 @@ export interface RunOnContainerParams {
    * Shared deps-cache volume name. When set, the one-shot container
    * mounts the same Docker volume that pool workers use, so a venv
    * populated on the pool is reused by this one-shot invocation
-   * (and vice versa). Omitted = container-local populate, lost on
-   * teardown.
+   * (and vice versa). Without it the container can install nothing: its root
+   * is read-only.
    */
   depsCacheVolumeName?: string;
   /** Asked immediately before `task_invoke` is sent (`ContainerSkillWorker.invoke`). */

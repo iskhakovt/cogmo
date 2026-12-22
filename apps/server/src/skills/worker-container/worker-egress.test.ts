@@ -64,7 +64,7 @@ beforeEach(() => {
   });
   session = mock<SandboxSession>();
   session.execStreaming.mockImplementation(async (cmd) => {
-    if (cmd[3] === "populate") {
+    if (cmd.includes("populate")) {
       return fakeExecHandle({
         stdin: new PassThrough(),
         stderr: populate.stderr,
@@ -114,7 +114,8 @@ function params(overrides: Partial<InvokeParams> = {}): InvokeParams {
   };
 }
 
-const populates = () => session.execStreaming.mock.calls.filter(([cmd]) => cmd[3] === "populate");
+const populates = () =>
+  session.execStreaming.mock.calls.filter(([cmd]) => cmd.includes("populate"));
 
 /** Whether the venv is there already, as the check inside the container says. */
 function venvReady(ready: boolean): void {

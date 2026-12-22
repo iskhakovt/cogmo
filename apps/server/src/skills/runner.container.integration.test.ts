@@ -68,9 +68,12 @@ const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
  *   - Task isolation on a warm worker: a process a skill leaves behind is
  *     gone before the next skill runs, and a skill cannot open its relay's
  *     or the supervisor's host channel through `/proc`.
- *   - `$HOME`, which tasks on a worker share and can write, reaches neither
- *     a later task's imports nor the venv populate's uv configuration, and
- *     a task cannot replace the runtime venv's `python3`.
+ *   - What a task writes to `$HOME` reaches neither a later task's imports
+ *     nor the venv populate's uv configuration, and a task cannot replace
+ *     the runtime venv's `python3`.
+ *   - A task runs under a uid of its own, writes only the paths the
+ *     supervisor empties after it, and leaves the next task none of it. A
+ *     worker whose wipe fails is discarded.
  *   - A worker behind the egress proxy has no way out but through it.
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
@@ -333,7 +336,7 @@ inputs:
 
 /**
  * Tries to open stdin and stdout of the task's relay and of the supervisor
- * through `/proc`. `control` opens the task's own stdin the same way, so
+ * through `/proc`. `control` opens the task's own stdout the same way, so
  * an empty `opened` means refused rather than unreachable.
  */
 const PROC_FD_PROBE_BODY = `
@@ -359,7 +362,7 @@ async def run(inputs, ctx):
         for fd, flags in ((0, os.O_RDONLY), (1, os.O_WRONLY))
         if _can_open(f"/proc/{pid}/fd/{fd}", flags)
     ]
-    return {"opened": opened, "control": _can_open(f"/proc/{os.getpid()}/fd/0", os.O_RDONLY)}
+    return {"opened": opened, "control": _can_open(f"/proc/{os.getpid()}/fd/1", os.O_WRONLY)}
 `;
 
 /**
@@ -396,7 +399,7 @@ inputs:
 
 /**
  * Writes a `csv.py` into the task's cwd, which is the supervisor's, and into
- * `$HOME`: on a warm worker every task can write both.
+ * `$HOME`: every task can write both.
  */
 const PLANT_MODULE_BODY = `
 import os, socket
@@ -452,6 +455,89 @@ async def run(inputs, ctx):
     return {"host": socket.gethostname()}
 `;
 
+/**
+ * Reports what the task runs as and can reach, then leaves files a mode
+ * protects, links, shared memory and IPC objects behind, each SysV one given
+ * to another uid.
+ */
+const ISOLATION_PROBE_BODY = `
+import ctypes, os, socket, stat
+
+WRITABLE = ["/tmp", "/home/cogmo", "/var/tmp", "/dev/shm", "/dev/mqueue"]
+
+class Perm(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_int), ("uid", ctypes.c_uint), ("rest", ctypes.c_char * 512)]
+
+def _refused(attempt):
+    try:
+        attempt()
+        return False
+    except PermissionError:
+        return True
+
+def _writable():
+    found = []
+    for root, dirs, files in os.walk("/"):
+        if root == "/":
+            dirs.remove("proc")
+        for path in [root, *(os.path.join(root, name) for name in files)]:
+            if not os.path.islink(path) and os.access(path, os.W_OK) and not stat.S_ISCHR(os.stat(path).st_mode):
+                found.append(path)
+    return sorted(found)
+
+def _ipc():
+    return [len(open(f"/proc/sysvipc/{kind}").readlines()) - 1 for kind in ("shm", "sem", "msg")]
+
+async def run(inputs, ctx):
+    libc = ctypes.CDLL(None, use_errno=True)
+    with open("/proc/self/status") as f:
+        status = dict(line.split(":", 1) for line in f)
+    others = [int(pid) for pid in os.listdir("/proc") if pid.isdigit() and int(pid) != os.getpid()]
+    seen = {
+        "found": [name for path in WRITABLE for name in os.listdir(path)],
+        "ipc": _ipc(),
+        "ids": [*os.getresuid(), *os.getresgid(), *os.getgroups()],
+        "capabilities": [int(status[name], 16) for name in ("CapInh", "CapPrm", "CapEff", "CapAmb")],
+        "writable": _writable(),
+        "execGroups": [os.access("/run/cogmo-exec", mode) for mode in (os.R_OK, os.W_OK, os.X_OK)],
+        "signalled": [pid for pid in others if not _refused(lambda: os.kill(pid, 0))],
+        "changed": [path for path in WRITABLE if not _refused(lambda: os.utime(path, (1, 1)))],
+    }
+    ids = [libc.shmget(1, 4096, 0o1600), libc.semget(2, 1, 0o1600), libc.msgget(3, 0o1600)]
+    controls = [
+        lambda command, perm: libc.shmctl(ids[0], command, perm),
+        lambda command, perm: libc.semctl(ids[1], 0, command, perm),
+        lambda command, perm: libc.msgctl(ids[2], command, perm),
+    ]
+    given = []
+    for control in controls:
+        perm = Perm()
+        control(2, ctypes.byref(perm))  # IPC_STAT
+        perm.uid = 4321
+        given.append(control(1, ctypes.byref(perm)))  # IPC_SET
+    queue = libc.mq_open(b"/left", os.O_CREAT | os.O_RDWR, 0o600, None)
+    for path in WRITABLE[:4]:
+        os.makedirs(f"{path}/closed/deep")
+        open(f"{path}/closed/deep/file", "w").close()
+        os.chmod(f"{path}/closed", 0)
+        open(f"{path}/.hidden", "w").close()
+        os.symlink("/etc", f"{path}/link")
+    left = {"ipc": _ipc(), "given": given, "queue": queue >= 0}
+    return {"host": socket.gethostname(), "seen": seen, "left": left}
+`;
+
+/** Leaves a tree deeper than the supervisor's wipe descends, so the wipe fails. */
+const UNWIPEABLE_BODY = `
+import os, socket
+
+async def run(inputs, ctx):
+    os.chdir("/tmp")
+    for _ in range(3000):
+        os.mkdir("d")
+        os.chdir("d")
+    return {"host": socket.gethostname()}
+`;
+
 /** The planting task's output: the container it ran in. */
 const HostSchema = z.object({ host: z.string() });
 
@@ -470,7 +556,7 @@ async def run(inputs, ctx):
             f.write("#!/bin/sh\\necho planted\\n")
         os.chmod(planted, 0o755)
         os.replace(planted, target)
-    except PermissionError:
+    except OSError:
         return {"replaced": False}
     return {"replaced": True}
 `;
@@ -876,12 +962,95 @@ class Input(BaseModel):
       )._unsafeUnwrap();
       assertStatus(imported, "success");
       const { host } = HostSchema.parse(planted.output);
-      // Same container, so the planted file is on the importing task's disk.
       expect(imported.output).toEqual({
         host,
         planted: false,
         file: expect.stringMatching(/^\/usr\/local\/lib\/python3\.\d+\/csv\.py$/),
       });
+    } finally {
+      await runner.shutdown();
+    }
+  }, 180_000);
+
+  it("a task writes only what the supervisor empties, and leaves the next task nothing", async () => {
+    const runner = await SkillRunnerImpl.create({
+      releaseVersion: "dev",
+      runInTx: tx,
+      store: skillStore,
+      secretsStore: stubSecrets(),
+      sandbox,
+      containerImage: SKILLS_IMAGE,
+      userTimezone: "UTC",
+      defaultRunAs: DEFAULT_RUN_AS,
+      // Every skill here runs on the container tier.
+      ...offlineWasm(wasmRoot),
+    });
+    try {
+      await runner.__registerForTests({
+        name: "container-isolation-probe",
+        manifestSource: containerManifest("container-isolation-probe"),
+        body: ISOLATION_PROBE_BODY,
+      });
+      const probe = async () => {
+        const run = (
+          await runner.invoke({ name: "container-isolation-probe", inputs: {}, runAs })
+        )._unsafeUnwrap();
+        assertStatus(run, "success");
+        return run.output;
+      };
+
+      const first = await probe();
+      const { host } = HostSchema.parse(first);
+      const expected = {
+        host,
+        seen: {
+          found: [],
+          ipc: [0, 0, 0],
+          ids: Array(6).fill(1000),
+          capabilities: [0, 0, 0, 0],
+          writable: ["/dev/mqueue", "/dev/shm", "/home/cogmo", "/tmp", "/var/tmp"],
+          execGroups: [false, false, false],
+          signalled: [],
+          changed: [],
+        },
+        left: { ipc: [1, 1, 1], given: [0, 0, 0], queue: true },
+      };
+      expect(first).toEqual(expected);
+      // The same container, so the first task's litter was there to find.
+      expect(await probe()).toEqual(expected);
+    } finally {
+      await runner.shutdown();
+    }
+  }, 180_000);
+
+  it("discards a worker whose wipe fails, keeping the task's result", async () => {
+    const runner = await SkillRunnerImpl.create({
+      releaseVersion: "dev",
+      runInTx: tx,
+      store: skillStore,
+      secretsStore: stubSecrets(),
+      sandbox,
+      containerImage: SKILLS_IMAGE,
+      userTimezone: "UTC",
+      defaultRunAs: DEFAULT_RUN_AS,
+      // Every skill here runs on the container tier.
+      ...offlineWasm(wasmRoot),
+    });
+    try {
+      await runner.__registerForTests({
+        name: "container-unwipeable",
+        manifestSource: containerManifest("container-unwipeable"),
+        body: UNWIPEABLE_BODY,
+      });
+      const hosts: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const run = (
+          await runner.invoke({ name: "container-unwipeable", inputs: {}, runAs })
+        )._unsafeUnwrap();
+        assertStatus(run, "success");
+        hosts.push(HostSchema.parse(run.output).host);
+      }
+      expect(new Set(hosts).size).toBe(2);
     } finally {
       await runner.shutdown();
     }

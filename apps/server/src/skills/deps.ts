@@ -417,7 +417,7 @@ mkdir -p "${DEPS_CACHE_VOLUME_TARGET}" "$UV_CACHE_DIR"
 find "${DEPS_CACHE_VOLUME_TARGET}" -maxdepth 1 -name '*.tmp.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
 rm -rf "$TMP"
 uv venv --quiet "$TMP"
-uv pip sync --quiet --python "$TMP/bin/python" --require-hashes --only-binary=:all: /dev/stdin
+uv pip sync --quiet --python "$TMP/bin/python" --require-hashes --only-binary=:all: -
 touch "$TMP/.ready"
 # -T (no-target-directory) makes mv fail rather than nest TMP inside
 # an existing VENV. Capture stderr so disk-full / permission failures
@@ -457,6 +457,11 @@ export interface EnsureVenvPopulatedOptions {
    * winner's published dir and exits success).
    */
   workerId: string;
+  /**
+   * Runs the install as the uid that owns the volume, where the session's own
+   * user is another. Absent, it runs as the session's user.
+   */
+  wrapArgv?: (argv: readonly string[]) => readonly string[];
   timeoutMs?: number;
   /** Aborting it disposes the populate's exec. */
   signal?: AbortSignal;
@@ -513,12 +518,14 @@ export async function ensureVenvPopulated(
 
   // `sh -c <script> <argv0> <args...>` runs the script with the
   // trailing values bound to $0/$1/$2. Lockfile body goes through
-  // stdin (uv pip sync reads /dev/stdin). Buffered exec doesn't
-  // expose stdin, so this has to be streaming.
+  // stdin (uv pip sync reads `-`, not `/dev/stdin`, which another uid than the
+  // exec's could not open). Buffered exec doesn't expose stdin, so this has to
+  // be streaming.
+  const argv = ["sh", "-c", POPULATE_SCRIPT, "populate", opts.lockfileHash, opts.workerId];
   let handle: Awaited<ReturnType<SandboxSession["execStreaming"]>>;
   try {
     handle = await opts.session.execStreaming(
-      ["sh", "-c", POPULATE_SCRIPT, "populate", opts.lockfileHash, opts.workerId],
+      opts.wrapArgv === undefined ? argv : opts.wrapArgv(argv),
       {
         ...DEPENDENCY_EXEC_OPTIONS,
         env: {

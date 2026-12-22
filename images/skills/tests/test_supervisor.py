@@ -7,6 +7,7 @@ and the task process entry point.
 """
 
 import builtins
+import ctypes
 import gc
 import json
 import os
@@ -127,6 +128,24 @@ def _stat_of_a_process_gone_at_read() -> Any:
     handle = mock_open()()
     handle.read.side_effect = ProcessLookupError
     return handle
+
+
+class TestIpcObjects:
+    @pytest.mark.parametrize(
+        ("kind", "create"),
+        [
+            ("shm", lambda libc: libc.shmget(0, 4096, 0o600)),
+            ("sem", lambda libc: libc.semget(0, 1, 0o600)),
+            ("msg", lambda libc: libc.msgget(0, 0o600)),
+        ],
+    )
+    def test_finds_an_object_by_its_id_and_removes_it(self, kind: str, create: Callable[[ctypes.CDLL], int]) -> None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        ipc_id = create(libc)
+        assert ipc_id >= 0
+        assert (kind, ipc_id) in supervisor._ipc_objects()
+        assert supervisor._IPC_REMOVERS[kind](libc, ipc_id) == 0
+        assert (kind, ipc_id) not in supervisor._ipc_objects()
 
 
 class TestDescendants:

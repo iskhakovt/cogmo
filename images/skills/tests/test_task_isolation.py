@@ -1,6 +1,6 @@
 """Black-box tests of the supervisor protocol and task isolation.
 
-Each test runs the real `python -m cogmo_skills_runtime` as a subprocess
+Each test runs the real supervisor as a subprocess, under one uid,
 and speaks the host protocol over its stdin/stdout, the way the TS
 worker does. `TestTaskIsolation` pins what one task must not be able to
 do to the next task on the same supervisor: get a frame past the relay
@@ -42,18 +42,31 @@ RUN = {"id": "run-1", "key": "key-1"}
 type ProtocolCheck = Callable[[str, object], None]
 
 
+# The suite runs under one uid, outside a skills session. So here the task
+# keeps the supervisor's uid, the wiped directories are the test's own, and the
+# IPC objects found are none, since those of the machine are not a task's to
+# lose. The container suites run the supervisor in a real session.
+_OUTSIDE_A_SESSION = """
+supervisor._isolation_gap = lambda: None
+supervisor._become_task_user = lambda: None
+supervisor._ipc_objects = lambda: []
+supervisor.WIPED_DIRS = ({writable!r},)
+"""
+
+
 class _Supervisor:
     """A supervisor subprocess plus a reader thread queueing its stdout frames.
 
-    `patch` is Python run against the imported `supervisor` module before
+    `writable` is the one directory it wipes. `patch` is Python run against the imported `supervisor` module before
     `main()`, to stub one of its internals.
     """
 
     def __init__(self, *, cwd: Path, protocol: ProtocolCheck, patch: str | None = None) -> None:
         self._protocol = protocol
-        argv = ["-m", "cogmo_skills_runtime"]
-        if patch is not None:
-            argv = ["-c", f"from cogmo_skills_runtime import supervisor\n{patch}\nsupervisor.main()\n"]
+        self.writable = cwd / "writable"
+        self.writable.mkdir(exist_ok=True)
+        setup = _OUTSIDE_A_SESSION.format(writable=str(self.writable)) + (patch or "")
+        argv = ["-c", f"from cogmo_skills_runtime import supervisor\n{setup}\nsupervisor.main()\n"]
         # The host's flags, `SUPERVISOR_CMD` in
         # `apps/server/src/skills/worker-container/worker.ts`; `worker.test.ts`
         # pins them and the container suites run them. `-I` ignores `PYTHONPATH`,
@@ -604,9 +617,95 @@ class TestEgressBridge:
         _await_descendants(sup.proc.pid, 2)
 
 
+# Leaves one of everything the wipe has to cope with, and says what it found first.
+_LITTER = """
+import os
+
+async def run(inputs, ctx):
+    root = inputs["writable"]
+    found = sorted(os.listdir(root))
+    os.makedirs(f"{root}/tree/closed")
+    open(f"{root}/tree/closed/file", "w").close()
+    os.chmod(f"{root}/tree/closed", 0)
+    os.chmod(f"{root}/tree", 0o500)
+    open(f"{root}/.hidden", "w").close()
+    os.symlink(inputs["outside"], f"{root}/link")
+    os.symlink("nowhere", f"{root}/dangling")
+    os.mkfifo(f"{root}/fifo")
+    return found
+"""
+
+
+class TestWipe:
+    def test_the_next_task_finds_nothing_and_links_are_not_followed(self, sup: _Supervisor, tmp_path: Path) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "kept").touch()
+        for task_id in ("t-1", "t-2"):
+            result = sup.run_task(task_id, _LITTER, {"writable": str(sup.writable), "outside": str(outside)})
+            assert result.get("output") == [], result
+            assert sup.await_exit(task_id) is not None
+            assert os.listdir(sup.writable) == []
+        assert os.listdir(outside) == ["kept"]
+
+    @pytest.mark.parametrize(
+        ("patch", "said"),
+        [
+            ("supervisor._empty_dir = lambda directory: 1 / 0", "the wipe failed"),
+            ("supervisor._empty_dir = lambda directory: None", "the wipe left 5 entries behind"),
+            (
+                "supervisor._empty_dir = lambda directory: supervisor.time.sleep(60)\nsupervisor.WIPE_DEADLINE_S = 0.1",
+                "the wipe failed",
+            ),
+        ],
+        ids=["fails", "leaves an entry", "is too slow"],
+    )
+    def test_a_wipe_that_does_not_empty_everything_ends_the_worker(
+        self, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck, patch: str, said: str
+    ) -> None:
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            assert sup.run_task("t-1", _LITTER, {"writable": str(sup.writable), "outside": "/"})["ok"] is True
+            assert sup.frames_until_exit() == []
+            assert sup.proc.wait(timeout=5) == 1
+            assert said in capfd.readouterr().err
+        finally:
+            sup.close()
+
+
+class TestTaskUser:
+    def test_a_task_process_that_cannot_drop_gets_no_task(
+        self, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck
+    ) -> None:
+        patch = "def refuse():\n    raise PermissionError('no drop')\nsupervisor._become_task_user = refuse"
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            # No task is sent: the supervisor ends by itself, while a run could still go elsewhere.
+            assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 10}
+            assert sup.next_frame(10) is None
+            sup.proc.wait(timeout=5)
+            assert "no drop" in capfd.readouterr().err
+        finally:
+            sup.close()
+
+    def test_refuses_to_serve_outside_a_skills_session(self) -> None:
+        # What keeps the wipe off a machine's own /tmp, whoever starts it there.
+        run = subprocess.run(
+            [sys.executable, "-I", "-u", "-m", "cogmo_skills_runtime"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert run.returncode == 1
+        assert run.stdout == ""
+        assert "refusing to serve tasks in this session" in run.stderr
+
+
 class TestSupervisorProtocol:
     def test_announces_its_protocol_version_first(self, sup: _Supervisor) -> None:
-        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 9}
+        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 10}
 
     @pytest.mark.parametrize(
         ("body", "wall_clock_s", "outcome"),
