@@ -62,6 +62,29 @@ describe("createEgressAudit", () => {
     );
   });
 
+  it.each([
+    subject,
+    { class: "verify_install", registerSessionId: "0190a5f0-0000-7000-8000-000000000001" },
+    { class: "verify_code", registerSessionId: "0190a5f0-0000-7000-8000-000000000001" },
+  ] as const)(
+    "masks a $class credential in the target of a refused CONNECT, recorded as sent",
+    async (own) => {
+      const { store, audit } = setup();
+
+      await audit.refused({
+        subject: own,
+        target: { method: "CONNECT", origin: `${mintEgressCredential(KEY, own)}:443`, path: "" },
+        reason: "host_not_allowed",
+      });
+
+      expect(store.insertEndedEgress).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ origin: "[egress credential]:443" }),
+        expect.anything(),
+      );
+    },
+  );
+
   it("redacts by what the run holds at the call, though its transaction starts after it ended", async () => {
     const free = Promise.withResolvers<void>();
     const { store, issued, audit } = setup(async (cb) => {

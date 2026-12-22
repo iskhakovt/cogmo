@@ -21,9 +21,9 @@ export interface EgressAuditDeps {
 }
 
 /**
- * The audit as `skill_egress` rows. A container-tier skill chooses the path of
+ * The audit as `skill_egress` rows. A container-tier skill chooses the target of
  * its own requests and holds its session's credential, which the row then has
- * masked: a method is one HTTP names, and a host's case is folded.
+ * masked. A method is one HTTP names.
  */
 export function createEgressAudit({
   runInTx,
@@ -37,30 +37,34 @@ export function createEgressAudit({
     subject: EgressSubject,
     { method, origin, path }: EgressTarget,
     requestBytes: number,
-  ): EgressRequestRow =>
-    match(subject)
-      .returnType<EgressRequestRow>()
-      .with({ class: P.union(...RUN_EGRESS_CLASSES) }, ({ class: credentialClass, runId }) => ({
-        credentialClass,
-        runId,
-        method,
-        origin,
-        path: issued.redact(runId, maskOf(subject).text(path)),
-        requestBytes,
-      }))
-      // A register issues no secret to its sessions but their credential.
-      .with(
-        { class: P.union(...REGISTER_EGRESS_CLASSES) },
-        ({ class: credentialClass, registerSessionId }) => ({
+  ): EgressRequestRow => {
+    const mask = maskOf(subject);
+    return (
+      match(subject)
+        .returnType<EgressRequestRow>()
+        .with({ class: P.union(...RUN_EGRESS_CLASSES) }, ({ class: credentialClass, runId }) => ({
           credentialClass,
-          registerSessionId,
+          runId,
           method,
-          origin,
-          path: maskOf(subject).text(path),
+          origin: mask.text(origin),
+          path: issued.redact(runId, mask.text(path)),
           requestBytes,
-        }),
-      )
-      .exhaustive();
+        }))
+        // A register issues no secret to its sessions but their credential.
+        .with(
+          { class: P.union(...REGISTER_EGRESS_CLASSES) },
+          ({ class: credentialClass, registerSessionId }) => ({
+            credentialClass,
+            registerSessionId,
+            method,
+            origin: mask.text(origin),
+            path: mask.text(path),
+            requestBytes,
+          }),
+        )
+        .exhaustive()
+    );
+  };
   // Each row is built before its transaction, which may start after the run ended.
   return {
     begin: ({ subject, target, requestBytes }) => {

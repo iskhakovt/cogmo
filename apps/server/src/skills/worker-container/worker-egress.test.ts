@@ -349,7 +349,10 @@ describe("the worker's stderr behind the proxy", () => {
     await leased();
     const longest = "y".repeat(64 * 1024);
 
-    for (const read of reads("x".repeat(64 * 1024 + 1))) stderr.write(read);
+    // One the splitter passes on, and one it stops buffering.
+    for (const over of [1, 2]) {
+      for (const read of reads("x".repeat(64 * 1024 + over))) stderr.write(read);
+    }
     stderr.write(`${longest}\nnext\n`);
 
     await vi.waitFor(() => expect(lines().map(({ msg }) => msg)).toContain("next"));
