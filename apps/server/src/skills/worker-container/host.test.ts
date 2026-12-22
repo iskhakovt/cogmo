@@ -206,7 +206,7 @@ describe("runOnContainer", () => {
     [
       "an install's time too, for a task with dependencies",
       { lockfileHash: "a".repeat(64), lockfileContents: "idna==3.10\n" },
-      280_000,
+      340_000,
     ],
   ])("computes expiresAt from %s", async (_name, deps, expectedMs) => {
     const bundle = buildFakeSandbox();

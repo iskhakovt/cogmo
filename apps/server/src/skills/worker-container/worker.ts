@@ -403,6 +403,8 @@ export class ContainerSkillWorker {
         opts.signal ? AbortSignal.any([opts.signal, readyDeadline]) : readyDeadline,
       );
     } catch (e) {
+      // A launch given up may still settle, and a delete that fails or hangs leaves its supervisor running.
+      void launch?.then((late) => late.dispose()).catch(() => {});
       // The container exists but its supervisor never started — tear the
       // session down so the container doesn't leak.
       await opts.sandbox.delete(session).catch((err: unknown) => {
@@ -411,8 +413,6 @@ export class ContainerSkillWorker {
           "session.delete failed while cleaning up after failed exec",
         );
       });
-      // A launch given up may still settle, and a failed delete leaves its supervisor running.
-      void launch?.then((late) => late.dispose()).catch(() => {});
       throw e;
     }
     if (!exec.stdin) {
