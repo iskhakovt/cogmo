@@ -312,6 +312,16 @@ describe("biome plugin: no-raw-logged-error", () => {
       "src/agent/turn/d.ts",
       "export const f = (error: Error) => ({ err: error.message });\n",
     ],
+    [
+      "an `error` field of a log call",
+      "src/temporal/i.ts",
+      'export const f = (error: unknown) => logger.warn({ error, id: 1 }, "failed");\n',
+    ],
+    [
+      "a renamed `error` field of a log call",
+      "src/temporal/j.ts",
+      'export const f = (e: unknown) => log.error("failed", { error: e });\n',
+    ],
   ])("fires on %s", async (_label, relPath, source) => {
     const { exitCode, output } = await lintSource(relPath, source);
 
@@ -329,6 +339,11 @@ describe("biome plugin: no-raw-logged-error", () => {
       "neverthrow's `err(...)`",
       "src/temporal/f.ts",
       'export const f = () => err({ kind: "x" });\n',
+    ],
+    [
+      "an `error` member of a result",
+      "src/temporal/k.ts",
+      "export const f = (error: string) => ({ ok: false, error });\n",
     ],
     ["a file outside the scoped directories", "src/skills/g.ts", SHORTHAND],
     ["a test", "src/temporal/h.test.ts", SHORTHAND],

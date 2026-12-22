@@ -25,20 +25,18 @@ describe("loggableError", () => {
     expect(JSON.stringify(reduced)).not.toContain(MARKER);
   });
 
-  it("keeps a provider error's status and type", () => {
+  it("keeps a provider error's status, and neither the type nor the code its response chose", () => {
     class BadRequestError extends Error {}
     const error = Object.assign(new BadRequestError(`400 ${MARKER}`), {
       status: 400,
-      type: "invalid_request_error",
+      type: "Berlin",
+      code: "personal-marker-7f3a",
+      constraint: "Berlin",
       error: { message: MARKER },
     });
 
-    expect(loggableError(error)).toMatchObject({
-      name: "BadRequestError",
-      type: "invalid_request_error",
-      status: 400,
-    });
-    expect(JSON.stringify(loggableError(error))).not.toContain(MARKER);
+    const { frames: _frames, ...reduced } = loggableError(error);
+    expect(reduced).toEqual({ name: "BadRequestError", status: 400 });
   });
 
   it("keeps an ApplicationFailure's type and a channel library's numeric code", () => {
@@ -73,6 +71,29 @@ describe("loggableError", () => {
     error.message = "replaced";
 
     expect(loggableError(error)).toEqual({ name: "Error" });
+  });
+
+  it.each(["first", ""])(
+    "drops a stale message's frame-like line when the message is now %j",
+    (message) => {
+      const error = new Error(`first\n    at ${MARKER}`);
+      expect(error.stack).toContain(MARKER);
+      error.message = message;
+
+      expect(JSON.stringify(loggableError(error))).not.toContain(MARKER);
+    },
+  );
+
+  it.each([
+    "23505",
+    "40P01",
+    "ECONNRESET",
+    "ERR_INVALID_URL",
+    "UND_ERR_SOCKET",
+    "CONNECT_TIMEOUT",
+    14,
+  ])("keeps the code %s", (code) => {
+    expect(loggableError(Object.assign(new Error("x"), { code }))).toMatchObject({ code });
   });
 
   it("ignores a name, type or code that is prose", () => {

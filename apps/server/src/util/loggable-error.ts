@@ -9,16 +9,22 @@
 const MAX_CAUSE_DEPTH = 4;
 const MAX_FRAMES = 12;
 
-/** A class name, or a discriminant such as `invalid_request_error`, `ECONNRESET` or `23505`. */
-const IDENTIFIER = /^[\w$.-]{1,64}$/;
-const FRAME = /^\s+at \S/;
+/** A class name, an `ApplicationFailure` type or a constraint name: identifiers written in code. */
+const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
+/** A SQLSTATE: five characters, a digit among them. */
+const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/;
+/** A Node, undici or postgres-js code: `ECONNRESET`, `ERR_INVALID_URL`, `UND_ERR_SOCKET`, `CONNECT_TIMEOUT`. */
+const SYSTEM_CODE = /^(E[A-Z0-9]{2,}|(ERR|UND_ERR|CONNECT|CONNECTION)_[A-Z0-9_]{1,56})$/;
+/** V8's frame: `at name (location:line:column)` or `at location:line:column`, the location a file or a Node module. */
+const FRAME =
+  /^at (?:(?:async |new )*[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/|node:|\/)[^\s()]+:\d+:\d+\)?$/;
 
 export interface LoggableError {
   /** The error's class. */
   name: string;
-  /** An `ApplicationFailure`'s or a provider error's kind. */
+  /** An `ApplicationFailure`'s kind. A provider's own `type` comes from its response, so it stays out. */
   type?: string;
-  /** A SQLSTATE, a Node error code, or a gRPC or Bot API number. */
+  /** A SQLSTATE, a Node error code, or a gRPC or Bot API number; any other code may be a response's text. */
   code?: string | number;
   /** The HTTP status. */
   status?: number;
@@ -36,10 +42,18 @@ export interface LoggableError {
 export function loggableError(error: unknown): LoggableError {
   try {
     const chain = causeChain(error);
-    const type = first(chain, ["type"], identifier);
-    const code = first(chain, ["code", "error_code"], (v) => integer(v) ?? identifier(v));
+    const type = first(
+      chain.filter((link) => "name" in link && link.name === "ApplicationFailure"),
+      ["type"],
+      identifier,
+    );
+    const code = first(chain, ["code", "error_code"], (v) => integer(v) ?? knownCode(v));
     const status = first(chain, ["status", "statusCode"], integer);
-    const constraint = first(chain, ["constraint_name", "constraint"], identifier);
+    const constraint = first(
+      chain.filter((link) => "code" in link && matches(SQLSTATE, link.code)),
+      ["constraint_name", "constraint"],
+      identifier,
+    );
     const frames = error instanceof Error ? framesOf(error) : [];
     return {
       name: nameOf(error),
@@ -80,8 +94,16 @@ function first<T>(
   return undefined;
 }
 
+function matches(pattern: RegExp, value: unknown): value is string {
+  return typeof value === "string" && pattern.test(value);
+}
+
 function identifier(value: unknown): string | undefined {
-  return typeof value === "string" && IDENTIFIER.test(value) ? value : undefined;
+  return matches(IDENTIFIER, value) ? value : undefined;
+}
+
+function knownCode(value: unknown): string | undefined {
+  return matches(SQLSTATE, value) || matches(SYSTEM_CODE, value) ? value : undefined;
 }
 
 function integer(value: unknown): number | undefined {
@@ -97,9 +119,10 @@ function nameOf(error: unknown): string {
 }
 
 /**
- * The stack below its message. A message can span lines, and one of them can
- * look like a frame, so a stack that doesn't quote the current message, whose
- * end can't be told, yields none.
+ * The stack's frames below its message. A message can span lines, and the
+ * stack may quote one the error no longer has, so a line counts only as a
+ * whole V8 frame with a code location, and a stack that doesn't quote the
+ * current message yields none.
  */
 function framesOf(error: Error): ReadonlyArray<string> {
   const { stack, message } = error;
@@ -109,7 +132,7 @@ function framesOf(error: Error): ReadonlyArray<string> {
   return stack
     .slice(at + message.length)
     .split("\n")
+    .map((line) => line.trim())
     .filter((line) => FRAME.test(line))
-    .slice(0, MAX_FRAMES)
-    .map((line) => line.trim());
+    .slice(0, MAX_FRAMES);
 }

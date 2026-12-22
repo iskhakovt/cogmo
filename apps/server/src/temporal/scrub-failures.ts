@@ -37,11 +37,26 @@ export function scrubActivityFailures(logger: Logger): ActivityInterceptorsFacto
         try {
           return await next(input);
         } catch (error) {
-          throw scrubbed(error, ctx, logger);
+          throw scrubbedOrGeneric(error, ctx, logger);
         }
       },
     },
   });
+}
+
+/** {@link scrubbed}, or a generic failure for a thrown value whose own accessors throw. */
+function scrubbedOrGeneric(error: unknown, ctx: Context, logger: Logger): unknown {
+  try {
+    return scrubbed(error, ctx, logger);
+  } catch {
+    return untypedFailure("Error");
+  }
+}
+
+function untypedFailure(type: string): Error {
+  return withoutStack(
+    ApplicationFailure.create({ type, message: UNTYPED_MESSAGE, nonRetryable: false }),
+  );
 }
 
 function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
@@ -84,13 +99,7 @@ function scrubbed(error: unknown, ctx: Context, logger: Logger): unknown {
     );
   }
   logger.error({ err: loggableError(error), ...ids }, "activity failed");
-  return withoutStack(
-    ApplicationFailure.create({
-      type: className(error),
-      message: UNTYPED_MESSAGE,
-      nonRetryable: false,
-    }),
-  );
+  return untypedFailure(className(error));
 }
 
 /** The thrown value's class name, as the SDK types an untyped throw; `Error` when it has none fit to record. */

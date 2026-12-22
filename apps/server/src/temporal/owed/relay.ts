@@ -333,8 +333,9 @@ class OwedEventRelayLoop implements OwedEventRelay {
 
   async #refuse(id: string, eventId: string, refusal: Refusal): Promise<void> {
     const { runInTx, store } = this.#deps;
+    // The issues can quote a thrown error, so only the row holds them (`cogmo events owed list`).
     logger.error(
-      { eventId, reason: refusal.reason, issues: refusal.issues },
+      { eventId, reason: refusal.reason },
       "owed events: event refused; it waits for an operator",
     );
     try {

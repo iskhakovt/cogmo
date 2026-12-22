@@ -21,6 +21,7 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
+import { loggableError } from "../../util/loggable-error.js";
 import { applicationFailureOf } from "../activity-failure.js";
 import type { FlowActivities } from "./activities.js";
 import { enqueueSignal, laneStateQuery } from "./messages.js";
@@ -98,7 +99,11 @@ async function report(job: Job, outcome: Extract<JobOutcome, { kind: "failed" }>
   } catch (error) {
     if (isCancellation(error)) throw error;
     // Out of attempts: the domain's sweepers and reconcilers are the backstop.
-    log.error("lane job failure unreported", { jobId, reason: outcome.reason, error });
+    log.error("lane job failure unreported", {
+      jobId,
+      reason: outcome.reason,
+      err: loggableError(error),
+    });
   }
 }
 
@@ -139,7 +144,7 @@ export async function laneWorkflow(args: LaneArgs): Promise<LaneState> {
       await laneAlarm({ laneId: args.laneId, kind, queued });
     } catch (error) {
       if (isCancellation(error)) throw error;
-      log.error("lane alarm failed", { laneId: args.laneId, kind, error });
+      log.error("lane alarm failed", { laneId: args.laneId, kind, err: loggableError(error) });
     }
   }
 

@@ -11,7 +11,9 @@ import {
 import { loadDataConverter } from "@temporalio/common/internal/internal-non-workflow";
 import { type ActivityExecuteInput, DefaultLogger } from "@temporalio/worker";
 import { Activity, type CancelReason } from "@temporalio/worker/lib/activity";
+import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { scrubActivityFailures } from "./scrub-failures.js";
@@ -37,6 +39,16 @@ async function thrownBy(error: unknown, signal: AbortSignal): Promise<unknown> {
   );
   const input = { args: [], headers: {} } as unknown as ActivityExecuteInput;
   return execute(input, () => Promise.reject(error)).catch((e: unknown) => e);
+}
+
+/** The logged fields as pino writes them: its `err` serializer keeps an error's message, stack and cause. */
+function linesOf(calls: ReadonlyArray<ReadonlyArray<unknown>>): string {
+  return JSON.stringify(
+    calls.map(([fields]) => {
+      const { err } = z.object({ err: z.unknown() }).parse(fields);
+      return err instanceof Error ? pino.stdSerializers.err(err) : err;
+    }),
+  );
 }
 
 const live = new AbortController().signal;
@@ -72,7 +84,7 @@ describe("scrubActivityFailures", () => {
       { err: expect.objectContaining({ name: "TypeError" }), ...IDS },
       "activity failed",
     );
-    expect(JSON.stringify(logged.mock.calls)).not.toContain(MARKER);
+    expect(linesOf(logged.mock.calls)).not.toContain(MARKER);
   });
 
   it("keeps a typed failure's type, retry flags, delay, category and details, drops its message and cause, and logs it", async () => {
@@ -104,7 +116,7 @@ describe("scrubActivityFailures", () => {
       { err: expect.objectContaining({ name: "ApplicationFailure", type: "config" }), ...IDS },
       "activity failed",
     );
-    expect(JSON.stringify(warned.mock.calls)).not.toContain(MARKER);
+    expect(linesOf(warned.mock.calls)).not.toContain(MARKER);
   });
 
   it("passes a cancellation thrown after the abort on as its own class, without its text, and logs it", async () => {
@@ -126,7 +138,7 @@ describe("scrubActivityFailures", () => {
         { err: expect.objectContaining({ name: error.name }), ...IDS },
         "activity cancelled",
       );
-      expect(JSON.stringify(warned.mock.calls)).not.toContain(MARKER);
+      expect(linesOf(warned.mock.calls)).not.toContain(MARKER);
     }
   });
 
@@ -148,7 +160,22 @@ describe("scrubActivityFailures", () => {
       { err: expect.objectContaining({ name: "Error" }), ...IDS },
       "activity failed",
     );
-    expect(JSON.stringify(logged.mock.calls)).not.toContain(MARKER);
+    expect(linesOf(logged.mock.calls)).not.toContain(MARKER);
+  });
+
+  it("fails a throw whose accessors throw generically, without their text", async () => {
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const hostile = Object.defineProperty(new Error("x"), "constructor", {
+      get: () => {
+        throw new Error(`params: ${MARKER}`);
+      },
+    });
+
+    const thrown = await thrownBy(hostile, live);
+
+    expect(thrown).toBeInstanceOf(ApplicationFailure);
+    expect(thrown).toMatchObject({ type: "Error", nonRetryable: false });
+    expect(String(thrown)).not.toContain(MARKER);
   });
 
   it("passes an async completion unchanged", async () => {

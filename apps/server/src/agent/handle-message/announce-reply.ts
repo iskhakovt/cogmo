@@ -21,6 +21,11 @@ const ANNOUNCE_RETRY = {
   maxRetryTimeMs: 10_000,
 };
 
+/** A failed attempt's log fields: `withRetry` logs an error's message by default. */
+function loggedFields(error: Error): Record<string, unknown> {
+  return { ...loggableError(error) };
+}
+
 /** The id of a reply's `response/ready`, the same on every send and every re-arm. */
 export function responseReadyId(messageId: string): string {
   return `response-ready-${messageId}`;
@@ -51,6 +56,7 @@ export async function announceReply(
       {
         ...ANNOUNCE_RETRY,
         context: "response/ready",
+        describeError: loggedFields,
         shouldRetry: (err) => !isPublishRefused(err),
       },
     );
