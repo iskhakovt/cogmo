@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from cogmo_skills_runtime import check, supervisor
+from cogmo_skills_runtime.abi import python_abi_tag
 from cogmo_skills_runtime.check import Toolchain
 
 from .distributions import install
@@ -59,7 +60,7 @@ def venvs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _site_packages(venvs: Path, lockfile_hash: str) -> Path:
-    return venvs / f"{lockfile_hash}-py{_MINOR}" / "lib" / f"python{_MINOR}" / "site-packages"
+    return venvs / f"{lockfile_hash}-{python_abi_tag()}" / "lib" / f"python{_MINOR}" / "site-packages"
 
 
 def _reply(request: Mapping[str, object], toolchain: Toolchain) -> dict[str, object]:

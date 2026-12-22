@@ -20,6 +20,7 @@ import { profiles, users } from "../agent/store/schema.js";
 import type { Transactor } from "../db/index.js";
 import {
   CogmoSocketProxy,
+  DEPS_CACHE_VOLUME_TARGET,
   LocalDockerSandboxClient,
   type SandboxClient,
   type SandboxSession,
@@ -45,6 +46,7 @@ import {
   DEFAULT_DEPENDENCY_SESSION_LIMITS,
   hashLockfileContents,
   makeSandboxLockfileCompiler,
+  PYTHON_ABI_TAG_COMMAND,
 } from "./deps.js";
 import { reapSkillVenvs } from "./deps-reaper.js";
 import { admitEgress } from "./egress/admission.js";
@@ -1407,10 +1409,60 @@ class Input(BaseModel):
         });
       expect((await reap(new Set([lockfile.hash])))._unsafeUnwrap().reapedHashes).toEqual([]);
       expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([
-        expect.stringMatching(new RegExp(`^${lockfile.hash}-py3\\.\\d+$`)),
+        expect.stringMatching(new RegExp(`^${lockfile.hash}-py3\\.\\d+(-aarch64)?$`)),
       ]);
       // Gone, not only listed.
       expect((await reap(new Set()))._unsafeUnwrap().reapedHashes).toEqual([]);
+    } finally {
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
+    }
+  }, 180_000);
+
+  it("the reaper removes a reachable lockfile's venv of another Python or architecture", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    const hash = hashLockfileContents(IDNA_LOCKFILE);
+    try {
+      const session = await sandbox.create({
+        taskId: randomUUID(),
+        image: SKILLS_IMAGE,
+        resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
+        expiresAt: new Date(Date.now() + 60_000),
+        dependencyCache: { volume: depsCacheVolumeName, readOnly: false },
+        network: "none",
+        dockerSocket: false,
+      });
+      let own: string;
+      let others: string[];
+      try {
+        const tag = await session.exec(["sh", "-c", PYTHON_ABI_TAG_COMMAND]);
+        own = tag.stdout.trim();
+        const python = expectDefined(/^py\d+\.\d+/.exec(own)?.[0], own);
+        others = [python, `${python}-aarch64`, "py3.0", "py3.0-aarch64"].filter((t) => t !== own);
+        const made = await session.exec([
+          "mkdir",
+          ...[own, ...others].map((t) => `${DEPS_CACHE_VOLUME_TARGET}/${hash}-${t}`),
+        ]);
+        expect(made.exitCode, made.stderr).toBe(0);
+      } finally {
+        await sandbox.delete(session);
+      }
+
+      const reaped = await reapSkillVenvs({
+        sandbox,
+        image: SKILLS_IMAGE,
+        depsCacheVolumeName,
+        reachableHashes: new Set([hash]),
+        // `-mtime +-1` holds for any age, so the grace window hides nothing.
+        graceDays: -1,
+      });
+
+      expect(others).toHaveLength(3);
+      expect([...reaped._unsafeUnwrap().reapedHashes].sort()).toEqual(
+        others.map((t) => `${hash}-${t}`).sort(),
+      );
     } finally {
       await docker
         .getVolume(depsCacheVolumeName)

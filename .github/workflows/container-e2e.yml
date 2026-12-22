@@ -4,14 +4,20 @@ name: Container E2E
 # skills container tier and its dependency stack, and the Claude CLI in the
 # devbase image, alone and in a coding task from chat to a registered skill.
 # They run under runc on a rootless daemon, as the sandbox does
-# (design/sandbox.md → Runtime), against the skills and devbase images this
-# commit builds. CI calls it on every push to main and every PR that changes
+# (design/sandbox.md → Runtime), on an amd64 and an arm64 runner, since both
+# images are published for both. CI calls it on every push to main and every PR that changes
 # code, and CI's `Required Checks` waits for it (design/ci.md → Target layout
-# item 6). It sets no concurrency of its own: CI's group cancels it with the
+# item 6), against the images the commit builds. Publish calls it against the
+# digests a release is about to tag. It sets no concurrency of its own: CI's group cancels it with the
 # run that called it.
 
 on:
   workflow_call:
+    inputs:
+      published-version:
+        description: "The release being published: run against the image digests in the run's `digests-base-<arch>` artifacts. Empty: build the images."
+        type: string
+        default: ""
     secrets:
       DOCKERHUB_USERNAME:
         required: false
@@ -23,10 +29,19 @@ permissions: {}
 
 jobs:
   container-e2e:
-    name: Container suites
-    # Pinned: setup-rootless-docker.sh relies on 24.04's apparmor package
-    # profiling the packaged rootlesskit.
-    runs-on: ubuntu-24.04
+    name: Container suites (${{ matrix.slug }})
+    strategy:
+      # Each architecture's result stands on its own.
+      fail-fast: false
+      matrix:
+        # Pinned: setup-rootless-docker.sh relies on 24.04's apparmor package
+        # profiling the packaged rootlesskit.
+        include:
+          - runner: ubuntu-24.04
+            slug: amd64
+          - runner: ubuntu-24.04-arm
+            slug: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -57,6 +72,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: ${{ !inputs.published-version }}
 
       # Bake `cogmo-skills` and `cogmo-devbase` on the runner's rootful daemon,
       # so the suites run against the images this commit would publish, not
@@ -64,6 +80,7 @@ jobs:
       # PATH. `cache-from` shares the GHA cache `publish.yml` fills on release.
       # `VERSION=test` tags them as the suites' image constants expect.
       - name: Build cogmo-skills + cogmo-devbase
+        if: ${{ !inputs.published-version }}
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           VERSION: test
@@ -74,6 +91,7 @@ jobs:
           load: true
 
       - name: Move the images to the rootless daemon
+        if: ${{ !inputs.published-version }}
         env:
           ROOTLESS_DOCKER_HOST: ${{ steps.rootless.outputs.docker-host }}
         run: |
@@ -82,11 +100,33 @@ jobs:
           docker save "${images[@]}" | DOCKER_HOST="$ROOTLESS_DOCKER_HOST" docker load
           docker image rm "${images[@]}"
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ inputs.published-version }}
+        with:
+          name: digests-base-${{ matrix.slug }}
+          path: ${{ runner.temp }}/digests
+
+      # The packages are public, so the pull needs no login.
+      - name: Pull the published images to the rootless daemon
+        if: ${{ inputs.published-version }}
+        env:
+          DOCKER_HOST: ${{ steps.rootless.outputs.docker-host }}
+          DIGESTS: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          for image in cogmo-skills cogmo-devbase; do
+            ref="ghcr.io/iskhakovt/$image"
+            digest="$(ls "$DIGESTS/$image")"
+            docker pull "$ref@sha256:$digest"
+            docker tag "$ref@sha256:$digest" "$ref:test"
+          done
+
       - name: Run the container suites
         env:
           DOCKER_HOST: ${{ steps.rootless.outputs.docker-host }}
           COGMO_TEST_HOST_ADDRESS: ${{ steps.rootless.outputs.host-address }}
           SANDBOX_RUNTIME: runc
+          COGMO_TEST_SKILLS_VERSION: ${{ inputs.published-version || 'test' }}
           TESTCONTAINERS_RYUK_DISABLED: "true"
         run: |
           pnpm test:integration \
@@ -119,6 +159,6 @@ jobs:
       - uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
         if: always()
         with:
-          name: Container E2E Test Results
+          name: Container E2E Test Results (${{ matrix.slug }})
           path: apps/server/test-results/junit.xml
           reporter: java-junit

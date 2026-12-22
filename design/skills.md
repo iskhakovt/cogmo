@@ -1448,7 +1448,7 @@ Lifting the wasm-tier hold is register running a wasm-tier skill's suite in the 
 
 #### Verify phases
 
-`verifyInstall` and `verifyCode` are separate activities in separate sandbox sessions, so the install's output must be durable. `verifyInstall` populates the dependencies keyed by the lockfile hash: the `<hash>-py<X.Y>` venv under the existing `/skill-venvs` layout ([Populate](#populate)) for every tier, which `pytest` and pyrefly import under CPython, and for wasm also the wasm-tier wheel directory, which the sample call's Pyodide child installs from; the two together are a wasm-tier skill's artefact. It records that hash on the attempt row as `deps_hash`. `verifyCode` installs offline from it.
+`verifyInstall` and `verifyCode` are separate activities in separate sandbox sessions, so the install's output must be durable. `verifyInstall` populates the dependencies keyed by the lockfile hash: the `<hash>-<ABI tag>` venv under the existing `/skill-venvs` layout ([Populate](#populate)) for every tier, which `pytest` and pyrefly import under CPython, and for wasm also the wasm-tier wheel directory, which the sample call's Pyodide child installs from; the two together are a wasm-tier skill's artefact. It records that hash on the attempt row as `deps_hash`. `verifyCode` installs offline from it.
 
 `skill_draft_rounds.verify_phase` (`skill_verify_phase`) decides which verify credential the proxy admits, and `verify_resets` is its generation; the attempt row arrives with the draft machine (S10), so the proxy's verify classes before it serve only a draftless register. Each credential names both, so a reset back to an install phase leaves every earlier credential refused ([Egress proxy](#egress-proxy-proposed) → credential classes). Each transition is a conditional UPDATE on the attempt row:
 
@@ -1804,9 +1804,21 @@ Empty `dependencies` is the common case — a wasm-tier skill calling REST APIs 
 
 No host-side `uv` dependency. The Cogmo TS host shells out to the sandbox for compile + populate; the `uv` binary is part of the runtime image, not the deployment surface.
 
+#### Moving between architectures
+
+A skill registered on amd64 runs on arm64 from the same `requirements.lock`, and the reverse, as when a backup is restored on another host. `--generate-hashes` lists every file of a pinned version, for all platforms, so the hash check accepts the other architecture's wheel. The first run installs a new environment, since the ABI tag that names it differs ([Cache layout](#cache-layout)). The compile resolves for the machine it runs on, so the lockfile itself can differ between architectures only where a package's requirements carry a `platform_machine` marker. Measured on 37 common packages with native code or native dependencies, from numpy and pyarrow to cryptography and torch, both architectures' lockfiles are byte-identical.
+
+| Case on the new architecture | What happens |
+|-|-|
+| A pinned version has no wheel for it | The first run ends `dependency_unavailable`: uv finds no usable wheel. The skill needs a version that has one |
+| A requirement applies only there (a marker) | **Residual:** the lockfile lacks it, so the import fails at run time. Recompiling the lockfile and registering again adds it |
+| The skill is registered again and its lockfile differs by a marker | Register refuses it as `requirements_lock_stale`, whose message says to recompile |
+
+A wasm-tier skill runs the same on both: its packages are built for Pyodide or pure Python.
+
 ### Cache layout
 
-The wheel cache and per-lockfile-hash virtualenvs live flat at `/skill-venvs/`, with the populator owning the `<lockfile-hash>-py<major>.<minor>/` subdirectory layout.
+The wheel cache and per-lockfile-hash virtualenvs live flat at `/skill-venvs/`, with the populator owning the `<lockfile-hash>-<ABI tag>/` subdirectory layout.
 
 ```text
 /skill-venvs/
@@ -1814,7 +1826,7 @@ The wheel cache and per-lockfile-hash virtualenvs live flat at `/skill-venvs/`, 
                                    # Dotted so it can't be mistaken for a lockfile-hash dir
                                    # (sha256 hex never starts with a `.`); the reaper's
                                    # regex excludes it from the sweep set.
-  <hash>-py3.14/                   # populated, ready (suffix = runtime's `py<major>.<minor>`)
+  <hash>-py3.14/                   # populated, ready (suffix = the runtime's ABI tag)
     bin/
     lib/python3.14/site-packages/
     .ready                         # marker — readers gate on this
@@ -1823,9 +1835,9 @@ The wheel cache and per-lockfile-hash virtualenvs live flat at `/skill-venvs/`, 
 
 The wasm tier keeps its own host-side directories under the skills directory (`COGMO_SKILLS_PATH`), read-only to the children by the permission grant: `.pyodide-cache/` (Pyodide's package cache, filled by the host through a `.pyodide-cache.tmp.<id>` staging directory on the same filesystem, since the move in is a rename), `.pyodide-wheels/<lockfile-hash>-pyodide<version>/` (the hash-verified pure-Python wheels for the installed Pyodide release, since a release bump moves packages between built-in and wheel; published and reaped as the venvs are, the previous version's directories ageing out under the grace) and `.wasm-children/` (the process-group records, [Wasm-tier boundary](#wasm-tier-boundary-confirmed) layer 1).
 
-A named Docker volume (`COGMO_SKILLS_DEPS_VOLUME`) mounts at `/skill-venvs`, read-only on every worker and read-write only in populate and reaper sessions ([Populate](#populate) → Populate session), so the wheel cache and populated venvs persist across worker recycle and are shared across pool members. `.uv-cache/` and the `<hash>-py<X.Y>/` venvs share one ext4 filesystem so uv's hardlink install mode works — cross-filesystem hardlinks silently fall back to copy and inflate disk by ~100× ([uv #15149](https://github.com/astral-sh/uv/issues/15149)). Wheels download once across the entire cache; every venv hardlinks from `.uv-cache/` for free dedup. The populate script's `mv -T` atomic publish (see *Populate* below) relies on POSIX rename(2), which ext4 honours.
+A named Docker volume (`COGMO_SKILLS_DEPS_VOLUME`) mounts at `/skill-venvs`, read-only on every worker and read-write only in populate and reaper sessions ([Populate](#populate) → Populate session), so the wheel cache and populated venvs persist across worker recycle and are shared across pool members. `.uv-cache/` and the `<hash>-<ABI tag>/` venvs share one ext4 filesystem so uv's hardlink install mode works — cross-filesystem hardlinks silently fall back to copy and inflate disk by ~100× ([uv #15149](https://github.com/astral-sh/uv/issues/15149)). Wheels download once across the entire cache; every venv hardlinks from `.uv-cache/` for free dedup. The populate script's `mv -T` atomic publish (see *Populate* below) relies on POSIX rename(2), which ext4 honours.
 
-The `-py<major>.<minor>` suffix encodes the runtime's Python ABI so an image bump that changes Python minor (e.g. `python:3.14-slim` -> `python:3.15-slim`) routes to a fresh venv: populate writes `<hash>-py3.15/`, the task process activates the same. The stale `<hash>-py3.14/` orphans cleanly and the reaper sweeps it on the next tick. Host doesn't need to know the image's ABI: the populator and the reaper run `/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.abi` (`PYTHON_ABI_TAG_COMMAND` in `deps.ts`), and the task process calls the same `python_abi_tag()`, in the runtime they share. `-I` keeps the cwd off `sys.path` and ignores `PYTHON*` variables, so `-m` runs the image's module whichever directory the script runs in; without it, a `cogmo_skills_runtime` in the cwd would run instead.
+The suffix is the runtime's ABI tag: `py<major>.<minor>` on x86_64, and with the machine appended elsewhere (`py3.14-aarch64`), since a lockfile's hash is the same on every architecture and its wheels are not. So an image bump that changes Python minor (e.g. `python:3.14-slim` -> `python:3.15-slim`) routes to a fresh venv: populate writes `<hash>-py3.15/`, the task process activates the same; so does a volume that moves to a host of the other architecture. The stale `<hash>-py3.14/` orphans cleanly and the reaper sweeps it on the next tick. Host doesn't need to know the image's ABI: the populator and the reaper run `/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.abi` (`PYTHON_ABI_TAG_COMMAND` in `deps.ts`), and the task process calls the same `python_abi_tag()`, in the runtime they share. `-I` keeps the cwd off `sys.path` and ignores `PYTHON*` variables, so `-m` runs the image's module whichever directory the script runs in; without it, a `cogmo_skills_runtime` in the cwd would run instead.
 
 ### Populate
 
@@ -1874,16 +1886,16 @@ The populate compiles bytecode, since no task can cache what it imports: uncompi
 
 The register-time compile and the populate and reap scripts run from `/` with `UV_NO_CONFIG=1` (`DEPENDENCY_EXEC_OPTIONS` in `deps.ts`). uv reads a `uv.toml`, `pyproject.toml` or `.python-version` from the cwd and its parents (a project's `requires-python` even with discovery off), and `~/.config/uv/` from any cwd, so a file in the image's working directory, `$HOME`, could otherwise choose the interpreter or index a venv is built on.
 
-Failure during steps 2-4 leaves an orphaned `<hash>-py<X.Y>.tmp.<sessionId>/` directory. The populate script itself opportunistically sweeps `.tmp.*` entries older than 10 minutes at the top of every populate that installs — the per-hash reaper (the `skill-venvs-reaper` cron) targets only published `<hash>-py<X.Y>/` directories (sha256 hex + ABI suffix), never in-flight tmp dirs.
+Failure during steps 2-4 leaves an orphaned `<hash>-<ABI tag>.tmp.<sessionId>/` directory. The populate script itself opportunistically sweeps `.tmp.*` entries older than 10 minutes at the top of every populate that installs — the per-hash reaper (the `skill-venvs-reaper` cron) targets only published `<hash>-<ABI tag>/` directories (sha256 hex + ABI suffix), never in-flight tmp dirs.
 
 `--only-binary=:all:` forbids source distributions by default — sdists require a build toolchain in the sandbox and run arbitrary `setup.py` code at install. A skill declaring a package available only as sdist fails at its first populate: the register-time compile does not pass `--only-binary` yet, and may build an sdist to read its metadata (todo.md → Skills autonomy). Sdist support is a future opt-in (`allow_sdist: true` in the manifest) when a real driver appears; its tier is decided then.
 
 ### Activation
 
-Before running the skill, the task process activates the skill venv. The path is constructed from the lockfile hash + the runtime's Python ABI — the populator (running in the same image) produces the same path, so the two agree without coordinating through the host:
+Before running the skill, the task process activates the skill venv. The path is constructed from the lockfile hash + the runtime's ABI tag — the populator (running in the same image) produces the same path, so the two agree without coordinating through the host:
 
 ```python
-venv = f"/skill-venvs/{lockfile_hash}-{python_abi_tag()}"  # py<major>.<minor>
+venv = f"/skill-venvs/{lockfile_hash}-{python_abi_tag()}"  # e.g. py3.14
 os.environ["VIRTUAL_ENV"] = venv
 os.environ["PATH"] = f"{venv}/bin:{os.environ['PATH']}"
 sys.path[:0] = [f"{venv}/lib/python{sys.version_info[0]}.{sys.version_info[1]}/site-packages"]
@@ -1903,7 +1915,7 @@ Child init (Pyodide load + install from the local directories + version verify) 
 
 ### Cache reachability
 
-A `<hash>-py<X.Y>/` directory is reachable iff some `skills` row (enabled or disabled, since disabled skills can re-enable) has `lockfile_hash = <hash>` AND `<X.Y>` matches the reaper sandbox's own Python ABI. The reaper reads `PY_ABI` from `/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.abi` in its own sandbox and builds the expected reachable set as `<hash>-$PY_ABI` per row; candidate dirs are compared against that full-name set. Stale ABI variants (e.g. `<hash>-py3.14/` left behind after an image bump to py3.15) don't match the current expected set, so they're unreachable from the current runtime and sweep on the next reaper tick once they age past the 7-day grace window. Same logic reaps legacy bare `<hash>/` dirs left over from before the ABI suffix shipped.
+A `<hash>-<tag>/` directory is reachable iff some `skills` row (enabled or disabled, since disabled skills can re-enable) has `lockfile_hash = <hash>` AND `<tag>` is the reaper sandbox's own ABI tag. The reaper reads `PY_ABI` from `/opt/cogmo-skills/.venv/bin/python3 -I -m cogmo_skills_runtime.abi` in its own sandbox and builds the expected reachable set as `<hash>-$PY_ABI` per row; candidate dirs are compared against that full-name set. Stale ABI variants (e.g. `<hash>-py3.14/` left behind after an image bump to py3.15 or a move to aarch64) don't match the current expected set, so they're unreachable from the current runtime and sweep on the next reaper tick once they age past the 7-day grace window. Same logic reaps legacy bare `<hash>/` dirs left over from before the ABI suffix shipped.
 
 A directory that becomes reachable after the reaper read its set (a lockfile re-registered more than a grace period after its last use, in the same tick) can be reaped once; the next invocation republishes it, for wheels and venvs alike. `skills.lockfile_hash` is denormalised from git for cheap reachability queries — updated atomically in the same transaction that advances `git_sha`. LRU is the wrong policy on this volume: a rarely-used but live skill would lose its venv and pay a multi-second cold start on the next invocation. Reachability with a grace period is correct.
 

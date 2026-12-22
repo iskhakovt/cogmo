@@ -93,7 +93,7 @@ Wrong format = no release. The PR title check runs commitlint (the `pr-title` jo
 | **Skills Runtime** | ruff, pyrefly and pytest over the Python skills runtime |
 | **Web Tests** | `pnpm --filter web build` and `pnpm --filter web test` (Vitest Browser Mode on Chromium) |
 | **E2E Tests** | Bakes the `cogmo` image and runs `pnpm test:e2e` against it. Always on pushes to `main`; on a PR, in every run while the PR carries the `e2e` label |
-| **Container E2E** | On every push to `main` and every PR that changes code, calls `.github/workflows/container-e2e.yml`: the suites that run task containers, under `runc` on a rootless Docker daemon, against the skills and devbase images the commit builds. A skipped test fails it |
+| **Container E2E** | On every push to `main` and every PR that changes code, calls `.github/workflows/container-e2e.yml`: the suites that run task containers, on amd64 and arm64 runners, under `runc` on a rootless Docker daemon, against the skills and devbase images the commit builds. A skipped test fails it |
 | **Required Checks** | Aggregates the jobs above; the merge gate |
 
 Labels start no CI run. Adding `e2e` runs `.github/workflows/e2e-request.yml`, which waits for the PR's newest CI run and, if it passed, reruns it; the rerun includes E2E when the PR changes code. Wait for that rerun before merging: until it starts, the earlier green run stands, and auto-merge can merge on it. If the run failed, the request reruns nothing and fails: push a fix, or use "Re-run all jobs" ("Re-run failed jobs" keeps the earlier label read).
@@ -108,7 +108,9 @@ Releases are cut on demand, not on every merge. The version is never bumped by h
    - Runs `semantic-release`: reads commits since the last tag, computes the next version, generates release notes, and creates the GitHub release and `vX.Y.Z` tag.
 3. If a release was published, the same run calls `.github/workflows/publish.yml`:
    - Derives the version from the tag at HEAD (Dunamai).
-   - Builds and pushes `ghcr.io/<owner>/cogmo`, `cogmo-devbase` and `cogmo-skills`, each tagged `<version>` and `latest`.
+   - Builds `ghcr.io/<owner>/cogmo`, `cogmo-devbase` and `cogmo-skills` for amd64 and arm64 and pushes them untagged.
+   - Runs the Container E2E suites against the pushed devbase and skills images, on both architectures.
+   - Tags all three `<version>` and `latest`. If a suite fails, nothing is tagged: the version has no images until a re-run passes.
 
 `chore:`/`docs:`/`refactor:`/etc. commits land in `main` without producing a version on their own. The next release that includes a `feat:` or `fix:` picks them up.
 

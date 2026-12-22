@@ -40,13 +40,24 @@ Consequences:
 |-|-|-|-|
 | CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration, Container E2E; E2E on `main` and while a PR carries the `e2e` label |
 | E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
-| Container E2E (`container-e2e.yml`) | Called by CI on a push to `main` or a PR that changes code; dispatch | Yes, through CI | The suites that run task containers, against this commit's skills and devbase images, under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) it starts beside the runner's own, with `COGMO_TEST_HOST_ADDRESS` set; a skipped test fails it |
+| Container E2E (`container-e2e.yml`) | Called by CI on a push to `main` or a PR that changes code; called by Publish; dispatch | Yes, through CI | On an amd64 and an arm64 runner, the suites that run task containers, against this commit's skills and devbase images or the ones being published, under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) it starts beside the runner's own, with `COGMO_TEST_HOST_ADDRESS` set; a skipped test fails it |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |
 | Dependency Audit | Weekly, dispatch | n/a | `pnpm audit --prod`, opening or updating an issue on findings |
 | Release | Dispatch | n/a | semantic-release from a green `main` HEAD, then Publish |
-| Publish | Called by Release, dispatch | n/a | The multi-arch app image and the devbase and skills images to GHCR, Trivy scan |
+| Publish | Called by Release, dispatch | n/a | The app, devbase and skills images for amd64 and arm64 to GHCR ([Publishing](#publishing-confirmed)), Trivy scan |
 | GHCR Cleanup | Weekly, dispatch | n/a | Prunes old image versions |
+
+### Publishing `[confirmed]`
+
+`publish.yml` builds the three images on a native runner per platform and pushes each by digest, untagged. It then runs Container E2E on both architectures against the devbase and skills digests it pushed, and only then tags.
+
+- **A release can't skip the suites.** `skip_ci_check` overrides the release gate, and a dispatch of Publish has none, so Publish runs the suites itself. CI's run also tests a different build: the release builds without a cache, so its OS packages can be newer.
+- **All images or none.** The tagging job waits on every build and both architectures' suites. `tag-release-images.sh` tags nothing until each image has a digest for both platforms, and tags `cogmo` last, since it pulls the other two by its own version. **Residual:** a registry failure between two tags can leave `cogmo-devbase` or `cogmo-skills` tagged without `cogmo`; re-running the job tags the rest.
+- **A failure after the version is cut.** semantic-release has created the git tag and the GitHub release before Publish starts, so a failed suite leaves a version with no images. "Re-run failed jobs" repeats a flake; a real failure needs a fix and the next release.
+- **Trivy scans amd64 only,** so a CVE in a package only the arm64 images carry goes unreported.
+
+### Measurements
 
 Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'s last 100 commits:
 
@@ -107,20 +118,21 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **Jobs.** Unit Tests runs the `unit` project (`pnpm test:unit`) and Unit Tests (Pyodide) the `unit-pyodide` project (`pnpm test:unit-pyodide`), the three files that boot Pyodide. `pnpm test` runs the two one after the other (`sequence.groupOrder`); as two jobs, the gate waits for the longer. Both are in the aggregator's `needs:` and allowed skips. A project added to `pnpm test` needs a job of its own.
    - **Reports.** Each job reports its own JUnit file and, on `main`, uploads coverage under the `unit` flag, which Codecov merges across uploads.
    - **Why not shards.** `--shard` splits by file, so a shard takes at least as long as its longest file. `unit-pyodide`'s three files run on 2 workers, `runner.register.test.ts` on one and the other two on the other, and the two sides take 2.5–4.5 min each on CI. The job can't beat that without splitting both sides' files or raising the worker cap. Sharding `unit` (the `blob` reporter and a merge job, Best practice → Speed) pays only when `unit` is the longer job.
-   - **Job budget.** One job more than the 14 with Container E2E in the gate: 15 per run (16 with E2E) for a code PR that doesn't touch `.github/`.
+   - **Job budget.** Two jobs more than the 14 with Container E2E in the gate, one of them its second architecture: 16 per run (17 with E2E) for a code PR that doesn't touch `.github/`.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
 6. **Container E2E in the gate** `[confirmed]`.
    - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on every push to `main` and every PR that changes code; it has no push or PR trigger and no path filter of its own. The skill-authoring suite, which runs there ([testing.md](testing.md#skill-authoring-integration-confirmed) → Skill-Authoring Integration), boots the whole server, so a narrower path list would miss changes that break it.
    - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no repository secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
-   - **Cost.** One more job on every code PR. It takes about 6 min with the skill-authoring suite and runs beside Unit Tests (median 8.4 min), so on a typical run it isn't the gate's critical path.
+   - **Both architectures.** It runs on an amd64 and an arm64 runner, each building the images natively, on every PR that changes code. A path filter would miss what breaks only on ARM: a dependency bump, a test image, the server code the suites boot.
+   - **Cost.** Two jobs on every code PR, side by side and beside Unit Tests. Each takes about 6 min with the skill-authoring suite against a median 8.4 min for Unit Tests, so on a typical run neither is the critical path of the gate.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
 
 - **Merge queue.** It needs an organization-owned repo. Moving cogmo to an organization changes the GHCR image path and the deploy pins. At 4.2 merges a day, with `main` green on 99 of 100 commits, the push run on `main` and the release gate cover post-merge breakage.
 - **Separate required workflows.** See Best practice → Path filters.
-- **CI split into reusable workflows.** Only Container E2E (layout item 6) has a second caller. Publish already is a reusable workflow, called by Release.
+- **CI split into reusable workflows.** Only Container E2E (layout item 6) has a second caller, Publish. Publish already is a reusable workflow, called by Release.
 - **Retries,** of jobs or tests (R10, Best practice → Flakes).
 - **ChatOps `/e2e`.** See Best practice → On-demand jobs; a label plus a rerun avoids the risk.
 - **Affected-only runs.** See Best practice → Speed.
