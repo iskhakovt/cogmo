@@ -1,0 +1,34 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Extract facts from the following chunk.\n\nChunk: 1/1\nEvent Date: [DATE] ([TS])\nContext: none\nMetadata:\n  source: conversation\n\nContent:\nThe user has just started a new job at a bakery in Alfama, Lisbon.\n\nWrite each fact in the language the Content above is written in.\n\nReturn valid json only.",
+        "model": "gpt-4o-mini",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "content": "{\"facts\":[{\"what\":\"User has just started a new job at a bakery in Alfama, Lisbon.\",\"when\":\"on December 22, 2026\",\"where\":\"Alfama, Lisbon\",\"who\":\"user\",\"why\":\"N/A\",\"fact_type\":\"world\",\"fact_kind\":\"event\",\"occurred_start\":\"2026-12-22T15:25:50.939861+00:00\",\"occurred_end\":\"2026-12-22T15:25:50.939861+00:00\",\"entities\":[\"user\",\"bakery\",\"Alfama\",\"Lisbon\"]}]}",
+        "usage": {
+          "prompt_tokens": 3344,
+          "completion_tokens": 124,
+          "total_tokens": 3468,
+          "prompt_tokens_details": {
+            "cached_tokens": 3200,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "d0325e24",
+        "requestHash": "0ee0822a43a5269d"
+      }
+    }
+  ]
+}
