@@ -113,11 +113,11 @@ The run and its finished stages stay, and only the current stage starts again:
 - **Tool calls.** `toolCallKey` starts with the prompt inbound's id, so a call repeated at the same place with the same arguments has the first's key. Whether that saves the effect is the handler's: `delegate_coding`, `schedule_task`, `start_pipeline` and skill runs return the first's; `memory_retain` (`in_settle`, tied to its turn's row) stages a second memory; searches, sub-agents and image generation bill again; a `once` tool (`edit_file`, MCP) runs again.
 - **T's late writes.** Its fences read it `failed`, and Fail's arm finds no run naming it (`left`). The reconciler finds no held turn, and no notice goes out: the run hasn't failed.
 
-**T's own job can neither open a turn nor fail the run**, though its event can still arrive, from a row pending in a restored database or a repeated `start_pipeline`. One read by `execution_key` decides: a job whose own turn is terminal and isn't the one the checkpoint names is `spent`.
+**T's own job can neither open a turn nor use `failStageRun` against the run**, though its event can still arrive, from a row pending in a restored database or a repeated `start_pipeline`. One read by `execution_key` decides: a job whose own turn is terminal and isn't the one the checkpoint names is `spent`.
 
 - `openStageTurn` checks it first, before the phase and before any held turn, and the job ends `stale`. Otherwise T's event throws at `none`, or reads `held` beside another held turn, waits an hour and fails the run.
 - `failStageRun` checks it at `none` and `ended` and returns `left`, so neither the job nor its lane report fails the restarted run, even when the job never reached `openStageTurn`. A job that resumed a stage at `ended` has no turn of its own and keeps its authority.
-- `finishStage` doesn't check it: it converts the reply of the turn the checkpoint names, whichever job calls it. So T's job may finish a stage its successor's turn ended, once, as a resumed job may.
+- `finishStage` doesn't check it: it converts the reply of the turn the checkpoint names, whichever job calls it. So T's job may finish a stage its successor's turn ended, as a resumed job may: the first commit wins, a reply that can't be converted fails the run as `artifact_invalid`, and two jobs converting at once both bill.
 
 ### What else recovers
 
@@ -162,7 +162,7 @@ Ids and counts only, here and in the boot's `cutover re-arm done` line, which ga
 | An old `serve` runs during the re-arm | Two processes | The command's check. Past it, the residual of any two `serve` processes ([cutover residuals](orchestration-temporal.md#cutover-residuals)): its held turns are abandoned under it, and their fences refuse its writes |
 | The boot dies before or after a stage restart's commit | T held and the run in `turn`; or T `failed`, the run `none`, both events owed | One transaction. The next boot restarts it, or finds `none` and records the same id |
 | The new job dies before it opens a turn | `none` | Its lane report fails the run with its notice, as for any stage job |
-| T's event arrives before, beside or after the new job | Unchanged by it, or the stage finished | `spent`: it opens and fails nothing. At `ended` it may finish the stage from the new turn's reply, under the same guards |
+| T's event arrives before, beside or after the new job | Unchanged by it, or the stage finished | `spent`: it opens no turn, and `failStageRun` returns `left`. At `ended` it may finish the stage from the new turn's reply, under `finishStage`'s guards |
 | Live traffic during the re-arm | — | None: everything that takes or runs work starts after `done`. Telegram holds updates for up to 24 hours ([Bot API](https://core.telegram.org/bots/api#getting-updates)); Direct and web clients retry |
 | Temporal restored from a dump; or cogmo's database restored and `serve` started on the Temporal it had | `done`, same namespace id | **Undetected**; the procedure forbids both |
 
@@ -240,7 +240,7 @@ The wording the build adds to `deploy.md`.
 > 4. If a release before the Temporal major made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
 > 5. Before starting `serve`, repeat every revocation and key change made since the backup:
 >    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
->    - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions and unanswered messages, so nothing reaches an old chat until its user writes again. It fails if a skill was approved from Telegram; then clear the approvals first: `UPDATE skill_deploys SET approved_by = NULL;`.
+>    - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL;`.
 >    - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
 >    - **GitHub, Claude Code, voice and search keys:** `cogmo setup`.
 > 6. Start `serve` and confirm, as in steps 4 and 5 [above](#losing-temporals-databases).
@@ -260,7 +260,8 @@ The wording the build adds to `deploy.md`.
 | Held chat turns: `open`, `paused` and with an interrupt request abandoned; settlements `owed` and `redriven` recorded, `consumed` not. Cooldown lapses: the deadline ahead and past, two failures, no waiting row, no `writeKey` | Unit, PGlite |
 | Gates at waiter 0 and 3 move; a second run moves them again and one waiter acts | Unit, PGlite; integration |
 | Stages: each phase; a restart from `open` and `paused` leaves T `failed`, the run `running` `none`, its outputs kept, a deferred chat row's wake owed; a second run writes nothing; a `refused` row is reported and not counted | Unit, PGlite |
-| `openStageTurn`: the handover's id opens a second turn on the same prompt inbound; T's own id reads `spent` at `none`, beside another held turn and at `ended`, and the run stays `running`; the workflow ends `stale` | Unit, PGlite; integration |
+| `openStageTurn`: the handover's id opens a second turn on the same prompt inbound; T's own id reads `spent` at `none`, beside another held turn and at `ended`, and the run stays `running`; at `none` and beside a held turn the workflow ends `stale` | Unit, PGlite; integration |
+| T's job at `ended`, beside the new job: the stage finishes once, from the new turn's reply | Unit, PGlite; integration |
 | `failStageRun` from T's job and from its lane report leaves the run at `none` and `ended`; a resumed job with no turn, and the job whose turn the run names, still fail it | Unit, PGlite |
 | After the restart, T's late Fail, Complete and iteration writes write nothing; the new turn's view holds both prompt rows, and a tool call it repeats has the first's key | Unit, PGlite |
 | **The fence:** each step with the row `done` or `superseded` writes nothing. Two connections: a step's transaction open while the other boot moves to `done`, both orders | Unit; integration on Postgres, since PGlite has one connection |
