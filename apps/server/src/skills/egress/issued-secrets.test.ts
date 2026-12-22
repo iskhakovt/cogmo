@@ -35,6 +35,15 @@ describe("IssuedSecrets", () => {
     },
   );
 
+  it.each([
+    ["encoded in part", "abc%41%42xyz", "/abc%2541%42xyz", "/{{raw}}"],
+    ["encoded twice", "12:ab", "/12%253Aab", "/{{raw}}"],
+    ["whose last escape the path completes", "private key%", "/private%20key%41", "/{{raw}}41"],
+    ["whose first digits an escape takes", "41 xyz", "/%41%20xyz", "/%{{raw}}"],
+  ])("redacts a value %s", (_name, value, path, expected) => {
+    expect(redact(path, value)).toBe(expected);
+  });
+
   it("redacts a value that starts inside an escape of the path", () => {
     expect(redact("/%41xyz", "41xyz")).toBe("/%{{raw}}");
   });
@@ -53,6 +62,7 @@ describe("IssuedSecrets", () => {
     const started = performance.now();
 
     expect(redact(`/${"k".repeat(60_000)}`, "k")).toBe("/{{raw}}");
+    expect(redact(`/%${"25".repeat(30_000)}`, "%")).toBe("/{{raw}}");
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 

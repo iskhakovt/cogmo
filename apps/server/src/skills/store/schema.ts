@@ -508,7 +508,10 @@ export const skillEgress = pgTable(
     method: text("method").notNull(),
     /** Empty when the request named no `http` or `https` URL, as `path` is. */
     origin: text("origin").notNull(),
-    /** A raw secret issued to the run reads `{{raw}}`. */
+    /**
+     * A raw secret issued to the run reads `{{raw}}`; empty for a run of
+     * another process, whose secrets the proxy's cannot tell.
+     */
     path: text("path").notNull(),
     /** The request body's. */
     requestBytes: integer("request_bytes").notNull(),

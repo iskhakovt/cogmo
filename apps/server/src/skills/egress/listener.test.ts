@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { ServeStore } from "../../serve/store/index.js";
+import { expectDefined } from "../../test/assertions.js";
 import { type EgressListener, type EgressListenerDeps, runEgressListener } from "./listener.js";
 import type { EgressProxy } from "./proxy.js";
 import type { HeldProxyLock } from "./proxy-lock.js";
@@ -81,7 +82,7 @@ describe("runEgressListener", () => {
     await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
     await up.stop();
 
-    expect(journal).toEqual([...UP, "close", "stopped", "release"]);
+    expect(journal).toEqual([...UP, "close", "release", "stopped"]);
     expect(up.state()).toEqual({ kind: "stopped" });
   });
 
@@ -107,8 +108,9 @@ describe("runEgressListener", () => {
     await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
     world.held = false;
     await vi.waitFor(() => expect(journal).toContain("release"));
-    const restarted = journal.indexOf("release") + 1;
-    expect(journal.slice(0, restarted)).toEqual([...UP, "close", "stopped", "release"]);
+    await vi.waitFor(() => expect(journal).toContain("stopped"));
+    const restarted = journal.indexOf("stopped") + 1;
+    expect(journal.slice(0, restarted)).toEqual([...UP, "close", "release", "stopped"]);
 
     world.held = true;
     await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
@@ -199,6 +201,46 @@ describe("runEgressListener", () => {
     expect(deps.start).toHaveBeenCalledTimes(1);
   });
 
+  it("stops when a heartbeat finds the lock lost", async () => {
+    const { journal, world, serve } = run({ timing: ONE_HOLD });
+    serve.heartbeat.mockImplementation(async () => {
+      world.held = false;
+      throw new Error("the egress proxy lock was lost");
+    });
+    await vi.waitFor(() => expect(journal).toContain("stopped"));
+
+    expect(serve.heartbeat).toHaveBeenCalledTimes(1);
+    expect(journal).toEqual([...UP, "close", "release", "stopped"]);
+  });
+
+  it("gives the lock up before a write of its own row that is held up", async () => {
+    const { journal, listener: up, serve } = run();
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+    let answer = () => {};
+    serve.listenerStopped.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const stopped = up.stop();
+    await vi.waitFor(() => expect(journal).toContain("release"));
+
+    answer();
+    await stopped;
+  });
+
+  it("takes the CA up in the holder's transactions", async () => {
+    const takeUpCa = vi
+      .fn<EgressListenerDeps["takeUpCa"]>()
+      .mockResolvedValue({ key: "", cert: "" });
+    const { world, listener: up } = run({ takeUpCa });
+    await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
+    const runInTx = expectDefined(takeUpCa.mock.calls[0], "the call")[0];
+    world.held = false;
+
+    await expect(runInTx(async () => "written")).rejects.toThrow("lock was lost");
+  });
+
   it("publishes a CA it cannot read, and reads it again", async () => {
     const takeUpCa = vi
       .fn<EgressListenerDeps["takeUpCa"]>()
@@ -217,9 +259,9 @@ describe("runEgressListener", () => {
   ])("gives the lock up when its row is another holder's %s", async (_when, moved) => {
     const { journal, listener: up, serve } = run({ timing: ONE_HOLD });
     moved(serve).mockResolvedValueOnce(false);
-    await vi.waitFor(() => expect(journal).toContain("release"));
+    await vi.waitFor(() => expect(journal).toContain("stopped"));
 
-    expect(journal.slice(-3)).toEqual(["close", "stopped", "release"]);
+    expect(journal.slice(-3)).toEqual(["close", "release", "stopped"]);
     await vi.waitFor(() => expect(up.state()).toEqual({ kind: "waiting" }));
   });
 
@@ -250,6 +292,6 @@ describe("runEgressListener", () => {
     await vi.waitFor(() => expect(serve.heartbeat).toHaveBeenCalled());
     await up.stop();
 
-    expect(journal).toEqual([...UP, "close", "stopped", "release"]);
+    expect(journal).toEqual([...UP, "close", "release", "stopped"]);
   });
 });
