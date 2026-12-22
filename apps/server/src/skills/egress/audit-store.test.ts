@@ -85,6 +85,21 @@ describe("createEgressAudit", () => {
     },
   );
 
+  it("keeps the run's secret out of a refused CONNECT's target too", async () => {
+    const { store, issued, audit } = setup();
+    const connect = { method: "CONNECT", origin: "key.evil.test:443", path: "" };
+
+    await audit.refused({ subject, target: connect, reason: "host_not_allowed" });
+    issued.close("r1");
+    await audit.refused({ subject, target: connect, reason: "host_not_allowed" });
+
+    expect(store.insertEndedEgress.mock.calls.map(([, { origin }]) => origin)).toEqual([
+      "{{raw}}.evil.test:443",
+      // Nobody here can tell what a run open elsewhere was issued.
+      "key.evil.test:443",
+    ]);
+  });
+
   it("redacts by what the run holds at the call, though its transaction starts after it ended", async () => {
     const free = Promise.withResolvers<void>();
     const { store, issued, audit } = setup(async (cb) => {

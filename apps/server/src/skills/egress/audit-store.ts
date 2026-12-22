@@ -39,6 +39,7 @@ export function createEgressAudit({
     requestBytes: number,
   ): EgressRequestRow => {
     const mask = maskOf(subject);
+    const masked = mask.text(origin);
     return (
       match(subject)
         .returnType<EgressRequestRow>()
@@ -46,7 +47,10 @@ export function createEgressAudit({
           credentialClass,
           runId,
           method,
-          origin: mask.text(origin),
+          // A refused CONNECT's is the skill's own text, any other a URL's
+          // origin. A run open elsewhere redacts to nothing, which would hide
+          // the refused host.
+          origin: method === "CONNECT" ? issued.redact(runId, masked) || masked : masked,
           path: issued.redact(runId, mask.text(path)),
           requestBytes,
         }))
@@ -57,7 +61,7 @@ export function createEgressAudit({
             credentialClass,
             registerSessionId,
             method,
-            origin: mask.text(origin),
+            origin: masked,
             path: mask.text(path),
             requestBytes,
           }),
