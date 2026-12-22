@@ -11,7 +11,7 @@ This is the canonical install guide. Cogmo is a single Node.js process distribut
 | Redis | 7+ | Inngest queue and state store. |
 | Inngest | latest | Self-hosted `inngest start` with an event key and signing key. `inngest dev` is for local development only — see [Securing internal services](#securing-internal-services). |
 | Temporal | Server 1.32.x | `temporalio/server` on two databases of its own, with a namespace for Cogmo. See [Temporal](#temporal). Cogmo's worker runs in Cogmo's process; its native bridge needs a glibc x64 or arm64 host, which the image is. |
-| [Hindsight](https://github.com/vectorize-io/hindsight) | 1.3.x, slim recommended | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so upgrade the two together. See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
+| [Hindsight](https://github.com/hindsightai/hindsight) | 1.4.1 or later 1.4.x, slim recommended; 1.3.x is accepted | Memory server, HTTP API on port 8888. Cogmo reads the server's version at boot and refuses to start outside `cogmo.hindsightCompat` in `apps/server/package.json`, so check the range before upgrading either ([Upgrading Hindsight to 1.4](#upgrading-hindsight-to-14)). See [Hindsight image variant](#hindsight-image-variant) for which tag to pick. |
 | S3-compatible object storage | any | A bucket for files and attachments. `serve` checks it at boot. See [Object storage](#object-storage). |
 | Docker | latest | For pulling and running the image. |
 
@@ -188,7 +188,7 @@ Defaults below match the in-image expectations: every host-state path sits under
 
 | Variable | Default | Purpose |
 |-|-|-|
-| `HINDSIGHT_RECALL_MAX_QUERY_TOKENS` | `500` | Truncation budget for recall queries, in `o200k_base` tokens. Must match Hindsight's `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS`, and Hindsight's `HINDSIGHT_API_TOKENIZER_ENCODING` must stay at its `o200k_base` default: the server rejects an over-cap query rather than truncating it. Bump on both sides if long multi-turn context needs to flow into the recall query — but past ~1500 tokens semantic-search quality degrades regardless of the cap. |
+| `HINDSIGHT_RECALL_MAX_QUERY_TOKENS` | `500` | Truncation budget for recall queries, in `o200k_base` tokens. Must match Hindsight's `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS`, and Hindsight's `HINDSIGHT_API_TOKENIZER_ENCODING` must stay at its `o200k_base` default: the server cuts an over-cap query itself and logs a warning. Bump on both sides if long multi-turn context needs to flow into the recall query — but past ~1500 tokens semantic-search quality degrades regardless of the cap. |
 
 #### Object storage
 
@@ -295,11 +295,16 @@ HINDSIGHT_API_TENANT_API_KEY=<same value as HINDSIGHT_API_KEY>
 ```
 
 The key does not cover everything:
-- **Open routes:** `/health`, `/version`, `/metrics`, `/docs`, `/redoc` and `/openapi.json` answer without it (verified on 1.3.0).
+- **Open routes:** `/health`, `/version`, `/metrics`, `/docs`, `/redoc` and `/openapi.json` answer without it (verified on 1.4.1).
 - **MCP endpoint:** uses the same key unless `HINDSIGHT_API_TENANT_MCP_AUTH_DISABLED` is set.
 - **Control Plane UI:** a separate app with its own `HINDSIGHT_CP_ACCESS_KEY`. Cogmo does not use it — use the API-only image.
 
-Knowledge banks are on by default and behind the same key. Cogmo uses none of them, so set `HINDSIGHT_API_ENABLE_KB=false` to make their HTTP routes answer 404 (verified on 1.3.0).
+Knowledge banks and sessions are on by default and behind the same key. Cogmo uses neither, so turn both off; their HTTP routes (`/v1/default/knowledge-banks…` and `/v1/default/banks/<bank>/sessions…`) then answer 404:
+
+```bash
+HINDSIGHT_API_ENABLE_KB=false
+HINDSIGHT_API_ENABLE_SESSIONS=false   # new in 1.3.3
+```
 
 ### Inngest
 
@@ -646,6 +651,18 @@ docker stop cogmo && docker rm cogmo
 # re-run the `serve` command from "Bootstrap sequence" step 3 with the new tag
 ```
 
+### Upgrading Hindsight to 1.4
+
+Cogmo accepts Hindsight 1.3 and 1.4 from the Temporal major on. The releases before it refuse 1.4, so the order matters:
+
+1. Upgrade Cogmo to the major, still on Hindsight 1.3, and confirm it runs.
+2. Back up Hindsight's database.
+3. Set `HINDSIGHT_API_ENABLE_KB=false` and `HINDSIGHT_API_ENABLE_SESSIONS=false` ([Hindsight](#hindsight)). If `HINDSIGHT_API_LLM_MODEL` is unset, set it: the default model for some providers changed in 1.3.2.
+4. Start Hindsight on 1.4.1 or a later 1.4 patch, not 1.4.0 ([hindsight#7781](https://github.com/hindsightai/hindsight/issues/7781)). It runs five migrations, all first shipped in 1.3.3. They add tables and columns and change none that hold memories.
+5. Restart Cogmo, so that it checks the new version, and ask it about something it remembers.
+
+**Going back to 1.3.** Start the 1.3 image on the same database. 1.3.1 logs that the database is at a newer revision, skips its migrations and starts. This was tested on a small throwaway database, 1.3.1 → 1.4.1 → 1.3.1: retain and recall worked at each step, and the older server's start changed no memory row. The test ran without an LLM, so it did not cover consolidation. Cogmo itself stays on the major: once its cutover is `done` it can't go back ([Upgrading to the Temporal major](#upgrading-to-the-temporal-major)).
+
 ### Upgrading to the Temporal major
 
 The major release that moves orchestration from Inngest to Temporal hands work over once, at its first boot ([design](design/orchestration-temporal.md#cutover-proposed)). Nothing can confirm Inngest is idle, so that boot abandons what Inngest holds and re-arms what it can from the database; what it can't rebuild is lost if it is in flight ([residuals](design/orchestration-temporal.md#cutover-residuals)). Upgrade at a quiet moment: no reply being written, no coding task, pipeline stage or approval prompt in progress.
@@ -656,6 +673,7 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 4. Start the major's `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't carry over](#pipeline-runs-the-major-cant-carry-over).
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis, and remove every `INNGEST_*` setting with its key files. Keep them until this step: going back needs them. The major ignores any left behind and names them in a warning at boot.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
+7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo provider remove` and `add` (or `cogmo image-provider remove` and `add`), then add its models again: removing it deletes them.
 
 **Going back.** Stop every instance of the major first: a boot still running can move the row to `done`. Then read the row. While it is missing or `rearming`, the major has taken no work: restore both backups, give Temporal an empty start for a later attempt (drop and set up its two databases and its namespace again, which assumes the Temporal instance serves cogmo alone, as [Temporal](#temporal) sets it up; dropping them on a shared instance takes every other namespace with them), start Redis, then Inngest, on their kept data, then the previous release. The one case needing no restore is a boot the release refused before its migrations ran, which wrote nothing: start Redis, Inngest and the previous release. Any other failed boot may have migrated the database or committed to the skills repo, so restore. From `done` on, the way out is forward only: a restore would lose work the major has taken.
 

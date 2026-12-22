@@ -1017,7 +1017,7 @@ The removal migrates nothing and writes to no existing row.
 | `sandbox.backend: "daytona"` | `coding_tasks.resource_usage` | Kept: the field is a free string. Execute writes `"local-docker"`. |
 | `not_run: no_offline_session` | a skill deploy's `tests` record (`SkillTestsRecordSchema`) | The enum value stays so stored rows parse, as `wasm_tier_held` does; nothing writes it. `no_shared_venv` keeps its writer, for a runner wired without a deps volume. |
 | `disk_bytes` | `containers.resource_limits` | The field is deleted: Local-Docker sets no disk quota. Stored rows still parse, since `ResourceLimitsSchema` drops keys it doesn't name. |
-| `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stores its key under the same name and reads it through its own reference, so the removal deletes nothing by that name (todo.md → Namespace provider secrets). |
+| `daytona_api_key` | `secrets` | Stays; the sandbox stops reading it. After a refused start the previous release still needs it, and a provider named `daytona` stored its key under the same name, which a skill or MCP server may still read, so the removal deletes nothing by that name. |
 | `cogmo/run/<task-id>` branches | each coding repo's remote | Nothing in the major deletes them. The operator does. |
 
 ### Operator upgrade `[confirmed]`
@@ -1052,7 +1052,7 @@ The unit is the `coding_tasks` row, keyed on its id. The removal adds no state, 
 | A skill check, at registration or approval, cut off by the stop | No new row; a deploy being approved stays `pending_approval` | A check writes only once it has passed, and the user registers or approves again. **Residual:** its sandbox stays until the operator's cleanup, or is the organization owner's to delete in a shared one. |
 | The previous release's process still runs when the major starts | Two processes, the cutover's residual | The old one can assign `git-remote` to a task after the probe. **Residual:** the re-arm fails the task if a run held it, and otherwise sends its trigger again, whose run throws on the assignment and fails it. A task neither reaches, such as a plan nobody approves, one the old process wrote after the re-arm read, or one whose failure went unrecorded, stays unfinished until the operator cancels it with `cogmo coding cancel`, which runs because the probe passes once the major has migrated. |
 | Stored rows the major reads: a terminal task's `git-remote` assignment, `sandbox.backend: "daytona"`, `not_run: no_offline_session` | Unchanged | Each still parses ([Stored shapes](#stored-shapes-confirmed)). |
-| `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` keeps reading its key. |
+| `DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID` or `COGMO_DAYTONA_API_KEY` still set; the `daytona_api_key` row | Ignored by the sandbox | Nothing in the sandbox reads them; a provider named `daytona` reads its key from a row of its own. |
 | The operator skips the cleanup | The key valid, sandboxes and snapshots stored at Daytona, run branches on the remotes | **Residual:** Cogmo can't reach the account, and nothing sweeps the branches. |
 
 ## Module Structure `[confirmed]`
