@@ -1,1 +1,1 @@
-**`CODING_TASK_GRACE_SECONDS` is removed.** Nothing read it: a coding task's containers are removed as soon as its run ends. A deployment that still sets it starts as before, and the value is ignored.
+**`CODING_TASK_GRACE_SECONDS` is removed.** Nothing read it, so it never delayed a teardown. A deployment that still sets it starts as before.

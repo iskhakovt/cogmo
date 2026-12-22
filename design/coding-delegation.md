@@ -375,9 +375,9 @@ Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.t
 
 > Slice 2 confirms the in-task lifecycle: per-task container (depth 0),
 > bind-mounted worktree at `/workspace`, per-task home volume, idle TTL
-> reuse-or-recreate via `--resume <sid>`, and teardown on
-> terminal status. The reaper cron, sibling-container creation, the
-> Docker socket proxy, and `networks` / `volumes` tables are still
+> reuse-or-recreate via `--resume <sid>`, and teardown on terminal
+> status. The reaper cron, sibling-container creation, the Docker
+> socket proxy, and `networks` / `volumes` tables are still
 > `[proposed]` — they earn their keep in slice 3 when execute-mode tool
 > calls can spawn child containers.
 
@@ -401,7 +401,7 @@ Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.t
 
 | Trigger | When | Teardown path |
 |-|-|-|
-| Terminal task status (`pr_open`, `failed`, `cancelled`) | As soon as the run ends the task | Orchestrator calls `sandbox.deleteByTaskId(taskId)` → root-task cascade |
+| Terminal task status (`pr_open`, `failed`, `cancelled`) | Verify, after its push; a run that fails or finds its task cancelled, in its exit. A task cancelled while no run holds it leaves any container to the idle TTL | Orchestrator calls `sandbox.deleteByTaskId(taskId)` → root-task cascade |
 | Idle TTL | No CLI activity for `CODING_TASK_IDLE_TTL` (default 20 min) | Sandbox reaper TTL pass. `session_id` preserved in DB. |
 | Cogmo restart | Boot reconcile | Sandbox crash-recovery pass ([sandbox.md](sandbox.md) → Crash Recovery) |
 | LRU eviction under resource pressure | Disk / RAM threshold crossed | Oldest idle task containers first; active tasks protected |
