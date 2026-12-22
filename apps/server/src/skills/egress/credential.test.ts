@@ -13,6 +13,8 @@ const KEY = new Uint8Array(32).fill(1);
 const RUN = "0190a5f0-0000-7000-8000-000000000001";
 const OTHER = "0190a5f0-0000-7000-8000-000000000002";
 const minted = mintEgressCredential(KEY, { class: "run", runId: RUN });
+const REGISTER_CODE = { class: "verify_code", registerSessionId: RUN } as const;
+const registerCode = mintEgressCredential(KEY, REGISTER_CODE);
 const mac = minted.slice(minted.lastIndexOf(".") + 1);
 
 const basic = (text: string) => `Basic ${Buffer.from(text).toString("base64")}`;
@@ -48,6 +50,35 @@ describe("verifyEgressCredential", () => {
 
     expect(verifyEgressCredential(KEY, credential)._unsafeUnwrap()).toEqual(populate);
     expect(verifyEgressCredential(KEY, credential.replace("populate", "run")).isErr()).toBe(true);
+  });
+
+  describe("of a register's session", () => {
+    const install = mintEgressCredential(KEY, { class: "verify_install", registerSessionId: RUN });
+    const installMac = install.slice(install.lastIndexOf(".") + 1);
+
+    it.each([
+      ["verify_install", "register_install"],
+      ["verify_code", "register_code"],
+    ] as const)("spells out %s's subject and its phase", (egressClass, phase) => {
+      const subject = { class: egressClass, registerSessionId: RUN };
+      const credential = mintEgressCredential(KEY, subject);
+
+      expect(credential.slice(0, credential.lastIndexOf("."))).toBe(
+        `${egressClass}.register.${RUN}.${phase}`,
+      );
+      expect(verifyEgressCredential(KEY, credential)._unsafeUnwrap()).toEqual(subject);
+    });
+
+    it.each([
+      ["the other class", `verify_code.register.${RUN}.register_code.${installMac}`],
+      ["another session", `verify_install.register.${OTHER}.register_install.${installMac}`],
+      ["the other class's phase", `verify_install.register.${RUN}.register_code.${installMac}`],
+      ["another kind of subject", `verify_install.draft.${RUN}.register_install.${installMac}`],
+      ["no phase", `verify_install.register.${RUN}.${installMac}`],
+      ["a run's form", `verify_install.${RUN}.${installMac}`],
+    ])("refuses %s under its mac", (_name, credential) => {
+      expect(verifyEgressCredential(KEY, credential).isErr()).toBe(true);
+    });
   });
 
   it("refuses one minted under another key", () => {
@@ -97,6 +128,12 @@ describe("redactEgressCredentials", () => {
   it.each([
     ["the credential", minted],
     ["an install's", mintEgressCredential(KEY, { class: "populate", runId: RUN })],
+    [
+      "a register's",
+      mintEgressCredential(KEY, { class: "verify_install", registerSessionId: RUN }),
+    ],
+    ["a register's, for code", registerCode],
+    ["a register's in a proxy URL", new URL(proxyUrl(registerCode, 3128)).password],
     ["a proxy URL's password", new URL(proxyUrl(minted, 3128)).password],
     ["an authorization's payload", proxyAuthorization(minted).slice("Basic ".length)],
   ])("masks %s wherever it is", (_name, form) => {

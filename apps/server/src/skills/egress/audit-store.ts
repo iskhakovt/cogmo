@@ -1,8 +1,13 @@
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { EgressEnd, EgressRequestRow, SkillEgressStore } from "../store/egress.js";
 import type { EgressAudit, EgressCompletion } from "./audit.js";
-import type { EgressSubject } from "./credential.js";
+import {
+  type EgressSubject,
+  REGISTER_EGRESS_CLASSES,
+  RUN_EGRESS_CLASSES,
+  redactEgressCredentials,
+} from "./credential.js";
 import type { IssuedSecrets } from "./issued-secrets.js";
 import type { EgressTarget } from "./policy.js";
 import { shadowReply } from "./reasons.js";
@@ -16,17 +21,33 @@ export interface EgressAuditDeps {
 /** The audit as `skill_egress` rows. */
 export function createEgressAudit({ runInTx, store, issued }: EgressAuditDeps): EgressAudit {
   const rowOf = (
-    { class: credentialClass, runId }: EgressSubject,
-    target: EgressTarget,
+    subject: EgressSubject,
+    { method, origin, path }: EgressTarget,
     requestBytes: number,
-  ): EgressRequestRow => ({
-    runId,
-    credentialClass,
-    method: target.method,
-    origin: target.origin,
-    path: issued.redact(runId, target.path),
-    requestBytes,
-  });
+  ): EgressRequestRow =>
+    match(subject)
+      .returnType<EgressRequestRow>()
+      .with({ class: P.union(...RUN_EGRESS_CLASSES) }, ({ class: credentialClass, runId }) => ({
+        credentialClass,
+        runId,
+        method,
+        origin,
+        path: issued.redact(runId, path),
+        requestBytes,
+      }))
+      // A register issues no secret to its sessions but their credential.
+      .with(
+        { class: P.union(...REGISTER_EGRESS_CLASSES) },
+        ({ class: credentialClass, registerSessionId }) => ({
+          credentialClass,
+          registerSessionId,
+          method,
+          origin,
+          path: redactEgressCredentials(path),
+          requestBytes,
+        }),
+      )
+      .exhaustive();
   // Each row is built before its transaction, which may start after the run ended.
   return {
     begin: ({ subject, target, requestBytes }) => {

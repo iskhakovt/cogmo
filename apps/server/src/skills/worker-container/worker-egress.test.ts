@@ -82,7 +82,10 @@ beforeEach(() => {
   egress = mock<ContainerEgress>();
   egress.session.mockResolvedValue({ egressSocket: EGRESS_SOCKET, env: CA_ENV, caGeneration: 3 });
   egress.healthy.mockResolvedValue(true);
-  egress.proxyEnv.mockImplementation((subject) => envOf(subject.class));
+  egress.proxyEnv.mockImplementation((subject) => {
+    if ("registerSessionId" in subject) throw new Error("a worker serves runs");
+    return envOf(subject.class);
+  });
 });
 
 async function leased(

@@ -3,6 +3,7 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { SkillEgressStore } from "../store/egress.js";
 import { createEgressAudit } from "./audit-store.js";
+import { mintEgressCredential } from "./credential.js";
 import { IssuedSecrets } from "./issued-secrets.js";
 
 const subject = { class: "run", runId: "r1" } as const;
@@ -55,6 +56,27 @@ describe("createEgressAudit", () => {
       row(0),
       row(0),
     ]);
+  });
+
+  it("records a register's request under its session, without its credential", async () => {
+    const { store, audit } = setup();
+    const registerSessionId = "0190a5f0-0000-7000-8000-000000000001";
+    const register = { class: "verify_code", registerSessionId } as const;
+    const credential = mintEgressCredential(new Uint8Array(32), register);
+
+    await audit.shadowed({
+      subject: register,
+      target: { ...target, path: `/key/${credential}` },
+    });
+
+    expect(store.insertEndedEgress.mock.calls[0]?.[1]).toEqual({
+      registerSessionId,
+      credentialClass: "verify_code",
+      method: "POST",
+      origin: "https://api.test",
+      path: "/key/[egress credential]",
+      requestBytes: 0,
+    });
   });
 
   it("completes a row with how the request ended", async () => {
