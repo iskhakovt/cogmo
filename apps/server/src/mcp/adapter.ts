@@ -27,6 +27,7 @@ export function mcpDescriptorToToolSpec(opts: McpToolAdapterOptions): ToolSpec {
     inputSchema: descriptorToJsonSchema(opts.descriptor),
     // Retry once: the server's effect is unknown and the contract has no key slot.
     retry: "once",
+    requires: "any_turn",
     handler: async (input, _service, ctx) => {
       const conn = await opts.pool.getConnection(opts.server.id);
       if (conn.isErr()) return reject(describeMcpPoolError(conn.error));

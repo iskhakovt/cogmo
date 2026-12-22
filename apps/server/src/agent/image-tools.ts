@@ -448,6 +448,7 @@ export function createImageTools(deps: {
       description: buildToolDescription(deps.models, anyImageInput, anyNegativePrompt),
       // Retry safe: a second generation re-bills and leaves a stray object, never a second effect the model sees.
       retry: "safe",
+      requires: "any_turn",
       parallelSafe: true,
       // Each call is paid and multi-second; legitimate multi-attempt is rare.
       invocationBudget: 2,

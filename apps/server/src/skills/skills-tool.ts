@@ -33,6 +33,7 @@ export const registerSkillTool: ToolSpec = defineTool({
     "own tool on your next turn, or awaits the user's approval.",
   // Retry safe: registering an unchanged tip is a `no_op`.
   retry: "safe",
+  requires: "any_turn",
   schema: RegisterSkillInput,
   handler: async ({ branch }, service, ctx) => {
     if (!service.skills) {
