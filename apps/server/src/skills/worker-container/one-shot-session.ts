@@ -4,13 +4,7 @@ import { match } from "ts-pattern";
 import type { z } from "zod";
 import { logger } from "../../logger.js";
 import type { ExecFailure } from "../../sandbox/exec.js";
-import type {
-  DepsCacheVolumeSpec,
-  ResourceLimits,
-  SandboxSession,
-  SessionSandbox,
-  SessionSpec,
-} from "../../sandbox/index.js";
+import type { ResourceLimits, SandboxSession, SessionSandbox } from "../../sandbox/index.js";
 import { abortable } from "../../util/abortable.js";
 import { describeError } from "../../util/describe-error.js";
 import { loggableError } from "../../util/loggable-error.js";
@@ -18,8 +12,9 @@ import { DEPENDENCY_EXEC_OPTIONS } from "../deps.js";
 import type { ContainerEgress, EgressGrant } from "../egress/container-egress.js";
 import type { EgressMask } from "../egress/credential.js";
 import { sessionNetwork, withEgressBridge } from "./egress-bridge.js";
+import { asTaskUser, taskIsolation } from "./task-isolation.js";
 
-const log = logger.child({ component: "skills.register-session" });
+const log = logger.child({ component: "skills.one-shot-session" });
 
 /** Beyond a session's own budget, before the reaper may take it. */
 const SESSION_EXPIRY_MARGIN_MS = 60_000;
@@ -30,21 +25,29 @@ const MAX_REPLY_BYTES = 1024 * 1024;
 /** How much of a reply exec's stderr a failure quotes. */
 const STDERR_TAIL_BYTES = 4096;
 
-/** Where register's sessions run: a client and the skills image. */
+/** Where one-shot sessions run: a client and the skills image. */
 export interface SkillsSessionHost {
   sandbox: SessionSandbox;
   image: string;
-  /** Every session's one way out; without it, each has the network its spec names. */
+  /** Every session's one way out; without it, only a populate session has a network. */
   egress?: ContainerEgress | undefined;
 }
 
-/** One of register's short-lived sessions of the skills image. */
+/** A short-lived session of the skills image. */
 export interface OneShotSessionSpec {
   /** Names the session in a failure: `<name> session did not start`. */
   name: string;
-  /** Its network where the deployment has no egress proxy; behind one it has none. */
-  network: SessionSpec["network"];
-  depsCacheVolume: DepsCacheVolumeSpec | undefined;
+  /**
+   * What the session is for, which decides what it may reach:
+   * - `populate` installs a lockfile and runs no skill code. It alone writes
+   *   the venv volume, and has a network where there is no egress proxy.
+   * - `skill_code` runs a skill's code, or reads it with a tool it could
+   *   exploit. It has no network, a read-only root and a read-only venv
+   *   volume, and its execs drop to the task uid ({@link execForReply}).
+   */
+  kind: "populate" | "skill_code";
+  /** The venv volume, or undefined to mount none. */
+  venvsVolume: string | undefined;
   resourceLimits: ResourceLimits;
   /** What its execs may take in all; its expiry adds a margin for the reaper. */
   budgetMs: number;
@@ -76,7 +79,7 @@ export async function withOneShotSession<T, E>(
     // nothing for this call, so an abort only stops the wait.
     const image = host.sandbox.ensureImagePresent(host.image);
     await (signal ? abortable(image, signal) : image);
-    const network = await sessionNetwork(host.egress, spec.network);
+    const network = await sessionNetwork(host.egress, spec.kind === "populate" ? "bridge" : "none");
     if (network.isErr()) {
       return err(unavailable(`${spec.name} session did not start: ${network.error}`));
     }
@@ -86,10 +89,12 @@ export async function withOneShotSession<T, E>(
       resourceLimits: spec.resourceLimits,
       expiresAt: new Date(Date.now() + spec.budgetMs + SESSION_EXPIRY_MARGIN_MS),
       ...network.value,
-      // Register's sessions run the skill's code or its dependencies' build
-      // backends; none reaches the daemon.
+      ...(spec.kind === "skill_code" && taskIsolation(spec.resourceLimits.memory_bytes)),
+      // No skills session reaches the daemon.
       dockerSocket: false,
-      ...(spec.depsCacheVolume && { depsCacheVolume: spec.depsCacheVolume }),
+      ...(spec.venvsVolume !== undefined && {
+        dependencyCache: { volume: spec.venvsVolume, readOnly: spec.kind === "skill_code" },
+      }),
     });
   } catch (e) {
     return err(unavailable(`${spec.name} session did not start: ${describeError(e)}`));
@@ -119,7 +124,8 @@ export type ReplyExecError =
   | { kind: "failed"; message: string };
 
 /**
- * Run `argv` in `session`, sending `stdin`, and read its one reply: the last
+ * Run `argv` as the task uid in a `skill_code` `session`, out of reach of its
+ * egress bridge, sending `stdin`, and read its one reply: the last
  * line of its stdout, split at `\r` as well as `\n`, parsed with `schema`.
  * `label` names the exec in a failure (`the import`), which quotes the tail of
  * its stderr.
@@ -145,7 +151,7 @@ export async function execForReply<R>(
     message: masked(message),
   });
   const handle = await ResultAsync.fromPromise(
-    session.execStreaming(params.argv, {
+    session.execStreaming(asTaskUser(params.argv), {
       workingDir: DEPENDENCY_EXEC_OPTIONS.workingDir,
       attachStdin: true,
       timeoutMs: params.timeoutMs,

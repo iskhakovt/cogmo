@@ -50,9 +50,8 @@ export function makeSandboxSkillTests(opts: SandboxSkillTestsOptions): SkillTest
         opts,
         {
           name: "test",
-          network: "none",
-          depsCacheVolume:
-            lockfile === null || volumeName === undefined ? undefined : { volumeName },
+          kind: "skill_code",
+          venvsVolume: lockfile === null ? undefined : volumeName,
           resourceLimits: testSessionLimits(resourceLimits),
           budgetMs: TEST_TIMEOUT_MS,
         },

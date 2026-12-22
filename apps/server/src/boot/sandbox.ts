@@ -9,6 +9,7 @@ import { err, Result, ResultAsync } from "neverthrow";
 import { match } from "ts-pattern";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
+import { warnUnlabelledVenvsVolume } from "../sandbox/check-venvs-volume.js";
 import { createSandboxBackend, type SandboxBackendOptions } from "../sandbox/factory.js";
 import {
   CogmoSocketProxy,
@@ -239,6 +240,7 @@ async function bootstrapLocalDocker(
     allowRootfulDaemon,
     clock,
   );
+  await warnUnlabelledVenvsVolume(docker, env.COGMO_SKILLS_DEPS_VOLUME);
   const volumeNameLock = new InMemoryVolumeNameLock();
   const instance = await core.runInTx((trx) =>
     core.sandboxStore.insertInstance(trx, {

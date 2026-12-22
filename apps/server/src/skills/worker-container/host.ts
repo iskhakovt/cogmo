@@ -61,8 +61,8 @@ export interface RunOnContainerParams {
   isolation?: "subinterpreter" | "recycle";
   /**
    * Per-skill dependency artefacts. Same shape as the pooled path's
-   * `InvokeParams.deps` — the worker calls `ensureVenvPopulated` before
-   * invoking and threads the resulting venv path into the supervisor.
+   * `InvokeParams.deps` — the worker has the venv installed where it is missing
+   * and threads its lockfile hash into the supervisor.
    * Absent for skills with no declared dependencies.
    */
   deps?: {
@@ -70,11 +70,8 @@ export interface RunOnContainerParams {
     lockfileContents: string;
   };
   /**
-   * Shared deps-cache volume name. When set, the one-shot container
-   * mounts the same Docker volume that pool workers use, so a venv
-   * populated on the pool is reused by this one-shot invocation
-   * (and vice versa). Without it the container can install nothing: its root
-   * is read-only.
+   * Shared venv volume, the one pool workers mount too. Without it, a task
+   * with dependencies fails.
    */
   depsCacheVolumeName?: string;
   /** Asked immediately before `task_invoke` is sent (`ContainerSkillWorker.invoke`). */

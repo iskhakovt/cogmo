@@ -361,18 +361,18 @@ export const env = createEnv({
       .default(30 * 60 * 1000),
     /**
      * Docker named volume that holds per-lockfile-hash skill virtualenvs.
-     * Mounted at `/skill-venvs` on every container worker — a venv
-     * populated by one worker is reused by every other worker and
-     * survives recycle.
+     * Mounted at `/skill-venvs`, read-only in every session that runs skill
+     * code. Cogmo creates a missing one, labelled as mounted so; an existing
+     * one without the label is used with a warning at boot.
      *
      * Default suits single-tenant single-host deployments. Multi-
      * instance deployments (staging + prod on one host) should override
      * per-deployment (`...-staging`, `...-prod`) — otherwise the cache
-     * cross-mounts and a compromised skill on either side could pre-stage
-     * malicious `<hash>/.ready` entries the other consumes. See
+     * is shared, and each instance's reaper removes venvs only the other
+     * uses. See
      * `design/skills.md` -> Security posture.
      */
-    COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-deps-cache"),
+    COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-venvs"),
     /**
      * Directory of the skills egress proxy's Unix socket, which only Cogmo's
      * user may enter. Unset, there is no proxy: `ctx.http` sends its requests

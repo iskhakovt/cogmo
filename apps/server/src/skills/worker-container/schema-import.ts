@@ -58,11 +58,8 @@ export function makeSandboxSchemaImporter(
         opts,
         {
           name: "schema-import",
-          network: "none",
-          depsCacheVolume:
-            lockfile === null || opts.depsCacheVolumeName === undefined
-              ? undefined
-              : { volumeName: opts.depsCacheVolumeName },
+          kind: "skill_code",
+          venvsVolume: lockfile === null ? undefined : opts.depsCacheVolumeName,
           resourceLimits: { ...DEFAULT_DEPENDENCY_SESSION_LIMITS, ...params.resourceLimits },
           budgetMs: params.timeoutMs,
         },

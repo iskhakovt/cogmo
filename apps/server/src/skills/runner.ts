@@ -299,8 +299,8 @@ export interface SkillRunnerOptions {
   containerImage?: string;
   /**
    * Named Docker volume that holds per-lockfile-hash skill virtualenvs.
-   * Threaded into every container worker the pool spawns so populated
-   * venvs persist across worker recycle + are shared across the pool.
+   * Every container worker and one-shot mounts it read-only; only a
+   * populate session writes it.
    * Production wiring sets this from
    * `env.COGMO_SKILLS_DEPS_VOLUME`. Omit for tests / wasm-only paths
    * that don't need the cache.

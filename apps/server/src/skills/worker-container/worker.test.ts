@@ -4,10 +4,10 @@ import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../../sandbox/index.js";
 import { expectDefined } from "../../test/assertions.js";
-import { fakeExecHandle } from "../../test/coding-fixtures.js";
 import { failedStatement } from "../../test/database-error.js";
 import { sendingGate } from "../../test/factories.js";
 import { captureLogLines } from "../../test/log-lines.js";
+import { type ExecScript, fakeExec } from "../../test/session-harness.js";
 import type { CtxHandler } from "../dispatcher.js";
 import {
   type DispatchGate,
@@ -244,23 +244,23 @@ describe("ContainerSkillWorker", () => {
     expect(mounted).toBeLessThanOrEqual((memory * 5) / 8);
   });
 
-  it("passes depsCacheVolumeName through to sandbox.create as depsCacheVolume", async () => {
+  it("mounts the venv volume read-only", async () => {
     const { sandbox } = buildFakeSandbox();
     await ContainerSkillWorker.create({
       workerId: "w-vol",
       sandbox,
       image: "cogmo-skills:test",
       expiresAt: new Date(Date.now() + 60_000),
-      depsCacheVolumeName: "cogmo-skills-deps-cache",
+      depsCacheVolumeName: "cogmo-skills-venvs",
     });
     expect(sandbox.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        depsCacheVolume: { volumeName: "cogmo-skills-deps-cache" },
+        dependencyCache: { volume: "cogmo-skills-venvs", readOnly: true },
       }),
     );
   });
 
-  it("omits depsCacheVolume from sandbox.create when volume name absent", async () => {
+  it("mounts no venv volume when given none", async () => {
     const { sandbox } = buildFakeSandbox();
     await ContainerSkillWorker.create({
       workerId: "w-novol",
@@ -271,7 +271,7 @@ describe("ContainerSkillWorker", () => {
     const spec = vi.mocked(sandbox.create).mock.calls[0]?.[0];
     expect(spec).toBeDefined();
     if (!spec) return;
-    expect("depsCacheVolume" in spec).toBe(false);
+    expect("dependencyCache" in spec).toBe(false);
   });
 
   it("disposes session if execStreaming throws after create", async () => {
@@ -637,140 +637,174 @@ describe("ContainerSkillWorker", () => {
       expect(w.state).toBe("dead");
     });
 
-    it("with deps: populates venv and threads skill_venv into task_invoke", async () => {
-      // Two distinct execs in this scenario: the supervisor (long-lived,
-      // started at create) and the per-task populate (short-lived `sh -c`).
-      // The populate's argv carries "populate", its script's `$0`.
-      const bundle = buildFakeSandbox();
-      const populateStderr = new PassThrough();
-      vi.mocked(bundle.session.execStreaming).mockImplementation(async (cmd) => {
-        bundle.calls.push(`exec:${cmd[0]}`);
-        if (cmd.includes("populate")) {
-          // Populate exec — wait resolves immediately to exit 0.
-          return {
-            stdin: new PassThrough(),
-            stdout: new PassThrough(),
-            stderr: populateStderr,
-            exited: Promise.resolve(ok({ exitCode: 0 })),
-            wait: async () => ({ exitCode: 0 }),
-            dispose: async () => {},
-          };
-        }
-        // Supervisor exec — same shape as buildFakeSandbox's default.
-        bundle.stdout.write(`${SUPERVISOR_READY}\n`);
-        return {
-          stdin: bundle.stdin,
-          stdout: bundle.stdout,
-          stderr: new PassThrough(),
-          exited: Promise.resolve(ok({ exitCode: 0 })),
-          wait: async () => ({ exitCode: 0 }),
-          dispose: async () => {
-            bundle.execDisposeCalls.count += 1;
-          },
-        };
-      });
+    describe("with dependencies", () => {
+      const DEPS = { lockfileHash: LOCKFILE_HASH, lockfileContents: "httpx==0.27.0\n" };
+      const VOLUME = "cogmo-skills-venvs";
 
-      // Capture the task_invoke line so we can assert on `lockfileHash`.
-      const taskInvokes: TaskInvoke[] = [];
-      bundle.stdin.on("data", (chunk: Buffer) => {
-        for (const invoke of taskInvokesIn(chunk)) {
-          taskInvokes.push(invoke);
-          bundle.stdout.write(taskResultLine(invoke.id, { ok: 1 }));
-          bundle.stdout.write(taskExited(invoke.id));
-        }
-      });
-
-      const w = await ContainerSkillWorker.create({
-        workerId: "w-deps",
-        sandbox: bundle.sandbox,
-        image: "cogmo-skills:test",
-        expiresAt: new Date(Date.now() + 60_000),
-      });
-      w.tryAcquire();
-      const r = await w.invoke({
-        ...invokeParams("t-deps"),
-        deps: {
-          lockfileHash: LOCKFILE_HASH,
-          lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
-        },
-      });
-
-      assert(r.ok);
-      expect(r.workerReusable).toBe(true);
-      // The populate ran as the uid that owns the volume, under the session's.
-      const populate = vi
-        .mocked(bundle.session.execStreaming)
-        .mock.calls.find(([cmd]) => cmd.includes("populate"));
-      const [argv, options] = expectDefined(populate, "the populate's exec");
-      expect(argv.slice(0, 7)).toEqual([
-        "env",
-        "HOME=/home/cogmo",
-        "setpriv",
-        "--reuid=1000",
-        "--regid=1000",
-        "--clear-groups",
-        "--",
-      ]);
-      expect(options?.user).toBeUndefined();
-      // Task invoke carried the venv path and the task's run.
-      expect(taskInvokes[0]?.lockfileHash).toBe(LOCKFILE_HASH);
-      expect(taskInvokes[0]?.run).toEqual({ id: "t-deps", key: "key-t-deps" });
-    });
-
-    it("with deps: populate_failed retires the worker, no task is invoked", async () => {
-      const bundle = buildFakeSandbox();
-      vi.mocked(bundle.session.execStreaming).mockImplementation(async (cmd) => {
-        if (cmd.includes("populate")) {
-          // Populate exec — emit a hash-mismatch stderr and exit 1. The
-          // stderr listener attaches once the handle is returned; the exit
-          // waits a macrotask, so the listener has the bytes by then.
-          return fakeExecHandle({
-            stdin: new PassThrough(),
-            stderr: "error: hash mismatch on httpx-0.27.0\n",
-            exited: new Promise((resolve) => setImmediate(() => resolve(ok({ exitCode: 1 })))),
-          });
-        }
-        bundle.stdout.write(`${SUPERVISOR_READY}\n`);
-        return fakeExecHandle({
-          stdin: bundle.stdin,
-          stdout: bundle.stdout,
-          dispose: async () => {
-            bundle.execDisposeCalls.count += 1;
-          },
+      /**
+       * A leased worker that finds its venv as `ready` says and answers each
+       * task, on a sandbox whose populate sessions play `install`; `events`
+       * holds what happened in order.
+       */
+      async function leasedWith(opts: {
+        ready: () => Promise<boolean>;
+        install?: ExecScript;
+        volume?: string;
+      }) {
+        const bundle = buildFakeSandbox();
+        const events: string[] = [];
+        const sent: TaskInvoke[] = [];
+        bundle.stdin.on("data", (chunk: Buffer) => {
+          for (const invoke of taskInvokesIn(chunk)) {
+            events.push("dispatch");
+            sent.push(invoke);
+            bundle.stdout.write(taskResultLine(invoke.id, { ok: 1 }));
+            bundle.stdout.write(taskExited(invoke.id));
+          }
         });
+        vi.mocked(bundle.session.exec).mockImplementation(async () => {
+          events.push("look");
+          const exitCode = (await opts.ready()) ? 0 : 1;
+          return { stdout: "", stderr: "", exitCode, wallTimeSeconds: 0, truncated: false };
+        });
+        const installer = mock<SandboxSession>();
+        const installs: { cmd: readonly string[]; stdin: string }[] = [];
+        installer.execStreaming.mockImplementation(async (cmd, execOpts) => {
+          events.push("install");
+          const entry = { cmd, stdin: "" };
+          installs.push(entry);
+          return fakeExec(opts.install ?? { exitCode: 0 }, execOpts?.signal, (input) => {
+            entry.stdin = input;
+          });
+        });
+        vi.mocked(bundle.sandbox.create).mockImplementation(async (spec) =>
+          spec.dependencyCache?.readOnly === false ? installer : bundle.session,
+        );
+        vi.mocked(bundle.sandbox.delete).mockImplementation(async (session) => {
+          events.push(session === installer ? "installer deleted" : "worker deleted");
+        });
+        const worker = await ContainerSkillWorker.create({
+          workerId: "w-deps",
+          sandbox: bundle.sandbox,
+          image: "cogmo-skills:test",
+          expiresAt: new Date(Date.now() + 60_000),
+          depsCacheVolumeName: opts.volume ?? VOLUME,
+        });
+        worker.tryAcquire()._unsafeUnwrap();
+        return { bundle, worker, events, sent, installs };
+      }
+
+      it("installs a missing venv in a session of its own, gone before the task is sent", async () => {
+        const { bundle, worker, events, sent, installs } = await leasedWith({
+          ready: async () => false,
+        });
+
+        const r = await worker.invoke({ ...invokeParams("t-deps"), deps: DEPS });
+
+        expect(r).toMatchObject({ ok: true, workerReusable: true });
+        expect(events).toEqual(["look", "install", "installer deleted", "dispatch"]);
+        const [, installSpec] = vi.mocked(bundle.sandbox.create).mock.calls.map(([spec]) => spec);
+        expect(installSpec).toMatchObject({
+          network: "bridge",
+          dockerSocket: false,
+          dependencyCache: { volume: VOLUME, readOnly: false },
+        });
+        // The populate script alone, on the lockfile, under the session's own tmp name.
+        expect(installs).toEqual([
+          {
+            cmd: ["sh", "-c", expect.any(String), "populate", LOCKFILE_HASH, installSpec?.taskId],
+            stdin: DEPS.lockfileContents,
+          },
+        ]);
+        // Nothing but the supervisor ran on the worker itself.
+        expect(bundle.session.execStreaming).toHaveBeenCalledTimes(1);
+        expect(sent).toMatchObject([{ lockfileHash: LOCKFILE_HASH, run: { id: "t-deps" } }]);
       });
 
-      // Track any task_invoke — should NOT see one when populate fails.
-      const taskInvokes: TaskInvoke[] = [];
-      bundle.stdin.on("data", (chunk: Buffer) => {
-        taskInvokes.push(...taskInvokesIn(chunk));
+      it("starts no session for a venv that is there", async () => {
+        const { bundle, worker, events, sent } = await leasedWith({ ready: async () => true });
+
+        const r = await worker.invoke({ ...invokeParams("t-hit"), deps: DEPS });
+
+        expect(r.ok).toBe(true);
+        expect(events).toEqual(["look", "dispatch"]);
+        expect(bundle.sandbox.create).toHaveBeenCalledTimes(1);
+        expect(sent[0]?.lockfileHash).toBe(LOCKFILE_HASH);
       });
 
-      const w = await ContainerSkillWorker.create({
-        workerId: "w-deps-fail",
-        sandbox: bundle.sandbox,
-        image: "cogmo-skills:test",
-        expiresAt: new Date(Date.now() + 60_000),
-      });
-      w.tryAcquire();
-      const dispatch = sendingGate();
-      const r = await w.invoke({
-        ...invokeParams("t-fail"),
-        dispatch,
-        deps: {
-          lockfileHash: LOCKFILE_HASH,
-          lockfileContents: "httpx==0.27.0\n",
-        },
+      it("installs when it cannot look for the venv", async () => {
+        const { worker, events } = await leasedWith({
+          ready: () => Promise.reject(new Error("exec failed")),
+        });
+
+        expect((await worker.invoke({ ...invokeParams("t-look"), deps: DEPS })).ok).toBe(true);
+        expect(events).toEqual(["look", "install", "installer deleted", "dispatch"]);
       });
 
-      assert(!r.ok);
-      expect(r.errorKind).toBe("dependency_unavailable");
-      expect(r.error).toMatch(/skill_venv_populate_failed/);
-      expect(r.error).toMatch(/hash mismatch/);
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(r.workerReusable).toBe(false);
-      expect(w.state).toBe("dead");
-      expect(taskInvokes).toHaveLength(0);
+      it("a failed install sends no task and leaves the worker for the next", async () => {
+        const { worker, events } = await leasedWith({
+          ready: async () => false,
+          install: { stderr: "error: hash mismatch on httpx-0.27.0\n", exitCode: 1 },
+        });
+        const dispatch = sendingGate();
+
+        const r = await worker.invoke({ ...invokeParams("t-fail"), dispatch, deps: DEPS });
+
+        expect(r).toEqual({
+          ok: false,
+          errorKind: "dependency_unavailable",
+          error: "skill_venv_populate_failed: error: hash mismatch on httpx-0.27.0",
+          workerReusable: true,
+        });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(events).toEqual(["look", "install", "installer deleted"]);
+        expect(worker.taskCount).toBe(0);
+        worker.release()._unsafeUnwrap();
+        expect(worker.state).toBe("idle");
+        worker.tryAcquire()._unsafeUnwrap();
+        expect((await worker.invoke(invokeParams("t-next"))).ok).toBe(true);
+      });
+
+      it("stops an install its worker dies under, and fails the task as a value", async () => {
+        const { bundle, worker, events, installs } = await leasedWith({
+          ready: async () => false,
+          install: { hang: true },
+        });
+        const dispatch = sendingGate();
+
+        const pending = worker.invoke({ ...invokeParams("t-death"), dispatch, deps: DEPS });
+        await vi.waitFor(() => expect(installs[0]?.stdin).toBe(DEPS.lockfileContents));
+        bundle.stdout.end();
+
+        expect(await pending).toEqual({
+          ok: false,
+          errorKind: "runtime_unavailable",
+          error: "dispatcher_error: worker is dead: worker closed its output",
+          workerReusable: false,
+        });
+        expect(events).toEqual(["look", "install", "installer deleted"]);
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+
+      it("installs nothing without a volume to install on", async () => {
+        const bundle = buildFakeSandbox();
+        const worker = await ContainerSkillWorker.create({
+          workerId: "w-no-volume",
+          sandbox: bundle.sandbox,
+          image: "cogmo-skills:test",
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+        worker.tryAcquire()._unsafeUnwrap();
+        vi.mocked(bundle.session.exec).mockRejectedValue(new Error("no such directory"));
+
+        expect(await worker.invoke({ ...invokeParams("t-none"), deps: DEPS })).toEqual({
+          ok: false,
+          errorKind: "dependency_unavailable",
+          error: "skill_venv_transport_failed: the worker mounts no venv volume",
+          workerReusable: true,
+        });
+        expect(bundle.sandbox.create).toHaveBeenCalledTimes(1);
+      });
     });
 
     it("fails a task on a worker that died after its lease as a value, populating nothing", async () => {
@@ -801,44 +835,8 @@ describe("ContainerSkillWorker", () => {
         error: "dispatcher_error: worker is dead: worker closed its output",
         workerReusable: false,
       });
-      // Only the supervisor was ever started: no populate ran.
+      // Only the supervisor was ever started, and no populate session.
       expect(bundle.session.execStreaming).toHaveBeenCalledTimes(1);
-    });
-
-    it("fails the task as a value when the supervisor dies during its venv populate", async () => {
-      const bundle = buildFakeSandbox();
-      vi.mocked(bundle.session.execStreaming).mockImplementation(async (cmd) => {
-        if (cmd.includes("populate")) {
-          // The supervisor dies while uv pip sync runs.
-          bundle.stdout.end();
-          return fakeExecHandle({
-            stdin: new PassThrough(),
-            exited: new Promise((resolve) => setImmediate(() => resolve(ok({ exitCode: 0 })))),
-          });
-        }
-        bundle.stdout.write(`${SUPERVISOR_READY}\n`);
-        return fakeExecHandle({ stdin: bundle.stdin, stdout: bundle.stdout });
-      });
-      const w = await ContainerSkillWorker.create({
-        workerId: "w-venv-death",
-        sandbox: bundle.sandbox,
-        image: "cogmo-skills:test",
-        expiresAt: new Date(Date.now() + 60_000),
-      });
-      w.tryAcquire();
-
-      const r = await w.invoke({
-        ...invokeParams("t-venv-death"),
-        deps: { lockfileHash: LOCKFILE_HASH, lockfileContents: "httpx==0.27.0\n" },
-      });
-
-      expect(r).toEqual({
-        ok: false,
-        errorKind: "runtime_unavailable",
-        error: "dispatcher_error: worker is dead: worker closed its output",
-        workerReusable: false,
-      });
-      expect(w.state).toBe("dead");
     });
 
     it("returns only once the supervisor confirms the task's processes exited", async () => {

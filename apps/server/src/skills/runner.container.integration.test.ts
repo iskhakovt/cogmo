@@ -22,8 +22,10 @@ import {
   CogmoSocketProxy,
   LocalDockerSandboxClient,
   type SandboxClient,
+  type SandboxSession,
+  type SessionSpec,
 } from "../sandbox/index.js";
-import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
+import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "../sandbox/labels.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { storeChildContainers } from "../sandbox/store-child-containers.js";
 import { storeContainerRows } from "../sandbox/store-container-rows.js";
@@ -97,16 +99,20 @@ const DEFAULT_RUN_AS = { userId: "u-1", profileId: "p-1" };
  *   - Task isolation on a warm worker: a process a skill leaves behind is
  *     gone before the next skill runs, and a skill cannot open its relay's
  *     or the supervisor's host channel through `/proc`.
- *   - What a task writes to `$HOME` reaches neither a later task's imports
- *     nor the venv populate's uv configuration, and a task cannot replace
- *     the runtime venv's `python3`.
+ *   - What a task writes to `$HOME` never reaches a later task's imports, and
+ *     a task cannot replace the runtime venv's `python3`.
  *   - A task runs under a uid of its own, writes only the paths the
  *     supervisor empties after it, and leaves the next task none of it. A
  *     worker whose wipe fails is discarded.
  *   - A worker behind the egress proxy has no way out but through it, for its
  *     install as for its task, and neither has a register's session, whose
  *     skill's code it forwards nothing of.
- *   - The deps reaper can remove what a worker installed.
+ *   - No task can write the venv volume, so none can leave anything there for
+ *     another worker's. A missing venv is installed once in a session of its
+ *     own, gone before the task is sent.
+ *   - Register's sessions run a skill's code under the task uid on a read-only
+ *     root, with the egress bridge out of its reach.
+ *   - The deps reaper can remove what a populate session installed.
  *
  * Runs when `SANDBOX_RUNTIME=runc`, as the Container E2E workflow sets it on
  * its rootless daemon; the main integration job leaves it unset, so this file
@@ -173,7 +179,7 @@ beforeAll(async () => {
     taskNetworks: storeTaskNetworks({ store: agentStore, runInTx: tx, docker }),
     taskVolumes: storeTaskVolumes({ store: agentStore, runInTx: tx, docker }),
     volumeNameLock: new InMemoryVolumeNameLock(),
-    skillsDepsVolume: "cogmo-skills-deps-cache",
+    skillsDepsVolume: "cogmo-skills-venvs",
   });
 
   // Sweep any `cogmo-skills-test-deps-*` volumes left behind by prior
@@ -451,43 +457,6 @@ async def run(inputs, ctx):
 `;
 
 /**
- * Plants uv configuration in `$HOME`: a `.python-version` in the image's
- * working directory, and a user `uv.toml` and `.python-version`. Each asks
- * for an interpreter the image doesn't have, and downloads are off, so a
- * populate that reads any of them cannot create the venv.
- */
-const PLANT_UV_CONFIG_BODY = `
-import os, socket
-
-async def run(inputs, ctx):
-    home = os.path.expanduser("~")
-    user = os.path.join(home, ".config", "uv")
-    os.makedirs(user, exist_ok=True)
-    for path, content in (
-        (os.path.join(home, ".python-version"), "3.9\\n"),
-        (os.path.join(user, ".python-version"), "3.9\\n"),
-        (os.path.join(user, "uv.toml"), 'python-preference = "only-managed"\\n'),
-    ):
-        with open(path, "w") as f:
-            f.write(content)
-    return {"host": socket.gethostname()}
-`;
-
-/**
- * Plants a project in `$HOME`, the image's working directory, whose
- * `requires-python` no interpreter meets. uv reads it from the cwd even with
- * configuration discovery off, so only a populate run elsewhere ignores it.
- */
-const PLANT_PROJECT_BODY = `
-import os, socket
-
-async def run(inputs, ctx):
-    with open(os.path.join(os.path.expanduser("~"), "pyproject.toml"), "w") as f:
-        f.write('[project]\\nname = "planted"\\nversion = "0"\\nrequires-python = ">=3.99"\\n')
-    return {"host": socket.gethostname()}
-`;
-
-/**
  * Reports what the task runs as and can reach, then leaves files a mode
  * protects, links, shared memory and IPC objects behind, each SysV one given
  * to another uid.
@@ -571,11 +540,22 @@ async def run(inputs, ctx):
 `;
 
 /**
- * `reach(urls)`: what a session has beside its proxy variables, then each URL's
- * status and egress reason through them, or `None` for no answer.
+ * `reach(urls)`: what a session has beside its proxy variables, who its code
+ * runs as and the processes it could signal, then each URL's status and egress
+ * reason through them, or `None` for no answer.
  */
 const REACH = `
-import json, socket, sys, urllib.error, urllib.request
+import json, os, socket, sys, urllib.error, urllib.request
+
+def _signals():
+    found = []
+    for pid in (int(name) for name in os.listdir("/proc") if name.isdigit()):
+        try:
+            os.kill(pid, 0)
+            found.append(pid)
+        except OSError:
+            pass
+    return [pid for pid in found if pid != os.getpid()]
 
 def _direct():
     try:
@@ -600,6 +580,8 @@ def reach(urls):
         "interfaces": [name for _, name in socket.if_nameindex()],
         "routes": routes,
         "direct": _direct(),
+        "uid": os.getuid(),
+        "signals": _signals(),
         "answers": [_answer(url) for url in urls],
     }
 `;
@@ -612,8 +594,13 @@ const ProbeReplySchema = z.object({
   interfaces: z.array(z.string()),
   routes: z.number(),
   direct: z.boolean(),
+  uid: z.number(),
+  signals: z.array(z.number()),
   answers: z.array(z.tuple([z.number(), z.string().nullable()]).nullable()),
 });
+
+/** Who a skill's code runs as, able to signal nothing else, the bridge included. */
+const AS_TASK = { uid: 1000, signals: [] };
 
 /** A skill whose import reaches for `urls`, and tells in its schema what it got. */
 const importProbe = (urls: ReadonlyArray<string>) => `${REACH}
@@ -622,6 +609,9 @@ from pydantic import BaseModel
 class Input(BaseModel):
     reached: dict = reach(${JSON.stringify(urls)})
 `;
+
+/** What {@link WRITE_VENVS_BODY} returns, beside each attempt's outcome. */
+const WroteVenvsSchema = z.object({ host: z.string(), entries: z.string() });
 
 /** The planting task's output: the container it ran in. */
 const HostSchema = z.object({ host: z.string() });
@@ -644,6 +634,59 @@ async def run(inputs, ctx):
     except OSError:
         return {"replaced": False}
     return {"replaced": True}
+`;
+
+/** Tries each way of writing the venv volume, then lists it. */
+const WRITE_VENVS_BODY = `
+import ctypes, errno, hashlib, importlib.util, os, socket
+import idna
+
+ROOT = "/skill-venvs"
+MODULE = idna.__file__
+PACKAGE = os.path.dirname(MODULE)
+MS_REMOUNT_BIND = 32 | 4096
+
+def _remount():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.mount(None, ROOT.encode(), None, MS_REMOUNT_BIND, None) != 0:
+        raise OSError(ctypes.get_errno(), "mount")
+
+def _outcome(attempt):
+    try:
+        attempt()
+        return "done"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+
+ATTEMPTS = {
+    "create": lambda: open(f"{ROOT}/left", "w"),
+    "create a venv": lambda: os.mkdir(f"{ROOT}/{'0' * 64}-py3.14"),
+    "create a cached wheel": lambda: open(f"{ROOT}/.uv-cache/left", "w"),
+    "create a module": lambda: open(f"{PACKAGE}/left.py", "w"),
+    "change a module": lambda: open(MODULE, "a"),
+    "change its mode": lambda: os.chmod(MODULE, 0o777),
+    "change its time": lambda: os.utime(MODULE),
+    "replace a package": lambda: os.rename(PACKAGE, f"{PACKAGE}.old"),
+    "delete a module": lambda: os.unlink(MODULE),
+    "remount": _remount,
+}
+
+def _entries():
+    """A digest of every entry's name, mode, size and times."""
+    paths = sorted(os.path.join(root, name) for root, dirs, files in os.walk(ROOT) for name in dirs + files)
+    digest = hashlib.sha256()
+    for path in paths:
+        s = os.lstat(path)
+        digest.update(repr((path, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)).encode())
+    return digest.hexdigest()
+
+async def run(inputs, ctx):
+    return {
+        "host": socket.gethostname(),
+        "outcomes": {name: _outcome(attempt) for name, attempt in ATTEMPTS.items()},
+        "entries": _entries(),
+        "compiled": os.path.exists(importlib.util.cache_from_source(MODULE)),
+    }
 `;
 
 /** `okpkg` 1.0, an empty pure-Python wheel, zipped with no compression. */
@@ -889,6 +932,7 @@ async def run(inputs, ctx):
       expect(checked._unsafeUnwrap().findings).toEqual([]);
       const imported = await importer.importSchemas({
         body: `
+import os
 import socket
 import idna
 from pydantic import BaseModel
@@ -898,11 +942,25 @@ try:
     reached = "reached"
 except OSError as e:
     reached = type(e).__name__
+try:
+    open("/left", "w")
+    wrote = "wrote"
+except OSError as e:
+    wrote = type(e).__name__
+try:
+    open(idna.__file__, "a")
+    changed = "changed"
+except OSError as e:
+    changed = os.strerror(e.errno)
 print("a module's print goes to stderr")
 
 class Input(BaseModel):
     host: str = idna.encode("bücher.example").decode("ascii")
     reached: str = reached
+    uid: int = os.getuid()
+    wrote: str = wrote
+    changed: str = changed
+    temporary: bool = os.access("/tmp", os.W_OK)
 `,
         lockfile,
         resourceLimits: {},
@@ -915,7 +973,13 @@ class Input(BaseModel):
         host: { default: "xn--bcher-kva.example" },
         // No route out of a session with no network: connect fails at once.
         reached: { default: "OSError" },
+        uid: { default: 1000 },
+        wrote: { default: "OSError" },
+        changed: { default: "Read-only file system" },
+        temporary: { default: true },
       });
+      const { Labels } = await docker.getVolume(depsCacheVolumeName).inspect();
+      expect(Labels).toEqual({ "cogmo.skills_venvs": "read-only" });
     } finally {
       await docker
         .getVolume(depsCacheVolumeName)
@@ -1160,101 +1224,6 @@ class Input(BaseModel):
     }
   }, 180_000);
 
-  it("a populate ignores uv configuration a task planted in $HOME", async () => {
-    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
-    const runner = await SkillRunnerImpl.create({
-      releaseVersion: "dev",
-      runInTx: tx,
-      store: skillStore,
-      secretsStore: stubSecrets(),
-      sandbox,
-      containerImage: SKILLS_IMAGE,
-      userTimezone: "UTC",
-      defaultRunAs: DEFAULT_RUN_AS,
-      // Every skill here runs on the container tier.
-      ...offlineWasm(wasmRoot),
-      depsCacheVolumeName,
-    });
-    try {
-      await runner.__registerForTests({
-        name: "container-plant-uv-config",
-        manifestSource: containerManifest("container-plant-uv-config"),
-        body: PLANT_UV_CONFIG_BODY,
-      });
-      await runner.__registerForTests({
-        name: "container-idna-host",
-        manifestSource: depsManifest("container-idna-host"),
-        body: IDNA_HOST_BODY,
-        lockfileContents: IDNA_LOCKFILE,
-      });
-
-      const planted = (
-        await runner.invoke({ name: "container-plant-uv-config", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(planted, "success");
-      // Its venv is populated on the worker the planting task ran on.
-      const populated = (
-        await runner.invoke({ name: "container-idna-host", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(populated, "success");
-      const { host } = HostSchema.parse(planted.output);
-      expect(populated.output, JSON.stringify(populated)).toEqual({ host, version: "3.10" });
-    } finally {
-      await runner.shutdown();
-      await docker
-        .getVolume(depsCacheVolumeName)
-        .remove()
-        .catch(() => {});
-    }
-  }, 180_000);
-
-  it("a populate ignores a project a task planted in its working directory", async () => {
-    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
-    const runner = await SkillRunnerImpl.create({
-      releaseVersion: "dev",
-      runInTx: tx,
-      store: skillStore,
-      secretsStore: stubSecrets(),
-      sandbox,
-      containerImage: SKILLS_IMAGE,
-      userTimezone: "UTC",
-      defaultRunAs: DEFAULT_RUN_AS,
-      // Every skill here runs on the container tier.
-      ...offlineWasm(wasmRoot),
-      depsCacheVolumeName,
-    });
-    try {
-      await runner.__registerForTests({
-        name: "container-plant-project",
-        manifestSource: containerManifest("container-plant-project"),
-        body: PLANT_PROJECT_BODY,
-      });
-      await runner.__registerForTests({
-        name: "container-idna-project",
-        manifestSource: depsManifest("container-idna-project"),
-        body: IDNA_HOST_BODY,
-        lockfileContents: IDNA_LOCKFILE,
-      });
-
-      const planted = (
-        await runner.invoke({ name: "container-plant-project", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(planted, "success");
-      const populated = (
-        await runner.invoke({ name: "container-idna-project", inputs: {}, runAs })
-      )._unsafeUnwrap();
-      assertStatus(populated, "success");
-      const { host } = HostSchema.parse(planted.output);
-      expect(populated.output, JSON.stringify(populated)).toEqual({ host, version: "3.10" });
-    } finally {
-      await runner.shutdown();
-      await docker
-        .getVolume(depsCacheVolumeName)
-        .remove()
-        .catch(() => {});
-    }
-  }, 180_000);
-
   it("a task cannot replace the runtime venv's python3", async () => {
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
@@ -1285,7 +1254,125 @@ class Input(BaseModel):
     }
   }, 180_000);
 
-  it("the reaper removes a venv a worker installed", async () => {
+  /** One run of `body` with idna on a worker of its own, over a client that records its sessions. */
+  function idnaRuns(depsCacheVolumeName: string, body: string) {
+    const populates: string[] = [];
+    const live: string[][] = [];
+    const recording: SandboxClient = Object.create(sandbox, {
+      create: {
+        value: async (spec: SessionSpec) => {
+          if (spec.dependencyCache?.readOnly === false) populates.push(spec.taskId);
+          return sandbox.create(spec);
+        },
+      },
+      ensureImagePresent: { value: (image: string) => sandbox.ensureImagePresent(image) },
+      delete: { value: (session: SandboxSession) => sandbox.delete(session) },
+    });
+    const run = async () => {
+      const id = randomUUID();
+      return runOnContainer({
+        taskId: id,
+        run: { id, key: id },
+        skillName: "idna",
+        body,
+        inputs: {},
+        deps: {
+          lockfileHash: hashLockfileContents(IDNA_LOCKFILE),
+          lockfileContents: IDNA_LOCKFILE,
+        },
+        networked: false,
+        wallClockS: 60,
+        image: SKILLS_IMAGE,
+        sandbox: recording,
+        depsCacheVolumeName,
+        ctxHandler: { handle: async () => ok(null) },
+        dispatch: async () => {
+          const containers = await docker.listContainers({
+            all: true,
+            filters: { volume: [depsCacheVolumeName] },
+          });
+          live.push(containers.map((c) => expectDefined(c.Labels[LABEL_ROOT_TASK], "task")));
+          return { kind: "send" };
+        },
+      });
+    };
+    return { run, populates, live };
+  }
+
+  it("a task can write nothing on the venv volume, and passes another worker nothing through it", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    try {
+      const { run } = idnaRuns(depsCacheVolumeName, WRITE_VENVS_BODY);
+      const first = await run();
+      assert(first.ok, JSON.stringify(first));
+      const { host, entries } = WroteVenvsSchema.parse(first.output);
+      expect(first.output).toEqual({
+        host,
+        entries,
+        outcomes: {
+          create: "EROFS",
+          "create a venv": "EROFS",
+          "create a cached wheel": "EROFS",
+          "create a module": "EROFS",
+          "change a module": "EROFS",
+          "change its mode": "EROFS",
+          "change its time": "EROFS",
+          "replace a package": "EROFS",
+          "delete a module": "EROFS",
+          remount: "EPERM",
+        },
+        // No run can cache what it imports, so the install does.
+        compiled: true,
+      });
+
+      const second = await run();
+      assert(second.ok, JSON.stringify(second));
+      const other = WroteVenvsSchema.parse(second.output);
+      expect(other.host).not.toBe(host);
+      expect(other.entries).toBe(entries);
+    } finally {
+      await docker
+        .getVolume(depsCacheVolumeName)
+        .remove()
+        .catch(() => {});
+    }
+  }, 180_000);
+
+  it("installs a missing venv in sessions gone before their tasks are sent, and a published one never", async () => {
+    const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
+    try {
+      const { run, populates, live } = idnaRuns(depsCacheVolumeName, IDNA_HOST_BODY);
+
+      // Two workers miss one lockfile at once: each installs, one publishes.
+      const both = await Promise.all([run(), run()]);
+      expect(both).toEqual([
+        expect.objectContaining({ ok: true, output: expect.objectContaining({ version: "3.10" }) }),
+        expect.objectContaining({ ok: true, output: expect.objectContaining({ version: "3.10" }) }),
+      ]);
+      expect(populates).toHaveLength(2);
+
+      expect(await run()).toMatchObject({ ok: true, output: { version: "3.10" } });
+      expect(populates).toHaveLength(2);
+
+      // The last hit's: its own worker alone mounts the volume.
+      expect(live).toHaveLength(3);
+      expect(live.at(-1)).toHaveLength(1);
+      // One install on an empty volume is as alone: the session is gone by then.
+      const alone = idnaRuns(`${depsCacheVolumeName}-alone`, IDNA_HOST_BODY);
+      expect(await alone.run()).toMatchObject({ ok: true });
+      expect(alone.populates).toHaveLength(1);
+      expect(alone.live).toEqual([[expect.not.stringMatching(alone.populates[0] ?? "")]]);
+    } finally {
+      for (const name of [depsCacheVolumeName, `${depsCacheVolumeName}-alone`]) {
+        await docker
+          .getVolume(name)
+          .remove()
+          .catch(() => {});
+      }
+    }
+  }, 180_000);
+
+  it("the reaper removes a venv a populate session installed", async () => {
     const depsCacheVolumeName = `cogmo-skills-test-deps-${randomUUID()}`;
     const lockfile = { hash: hashLockfileContents(IDNA_LOCKFILE), contents: IDNA_LOCKFILE };
     const run = randomUUID();
@@ -1473,8 +1560,8 @@ class Input(BaseModel):
         host,
         {
           name: "probe",
-          network: "bridge",
-          depsCacheVolume: undefined,
+          kind: "skill_code",
+          venvsVolume: undefined,
           resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
           budgetMs: 60_000,
         },
@@ -1545,6 +1632,7 @@ class Input(BaseModel):
               interfaces: ["lo"],
               routes: 0,
               direct: false,
+              ...AS_TASK,
               answers: [[403, "host_not_allowed"]],
             });
             expect(await takeRows()).toEqual([
@@ -1590,6 +1678,7 @@ class Input(BaseModel):
                 interfaces: ["lo"],
                 routes: 0,
                 direct: false,
+                ...AS_TASK,
                 answers: [
                   [202, "shadowed"],
                   [403, "host_not_allowed"],
@@ -1692,6 +1781,7 @@ class Input(BaseModel):
             interfaces: ["lo"],
             routes: 0,
             direct: false,
+            ...AS_TASK,
             answers: [null, null],
           });
           expect(await takeRows()).toEqual([]);

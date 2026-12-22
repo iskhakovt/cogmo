@@ -785,7 +785,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
       signal,
     });
     await new Promise((r) => setImmediate(r));
@@ -807,7 +807,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -819,7 +819,7 @@ describe("ensureVenvPopulated", () => {
     // Lockfile body was written to stdin.
     expect(exec.stdinSink.read()?.toString("utf-8")).toBe("httpx==0.27.0 --hash=sha256:0\n");
 
-    // Argv shape: `sh -c <SCRIPT> populate <hash> <workerId>`. The
+    // Argv shape: `sh -c <SCRIPT> populate <hash> <sessionId>`. The
     // script's POPULATE_SCRIPT body is the third argv; we don't pin
     // its full contents here (lives in the module), but the
     // positional args matter for the populate behaviour.
@@ -831,7 +831,7 @@ describe("ensureVenvPopulated", () => {
     expect(argv[1]).toBe("-c");
     expect(argv[3]).toBe("populate");
     expect(argv[4]).toBe("abc123");
-    expect(argv[5]).toBe("worker-1");
+    expect(argv[5]).toBe("session-1");
     expect(call[1]?.attachStdin).toBe(true);
   });
 
@@ -849,7 +849,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
     await new Promise((r) => setImmediate(r));
     exec.waitResolve(0);
@@ -874,7 +874,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
     await new Promise((r) => setImmediate(r));
     exec.waitResolve(0);
@@ -893,7 +893,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -939,7 +939,7 @@ describe("ensureVenvPopulated", () => {
         session,
         lockfileHash: "abc123",
         lockfileContents: "httpx==0.27.0\n",
-        workerId: "worker-1",
+        sessionId: "session-1",
         egress: { proxyEnv: {}, mask: egressMask(credential) },
       });
 
@@ -958,7 +958,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -983,7 +983,7 @@ describe("ensureVenvPopulated", () => {
         session,
         lockfileHash: "abc123",
         lockfileContents: "httpx==0.27.0\n",
-        workerId: "worker-1",
+        sessionId: "session-1",
       });
 
       await new Promise((r) => setImmediate(r));
@@ -1014,7 +1014,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -1036,7 +1036,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     expect(result.isErr()).toBe(true);
@@ -1059,7 +1059,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     expect(result.isErr()).toBe(true);
@@ -1083,7 +1083,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     };
     const r1 = await ensureVenvPopulated(opts);
     const r2 = await ensureVenvPopulated(opts);

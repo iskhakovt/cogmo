@@ -67,6 +67,8 @@ let taskDaemon: FakeDockerDaemon;
 /** The daemon serve's proxy forwards to, which `SANDBOX_HOST_DOCKER_SOCKET` names. */
 let proxyDaemonMode: DaemonMode = "rootless";
 let proxyDaemon: FakeDockerDaemon;
+/** Whether the daemons hold a volume of the venv volume's name, without Cogmo's label. */
+let venvsVolumeExists = false;
 let scratch: string;
 let db: Database;
 let tx: Transactor;
@@ -98,6 +100,10 @@ function daemonApi(mode: () => DaemonMode) {
         })
         .with({ malformed: P._ }, ({ malformed }) => info(malformed))
         .exhaustive();
+      return;
+    }
+    if (req.method === "GET" && path === "/volumes/cogmo-skills-venvs" && venvsVolumeExists) {
+      respondJson(res, 200, { Name: "cogmo-skills-venvs", Labels: null });
       return;
     }
     if (req.method === "GET" && path === "/containers/json") {
@@ -461,6 +467,25 @@ describe("bootstrapSandbox", () => {
       ).toEqual(["/info"]);
     } finally {
       await tcpDaemon.close();
+    }
+  });
+
+  it("boots over a venv volume it did not create, warning once and naming it", async () => {
+    overrideEnv(localDockerEnv());
+    venvsVolumeExists = true;
+    const lines = captureLogLines("warn");
+    try {
+      const deps = await bootstrapSandbox(serveCore(await serveProcess()));
+
+      expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
+      expect(lines().filter((line) => "volume" in line)).toEqual([
+        expect.objectContaining({
+          volume: "cogmo-skills-venvs",
+          msg: expect.stringContaining("COGMO_SKILLS_DEPS_VOLUME"),
+        }),
+      ]);
+    } finally {
+      venvsVolumeExists = false;
     }
   });
 

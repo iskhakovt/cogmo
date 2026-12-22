@@ -11,6 +11,7 @@ import { isUuid } from "../../util/uuid.js";
 import { DEFAULT_DEPENDENCY_SESSION_LIMITS } from "../deps.js";
 import { RUNTIME_PYTHON } from "../protocol.js";
 import { makeSandboxCpythonChecks } from "./check-session.js";
+import { asTaskUser } from "./task-isolation.js";
 
 const VOLUME = "cogmo-skills-venvs";
 const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\n" };
@@ -25,8 +26,8 @@ const FINDINGS_REPLY = `${JSON.stringify({
   testRunner: true,
 })}\n`;
 /** The runtime interpreter, which `deps.test.ts` pins against the skills image. */
-const CHECK_RUNNER = [RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.check"];
-/** The populate script's command: `sh -c <script> populate <hash> <worker id>`. */
+const CHECK_RUNNER = asTaskUser([RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.check"]);
+/** The populate script's command: `sh -c <script> populate <hash> <session id>`. */
 const POPULATE = ["sh", "-c"];
 
 function checks(h: SessionHarness, depsCacheVolumeName: string | undefined) {
@@ -76,7 +77,7 @@ describe("makeSandboxCpythonChecks", () => {
       image: "cogmo-skills:test",
       resourceLimits: DEFAULT_DEPENDENCY_SESSION_LIMITS,
     });
-    expect(spec).not.toHaveProperty("depsCacheVolume");
+    expect(spec).not.toHaveProperty("dependencyCache");
     expect(isUuid(expectDefined(spec, "spec").taskId)).toBe(true);
     // The tools' 120 s, and the 60 s margin before the reaper may take it.
     const [expiry] = expiries(h, before);
@@ -183,10 +184,9 @@ describe("makeSandboxCpythonChecks", () => {
     });
 
     expect(checked.isOk()).toBe(true);
-    const volume = { volumeName: VOLUME };
-    expect(h.specs.map((s) => [s.network, s.depsCacheVolume, s.resourceLimits])).toEqual([
-      ["bridge", volume, DEFAULT_DEPENDENCY_SESSION_LIMITS],
-      ["none", volume, DEFAULT_DEPENDENCY_SESSION_LIMITS],
+    expect(h.specs.map((s) => [s.network, s.dependencyCache, s.resourceLimits])).toEqual([
+      ["bridge", { volume: VOLUME, readOnly: false }, DEFAULT_DEPENDENCY_SESSION_LIMITS],
+      ["none", { volume: VOLUME, readOnly: true }, DEFAULT_DEPENDENCY_SESSION_LIMITS],
     ]);
     // The install's 180 s, then the tools' 120 s, each with the margin.
     const [install, check] = expiries(h, before);
@@ -206,9 +206,8 @@ describe("makeSandboxCpythonChecks", () => {
     expect(h.deleted).toBe(2);
   });
 
-  it("populates the venv in the check session itself, with network, where no volume is shared", async () => {
-    const h = sessionHarness({ exitCode: 0 }, { stdout: FINDINGS_REPLY, exitCode: 0 });
-    const before = Date.now();
+  it("cannot check a lockfile with no shared volume to install it on, creating no session", async () => {
+    const h = sessionHarness();
 
     const checked = await checks(h, undefined).check({
       body: BODY,
@@ -218,16 +217,11 @@ describe("makeSandboxCpythonChecks", () => {
       signal: undefined,
     });
 
-    expect(checked.isOk()).toBe(true);
-    expect(h.specs).toHaveLength(1);
-    expect(h.specs[0]).toMatchObject({ network: "bridge" });
-    expect(h.specs[0]).not.toHaveProperty("depsCacheVolume");
-    // The tools' 120 s plus the install's 180 s, and the margin.
-    const [expiry] = expiries(h, before);
-    expect(expiry).toBeGreaterThanOrEqual(360_000);
-    expect(expiry).toBeLessThan(361_000);
-    expect(h.execs.map((e) => e.cmd.slice(0, 2))).toEqual([POPULATE, CHECK_RUNNER.slice(0, 2)]);
-    expect(h.deleted).toBe(1);
+    expect(checked._unsafeUnwrapErr()).toEqual({
+      kind: "unavailable",
+      detail: "a skill's dependencies need the shared venv volume",
+    });
+    expect(h.specs).toEqual([]);
   });
 
   it.each([
@@ -280,24 +274,6 @@ describe("makeSandboxCpythonChecks", () => {
       detail: `the skill's dependencies did not install: ${stderr}`,
     });
     expect(h.specs).toHaveLength(1);
-  });
-
-  it("splits a check session's own populate the same way, running no tool after it", async () => {
-    const stderr =
-      "error: Failed to download `idna==3.10`\n  cause: Hash mismatch for `idna==3.10`";
-    const h = sessionHarness({ stderr, exitCode: 1 });
-
-    const checked = await checks(h, undefined).check({
-      body: BODY,
-      testBody: null,
-      dependencies: ["idna==3.10"],
-      lockfile: LOCKFILE,
-      signal: undefined,
-    });
-
-    expect(checked._unsafeUnwrapErr()).toEqual({ kind: "lockfile_invalid", detail: stderr });
-    expect(h.execs).toHaveLength(1);
-    expect(h.deleted).toBe(1);
   });
 
   it("reads an install whose exec fails in transport as a check that could not run", async () => {
@@ -410,7 +386,7 @@ describe("makeSandboxCpythonChecks", () => {
 
     expect(checked._unsafeUnwrapErr()).toEqual({
       kind: "unavailable",
-      detail: "install session did not start: register deadline",
+      detail: "the install did not finish: install session did not start: register deadline",
     });
     expect(h.specs).toEqual([]);
   });
@@ -446,21 +422,9 @@ describe("makeSandboxCpythonChecks", () => {
         BRIDGE,
         expect.arrayContaining(POPULATE),
         BRIDGE,
-        CHECK_RUNNER,
+        CHECK_RUNNER.slice(0, 4),
       ]);
       expect(h.envs).toEqual([undefined, PROXIED_UV, undefined, undefined]);
-    });
-
-    it("gives the tools of a session that installs too no credential", async () => {
-      const h = sessionHarness(
-        BRIDGE_LISTENS,
-        { exitCode: 0 },
-        { stdout: FINDINGS_REPLY, exitCode: 0 },
-      );
-
-      expect((await proxied(h, undefined)).isOk()).toBe(true);
-      expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
-      expect(h.envs).toEqual([undefined, PROXIED_UV, undefined]);
     });
 
     it("masks the credential in what a failed install wrote", async () => {

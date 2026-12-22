@@ -305,7 +305,7 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     {
       kind: "skills worker",
       spec: {
-        depsCacheVolume: { volumeName: "cogmo-skills-deps-cache" },
+        dependencyCache: { volume: "cogmo-skills-venvs", readOnly: true },
         network: "bridge",
         dockerSocket: false,
       },
@@ -470,36 +470,46 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     expect(create0.HostConfig?.StorageOpt).toBeUndefined();
   });
 
-  it("mounts depsCacheVolume at /skill-venvs when set", async () => {
-    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
-    const { docker, calls } = fakeDocker({ dockerId: "docker-vol" });
-    const { proxy } = fakeProxy();
-    const sandbox = await LocalDockerSandboxClient.create({
-      volumeNameLock: new InMemoryVolumeNameLock(),
-      docker,
-      store,
-      runInTx: tx,
-      instanceId: inst.id,
-      proxy,
-    });
-    await sandbox.create({
-      taskId: "019d0000-0000-7000-8000-0000000000d2",
-      image: "alpine",
-      resourceLimits: RESOURCE_LIMITS,
-      expiresAt: new Date(Date.now() + 60_000),
-      network: "bridge",
-      dockerSocket: false,
-      depsCacheVolume: { volumeName: "cogmo-skills-deps-cache" },
-    });
-    const withVolume = expectDefined(calls.create[0], "first create call");
-    expect(withVolume.HostConfig?.Mounts).toEqual(
-      expect.arrayContaining([
-        { Type: "volume", Source: "cogmo-skills-deps-cache", Target: "/skill-venvs" },
-      ]),
-    );
-  });
+  it.each([true, false])(
+    "mounts dependencyCache at /skill-venvs, read-only %s, labelling a volume it creates",
+    async (readOnly) => {
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+      const { docker, calls } = fakeDocker({ dockerId: "docker-vol" });
+      const { proxy } = fakeProxy();
+      const sandbox = await LocalDockerSandboxClient.create({
+        volumeNameLock: new InMemoryVolumeNameLock(),
+        docker,
+        store,
+        runInTx: tx,
+        instanceId: inst.id,
+        proxy,
+      });
+      await sandbox.create({
+        taskId: "019d0000-0000-7000-8000-0000000000d2",
+        image: "alpine",
+        resourceLimits: RESOURCE_LIMITS,
+        expiresAt: new Date(Date.now() + 60_000),
+        network: "bridge",
+        dockerSocket: false,
+        dependencyCache: { volume: "cogmo-skills-venvs", readOnly },
+      });
+      const withVolume = expectDefined(calls.create[0], "first create call");
+      expect(withVolume.HostConfig?.Mounts).toEqual([
+        expect.objectContaining({
+          Type: "volume",
+          Source: "cogmo-skills-venvs",
+          Target: "/skill-venvs",
+          ReadOnly: readOnly,
+          // No lineage label, which would have the reaper remove the volume.
+          VolumeOptions: expect.objectContaining({
+            Labels: { "cogmo.skills_venvs": "read-only" },
+          }),
+        }),
+      ]);
+    },
+  );
 
-  it("omits the /skill-venvs mount when depsCacheVolume is absent", async () => {
+  it("omits the /skill-venvs mount when dependencyCache is absent", async () => {
     const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
     const { docker, calls } = fakeDocker({ dockerId: "docker-novol" });
     const { proxy } = fakeProxy();

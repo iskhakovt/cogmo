@@ -50,6 +50,7 @@ import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./sto
 import { skillDeploys, skillRegisterSessions, skills } from "./store/schema.js";
 import type { SkillInputs } from "./types.js";
 import type { ContainerSchemaImporter } from "./worker-container/schema-import.js";
+import { asTaskUser } from "./worker-container/task-isolation.js";
 import type { WasmPackagesError, WasmSchemaImporter } from "./worker-wasm/wasm.js";
 
 const execFileP = promisify(execFile);
@@ -4245,7 +4246,7 @@ async def run(inputs, ctx):
       expect(await testsRecord(result.deployId)).toEqual({ kind: "passed", count: 2 });
       expect(h.specs.map((spec) => spec.network)).toEqual(["none", "none", "none"]);
       const exec = expectDefined(h.execs[2], "the test session's exec");
-      expect(exec.cmd).toEqual(TEST_RUNNER);
+      expect(exec.cmd).toEqual(asTaskUser(TEST_RUNNER));
       expect(JSON.parse(exec.stdin)).toEqual({
         files: { "SKILL.md": CONTAINER, "skill.py": ECHO_BODY, "test_skill.py": TESTS },
         lockfileHash: null,

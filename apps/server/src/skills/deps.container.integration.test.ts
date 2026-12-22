@@ -102,7 +102,7 @@ describe.skipIf(!RUNS)("the skills image's uv", () => {
       session,
       lockfileHash: hashLockfileContents(lockfile),
       lockfileContents: lockfile,
-      workerId: "pin",
+      sessionId: "pin",
     });
     const failure = populated._unsafeUnwrapErr();
     expect(failure.kind).toBe("populate_failed");
