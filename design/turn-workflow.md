@@ -683,7 +683,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 | A native cancel while paused | `failed` (`cancelled`) | The cancel exit's Fail, from `paused` |
 | `routeWake` committed `notify_paused`, result lost | Rows deferred | The retry appends nothing new and returns `notify_paused` again. Residual: a `notifyPaused` attempt that sent and then died sends the notice twice |
 | A window wake while paused | Rows deferred | One pause notice per `user`-triggered window; the exit owes the settlement wake |
-| A paused turn in a web tab | The tab's own running state | It shows "running…" until the turn ends or resumes, with no pause notice: `notifyConversation` skips the web adapter |
+| A paused turn in a web tab | The tab's turn still running | No pause notice: `notifyConversation` skips the web adapter. The running state clears when the turn ends, and a tool card left without a result shows "running…" meanwhile |
 | A paused turn on Telegram | The stream key open, its handles quiet | No typing indicator until the resumed turn streams ([Pauses](#pauses)). After a restart no handle is left, and the resumed activity opens one |
 | A late attempt of the generation before the pause pushes after it | The stream key open, its handles quiet | Its lease is below the pause's, so the handles stay quiet; the resumed lease takes its text back |
 | A terminal kind, the ceiling | `failed`, cooldown armed, lapse wake owed | One transaction |
