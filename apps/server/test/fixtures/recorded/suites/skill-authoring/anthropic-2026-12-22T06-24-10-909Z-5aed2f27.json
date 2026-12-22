@@ -12,40 +12,40 @@
           {
             "name": "btc-spot",
             "arguments": "{}",
-            "id": "toolu_019MbCA1nsnRbhKnYgsEknWw"
+            "id": "toolu_01VfgLFJDYz43WcHFqx28mvV"
           }
         ],
         "usage": {
           "input_tokens": 2,
-          "cache_creation_input_tokens": 14821,
+          "cache_creation_input_tokens": 14747,
           "cache_read_input_tokens": 0,
           "cache_creation": {
             "ephemeral_5m_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 14821
+            "ephemeral_1h_input_tokens": 14747
           },
-          "output_tokens": 196
+          "output_tokens": 123
         }
       },
       "recordedTimings": {
-        "ttftMs": 644,
+        "ttftMs": 596,
         "interChunkDelaysMs": [
-          1,
-          1769,
+          0,
+          1022,
           0,
           0,
           0,
           0,
           0,
-          100,
+          49,
           2,
           0
         ],
-        "totalDurationMs": 2516
+        "totalDurationMs": 1669
       },
       "metadata": {
-        "systemHash": "20886bcb",
-        "toolsHash": "30bce4ef",
-        "requestHash": "ba2801a4abf61efe"
+        "systemHash": "e3a0c9e4",
+        "toolsHash": "46deb234",
+        "requestHash": "a5349d82427419c2"
       }
     }
   ]

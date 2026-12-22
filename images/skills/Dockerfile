@@ -30,7 +30,7 @@ ARG UV_VERSION
 ARG UV_DIGEST
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_DIGEST} AS uv
 
-FROM mirror.gcr.io/library/python:3.14.10-slim@sha256:af8a5aa14780025dbfbcfbc81bd8a91ebd87711dd5b0f48ed71090949dd7cb1d AS builder
+FROM mirror.gcr.io/library/python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS builder
 
 COPY --from=uv /uv /uvx /bin/
 
@@ -95,7 +95,7 @@ RUN install -d /opt/cogmo-skills/toolchain \
  && cp -a /src/cogmo_ctx /opt/cogmo-skills/toolchain/.cogmo/cogmo_ctx \
  && find /opt/cogmo-skills/toolchain \( -name __pycache__ -o -name '*.py[co]' \) -prune -exec rm -rf {} +
 
-FROM mirror.gcr.io/library/python:3.14.10-slim@sha256:af8a5aa14780025dbfbcfbc81bd8a91ebd87711dd5b0f48ed71090949dd7cb1d
+FROM mirror.gcr.io/library/python:3.14.11-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
 ENV PYTHONUNBUFFERED=1
 

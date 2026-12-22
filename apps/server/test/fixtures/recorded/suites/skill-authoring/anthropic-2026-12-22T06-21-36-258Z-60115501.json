@@ -12,45 +12,45 @@
           {
             "name": "memory_recall",
             "arguments": "{\"query\": \"user name, role, timezone, communication preferences\"}",
-            "id": "toolu_01QFJdtc6eudDkHp7ccA4Xnt"
+            "id": "toolu_01Y1342qk4Uo5ArBehznGj2e"
           }
         ],
         "usage": {
           "input_tokens": 2,
-          "cache_creation_input_tokens": 13672,
-          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 314,
+          "cache_read_input_tokens": 13360,
           "cache_creation": {
             "ephemeral_5m_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 13672
+            "ephemeral_1h_input_tokens": 314
           },
-          "output_tokens": 231
+          "output_tokens": 336
         }
       },
       "recordedTimings": {
-        "ttftMs": 694,
+        "ttftMs": 564,
         "interChunkDelaysMs": [
           0,
-          2117,
+          2905,
+          0,
+          0,
+          0,
+          0,
+          1,
+          321,
           0,
           0,
           0,
           0,
           0,
-          356,
           0,
           0,
           0,
           0,
           0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
+          1,
           0
         ],
-        "totalDurationMs": 3167
+        "totalDurationMs": 3792
       },
       "metadata": {
         "systemHash": "115b955b",
