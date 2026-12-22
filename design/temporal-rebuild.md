@@ -87,7 +87,7 @@ Steps 1, 2, 5, 6, 7 and 9 record owed events, which the relay publishes after `d
 
 **The fence.** The bootstrap lock is lost with its connection, and another boot can then finish and start serving while this one runs on. So each transaction a step writes in first reads its handover row `FOR SHARE` and stops the boot unless it is still `rearming`. The move to `done` needs that row, so it waits for a step's transaction in flight; a transaction whose snapshot predates it raises `40001`, retries, and reads `done`. An effect outside any transaction, a dispatcher call or one step of a task's sandbox teardown (a kill, a container, network or volume removal, the askpass release), reads the row just before. Residual: the one effect already past its check when the row moves. It sends one item twice, under its fixed id, or takes one object, or the askpass dir, of a task the other boot is running, which can fail its run.
 
-**Repeats.** A boot that runs the steps again finds no held turn; records the same owed ids, still pending; and lands on the same workflow ids. A gate moves once more, as after repeated `cogmo pipeline resume`: an earlier waiter stops at its next check, and a timeout it still sends when that check fails is refused as another waiter's. An event already recorded is left as it is, whatever its payload. One found `refused` is not counted as re-armed: the step logs its id at error, for `cogmo events owed retry`. Settlements, cooldown lapses and scheduled fires are recorded in batches, a transaction each, so a backlog fits a statement's parameters, and a pass that stops between two is completed by the next.
+**Repeats.** A boot that runs the steps again abandons what turns of steps 1 and 9 the last pass left held; records the same owed ids, still pending; and lands on the same workflow ids. A gate moves once more, as after repeated `cogmo pipeline resume`: an earlier waiter stops at the next check that succeeds, and a timeout it still sends when that check fails is refused as another waiter's. An event already recorded is left as it is, whatever its payload. One found `refused` is not counted as re-armed: the step logs its id at error, for `cogmo events owed retry`. Settlements, cooldown lapses and scheduled fires are recorded in batches, a transaction each, so a backlog fits a statement's parameters, and a pass that stops between two is completed by the next.
 
 **Bounds.** The cutover keeps its loss policy: an hour before the stop for inbounds, the idle timeout for replies, and at most 24 hours. Its stop is the newest message before the row, but `serve` can accept messages for hours after Temporal is lost, so a rebuild uses the 24 hours alone, for steps 3 to 5; the other steps have no bound. A message accepted during the outage has its `inbound/arrived` in `owed_events`, so the relay publishes it whatever its age.
 
@@ -157,12 +157,12 @@ The counts are taken in the transaction that writes the row, under each step's n
 | The boot dies in or between steps, or before writing `done` | `rearming`; some items re-armed | [Repeats](#the-steps) |
 | The dispatcher refuses a step's event | `rearming`, boot failed | A contract bug; the next release's boot re-arms |
 | The lock's connection dies mid-re-arm, another boot finishes | `done` | [The fence](#the-steps) stops this boot, and its own move to `done` misses |
-| Temporal is lost again, during the re-arm or after `done` | Current row on the old namespace | Create it, run the command. Every step runs for the new handover, whose stage events have new ids; an unpublished one of the last handover opens or finishes the stage first, and the other reads `stale` |
+| Temporal is lost again, during the re-arm or after `done` | Current row on the old namespace | Create it, run the command. Every step runs for the new handover, whose stage events have new ids. An unpublished one of the last handover may run too: the cursor and the turn's owner decide which job opens the stage, and the first finish stands |
 | A rebuild supersedes a cutover still `rearming` | A `temporal_rebuild` row | The same steps with the wider bounds do the cutover's work |
 | An old `serve` runs during the re-arm | Two processes | The command's check. Past it, the residual of any two `serve` processes ([cutover residuals](orchestration-temporal.md#cutover-residuals)): its held turns are abandoned under it, and their fences refuse its writes |
 | The boot dies before or after a stage restart's commit | T held and the run in `turn`; or T `failed`, the run `none`, both events owed | One transaction. The next boot restarts it, or finds `none` and records the same id |
 | The new job dies before it opens a turn | `none` | Its lane report fails the run with its notice, as for any stage job |
-| T's event arrives before, beside or after the new job | Unchanged by it, or the stage finished | `spent`: it opens no turn, and `failStageRun` returns `left`. At `ended` it may finish the stage from the new turn's reply, under `finishStage`'s guards |
+| T's event arrives before, beside or after the new job | Unchanged by it, or the stage finished | `spent`: it opens no turn, and `failStageRun` returns `left`, or the usual verdict once the cursor has moved or the run has ended. At `ended` it may finish the stage from the new turn's reply, under `finishStage`'s guards |
 | Live traffic during the re-arm | — | None: everything that takes or runs work starts after `done`. Telegram holds updates for up to 24 hours ([Bot API](https://core.telegram.org/bots/api#getting-updates)); Direct and web clients retry |
 | Temporal restored from a dump; or cogmo's database restored and `serve` started on the Temporal it had | `done`, same namespace id | **Undetected**; the procedure forbids both |
 
@@ -177,6 +177,7 @@ The counts are taken in the transaction that writes the row, under each step's n
 | A cooldown, run-failure or task-failure notice | The first was sent and its record lost, or a re-armed message meets the open cooldown |
 | A plan keyboard | Unapproved `user` tasks get a second; either tap approves once |
 | Gate reminders | From the first again, with the full timeout |
+| A pipeline's completion notice | The old and the new job finish the last stage at once |
 
 | Lost | Then |
 |-|-|

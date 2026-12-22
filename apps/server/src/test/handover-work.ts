@@ -139,7 +139,7 @@ export function handoverWork(db: Database, tx: Transactor) {
       eventId,
       event: { name: "retired/event", data: { retired: true } },
       status: "refused",
-      refusalReason: "invalid_event",
+      refusalReason: "unparseable",
       refusalIssues: "planted",
     });
   }

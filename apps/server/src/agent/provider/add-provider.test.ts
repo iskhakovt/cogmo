@@ -52,9 +52,9 @@ describe("addProvider — transaction atomicity", () => {
     expect(deps.runInTx).toHaveBeenCalledTimes(1);
     expect(deps.putSecret).toHaveBeenCalledWith(
       FAKE_TX,
-      expect.objectContaining({ name: "anthropic_api_key" }),
+      expect.objectContaining({ name: "llm_provider:anthropic" }),
     );
-    expect(deps.markValidated).toHaveBeenCalledWith(FAKE_TX, "anthropic_api_key");
+    expect(deps.markValidated).toHaveBeenCalledWith(FAKE_TX, "llm_provider:anthropic");
     expect(deps.createProvider).toHaveBeenCalledWith(
       FAKE_TX,
       expect.objectContaining({
@@ -98,7 +98,7 @@ describe("addProvider — transaction atomicity", () => {
 
     expect(validateOpenAICompatibleKey).not.toHaveBeenCalled();
     expect(expectOk(result).validation).toEqual({ valid: true });
-    expect(deps.markValidated).toHaveBeenCalledWith(FAKE_TX, "openrouter_api_key");
+    expect(deps.markValidated).toHaveBeenCalledWith(FAKE_TX, "llm_provider:openrouter");
   });
 
   it("skips markValidated when the live key validation fails", async () => {
@@ -122,7 +122,7 @@ describe("addProvider — transaction atomicity", () => {
   });
 });
 
-describe("addProvider — taken name", () => {
+describe("addProvider — names already in use", () => {
   let runInTx: Transactor;
   let close: () => Promise<void>;
   const key = deriveMasterKey(parseMasterKey(generateMasterKey()), "cogmo/secrets-at-rest/v1");
@@ -145,11 +145,27 @@ describe("addProvider — taken name", () => {
     const second = await addProvider(deps, { ...args, apiKey: "sk-ant-second-1234567890" });
 
     expect(second._unsafeUnwrapErr()).toEqual({ kind: "llm_provider_name_taken", name: "claude" });
-    expect(await runInTx((tx) => secretsStore.getSecret(tx, "claude_api_key"))).toBe(
+    expect(await runInTx((tx) => secretsStore.getSecret(tx, "llm_provider:claude"))).toBe(
       "sk-ant-first-1234567890",
     );
     expect(await runInTx((tx) => agentStore.listProviders(tx))).toHaveLength(1);
   });
+
+  it.each(["fal", "tavily"])(
+    "keeps the %s tool's key when a provider takes its name",
+    async (name) => {
+      const tool = { name: `${name}_api_key`, plaintext: "tool-key" };
+      await runInTx((tx) => secretsStore.putSecret(tx, tool));
+
+      const args = { name, type: "anthropic", validation: { valid: true } } as const;
+      const { secretId } = expectOk(
+        await addProvider({ runInTx, agentStore, secretsStore }, { ...args, apiKey: "llm-key" }),
+      );
+
+      expect(await runInTx((tx) => secretsStore.getSecret(tx, tool.name))).toBe("tool-key");
+      expect(await runInTx((tx) => secretsStore.getSecretById(tx, secretId))).toBe("llm-key");
+    },
+  );
 });
 
 describe("addProvider — cache dialect", () => {
