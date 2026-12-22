@@ -1,9 +1,8 @@
-/** The Inngest functions a Telegram channel serves: skill deploy outcomes and coding failure notices. */
+/** The Inngest function a Telegram channel serves: skill deploy outcomes. */
 
 import type { Bot } from "grammy";
-import { codingTaskFailureNotice, skillsDeployOutcome } from "../../../inngest/events.js";
+import { skillsDeployOutcome } from "../../../inngest/events.js";
 import type { AdapterDeps, AdapterSetupResult } from "../../adapter-module.js";
-import { postCodingFailureNotice } from "./coding-failure-notice-poster.js";
 import { postSkillsDeployOutcome } from "./skills-deploy-outcome-poster.js";
 
 export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResult["functions"] {
@@ -30,30 +29,6 @@ export function telegramFunctions(deps: AdapterDeps, bot: Bot): AdapterSetupResu
             runInTx,
             transportStore,
             sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
-          }),
-      ),
-    );
-  }
-  // A skills-repo coding task's failure that no run renders (a pre-submit
-  // refusal or stale base), posted where its deploy outcome would be.
-  if (deps.skillsDeploy && deps.codingProgress) {
-    const { runInTx, transportStore } = deps.skillsDeploy;
-    const { codingStore } = deps.codingProgress;
-    functions.push(
-      inngest.createFunction(
-        {
-          id: `telegram-coding-failure-notice-${channelId}`,
-          triggers: [codingTaskFailureNotice],
-          retries: 0,
-        },
-        async ({ event }) =>
-          postCodingFailureNotice({
-            event: event.data,
-            channelId,
-            runInTx,
-            transportStore,
-            codingStore,
-            sendMessage: (chatId, text) => bot.api.sendMessage(chatId, text),
           }),
       ),
     );

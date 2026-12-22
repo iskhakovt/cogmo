@@ -2367,6 +2367,31 @@ describe("TelegramAdapter", () => {
       );
     });
 
+    it("posts a coding task's failure to the session's chat through the bot", async () => {
+      // The text is covered in coding-failure-notice-poster.test.ts.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_coding_failure",
+        platformAddress: "42",
+        taskId: "task-1",
+        reason: "presubmit_refused",
+        detail: "ruff: E501",
+        branch: "cogmo/abc12345",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_coding_failure",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
+        42,
+        "❌ The pre-submit refused the skill: ruff: E501\nBranch: cogmo/abc12345",
+      );
+    });
+
     it("follows a coding task through its follower", async () => {
       const follow = vi.fn(() => "following" as const);
       const adapter = new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), { follow });

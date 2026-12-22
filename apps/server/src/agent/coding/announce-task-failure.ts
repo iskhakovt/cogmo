@@ -64,8 +64,8 @@ const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
 /**
  * Emits the notice under `failure-notice-<taskId>`, so a re-run after a lost
  * activity result posts nothing twice. The event carries ids and the reason,
- * and the channel reads the notice's text from the row. A task with no
- * conversation (an automated trigger) has nowhere to post it.
+ * and `coding-failure-notice` reads the detail and branch from the row. A task
+ * with no conversation (an automated trigger) has nowhere to post it.
  */
 export async function announceTaskFailure(
   deps: AnnounceTaskFailureDeps,

@@ -30,6 +30,7 @@ export { skillRunsSweeperWorkflow } from "../skills/runs-sweeper.workflow.js";
 export { boundaryJanitorWorkflow } from "../transport/boundary/janitor.workflow.js";
 export { boundaryPromptEditWorkflow } from "../transport/boundary/prompt.workflow.js";
 export { boundaryWaiterWorkflow } from "../transport/boundary/waiter.workflow.js";
+export { codingFailureNoticeWorkflow } from "../transport/coding-failure-notice.workflow.js";
 export { codingProgressWorkflow } from "../transport/coding-progress.workflow.js";
 export { directReplySweepWorkflow } from "../transport/direct/reply-sweep.workflow.js";
 export { pipelineGatePromptWorkflow } from "../transport/pipeline-gate-prompt.workflow.js";

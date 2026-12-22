@@ -1,6 +1,7 @@
 import type { Result } from "neverthrow";
 import type { JsonValue } from "type-fest";
 import { z } from "zod";
+import { CodingTaskFailureReasonSchema } from "../agent/coding/types.js";
 import type { StreamEvent } from "../llm/types.js";
 import type { OutboundVoice, RenderedMessage } from "./adapter-module.js";
 import { boundaryResolvedReason } from "./boundary/resolved-reason.js";
@@ -84,6 +85,18 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     platformAddress: z.string(),
     taskId: z.string(),
   }),
+  /** Post a coding task's failure that no run renders to a session. */
+  z.object({
+    kind: z.literal("post_coding_failure"),
+    platformAddress: z.string(),
+    /** Which task failed, for the adapter's log line. */
+    taskId: z.string(),
+    reason: CodingTaskFailureReasonSchema,
+    /** What the task's row says went wrong beyond the reason; null when it says nothing. */
+    detail: z.string().nullable(),
+    /** The pushed branch. */
+    branch: z.string(),
+  }),
 ]);
 
 export type ChannelAction = z.infer<typeof ChannelActionSchema>;
@@ -95,6 +108,7 @@ export interface ChannelActionOutcomes {
   edit_boundary_prompt: "edited" | "edit_failed";
   post_pipeline_gate: "posted" | "post_failed";
   follow_coding_task: "following" | "follow_failed";
+  post_coding_failure: "posted" | "post_failed";
 }
 
 type Performed = {

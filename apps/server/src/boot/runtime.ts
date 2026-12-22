@@ -51,6 +51,10 @@ import type { Dispatcher } from "../temporal/flow/dispatcher.js";
 import { OWED_RELAY_BOUNDS, startOwedEventRelay } from "../temporal/owed/relay.js";
 import { boundaryFunctions } from "../transport/boundary/functions.js";
 import {
+  codingFailureNoticeFunction,
+  createCodingFailureNoticeActivities,
+} from "../transport/coding-failure-notice.js";
+import {
   codingProgressFunction,
   createCodingProgressActivities,
 } from "../transport/coding-progress.js";
@@ -93,6 +97,7 @@ export function temporalFunctions(): RegisteredFunction[] {
     ...codingLeafFunctions(),
     ...codingTaskFunctions(),
     codingProgressFunction,
+    codingFailureNoticeFunction,
     idleTimerFunction(sessionTiming().idleTimeoutMs),
     debounceRouterFunction(sessionTiming().debounceConfig),
     ...pipelineGateFunctions(),
@@ -314,6 +319,12 @@ export async function bootstrapRuntime(
         taskConversation: async (taskId) =>
           (await core.runInTx((tx) => core.codingStore.getTask(tx, taskId)))?.conversationId ??
           null,
+      }),
+      createCodingFailureNoticeActivities({
+        runInTx: core.runInTx,
+        transportStore: core.transportStore,
+        codingStore: core.codingStore,
+        channelActions: transport.channelActions,
       }),
       createPipelineGatePromptActivities({
         runInTx: core.runInTx,

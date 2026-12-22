@@ -24,6 +24,7 @@ const EXPECTED = [
   "boundary-waiter-timeout",
   "coding-announce-task-failure",
   "coding-auto-register-skill",
+  "coding-failure-notice",
   "coding-progress",
   "coding-task-execute",
   "coding-task-execute-fix",
