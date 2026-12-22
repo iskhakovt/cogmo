@@ -28,6 +28,7 @@
 - [ ] `p3` Temporal turn: a degrade after the stream stores no response, so that iteration's usage and transformations are missing from the reply's counts.
 - [ ] `p3` Rename `persistTurnRows` to `persistTurn` when the Inngest `persistTurn` is removed.
 - [ ] `p3` Temporal turn: show the summarization banner. `prepareTurn` opens no stream and pushes nothing, so a turn that summarizes shows no status while it does (design/turn-workflow.md → `prepareTurn`). Push it through the fenced stream once the iteration use cases own the handle.
+- [ ] `p3` A failed sandbox create becomes text that a register's rejection and a skill run's error carry (`skills/deps.ts`, `skills/worker-container/one-shot-session.ts`, `skills/worker-container/host.ts`), and the auto-register and swept-run lines log it. A database failure there writes the container row's values. Use `loggableErrorText`, which also changes what the model reads.
 - [ ] `p3` Log a channel or stream failure in `transport/delivery-router.ts` and `transport/fenced-streams.ts` through `loggableError` instead of `describeError`, whose text can quote the message being sent.
 - [ ] `p3` Make `TtsProvider.tts` return a `Result`: it fails by throwing, so the setup wizard tells an ElevenLabs refusal apart with `instanceof` (`setup/wizard/voice.ts`).
 - [ ] `p3` Give a register check that could not run a closed reason (session not started, timed out, no reply), so its log line says more than the tip's sha.

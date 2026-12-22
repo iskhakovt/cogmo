@@ -35,8 +35,7 @@ import {
   resolveGitHubIdentity,
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import { describeError } from "../../util/describe-error.js";
-import { loggableError } from "../../util/loggable-error.js";
+import { loggableError, loggableErrorText } from "../../util/loggable-error.js";
 import { loadTaskAndRepo } from "./coding-run.js";
 import { runWipCommit, runWipPush, type WipCommitResult } from "./commit-push.js";
 import type { CodingRepoRow, CodingStore } from "./store/index.js";
@@ -82,6 +81,7 @@ export interface TeardownWorktreeOpts {
   scratchGitDir: string;
 }
 
+/** A `reason` is for the log, so it holds no database error's text. */
 export type TeardownResult =
   | { kind: "no_worktree" }
   | { kind: "removed_clean" }
@@ -117,7 +117,7 @@ export async function teardownWorktree(opts: TeardownWorktreeOpts): Promise<Tear
  */
 async function salvage(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
   const ready = await reap(opts).andThen(() =>
-    ResultAsync.fromPromise(opts.sandbox.ensureImagePresent(opts.image), describeError),
+    ResultAsync.fromPromise(opts.sandbox.ensureImagePresent(opts.image), loggableErrorText),
   );
   if (ready.isErr()) return { kind: "salvage_unavailable_kept", reason: ready.error };
   const committed = await inSalvageContainer(opts, undefined, (session) =>
@@ -162,7 +162,7 @@ async function push(opts: TeardownWorktreeOpts, sha: string): Promise<TeardownRe
   }
   try {
     // Fails only on the askpass dir's filesystem writes: a full or read-only disk.
-    const provisioned = Result.fromThrowable(provisionPushAskpass, describeError)(
+    const provisioned = Result.fromThrowable(provisionPushAskpass, loggableErrorText)(
       askpassBaseDir,
       taskId,
       identity,
@@ -247,7 +247,7 @@ async function inSalvageContainer<T>(
         }),
       })
       .then(run),
-    describeError,
+    loggableErrorText,
   );
   const reaped = await reap(opts);
   if (ran.isErr()) return { kind: "unavailable", reason: ran.error };
@@ -264,7 +264,7 @@ function reap(opts: TeardownWorktreeOpts): ResultAsync<void, string> {
       { taskId: opts.taskId, err: loggableError(e) },
       "teardown: reaping the task's containers failed",
     );
-    return describeError(e);
+    return loggableErrorText(e);
   });
 }
 
@@ -347,7 +347,7 @@ export async function safeTeardownWorktree(
     });
   } catch (err) {
     log.warn({ err, taskId }, "teardown-worktree threw — ignoring");
-    return { kind: "errored", reason: describeError(err) };
+    return { kind: "errored", reason: loggableErrorText(err) };
   }
 }
 

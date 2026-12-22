@@ -509,6 +509,7 @@ describe("teardownWorktree", () => {
 
   it("logs a reap that failed in the database without the statement's text", async () => {
     const warnings = captureLogLines("warn");
+    const infos = captureLogLines("info");
     const taskId = uniqueTaskId();
     const { worktreePath } = await allocatedWorktree(taskId);
     writeFileSync(join(worktreePath, "in-progress.ts"), "// claude was here\n");
@@ -526,7 +527,13 @@ describe("teardownWorktree", () => {
         err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
       }),
     );
-    expect(JSON.stringify(warnings())).not.toContain("PLANTED");
+    expect(infos()).toContainEqual(
+      expect.objectContaining({
+        msg: "teardown: done",
+        result: { kind: "salvage_reap_failed_kept", reason: "DrizzleQueryError (57014)" },
+      }),
+    );
+    expect(JSON.stringify([warnings(), infos()])).not.toContain("PLANTED");
   });
 
   it("keeps the worktree when the push container cannot be reaped", async () => {

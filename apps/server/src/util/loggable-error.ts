@@ -202,6 +202,8 @@ function holdsDatabaseError(error: unknown): boolean {
       return true;
     }
     seen.add(current);
+    // pino calls a `cause` that is a function, and writes what it returns.
+    if (typeof Reflect.get(current, "cause") === "function") return true;
     for (const value of valuesIn(current)) {
       searched += 1;
       if (searched > MAX_SEARCHED_VALUES) return true;

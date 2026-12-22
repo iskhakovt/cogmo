@@ -141,6 +141,7 @@ describe("a database error under `err`", () => {
   it.each([
     ["an AggregateError's", new AggregateError([new Error("first"), failed], "all failed")],
     ["one in a field", Object.assign(new Error("wrapped"), { error: failed })],
+    ["one a function `cause` returns", new Error("wrapped", { cause: () => failed })],
     [
       "one under five causes",
       [1, 2, 3, 4, 5].reduce<Error>((cause, n) => new Error(`level ${n}`, { cause }), failed),
