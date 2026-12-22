@@ -95,13 +95,24 @@ async function bootstrapStages(
 ) {
   const orchestration = createOrchestration(temporal, temporalFunctions());
   const sandbox = await bootstrapSandbox(core, opts);
-  const { skillRunner } = await bootstrapSkillRunner(
+  const { skillRunner, egress } = await bootstrapSkillRunner(
     core,
     { invoke: sandbox.sandbox, register: sandbox.sandbox },
     { reapWasmChildren: true },
     opts,
   );
-  const runtime = await bootstrapRuntime(core, sandbox, skillRunner, orchestration, opts);
+  // Before the runtime, whose liveness registry reads the listener's state.
+  const egressListener = egress?.listen() ?? null;
+  const runtime = await bootstrapRuntime(
+    core,
+    sandbox,
+    { skillRunner, egressListener },
+    orchestration,
+    opts,
+  ).catch(async (err: unknown) => {
+    await egressListener?.stop();
+    throw err;
+  });
 
   // Spread every stage so any field added to a stage interface flows
   // through to callers without touching the aggregate. `inngest`,
@@ -114,6 +125,7 @@ async function bootstrapStages(
     ...runtime,
     inngest,
     skillRunner,
+    egressListener,
     orchestration,
   };
 }

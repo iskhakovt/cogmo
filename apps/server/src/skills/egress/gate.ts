@@ -6,6 +6,7 @@ import type { Mockttp } from "mockttp";
 import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { loggableError } from "../../util/loggable-error.js";
+import { markUntraced } from "../../util/untraced-server.js";
 import { hostAllowed } from "../http-destination.js";
 import {
   credentialOfAuthorization,
@@ -210,6 +211,8 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
     socket.end(rawRefusal(reason));
   };
 
+  // A span would hold a request's path, and its context would reach the upstream.
+  markUntraced(http);
   replaceListeners<[IncomingMessage, Duplex, Buffer]>(http, "connect", (inner, ...args) => {
     const [request, socket] = args;
     const authority = request.url ?? "";

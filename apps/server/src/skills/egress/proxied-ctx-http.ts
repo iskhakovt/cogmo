@@ -167,7 +167,7 @@ async function read(
     return err({ kind, message: `http.request to ${target} refused: ${why}` });
   }
   const received = await readCapped(
-    new Response(Readable.toWeb(decoded(response, method))),
+    new Response(Readable.toWeb(decoded(response, method)) as ReadableStream<Uint8Array>),
     MAX_HTTP_RESPONSE_BYTES,
   );
   return match(received)

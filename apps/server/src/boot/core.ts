@@ -59,6 +59,7 @@ export async function bootstrapCore(opts: BootstrapOptions = {}): Promise<CoreDe
   const secretsStore = new DrizzleSecretsStore(
     deriveMasterKey(masterKey, "cogmo/secrets-at-rest/v1"),
   );
+  const skillEgressKey = deriveMasterKey(masterKey, "cogmo/skill-egress/v1");
   // Derived bootstrap login token for the web UI — nothing persisted; the gate
   // recomputes + constant-time-compares the presented value.
   const webLoginToken = deriveWebLoginToken(env.COGMO_MASTER_KEY);
@@ -86,6 +87,7 @@ export async function bootstrapCore(opts: BootstrapOptions = {}): Promise<CoreDe
     bootstrapLock: lock,
     ...stores,
     secretsStore,
+    skillEgressKey,
     webLoginToken,
     ...storage,
     tavilyKey,

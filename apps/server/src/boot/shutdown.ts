@@ -31,6 +31,8 @@ export interface ServeResources {
   /** Disposes the skill runner's container warm pool, tearing its containers down. */
   skills: { shutdown(): Promise<void> };
   sandbox: { shutdown(): Promise<void> } | null;
+  /** Closes the skills egress proxy and gives its lock up; `null` when it is off. */
+  egress: { stop(): Promise<void> } | null;
   /**
    * Marks this process's `cogmo_instances` row stopped; `null` without one.
    * Skipped when the skills pool or sandbox step didn't finish.
@@ -81,7 +83,8 @@ export type StepOutcome =
  * server, the Temporal worker and the Inngest endpoint together, so no
  * request, activity or run reaches a stopped dependency; then the liveness
  * tick, the connector server, the channel adapters concurrently, the
- * coding streams' sweep, MCP, the skills pool, the sandbox, the instance row,
+ * coding streams' sweep, MCP, the skills pool, the sandbox, the egress proxy
+ * its skills sent through, the instance row,
  * and the Temporal connection.
  * Each step is bounded, and one that overruns or throws doesn't stop the
  * next. The instance row stays open when the skills pool or sandbox step
@@ -107,6 +110,7 @@ export async function shutdownServe(
     mcpRegistry,
     skills,
     sandbox,
+    egress,
     closeInstance,
   } = resources;
   const { webDrainMs, temporalGraceMs, inngestDrainMs, owedRelayMs, stepMs } = bounds;
@@ -138,6 +142,9 @@ export async function shutdownServe(
   const skillsOutcome = await bounded("skills pool", stepMs, () => skills.shutdown());
   const sandboxOutcomes = sandbox
     ? [await bounded("sandbox", stepMs, () => sandbox.shutdown())]
+    : [];
+  const egressOutcomes = egress
+    ? [await bounded("skills egress proxy", stepMs, () => egress.stop())]
     : [];
   // The next boot reaps the containers of instances never marked stopped.
   const leftContainers = [skillsOutcome, ...sandboxOutcomes].some(
@@ -175,6 +182,7 @@ export async function shutdownServe(
     mcpOutcome,
     skillsOutcome,
     ...sandboxOutcomes,
+    ...egressOutcomes,
     ...instanceOutcomes,
     temporalOutcome,
   ];
@@ -188,7 +196,9 @@ export function serveResources(
   boot: Pick<CoreDeps, "runInTx" | "sandboxStore"> &
     Pick<SandboxDeps, "sandbox" | "sandboxInstanceId"> &
     Pick<RuntimeDeps, "adapters" | "liveness" | "codingStreams" | "mcpRegistry" | "owedRelay"> &
-    SkillRunnerHandle & { orchestration: { temporal: ServeResources["temporal"] } },
+    Pick<SkillRunnerHandle, "skillRunner"> & {
+      egressListener: ServeResources["egress"];
+    } & { orchestration: { temporal: ServeResources["temporal"] } },
   started: {
     web: ServeResources["web"];
     connectors: ServeResources["connectors"];
@@ -211,6 +221,7 @@ export function serveResources(
     mcpRegistry: boot.mcpRegistry,
     skills: boot.skillRunner,
     sandbox: boot.sandbox,
+    egress: boot.egressListener,
     closeInstance: sandboxInstanceId
       ? () => runInTx((tx) => sandboxStore.closeInstance(tx, sandboxInstanceId))
       : null,

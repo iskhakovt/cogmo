@@ -204,6 +204,8 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
 
 async function loadSkillsDeps(): Promise<SkillsCliDeps> {
   const { resolveSkillRunAs } = await import("./skills/run-as.js");
+  const { rotateEgressCa } = await import("./skills/egress/rotate-egress-ca.js");
+  const { egressCaDeps } = await import("./boot/egress.js");
   const { bootstrapCliSandbox, bootstrapCore, bootstrapSkillRunner } = await import("./index.js");
   const { createSandboxBackend } = await import("./sandbox/factory.js");
   const { env } = await import("./env.js");
@@ -225,6 +227,7 @@ async function loadSkillsDeps(): Promise<SkillsCliDeps> {
   return {
     runner: skillRunner,
     ownerRunAs: () => resolveSkillRunAs(core, { userId: core.user.id, profileId: core.profile.id }),
+    rotateEgressCa: () => rotateEgressCa(egressCaDeps(core)),
     close: cliSandbox.close,
   };
 }
