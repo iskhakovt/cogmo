@@ -1,0 +1,1 @@
+The bundled model snapshot knows Opus 5.6, Sonnet 5.6, GPT-6.3 Astra and 169 more models, 4972 entries in all, so a deployment that can't reach the live registries sizes their context window correctly. The hand-pinned dependencies move to pnpm 12.29.0, nixpkgs of 2026-12-13 in the dev shell, and the test images Hindsight 1.3.2, Alpine 3.24.4 and alpine/git 2.54.1.
