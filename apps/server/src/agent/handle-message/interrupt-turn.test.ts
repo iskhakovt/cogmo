@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Database, Transaction, Transactor } from "../../db/index.js";
 import type { ContentFrame, Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
+import { promptPrefixViolations } from "../../metrics.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents } from "../../temporal/store/schema.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
@@ -337,6 +338,45 @@ describe("interruptTurn", () => {
       content: [{ type: "text", text: "Half an ans" }, INTERRUPT_NOTICE_BLOCK],
       transcriptHead: expect.objectContaining({ length: sent.length + 3 }),
     });
+  });
+
+  it("heads the kept rows diverged when the fragment's request does not extend the one before it, counting once across a rolled-back write and a replay", async () => {
+    const add = vi.spyOn(promptPrefixViolations, "add");
+    const turn = await preparedTurn(1, { beforeRequest: claimSecond });
+    const sent = expectDefined(turn.result.requests.sent[0], "first request");
+    await tx((trx) =>
+      store.recordInterruptedFragment(trx, {
+        turnId: turn.turnId,
+        ...SECOND,
+        fragment: {
+          kind: "partial",
+          emitted: { text: "Half an ans", toolUseIds: [] },
+          head: { length: sent.length + 2, digest: "a".repeat(64) },
+        },
+      }),
+    );
+    vi.spyOn(store, "interruptTurn").mockRejectedValueOnce(new Error("connection lost"));
+
+    await expect(interruptTurn(turn.deps, turn.args)).rejects.toThrow("connection lost");
+    expect(add).not.toHaveBeenCalled();
+    expectOk(await interruptTurn(turn.deps, turn.args));
+    expectOk(await interruptTurn(turn.deps, turn.args));
+
+    const rows = await rowsAfter(turn.args.conversationId, turn.userMessageId);
+    expect(rows.map((r) => r.transcriptHead?.status)).toEqual(["diverged", undefined, "diverged"]);
+    expect(add.mock.calls).toEqual([[1, { site: "iteration" }]]);
+  });
+
+  it("heads a turn with attachments intact, counting nothing, when its requests extend one another", async () => {
+    const add = vi.spyOn(promptPrefixViolations, "add");
+    // Both iterations' heads chain from a view holding the attachments' bytes.
+    const turn = await preparedTurn(2, { history: ATTACHED_HISTORY });
+
+    expectOk(await interruptTurn(withReader(turn.deps, UNREACHABLE), turn.args));
+
+    const rows = await rowsAfter(turn.args.conversationId, turn.userMessageId);
+    expect(rows.map((r) => r.transcriptHead?.status)).toEqual(["intact", undefined, "intact"]);
+    expect(add).not.toHaveBeenCalled();
   });
 
   it("closes an iteration no attempt acknowledged with an empty fragment, the closing row alone", async () => {

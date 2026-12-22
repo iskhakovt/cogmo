@@ -34,11 +34,14 @@ import {
   replayInterruptedTurn,
 } from "../handle-message/replay-interrupted-turn.js";
 import { frozenTools } from "../handle-message/replay-turn-ending.js";
+import { firstDivergingRequest } from "../handle-message/replayed-heads.js";
+import { type RequestClass, requestClass } from "../handle-message/request-class.js";
 import type {
   ConversationNotFound,
   InterruptTurnArgs,
   InterruptTurnVerdict,
 } from "../handle-message/turn-activities.js";
+import { reportInTurnViolation } from "../in-turn-violation.js";
 import type { TranscriptStore } from "../store/index.js";
 import type { FrozenTurnInputsValue } from "../store/schema.js";
 import type { NewMessageRow } from "../store/transcript.js";
@@ -46,7 +49,7 @@ import type { TurnInputStore } from "../store/turn-inputs.js";
 import type { TurnIterationStore } from "../store/turn-iterations.js";
 import type { LockedConversation, Turn, TurnStore } from "../store/turns.js";
 import { toStoredMessage } from "../stored-content.js";
-import { rowHeads } from "../transcript-head.js";
+import { type LoopRequests, rowHeads } from "../transcript-head.js";
 
 export interface StopTurnDeps {
   runInTx: Transactor;
@@ -107,11 +110,20 @@ interface Written {
   /** Whether the transaction recorded the settlement wake. */
   owesWake: boolean;
   refused: ReturnType<typeof refusedOf>;
+  /** The in-turn head check of the rows the transaction wrote; null when it wrote none with heads. */
+  headCheck: HeadCheck | null;
 }
+
+type HeadCheck = Pick<LoopRequests, "violatedAt"> & Pick<RequestClass, "site">;
 
 type Held = Extract<Turn, { status: "open" | "paused" }>;
 
-const nothing = (outcome: StopTurnOutcome): Written => ({ outcome, owesWake: false, refused: [] });
+const nothing = (outcome: StopTurnOutcome): Written => ({
+  outcome,
+  owesWake: false,
+  refused: [],
+  headCheck: null,
+});
 
 export async function stopTurn(
   deps: StopTurnDeps,
@@ -139,11 +151,18 @@ export async function stopTurn(
       )
       .exhaustive();
   });
-  return written.map(({ outcome, owesWake, refused }) => {
+  return written.map(({ outcome, owesWake, refused, headCheck }) => {
     if (refused.length > 0) {
       logger.error(
         { conversationId: args.conversationId, turnId: args.turnId, refused },
         "interrupt: owed events refused",
+      );
+    }
+    if (headCheck !== null) {
+      reportInTurnViolation(
+        headCheck,
+        headCheck.site,
+        logger.child({ conversationId: args.conversationId, turnId: args.turnId }),
       );
     }
     // After the commit; the relay's own period covers a lost wake.
@@ -202,36 +221,43 @@ async function stopHeld(
           throw new Error(`interrupt: turn ${held.id} has iterations and no inputs`);
         }
         return {
-          messages: [
-            toStoredMessage({ role: "assistant", content: [{ ...INTERRUPT_NOTICE_BLOCK }] }),
-          ],
-          ...stamp,
-          lastMessageOutputTokens: 0,
+          reply: {
+            messages: [
+              toStoredMessage({ role: "assistant", content: [{ ...INTERRUPT_NOTICE_BLOCK }] }),
+            ],
+            ...stamp,
+            lastMessageOutputTokens: 0,
+          },
+          headCheck: null,
         };
       });
     })
     .with({ kind: "prepared" }, async ({ inputs: frozen, view }) =>
       interrupt(deps, tx, locked, held, lease, (rows) => {
         const replayed = replayInterruptedTurn(rows, frozenTools(frozen));
+        const violatedAt = firstDivergingRequest(replayed.sent, replayed.kept);
         const heads = rowHeads(
           {
             base: view.base,
             historyLength: view.historyLength,
             sent: replayed.sent,
             diverged: replayed.diverged,
-            violatedAt: null,
+            violatedAt,
           },
           replayed.kept,
           { historyStart: view.historyStart, compacted: frozen.pins.viewRewrite !== null },
         );
         return {
-          messages: R.zip(replayed.kept, heads).map(([message, transcriptHead]) => ({
-            ...toStoredMessage(message),
-            ...(transcriptHead !== null && { transcriptHead }),
-          })),
-          profileId: frozen.snapshot.profileId,
-          model: frozen.snapshot.model,
-          lastMessageOutputTokens: replayed.outputTokens,
+          reply: {
+            messages: R.zip(replayed.kept, heads).map(([message, transcriptHead]) => ({
+              ...toStoredMessage(message),
+              ...(transcriptHead !== null && { transcriptHead }),
+            })),
+            profileId: frozen.snapshot.profileId,
+            model: frozen.snapshot.model,
+            lastMessageOutputTokens: replayed.outputTokens,
+          },
+          headCheck: { violatedAt, site: requestClass(held.batchSource).site },
         };
       }),
     )
@@ -271,12 +297,15 @@ async function release(
   return settle(deps, tx, released, { kind: "released" });
 }
 
-/** The reply rows, as `insertMessages` writes them for the turn. */
+/** The reply rows, as `insertMessages` writes them for the turn, and their head check. */
 interface KeptRows {
-  messages: ReadonlyArray<NewMessageRow>;
-  profileId: string;
-  model: string;
-  lastMessageOutputTokens: number;
+  reply: {
+    messages: ReadonlyArray<NewMessageRow>;
+    profileId: string;
+    model: string;
+    lastMessageOutputTokens: number;
+  };
+  headCheck: HeadCheck | null;
 }
 
 async function interrupt(
@@ -305,9 +334,10 @@ async function interrupt(
   if (lastInboundMessageId === undefined) {
     throw new Error(`interrupt: turn ${held.id} has no inbound`);
   }
+  const { reply: keptReply, headCheck } = kept(rows);
   // No input count: the next turn counts its request (`shouldSkipCounting`).
   const reply = await deps.transcriptStore.insertMessages(tx, {
-    ...kept(rows),
+    ...keptReply,
     conversationId: held.conversationId,
     lastInboundMessageId,
   });
@@ -315,7 +345,7 @@ async function interrupt(
     await deps.turnStore.interruptTurn(tx, locked, held.id, reply.id),
     held.id,
   );
-  return settle(deps, tx, interrupted, { kind: "interrupted" });
+  return { ...(await settle(deps, tx, interrupted, { kind: "interrupted" })), headCheck };
 }
 
 /** The settlement wake, when the store set the turn's `settlement_wake` `owed`. */
@@ -334,7 +364,7 @@ async function settle(
         buildTurnSettledEvent({ conversationId: turn.conversationId, turnId: turn.id }),
       ])
     : [];
-  return { outcome: stopped(verdict), owesWake, refused: refusedOf(outcomes) };
+  return { outcome: stopped(verdict), owesWake, refused: refusedOf(outcomes), headCheck: null };
 }
 
 function expectTransitioned(

@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -35,20 +35,23 @@ import {
   makePipelineTurn,
   offerEveryTool,
   preparedTurn,
+  seedRows,
   type TurnPreparation,
   turnPreparation,
 } from "../../test/turn-preparation.js";
 import { createFencedStreams, isStreamCovered } from "../../transport/fenced-streams.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
+import { replayLoopControl } from "../loop/control.js";
 import { runStreamingAgentLoop } from "../loop.js";
 import type { Service } from "../service.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import type { TurnIterationOutcomeValue } from "../store/schema.js";
+import { messages, type TurnIterationOutcomeValue } from "../store/schema.js";
 import { ToolRegistry } from "../tools.js";
 import { PrefixViolationError } from "../transcript-head.js";
 import { turnCacheIntent } from "../turn-cache-intent.js";
 import { bindFrozenTools } from "../turn-tools.js";
 import { type LlmIterationDeps, llmIteration } from "./llm-iteration.js";
+import { firstDivergingRequest } from "./replayed-heads.js";
 
 let db: Database;
 let tx: Transactor;
@@ -948,6 +951,34 @@ describe("llmIteration", () => {
       expect(warn).toHaveBeenCalledWith({ site, diverged: 1 }, expect.any(String));
     },
   );
+
+  it("stores, under the reopen policy, a head that does not extend the one before it once the history changes between iterations", async () => {
+    const prep = await turnPreparation(tx);
+    const [historyId] = await seedRows(tx, prep, [
+      { role: "user", content: "earlier" },
+      { role: "assistant", content: [{ type: "text", text: "answer" }] },
+    ]);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const { provider, chatStream } = scripted(calls("tool_a"), calls("tool_a"), says("done"));
+    const d: LlmIterationDeps = {
+      ...deps(prep, provider, streams().router),
+      prefixViolation: "reopen",
+    };
+    expectOk(await run(d, turnId, 1, 11));
+    await closeToolRound(turnId, 1, 1, "ok");
+    await db
+      .update(messages)
+      .set({ content: "edited" })
+      .where(eq(messages.id, expectDefined(historyId, "history row")));
+    expectOk(await run(d, turnId, 2, 11));
+    await closeToolRound(turnId, 2, 1, "ok");
+    expectOk(await run(d, turnId, 3, 11));
+
+    const rows = await tx((trx) => store.listTurnIterations(trx, turnId));
+    const replay = replayLoopControl(rows, new ToolRegistry());
+    expect(chatStream).toHaveBeenCalledTimes(3);
+    expect(firstDivergingRequest(replay.control.sent, replay.messages)).toBe(2);
+  });
 
   it("sends no second fallback candidate once another attempt stores the outcome", async () => {
     const prep = await turnPreparation(tx);

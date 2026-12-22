@@ -713,8 +713,9 @@ async function failed(
 /**
  * The in-turn head check over rows: each stored iteration's request head
  * against the rebuilt transcript. Under `throw` a difference throws
- * {@link PrefixViolationError}; under `reopen` it is logged, and the turn's
- * persist counts it.
+ * {@link PrefixViolationError}; under `reopen` it is logged, and the write
+ * that ends the turn on its rows counts it, from the head this iteration
+ * stores (`firstDivergingRequest`).
  */
 function checkStoredHeads(
   transcript: Pick<Transcript, "base" | "messages">,
