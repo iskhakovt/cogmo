@@ -30,8 +30,8 @@ export interface DeployDeps {
    * null when there is none — the all-or-none pair `(schedule, nextRunAt)`.
    */
   scheduleNextRunAt(schedule: string | null): Date | null;
-  /** What this deployment enforces; the classifier reads it for the tier. */
-  capabilities: SkillsCapabilities;
+  /** What this deployment enforces now; the classifier reads it for the tier. */
+  readCapabilities(): Promise<SkillsCapabilities>;
   /**
    * Register's CPython checks, or undefined when no sandbox backend is
    * configured: register then skips them (design/skills.md → Register-time
