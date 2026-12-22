@@ -738,7 +738,7 @@ def test_a_suppression_naming_its_rule_on_its_line_passes_and_is_recorded(
     [
         ("x = 1  # noqa: E501\n", ("ruff", 1, 8, "RUF100 Unused `noqa` directive (unused: `E501`)")),
         ("# ruff: ignore[E501]\nx = 1\n", ("ruff", 1, 1, "RUF100 Unused suppression (unused: `E501`)")),
-        ("x = 1  # noqa: XYZ123\n", ("ruff", 1, 8, "RUF102 Invalid rule code in `# noqa`: XYZ123")),
+        ("x = 1  # noqa: XYZ123\n", ("ruff", 1, 8, "RUF102 Unknown rule in `# noqa`: XYZ123")),
         (
             "x = 1  # pyrefly: ignore[bad-return]\n",
             ("pyrefly", 1, 8, "unused-ignore Unused `# pyrefly: ignore` comment for code(s): bad-return"),
