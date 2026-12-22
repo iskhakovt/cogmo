@@ -15,6 +15,7 @@ import {
   type DockerFacade,
   statusCodeOf,
 } from "./docker-facade.js";
+import { type EgressSocket, EgressSockets, removeEgressSocketInstance } from "./egress-sockets.js";
 import type { ExecOptions, ExecResult, ExecStreamingHandle } from "./exec.js";
 import { type ExecBackend, type ExecSink, type ExecStarted, runExec } from "./exec-run.js";
 import type { ExecStreamName } from "./exec-state.js";
@@ -140,11 +141,19 @@ interface CreateOptions {
    * get a no-op recursive remove on a non-existent directory.
    */
   askpassBaseDir?: string;
+  /**
+   * Host directory of the backend's sockets. Sessions with an `egressSocket`
+   * get theirs under it, in `egress/<instanceId>/`; without it, `create`
+   * refuses them.
+   */
+  socketDir?: string;
 }
 
 const HOME_VOLUME_TARGET = "/home/vscode";
 /** Where a task container sees its proxy socket, the path Docker clients dial by default. */
 const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
+/** Where a session sees its egress socket. */
+const EGRESS_SOCKET_TARGET = "/run/cogmo/egress.sock";
 
 /**
  * Local-Docker backend. Spawns task containers as siblings on the host
@@ -161,6 +170,8 @@ export class LocalDockerSandboxClient implements SandboxClient {
   #volumeNameLock: VolumeNameLock;
   #proxy?: CogmoSocketProxy;
   #askpassBaseDir?: string;
+  #socketDir?: string;
+  #egressSockets?: EgressSockets;
 
   private constructor(opts: CreateOptions) {
     this.#docker = opts.docker;
@@ -170,6 +181,13 @@ export class LocalDockerSandboxClient implements SandboxClient {
     this.#volumeNameLock = opts.volumeNameLock;
     if (opts.proxy) this.#proxy = opts.proxy;
     if (opts.askpassBaseDir) this.#askpassBaseDir = opts.askpassBaseDir;
+    if (opts.socketDir) {
+      this.#socketDir = opts.socketDir;
+      this.#egressSockets = new EgressSockets({
+        socketDir: opts.socketDir,
+        instanceId: opts.instanceId,
+      });
+    }
   }
 
   static async create(opts: CreateOptions): Promise<LocalDockerSandboxClient> {
@@ -266,10 +284,42 @@ export class LocalDockerSandboxClient implements SandboxClient {
     // database: a second live process's row is closed too, and the orphan
     // pass then kills every container it creates.
     await this.#runInTx((tx) => this.#store.closeInstances(tx, [...reapTargets]));
+    if (this.#socketDir !== undefined) {
+      for (const instanceId of reapTargets) {
+        await removeEgressSocketInstance(this.#socketDir, instanceId).catch((err: unknown) => {
+          log.warn(
+            { err, instanceId },
+            "reconcile: egress sockets not removed, leaving them to the orphan pass",
+          );
+        });
+      }
+    }
     return { orphansReaped: reaped };
   }
 
   async create(spec: SessionSpec): Promise<SandboxSession> {
+    if (spec.egressSocket === undefined) return this.#createSession(spec, null);
+    const { taskId } = spec;
+    if (spec.network !== "none") {
+      throw new Error(`task ${taskId} asks for an egress socket beside a network`);
+    }
+    if (this.#egressSockets === undefined) {
+      throw new Error(`task ${taskId} asks for an egress socket and no socket directory is set`);
+    }
+    const egress = await this.#egressSockets.open(taskId, spec.egressSocket.targetPath);
+    try {
+      return await this.#createSession(spec, egress);
+    } catch (err) {
+      // The container is gone by now, as far as the rollback could remove it.
+      await egress.close().catch((closeErr: unknown) => {
+        log.warn({ err: closeErr, taskId }, "egress socket close failed during create rollback");
+      });
+      throw err;
+    }
+  }
+
+  /** `create`, with the egress socket it opened for the session, if it asked for one. */
+  async #createSession(spec: SessionSpec, egress: EgressSocket | null): Promise<SandboxSession> {
     const limits = AdmittedResourceLimitsSchema.safeParse(spec.resourceLimits);
     if (!limits.success) {
       throw new Error(
@@ -336,6 +386,16 @@ export class LocalDockerSandboxClient implements SandboxClient {
       // where a bind would have it create a directory at the socket's path
       // when the container starts (checked on Docker 29.9.3).
       mounts.push({ Type: "bind", Source: registration.socketPath, Target: DOCKER_SOCKET_TARGET });
+    }
+    if (egress) {
+      // A mount for the same reason. Read-only bars the container from
+      // replacing or unlinking the socket, not from connecting to it.
+      mounts.push({
+        Type: "bind",
+        Source: egress.path,
+        Target: EGRESS_SOCKET_TARGET,
+        ReadOnly: true,
+      });
     }
     if (spec.homeVolume) {
       mounts.push({
@@ -516,6 +576,25 @@ export class LocalDockerSandboxClient implements SandboxClient {
       })
       .exhaustive();
 
+    if (egress) {
+      if (!egress.isListening()) {
+        // The acceptor ended, or the task was torn down, while its container
+        // was created: a session without its socket is not handed back.
+        await this.#reapAbandoned(containerRow.id, container.id);
+        await releaseProxyScope(registration, spec.taskId);
+        throw new Error(
+          `task ${spec.taskId} lost its egress socket while its container was created`,
+        );
+      }
+      egress.onLost(() => {
+        // The mount holds the socket the acceptor listened on, so a new one
+        // would not reach the container.
+        this.deleteByTaskId(spec.taskId).catch((err: unknown) => {
+          log.warn({ err, taskId: spec.taskId }, "tearing down a session without egress failed");
+        });
+      });
+    }
+
     return this.#wrapSession({
       taskId: spec.taskId,
       containerRowId: containerRow.id,
@@ -642,6 +721,11 @@ export class LocalDockerSandboxClient implements SandboxClient {
       if (this.#askpassBaseDir) {
         cleanupAskpass({ baseDir: this.#askpassBaseDir, rootTaskId: taskId });
       }
+      // After the containers. One the cascade could not remove loses its
+      // egress all the same: nothing holds its session any longer.
+      await this.#egressSockets?.close(taskId).catch((err: unknown) => {
+        log.warn({ err, taskId }, "closing the egress socket failed during delete");
+      });
     }
   }
 
@@ -654,6 +738,9 @@ export class LocalDockerSandboxClient implements SandboxClient {
         log.warn({ err }, "proxy close failed during shutdown");
       });
     }
+    await this.#egressSockets?.closeAll().catch((err: unknown) => {
+      log.warn({ err }, "closing the egress sockets failed during shutdown");
+    });
   }
 
   /**

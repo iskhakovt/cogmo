@@ -19,6 +19,7 @@ export interface SandboxBackendOptions {
   volumeNameLock: VolumeNameLock;
   proxy?: CogmoSocketProxy;
   askpassBaseDir?: string;
+  socketDir?: string;
 }
 
 /** Construct the sandbox client. */
@@ -31,5 +32,6 @@ export async function createSandboxBackend(opts: SandboxBackendOptions): Promise
     volumeNameLock: opts.volumeNameLock,
     ...(opts.proxy && { proxy: opts.proxy }),
     ...(opts.askpassBaseDir && { askpassBaseDir: opts.askpassBaseDir }),
+    ...(opts.socketDir && { socketDir: opts.socketDir }),
   });
 }

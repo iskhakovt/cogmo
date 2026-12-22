@@ -108,19 +108,18 @@ interface SessionSpec {
    * with `NetworkMode: none`, so its only interface is loopback; with
    * `dockerSocket`, it can still create a child on the default bridge
    * through the proxy socket. `"bridge"` is the daemon's default network.
-   * `[proposed]` (skills S7) The create refuses an
-   * `egressSocket` with `"bridge"`, and the skills session schema (a Zod
-   * refinement) requires an `egressSocket` on every `"none"` session whose
+   * The create refuses an `egressSocket` with `"bridge"`. `[proposed]`
+   * (skills S7) The skills session schema (a Zod refinement) requires an `egressSocket` on every `"none"` session whose
    * `purpose` is not `reap` (skills.md → Egress proxy → One path).
    */
   network: "bridge" | "none";
   /**
-   * `[proposed]` (skills S7) A per-session Unix socket the backend creates
-   * before the container, whose acceptor pipes each connection to the
-   * Unix socket at `targetPath` on Cogmo's side, mounted read-only at
-   * `containerPath` (skills.md → Egress proxy → Session socket).
+   * A per-session Unix socket the backend creates before the container,
+   * mounted read-only at `/run/cogmo/egress.sock`, whose acceptor pipes
+   * each connection to the Unix socket at `targetPath` on Cogmo's side
+   * (skills.md → Egress proxy → Session socket). No session asks for one yet.
    */
-  egressSocket?: { targetPath: string; containerPath: string };
+  egressSocket?: { targetPath: string };
   /**
    * `[proposed]` (skills S14) `ReadonlyRootfs`, a tmpfs at each path,
    * `ShmSize` and `IpcMode: private` (skills.md → State reset between
@@ -686,7 +685,7 @@ Task teardown (`deleteByTaskId`):
 
 A caller that can lose the task while the teardown runs passes a fence, which only the [cutover's re-arm](coding-delegation.md#cutover-re-arm) does. The teardown then reads and writes its rows through the fence's transactor, and checks the fence before the proxy step, each kill, each removal and the askpass release (`teardown-fence.ts`).
 
-`[proposed]` A session with an `egressSocket` gets its socket the same way: listening before step 2 of startup, mounted with a `Mounts` bind that refuses a missing source, and closed and removed after the container at teardown ([skills.md → Session socket](skills.md#session-socket)).
+A session with an `egressSocket` gets its socket the same way: listening before step 1 of startup, mounted with a `Mounts` bind that refuses a missing source, and closed and removed after the container at teardown and after a startup that fails ([skills.md → Session socket](skills.md#session-socket)).
 
 ### Container state machine `[confirmed]`
 
@@ -889,7 +888,7 @@ At boot, `reconcileCrashedInstances` runs in the background:
 
 1. Bootstrap inserts this run's `cogmo_instances` row.
 2. It lists the containers labelled `cogmo.managed=true`. Each one labelled with another open instance row in this database is killed and removed, and its row, if it has one, moves to `reaped` (`crash_reconcile`) once the daemon confirms it gone; a removal already in progress (409) leaves the row live for the reaper's passes.
-3. It closes those instance rows, so the orphan pass retries anything reconcile could not kill. A failed listing reaps nothing and leaves them open for the next boot's reconcile. `[proposed]` It removes each closed instance's egress socket directory, `${SANDBOX_PROXY_SOCKET_DIR}/egress/<instanceId>/`, and the orphan pass removes any it finds for a closed instance ([skills.md → Session socket](skills.md#session-socket)). A container from a gracefully stopped instance, whose row is already closed, is left to the orphan pass.
+3. It closes those instance rows, so the orphan pass retries anything reconcile could not kill. A failed listing reaps nothing and leaves them open for the next boot's reconcile. It then removes each closed instance's egress socket directory, `${SANDBOX_PROXY_SOCKET_DIR}/egress/<instanceId>/`, and the orphan pass removes any it finds whose instance row is closed; one with no row in this database is left alone ([skills.md → Session socket](skills.md#session-socket)). A container from a gracefully stopped instance, whose row is already closed, is left to the orphan pass.
 
 Reconcile also lists `cogmo.managed` networks and volumes, removes each labelled with another open instance, and moves its `created` row, if it has one, to `reaped` (`crash_reconcile`) (Network and volume state machine). The proxy runs in the same process, so a proxy crash is a process crash and this pass covers it. An extracted proxy (Deployment Topology) would have to rebuild its socket map from the live depth-0 rows.
 
@@ -1080,6 +1079,7 @@ src/sandbox/
                                — a task network's row insert, and its at-cap reconcile
   insert-or-supersede-volume.ts — a task volume's row, inserted, found or superseding another's
   volume-name-lock.ts          — the volume name lock, one per process
+  egress-sockets.ts            — the per-session egress sockets: acceptor, piping, a closed instance's directory
   store-failure.ts             — tells a store or driver failure from a bug; one transaction with its failure as a value
   reaper.ts                    — TTL + orphan + stale passes (Temporal cron, reaper.workflow.ts)
   runtime.ts                   — the OCI runtime (`runc`), its availability check, the rootless read

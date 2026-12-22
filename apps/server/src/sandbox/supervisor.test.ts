@@ -3415,6 +3415,7 @@ describe("LocalDockerSandboxClient — networks and volumes", () => {
       runInTx: tx,
       instanceId: current.id,
       volumeNameLock,
+      socketDir: join(tmpdir(), "cogmo-no-sockets"),
     });
 
     expect(tick.orphansReaped).toBe(0);

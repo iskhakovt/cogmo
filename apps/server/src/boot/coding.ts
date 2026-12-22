@@ -109,6 +109,7 @@ export function createCodingRuntime(
             runInTx: core.runInTx,
             instanceId: sandboxInstanceId,
             volumeNameLock: sandboxVolumeNameLock,
+            socketDir: env.SANDBOX_PROXY_SOCKET_DIR,
           }
         : null,
     ),

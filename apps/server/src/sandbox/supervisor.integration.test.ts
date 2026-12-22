@@ -607,6 +607,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
         store,
         runInTx: tx,
         instanceId,
+        socketDir,
       });
       expect(tick).toMatchObject({ ttlReaped: 0, orphansReaped: 0, staleMarked: 0 });
       expect((await docker.getContainer(childId).inspect()).State.Status).toBe("running");

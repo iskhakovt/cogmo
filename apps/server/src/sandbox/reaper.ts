@@ -6,6 +6,7 @@ import { logger } from "../logger.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import { heartbeating } from "../temporal/heartbeat.js";
 import type { DockerFacade, ListedNetwork, ListedVolume } from "./docker-facade.js";
+import { listEgressSocketInstances, removeEgressSocketInstance } from "./egress-sockets.js";
 import type { ContainerRemoval } from "./kill-and-remove-container.js";
 import { LABEL_INSTANCE, MANAGED_FILTER } from "./labels.js";
 import { markContainerExited } from "./mark-container-exited.js";
@@ -73,6 +74,9 @@ type ListedContainer = Pick<Docker.ContainerInfo, "Id" | "Labels" | "Created">;
  * networks and volumes as it lists containers. A volume is reaped under its
  * name's lock, tried for 5 seconds; a busy name waits for the next tick.
  *
+ * The orphan pass ends by removing each closed instance's directory of
+ * egress sockets (design/skills.md → Egress proxy → Session socket).
+ *
  * Every status write is a conditional transition from the status the
  * pass read (design/sandbox.md → Container state machine), so a row a
  * cascade or an overlapping tick finished first is left as it is and
@@ -93,6 +97,8 @@ export interface ReaperDeps {
   instanceId: string;
   /** The process's volume name lock, shared by the Local-Docker client and the reaper. */
   volumeNameLock: VolumeNameLock;
+  /** Host directory of the backend's sockets, where the orphan pass finds closed instances' egress sockets. */
+  socketDir: string;
   /** Override for tests. Defaults to `() => new Date()`. */
   now?: () => Date;
 }
@@ -216,6 +222,9 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
   // 5. Networks and volumes — orphan pass, after the containers' one.
   result.orphansReaped += await reapOrphanNetworks(deps, now);
   result.orphansReaped += await reapOrphanVolumes(deps, now);
+
+  // 6. Egress sockets — orphan pass, by instance.
+  await removeClosedEgressSockets(deps);
 
   return result;
 }
@@ -437,6 +446,19 @@ async function reapOrphanVolume(
         .exhaustive(),
     (e) => uncounted(e, volume.Name, "reaper orphan pass: volume reap failed"),
   );
+}
+
+/** Remove the egress sockets of each instance whose row is closed; one with no row here is left alone. */
+async function removeClosedEgressSockets(deps: ReaperDeps): Promise<void> {
+  try {
+    for (const id of await listEgressSocketInstances(deps.socketDir)) {
+      const instance = await deps.runInTx((tx) => deps.store.getInstance(tx, id));
+      if (instance === undefined || instance.stoppedAt === null) continue;
+      await removeEgressSocketInstance(deps.socketDir, id);
+    }
+  } catch (err) {
+    log.warn({ err }, "reaper orphan pass: egress sockets not removed, retrying next tick");
+  }
 }
 
 /**

@@ -52,6 +52,15 @@ export interface AskpassSpec {
   containerDir: string;
 }
 
+/** The session's one route out of a `network: "none"` container. */
+export interface EgressSocketSpec {
+  /**
+   * The Unix socket, on Cogmo's side, that each connection the session makes
+   * is piped to, unparsed.
+   */
+  targetPath: string;
+}
+
 /** Logical specification for a brand-new sandbox session. */
 export interface SessionSpec {
   /** Logical task id — propagates to backend lineage tracking and labels. */
@@ -105,6 +114,13 @@ export interface SessionSpec {
    * configured; with `false`, it registers no proxy scope and mounts nothing.
    */
   dockerSocket: boolean;
+  /**
+   * Gives the session a Unix socket at `/run/cogmo/egress.sock`, mounted
+   * read-only and listening before the container exists. `create` refuses it
+   * with `network: "bridge"`, and rejects when the socket cannot be had. The
+   * session is torn down if the socket stops accepting while it lives.
+   */
+  egressSocket?: EgressSocketSpec;
 }
 
 /**

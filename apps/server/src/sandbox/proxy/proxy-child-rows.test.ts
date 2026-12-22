@@ -959,6 +959,7 @@ describe("a create outliving the teardown's wait", () => {
       store,
       runInTx: tx,
       instanceId: scope.instanceId,
+      socketDir: join(baseDir, "sockets"),
       now: () => new Date(),
     });
 
