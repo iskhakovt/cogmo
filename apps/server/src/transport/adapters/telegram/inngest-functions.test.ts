@@ -28,7 +28,7 @@ describe("telegramFunctions", () => {
   });
 
   describe("skill deploy outcome", () => {
-    function setupWith(skillsDeploy: boolean) {
+    function setupWith(wired: { skillsDeploy: boolean; codingProgress: boolean }) {
       const inngest = mockInngest();
       const transportStore = mockTransportStore({
         getActiveSessionsForConversation: vi
@@ -51,18 +51,20 @@ describe("telegramFunctions", () => {
         attachments: mockAttachmentStore(),
         inngest,
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
-        ...(skillsDeploy && { skillsDeploy: { runInTx: fakeRunInTx, transportStore } }),
-        codingProgress: {
-          runInTx: fakeRunInTx,
-          codingStore,
-          streamingRegistry: mock<CodingStreamingRegistry>(),
-        },
+        ...(wired.skillsDeploy && { skillsDeploy: { runInTx: fakeRunInTx, transportStore } }),
+        ...(wired.codingProgress && {
+          codingProgress: {
+            runInTx: fakeRunInTx,
+            codingStore,
+            streamingRegistry: mock<CodingStreamingRegistry>(),
+          },
+        }),
       });
       return { inngest, ready };
     }
 
     it("posts the outcome to this channel's session through bot.api.sendMessage", async () => {
-      const { inngest, ready } = setupWith(true);
+      const { inngest, ready } = setupWith({ skillsDeploy: true, codingProgress: true });
       await ready;
 
       const registration = vi
@@ -98,7 +100,7 @@ describe("telegramFunctions", () => {
     });
 
     it("posts a coding task's failure notice to the same session through bot.api.sendMessage", async () => {
-      const { inngest, ready } = setupWith(true);
+      const { inngest, ready } = setupWith({ skillsDeploy: true, codingProgress: true });
       await ready;
 
       const registration = vi
@@ -131,11 +133,24 @@ describe("telegramFunctions", () => {
     });
 
     it("registers no outcome or failure-notice listener when skills are not wired", async () => {
-      const { inngest, ready } = setupWith(false);
+      const { inngest, ready } = setupWith({ skillsDeploy: false, codingProgress: true });
       await ready;
 
       const ids = vi.mocked(inngest.createFunction).mock.calls.map((call) => call[0]);
       expect(ids).not.toContainEqual(
+        expect.objectContaining({ id: "telegram-skills-deploy-outcome-tg-ch" }),
+      );
+      expect(ids).not.toContainEqual(
+        expect.objectContaining({ id: "telegram-coding-failure-notice-tg-ch" }),
+      );
+    });
+
+    it("registers the outcome listener alone when coding is not wired", async () => {
+      const { inngest, ready } = setupWith({ skillsDeploy: true, codingProgress: false });
+      await ready;
+
+      const ids = vi.mocked(inngest.createFunction).mock.calls.map((call) => call[0]);
+      expect(ids).toContainEqual(
         expect.objectContaining({ id: "telegram-skills-deploy-outcome-tg-ch" }),
       );
       expect(ids).not.toContainEqual(

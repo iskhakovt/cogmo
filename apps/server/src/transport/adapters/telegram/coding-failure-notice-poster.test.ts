@@ -18,8 +18,10 @@ const EVENT: CodingTaskFailureNoticeData = {
   reason: "presubmit_refused",
 };
 
+const LINT_FINDING = "ruff: skills/echo/skill.py:1:1: E501 Line too long";
+
 /** A store whose task row holds `detail` and the pushed branch. */
-function taskStore(detail = "ruff: skills/echo/skill.py:1:1: E501 Line too long") {
+function taskStore(detail: string | null) {
   const store = mock<CodingStore>();
   store.getTask.mockResolvedValue(
     codingTaskRow({
@@ -42,8 +44,8 @@ function sessionStore() {
 
 /** Posts a failure whose row holds `detail` to `ch-tg` and returns the one text sent. */
 async function postedText(
-  detail?: string,
-  reason: CodingTaskFailureNoticeData["reason"] = "presubmit_refused",
+  detail: string | null,
+  reason: CodingTaskFailureNoticeData["reason"],
 ): Promise<string> {
   const sendMessage = vi.fn().mockResolvedValue(undefined);
   const result = await postCodingFailureNotice({
@@ -63,8 +65,8 @@ async function postedText(
 
 describe("postCodingFailureNotice", () => {
   it("renders a refusal as the task's failure, with its branch", async () => {
-    expect(await postedText()).toBe(
-      "❌ The pre-submit refused the skill: ruff: skills/echo/skill.py:1:1: E501 Line too long\nBranch: cogmo/abc12345",
+    expect(await postedText(LINT_FINDING, "presubmit_refused")).toBe(
+      `❌ The pre-submit refused the skill: ${LINT_FINDING}\nBranch: cogmo/abc12345`,
     );
   });
 
@@ -81,7 +83,10 @@ describe("postCodingFailureNotice", () => {
       (_, i) => `ruff: skills/echo/skill.py:${i + 1}:1: E501 ${"x".repeat(180)}`,
     );
     // The detail an 8 KiB cut already left 7 findings out of.
-    const text = await postedText([...findings, "[7 more findings]"].join("\n"));
+    const text = await postedText(
+      [...findings, "[7 more findings]"].join("\n"),
+      "presubmit_refused",
+    );
 
     expect(text.length).toBeLessThanOrEqual(TELEGRAM_MAX_MESSAGE_LENGTH);
     const lines = text.split("\n");
@@ -93,16 +98,15 @@ describe("postCodingFailureNotice", () => {
   });
 
   it("keeps a finding with line breaks whole, or leaves all of it out", async () => {
-    const short = "ruff: skills/echo/skill.py:1:1: E501 Line too long";
     const traceback = [
       "schema_import: Traceback (most recent call last):",
       ...Array.from({ length: 3 }, (_, i) => `  frame ${i} ${"y".repeat(1500)}`),
     ].join("\n");
     // The detail as the verify run stores it.
-    const detail = fitFindings([short, traceback], () => true);
+    const detail = fitFindings([LINT_FINDING, traceback], () => true);
 
-    expect(await postedText(detail)).toBe(
-      `❌ The pre-submit refused the skill: ${short}\n[1 more findings]\nBranch: cogmo/abc12345`,
+    expect(await postedText(detail, "presubmit_refused")).toBe(
+      `❌ The pre-submit refused the skill: ${LINT_FINDING}\n[1 more findings]\nBranch: cogmo/abc12345`,
     );
   });
 
@@ -118,9 +122,30 @@ describe("postCodingFailureNotice", () => {
   });
 
   it("posts the reason alone for a row with no detail", async () => {
-    expect(await postedText("")).toBe(
+    expect(await postedText(null, "presubmit_refused")).toBe(
       "❌ The pre-submit refused the skill\nBranch: cogmo/abc12345",
     );
+  });
+
+  it.each([
+    ["no row", undefined],
+    ["a row with no branch", codingTaskRow({ id: TASK_ID, worktreeAssignment: null })],
+  ])("throws on %s, sending nothing", async (_label, row) => {
+    const codingStore = mock<CodingStore>();
+    codingStore.getTask.mockResolvedValue(row);
+    const sendMessage = vi.fn();
+
+    await expect(
+      postCodingFailureNotice({
+        event: EVENT,
+        channelId: "ch-tg",
+        runInTx: fakeRunInTx,
+        transportStore: sessionStore(),
+        codingStore,
+        sendMessage,
+      }),
+    ).rejects.toThrow(`coding task ${TASK_ID} has no row or no branch to announce`);
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("posts nothing without a session on this channel", async () => {
@@ -130,7 +155,7 @@ describe("postCodingFailureNotice", () => {
       channelId: "ch-other",
       runInTx: fakeRunInTx,
       transportStore: sessionStore(),
-      codingStore: taskStore(),
+      codingStore: taskStore(LINT_FINDING),
       sendMessage,
     });
 
@@ -144,7 +169,7 @@ describe("postCodingFailureNotice", () => {
       channelId: "ch-tg",
       runInTx: fakeRunInTx,
       transportStore: sessionStore(),
-      codingStore: taskStore(),
+      codingStore: taskStore(LINT_FINDING),
       sendMessage: vi.fn().mockRejectedValue(new Error("Forbidden: bot was blocked")),
     });
 
