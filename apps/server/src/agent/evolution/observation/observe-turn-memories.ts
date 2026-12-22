@@ -10,6 +10,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
@@ -141,7 +142,7 @@ async function observePending(
     extracted = await extractTurnMemories(text, loaded.rules, deps);
   } catch (error) {
     const failure = classifyTurnFailure(error);
-    const attrs = { err: error, conversationId: fire.conversationId, observationId };
+    const attrs = { err: loggableError(error), conversationId: fire.conversationId, observationId };
     if (failure === null) {
       // Not the turn's doing: the step retries it, and the row stays as it is.
       logger.warn(attrs, "observer: memory extraction unavailable");

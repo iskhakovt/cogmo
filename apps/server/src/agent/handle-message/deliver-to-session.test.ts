@@ -252,11 +252,12 @@ describe("deliverToSession", () => {
       status: "owed",
     });
     getVoiceMaxReplyChars.mockResolvedValue(3);
+    class PostgresError extends Error {}
     deliveryRouter.sendToSession.mockRejectedValue(
       Object.assign(new Error("Failed query: insert\nparams: secret notice text,client/main"), {
         query: "insert",
         params: ["secret notice text", "client/main"],
-        cause: Object.assign(new Error("deadlock"), { code: "40P01" }),
+        cause: Object.assign(new PostgresError("deadlock"), { code: "40P01" }),
       }),
     );
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => logger);
@@ -264,9 +265,10 @@ describe("deliverToSession", () => {
     await deliverToSession(deps, args);
 
     expect(warn).toHaveBeenCalledWith(
-      { err: { name: "Error", code: "40P01" } },
+      { err: expect.objectContaining({ name: "Error", code: "40P01" }) },
       "voice over-cap note failed; the text reply stands",
     );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret notice text");
     warn.mockRestore();
   });
 

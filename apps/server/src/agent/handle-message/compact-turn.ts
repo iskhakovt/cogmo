@@ -4,6 +4,7 @@ import { resolveLimits } from "../../llm/models.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
 import type { CountTokensParams, Message, ToolDefinition } from "../../llm/types.js";
 import { type DeliveryHandle, pushOrThrow } from "../../transport/delivery-router.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { renderForkSpan } from "../attachments/render-fork-span.js";
 import {
@@ -421,7 +422,10 @@ async function persistTurnSummary(
   } catch (err) {
     // The caller's guard refused the write: no failure to report.
     if (!deps.isStop(err)) {
-      turnLogger.warn({ err }, "failed to persist conversation summary, continuing the turn");
+      turnLogger.warn(
+        { err: loggableError(err) },
+        "failed to persist conversation summary, continuing the turn",
+      );
     }
     return null;
   }

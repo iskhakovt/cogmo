@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { ContentBlock, Message } from "../../llm/types.js";
 import { memoryRecallFailures } from "../../metrics.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { LoadedSystemPrompt } from "../conversation/load-system-prompt.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
 import type { StepRunner } from "../loop.js";
@@ -155,7 +156,10 @@ async function recallForTurn(
     ? { memories: [] }
     : await stepRun("auto-recall", async () =>
         service.memory.recall(recallQuery, { maxTokens: 2000 }).catch((err: unknown) => {
-          args.turnLogger.warn({ err }, "auto-recall failed, proceeding without recalled context");
+          args.turnLogger.warn(
+            { err: loggableError(err) },
+            "auto-recall failed, proceeding without recalled context",
+          );
           memoryRecallFailures.add(1, { bank_id: args.userId });
           return { memories: [] };
         }),

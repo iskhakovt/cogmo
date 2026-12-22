@@ -9,6 +9,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../../../logger.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import type { AgentStore, OpenTurn, TurnMessage } from "../../store/index.js";
 import {
   type ApplyCorrectionsStore,
@@ -123,13 +124,13 @@ async function observeLoaded(
     if (failure === null) {
       // Not the turn's doing: the step retries it, and the row stays as it is.
       logger.warn(
-        { err: error, conversationId, observationId },
+        { err: loggableError(error), conversationId, observationId },
         "observer: extraction unavailable",
       );
       return err({ kind: "extraction_unavailable" });
     }
     logger.warn(
-      { err: error, conversationId, observationId },
+      { err: loggableError(error), conversationId, observationId },
       "observer: turn's extraction failed",
     );
     return ok(

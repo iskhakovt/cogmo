@@ -114,13 +114,19 @@ slice that moves it.
   as [inngest.md](inngest.md) requires of `step.run`.
 - **An activity's error union holds kinds, ids, counts and statuses only.**
   The worker's activity interceptor (`src/temporal/scrub-failures.ts`) logs
-  what an activity's execution threw, with its ids, and replaces the message
-  with the failure's type, dropping the cause and stack, which can quote a
-  query's parameters. A typed error's type and details reach history
-  unchanged, so they must hold no text from a user, a provider or a parser:
-  log that text where it is produced. A result the SDK fails to encode after
-  the activity returns is outside the interceptor, so a result holds ids and
+  the class, codes and stack frames of what an activity's execution threw,
+  with its ids, and replaces the message with the failure's type, dropping
+  the cause and stack, which can quote a query's parameters. A typed error's
+  type and details reach history unchanged, so they must hold no text from a
+  user, a provider or a parser. A result the SDK fails to encode after the
+  activity returns is outside the interceptor, so a result holds ids and
   verdicts too.
+- **The flow layer, the chat turn and the Observer log a thrown error through
+  `loggableError`** (`src/util/loggable-error.ts`): its class, known codes and
+  script frames, never its text. In their directories
+  `biome-plugins/no-raw-logged-error.grit` fails a raw error under `err`, or
+  under `error` in a log call; it goes by the key, so review covers the rest.
+  The SDK's own logger (`src/temporal/client.ts`) keeps an error's text.
 - **The workflow's own cancellation is never swallowed.** A catch that can
   see it rethrows on `isCancellation(error)` once it has mapped the failures
   it is designed for (`report` in `src/temporal/flow/lane.workflow.ts`). A
