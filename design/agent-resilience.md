@@ -19,17 +19,17 @@ Class A and B are provider-layer concerns and live in `FallbackLlmProvider` + `r
 
 ## Off-ramps `[confirmed]`
 
-A turn ends in one of three states. Each is a durable signal downstream consumers (evolution failure-reflector, telemetry) can subscribe to.
+A turn ends in one of three states. Degraded and Errored are recorded on the turn's rows, where a downstream reader (the evolution failure-reflector) finds them.
 
-| Off-ramp | Event | Trigger |
+| Off-ramp | Signal | Trigger |
 |-|-|-|
 | Normal | `response/ready` | Turn produced a usable assistant reply — including one cut off at the output cap, which is kept and marked (see [Truncated reply](#truncated-reply-confirmed)) |
-| Degraded | `conversation/degraded` | Class C repair budget exhausted, or Class D fingerprint tripped. User sees a system-generated apology; can retry. |
-| Errored | `conversation/cooldown/entered` | Class B failure, activity attempts exhausted on Class A, history-invariant violation, programmer-bug exception. Enters auto-repair cooldown — see [Auto-repair](#auto-repair-confirmed). |
+| Degraded | `turn_iterations.degrade_reason` | Class C repair budget exhausted, or Class D fingerprint tripped. User sees a system-generated apology; can retry. |
+| Errored | `turns.failure_kind`, a kind that arms the cooldown | Class B failure, activity attempts exhausted on Class A, history-invariant violation, programmer-bug exception. Enters auto-repair cooldown — see [Auto-repair](#auto-repair-confirmed). |
 
-The Errored off-ramp is the conversation-level circuit breaker: it sets an exponentially-backing-off cooldown that holds off new turns until either the cooldown elapses or an explicit clear-trigger command runs. `degraded` is a soft recovery for "the model wouldn't cooperate" — conversation continues. Class C never escalates to Errored — repeated Class C exhaustion on the same conversation produces repeated `degraded` events, each carrying its subtype tag for telemetry.
+The Errored off-ramp is the conversation-level circuit breaker: it sets an exponentially-backing-off cooldown that holds off new turns until either the cooldown elapses or an explicit clear-trigger command runs. `degraded` is a soft recovery for "the model wouldn't cooperate" — conversation continues. Class C never escalates to Errored — repeated Class C exhaustion on the same conversation produces repeated degraded turns, each with its reason on its iteration row.
 
-**Both Degraded and Errored are events, not statuses.** The conversation row carries no failure-state enum. "The last turn was degraded" lives in the `conversation/degraded` event stream; "this conversation is currently cooling down after an error" is a derived predicate on a JSONB `cooldown_state` column (see [Auto-repair](#auto-repair-confirmed)). No major agent framework introduces failure-state enum values on the conversation (OpenAI Threads keep thread-level state binary with run-level status enums; Letta tracks per-step `stop_reason`; CrewAI / AutoGen rely on event signals only). A status enum value wouldn't intrinsically gate anything an event-driven predicate doesn't — it would be net new complexity with two sources of truth to keep in sync.
+**Both Degraded and Errored are a turn's, not the conversation's.** The conversation row carries no failure-state enum. "The last turn was degraded" is read from that turn's iterations; "this conversation is currently cooling down after an error" is a derived predicate on a JSONB `cooldown_state` column (see [Auto-repair](#auto-repair-confirmed)). No major agent framework introduces failure-state enum values on the conversation (OpenAI Threads keep thread-level state binary with run-level status enums; Letta tracks per-step `stop_reason`; CrewAI / AutoGen rely on event signals only). A status enum value wouldn't intrinsically gate anything an event-driven predicate doesn't — it would be net new complexity with two sources of truth to keep in sync.
 
 ## Auto-repair `[confirmed]`
 
@@ -78,7 +78,7 @@ Validated at the store boundary via `jsonbZod(name, CooldownStateSchema)` (see `
 
 `lastErroredAt` is the database's `now()` in the arming transaction, the clock admission and the lapse wake read it against ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). `writeKey` makes the write idempotent: a write whose key the blob holds returns the blob and advances nothing. It is optional, so a blob written without one parses, and such a blob matches no key. A write under a new key moves the current `writeKey` onto `priorWriteKeys`; a write whose key is listed there is a late attempt of a write already applied, and writes nothing. A clear drops both with the blob.
 
-`consecutiveFailures` is stored explicitly rather than derived from `cooldownSeconds`. The naive inverse (`log2(cooldownSeconds / 60) + 1`) collapses to a constant once `cooldownSeconds` hits the 3600s cap — at the 8th, 9th, 10th consecutive failure the formula still says 7. Telemetry surfaces consecutive-failure counts (chronic-failure conversations are the most important signal); accuracy past the cap matters precisely when it's most needed. Cost is ~4 bytes per row.
+`consecutiveFailures` is stored explicitly rather than derived from `cooldownSeconds`. The naive inverse (`log2(cooldownSeconds / 60) + 1`) collapses to a constant once `cooldownSeconds` hits the 3600s cap — at the 8th, 9th, 10th consecutive failure the formula still says 7. The row is where a reader finds the consecutive-failure count (chronic-failure conversations are the most important signal); accuracy past the cap matters precisely when it's most needed. Cost is ~4 bytes per row.
 
 The existing `conversations.status` enum and column are dropped. `'errored'` was the only value other than `'active'`; once auto-repair lands, no code branches on the enum — "in cooldown" is a derived predicate on `cooldown_state`. A single-value enum is pure noise. Future lifecycle states (`'archived'`, `'paused'`) would add a fresh column with a new enum at that time — not by carrying a vestigial one forward today.
 
@@ -89,11 +89,11 @@ Fail writes `cooldown_state` for an arming failure kind ([turn-workflow.md → `
 1. **The turn's exit** — a failure out of an activity's attempts (Class A persistence, Class B, history-invariant violation, programmer-bug exception), under the write key `turn-failed:<execution_key>` ([turn-workflow.md → Failure exit and cooldown ordering](turn-workflow.md#failure-exit-and-cooldown-ordering)). A provider's 400 or 413 to the turn's first count or iteration marks the turn's attachments rejected first ([transport/attachments.md](transport/attachments.md#rejected-attachments-confirmed)).
 2. **The lane report** — `report-turn-failure`, for a turn workflow that failed before reaching its Fail or was terminated, under `failed:<jobId>` ([turn-workflow.md → The lane report](turn-workflow.md#the-lane-report)).
 
-Fail runs in one transaction behind the conversation write ([turn-batching.md → States](turn-batching.md#states)). The cooldown write is keyed: a blob that holds the key returns as recorded; otherwise it reads the prior blob (if any), increments `consecutiveFailures`, doubles `cooldownSeconds` (or starts at 60s) capped at 3600s, and writes the new blob with the key. A Fail whose turn already settled writes nothing. Two writes at once conflict on the conversation row, and the later retries through the transactor on the earlier's commit. At `consecutiveFailures` 1 the same transaction records the lapse wake's trigger ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)); after the commit the workflow emits `conversation/cooldown/entered`. The error's message stays in the logs: Temporal's history holds no conversation content.
+Fail runs in one transaction behind the conversation write ([turn-batching.md → States](turn-batching.md#states)). The cooldown write is keyed: a blob that holds the key returns as recorded; otherwise it reads the prior blob (if any), increments `consecutiveFailures`, doubles `cooldownSeconds` (or starts at 60s) capped at 3600s, and writes the new blob with the key. A Fail whose turn already settled writes nothing. Two writes at once conflict on the conversation row, and the later retries through the transactor on the earlier's commit. At `consecutiveFailures` 1 the same transaction records the lapse wake's trigger ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)). The error's message stays in the logs: Temporal's history holds no conversation content.
 
 **Half-open failure** — the first wake past the cooldown threshold runs a turn; if it fails again, Fail reads the prior `cooldownSeconds` and doubles it (not starting fresh at 60s).
 
-**Degraded does NOT trigger cooldown.** A degraded reply means the loop produced *something* the user can act on; conversation flow continues. Repeated `degraded` on the same conversation surfaces in telemetry but doesn't escalate. (Telemetry-driven escalation — "5 degrades in 10 min → cooldown" — is a deferred follow-up.)
+**Degraded does NOT trigger cooldown.** A degraded reply means the loop produced *something* the user can act on; conversation flow continues. Repeated degrades on the same conversation surface in the logs but doesn't escalate. (Telemetry-driven escalation — "5 degrades in 10 min → cooldown" — is a deferred follow-up.)
 
 ### In-cooldown reply `[confirmed]`
 
@@ -126,19 +126,14 @@ Rules:
 
 ### Telemetry `[confirmed]`
 
-Two events, each emitted under an id:
-
-- **`conversation/cooldown/entered`** — fires whenever `cooldown_state` is set or doubled. Payload: `{ conversationId, lastErroredAt, cooldownSeconds, consecutiveFailures, causeClass, runId }` where `causeClass: "A" | "B" | "invariant" | "bug"` matches the [Failure taxonomy](#failure-taxonomy-confirmed) (Class A transient that exhausted Inngest retries, Class B non-retriable, history-invariant violation, programmer-bug exception). Class C and D don't appear — neither triggers cooldown. Subscribers: evolution failure-reflector, future alerting / metrics sinks.
-- **`conversation/cooldown/cleared`** — fires on clear. Payload: `{ conversationId, clearedBy: "success" | "model_switch" | "profile_switch" | "user_repair" | "secrets_rotated", elapsedCooldownSeconds }`.
-
-Structured logs at each transition use the per-turn `turnLogger` so `runId` + `conversationId` are bound — matching the existing `agent.repair` / `agent.degrade` shape (see [Telemetry](#telemetry-confirmed)).
+A cooldown emits no telemetry event. `conversations.cooldown_state` holds the open epoch and its consecutive-failure count, and the failed turn's `failure_kind` holds the cause ([turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds)).
 
 ### Where this composes `[confirmed]`
 
 | Layer | Responsibility |
 |-|-|
 | **Activity retries** | Each activity's attempts ([turn-workflow.md → Activities](turn-workflow.md#activities)). Catch Class A transients. Don't touch cooldown. |
-| **Fail** | The turn's exit and the lane report: the keyed cooldown write, at a streak's first failure the owed `conversation/cooldown/lapse-armed`, then `conversation/cooldown/entered`. |
+| **Fail** | The turn's exit and the lane report: the keyed cooldown write, at a streak's first failure the owed `conversation/cooldown/lapse-armed`. |
 | **Admission** | Reads `cooldown_state`. In Open state, returns `cooldown`; `notifyInCooldown` sends the in-cooldown reply; doesn't invoke the LLM. |
 | **Command handlers (`/model`, `/profile`, `/repair`)** | After the state change, call `clearCooldown(conversationId, "model_switch" | "profile_switch" | "user_repair")`. `/repair`'s implementation switches from a `status` enum flip to the `clearCooldown` call; the user-facing command shape (current vs. named target, idempotent on already-clear) is preserved. |
 
@@ -217,7 +212,7 @@ When a subtype's budget exhausts or the classifier returns `degrade` (refusal go
 
 > I had trouble generating a clean response — the model returned an output I couldn't process. Could you rephrase or try again?
 
-The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. `conversation/degraded` is telemetry, emitted best-effort through the workflow's `emit` after the reply is delivered and announced, with id `conversation-degraded-<turnId>`; after three failed attempts it is logged and dropped.
+The degraded reply is persisted as a normal assistant message (role `assistant`, single `text` block). Conversation status stays `active`. The turn's `turn_iterations.degrade_reason` records why.
 
 **Persistence boundary on a degraded turn:**
 
@@ -297,7 +292,7 @@ Single event name, `ok: boolean` for outcome — no separate `synthesis_failed` 
 |-|-|-|
 | Budget | Per-turn, per-subtype (continuation: 1, stream-replay: 1, refusal: 0); tool-arg feedback unbounded via the existing `is_error: true` channel | Per-call, per-callsite (default 1; tunable) |
 | Repair channel | Append continuation / feedback turn to next iteration; replay non-streaming for stream truncation | Wrap the call in a single retry: parse → on `ZodError`, re-request with validation message appended as a user turn |
-| Exhaustion | Degraded reply to user, `conversation/degraded` event | Throw to caller; the Inngest step that owns the callsite uses its own retries + crash-recovery story. No `conversation/degraded` — there's no user-facing conversation in the failure path. |
+| Exhaustion | Degraded reply to user | Throw to caller; the Inngest step that owns the callsite uses its own retries + crash-recovery story. No degraded reply — there's no user-facing conversation in the failure path. |
 | Persistence | Continuation prompt persisted with the harness tag (above) | Fully ephemeral — the entire call lives inside one Inngest step, no `messages` rows involved |
 
 A reply cut off at the output cap is re-requested once at a higher cap; one cut off again or at the context window, or a refusal, throws before the parse and spends no retry. A tool-path reply that makes no tool call spends the feedback retry on a re-ask. A schema past Anthropic's grammar compile limits is re-sent once on the tool path inside the adapter, spending no retry. See [providers.md](providers.md) → Structured output.
@@ -331,9 +326,9 @@ When either trigger fires:
 
 - Loop exits with `{ kind: "degraded", reason: "stuck_loop" }`
 - Orchestrator posts the degraded reply
-- `conversation/degraded` event carries `subtype: "stuck_loop"` (consecutive) or `subtype: "stuck_loop_cumulative"` (cumulative)
+- `turn_iterations.degrade_reason` is `stuck_loop` (consecutive) or `stuck_loop_cumulative` (cumulative)
 
-The hard cap `DEFAULT_MAX_ITERATIONS = 20` remains as the backstop. Hitting it also trips a degrade with `reason: "iteration_cap"`. **Invariant:** every `conversation/degraded` event has either a classifier outcome or a backstop trigger (`iteration_cap`). Degrade never fires silently.
+The hard cap `DEFAULT_MAX_ITERATIONS = 20` remains as the backstop. Hitting it also trips a degrade with `reason: "iteration_cap"`. **Invariant:** every degraded turn has either a classifier outcome or a backstop trigger (`iteration_cap`). Degrade never fires silently.
 
 ### Prerequisite: tool side-effect classification
 
@@ -436,7 +431,7 @@ Every repair attempt and every degrade decision emits a structured log line (Pin
 { event: "agent.truncated", maxTokens }   // reply kept with a truncation notice; not a degrade
 ```
 
-The signal is `conversation/degraded`, best-effort: sent after the reply's delivery, dropped after three failed attempts (see "Degraded reply" above). The structured logs are the per-attempt forensic record. The evolution failure-reflector subscribes to the event and can join the logs by `conversationId` for subtype-level analysis.
+The durable record is `turn_iterations.degrade_reason`, kept until the turn's child rows are swept ([turn-workflow.md → Retention](turn-workflow.md#retention)). The structured logs are the per-attempt forensic record. The evolution failure-reflector reads the rows and can join the logs by `turnId`.
 
 **Baseline: child logger threaded through the loop.** Each turn activity creates `turnLogger = logger.child({ turnId, conversationId, … })` and passes it to the loop's functions. The classifier emits through `turnLogger.warn(...)`; subtype/instructions fields are added per-emission, and the turn's ids are inherited from the child's bound context. Future telemetry calls inside the loop get the run context for free without per-call ceremony.
 
@@ -475,11 +470,11 @@ Each layer handles one class. None of them double-handles another layer's class:
 Decisions taken with their follow-up trigger. Not blockers — listed so the rationale is durable and reviewers don't relitigate.
 
 1. **Per-conversation repair budget.** Current design budgets per-turn. Per-conversation would catch "this conversation keeps repairing" without an extra signal but risks one bad model burning budget across many turns. Wire if telemetry shows the same conversation repairing on most turns.
-2. **`repair_attempts` column on `messages`.** Today the design persists only the final degraded reply plus successful intermediate iterations. A JSONB column would let the failure-reflector query historically by SQL. In the interim the `agent.repair` / `agent.degrade` structured logs (see [Telemetry](#telemetry-confirmed)) carry the same forensic data — the reflector joins logs to events by `runId` + `conversationId` without an extra column. Wire when SQL access becomes necessary.
+2. **`repair_attempts` column on `messages`.** Today the design persists only the final degraded reply plus successful intermediate iterations. A JSONB column would let the failure-reflector query historically by SQL. In the interim the `agent.repair` / `agent.degrade` structured logs (see [Telemetry](#telemetry-confirmed)) carry the same forensic data — the reflector joins logs to turns by `turnId` without an extra column. Wire when SQL access becomes necessary.
 3. **Per-provider Class C rate counter with paging threshold.** A per-provider counter (`agent.classC.rate{provider}`) with a threshold ("rate > 10% over 1h → page") would surface a degraded provider before the bill. Wire when there's a metrics sink to attach to.
 4. **Per-adapter `decodeRefusal` hook for OpenAI-compat.** OpenAI-compat refusals degrade through the empty-content path in v1 (see [Class C](#class-c-model-misbehavior-confirmed)). Wire a permissive regex-default hook when telemetry shows the wasted continuation-prompt budget is a real cost driver.
-5. **Telemetry-driven degraded → cooldown escalation.** Today repeated `degraded` events on the same conversation surface in telemetry but never escalate. A threshold ("5 degrades within 10 minutes → enter cooldown") would treat chronic in-loop failure as equivalent to a Class B failure for circuit-breaker purposes. Wire when telemetry shows real conversations stuck in repeat-degrade loops.
-6. **An `invariant` cause class.** Fail derives `causeClass` from the failure kind ([turn-workflow.md → `turns`](turn-workflow.md#turns-what-slice-6-adds)): `A` for `provider_unavailable` and `timed_out`, `B` for `bad_request`, `auth` and `billing`, `bug` for `internal`. A history-invariant violation fails as `internal`, so `invariant` is never sent. Wire a kind for it when the failure-reflector wants it separated from `bug`.
+5. **Telemetry-driven degraded → cooldown escalation.** Today repeated degrades on the same conversation surface in the logs but never escalate. A threshold ("5 degrades within 10 minutes → enter cooldown") would treat chronic in-loop failure as equivalent to a Class B failure for circuit-breaker purposes. Wire when telemetry shows real conversations stuck in repeat-degrade loops.
+6. **An `invariant` failure kind.** A history-invariant violation fails as `internal`, like any other bug. Wire a kind for it when the failure-reflector wants it separated.
 
 The failure-reflector's downstream consumption — proposing steering rules from repair-subtype telemetry — lives in [evolution.md](evolution.md), not here.
 
@@ -489,4 +484,4 @@ The failure-reflector's downstream consumption — proposing steering rules from
 - [agents.md](agents.md) → Tool Architecture — the `is_error: true` `tool_result` channel used here for schema-validation feedback.
 - [providers.md](providers.md) — `FallbackLlmProvider` and Class A handling.
 - [transport/streaming.md](transport/streaming.md) — degraded replies use the same delivery path as normal replies.
-- [evolution.md](evolution.md) → failure-reflector — consumes `conversation/cooldown/entered` and `conversation/degraded`.
+- [evolution.md](evolution.md) → failure-reflector — reads failed and degraded turns from their rows.

@@ -4,8 +4,8 @@
  * tool groups by parallel safety and retry class, the degrade sources and the
  * cap, `turn_failed` and `stale`, a terminal kind out of attempts and the
  * exit that follows, each pausing kind's pause, timer and resume, the pause
- * ceiling and `MAX_PAUSES`, deliveries and telemetry emits out of attempts, a
- * native cancel, a paused turn's included, and the lane's report of it,
+ * ceiling and `MAX_PAUSES`, deliveries out of attempts, a native cancel, a
+ * paused turn's included, and the lane's report of it,
  * continue-as-new at a boundary and at a resume under a lowered history bound,
  * the `turnControl` update (resume now, the Decide precedence, its
  * rejections, a request outside the contract, a resume while the turn is
@@ -45,7 +45,6 @@ import {
 } from "../temporal/test/harness.js";
 import { TEST_CONTROL_LIMITS, TEST_TURN_LIMITS } from "../temporal/test/turn.workflow.js";
 import { expectDefined } from "../test/assertions.js";
-import { cooldownClearedEventId } from "./cooldown.js";
 import { TURN_ACTIVITY_OPTIONS } from "./handle-message/activity-options.js";
 import type { CompleteIterationVerdict } from "./handle-message/complete-iteration.js";
 import type { IterationCall, LlmIterationVerdict } from "./handle-message/llm-iteration.js";
@@ -56,7 +55,6 @@ import type { PreparedTurn } from "./handle-message/settle-turn-inputs.js";
 import type { ToolCallVerdict } from "./handle-message/tool-call.js";
 import {
   type AdmitTurnVerdict,
-  conversationDegradedEventId,
   type FailTurnVerdict,
   type InterruptTurnVerdict,
   type NotifyPausedArgs,
@@ -252,7 +250,6 @@ function script(overrides: Partial<Script>): Script {
     persist: {
       kind: "persisted",
       replyMessageId: randomUUID(),
-      clearedCooldownEpoch: null,
       owedDeliveryIds: [],
       stage: null,
     },
@@ -790,7 +787,6 @@ describe("turnWorkflow: a plain turn", () => {
       persist: {
         kind: "persisted",
         replyMessageId: randomUUID(),
-        clearedCooldownEpoch: null,
         owedDeliveryIds: deliveries,
         stage: null,
       },
@@ -906,26 +902,14 @@ describe("turnWorkflow: tools", () => {
 });
 
 describe("turnWorkflow: degraded endings", () => {
-  it("ends on llmIteration's degrade with the degraded reply and emits conversation/degraded", async () => {
+  it("ends on llmIteration's degrade with the degraded reply, emitting nothing", async () => {
     const ran = await runScripted(
       script({ iterations: [{ kind: "degrade", reason: "refusal" }] }),
       "turnWorkflow",
     );
     expect(ran.result).toMatchObject({ status: "completed" });
     expect(callsOf(ran, "degradedReply").map((c) => c.args.reason)).toEqual(["refusal"]);
-    expect(emitted(ran.conversationId)).toEqual([
-      expect.objectContaining({
-        name: "conversation/degraded",
-        id: conversationDegradedEventId(ran.turnId),
-        data: {
-          conversationId: ran.conversationId,
-          runId: ran.workflowId,
-          triggerInboundId: null,
-          subtype: "refusal",
-          reason: "refusal",
-        },
-      }),
-    ]);
+    expect(emitted(ran.conversationId)).toEqual([]);
     await recordHistory(flow, "turn-degraded", ran.workflowId, null);
   });
 
@@ -949,30 +933,6 @@ describe("turnWorkflow: degraded endings", () => {
       Array.from({ length: 20 }, (_, i) => i + 1),
     );
     expect(callsOf(ran, "degradedReply").map((c) => c.args.reason)).toEqual(["iteration_cap"]);
-  });
-
-  it("emits conversation/cooldown/cleared when the persist cleared an epoch", async () => {
-    const epoch = new Date(Date.now() - 5_000).toISOString();
-    const ran = await runScripted(
-      script({
-        persist: {
-          kind: "persisted",
-          replyMessageId: randomUUID(),
-          clearedCooldownEpoch: epoch,
-          owedDeliveryIds: [],
-          stage: null,
-        },
-      }),
-      "turnWorkflow",
-    );
-    expect(emitted(ran.conversationId)).toEqual([
-      expect.objectContaining({
-        name: "conversation/cooldown/cleared",
-        id: cooldownClearedEventId(ran.conversationId, epoch),
-        data: expect.objectContaining({ conversationId: ran.conversationId, clearedBy: "success" }),
-      }),
-    ]);
-    await recordHistory(flow, "turn-cooldown-cleared", ran.workflowId, null);
   });
 });
 
@@ -1018,7 +978,7 @@ describe("turnWorkflow: a turn another writer settled", () => {
 });
 
 describe("turnWorkflow: the exit", () => {
-  it("fails the turn with bad_request out of attempts: stream closed failed, Fail, entered, the notice", async () => {
+  it("fails the turn with bad_request out of attempts: stream closed failed, Fail, the notice, no event", async () => {
     const kind = "bad_request";
     const turnId = randomUUID();
     const ran = await runScripted(
@@ -1028,10 +988,6 @@ describe("turnWorkflow: the exit", () => {
         fail: {
           kind: "armed",
           turnId,
-          lastErroredAt: new Date().toISOString(),
-          cooldownSeconds: 60,
-          consecutiveFailures: 1,
-          causeClass: "B",
         },
       }),
       "turnWorkflow",
@@ -1051,13 +1007,7 @@ describe("turnWorkflow: the exit", () => {
       conversationId: ran.conversationId,
       turnId,
     });
-    expect(emitted(ran.conversationId)).toEqual([
-      expect.objectContaining({
-        name: "conversation/cooldown/entered",
-        id: `cooldown-entered-${turnFailedWriteKey(ran.workflowId)}`,
-        data: expect.objectContaining({ runId: ran.workflowId, consecutiveFailures: 1 }),
-      }),
-    ]);
+    expect(emitted(ran.conversationId)).toEqual([]);
     await recordHistory(flow, "turn-failed", ran.workflowId, null);
   });
 
@@ -1376,7 +1326,6 @@ describe("turnWorkflow: deliveries", () => {
         persist: {
           kind: "persisted",
           replyMessageId: randomUUID(),
-          clearedCooldownEpoch: null,
           owedDeliveryIds: [first, second],
           stage: null,
         },
@@ -1433,7 +1382,6 @@ describe("turnWorkflow: the exit's other outcomes", () => {
         persist: {
           kind: "persisted",
           replyMessageId: randomUUID(),
-          clearedCooldownEpoch: null,
           owedDeliveryIds: [delivery],
           stage: null,
         },
@@ -1455,50 +1403,6 @@ describe("turnWorkflow: the exit's other outcomes", () => {
     );
     expect(failed.result).toEqual({ status: "failed", kind: "bad_request" });
     expect(names(failed).at(-1)).toBe("notifyTurnFailure");
-  });
-
-  it("delivers, notifies and ends while the telemetry emits run out of attempts", async () => {
-    const turnId = randomUUID();
-    const delivery = randomUUID();
-    flow.publishFaults.remaining = 1_000;
-    try {
-      const completed = await runScripted(
-        script({
-          iterations: [{ kind: "degrade", reason: "refusal" }],
-          persist: {
-            kind: "persisted",
-            replyMessageId: randomUUID(),
-            clearedCooldownEpoch: new Date(Date.now() - 5_000).toISOString(),
-            owedDeliveryIds: [delivery],
-            stage: null,
-          },
-        }),
-        "turnWorkflow",
-      );
-      expect(completed.result).toMatchObject({ status: "completed" });
-      expect(names(completed).slice(-2)).toEqual(["deliverToSession", "announceReply"]);
-
-      const failed = await runScripted(
-        script({
-          admit: { kind: "admitted", turnId, admittedAt: admittedAt() },
-          iterations: [{ fail: "bad_request" }],
-          fail: {
-            kind: "armed",
-            turnId,
-            lastErroredAt: new Date().toISOString(),
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-            causeClass: "B",
-          },
-        }),
-        "turnWorkflow",
-      );
-      expect(failed.result).toEqual({ status: "failed", kind: "bad_request" });
-      expect(names(failed).at(-1)).toBe("notifyTurnFailure");
-      for (const ran of [completed, failed]) expect(emitted(ran.conversationId)).toEqual([]);
-    } finally {
-      flow.publishFaults.remaining = 0;
-    }
   });
 });
 

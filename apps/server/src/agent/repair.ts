@@ -77,9 +77,7 @@ export type RepairSubtype =
 
 /**
  * Subtypes that can land on the degraded off-ramp. `volume_cluster` is a
- * repair only — the loop continues, with no `conversation/degraded` event.
- * Narrowing here keeps the event schema aligned to what can show up at the
- * degrade boundary.
+ * repair only — the loop continues and never degrades on it.
  */
 export type DegradeSubtype = Exclude<RepairSubtype, "volume_cluster">;
 

@@ -16,7 +16,6 @@
 
 import { z } from "zod";
 import type { ActivityOutcome } from "../../temporal/activity.js";
-import type { CooldownCauseClass } from "../../temporal/events.js";
 import type { FailureReason } from "../../temporal/flow/types.js";
 import type { StageTurnEnded } from "../pipeline/end-stage-turn.js";
 import type { StageRunFailed } from "../pipeline/fail-stage-turn.js";
@@ -102,13 +101,6 @@ export function turnReportWriteKey(jobId: string): string {
   return `failed:${jobId}`;
 }
 
-/**
- * The `conversation/degraded` id of a turn's degraded reply: one per turn.
- */
-export function conversationDegradedEventId(turnId: string): string {
-  return `conversation-degraded-${turnId}`;
-}
-
 // --- Shared shapes ---
 
 /**
@@ -126,10 +118,9 @@ export type ConversationNotFound = { kind: "conversation_not_found" };
 
 /**
  * Fail's outcome (design/turn-workflow.md → `turns`, Failure exit).
- * `armed`: the turn failed with an arming kind and the cooldown this write
- * armed, now or when it first committed, with what `conversation/cooldown/entered`
- * carries. `failed`: the turn failed with a kind that arms nothing. Both carry
- * the failed turn's id, on a replay of a committed write too, which is what a
+ * `armed`: the turn failed with an arming kind and this write armed the
+ * cooldown, now or when it first committed. `failed`: the turn failed with a
+ * kind that arms nothing. Both carry the failed turn's id, on a replay of a committed write too, which is what a
  * caller holding only the execution key passes to `notifyTurnFailure`.
  * `failed` carries what the Fail of a pipeline stage's turn did to its run in
  * `stageRun`, null for a chat turn's.
@@ -140,14 +131,7 @@ export type ConversationNotFound = { kind: "conversation_not_found" };
  * read: a late attempt beside the attempt that applied it.
  */
 export type FailTurnVerdict =
-  | {
-      kind: "armed";
-      turnId: string;
-      lastErroredAt: string;
-      cooldownSeconds: number;
-      consecutiveFailures: number;
-      causeClass: CooldownCauseClass;
-    }
+  | { kind: "armed"; turnId: string }
   | { kind: "failed"; turnId: string; stageRun: StageRunFailed | null }
   | { kind: "no_turn" }
   | { kind: "settled"; turnId: string; status: TurnTerminalStatus }
@@ -296,9 +280,8 @@ export interface PersistTurnArgs {
 }
 
 /**
- * Complete's outcome. `persisted`: the reply row; the cooldown epoch this
- * call cleared, null on a replay; and the reply's `reply_deliveries` rows
- * still `owed`, which the workflow delivers in order. `stage` is what the
+ * Complete's outcome. `persisted`: the reply row and its `reply_deliveries`
+ * rows still `owed`, which the workflow delivers in order. `stage` is what the
  * Complete of a pipeline stage's turn did to its run, null for a chat turn's.
  * `turn_failed`: the turn failed first, and nothing was written.
  */
@@ -306,7 +289,6 @@ export type PersistTurnVerdict =
   | {
       kind: "persisted";
       replyMessageId: string;
-      clearedCooldownEpoch: string | null;
       owedDeliveryIds: ReadonlyArray<string>;
       stage: StageTurnEnded | null;
     }

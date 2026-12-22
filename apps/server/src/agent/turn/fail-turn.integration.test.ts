@@ -427,8 +427,9 @@ describe("the exit's write on the dev server", () => {
     expect(attempts).toEqual([...Array(6).fill("outage"), "committed"]);
     expect(verdict).toMatchObject({
       ok: true,
-      value: { kind: "armed", turnId, consecutiveFailures: 1, causeClass: "A" },
+      value: { kind: "armed", turnId },
     });
+    expect((await cooldownOf(conv))?.consecutiveFailures).toBe(1);
     expect(await turnStatus(turnId)).toBe("failed");
   });
 

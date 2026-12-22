@@ -95,8 +95,8 @@ export function toolCallKey(
  *   the cap the request sent.
  *
  * Every emission uses the attempt's `turnLogger` (bound `turnId`,
- * `conversationId` and `iteration`), so logs join to
- * `conversation/degraded` events on the conversation and the turn.
+ * `conversationId` and `iteration`), so logs join to the
+ * turn's rows.
  */
 
 /** What the iteration forwarded to `onEvent`, in order. */

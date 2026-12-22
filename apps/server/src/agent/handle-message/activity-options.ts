@@ -106,17 +106,6 @@ export const TURN_LOCAL_ACTIVITY_OPTIONS = {
 } as const satisfies Record<LocalTurnActivity, LocalActivityOptions>;
 
 /**
- * The `emit` of the turn's telemetry (`conversation/cooldown/entered`,
- * `conversation/cooldown/cleared`, `conversation/degraded`), which no
- * function consumes: a few attempts, after the reply or the notice, and out of
- * attempts it is logged and dropped.
- */
-export const TELEMETRY_EMIT_OPTIONS = {
-  startToCloseTimeout: "30s",
-  retry: { maximumAttempts: 3 },
-} as const satisfies ActivityOptions;
-
-/**
  * `routeWake`: one transaction behind the conversation write, its retries
  * backing off to one minute.
  */
