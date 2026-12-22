@@ -4,6 +4,7 @@
  */
 
 import postgres from "postgres";
+import { connectionTarget } from "../db/connection-name.js";
 import { pinoNoticeHandler } from "../db/helpers.js";
 import { env } from "../env.js";
 import { admitEgress } from "../skills/egress/admission.js";
@@ -105,10 +106,12 @@ export async function createSkillEgress(
     listen: (serveInstanceId) => {
       const loadAllow = skillAllowLoader(repo);
       const calls = new EgressCalls(MAX_CALLS);
+      const { url, connection } = connectionTarget(env.DATABASE_URL);
       return runEgressListener({
         // A client of its own, whose one connection lives as long as the lock.
         lock: egressProxyLock(() =>
-          postgres(env.DATABASE_URL, {
+          postgres(url, {
+            connection,
             max: 1,
             idle_timeout: 0,
             max_lifetime: null,

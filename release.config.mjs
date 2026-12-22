@@ -11,8 +11,27 @@ export default {
     ["@semantic-release/commit-analyzer", { preset: "conventionalcommits" }],
     [
       "@semantic-release/release-notes-generator",
-      { preset: "conventionalcommits", parserOpts: { referenceActions: [] } },
+      {
+        preset: "conventionalcommits",
+        parserOpts: { referenceActions: [] },
+        writerOpts: { finalizeContext: withoutReferences },
+      },
     ],
     "@semantic-release/github",
   ],
 };
+
+/**
+ * The notes' context without each commit's references, which the preset would
+ * append as `, references #1 #2`: every issue a squashed body mentions.
+ * The PR number in the subject stays linked.
+ */
+function withoutReferences(context) {
+  return {
+    ...context,
+    commitGroups: context.commitGroups.map((group) => ({
+      ...group,
+      commits: group.commits.map((commit) => ({ ...commit, references: [] })),
+    })),
+  };
+}

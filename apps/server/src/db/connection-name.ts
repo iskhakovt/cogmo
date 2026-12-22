@@ -9,7 +9,7 @@ import { z } from "zod";
 import { executeRowsSchema } from "./helpers.js";
 import type { Database } from "./transactor.js";
 
-/** The `application_name` of every connection of `cogmo serve`'s pool. */
+/** The `application_name` of `cogmo serve`'s connections: its pool's and the egress proxy lock's. */
 export const SERVE_CONNECTIONS = "cogmo serve";
 /** That of `cogmo temporal rebuild`'s, so it never takes its own for a `serve`. */
 export const REBUILD_CONNECTIONS = "cogmo temporal rebuild";
@@ -30,7 +30,7 @@ export function nameConnections(name: ConnectionName): void {
 }
 
 /**
- * Where and under what name this process's pool connects to `databaseUrl`. A
+ * Where and under what name this process connects to `databaseUrl`. A
  * name in the URL goes when the process has its own: postgres.js takes it over
  * the option. The rest stays byte for byte, a list of hosts, which `URL` can't
  * parse, included.

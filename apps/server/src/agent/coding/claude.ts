@@ -100,6 +100,9 @@ const ClaudeEventSchema = z.discriminatedUnion("type", [
       type: z.literal("result"),
       subtype: z.string().optional(),
       is_error: z.boolean().optional(),
+      result: z.string().optional(),
+      // Why the run failed, on an `error_*` subtype, which carries no `result`.
+      errors: z.array(z.string()).optional(),
       total_cost_usd: z.number().optional(),
       usage: z
         .object({
@@ -142,30 +145,43 @@ const CLAUDE_TOTAL_TIMEOUT_MS = 30 * 60 * 1000;
 const CLAUDE_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
 /**
- * Background tasks off, so the CLI exits at its `result`; remote feature
- * flags off, so its tool list is the version's own in every session. See
- * design/coding-delegation.md → CLI invocation contract.
+ * The env of every `claude -p` exec: background tasks off, so the CLI exits at
+ * its `result`; remote feature flags off, so its tool list is the version's own
+ * in every session; and the default model, which a `model` in the target repo's
+ * Claude settings outranks. See design/coding-delegation.md → CLI invocation
+ * contract.
  */
-const CLAUDE_ENV: Readonly<Record<string, string>> = {
-  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-  CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1",
-};
+function claudeEnv(model: string): Readonly<Record<string, string>> {
+  return {
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1",
+    ANTHROPIC_DEFAULT_MODEL: model,
+  };
+}
 
 interface ClaudeCodeBackendOptions {
+  /** Model alias or id every session runs on, unless the target repo's settings name one. */
+  model: string;
   /** Override the binary name. Defaults to `claude` (must be on PATH inside the container). */
   binary?: string;
 }
 
-export class ClaudeCodeBackend implements CodingBackend {
-  #binary: string;
+/** The binary and exec env all of a backend's sessions share. */
+interface ClaudeCli {
+  binary: string;
+  env: Readonly<Record<string, string>>;
+}
 
-  constructor(opts: ClaudeCodeBackendOptions = {}) {
-    this.#binary = opts.binary ?? "claude";
+export class ClaudeCodeBackend implements CodingBackend {
+  #cli: ClaudeCli;
+
+  constructor(opts: ClaudeCodeBackendOptions) {
+    this.#cli = { binary: opts.binary ?? "claude", env: claudeEnv(opts.model) };
   }
 
   plan(ctx: BackendCallContext): AsyncIterable<CodingEvent> {
     const prompt = buildPlanPrompt(ctx.task, ctx.repo);
-    return runClaudeSession(this.#binary, ctx, PLAN_FLAGS, prompt, "plan");
+    return runClaudeSession(this.#cli, ctx, PLAN_FLAGS, prompt, "plan");
   }
 
   execute(ctx: BackendCallContext, sessionId: string): AsyncIterable<CodingEvent> {
@@ -176,12 +192,12 @@ export class ClaudeCodeBackend implements CodingBackend {
     }
     const prompt = buildExecutePrompt(ctx.repo);
     const flags = [...EXECUTE_FLAGS, "--resume", sessionId];
-    return runClaudeSession(this.#binary, ctx, flags, prompt, "execute");
+    return runClaudeSession(this.#cli, ctx, flags, prompt, "execute");
   }
 
   fix(ctx: BackendCallContext, fix: FixContext): AsyncIterable<CodingEvent> {
     const prompt = buildFixPrompt(ctx.task, ctx.repo, fix);
-    return runClaudeSession(this.#binary, ctx, EXECUTE_FLAGS, prompt, "execute");
+    return runClaudeSession(this.#cli, ctx, EXECUTE_FLAGS, prompt, "execute");
   }
 }
 
@@ -199,14 +215,14 @@ export class ClaudeCodeBackend implements CodingBackend {
  * that settled otherwise first keeps its failure.
  */
 async function* runClaudeSession(
-  binary: string,
+  cli: ClaudeCli,
   ctx: Pick<BackendCallContext, "container" | "signal">,
   flags: readonly string[],
   prompt: string,
   mode: "plan" | "execute",
 ): AsyncIterable<CodingEvent> {
   const { container, signal } = ctx;
-  const started = await startClaude(container, [binary, ...flags], signal);
+  const started = await startClaude(container, cli, flags, signal);
   if (started.isErr()) {
     yield started.error;
     return;
@@ -222,13 +238,14 @@ async function* runClaudeSession(
 /** The CLI's exec, or `aborted` when `signal`'s abort disposed it before it started. */
 async function startClaude(
   container: SandboxSession,
-  cmd: readonly string[],
+  cli: ClaudeCli,
+  flags: readonly string[],
   signal: AbortSignal | undefined,
 ): Promise<Result<ExecStreamingHandle, Aborted>> {
   try {
-    const exec = await container.execStreaming(cmd, {
+    const exec = await container.execStreaming([cli.binary, ...flags], {
       attachStdin: true,
-      env: CLAUDE_ENV,
+      env: cli.env,
       timeoutMs: CLAUDE_TOTAL_TIMEOUT_MS,
       idleTimeoutMs: CLAUDE_IDLE_TIMEOUT_MS,
       ...(signal !== undefined && { signal }),
@@ -289,6 +306,7 @@ async function* parseClaudeStream(
   let textBuf = "";
   let usage: BackendUsage | undefined;
   let resultIsError = false;
+  let errorText: string | undefined;
   let sessionEmitted = false;
   // Tool-use blocks are surfaced from the consolidated `assistant` message
   // (which arrives once Claude finishes that turn) rather than from
@@ -311,6 +329,9 @@ async function* parseClaudeStream(
     const event = parsed.data;
 
     if (event.type === "system") {
+      if (event.subtype === "model_fallback") {
+        log.warn({ mode, notice: event.content }, "claude switched models");
+      }
       if (event.subtype === "init" && event.session_id && !sessionEmitted) {
         sessionEmitted = true;
         yield { kind: "session_started", sessionId: event.session_id };
@@ -375,6 +396,7 @@ async function* parseClaudeStream(
 
     if (event.type === "result") {
       resultIsError = event.is_error === true;
+      errorText = resultIsError ? (event.result ?? event.errors?.join("; ")) : undefined;
       usage = {
         ...(event.usage?.input_tokens != null && { inputTokens: event.usage.input_tokens }),
         ...(event.usage?.output_tokens != null && { outputTokens: event.usage.output_tokens }),
@@ -400,6 +422,7 @@ async function* parseClaudeStream(
     kind: "complete",
     exitCode,
     isError: resultIsError || exitCode !== 0,
+    ...(errorText && { errorText }),
     ...(usage && { usage }),
   };
 }
