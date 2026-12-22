@@ -80,7 +80,7 @@ from cogmo_skills_runtime.runner import _main as _run_main
 # a supervisor announcing any other version (`SUPERVISOR_PROTOCOL_VERSION`
 # in `src/skills/protocol.ts`), so it also marks what else the host runs
 # in this image.
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 
 DEFAULT_WALL_CLOCK_S = 60
 # Ceiling on a task's wall clock: far above any budget a manifest declares,
@@ -430,6 +430,11 @@ def _run_one_task_in_child(task: Mapping[str, object]) -> None:
     if run is None:
         _write_task_failure(task_id, "runtime_unavailable", "task_invoke carries no run id and key")
         return
+    env = task.get("env")
+    if isinstance(env, dict):
+        # The run's egress credential is in it: set here alone, so neither the
+        # supervisor nor another task has it.
+        os.environ.update(env)
     lockfile_hash = task.get("lockfileHash")
     if isinstance(lockfile_hash, str) and lockfile_hash:
         try:

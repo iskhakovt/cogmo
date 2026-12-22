@@ -105,6 +105,7 @@ beforeAll(async () => {
       },
       skillsRepoAt(repoPath, layout),
       join(repoPath, ".egress"),
+      join(repoPath, ".sockets"),
     ),
     "egress",
   );

@@ -1,6 +1,7 @@
 import type { Result } from "neverthrow";
 import type { SandboxClient } from "../../sandbox/index.js";
 import type { DefaultCtxHandler } from "../ctx-handler.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
 import type { DispatchGate, TaskRun } from "../protocol.js";
 import type { SkillSourceCacheEntry } from "../source-cache.js";
 import type { SkillRow, SkillTier } from "../store/index.js";
@@ -99,6 +100,8 @@ export interface RuntimeConfig {
   containerImage: string;
   /** Named volume of per-lockfile venvs, when the sandbox can share one. */
   depsCacheVolumeName: string | undefined;
+  /** The one way out of a one-shot container, as of the pool's; unset where the egress proxy is off. */
+  containerEgress: ContainerEgress | undefined;
 }
 
 /** One run's task, as a runtime takes it. */
@@ -158,6 +161,7 @@ export async function dispatchToRuntime(
     ...task,
     ...(isolation !== undefined && { isolation }),
     ...(deps !== undefined && { deps }),
+    networked: cached.manifest.network !== undefined,
   };
   if (runtime.kind === "pool") return runtime.pool.invoke(containerTask);
   return runOnContainer({
@@ -166,6 +170,7 @@ export async function dispatchToRuntime(
       depsCacheVolumeName: config.depsCacheVolumeName,
     }),
     resourceLimits: mapManifestResourceLimits(cached.manifest.resources),
+    ...(config.containerEgress !== undefined && { egress: config.containerEgress }),
     image: config.containerImage,
     sandbox: runtime.sandbox,
   });

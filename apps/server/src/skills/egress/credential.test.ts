@@ -4,6 +4,8 @@ import {
   credentialOfTags,
   mintEgressCredential,
   proxyAuthorization,
+  proxyUrl,
+  redactEgressCredentials,
   verifyEgressCredential,
 } from "./credential.js";
 
@@ -79,5 +81,32 @@ describe("credentialOfTags", () => {
     ["two", [tag, tag], null],
   ])("with %s", (_name, tags, expected) => {
     expect(credentialOfTags(tags)).toBe(expected);
+  });
+});
+
+describe("proxyUrl", () => {
+  it("has a client send the credential as proxyAuthorization writes it", () => {
+    const url = new URL(proxyUrl(minted, 3128));
+
+    expect(url.origin).toBe("http://127.0.0.1:3128");
+    expect(basic(`${url.username}:${url.password}`)).toBe(proxyAuthorization(minted));
+  });
+});
+
+describe("redactEgressCredentials", () => {
+  it.each([
+    ["the credential", minted],
+    ["an install's", mintEgressCredential(KEY, { class: "populate", runId: RUN })],
+    ["a proxy URL's password", new URL(proxyUrl(minted, 3128)).password],
+    ["an authorization's payload", proxyAuthorization(minted).slice("Basic ".length)],
+  ])("masks %s wherever it is", (_name, form) => {
+    expect(redactEgressCredentials(`a ${form}, "${form}"`)).toBe(
+      'a [egress credential], "[egress credential]"',
+    );
+  });
+
+  it("leaves other text alone", () => {
+    const text = `run.${RUN} metadata: {"tags":["run"]} ${Buffer.from("metal").toString("base64")}`;
+    expect(redactEgressCredentials(text)).toBe(text);
   });
 });

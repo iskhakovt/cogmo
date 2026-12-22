@@ -51,7 +51,7 @@ function buildFakeSandbox(): FakeSandboxBundle {
     exec: vi.fn(),
     execStreaming: vi.fn(async (cmd) => {
       calls.push(`exec:${cmd[0]}:${cmd[1]}`);
-      stdout.write(`${JSON.stringify({ type: "supervisor_ready", protocolVersion: 8 })}\n`);
+      stdout.write(`${JSON.stringify({ type: "supervisor_ready", protocolVersion: 9 })}\n`);
       return exec;
     }),
   };
@@ -120,6 +120,7 @@ describe("runOnContainer", () => {
       skillName: "echo",
       body: "async def run(inputs, ctx):\n    return {'x': 7}\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: bundle.sandbox,
       ctxHandler: noopCtx,
@@ -147,6 +148,7 @@ describe("runOnContainer", () => {
       skillName: "heavy",
       body: "async def run(inputs, ctx):\n    return None\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: bundle.sandbox,
       ctxHandler: noopCtx,
@@ -184,6 +186,7 @@ describe("runOnContainer", () => {
       skillName: "iso",
       body: "async def run(inputs, ctx):\n    return None\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: bundle.sandbox,
       ctxHandler: noopCtx,
@@ -209,6 +212,7 @@ describe("runOnContainer", () => {
       skillName: "any",
       body: "async def run(inputs, ctx):\n    return None\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: bundle.sandbox,
       ctxHandler: noopCtx,
@@ -249,6 +253,7 @@ describe("runOnContainer", () => {
       skillName: "any",
       body: "async def run(inputs, ctx):\n    return None\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: bundle.sandbox,
       ctxHandler: noopCtx,
@@ -275,6 +280,7 @@ describe("runOnContainer", () => {
       skillName: "any",
       body: "async def run(inputs, ctx):\n    return None\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: bundle.sandbox,
       ctxHandler: noopCtx,
@@ -304,6 +310,7 @@ describe("runOnContainer", () => {
       skillName: "echo",
       body: "async def run(inputs, ctx):\n    return None\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: buildFakeSandbox().sandbox,
       ctxHandler: noopCtx,
@@ -333,6 +340,7 @@ describe("runOnContainer", () => {
         skillName: "echo",
         body: "async def run(inputs, ctx):\n    return {'x': 7}\n",
         inputs: {},
+        networked: false,
         image: "python:3.14-slim",
         sandbox: bundle.sandbox,
         ctxHandler: noopCtx,
@@ -357,6 +365,7 @@ describe("runOnContainer", () => {
       skillName: "any",
       body: "async def run(inputs, ctx):\n    return None\n",
       inputs: {},
+      networked: false,
       image: "python:3.14-slim",
       sandbox: bundle.sandbox,
       ctxHandler: noopCtx,

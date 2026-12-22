@@ -51,10 +51,13 @@ function preDispatchError(
   }
   return match(result.errorKind)
     .returnType<{ kind: PreDispatchErrorKind; message: string }>()
-    .with(P.union("runtime_unavailable", "dependency_unavailable"), (kind) => ({
-      kind,
-      message: `${result.error} (no skill code ran)`,
-    }))
+    .with(
+      P.union("runtime_unavailable", "dependency_unavailable", "egress_unavailable"),
+      (kind) => ({
+        kind,
+        message: `${result.error} (no skill code ran)`,
+      }),
+    )
     .with(
       P.union(
         "load_failed",

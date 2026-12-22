@@ -4,6 +4,7 @@ import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
 import type { ResourceLimits, SandboxClient } from "../../sandbox/index.js";
 import { describeError } from "../../util/describe-error.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
 import type { Death } from "../worker-state.js";
 import {
   emptyPool,
@@ -37,6 +38,12 @@ export interface ContainerWorkerPoolOptions {
    * into its container overlay FS (and loses them on recycle).
    */
   depsCacheVolumeName?: string;
+  /**
+   * Every worker's one way out; without it they have the bridge network. A
+   * worker that doesn't trust the active CA generation is replaced when a
+   * task would lease it.
+   */
+  egress?: ContainerEgress;
 
   /**
    * Always-warm worker count. ≥ 1 keeps interactive latency at the steady
@@ -85,6 +92,7 @@ export interface ContainerWorkerPoolOptions {
     resourceLimits?: Partial<ResourceLimits>;
     expiresAt: Date;
     depsCacheVolumeName?: string;
+    egress?: ContainerEgress;
     /** Aborted when the pool is disposed; the worker dies with it. */
     signal: AbortSignal;
   }) => Promise<WorkerHandle>;
@@ -106,6 +114,8 @@ export interface WorkerHandle {
   readonly workerId: string;
   readonly state: WorkerStatus;
   readonly taskCount: number;
+  /** The CA generation active when the worker was created; null without an egress proxy. */
+  readonly caGeneration: number | null;
   /** Resolves once the worker can run no further task, with who ended it and why. */
   readonly dead: Promise<Death>;
   /** Resolves once the worker is dead and no task holds it: its container can go. */
@@ -123,6 +133,8 @@ export interface WorkerHandle {
 
 /** A queued acquire, settled with a leased worker or the machine's refusal. */
 interface PendingWaiter {
+  /** The CA generation its worker has to trust, if any. */
+  caGeneration: number | null;
   settle: (acquired: Result<WorkerHandle, Rejection>) => void;
 }
 
@@ -172,6 +184,7 @@ export class ContainerWorkerPool {
   #image: string;
   #resourceLimits: Partial<ResourceLimits> | undefined;
   #depsCacheVolumeName: string | undefined;
+  #egress: ContainerEgress | undefined;
   #idleSweepIntervalMs: number;
   #state: PoolState<WorkerHandle, PendingWaiter>;
   /** Spawns under way, each settling once the machine has taken its outcome. */
@@ -192,6 +205,7 @@ export class ContainerWorkerPool {
     this.#image = opts.image;
     this.#resourceLimits = opts.resourceLimits;
     this.#depsCacheVolumeName = opts.depsCacheVolumeName;
+    this.#egress = opts.egress;
     this.#idleSweepIntervalMs = opts.idleSweepIntervalMs;
     this.#state = emptyPool({
       min: opts.min,
@@ -251,7 +265,9 @@ export class ContainerWorkerPool {
     if (this.#state.phase === "disposed") {
       throw new Error("ContainerWorkerPool: invoke after dispose");
     }
-    const acquired = await this.#acquire();
+    const caGeneration =
+      this.#egress === undefined ? null : await this.#egress.activeCaGeneration();
+    const acquired = await this.#acquire(caGeneration);
     if (acquired.isErr()) {
       return {
         ok: false,
@@ -311,9 +327,9 @@ export class ContainerWorkerPool {
 
   // --- internals ---
 
-  #acquire(): Promise<Result<WorkerHandle, Rejection>> {
+  #acquire(caGeneration: number | null): Promise<Result<WorkerHandle, Rejection>> {
     const { promise, resolve } = Promise.withResolvers<Result<WorkerHandle, Rejection>>();
-    this.#feed({ type: "acquire", waiter: { settle: resolve } });
+    this.#feed({ type: "acquire", waiter: { caGeneration, settle: resolve } });
     return promise;
   }
 
@@ -411,12 +427,26 @@ export class ContainerWorkerPool {
       ...(this.#depsCacheVolumeName !== undefined && {
         depsCacheVolumeName: this.#depsCacheVolumeName,
       }),
+      ...(this.#egress !== undefined && { egress: this.#egress }),
       signal: this.#lifetime.signal,
     });
   }
 
-  /** Lease `worker` to `waiter` if the worker takes the lease; its refusal goes back to the machine. */
+  /**
+   * Lease `worker` to `waiter` if the worker takes the lease; its refusal goes
+   * back to the machine. A worker whose CA bundle is older than the waiter's
+   * generation is retired and refused: every TLS connection of its task would
+   * fail once the proxy signs with that generation.
+   */
   #grant(worker: WorkerHandle, waiter: PendingWaiter): ReadonlyArray<Event> {
+    if (waiter.caGeneration !== null && (worker.caGeneration ?? 0) < waiter.caGeneration) {
+      log.info(
+        { workerId: worker.workerId, trusts: worker.caGeneration, active: waiter.caGeneration },
+        "retiring a worker that does not trust the egress proxy's active CA",
+      );
+      worker.retire();
+      return [{ type: "grant_refused", worker, waiter }];
+    }
     const lease = worker.tryAcquire();
     if (lease.isErr()) {
       log.debug({ workerId: worker.workerId, reason: lease.error }, "worker refused its lease");

@@ -17,7 +17,7 @@ beforeEach(async () => {
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
 const create = (at: string | undefined) =>
-  createSkillEgress(mock<CoreDeps>(), mock<SkillsRepo>(), at);
+  createSkillEgress(mock<CoreDeps>(), mock<SkillsRepo>(), at, join(dir, "sockets"));
 
 describe("assertEgressSocketsFit", () => {
   it("takes the longest directory a session's socket fits under, and no longer one", () => {

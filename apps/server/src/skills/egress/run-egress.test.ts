@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mock } from "vitest-mock-extended";
+import type { ContainerEgress } from "./container-egress.js";
 import { IssuedSecrets } from "./issued-secrets.js";
 import { probeEgressProxy } from "./probe.js";
 import { type ProxiedCtxHttpOptions, proxiedCtxHttp } from "./proxied-ctx-http.js";
@@ -22,6 +24,7 @@ describe("createRunEgress", () => {
     const egress = createRunEgress({
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
+      containers: mock<ContainerEgress>(),
       issued,
     });
     const session = egress.open(RUN);
@@ -46,6 +49,7 @@ describe("createRunEgress", () => {
     const egress = createRunEgress({
       socketPath: "/run/x/proxy.sock",
       credentialKey: new Uint8Array(32),
+      containers: mock<ContainerEgress>(),
       issued: new IssuedSecrets(),
     });
 

@@ -1,4 +1,6 @@
+import { pipeline } from "node:stream";
 import { err, ok, type Result } from "neverthrow";
+import split2 from "split2";
 import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import type {
@@ -8,13 +10,15 @@ import type {
   SandboxSession,
 } from "../../sandbox/index.js";
 import { loggableError } from "../../util/loggable-error.js";
-import { ensureVenvPopulated } from "../deps.js";
+import { ensureVenvPopulated, isVenvReady } from "../deps.js";
 import {
   type CtxHandler,
   Dispatcher,
   type GateOutcome,
   unreportedTaskKind,
 } from "../dispatcher.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
+import { redactEgressCredentials } from "../egress/credential.js";
 import {
   type DispatchGate,
   fromTaskResult,
@@ -46,6 +50,11 @@ const SUPERVISOR_CMD = ["python3", "-I", "-u", "-m", "cogmo_skills_runtime"] as 
 
 const log = logger.child({ component: "skills.worker.container" });
 
+/** A longer line of the supervisor's stderr is dropped from the log. */
+const MAX_STDERR_LINE_CHARS = 64 * 1024;
+/** Named, since split2's types leave `skipOverflow` out and a literal argument may not add it. */
+const STDERR_LINES = { maxLength: MAX_STDERR_LINE_CHARS, skipOverflow: true };
+
 /** A worker as the pool sees it: its channel's state, or `disposed` once its teardown has started. */
 export type WorkerStatus = "idle" | "busy" | "dead" | "disposed";
 
@@ -72,6 +81,11 @@ export interface ContainerSkillWorkerOptions {
    * container-local cache (overlay FS, lost on recycle).
    */
   depsCacheVolumeName?: string;
+  /**
+   * The container's one way out: it is created with no network and a socket
+   * to the egress proxy. Without it, the container has the bridge network.
+   */
+  egress?: ContainerEgress;
   /** Aborting it stops a `create` in progress, or closes a live worker's channel. */
   signal?: AbortSignal;
 }
@@ -143,6 +157,25 @@ function taskFailureOutcome(
   return { ok: false, errorKind: unreportedTaskKind(gate), error };
 }
 
+/**
+ * `outcome` with every egress credential masked: an HTTP client's error can
+ * quote its proxy URL, and a skill can return its environment.
+ */
+function withoutCredentials(outcome: TaskOutcome): TaskOutcome {
+  const masked =
+    outcome.ok || outcome.errorKind === "output_invalid"
+      ? { ...outcome, ...("output" in outcome && { output: maskedJson(outcome.output) }) }
+      : outcome;
+  return masked.ok ? masked : { ...masked, error: redactEgressCredentials(masked.error) };
+}
+
+/** Masked as its text, keys included: neither a credential nor its mask has a character JSON escapes. */
+function maskedJson(value: unknown): unknown {
+  return value === undefined
+    ? undefined
+    : JSON.parse(redactEgressCredentials(JSON.stringify(value)));
+}
+
 export interface InvokeParams {
   taskId: string;
   run: TaskRun;
@@ -151,6 +184,8 @@ export interface InvokeParams {
   /** Source of `skill.py`. */
   body: string;
   inputs: unknown;
+  /** Whether the manifest has a `network:` block, so the task needs the egress proxy. */
+  networked: boolean;
   /** Wall-clock cap in seconds (`wallClockSOf`), the one `deadline_at` counts from. */
   wallClockS: number;
   /**
@@ -222,6 +257,9 @@ export class ContainerSkillWorker {
   readonly dead: Promise<Death>;
   /** Resolves once the worker is dead and no caller holds it: its container can go. */
   readonly disposable: Promise<void>;
+  /** The CA generation active when the worker was created; null without an egress proxy. */
+  readonly caGeneration: number | null;
+  #egress: ContainerEgress | undefined;
   #sandbox: SandboxClient;
   #session: SandboxSession;
   #exec: ExecStreamingHandle;
@@ -237,8 +275,12 @@ export class ContainerSkillWorker {
     session: SandboxSession;
     exec: ExecStreamingHandle;
     dispatcher: Dispatcher;
+    egress: ContainerEgress | undefined;
+    caGeneration: number | null;
   }) {
     this.workerId = opts.workerId;
+    this.caGeneration = opts.caGeneration;
+    this.#egress = opts.egress;
     this.#sandbox = opts.sandbox;
     this.#session = opts.session;
     this.#exec = opts.exec;
@@ -266,15 +308,19 @@ export class ContainerSkillWorker {
     await opts.sandbox.ensureImagePresent(opts.image);
     opts.signal?.throwIfAborted();
 
+    const wayOut = await opts.egress?.session();
+
     const session = await opts.sandbox.create({
       taskId: opts.workerId,
       image: opts.image,
       resourceLimits,
       expiresAt: opts.expiresAt,
-      // The worker's populate reaches the package index, and container-tier
-      // skill code reaches its hosts directly until it runs behind the egress
-      // proxy (design/skills.md → Egress proxy).
-      network: "bridge",
+      // Behind the egress proxy, loopback and the session's socket are all
+      // there is (design/skills.md → Egress proxy → One path). Without the
+      // proxy, the populate and the skill's own clients need a network.
+      ...(wayOut === undefined
+        ? { network: "bridge" }
+        : { network: "none", egressSocket: wayOut.egressSocket, env: wayOut.env }),
       // Container-tier skill code never reaches the Docker daemon.
       dockerSocket: false,
       ...(opts.depsCacheVolumeName !== undefined && {
@@ -305,16 +351,18 @@ export class ContainerSkillWorker {
       throw new Error("exec returned without stdin despite attachStdin=true");
     }
 
-    // Drain stderr to the host log — supervisor prints, traceback, etc.
-    exec.stderr.setEncoding("utf-8");
-    exec.stderr.on("data", (chunk: string) => {
-      log.debug({ workerId: opts.workerId }, chunk.trimEnd());
+    // Drain stderr to the host log: supervisor prints, tracebacks, and what
+    // tasks write to theirs, which can be their environment. By line, since
+    // a credential cut in two would not be recognised.
+    const stderrLines = split2(STDERR_LINES);
+    stderrLines.on("data", (line: string) => {
+      log.debug({ workerId: opts.workerId }, redactEgressCredentials(line.trimEnd()));
     });
     // A failing exec fails stderr along with stdout. Stdout's failure ends
     // the channel and settles any task; stderr's must not go unhandled, or
     // it crashes the process.
-    exec.stderr.on("error", (e: Error) => {
-      log.warn({ workerId: opts.workerId, err: e.message }, "supervisor stderr failed");
+    pipeline(exec.stderr, stderrLines, (e) => {
+      if (e) log.warn({ workerId: opts.workerId, err: e.message }, "supervisor stderr failed");
     });
 
     const opened = await Dispatcher.open({
@@ -350,6 +398,8 @@ export class ContainerSkillWorker {
       session,
       exec,
       dispatcher: opened.value,
+      egress: opts.egress,
+      caGeneration: wayOut?.caGeneration ?? null,
     });
   }
 
@@ -392,6 +442,15 @@ export class ContainerSkillWorker {
     }
     const { wallClockS } = params;
 
+    if (admission.value.kind === "runs" && (await this.#lacksEgress(params))) {
+      return {
+        ok: false,
+        errorKind: "egress_unavailable",
+        error: "the egress proxy is not answering",
+        workerReusable: true,
+      };
+    }
+
     // Ensure the skill's venv is populated before sending the task. The
     // populator is idempotent — second-and-later calls with the same
     // lockfile hash on the same worker no-op via the `.ready` marker.
@@ -407,6 +466,9 @@ export class ContainerSkillWorker {
         lockfileHash: params.deps.lockfileHash,
         lockfileContents: params.deps.lockfileContents,
         workerId: this.workerId,
+        ...(this.#egress && {
+          proxyEnv: this.#egress.proxyEnv({ class: "populate", runId: params.run.id }),
+        }),
       });
       if (populate.isErr()) {
         this.#taskCount += 1;
@@ -433,6 +495,22 @@ export class ContainerSkillWorker {
   }
 
   /**
+   * Whether the task needs the egress proxy and it is not answering: for the
+   * skill's own requests, or to install dependencies the worker does not have.
+   */
+  async #lacksEgress({ networked, deps }: InvokeParams): Promise<boolean> {
+    if (this.#egress === undefined || (!networked && deps === undefined)) return false;
+    if (await this.#egress.healthy()) return false;
+    if (networked || deps === undefined) return true;
+    try {
+      return !(await isVenvReady(this.#session, deps.lockfileHash));
+    } catch (e) {
+      log.warn({ workerId: this.workerId, err: loggableError(e) }, "venv check failed");
+      return true;
+    }
+  }
+
+  /**
    * Send the task its gate let through, or let the dispatcher fail it on a
    * worker that died since its lease, and settle the worker's bookkeeping.
    */
@@ -451,6 +529,9 @@ export class ContainerSkillWorker {
       body: params.body,
       ...(params.isolation !== undefined && { isolation: params.isolation }),
       ...(lockfileHash !== undefined && { lockfileHash }),
+      ...(this.#egress && {
+        env: this.#egress.proxyEnv({ class: "run", runId: params.run.id }),
+      }),
       wallClockS,
     };
 
@@ -470,7 +551,10 @@ export class ContainerSkillWorker {
 
     const workerReusable = exit.kind === "confirmed" && !recycle;
     return result.match(
-      (delivered) => ({ ...fromTaskResult(delivered), workerReusable }),
+      (delivered) => ({
+        ...withoutCredentials(fromTaskResult(delivered)),
+        workerReusable,
+      }),
       (failure) => ({ ...taskFailureOutcome(failure, gate), workerReusable }),
     );
   }

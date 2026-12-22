@@ -18,13 +18,12 @@ import { SkillSuppressionSchema } from "./types.js";
  * `images/skills/src/cogmo_skills_runtime/supervisor.py` on a protocol
  * change, and when the host comes to run something new in the image.
  */
-export const SUPERVISOR_PROTOCOL_VERSION = 8;
+export const SUPERVISOR_PROTOCOL_VERSION = 9;
 
 /**
  * The loopback port the egress bridge listens on inside a skills session,
  * which a session's proxy variables name (design/skills.md → Session socket).
- *
- * @public `protocol.test.ts` holds it equal to the bridge's own constant.
+ * `protocol.test.ts` holds it equal to the bridge's own constant.
  */
 export const EGRESS_BRIDGE_PORT = 3128;
 
@@ -103,6 +102,13 @@ export const TaskInvokeSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/, "lockfileHash must be sha256 hex")
     .optional(),
+  /**
+   * Container tier only: what the task process adds to its own environment
+   * before the skill loads. It holds the run's egress credential, in the
+   * proxy variables, so it is never logged, and the supervisor and other
+   * tasks never have it in theirs.
+   */
+  env: z.record(z.string(), z.string()).optional(),
 });
 export type TaskInvoke = z.infer<typeof TaskInvokeSchema>;
 
@@ -157,10 +163,12 @@ const WORKER_ERROR_KINDS = [
 ] as const satisfies readonly SkillRunErrorKind[];
 
 /**
- * The kinds a task's outcome can carry: a worker's, or `result_lost`, which
- * a runtime host gives a task it sent that reported nothing.
+ * The kinds a task's outcome can carry: a worker's; `result_lost`, which a
+ * runtime host gives a task it sent that reported nothing; or
+ * `egress_unavailable`, for one the container host did not send because the
+ * egress proxy it needs is not answering.
  */
-export type TaskErrorKind = WorkerErrorKind | "result_lost";
+export type TaskErrorKind = WorkerErrorKind | "result_lost" | "egress_unavailable";
 
 /** A kind a worker reports on the wire. */
 export type WorkerErrorKind = (typeof WORKER_ERROR_KINDS)[number];

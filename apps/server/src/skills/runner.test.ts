@@ -13,6 +13,8 @@ import { assertStatus, expectDefined } from "../test/assertions.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
+import type { ContainerEgress } from "./egress/container-egress.js";
+import type { RunEgress, RunEgressSession } from "./egress/run-egress.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl, type SkillRunnerOptions } from "./runner.js";
 import { DrizzleSkillStore, type SkillRunIdentity } from "./store/index.js";
@@ -1254,6 +1256,50 @@ const CONTAINER_BODY = `
 def main(inputs, ctx):
     return {"ok": True}
 `;
+
+describe("SkillRunnerImpl with the egress proxy", () => {
+  it.each([
+    ["the pool", ""],
+    ["a one-shot worker", "resources:\n  memory_mb: 1024\n"],
+  ])("gives %s's container no network", async (_name, resources) => {
+    const sandbox = mock<SandboxClient>();
+    sandbox.create.mockRejectedValue(new Error("no containers here"));
+    const containers = mock<ContainerEgress>();
+    containers.session.mockResolvedValue({
+      egressSocket: { targetPath: "/egress/proxy.sock", caBundlePath: "/ca.pem" },
+      env: {},
+      caGeneration: 1,
+    });
+    const egress = mock<RunEgress>({ containers });
+    egress.open.mockReturnValue(mock<RunEgressSession>());
+    const runner = await SkillRunnerImpl.create({
+      releaseVersion: "dev",
+      store,
+      runInTx: tx,
+      secretsStore: makeMockSecrets(),
+      userTimezone: "UTC",
+      defaultRunAs: DEFAULT_RUN_AS,
+      ...offlineWasm(wasmRoot),
+      sandbox,
+      egress,
+    });
+    await runner.__registerForTests({
+      name: "container-test",
+      manifestSource: CONTAINER_MANIFEST.replace("inputs:", `${resources}inputs:`),
+      body: CONTAINER_BODY,
+    });
+
+    await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }).catch(() => {});
+
+    expect(sandbox.create).toHaveBeenCalled();
+    for (const [spec] of sandbox.create.mock.calls) {
+      expect(spec).toMatchObject({
+        network: "none",
+        egressSocket: { targetPath: "/egress/proxy.sock" },
+      });
+    }
+  });
+});
 
 describe("SkillRunnerImpl container pool lifecycle", () => {
   let createSpy: ReturnType<typeof vi.spyOn>;

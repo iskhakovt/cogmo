@@ -16,6 +16,7 @@ import json
 import math
 import os
 import queue
+import secrets
 import signal
 import socket
 import subprocess
@@ -99,9 +100,16 @@ class _Supervisor:
         except queue.Empty:
             return None
 
-    def run_task(self, task_id: str, body: str, inputs: object, wall_clock_s: float = 5) -> dict[str, Any]:
+    def run_task(
+        self,
+        task_id: str,
+        body: str,
+        inputs: object,
+        wall_clock_s: float = 5,
+        env: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Send a task and return its `task_result`, answering no ctx calls."""
-        self.send_task(task_id, body, inputs, wall_clock_s)
+        self.send_task(task_id, body, inputs, wall_clock_s, env)
         while True:
             frame = self.next_frame(wall_clock_s + 5)
             assert frame is not None, f"no task_result for {task_id}"
@@ -115,7 +123,14 @@ class _Supervisor:
                 return frame
         return None
 
-    def send_task(self, task_id: str, body: str, inputs: object, wall_clock_s: float = 5) -> None:
+    def send_task(
+        self,
+        task_id: str,
+        body: str,
+        inputs: object,
+        wall_clock_s: float = 5,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self.send(
             {
                 "type": "task_invoke",
@@ -125,6 +140,7 @@ class _Supervisor:
                 "inputs": inputs,
                 "body": body,
                 "wallClockS": wall_clock_s,
+                **({} if env is None else {"env": env}),
             }
         )
 
@@ -292,7 +308,42 @@ async def run(inputs, ctx):
 """
 
 
+# Its own proxy as the skill, its module body and a child of it see it, and
+# every process whose environment or arguments hold it.
+_READS_ITS_PROXY = """
+import os, subprocess
+AT_IMPORT = os.environ.get("HTTPS_PROXY")
+
+def _holders(needle):
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        for name in ("environ", "cmdline"):
+            try:
+                with open(f"/proc/{pid}/{name}", "rb") as f:
+                    if needle.encode() in f.read():
+                        found.append(name)
+            except OSError:
+                pass
+    return found
+
+async def run(inputs, ctx):
+    child = subprocess.run(["printenv", "HTTPS_PROXY"], capture_output=True, text=True).stdout.strip()
+    return [AT_IMPORT, os.environ.get("HTTPS_PROXY"), child, _holders(inputs["needle"])]
+"""
+
+
 class TestTaskIsolation:
+    def test_a_tasks_env_is_its_own(self, sup: _Supervisor) -> None:
+        password = secrets.token_hex(16)
+        url = f"http://metadata:{password}@127.0.0.1:3128"
+        task = {"needle": password}
+        first = sup.run_task("first", _READS_ITS_PROXY, task, env={"HTTPS_PROXY": url})
+        assert first["output"] == [url, url, url, []]
+        assert sup.await_exit("first") is not None
+
+        second = sup.run_task("second", _READS_ITS_PROXY, task)
+        assert second["output"] == [None, None, "", []]
+
     def test_the_relay_forwards_nothing_after_the_task_result(self, sup: _Supervisor) -> None:
         sup.send_task("t-late", _FRAME_AFTER_RESULT, {})
         frames = sup.frames_until_exit()
@@ -541,7 +592,7 @@ class TestEgressBridge:
 
 class TestSupervisorProtocol:
     def test_announces_its_protocol_version_first(self, sup: _Supervisor) -> None:
-        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 8}
+        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 9}
 
     @pytest.mark.parametrize(
         ("body", "wall_clock_s", "outcome"),

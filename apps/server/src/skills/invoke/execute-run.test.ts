@@ -8,6 +8,7 @@ import { mockFilesService } from "../../test/factories.js";
 import type { CtxHttp } from "../ctx-http.js";
 import { frontmatterSchemas } from "../deploy/schemas.js";
 import { hashLockfileContents } from "../deps.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
 import type { RunEgress } from "../egress/run-egress.js";
 import { parseManifest } from "../manifest.js";
 import { type TaskOutcome, withheldOutcome } from "../protocol.js";
@@ -54,6 +55,7 @@ function runtimeConfig(resolve: RuntimeConfig["resolveWasmPackages"]): RuntimeCo
     resolveWasmPackages: resolve,
     containerImage: "image",
     depsCacheVolumeName: undefined,
+    containerEgress: undefined,
   };
 }
 
@@ -90,6 +92,7 @@ function egressStub(healthy: boolean) {
     session,
     open: vi.fn<RunEgress["open"]>(() => session),
     healthy: vi.fn(async () => healthy),
+    containers: mock<ContainerEgress>(),
   };
 }
 

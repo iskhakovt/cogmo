@@ -55,10 +55,43 @@ export function verifyEgressCredential(
     : err("invalid");
 }
 
+function metadataOf(credential: string): string {
+  return Buffer.from(JSON.stringify({ tags: [credential] })).toString("base64url");
+}
+
 /** The `Proxy-Authorization` that carries `credential`, in mockttp's metadata form. */
 export function proxyAuthorization(credential: string): string {
-  const metadata = Buffer.from(JSON.stringify({ tags: [credential] })).toString("base64url");
-  return `Basic ${Buffer.from(`${METADATA_USER}:${metadata}`).toString("base64")}`;
+  const userinfo = `${METADATA_USER}:${metadataOf(credential)}`;
+  return `Basic ${Buffer.from(userinfo).toString("base64")}`;
+}
+
+/** The proxy at the loopback `port`, whose clients then send `proxyAuthorization(credential)`. */
+export function proxyUrl(credential: string, port: number): string {
+  return `http://${METADATA_USER}:${metadataOf(credential)}@127.0.0.1:${port}`;
+}
+
+/**
+ * Every form a credential is written in: itself, a proxy URL's password and a
+ * `Proxy-Authorization`'s payload. The last two open with the encoding of a
+ * fixed text, cut to the characters that text alone decides.
+ */
+const CREDENTIAL_FORMS = new RegExp(
+  [
+    `(?:${EGRESS_CLASSES.join("|")})\\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.[\\w-]+`,
+    `${encodedStart('{"tags":["', "base64url")}[\\w-]+`,
+    `${encodedStart(`${METADATA_USER}:`, "base64")}[\\w+/]+=*`,
+  ].join("|"),
+  "g",
+);
+
+function encodedStart(text: string, encoding: "base64" | "base64url"): string {
+  const encoded = Buffer.from(text).toString(encoding).replaceAll("=", "");
+  return encoded.slice(0, Math.floor((Buffer.byteLength(text) * 8) / 6));
+}
+
+/** `text` with every egress credential in it masked, whichever run's it is. */
+export function redactEgressCredentials(text: string): string {
+  return text.replace(CREDENTIAL_FORMS, "[egress credential]");
 }
 
 /** The credential in a `Proxy-Authorization` value of exactly `proxyAuthorization`'s form. */

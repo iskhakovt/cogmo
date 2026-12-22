@@ -3,6 +3,7 @@
  * out in every process that runs skills, and the listener `cogmo serve` runs.
  */
 
+import { join } from "node:path";
 import postgres from "postgres";
 import { pinoNoticeHandler } from "../db/helpers.js";
 import { env } from "../env.js";
@@ -16,6 +17,7 @@ import {
   type EgressChildTiming,
   startEgressChild,
 } from "../skills/egress/child-host.js";
+import { createContainerEgress } from "../skills/egress/container-egress.js";
 import { IssuedSecrets } from "../skills/egress/issued-secrets.js";
 import { egressSocketIn } from "../skills/egress/listen.js";
 import {
@@ -91,12 +93,14 @@ type EgressCore = Pick<
 /**
  * The proxy whose socket is in `dir`, or null where the deployment has none.
  * Throws on a directory that is not this user's alone, for the client's sake
- * as much as the listener's.
+ * as much as the listener's. `socketDir` is `SANDBOX_PROXY_SOCKET_DIR`, whose
+ * files the sandbox's daemon can mount: container sessions' CA bundles are in it.
  */
 export async function createSkillEgress(
   core: EgressCore,
   repo: SkillsRepo,
   dir: string | undefined,
+  socketDir: string,
 ): Promise<SkillEgress | null> {
   if (dir === undefined) return null;
   const socketPath = await egressSocketIn(dir).catch((e: unknown) => {
@@ -109,7 +113,21 @@ export async function createSkillEgress(
   const { runInTx, skillEgressStore: store, skillEgressKey: credentialKey } = core;
   const issued = new IssuedSecrets();
   return {
-    run: createRunEgress({ socketPath, credentialKey, issued }),
+    run: createRunEgress({
+      socketPath,
+      credentialKey,
+      issued,
+      containers: createContainerEgress({
+        socketPath,
+        credentialKey,
+        store,
+        bundle: {
+          runInTx,
+          secretsStore: core.secretsStore,
+          dir: join(socketDir, "egress-ca"),
+        },
+      }),
+    }),
     listen: (serveInstanceId) => {
       const loadPolicy = skillEgressLoader(repo);
       const calls = new EgressCalls(MAX_CALLS);

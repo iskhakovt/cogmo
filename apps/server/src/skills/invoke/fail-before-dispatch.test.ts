@@ -16,7 +16,7 @@ function fail(store: SkillStore, result: TaskOutcome) {
 }
 
 describe("failBeforeDispatch", () => {
-  it.each(["runtime_unavailable", "dependency_unavailable"] as const)(
+  it.each(["runtime_unavailable", "dependency_unavailable", "egress_unavailable"] as const)(
     "records a %s the runtime reported, saying no skill code ran",
     async (kind) => {
       const store = mock<SkillStore>();

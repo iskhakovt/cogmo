@@ -81,6 +81,7 @@ export async function bootstrapSkillRunner(
       core.runInTx((tx) => core.skillStore.getLayoutCommitSha(tx)),
     ),
     env.COGMO_SKILLS_EGRESS_DIR,
+    env.SANDBOX_PROXY_SOCKET_DIR,
   );
   if (egress !== null && (sandboxes.invoke !== null || sandboxes.register !== null)) {
     assertEgressSocketsFit(env.SANDBOX_PROXY_SOCKET_DIR);
