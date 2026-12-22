@@ -143,7 +143,7 @@ interface CreateOptions {
   askpassBaseDir?: string;
   /**
    * Host directory of the backend's sockets. Sessions with an `egressSocket`
-   * get theirs under it, in `egress/<instanceId>/`; without it, `create`
+   * get theirs under it, in `egress/<instance>/`; without it, `create`
    * refuses them.
    */
   socketDir?: string;

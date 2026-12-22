@@ -1,8 +1,9 @@
 /**
  * The Local-Docker backend's per-session egress sockets (design/skills.md →
  * Egress proxy → Session socket): one Unix socket per task,
- * `<socketDir>/egress/<instanceId>/<taskId>.sock`, whose acceptor pipes each
- * connection, unparsed, to the Unix socket the session's spec names.
+ * `<socketDir>/egress/<instance>/<task>`, whose acceptor pipes each
+ * connection, unparsed, to the Unix socket the session's spec names. Both ids
+ * are written short (`shortId`), since a Unix address holds little.
  *
  * The socket's mode is `0666`: connecting takes write permission on it, and a
  * container's uid is not this process's, a rootless daemon mapping it to a
@@ -24,6 +25,16 @@ const log = logger.child({ component: "sandbox.egress" });
 
 /** Connections one session may hold open; one past it is closed as it is accepted. */
 const MAX_CONNECTIONS = 32;
+
+/** What a Unix address holds: 104 bytes on macOS and 108 on Linux, its terminator included. */
+const MAX_ADDRESS_BYTES = 104 - 1;
+const EGRESS_DIR_NAME = "egress";
+/** 36 ** 25 is the first power of 36 past 2 ** 128. */
+const SHORT_ID_LENGTH = 25;
+
+/** The longest `socketDir`, in bytes, under which every egress socket has an address. */
+export const MAX_EGRESS_SOCKET_DIR_BYTES =
+  MAX_ADDRESS_BYTES - `/${EGRESS_DIR_NAME}/`.length - 2 * SHORT_ID_LENGTH - 1;
 
 /** One session's socket, which its `create` got. */
 export interface EgressSocket {
@@ -49,7 +60,7 @@ export class EgressSockets {
   #closed = false;
 
   constructor(opts: { socketDir: string; instanceId: string }) {
-    this.#dir = instanceDir(opts.socketDir, opts.instanceId);
+    this.#dir = egressInstanceDir(opts.socketDir, opts.instanceId);
   }
 
   /**
@@ -60,7 +71,7 @@ export class EgressSockets {
     if (this.#closed) return err({ kind: "closed" });
     if (!isUuid(taskId)) throw new Error("an egress socket's task id must be a UUID");
     if (this.#sockets.has(taskId)) throw new Error(`task ${taskId} already has an egress socket`);
-    const acceptor = new Acceptor(join(this.#dir, `${taskId}.sock`), targetPath);
+    const acceptor = new Acceptor(join(this.#dir, shortId(taskId)), targetPath);
     this.#sockets.set(taskId, acceptor);
     const close = (): Promise<void> => this.#close(taskId, acceptor);
     try {
@@ -220,7 +231,9 @@ class Acceptor {
 /** The instances with a directory of egress sockets under `socketDir`. */
 export async function listEgressSocketInstances(socketDir: string): Promise<string[]> {
   try {
-    return (await readdir(egressDir(socketDir))).filter(isUuid);
+    return (await readdir(egressDir(socketDir)))
+      .map(uuidOfShortId)
+      .filter((instanceId) => instanceId !== null);
   } catch (e) {
     // No session has asked for a socket here.
     if (e instanceof Error && "code" in e && e.code === "ENOENT") return [];
@@ -233,13 +246,33 @@ export async function removeEgressSocketInstance(
   socketDir: string,
   instanceId: string,
 ): Promise<void> {
-  await rm(instanceDir(socketDir, instanceId), { recursive: true, force: true });
+  await rm(egressInstanceDir(socketDir, instanceId), { recursive: true, force: true });
 }
 
 function egressDir(socketDir: string): string {
-  return join(socketDir, "egress");
+  return join(socketDir, EGRESS_DIR_NAME);
 }
 
-function instanceDir(socketDir: string, instanceId: string): string {
-  return join(egressDir(socketDir), instanceId);
+/** Where an instance's egress sockets are. */
+export function egressInstanceDir(socketDir: string, instanceId: string): string {
+  return join(egressDir(socketDir), shortId(instanceId));
+}
+
+/**
+ * A UUID's 128 bits in base 36, at one length: 25 characters for 36, in one
+ * case, so that a file system that folds case keeps two ids apart.
+ */
+function shortId(uuid: string): string {
+  return BigInt(`0x${uuid.replaceAll("-", "")}`)
+    .toString(36)
+    .padStart(SHORT_ID_LENGTH, "0");
+}
+
+/** The UUID `shortId` wrote as `name`, or null for any other name. */
+function uuidOfShortId(name: string): string | null {
+  if (!/^[0-9a-z]+$/.test(name) || name.length !== SHORT_ID_LENGTH) return null;
+  const bits = [...name].reduce((sum, digit) => sum * 36n + BigInt(Number.parseInt(digit, 36)), 0n);
+  const hex = bits.toString(16).padStart(32, "0");
+  const uuid = hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+  return isUuid(uuid) ? uuid : null;
 }

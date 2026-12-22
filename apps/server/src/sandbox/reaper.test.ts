@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Docker from "dockerode";
@@ -17,6 +17,7 @@ import {
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerFacade } from "./docker-facade.js";
+import { egressInstanceDir, listEgressSocketInstances } from "./egress-sockets.js";
 import { createSandboxReaperActivities, runReap, sandboxReaperFunction } from "./reaper.js";
 import { type ContainerTransition, DrizzleSandboxStore } from "./store/index.js";
 import type { ContainerLabels, ResourceLimits } from "./types.js";
@@ -1678,13 +1679,15 @@ describe("runReap — egress sockets", () => {
     await tx((trx) => store.closeInstance(trx, closed.id));
     const unknown = "019d0000-0000-7000-8000-00000000dead";
     for (const id of [closed.id, instanceId, unknown]) {
-      await mkdir(join(socketDir, "egress", id), { recursive: true });
-      await writeFile(join(socketDir, "egress", id, "task.sock"), "");
+      await mkdir(egressInstanceDir(socketDir, id), { recursive: true });
+      await writeFile(join(egressInstanceDir(socketDir, id), "task"), "");
     }
 
     await reap(fakeDocker().docker);
 
-    expect((await readdir(join(socketDir, "egress"))).sort()).toEqual([instanceId, unknown].sort());
+    expect((await listEgressSocketInstances(socketDir)).sort()).toEqual(
+      [instanceId, unknown].sort(),
+    );
   });
 
   it("goes on to the next instance when one's directory cannot be removed", async () => {
@@ -1693,15 +1696,15 @@ describe("runReap — egress sockets", () => {
     ).then((rows) => rows.map(({ id }) => id).sort());
     for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
       await tx((trx) => store.closeInstance(trx, id));
-      await mkdir(join(socketDir, "egress", id), { recursive: true });
-      await writeFile(join(socketDir, "egress", id, "task.sock"), "");
+      await mkdir(egressInstanceDir(socketDir, id), { recursive: true });
+      await writeFile(join(egressInstanceDir(socketDir, id), "task"), "");
     }
-    const kept = join(socketDir, "egress", expectDefined(stuck, "an instance"));
+    const kept = egressInstanceDir(socketDir, expectDefined(stuck, "an instance"));
     await chmod(kept, 0o500);
     try {
       await reap(fakeDocker().docker);
 
-      expect(await readdir(join(socketDir, "egress"))).toEqual([stuck]);
+      expect(await listEgressSocketInstances(socketDir)).toEqual([stuck]);
     } finally {
       await chmod(kept, 0o700);
     }

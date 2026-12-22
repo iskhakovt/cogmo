@@ -27,7 +27,7 @@ import {
 import { activityGroups } from "../temporal/activity-groups.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { describeError } from "../util/describe-error.js";
-import { createSkillEgress } from "./egress.js";
+import { assertEgressSocketsFit, createSkillEgress } from "./egress.js";
 import type {
   BootstrapOptions,
   CoreDeps,
@@ -82,6 +82,9 @@ export async function bootstrapSkillRunner(
     ),
     env.COGMO_SKILLS_EGRESS_DIR,
   );
+  if (egress !== null && (sandboxes.invoke !== null || sandboxes.register !== null)) {
+    assertEgressSocketsFit(env.SANDBOX_PROXY_SOCKET_DIR);
+  }
   const skillRunner = await SkillRunnerImpl.create({
     store: core.skillStore,
     runInTx: core.runInTx,

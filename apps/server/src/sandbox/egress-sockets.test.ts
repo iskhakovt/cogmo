@@ -8,12 +8,17 @@ import { spyOnServers } from "../test/listening-servers.js";
 import {
   type EgressSocket,
   EgressSockets,
+  egressInstanceDir,
   listEgressSocketInstances,
+  MAX_EGRESS_SOCKET_DIR_BYTES,
   removeEgressSocketInstance,
 } from "./egress-sockets.js";
 
 const INSTANCE = "019d0000-0000-7000-8000-0000000000a1";
 const TASK = "019d0000-0000-7000-8000-0000000000b1";
+/** The two ids in base 36, as the path spells them. */
+const SHORT_INSTANCE = "03fs4dt8bo4zg00t49neeon1d";
+const SHORT_TASK = "03fs4dt8bo4zg00t49neeon1t";
 
 let socketDir: string;
 let targetPath: string;
@@ -201,11 +206,26 @@ describe("open", () => {
   it("lets any uid connect to the socket, and only this user reach it on the host", async () => {
     const { path } = await openSocket();
 
-    expect(path).toBe(join(socketDir, "egress", INSTANCE, `${TASK}.sock`));
+    expect(path).toBe(join(socketDir, "egress", SHORT_INSTANCE, SHORT_TASK));
     const modeOf = async (p: string) => (await stat(p)).mode & 0o777;
     expect(await modeOf(path)).toBe(0o666);
-    expect(await modeOf(join(socketDir, "egress", INSTANCE))).toBe(0o700);
+    expect(await modeOf(join(socketDir, "egress", SHORT_INSTANCE))).toBe(0o700);
     expect(await modeOf(join(socketDir, "egress"))).toBe(0o700);
+  });
+
+  it("binds under a directory as long as the limit allows", async () => {
+    const base = await mkdtemp("/tmp/cogmo-eg-");
+    cleanups.push(() => void rm(base, { recursive: true, force: true }));
+    const longest = join(base, "d".repeat(MAX_EGRESS_SOCKET_DIR_BYTES - base.length - 1));
+    const long = new EgressSockets({ socketDir: longest, instanceId: INSTANCE });
+
+    const { path } = (await long.open(TASK, targetPath))._unsafeUnwrap();
+
+    // 104 bytes on macOS, its terminator included.
+    expect(Buffer.byteLength(path)).toBe(103);
+    await startTarget((socket) => socket.end("up"));
+    expect((await readAll(connect(path))).toString()).toBe("up");
+    await long.closeAll();
   });
 
   it("refuses a second socket for a task, leaving the first serving", async () => {
@@ -221,7 +241,7 @@ describe("open", () => {
   });
 
   it("fails when the socket cannot be bound, and holds nothing for the task", async () => {
-    const taken = join(socketDir, "egress", INSTANCE, `${TASK}.sock`);
+    const taken = join(socketDir, "egress", SHORT_INSTANCE, SHORT_TASK);
     await mkdir(taken, { recursive: true });
     expect((await sockets.open(TASK, targetPath))._unsafeUnwrapErr()).toMatchObject({
       kind: "bind_failed",
@@ -238,7 +258,7 @@ describe("open", () => {
 
     expect((await opening)._unsafeUnwrapErr()).toEqual({ kind: "closed" });
     expect((await sockets.open(TASK, targetPath))._unsafeUnwrapErr()).toEqual({ kind: "closed" });
-    await expect(access(join(socketDir, "egress", INSTANCE))).rejects.toThrow("ENOENT");
+    await expect(access(join(socketDir, "egress", SHORT_INSTANCE))).rejects.toThrow("ENOENT");
   });
 });
 
@@ -276,15 +296,13 @@ describe("close", () => {
   });
 
   it("of every socket removes the instance's directory and no other's", async () => {
-    const other = join(socketDir, "egress", "019d0000-0000-7000-8000-0000000000a2");
+    const other = join(socketDir, "egress", "03fs4dt8bo4zg00t49neeon1e");
     await mkdir(other, { recursive: true });
     await openSocket();
 
     await sockets.closeAll();
 
-    expect(await readdir(join(socketDir, "egress"))).toEqual([
-      "019d0000-0000-7000-8000-0000000000a2",
-    ]);
+    expect(await readdir(join(socketDir, "egress"))).toEqual(["03fs4dt8bo4zg00t49neeon1e"]);
   });
 });
 
@@ -319,10 +337,29 @@ describe("an acceptor that ends by itself", () => {
 });
 
 describe("another instance's directory", () => {
+  it.each([
+    INSTANCE,
+    "00000000-0000-0000-0000-000000000000",
+    "ffffffff-ffff-ffff-ffff-ffffffffffff",
+  ])("names its instance: %s", async (instanceId) => {
+    const dir = egressInstanceDir(socketDir, instanceId);
+    await mkdir(dir, { recursive: true });
+
+    expect(await listEgressSocketInstances(socketDir)).toEqual([instanceId]);
+    expect(dir).toHaveLength(join(socketDir, "egress").length + 26);
+  });
+
   it("is listed by its instance, and removed", async () => {
     expect(await listEgressSocketInstances(socketDir)).toEqual([]);
     await openSocket();
-    await mkdir(join(socketDir, "egress", "not-an-instance"));
+    for (const other of [
+      "not-an-instance",
+      INSTANCE,
+      "z".repeat(25),
+      SHORT_INSTANCE.toUpperCase(),
+    ]) {
+      await mkdir(join(socketDir, "egress", other));
+    }
     expect(await listEgressSocketInstances(socketDir)).toEqual([INSTANCE]);
 
     await removeEgressSocketInstance(socketDir, INSTANCE);

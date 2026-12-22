@@ -6,6 +6,7 @@
 import postgres from "postgres";
 import { pinoNoticeHandler } from "../db/helpers.js";
 import { env } from "../env.js";
+import { MAX_EGRESS_SOCKET_DIR_BYTES } from "../sandbox/egress-sockets.js";
 import { admitEgress } from "../skills/egress/admission.js";
 import { createEgressAudit } from "../skills/egress/audit-store.js";
 import { type EgressCaDeps, generateEgressCa } from "../skills/egress/ca.js";
@@ -137,6 +138,20 @@ export async function createSkillEgress(
       });
     },
   };
+}
+
+/**
+ * Throws where a session's egress socket under `socketDir`, which is
+ * `SANDBOX_PROXY_SOCKET_DIR`, would have no address, so that the boot says so
+ * and not each session.
+ */
+export function assertEgressSocketsFit(socketDir: string): void {
+  const bytes = Buffer.byteLength(socketDir);
+  if (bytes <= MAX_EGRESS_SOCKET_DIR_BYTES) return;
+  throw new BootCheckError(
+    `SANDBOX_PROXY_SOCKET_DIR is ${bytes} bytes long. With COGMO_SKILLS_EGRESS_DIR set it may ` +
+      `be at most ${MAX_EGRESS_SOCKET_DIR_BYTES}, for the skills sessions' sockets in it to have an address.`,
+  );
 }
 
 /** What minting and rotating the proxy's CA needs. */

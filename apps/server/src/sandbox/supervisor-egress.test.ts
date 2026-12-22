@@ -10,6 +10,7 @@ import { spyOnServers } from "../test/listening-servers.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
+import { egressInstanceDir, listEgressSocketInstances } from "./egress-sockets.js";
 import { LocalDockerSandboxClient, type SessionSpec } from "./index.js";
 import { DrizzleSandboxStore } from "./store/index.js";
 import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
@@ -21,6 +22,8 @@ import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
  */
 
 const TASK_ID = "019d0000-0000-7000-8000-0000000000c1";
+/** The task id as its socket is named. */
+const SHORT_TASK = "03fs4dt8bo4zg00t49neeon29";
 const DOCKER_ID = "docker-egress";
 
 let db: Database;
@@ -111,7 +114,7 @@ function spec(overrides: Partial<SessionSpec> = {}): SessionSpec {
 }
 
 function socketPath(): string {
-  return join(socketDir, "egress", instanceId, `${TASK_ID}.sock`);
+  return join(egressInstanceDir(socketDir, instanceId), SHORT_TASK);
 }
 
 /** Whether a connection to the session's socket reaches the target. */
@@ -354,18 +357,18 @@ describe("a live session whose acceptor ends", () => {
 describe("reconcileCrashedInstances", () => {
   it("removes a crashed instance's sockets once it has closed its row, and not its own", async () => {
     const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
-    await mkdir(join(socketDir, "egress", crashed.id), { recursive: true });
+    await mkdir(egressInstanceDir(socketDir, crashed.id), { recursive: true });
     await sandbox.create(spec());
 
     await sandbox.reconcileCrashedInstances(instanceId);
 
-    expect(await readdir(join(socketDir, "egress"))).toEqual([instanceId]);
+    expect(await listEgressSocketInstances(socketDir)).toEqual([instanceId]);
     expect(await answers()).toBe(true);
   });
 
   it("finishes when a crashed instance's sockets cannot be removed", async () => {
     const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
-    const dir = join(socketDir, "egress", crashed.id);
+    const dir = egressInstanceDir(socketDir, crashed.id);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "task.sock"), "");
     await chmod(dir, 0o500);
