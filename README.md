@@ -14,7 +14,7 @@ Self-hosted personal agent runtime with persistent memory, Telegram and a web UI
 
 ## What it is
 
-A long-running Node.js process that runs a durable agentic loop on Inngest (raw Anthropic + OpenAI SDKs, no framework), keeps facts about you in a Hindsight memory server, and routes messages through pluggable channel adapters — Telegram and a browser cockpit served from the same process. Architecture, data flow, and the roadmap for self-evolution live in [`design/`](design/) — start with [`design/overview.md`](design/overview.md) and [`design/architecture.md`](design/architecture.md).
+A long-running Node.js process that runs a durable agentic loop on Temporal (raw Anthropic + OpenAI SDKs, no framework), keeps facts about you in a Hindsight memory server, and routes messages through pluggable channel adapters — Telegram and a browser cockpit served from the same process. Architecture, data flow, and the roadmap for self-evolution live in [`design/`](design/) — start with [`design/overview.md`](design/overview.md) and [`design/architecture.md`](design/architecture.md).
 
 ## Status
 

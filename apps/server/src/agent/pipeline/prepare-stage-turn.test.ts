@@ -1,11 +1,10 @@
 import { eq } from "drizzle-orm";
 import { err, ok } from "neverthrow";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { ProviderConfigError } from "../../llm/resolver.js";
 import { logger } from "../../logger.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
-import { loopResult } from "../../test/factories.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { J, type SeededRun, stageRunHarness } from "../../test/stage-runs.js";
 import {
@@ -20,7 +19,7 @@ import {
 } from "../../test/turn-preparation.js";
 import { rebuildTurnView } from "../handle-message/rebuild-turn-view.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { conversationSummaries, conversations, messages, turnContexts } from "../store/schema.js";
+import { conversations, messages, turnContexts } from "../store/schema.js";
 import type { StoredContent } from "../stored-content.js";
 import { ToolRegistry } from "../tools.js";
 import type { Transcript } from "../transcript.js";
@@ -30,7 +29,6 @@ import {
   type PrepareStageTurnDeps,
   prepareStageTurn,
 } from "./prepare-stage-turn.js";
-import { type AgenticStageDeps, runAgenticStage } from "./run-agentic-stage.js";
 import { buildStagePrompt } from "./stage-prompt.js";
 import { GATHER, validPipelineDefinition } from "./test-fixtures.js";
 
@@ -340,43 +338,11 @@ async function preparedAndRebuilt({ deps, turnId, run }: OpenStage) {
   return { live: sent(built.transcript), rebuilt: sent(rebuilt), inputs };
 }
 
-/** What the Inngest runner's first request sends for the same stage over the same rows. */
-async function sentByRunner({ prep, run }: OpenStage) {
-  const runStreamingAgentLoop = vi
-    .fn<AgenticStageDeps["runStreamingAgentLoop"]>()
-    .mockResolvedValue({
-      kind: "finished",
-      result: loopResult({ newMessages: [{ role: "assistant", content: "done" }] }),
-    });
-  const inline = <T>(_id: string, body: () => Promise<T>) => body();
-  await runAgenticStage(
-    {
-      ...prep.deps,
-      transportStore: h.deps.transportStore,
-      deliveryRouter: prep.deliveryRouter,
-      runStreamingAgentLoop,
-    },
-    {
-      runId: run.cursor.runId,
-      stageId: GATHER.id,
-      iteration: 0,
-      conversationId: run.conversationId,
-      definition: DEFINITION,
-      stage: STAGE,
-      stageOutputs: {},
-      inngestRunId: "inngest-run",
-    },
-    { run: inline, stepRun: inline },
-    logger,
-  );
-  return sent(expectDefined(runStreamingAgentLoop.mock.calls[0], "loop call")[0].transcript);
-}
-
 describe("the view a stage turn's requests send", () => {
   interface ViewCase {
     name: string;
     history: History;
-    /** Scripts the provider; called again before the runner's stage. */
+    /** Scripts the provider. */
     script: (prep: TurnPreparation) => void;
     pins: (ids: string[]) => object;
     /** Text the bytes hold, and text they don't. */
@@ -453,19 +419,5 @@ describe("the view a stage turn's requests send", () => {
     for (const text of viewCase.holds) expect(live.bytes).toContain(text);
     for (const text of viewCase.lacks) expect(live.bytes).not.toContain(text);
     expect(rebuilt).toEqual(live);
-  });
-
-  it.each(cases)("is what the Inngest runner sends for the stage $name", async (viewCase) => {
-    const stage = await openStage(viewCase.history);
-    viewCase.script(stage.prep);
-    const { live } = await preparedAndRebuilt(stage);
-
-    // The runner over the same rows, with neither a summary nor a turn context stored yet.
-    await db.delete(conversationSummaries);
-    await db.delete(turnContexts);
-    stage.prep.countTokens.mockReset().mockResolvedValue(100);
-    viewCase.script(stage.prep);
-
-    expect(await sentByRunner(stage)).toEqual(live);
   });
 });

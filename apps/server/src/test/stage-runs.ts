@@ -355,6 +355,13 @@ export function stageRunHarness(db: Database, tx: Transactor) {
     turns: await db.select().from(turns).orderBy(turns.id),
   });
 
+  /** Every owed event, oldest first. */
+  const owed = async () =>
+    (await tx((trx) => owedEvents.listDue(trx, { afterId: null, limit: 100 }))).map((due) => {
+      assertKind(due, "parsed");
+      return { id: due.row.eventId, ...due.row.event };
+    });
+
   const readRun = async (run: SeededRun) =>
     expectDefined(
       (await db.select().from(pipelineRuns).where(eq(pipelineRuns.id, run.cursor.runId)))[0],
@@ -377,6 +384,7 @@ export function stageRunHarness(db: Database, tx: Transactor) {
     finish,
     converts,
     rows,
+    owed,
     readRun,
   };
 }

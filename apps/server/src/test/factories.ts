@@ -3,7 +3,7 @@
  * Every store interface method is mocked — tests override what they need.
  */
 
-import { type Inngest, StepError } from "inngest";
+import type { Inngest } from "inngest";
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
 import * as R from "remeda";
@@ -12,13 +12,12 @@ import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
 import type { FileWorkspace } from "../agent/files.js";
-import type { AgentLoopResult } from "../agent/loop.js";
 import type { Service } from "../agent/service.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
 import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
-import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
+import type { PrefixViolationPolicy } from "../agent/transcript-head.js";
 import { type DeadlineTimer, deadlineTimer } from "../agent/turn/send-turn-control.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
@@ -1088,63 +1087,6 @@ export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryP
   };
 }
 
-/**
- * A hand-built `step` for driving a handler directly with `invokeInngestFn` /
- * `invokeInngestOnFailure`. `run` throws a `StepError` for `failingStep` —
- * what the SDK throws in the body for a step that exhausted its retries —
- * returns a memoized result by id, and otherwise runs the body inline and
- * memoizes its result, so a later invocation sharing this `step` replays it.
- *
- * `InngestTestEngine` can't stand in here: a memoized step that throws
- * doesn't reject in the body the way a permanently failed step does.
- */
-export function directStep(memo: Record<string, unknown>, failingStep: string | null) {
-  return {
-    run: vi.fn(async (id: string, body: () => Promise<unknown>) => {
-      if (id === failingStep) {
-        throw new StepError(id, new Error(`step "${id}" failed after retries`));
-      }
-      if (id in memo) return memo[id];
-      const result = await body();
-      memo[id] = result;
-      return result;
-    }),
-    sleep: vi.fn().mockResolvedValue(undefined),
-    waitForEvent: vi.fn().mockResolvedValue(null),
-  };
-}
-
-/**
- * Invoke the handler body of an Inngest function for unit testing.
- *
- * `inngest.createFunction(...)` returns an `InngestFunction` whose handler
- * is a `private readonly fn` field — the SDK exposes no public hook for
- * driving a handler in isolation. The single cast lives here so test call
- * sites stay free of `as any`; callers pick the context shape they need
- * via the `TCtx` generic.
- *
- * Pair with `invokeInngestOnFailure` for the `opts.onFailure` handler;
- * `opts` is public on `InngestFunction` so that one doesn't need a cast,
- * but the helper centralises the calling pattern symmetrically.
- */
-export async function invokeInngestFn<TCtx>(inngestFn: object, ctx: TCtx): Promise<unknown> {
-  const handle = inngestFn as { fn: (ctx: TCtx) => Promise<unknown> };
-  return handle.fn(ctx);
-}
-
-/**
- * Invoke an Inngest function's `onFailure` handler directly. Mirrors the
- * shape Inngest itself passes — `{ event, error, step }` — but lets the
- * test author pick the context type so the assertion that follows can
- * narrow `event.data` to the real failure payload shape.
- */
-export async function invokeInngestOnFailure<TCtx>(inngestFn: object, ctx: TCtx): Promise<unknown> {
-  const handle = inngestFn as { opts: { onFailure?: (ctx: TCtx) => unknown } };
-  const onFailure = handle.opts.onFailure;
-  if (!onFailure) throw new Error("invokeInngestOnFailure: no onFailure handler defined");
-  return onFailure(ctx);
-}
-
 export function mockProvider(overrides?: Partial<LlmProvider>): LlmProvider {
   return {
     name: "mock",
@@ -1159,30 +1101,6 @@ export function mockProvider(overrides?: Partial<LlmProvider>): LlmProvider {
     },
     countTokens: vi.fn().mockResolvedValue(100),
     attachmentLimits: vi.fn().mockReturnValue({ requestBytes: 32_000_000, images: 100 }),
-    ...overrides,
-  };
-}
-
-/**
- * An agent-loop result: an empty one-iteration turn that streamed nothing and
- * recorded no request heads, unless overridden.
- */
-export function loopResult(overrides?: Partial<AgentLoopResult>): AgentLoopResult {
-  return {
-    text: "",
-    messages: [],
-    newMessages: [],
-    usage: { inputTokens: 10, outputTokens: 5 },
-    model: "mock-model",
-    iterations: 1,
-    streamed: { text: "", toolUseIds: [] },
-    requests: {
-      base: baseDigest("", []),
-      historyLength: 0,
-      sent: [],
-      diverged: false,
-      violatedAt: null,
-    },
     ...overrides,
   };
 }

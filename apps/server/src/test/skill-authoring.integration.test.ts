@@ -55,7 +55,6 @@ import { Octokit } from "@octokit/rest";
 import Docker from "dockerode";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { connect } from "inngest/connect";
 import { ok } from "neverthrow";
 import type { StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -161,7 +160,6 @@ const ADDRESS = "skill-skill-author";
 describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 }, () => {
   let bootstrapResult: Awaited<ReturnType<typeof bootstrap>>;
   let db: ReturnType<typeof drizzle<typeof schema>>;
-  let connection: Awaited<ReturnType<typeof connect>>;
   /** The file's Temporal worker, which runs the chat turns and `coding-auto-register-skill`. */
   let temporalWorker: FileWorker | undefined;
   let defaultUserId: string;
@@ -275,9 +273,6 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
       ),
     });
 
-    connection = await connect({
-      apps: [{ client: bootstrapResult.inngest, functions: bootstrapResult.functions }],
-    });
     temporalWorker = await startFileWorker(bootstrapResult);
     client = await addTestDirectClient(bootstrapResult, "skill-authoring");
     feed = new FeedReader(
@@ -297,7 +292,6 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
           if (bootstrapResult) await bootstrapResult.owedRelay.stop();
         },
       ],
-      ["inngest connection", async () => connection?.close()],
       ["temporal worker", async () => temporalWorker?.stop()],
       ...(bootstrapResult ? bootstrapTeardown(bootstrapResult) : []),
       ["task containers", () => removeTaskContainers(sandboxInstanceId)],

@@ -10,6 +10,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import type { StageErrorDetail } from "../agent/pipeline/stage-activities.js";
 
 const DIR = new URL("../../test/fixtures/temporal/", import.meta.url);
 
@@ -31,6 +32,42 @@ const CONTENT_FIELDS: ReadonlySet<string> = new Set([
   "title",
 ]);
 
+/** A stage failure's `detail` in an argument is one of these kinds, unlike a validator's text; the type keeps the set whole. */
+const STAGE_ERROR_DETAILS = {
+  cancelled: true,
+  conversation_held: true,
+  load_provider_unavailable: true,
+  load_auth: true,
+  load_billing: true,
+  load_bad_request: true,
+  load_internal: true,
+  origin_provider_unavailable: true,
+  origin_auth: true,
+  origin_billing: true,
+  origin_bad_request: true,
+  origin_internal: true,
+  park_provider_unavailable: true,
+  park_auth: true,
+  park_billing: true,
+  park_bad_request: true,
+  park_internal: true,
+  open_provider_unavailable: true,
+  open_auth: true,
+  open_billing: true,
+  open_bad_request: true,
+  open_internal: true,
+  finish_provider_unavailable: true,
+  finish_auth: true,
+  finish_billing: true,
+  finish_bad_request: true,
+  finish_internal: true,
+  report_failed: true,
+  report_timed_out: true,
+  report_cancelled: true,
+  report_terminated: true,
+  report_lane_error: true,
+} as const satisfies Record<StageErrorDetail, true>;
+
 const Payload = z.object({ metadata: z.unknown(), data: z.base64() });
 
 /** Every JSON payload in a history, decoded. */
@@ -48,9 +85,13 @@ function payloadsOf(node: unknown): unknown[] {
 function contentFields(value: unknown): string[] {
   if (typeof value !== "object" || value === null) return [];
   return Object.entries(value).flatMap(([key, held]) => [
-    ...(CONTENT_FIELDS.has(key) && holdsText(held) ? [key] : []),
+    ...(CONTENT_FIELDS.has(key) && holdsText(held) && !isClosedDetail(key, held) ? [key] : []),
     ...contentFields(held),
   ]);
+}
+
+function isClosedDetail(key: string, value: unknown): boolean {
+  return key === "detail" && typeof value === "string" && Object.hasOwn(STAGE_ERROR_DETAILS, value);
 }
 
 /** Messages a thrown failure may carry besides its type: the scrub's own, the SDK's for a worker shutdown, and a test handler's. */
@@ -99,6 +140,13 @@ describe("recorded histories", () => {
     expect(
       writtenMessages({ events: [{ failure: { message: "Activity task failed", cause } }] }),
     ).toEqual(["no skill brief"]);
+  });
+
+  it("takes a stage failure's closed detail, and no other", () => {
+    expect(contentFields({ failure: { detail: "finish_provider_unavailable" } })).toEqual([]);
+    for (const detail of ["/ok must be boolean", "finish_private_project_name"]) {
+      expect(contentFields({ failure: { detail } })).toEqual(["detail"]);
+    }
   });
 
   it("decodes the payloads it checks", () => {

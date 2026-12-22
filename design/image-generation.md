@@ -195,7 +195,6 @@ function createImageTools(deps: {
   return [defineTool({
     name: "generate_image",
     description,
-    durable: true,
     schema: z.object({
       prompt: z.string().min(1),
       model: z.enum(modelNames as [string, ...string[]])

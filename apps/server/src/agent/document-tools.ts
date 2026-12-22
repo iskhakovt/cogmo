@@ -66,9 +66,6 @@ export function createDocumentTools(attachments: AttachmentStore): ToolSpec[] {
     defineTool({
       name: "send_document",
       description: TOOL_DESCRIPTION,
-      // Durable: uploads to AttachmentStore. On Inngest retry the cached JSON
-      // result (path + mediaType + name) replays, so we don't re-upload.
-      durable: true,
       // Retry safe: a second upload of the same bytes is a stray object; the row names the one the transcript uses.
       retry: "safe",
       parallelSafe: true,

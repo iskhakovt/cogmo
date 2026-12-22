@@ -14,6 +14,8 @@ export { idleTimerWorkflow } from "../agent/idle-timer.workflow.js";
 export { modelCatalogRefreshWorkflow } from "../agent/model-catalog/refresh.workflow.js";
 export { pipelineGateResolverWorkflow } from "../agent/pipeline/gate-resolver.workflow.js";
 export { pipelineGateWaiterWorkflow } from "../agent/pipeline/gate-waiter.workflow.js";
+export { reportStageFailureWorkflow } from "../agent/pipeline/report-stage-failure.workflow.js";
+export { pipelineStageWorkflow } from "../agent/pipeline/stage-runner.workflow.js";
 export { reportTurnFailureWorkflow } from "../agent/report-turn-failure.workflow.js";
 export { resumePausedTurnWorkflow } from "../agent/resume-paused-turn.workflow.js";
 export { routeWakeWorkflow } from "../agent/route-wake.workflow.js";

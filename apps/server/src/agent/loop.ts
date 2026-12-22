@@ -54,19 +54,17 @@ const tracer = trace.getTracer("cogmo.agent");
  * Wraps one durable unit of work in a step: the port's {@link Durable.run}.
  * The agent loop creates two kinds of steps through it: each streaming LLM
  * iteration (`llm-iter<N>`, returning an {@link LlmIterationOutcome}) and each
- * durable tool handler (`tool-iter<N>-<P>`, returning a `ToolStepResult`,
- * rejections included). Results are cached exactly-once across Inngest
- * re-invocations of the surrounding function; body errors propagate (Inngest
- * per-step retries fire first, then the error bubbles up — a cached failure
- * re-throws).
+ * tool handler (`tool-iter<N>-<P>`, returning a `ToolStepResult`, rejections
+ * included). Results are cached exactly-once across Inngest re-invocations of
+ * the surrounding function; body errors propagate (Inngest per-step retries
+ * fire first, then the error bubbles up — a cached failure re-throws).
  *
  * Injected as a bare function, so the loop runs without an Inngest context
  * in tests. When undefined, all work runs directly and nothing is memoized.
  *
  * Contract: the resolved value of `fn` must survive a JSON round-trip
  * unchanged (Inngest stores step results as JSON). `JsonSafe` enforces it for
- * every type the compiler can see into; see design/crash-recovery.md →
- * State serialization for the `unknown` fields it can't.
+ * every type the compiler can see into, not for an `unknown` field.
  */
 export type StepRunner = Durable["run"];
 
@@ -95,10 +93,9 @@ export interface AgentLoopParams {
   /**
    * Optional durability wrapper. See `StepRunner`. When provided, the
    * streaming loop wraps each LLM iteration in a `llm-iter<N>` step, and
-   * both loops wrap tools with `spec.durable === true` in a
-   * `tool-iter<N>-<P>` step (`<N>` = iteration counter, `<P>` = position in
-   * the iteration's tool_use sub-list — both SDK-local, stable across
-   * Inngest replays).
+   * both loops wrap each tool call in a `tool-iter<N>-<P>` step (`<N>` =
+   * iteration counter, `<P>` = position in the iteration's tool_use sub-list —
+   * both SDK-local, stable across Inngest replays).
    */
   stepRun?: StepRunner;
   /**
@@ -110,7 +107,7 @@ export interface AgentLoopParams {
    * no call context, and none may assume retry-dedup.
    */
   turnKey?: string;
-  /** The chat turn the loop runs, handed to each tool call; null for a pipeline stage's turn. */
+  /** The `turns` row the loop runs, handed to each tool call; null outside one. */
   turnId: string | null;
   /**
    * Child logger with the turn's ids bound. All per-turn log emissions
@@ -476,13 +473,11 @@ async function runOne(
         // body re-runs once per step boundary, and keying costs a coercion
         // walk, a Zod parse, a canonical clone and a hash over payloads that
         // reach hundreds of KB for `write_file`. Inside the thunk it runs
-        // exactly when the handler does — never on a memoized replay. Only
-        // durable tools get one; a non-durable handler re-runs per boundary by
-        // design and has nothing to dedup against. Undefined without a turn
-        // token (unit tests, loops outside Inngest) — no tool may assume dedup.
+        // exactly when the handler does — never on a memoized replay. Undefined
+        // without a turn token — no tool may assume dedup.
         const runHandler = (): Promise<ToolOutcome> => {
           const callCtx: ToolCallContext | undefined =
-            turnKey !== undefined && spec.durable === true
+            turnKey !== undefined
               ? {
                   idempotencyKey: toolCallKey(turnKey, stepKey, spec, block),
                   signal,
@@ -495,19 +490,17 @@ async function runOne(
         // Step id is SDK-local (iteration + filtered-tool-use position)
         // so the cache key is stable across Inngest replays even though
         // the provider's `tool_use_id` is not. Cached content may
-        // semantically mismatch the current `tool_use` — see
-        // design/crash-recovery.md → Per-tool durability. A rejection is
+        // semantically mismatch the current `tool_use`. A rejection is
         // the step's result, not its failure, so it memoizes and replays
         // like a success.
-        const outcome =
-          spec.durable === true && stepRun
-            ? fromToolStepResult(
-                await stepRun<unknown>(
-                  `tool-iter${stepKey.iteration}-${stepKey.position}`,
-                  async () => toToolStepResult(await runHandler()),
-                ),
-              )
-            : await runHandler();
+        const outcome = stepRun
+          ? fromToolStepResult(
+              await stepRun<unknown>(
+                `tool-iter${stepKey.iteration}-${stepKey.position}`,
+                async () => toToolStepResult(await runHandler()),
+              ),
+            )
+          : await runHandler();
         return outcome.match<ContentBlock>(
           (content) => ({ type: "tool_result", toolUseId: block.id, content }),
           (rejection) => {
@@ -523,7 +516,7 @@ async function runOne(
       } catch (err) {
         // A throw is a bug — expected failures are rejections. The model
         // still gets an `is_error` tool_result, so the turn carries on and
-        // Class D counts no progress. Also catches the failure a durable
+        // Class D counts no progress. Also catches the failure a
         // `stepRun` re-throws on replay.
         const message = err instanceof Error ? err.message : String(err);
         log.error({ err: loggableError(err), tool: block.name }, "tool handler threw");
@@ -1119,18 +1112,14 @@ export async function runStreamingAgentLoop(
 
     // The iteration's tool_result events are emitted from their own durable
     // boundary. The bare-body continuation is the wrong place: under
-    // Inngest's parallel-step orchestration (which any Promise.all of
-    // durable tools triggers, and which then pins the whole run via
-    // disableImmediateExecution), a targeted request executes only the
-    // step body — the continuation runs solely in later, fully-memoized
-    // invocations. A bare-body emission is therefore lost for durable
-    // tools (their bodies ran in requests that never reached it) and
-    // repeated once per re-invocation for non-durable tools (their
-    // handlers re-run every time). Wrapping the pushes in a step makes the
-    // emission itself exactly-once: live in the invocation that runs the
-    // body, suppressed on every replay. For non-durable tools the emitted
-    // content is the emitting invocation's execution — same accepted
-    // drift as persistence.
+    // Inngest's parallel-step orchestration (which any Promise.all of tools
+    // triggers, and which then pins the whole run via
+    // disableImmediateExecution), a targeted request executes only the step
+    // body — the continuation runs solely in later, fully-memoized
+    // invocations. A bare-body emission is therefore lost (the bodies ran
+    // in requests that never reached it). Wrapping the pushes in a step
+    // makes the emission itself exactly-once: live in the invocation that
+    // runs the body, suppressed on every replay.
     const emitToolResults = async (): Promise<null> => {
       for (const block of toolResults) {
         if (block.type === "tool_result") {

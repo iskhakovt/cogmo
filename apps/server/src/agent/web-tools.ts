@@ -122,10 +122,6 @@ function createWebSearch(apiKey: string | undefined): ToolSpec {
     description:
       "Search the web for current information. Returns titles, URLs, and snippets. " +
       "Use this when you need to find facts, recent events, or multiple sources to compare.",
-    // Durable: a paid Tavily call. Inngest re-invokes the function at every
-    // step boundary, so a non-durable handler re-bills once per boundary
-    // after it — not just on retry.
-    durable: true,
     // Retry safe: a read, billed.
     retry: "safe",
     parallelSafe: true,
@@ -192,8 +188,6 @@ function createWebAnswer(apiKey: string | undefined): ToolSpec {
       "Get a synthesized answer to a question using web search with AI reasoning. " +
       "Returns a direct answer with citations. Use this for factual questions, " +
       "current events, or when you need a concise researched answer rather than raw search results.",
-    // Durable: Perplexity Sonar via OpenRouter is a billable LLM round-trip.
-    durable: true,
     // Retry safe: a read, billed.
     retry: "safe",
     parallelSafe: true,
@@ -257,10 +251,6 @@ function createFetchUrl(tavilyApiKey: string | undefined, resolveHost: ResolveHo
       "Fetch and extract the main content from a URL. " +
       "Returns cleaned article text for web pages, or raw text for non-HTML content. " +
       "Use this when you need to read a specific web page.",
-    // Durable: a paid Tavily Extract call, re-billed once per subsequent
-    // step boundary when non-durable. Output is capped at MAX_CONTENT_LENGTH,
-    // so the cached value stays within Inngest state limits.
-    durable: true,
     // Retry safe: a read, billed.
     retry: "safe",
     parallelSafe: true,
