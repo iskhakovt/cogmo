@@ -43,7 +43,7 @@ import {
   pipelineGateFunctions,
 } from "./gate-functions.js";
 import { loadGatePrompt } from "./load-gate-prompt.js";
-import { startNextGateWaiter } from "./start-next-gate-waiter.js";
+import { resumePipelineRun } from "./resume-run.js";
 import { DrizzlePipelineRunStore, DrizzlePipelineStore } from "./store/index.js";
 import type { PipelineDefinition, Stage } from "./types.js";
 
@@ -206,10 +206,7 @@ const timeoutResolverId = (gateKey: string, waiter: number) =>
   );
 
 async function resume(runId: string) {
-  const next = await startNextGateWaiter(
-    { runInTx: tx, runStore, owedEvents },
-    { runId, onlyFrom: null },
-  );
+  const next = await resumePipelineRun({ runInTx: tx, runStore, owedEvents }, { runId });
   await relay.wake();
   return next;
 }

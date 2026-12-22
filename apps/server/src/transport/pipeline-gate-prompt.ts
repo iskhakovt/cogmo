@@ -6,8 +6,8 @@
  * Its names and instructions are read from the run's pinned definition, not
  * carried on the event, and only while the run is parked on the gate, whatever
  * its waiter: a prompt delayed past a resume still posts. Only the park's
- * event, waiter 0, posts: a later waiter's gate has its keyboard, or did not
- * need one to resolve. Tried once: the gate's waiter owns the timeout, so a
+ * event, waiter 0, posts: a later waiter posts none, even if the first post
+ * was lost. Tried once: the gate's waiter owns the timeout, so a
  * post that fails or never happens cannot wedge the run, and a retry could
  * post it twice.
  */

@@ -18,8 +18,8 @@ export interface RearmGateWaitersDeps extends StartNextGateWaiterDeps {
  * the cutover row from waiter 0, which the migration wrote, to waiter 1, whose
  * owed `pipeline/gate.pending` the relay publishes once the boot starts it.
  * That waiter runs the gate's full timeout and reminder count, and no second
- * keyboard is posted. A run already past waiter 0 is left alone, so a re-arm
- * run twice starts one waiter.
+ * keyboard is posted. A run past waiter 0, or no longer on the gate it was
+ * listed at, is left alone, so a re-arm run twice starts one waiter.
  * Resolves to the number of waiters owed.
  */
 export async function rearmGateWaiters(
@@ -31,14 +31,19 @@ export async function rearmGateWaiters(
   );
   let rearmed = 0;
   for (const { run } of parked) {
-    const next = await startNextGateWaiter(deps, { runId: run.id, onlyFrom: 0 });
+    const next = await startNextGateWaiter(deps, {
+      runId: run.id,
+      stageIndex: run.stageIndex,
+      iteration: run.iteration,
+      waiter: 0,
+    });
     rearmed += match(next)
       .with({ kind: "moved" }, () => 1)
       .with({ kind: "superseded" }, ({ waiter }) => {
         logger.info({ runId: run.id, waiter }, "cutover: gate already re-armed");
         return 0;
       })
-      .with({ kind: "not_parked" }, { kind: "not_found" }, ({ kind }) => {
+      .with({ kind: "gate_moved" }, { kind: "not_parked" }, { kind: "not_found" }, ({ kind }) => {
         logger.info({ runId: run.id, outcome: kind }, "cutover: run left its gate");
         return 0;
       })

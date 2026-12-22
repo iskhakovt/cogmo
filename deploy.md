@@ -653,11 +653,40 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 1. Set up Temporal's databases, server and namespace ([Temporal](#temporal)).
 2. Stop any client that posts to Inngest's event API, such as a Direct client of the previous release: a post after the stop is lost. Then stop `serve`, then Inngest, then Redis. Keep Inngest's and Redis's data.
 3. Back up the database and the skills repo (`COGMO_SKILLS_PATH`) together: the major's boot commits its toolchain to the repo and records that in the database.
-4. Start the major's `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which.
+4. Start the major's `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't place](#pipeline-runs-the-major-cant-place).
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
 
 **Going back.** Stop every instance of the major first: a boot still running can move the row to `done`. Then read the row. While it is missing or `rearming`, the major has taken no work: restore both backups, give Temporal an empty start for a later attempt (drop and set up its two databases and its namespace again, which assumes the Temporal instance serves cogmo alone, as [Temporal](#temporal) sets it up; dropping them on a shared instance takes every other namespace with them), start Redis, then Inngest, on their kept data, then the previous release. The one case needing no restore is a boot the release refused before its migrations ran, which wrote nothing: start Redis, Inngest and the previous release. Any other failed boot may have migrated the database or committed to the skills repo, so restore. From `done` on, the way out is forward only: a restore would lose work the major has taken.
+
+#### Pipeline runs the major can't place
+
+The major refuses to start, before its migrations, while an unfinished pipeline run sits on a stage its definition doesn't have, or waits at a checkpoint whose stage isn't one with a valid configuration. Find such runs before step 2, while the previous release still runs:
+
+```sql
+SELECT r.id, r.status, r.current_stage, s.stage->>'kind' AS kind, s.stage->'gate' AS gate
+FROM pipeline_runs r
+JOIN pipeline_definitions d ON d.id = r.definition_id
+LEFT JOIN LATERAL (
+  SELECT stage FROM jsonb_array_elements(d.compiled->'stages') AS stage
+  WHERE stage->>'id' = r.current_stage
+) s ON true
+WHERE r.status NOT IN ('completed', 'failed', 'cancelled')
+  AND (s.stage IS NULL
+    OR (r.status = 'waiting_gate' AND (s.stage->>'kind' <> 'gate' OR s.stage->'gate' IS NULL)));
+```
+
+It returns no row on a healthy database. It checks that a checkpoint has a configuration, not that the configuration is valid; the major's refusal names any run it misses. End each run it returns:
+
+- A `waiting_gate` run with a keyboard: tap **Cancel**.
+- Any other:
+
+  ```sql
+  UPDATE pipeline_runs SET status = 'failed', failure_reason = 'unknown_stage'
+  WHERE id = '<run-id>' AND status NOT IN ('completed', 'failed', 'cancelled');
+  ```
+
+If the major has already refused, it wrote nothing: start the previous release as **Going back** above says, end the runs it named, and repeat from step 2.
 
 #### Upgrading from Daytona
 

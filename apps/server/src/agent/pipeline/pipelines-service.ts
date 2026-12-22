@@ -234,7 +234,6 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
       log.info(
         {
           runId: started.value.runId,
-          name: started.value.name,
           version: started.value.version,
           recovered: started.value.recovered,
           userId: deps.userId,

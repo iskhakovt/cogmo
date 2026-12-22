@@ -1,6 +1,7 @@
 import { eventType } from "inngest";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
+import { pipelineStageDueId } from "./event-ids.js";
 
 /**
  * Fired when an adapter has persisted an inbound message.
@@ -953,14 +954,6 @@ export const pipelineStageDue = eventType("pipeline/stage.due", {
 });
 
 export type PipelineStageDueData = z.infer<typeof pipelineStageDue.schema>;
-
-/** The id of a cursor's `pipeline/stage.due`: one stage execution per (run, stage, iteration). */
-export function pipelineStageDueId(
-  runId: string,
-  cursor: Pick<PipelineStageDueData, "stageIndex" | "iteration">,
-): string {
-  return `pipeline-stage-due-${runId}-${cursor.stageIndex}-${cursor.iteration}`;
-}
 
 export function buildPipelineStageDueEvent(data: PipelineStageDueData) {
   return { ...pipelineStageDue.create(data), id: pipelineStageDueId(data.runId, data) };

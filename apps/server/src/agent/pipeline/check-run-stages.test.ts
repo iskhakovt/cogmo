@@ -13,6 +13,8 @@ import { applyFirstMigrations, migrationIndex } from "../../test/pending-migrati
 import { insertSlugRun, seedSlugDefinition } from "../../test/pipeline-slug-runs.js";
 import { checkPipelineRunStages } from "./check-run-stages.js";
 import type { PipelineRunStatus } from "./store/index.js";
+import { validPipelineDefinition } from "./test-fixtures.js";
+import type { PipelineDefinition, Stage } from "./types.js";
 
 let base: PGlite;
 let client: PGlite;
@@ -55,6 +57,47 @@ describe("checkPipelineRunStages", { timeout: 30_000 }, () => {
     expect(refusal).toContain(`${id} (${status})`);
     expect(refusal).not.toContain(stage);
     expect(refusal).not.toContain("issue-to-pr");
+  });
+
+  const PLAN: Stage = {
+    id: "plan-gate",
+    kind: "gate",
+    gate: { timeout: "3d", onTimeout: { kind: "abort" } },
+  };
+
+  it.each<[string, unknown[]]>([
+    ["is of another kind", [{ ...PLAN, kind: "agentic" }]],
+    ["has a timeout that is no duration", [{ ...PLAN, gate: { ...PLAN.gate, timeout: "SECRET" } }]],
+    ["has a configuration the schema refuses", [{ ...PLAN, gate: { ...PLAN.gate, SECRET: 1 } }]],
+    ["is in a definition that doesn't parse", [PLAN, { SECRET: "no id" }]],
+  ])("refuses a parked run whose stage %s, naming its id and status alone", async (_, stages) => {
+    const definition = await seedSlugDefinition(db, {
+      ...validPipelineDefinition(),
+      stages,
+    } as unknown as PipelineDefinition);
+    const id = await insertSlugRun(db, definition, {
+      status: "waiting_gate",
+      currentStage: "plan-gate",
+    });
+
+    const refusal = await checkPipelineRunStages(db).then(
+      () => "",
+      (error: Error) => error.message,
+    );
+
+    expect(refusal).toContain(`${id} (waiting_gate)`);
+    expect(refusal).not.toContain("SECRET");
+    expect(refusal).not.toContain("plan-gate");
+  });
+
+  it("passes a running run on a gate stage whose configuration doesn't parse", async () => {
+    const definition = await seedSlugDefinition(db, {
+      ...validPipelineDefinition(),
+      stages: [{ ...PLAN, gate: { timeout: "SECRET", onTimeout: { kind: "abort" } } }],
+    });
+    await insertSlugRun(db, definition, { status: "running", currentStage: "plan-gate" });
+
+    await expect(checkPipelineRunStages(db)).resolves.toBeUndefined();
   });
 
   it("passes runs their definition places, and any ended run", async () => {

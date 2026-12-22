@@ -5,7 +5,7 @@
 
 import { command, positional, subcommands } from "cmd-ts";
 import { match } from "ts-pattern";
-import { startNextGateWaiter } from "../agent/pipeline/start-next-gate-waiter.js";
+import { resumePipelineRun } from "../agent/pipeline/resume-run.js";
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { Transactor } from "../db/index.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
@@ -14,7 +14,7 @@ import type { CliIo, LoadDeps } from "./run.js";
 
 export interface PipelineCliDeps {
   runInTx: Transactor;
-  pipelineRunStore: Pick<PipelineRunStore, "getRunWithDefinition" | "nextGateWaiter">;
+  pipelineRunStore: Pick<PipelineRunStore, "getRun" | "getRunWithDefinition" | "nextGateWaiter">;
   owedEventStore: Pick<OwedEventStore, "record">;
 }
 
@@ -40,11 +40,11 @@ export function pipelineCli(io: CliIo, loadDeps: LoadDeps<PipelineCliDeps>) {
   });
 }
 
-/** 0 once the next waiter is owed; 1 for a run that isn't there or isn't parked on a gate. */
+/** 0 once the next waiter is owed; 1 for a run that isn't there, isn't parked on a gate, or moved under the command. */
 async function resume(args: { runId: string }, deps: PipelineCliDeps, io: CliIo): Promise<number> {
-  const next = await startNextGateWaiter(
+  const next = await resumePipelineRun(
     { runInTx: deps.runInTx, runStore: deps.pipelineRunStore, owedEvents: deps.owedEventStore },
-    { runId: args.runId, onlyFrom: null },
+    { runId: args.runId },
   );
   return match(next)
     .with({ kind: "moved" }, ({ waiter }) => {
@@ -62,9 +62,14 @@ async function resume(args: { runId: string }, deps: PipelineCliDeps, io: CliIo)
       return 1;
     })
     .with({ kind: "superseded" }, ({ waiter }) => {
-      throw new Error(
-        `resume named no waiter, yet run ${args.runId} answered superseded (${waiter})`,
+      io.err(
+        `Another resume moved run ${args.runId} to waiter ${waiter} of its checkpoint; nothing changed.`,
       );
+      return 1;
+    })
+    .with({ kind: "gate_moved" }, () => {
+      io.err(`Run ${args.runId} moved to another checkpoint; nothing changed.`);
+      return 1;
     })
     .exhaustive();
 }

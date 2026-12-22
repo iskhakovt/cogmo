@@ -322,6 +322,11 @@ export interface StageCursor {
   iteration: number;
 }
 
+/** One waiter of the gate at a stage execution's cursor. */
+export interface GateWaiterCursor extends StageCursor {
+  waiter: number;
+}
+
 /** One stage of a pinned definition: its slug and its position. */
 export interface StagePosition {
   id: string;
@@ -338,11 +343,13 @@ export interface OpenRunParams {
 
 /**
  * Result of moving a parked run to its next gate waiter. `superseded`: the run
- * is parked past the waiter the caller asked for.
+ * is parked at the gate the caller named, on another waiter. `gate_moved`: it
+ * is parked at another gate.
  */
 export type NextGateWaiter =
   | { kind: "moved"; waiter: number }
   | { kind: "superseded"; waiter: number }
+  | { kind: "gate_moved"; stageIndex: number; iteration: number }
   | { kind: "not_parked"; status: PipelineRunStatus }
   | { kind: "not_found" };
 
@@ -408,15 +415,11 @@ export interface PipelineRunStore {
   parkAtGate(tx: Transaction, cursor: StageCursor): Promise<RunTransition>;
 
   /**
-   * Move a run parked at `waiting_gate` to its next gate waiter, whatever its
-   * current one, or only from `onlyFrom` when that isn't null. Whoever moves
-   * it owes that waiter's `pipeline/gate.pending` in the same transaction.
+   * Move a run parked at `waiting_gate` on the gate and waiter `from` names to
+   * that gate's next waiter. Whoever moves it owes that waiter's
+   * `pipeline/gate.pending` in the same transaction.
    */
-  nextGateWaiter(
-    tx: Transaction,
-    id: string,
-    args: { onlyFrom: number | null },
-  ): Promise<NextGateWaiter>;
+  nextGateWaiter(tx: Transaction, from: GateWaiterCursor): Promise<NextGateWaiter>;
 
   /**
    * Claim the gate a run is parked on for one resolution: flip
@@ -599,23 +602,21 @@ export class DrizzlePipelineRunStore implements PipelineRunStore {
     return { kind: "transitioned" as const };
   }
 
-  async nextGateWaiter(
-    tx: Transaction,
-    id: string,
-    args: { onlyFrom: number | null },
-  ): Promise<NextGateWaiter> {
-    const row = await this.#lockCursor(tx, id);
+  async nextGateWaiter(tx: Transaction, from: GateWaiterCursor): Promise<NextGateWaiter> {
+    const row = await this.#lockCursor(tx, from.runId);
     if (!row) return { kind: "not_found" as const };
     const current = parkedGateWaiter(row);
     if (current === null) return { kind: "not_parked" as const, status: row.status };
-    if (args.onlyFrom !== null && current !== args.onlyFrom) {
-      return { kind: "superseded" as const, waiter: current };
+    if (!isAt(row, from)) {
+      const { stageIndex, iteration } = row;
+      return { kind: "gate_moved" as const, stageIndex, iteration };
     }
+    if (current !== from.waiter) return { kind: "superseded" as const, waiter: current };
     const waiter = current + 1;
     await tx
       .update(pipelineRuns)
       .set({ stageCheckpoint: gateCheckpoint(row, waiter) })
-      .where(eq(pipelineRuns.id, id));
+      .where(eq(pipelineRuns.id, from.runId));
     return { kind: "moved" as const, waiter };
   }
 

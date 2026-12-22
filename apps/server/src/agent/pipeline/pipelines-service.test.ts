@@ -10,6 +10,9 @@ import { createPipelinesService, type PipelinesServiceDeps } from "./pipelines-s
 import type { PipelineDefinitionRow, PipelineRunStore, PipelineStore } from "./store/index.js";
 import { FIXTURE_TOOLS, pipelineRunRow, validPipelineDefinition } from "./test-fixtures.js";
 
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock("../../logger.js", () => ({ logger: { child: () => log } }));
+
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
@@ -263,6 +266,18 @@ describe("PipelinesService.start", () => {
       "issue-to-pr",
     );
     expect(run.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs a started run's ids, never its pipeline's name", async () => {
+    const run = runDeps();
+    const service = createPipelinesService(makeDeps({ run: { deps: run.deps, profileId: "p-1" } }));
+
+    await service.start({ name: "issue-to-pr", idempotencyKey: "k1", originTurnId: "turn-1" });
+
+    expect(log.info).toHaveBeenCalledWith(
+      { runId: "run-1", version: 1, recovered: false, userId: "user-1" },
+      "pipeline run started",
+    );
   });
 
   it("passes the start-run error through as a PipelinesError", async () => {

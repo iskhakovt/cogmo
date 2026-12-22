@@ -108,7 +108,7 @@ async function owed(): Promise<Array<{ eventId: string; data: unknown }>> {
 
 /** Move a parked run to its next waiter, as a resume does. */
 const resume = (runId: string) =>
-  tx((trx) => runStore.nextGateWaiter(trx, runId, { onlyFrom: null }));
+  tx((trx) => runStore.nextGateWaiter(trx, { runId, stageIndex: 1, iteration: 0, waiter: 0 }));
 
 describe("resolveGate", () => {
   it("approval advances a mid-pipeline gate to the next stage", async () => {

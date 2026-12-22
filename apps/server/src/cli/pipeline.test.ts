@@ -1,14 +1,20 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   DrizzlePipelineRunStore,
   DrizzlePipelineStore,
   type StagePosition,
 } from "../agent/pipeline/store/index.js";
-import { GATHER, PLAN_GATE, validPipelineDefinition } from "../agent/pipeline/test-fixtures.js";
+import {
+  GATHER,
+  PLAN_GATE,
+  passToShipGate,
+  twoGateDefinition,
+} from "../agent/pipeline/test-fixtures.js";
 import type { Database, Transactor } from "../db/index.js";
 import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import { seedConversation } from "../test/agent-store-fixtures.js";
 import { captureIo } from "../test/factories.js";
+import { losingFirstRace } from "../test/lost-race.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { pipelineCli } from "./pipeline.js";
 import { runCli } from "./run.js";
@@ -23,6 +29,7 @@ beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await truncateAll(db);
 });
 afterAll(async () => {
@@ -36,7 +43,7 @@ async function runAt(stage: StagePosition, parked: boolean): Promise<string> {
       userId,
       name: "issue-to-pr",
       sourceText: "source",
-      compiled: validPipelineDefinition(),
+      compiled: twoGateDefinition(),
     }),
   );
   const run = await tx((trx) =>
@@ -55,10 +62,12 @@ async function runAt(stage: StagePosition, parked: boolean): Promise<string> {
   return run.id;
 }
 
-async function cli(...argv: string[]) {
+const cli = (...argv: string[]) => cliOver(tx, ...argv);
+
+async function cliOver(runInTx: Transactor, ...argv: string[]) {
   const { io, out, err } = captureIo();
   const code = await runCli(
-    pipelineCli(io, async () => ({ runInTx: tx, pipelineRunStore: runStore, owedEventStore })),
+    pipelineCli(io, async () => ({ runInTx, pipelineRunStore: runStore, owedEventStore })),
     argv,
     io,
   );
@@ -90,6 +99,25 @@ describe("cogmo pipeline resume", () => {
     expect(code).toBe(1);
     expect(err).toContain(`not_resumable: run ${runId} is running`);
     expect(owed).toEqual([]);
+  });
+
+  it("leaves a run that passes to its next gate while the resume retries", async () => {
+    const runId = await runAt(PLAN_GATE, true);
+    const move = vi.spyOn(runStore, "nextGateWaiter");
+    const runInTx = losingFirstRace(tx, {
+      loses: () => move.mock.calls.length > 0,
+      meanwhile: () => passToShipGate(tx, runStore, runId),
+    });
+
+    const { code, err, owed } = await cliOver(runInTx, "resume", runId);
+
+    expect(owed).toEqual([]);
+    expect((await tx((trx) => runStore.getRun(trx, runId)))?.stageCheckpoint).toMatchObject({
+      stageIndex: 2,
+      waiter: 0,
+    });
+    expect(code).toBe(1);
+    expect(err).toContain(`Run ${runId} moved to another checkpoint`);
   });
 
   it("refuses an unknown run and an id that is no uuid", async () => {

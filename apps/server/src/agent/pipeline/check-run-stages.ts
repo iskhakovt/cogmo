@@ -3,24 +3,31 @@ import { z } from "zod";
 import { executeRowsSchema } from "../../db/helpers.js";
 import type { Database } from "../../db/index.js";
 import { pipelineDefinitions, pipelineRuns } from "./store/schema.js";
+import { GateSchema } from "./types.js";
 
 const GuardRowsSchema = executeRowsSchema(z.object({ applies: z.boolean() }));
 
 /** What the check reads of a pinned definition's stages. */
-const StagesSchema = z.array(z.object({ id: z.string(), gate: z.unknown().optional() }));
+const StagesSchema = z.array(
+  z.object({ id: z.string(), kind: z.unknown(), gate: z.unknown().optional() }),
+);
+
+/** A stage a run can be parked on. */
+const GateStageSchema = z.object({ kind: z.literal("gate"), gate: GateSchema });
 
 /**
  * Refuse a database holding an unfinished pipeline run that can't be placed
  * in its pinned definition: one whose `current_stage` the definition doesn't
- * have, or one parked at `waiting_gate` on a stage that is no gate with its
- * configuration (design/stage-workflow.md → Cutover). Runs under the bootstrap
+ * have, or one parked at `waiting_gate` on a stage that is no gate, or whose
+ * gate configuration doesn't parse (design/stage-workflow.md → Cutover). Runs under the bootstrap
  * lock ahead of migrations and writes nothing, so the previous release can
  * start again on the same data. It passes when `pipeline_runs` doesn't exist,
  * and once it has `stage_index`, which the migration backfills from the
  * definition and every later write sets with the stage.
  *
  * The query reads only columns the previous release has. The error names ids
- * and statuses: a stage's slug is user content.
+ * and statuses, a definition that doesn't parse included: its stages are user
+ * content.
  */
 export async function checkPipelineRunStages(db: Database): Promise<void> {
   const [guard] = GuardRowsSchema.parse(
@@ -44,8 +51,10 @@ export async function checkPipelineRunStages(db: Database): Promise<void> {
     .where(notInArray(pipelineRuns.status, ["completed", "failed", "cancelled"]))
     .orderBy(pipelineRuns.id);
   const misplaced = unfinished.filter((run) => {
-    const stage = StagesSchema.parse(run.stages).find((s) => s.id === run.currentStage);
-    return stage === undefined || (run.status === "waiting_gate" && stage.gate === undefined);
+    const stages = StagesSchema.safeParse(run.stages);
+    const stage = stages.data?.find((s) => s.id === run.currentStage);
+    if (stage === undefined) return true;
+    return run.status === "waiting_gate" && !GateStageSchema.safeParse(stage).success;
   });
   if (misplaced.length === 0) return;
   throw new Error(

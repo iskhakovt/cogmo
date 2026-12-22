@@ -284,15 +284,17 @@ describe("DrizzlePipelineRunStore", () => {
   });
 
   describe("nextGateWaiter", () => {
-    const next = (id: string, onlyFrom: number | null) =>
-      tx((trx) => runStore.nextGateWaiter(trx, id, { onlyFrom }));
+    const next = (runId: string, waiter: number, iteration = 0) =>
+      tx((trx) =>
+        runStore.nextGateWaiter(trx, { runId, stageIndex: PLAN_GATE.index, iteration, waiter }),
+      );
 
-    it("moves a parked run one waiter on, each time it is asked", async () => {
+    it("moves a parked run one waiter on from the one it is on", async () => {
       const { run } = await seedRun(PLAN_GATE);
       await tx((trx) => runStore.parkAtGate(trx, at(run)));
 
-      expect(await next(run.id, null)).toEqual({ kind: "moved", waiter: 1 });
-      expect(await next(run.id, null)).toEqual({ kind: "moved", waiter: 2 });
+      expect(await next(run.id, 0)).toEqual({ kind: "moved", waiter: 1 });
+      expect(await next(run.id, 1)).toEqual({ kind: "moved", waiter: 2 });
       expect(await tx((trx) => runStore.getRun(trx, run.id))).toMatchObject({
         status: "waiting_gate",
         stageCheckpoint: { kind: "gate", stageIndex: 1, iteration: 0, waiter: 2 },
@@ -307,10 +309,18 @@ describe("DrizzlePipelineRunStore", () => {
       expect(await next(run.id, 0)).toEqual({ kind: "superseded", waiter: 1 });
     });
 
+    it("leaves a run parked at another gate, whatever its waiter", async () => {
+      const { run } = await seedRun(PLAN_GATE);
+      await tx((trx) => runStore.parkAtGate(trx, at(run)));
+
+      expect(await next(run.id, 0, 1)).toEqual({ kind: "gate_moved", stageIndex: 1, iteration: 0 });
+      expect((await tx((trx) => runStore.getRun(trx, run.id)))?.stageCheckpoint?.waiter).toBe(0);
+    });
+
     it("leaves a run that isn't parked, and reports one that doesn't exist", async () => {
       const { run } = await seedRun(PLAN_GATE);
-      expect(await next(run.id, null)).toEqual({ kind: "not_parked", status: "running" });
-      expect(await next(randomUUID(), null)).toEqual({ kind: "not_found" });
+      expect(await next(run.id, 0)).toEqual({ kind: "not_parked", status: "running" });
+      expect(await next(randomUUID(), 0)).toEqual({ kind: "not_found" });
     });
   });
 

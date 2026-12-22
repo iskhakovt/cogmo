@@ -18,6 +18,7 @@
 
 import { match } from "ts-pattern";
 import type { DefinedEvent } from "../../inngest/durable.js";
+import { pipelineStageDueId } from "../../inngest/event-ids.js";
 import type { PipelineGateDecision, PipelineGateTimeoutDecision } from "../../inngest/events.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { GateNotice } from "./notify-gate.js";
@@ -123,8 +124,7 @@ export function gateNotice(
 /**
  * Send the next stage when this resolution advanced the run (or, as its own
  * re-run or its failure's inspection, finds it still `running` there), and the
- * notice. The next stage is keyed on the run cursor, the id
- * `buildPipelineStageDueEvent` gives it.
+ * notice.
  */
 export function gateFollowUps(
   event: FlowEventOf<"pipeline/gate.resolved">,
@@ -142,7 +142,7 @@ export function gateFollowUps(
       ? [
           {
             name: "pipeline/stage.due",
-            id: `pipeline-stage-due-${runId}-${due.stageIndex}-${due.iteration}`,
+            id: pipelineStageDueId(runId, due),
             data: {
               runId,
               stageIndex: due.stageIndex,

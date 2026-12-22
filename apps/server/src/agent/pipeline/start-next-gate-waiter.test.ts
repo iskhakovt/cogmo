@@ -55,8 +55,11 @@ async function parkedRun() {
   return run;
 }
 
-const start = (runId: string, onlyFrom: number | null) =>
-  startNextGateWaiter({ runInTx: tx, runStore, owedEvents }, { runId, onlyFrom });
+const start = (runId: string, waiter: number) =>
+  startNextGateWaiter(
+    { runInTx: tx, runStore, owedEvents },
+    { runId, stageIndex: PLAN_GATE.index, iteration: 0, waiter },
+  );
 
 async function owed() {
   const rows = await tx((trx) => owedEvents.listDue(trx, { afterId: null, limit: 100 }));
@@ -70,7 +73,7 @@ describe("startNextGateWaiter", () => {
   it("owes the next waiter's gate.pending, with the gate's full timeout and reminders", async () => {
     const run = await parkedRun();
 
-    expect(await start(run.id, null)).toEqual({ kind: "moved", waiter: 1 });
+    expect(await start(run.id, 0)).toEqual({ kind: "moved", waiter: 1 });
 
     const gateKey = `${run.id}:1:0`;
     expect(await owed()).toEqual([
@@ -91,18 +94,18 @@ describe("startNextGateWaiter", () => {
     ]);
   });
 
-  it("starts one waiter per resume", async () => {
+  it("starts the waiter after the one it is given", async () => {
     const run = await parkedRun();
 
-    await start(run.id, null);
-    expect(await start(run.id, null)).toEqual({ kind: "moved", waiter: 2 });
+    await start(run.id, 0);
+    expect(await start(run.id, 1)).toEqual({ kind: "moved", waiter: 2 });
     expect((await owed()).map((row) => row.eventId)).toEqual([
       `pipeline-gate-pending-${run.id}:1:0:w1`,
       `pipeline-gate-pending-${run.id}:1:0:w2`,
     ]);
   });
 
-  it("starts one waiter for any number of re-arms", async () => {
+  it("starts one waiter from any number of calls that name the same one", async () => {
     const run = await parkedRun();
 
     expect(await start(run.id, 0)).toEqual({ kind: "moved", waiter: 1 });
@@ -113,8 +116,8 @@ describe("startNextGateWaiter", () => {
   it("owes nothing for a run that isn't parked or doesn't exist", async () => {
     const run = await openRun(GATHER);
 
-    expect(await start(run.id, null)).toEqual({ kind: "not_parked", status: "running" });
-    expect(await start(randomUUID(), null)).toEqual({ kind: "not_found" });
+    expect(await start(run.id, 0)).toEqual({ kind: "not_parked", status: "running" });
+    expect(await start(randomUUID(), 0)).toEqual({ kind: "not_found" });
     expect(await owed()).toEqual([]);
   });
 
@@ -129,7 +132,7 @@ describe("startNextGateWaiter", () => {
     await expect(
       startNextGateWaiter(
         { runInTx: tx, runStore, owedEvents: failing },
-        { runId: run.id, onlyFrom: null },
+        { runId: run.id, stageIndex: PLAN_GATE.index, iteration: 0, waiter: 0 },
       ),
     ).rejects.toThrow("connection terminated");
     expect((await tx((trx) => runStore.getRun(trx, run.id)))?.stageCheckpoint?.waiter).toBe(0);

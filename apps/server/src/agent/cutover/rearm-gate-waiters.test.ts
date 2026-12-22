@@ -1,19 +1,20 @@
 import { ok } from "neverthrow";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedConversation } from "../../test/agent-store-fixtures.js";
 import { assertKind } from "../../test/assertions.js";
+import { losingFirstRace } from "../../test/lost-race.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { captureLogLines } from "../../test/telegram/harness.js";
 import { resolveGate } from "../pipeline/resolve-gate.js";
-import { startNextGateWaiter } from "../pipeline/start-next-gate-waiter.js";
+import { resumePipelineRun } from "../pipeline/resume-run.js";
 import {
   DrizzlePipelineRunStore,
   DrizzlePipelineStore,
   type StagePosition,
 } from "../pipeline/store/index.js";
-import { GATHER, PLAN_GATE, validPipelineDefinition } from "../pipeline/test-fixtures.js";
+import { GATHER, PLAN_GATE, passToShipGate, twoGateDefinition } from "../pipeline/test-fixtures.js";
 import { rearmGateWaiters } from "./rearm-gate-waiters.js";
 
 let db: Database;
@@ -30,6 +31,7 @@ beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await truncateAll(db);
 });
 afterAll(async () => {
@@ -44,7 +46,7 @@ async function runOpener() {
       userId,
       name: "issue-to-pr",
       sourceText: "source",
-      compiled: validPipelineDefinition(),
+      compiled: twoGateDefinition(),
     }),
   );
   const open = (stage: StagePosition) =>
@@ -121,7 +123,7 @@ describe("rearmGateWaiters", () => {
 
   it("leaves a run a resume has already moved to that waiter", async () => {
     const run = await (await runOpener()).parked();
-    await startNextGateWaiter(deps(), { runId: run.id, onlyFrom: null });
+    await resumePipelineRun(deps(), { runId: run.id });
 
     expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
     expect((await owed()).map((row) => row.eventId)).toEqual([pendingId(run.id, 1)]);
@@ -139,6 +141,18 @@ describe("rearmGateWaiters", () => {
 
     expect(await rearmGateWaiters(deps(), AFTER)).toEqual(ok(0));
     expect((await owed()).map((row) => row.event.name)).toEqual(["pipeline/gate.settled"]);
+  });
+
+  it("leaves a run that passes to its next gate while the re-arm retries", async () => {
+    const run = await (await runOpener()).parked();
+    const move = vi.spyOn(runStore, "nextGateWaiter");
+    const runInTx = losingFirstRace(tx, {
+      loses: () => move.mock.calls.length > 0,
+      meanwhile: () => passToShipGate(tx, runStore, run.id),
+    });
+
+    expect(await rearmGateWaiters({ ...deps(), runInTx }, AFTER)).toEqual(ok(0));
+    expect(await owed()).toEqual([]);
   });
 
   it("logs ids and counts, never a pipeline's or a stage's name", async () => {

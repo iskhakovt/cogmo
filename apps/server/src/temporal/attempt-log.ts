@@ -174,7 +174,8 @@ function infoOf(ctx: Context): AttemptInfo {
     activityType,
     activityId,
     attempt,
-    // The workflow id is left off: some embed a slug a model wrote.
+    // The workflow id is left off: it holds whatever its event's emitter keyed on, and `runId`
+    // finds the execution.
     workflowType,
     runId: workflowExecution?.runId,
   };

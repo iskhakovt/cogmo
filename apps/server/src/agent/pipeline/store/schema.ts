@@ -89,8 +89,8 @@ export const pipelineRunFailureReason = pgEnum("pipeline_run_failure_reason", [
 /**
  * The status of the stage execution at the run's cursor
  * (design/stage-workflow.md → States). `none` has no checkpoint; `gate` is a
- * run parked at `waiting_gate`. `turn`, `ended` and `extracted` belong to an
- * agentic stage's turn, which writes none of them yet.
+ * run parked at `waiting_gate`. `turn`, `ended` and `extracted` are an
+ * agentic stage's turn; no code writes them.
  */
 export const stagePhase = pgEnum("stage_phase", ["none", "gate", "turn", "ended", "extracted"]);
 

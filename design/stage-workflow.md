@@ -115,8 +115,8 @@ stateDiagram-v2
 |-|-|-|-|-|
 | — | `running`, `none` | `insertOrRecoverRun` (`start_pipeline`) | Keyed insert on `idempotency_key` | First stage, `stage_index = 0`, `origin_turn_id`; the owed `pipeline/stage.due` |
 | `none` | `waiting_gate`, `gate(0)` | `parkStageAtGate` | `running` at the cursor, the stage a gate | The owed `pipeline/gate.pending`, waiter 0 |
-| `gate(w)` | `gate(w + 1)` | `cogmo pipeline resume` | `waiting_gate` | The owed `pipeline/gate.pending`, waiter w + 1 |
-| `gate(0)` | `gate(1)` | The cutover re-arm | `waiting_gate`, waiter 0 | The owed `pipeline/gate.pending`, waiter 1 |
+| `gate(w)` | `gate(w + 1)` | `cogmo pipeline resume` | `waiting_gate` at the gate and waiter w the command read first | The owed `pipeline/gate.pending`, waiter w + 1 |
+| `gate(0)` | `gate(1)` | The cutover re-arm | `waiting_gate` at the listed gate, waiter 0 | The owed `pipeline/gate.pending`, waiter 1 |
 | `gate(w)` | `running` at the next cursor, `none`; or `completed` or `cancelled`, `none` | The gate resolver ([pipelines.md](pipelines.md#run-lifecycle-confirmed)) | `waiting_gate` at this gate key; a timeout only from waiter w | The claim UPDATE sets `running`, `gate_resolution`, `none` and a NULL checkpoint at once, since the CHECK holds per statement; the same transaction then advances, completes or cancels, and records the owed `pipeline/gate.settled` for w, which the use case read before the claim, and the owed next `pipeline/stage.due` |
 | `gate(w)` | terminal `failed` (`gate_resolution_error`) | `inspectFailedPipelineGate`, after waiter w's timeout resolution ran out of attempts (`agent/pipeline/gate-resolver.workflow.ts:67-80`) | `waiting_gate` at this gate key, waiter w | `failure_detail`, the failure's type |
 | `none` | `turn(J, T)` | `openStageTurn` (job J) | Under the conversation write, no held turn (`uq_turns_open`); `running` at the cursor | The prompt's inbound (keyed); the `turns` row (keyed on `execution_key`), `open`, `pauses = 0` |
@@ -303,7 +303,7 @@ A stage reply is a turn's reply: `resolveReplyTargets` routes a `pipeline` turn 
 
 ## Cutover
 
-No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys](turn-workflow.md#cutover-and-deploys)). The boot's pipeline guard, under the bootstrap lock ahead of migrations, refuses a non-terminal run whose `current_stage` is absent from its pinned definition, and a `waiting_gate` run whose stage is not a gate with its configuration, writing nothing ([orchestration-temporal.md → Cutover](orchestration-temporal.md#cutover-proposed) has the old release's remedy). After the migrations the re-arm:
+No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys](turn-workflow.md#cutover-and-deploys)). The boot's pipeline guard, under the bootstrap lock ahead of migrations, refuses a non-terminal run whose `current_stage` is absent from its pinned definition, and a `waiting_gate` run whose stage is not a gate with a configuration that parses, writing nothing ([orchestration-temporal.md → Cutover](orchestration-temporal.md#cutover-proposed) has the old release's remedy). After the migrations the re-arm:
 
 | Row | Re-arm |
 |-|-|
@@ -346,10 +346,10 @@ No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys
 | `gate.pending` w0 relayed after a resume owed w1 | Waiters w0 and w1 | w0 ends at its first check; a timeout from it is `stale` |
 | A waiter's check out of attempts | Unknown ownership | No reminder; the timeout goes through and is applied only from the row's waiter |
 | Waiter w's timeout resolution out of attempts, the inspection runs | `failed` (`gate_resolution_error`) | The run ends with its notice. After a resume to w + 1 the inspection reads `stale` and leaves the run |
-| A resolution and its inspection both out of attempts, nothing committed | `waiting_gate`, `gate(w)` | Parked: the user's tap, or `cogmo pipeline resume`, whose waiter's timeout event has a new id |
+| A resolution and its inspection both out of attempts, nothing committed | `waiting_gate`, `gate(w)` | Parked. After a timeout: the user's tap, or `cogmo pipeline resume`, whose waiter's timeout event has a new id. After a tap: its keyboard is gone, and the same decision has the same event id while Temporal retains its job, so what is left is the timeout, or a resume, which starts a new one |
 | The same, the inspection's failure or the resolution's outcome committed and every result lost, or committed by an attempt that outlived the workflow | `failed`, or as the resolution left it, its next stage owed | Residual: no notice; the run's status and a later tap show it |
 | A tap's resolution out of attempts | `waiting_gate`, waiter live | The user is told; the timeout applies. An attempt that commits after the inspection still applies the tap, its next stage owed: residual, the notice was wrong |
-| A gate's waiter never started | `waiting_gate`, no timeout | The user's tap, or `cogmo pipeline resume` |
+| A gate's waiter never started | `waiting_gate`, no timeout | The user's tap, unless one has already failed to resolve, which leaves no keyboard; or `cogmo pipeline resume` |
 | The run made terminal mid-stage | Terminal, T running | Complete returns `run_moved` or Fail `left`; the stage ends `stale` |
 | An abandon mid-stage | T `failed` (`operator`), run `failed` (`stage_error`) | One transaction; the run's notice |
 | A native cancel | As the exit's | Fail `cancelled` in the turn, `endStage` outside it, each with the notice; the report repeats it |
@@ -363,7 +363,7 @@ No `turns` row is open at the cutover ([turn-workflow.md → Cutover and deploys
 
 ## `cogmo pipeline resume <run-id>`
 
-`cli/pipeline.ts` re-drives a stranded run by its [Run ownership](#run-ownership) row. A `waiting_gate` run moves to the next waiter generation, recording its owed `pipeline/gate.pending` in the same transaction; any number of resumes each start one waiter, and every superseded one stops. It posts no keyboard. A `running` run gets `pipeline/stage.due` at its cursor under the resume id; its job opens the stage, takes over an ending, or meets a held turn. The CLI refuses a run whose stage turn is held with `turn_held`, naming `cogmo turn resume` and `abandon`, and any run elsewhere with `not_resumable`. A copy of a resume that meets a moved cursor does nothing.
+`cli/pipeline.ts` re-drives a stranded run by its [Run ownership](#run-ownership) row. A `waiting_gate` run moves to the next waiter generation, recording its owed `pipeline/gate.pending` in the same transaction; any number of resumes in turn each start one waiter, and every superseded one stops. The command reads the gate and its waiter once and moves only those, so a serialization retry that finds another gate, or another resume's waiter, reports it and changes nothing. It posts no keyboard. A `running` run gets `pipeline/stage.due` at its cursor under the resume id; its job opens the stage, takes over an ending, or meets a held turn. The CLI refuses a run whose stage turn is held with `turn_held`, naming `cogmo turn resume` and `abandon`, and any run elsewhere with `not_resumable`. A copy of a resume that meets a moved cursor does nothing.
 
 ## Versioning
 

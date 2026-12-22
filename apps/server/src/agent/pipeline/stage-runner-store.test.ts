@@ -122,8 +122,9 @@ describe("createPipelineStageRunner against the run store", () => {
     await tx((trx) =>
       runStore.parkAtGate(trx, { runId: run.id, stageIndex: PLAN_GATE.index, iteration: 0 }),
     );
-    for (let i = 0; i < resumes; i++) {
-      await tx((trx) => runStore.nextGateWaiter(trx, run.id, { onlyFrom: null }));
+    for (let waiter = 0; waiter < resumes; waiter++) {
+      const cursor = { runId: run.id, stageIndex: PLAN_GATE.index, iteration: 0, waiter };
+      await tx((trx) => runStore.nextGateWaiter(trx, cursor));
     }
 
     await failStage();

@@ -5,9 +5,9 @@
  * full timeout and reminders; the one it replaces stops at its next check. No
  * keyboard is posted: `pipeline-gate-prompt` takes waiter 0 alone.
  *
- * `cogmo pipeline resume` moves a run from whatever waiter it has
- * (`onlyFrom: null`); the cutover's re-arm only from waiter 0, so running it
- * twice starts one.
+ * The caller names the waiter to replace from a read of its own, ahead of this
+ * transaction: a serialization retry re-reads the run, which may have passed
+ * to another gate, and must not move that one.
  */
 
 import { match } from "ts-pattern";
@@ -15,7 +15,7 @@ import type { Transactor } from "../../db/index.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { gatePendingEvent } from "./gate-functions.js";
 import { oweFreshEvent } from "./owe-event.js";
-import type { NextGateWaiter, PipelineRunStore } from "./store/index.js";
+import type { GateWaiterCursor, NextGateWaiter, PipelineRunStore } from "./store/index.js";
 
 export interface StartNextGateWaiterDeps {
   runInTx: Transactor;
@@ -25,20 +25,20 @@ export interface StartNextGateWaiterDeps {
 
 export async function startNextGateWaiter(
   deps: StartNextGateWaiterDeps,
-  args: { runId: string; onlyFrom: number | null },
+  from: GateWaiterCursor,
 ): Promise<NextGateWaiter> {
   return deps.runInTx(async (tx): Promise<NextGateWaiter> => {
-    const loaded = await deps.runStore.getRunWithDefinition(tx, args.runId);
+    const loaded = await deps.runStore.getRunWithDefinition(tx, from.runId);
     if (!loaded) return { kind: "not_found" };
     const { run, definition } = loaded;
-    const next = await deps.runStore.nextGateWaiter(tx, run.id, { onlyFrom: args.onlyFrom });
+    const next = await deps.runStore.nextGateWaiter(tx, from);
     return match(next)
       .with({ kind: "moved" }, async (moved) => {
-        const gate = definition.compiled.stages[run.stageIndex]?.gate;
+        const gate = definition.compiled.stages[from.stageIndex]?.gate;
         // A run parks only on a gate stage with its configuration, and the
         // boot guard refuses an earlier release's run parked elsewhere.
         if (gate === undefined) {
-          throw new Error(`run ${run.id} is parked at stage ${run.stageIndex}, which has no gate`);
+          throw new Error(`run ${run.id} is parked at stage ${from.stageIndex}, which has no gate`);
         }
         await oweFreshEvent(
           deps.owedEvents,
@@ -46,8 +46,8 @@ export async function startNextGateWaiter(
           gatePendingEvent({
             runId: run.id,
             conversationId: run.conversationId,
-            stageIndex: run.stageIndex,
-            iteration: run.iteration,
+            stageIndex: from.stageIndex,
+            iteration: from.iteration,
             waiter: moved.waiter,
             gate,
           }),
@@ -56,6 +56,7 @@ export async function startNextGateWaiter(
       })
       .with(
         { kind: "superseded" },
+        { kind: "gate_moved" },
         { kind: "not_parked" },
         { kind: "not_found" },
         async (left) => left,

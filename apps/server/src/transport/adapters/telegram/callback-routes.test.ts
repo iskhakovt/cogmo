@@ -6,7 +6,7 @@ import { SKILLS_DEPLOY_CALLBACK_REGEX } from "../../../skills/skills-keyboard.js
 import { expectDefined } from "../../../test/assertions.js";
 import { mockAttachmentStore, mockInngest, mockTransport } from "../../../test/factories.js";
 import { handlers, resetGrammyMock } from "../../../test/telegram/grammy-mock.js";
-import { createAdapter } from "../../../test/telegram/harness.js";
+import { captureLogLines, createAdapter } from "../../../test/telegram/harness.js";
 import { setup } from "./index.js";
 
 vi.mock("grammy", async () => (await import("../../../test/telegram/grammy-mock.js")).grammyModule);
@@ -82,6 +82,29 @@ describe("registerCallbackQueries", () => {
       await expect(handler(ctx)).resolves.not.toThrow();
 
       expect(transport.coding.approvePlan).toHaveBeenCalled();
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
+    });
+
+    it("logs a failed edit's name and code, and none of the message it carried", async () => {
+      await createAdapter();
+      const ctx = makeCallbackCtx(`plan:${TASK_ID}:approve`);
+      ctx.editMessageText = vi.fn().mockRejectedValueOnce(
+        Object.assign(new Error("Call to 'editMessageText' failed! (400: PLANTED-TEXT)"), {
+          name: "GrammyError",
+          error_code: 400,
+          payload: { chat_id: 555, text: "PLANTED-TEXT" },
+        }),
+      );
+      const lines = captureLogLines();
+
+      await handlers.get(`callbackQuery:${PLAN_CALLBACK_REGEX.source}`)(ctx);
+
+      const line = expectDefined(
+        lines.find((l) => l.includes("failed to edit plan message")),
+        "log line",
+      );
+      expect(JSON.parse(line)).toMatchObject({ err: { name: "GrammyError", code: 400 } });
+      expect(lines.join("")).not.toContain("PLANTED-TEXT");
       expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({ text: "Approved" });
     });
 
