@@ -69,14 +69,21 @@ let runInTx: Transactor;
 /** The running worker's; undefined while one replaces another. */
 let flow: FlowHarness | undefined;
 
-/** The daemon's containers, by task: they outlive the process that started them. */
+/** The daemon's containers, by Docker id: they outlive the process that started them. */
 const daemon = new Map<string, { instanceId: string; session: SandboxSession }>();
+/** The task's containers still up when its worktree's teardown started, by task. */
+const liveAtTeardown = new Map<string, string[]>();
 /** The CLI sessions started, in order. */
 const sessions: Array<{ taskId: string; mode: "plan" | "execute" | "fix" }> = [];
 /** Tasks whose plan session completes; every other session runs until its signal aborts. */
 const plansComplete = new Set<string>();
 /** Each task's failure notices on its progress stream. */
 const notices = new Map<string, string[]>();
+
+/** The Docker ids of the task's containers on the daemon. */
+function containersOf(taskId: string): string[] {
+  return [...daemon].filter(([, c]) => c.session.state.taskId === taskId).map(([id]) => id);
+}
 
 /** One process's client: it attaches only to the containers it started. */
 function sandboxOf(instanceId: string): SandboxClient {
@@ -110,15 +117,17 @@ function sandboxOf(instanceId: string): SandboxClient {
         return fakeExecHandle({ stdout });
       },
     };
-    daemon.set(spec.taskId, { instanceId, session });
+    daemon.set(dockerId, { instanceId, session });
     return session;
   });
   client.tryResumeByTaskId.mockImplementation(async (taskId) => {
-    const container = daemon.get(taskId);
-    return container?.instanceId === instanceId ? container.session : null;
+    const own = containersOf(taskId)
+      .map((id) => daemon.get(id))
+      .find((container) => container?.instanceId === instanceId);
+    return own?.session ?? null;
   });
   client.deleteByTaskId.mockImplementation(async (taskId) => {
-    daemon.delete(taskId);
+    for (const id of containersOf(taskId)) daemon.delete(id);
   });
   return client;
 }
@@ -176,7 +185,15 @@ async function startProcess(): Promise<FlowHarness> {
     },
     githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
   });
-  return startFlowHarness(codingTaskFunctions(), FLOW_CAPS, { activities: { ...activities } });
+  return startFlowHarness(codingTaskFunctions(), FLOW_CAPS, {
+    activities: {
+      ...activities,
+      teardownTaskWorktree: (args: { taskId: string }) => {
+        liveAtTeardown.set(args.taskId, containersOf(args.taskId));
+        return activities.teardownTaskWorktree(args);
+      },
+    },
+  });
 }
 
 function running(): FlowHarness {
@@ -269,23 +286,33 @@ async function deploy(betweenProcesses: () => Promise<void>): Promise<void> {
   flow = await startProcess();
 }
 
-/** The failure types of the run's activities named `activity`, one per failed attempt out of attempts. */
-async function failureTypes(workflowId: string, activity: string): Promise<unknown[]> {
+/** How each of the run's `activity` calls settled, in order: `completed`, or its failure's type. */
+async function settlements(workflowId: string, activity: string): Promise<unknown[]> {
   const { events } = await running().temporal.client.workflow.getHandle(workflowId).fetchHistory();
   const scheduled = new Set(
     (events ?? [])
       .filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === activity)
       .map((e) => String(e.eventId)),
   );
-  return (events ?? [])
-    .map((e) => e.activityTaskFailedEventAttributes)
-    .filter((failed) => failed != null)
-    .filter((failed) => scheduled.has(String(failed.scheduledEventId)))
-    .map((failed) => failed.failure?.applicationFailureInfo?.type);
+  return (events ?? []).flatMap((e) => {
+    const completed = e.activityTaskCompletedEventAttributes;
+    if (completed != null && scheduled.has(String(completed.scheduledEventId))) {
+      return ["completed"];
+    }
+    const failed = e.activityTaskFailedEventAttributes;
+    if (failed != null && scheduled.has(String(failed.scheduledEventId))) {
+      return [failed.failure?.applicationFailureInfo?.type];
+    }
+    return [];
+  });
 }
 
-/** The task failed as a lost run, once, with nothing of it left behind. */
-async function expectTerminated(taskId: string, activity: string): Promise<void> {
+/**
+ * The task failed as a lost run, recorded and announced to its stream once,
+ * and nothing of it is left. The session's container is gone before the
+ * teardown starts, which removes the task's containers itself.
+ */
+async function expectTerminated(run: string, taskId: string, activity: string): Promise<void> {
   const row = await taskRow(taskId);
   expect(row).toMatchObject({
     status: "failed",
@@ -297,8 +324,11 @@ async function expectTerminated(taskId: string, activity: string): Promise<void>
     d.kind === "parsed" && d.row.eventId === `task-failed-${taskId}` ? [d.row.event.data] : [],
   );
   expect(announced).toEqual([{ taskId, reason: "run_terminated" }]);
+  expect(await settlements(run, activity)).toEqual(["WorkerShutdown"]);
+  expect(await settlements(run, "recordRunFailure")).toEqual(["completed"]);
   expect(notices.get(taskId)).toHaveLength(1);
-  expect(daemon.has(taskId)).toBe(false);
+  expect(liveAtTeardown.get(taskId)).toEqual([]);
+  expect(containersOf(taskId)).toEqual([]);
   expect(existsSync(treeOf(row))).toBe(false);
 }
 
@@ -323,15 +353,14 @@ describe("a worker shutdown mid-session", { timeout: 120_000 }, () => {
     await deploy(async () => {
       const row = await taskRow(taskId);
       expect(row.status).toBe("planning");
-      expect(daemon.has(taskId)).toBe(true);
+      expect(containersOf(taskId)).toHaveLength(1);
       expect(existsSync(treeOf(row))).toBe(true);
     });
 
     expect(await resultOf(run)).toBe("failed");
     expect(await resultOf(nextRun)).toBe("skipped");
-    await expectTerminated(taskId, "runPlanSession");
+    await expectTerminated(run, taskId, "runPlanSession");
     expect(sessionsOf(taskId)).toEqual(["plan"]);
-    expect(await failureTypes(run, "runPlanSession")).toEqual(["WorkerShutdown"]);
     await recordHistory(running(), "coding-task-start-shutdown", run, null);
   });
 
@@ -360,15 +389,14 @@ describe("a worker shutdown mid-session", { timeout: 120_000 }, () => {
     await deploy(async () => {
       const row = await taskRow(taskId);
       expect(row.status).toBe("executing");
-      expect(daemon.has(taskId)).toBe(true);
+      expect(containersOf(taskId)).toHaveLength(1);
       expect(existsSync(treeOf(row))).toBe(true);
     });
 
     expect(await resultOf(run)).toBe("failed");
     expect(await resultOf(nextRun)).toBe("skipped");
-    await expectTerminated(taskId, "runExecuteSession");
+    await expectTerminated(run, taskId, "runExecuteSession");
     expect(sessionsOf(taskId)).toEqual(["plan", "execute"]);
-    expect(await failureTypes(run, "runExecuteSession")).toEqual(["WorkerShutdown"]);
     await recordHistory(running(), "coding-task-execute-shutdown", run, null);
   });
 });
