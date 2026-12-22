@@ -128,26 +128,38 @@ describe("extractStageArtifact", () => {
     expect(provider.chat).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
-    { name: "a null character", reply: String.raw`{"title":"a\u0000b","hours":3}` },
-    { name: "a null character in a key", reply: String.raw`{"title":"a","hours":3,"\u0000":1}` },
-    { name: "an unpaired surrogate", reply: String.raw`{"title":"\ud83d","hours":3}` },
-  ])("refuses $name, which jsonb can't store, after one correction", async ({ reply }) => {
+  const nested = `{"title":"a","hours":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
+  const unstorable = [
+    {
+      name: "a null character",
+      reply: String.raw`{"title":"a\u0000b","hours":3}`,
+      detail: "the JSON holds a null character",
+    },
+    {
+      name: "a null character in a nested key",
+      reply: String.raw`{"title":"a","hours":3,"more":[{"\u0000":1}]}`,
+      detail: "the JSON holds a null character",
+    },
+    {
+      name: "JSON nested too deeply",
+      reply: nested,
+      detail: "the JSON nests more than 1000 levels deep",
+    },
+  ];
+
+  it.each(unstorable)("refuses $name after one correction", async ({ reply, detail }) => {
     const provider = providerReplying(reply, reply);
     const result = await extractStageArtifact({
       ...base,
       output: { kind: "json", schema: SCHEMA },
       provider,
     });
-    expect(result._unsafeUnwrapErr()).toEqual({
-      kind: "artifact_invalid",
-      detail: "the JSON holds a null character or an unpaired surrogate",
-    });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "artifact_invalid", detail });
     expect(provider.chat).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps a surrogate pair and an escape spelled out as text", async () => {
-    const provider = providerReplying(String.raw`{"title":"\ud83d\ude00 \\u0000","hours":3}`);
+  it.each(unstorable)("takes the correction of $name", async ({ reply }) => {
+    const provider = providerReplying(reply, '{"title":"Fix login","hours":3}');
     const result = await extractStageArtifact({
       ...base,
       output: { kind: "json", schema: SCHEMA },
@@ -155,7 +167,20 @@ describe("extractStageArtifact", () => {
     });
     expect(result._unsafeUnwrap()).toEqual({
       kind: "json",
-      value: { title: "\u{1f600} \\u0000", hours: 3 },
+      value: { title: "Fix login", hours: 3 },
+    });
+  });
+
+  it("keeps a null character's escape spelled out as text", async () => {
+    const provider = providerReplying(String.raw`{"title":"\\u0000","hours":3}`);
+    const result = await extractStageArtifact({
+      ...base,
+      output: { kind: "json", schema: SCHEMA },
+      provider,
+    });
+    expect(result._unsafeUnwrap()).toEqual({
+      kind: "json",
+      value: { title: String.raw`\u0000`, hours: 3 },
     });
   });
 
