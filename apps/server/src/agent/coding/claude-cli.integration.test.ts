@@ -125,12 +125,12 @@ afterAll(async () => {
         () => removeIgnoringNotFound(() => docker.getVolume(v).remove({ force: true })),
       ],
     ),
-    [
-      "workspace dirs",
-      async () => {
-        for (const w of plantedWorkspaces) rmSync(w, { recursive: true, force: true });
-      },
-    ],
+    ...plantedWorkspaces.map(
+      (w): TeardownStep => [
+        `workspace ${w}`,
+        async () => rmSync(w, { recursive: true, force: true }),
+      ],
+    ),
     ["database", close],
   ]);
 });
