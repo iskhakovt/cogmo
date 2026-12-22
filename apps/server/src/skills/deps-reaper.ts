@@ -105,8 +105,8 @@ export type ReapSkillVenvsError =
  * volume the populator writes to.
  *
  * Safety invariants:
- *   - Only directories matching `^[0-9a-f]{64}$` (sha256 hex) are
- *     candidates. `.uv-cache/`, `.tmp.<workerId>/`, and any future
+ *   - Only directories named by a sha256 hex, alone or with an ABI tag,
+ *     are candidates. `.uv-cache/`, `.tmp.<workerId>/`, and any future
  *     dot-prefixed sentinel can't be reaped.
  *   - Reachable hashes pass through stdin (not argv) so the script
  *     scales past argv length limits when the library grows.

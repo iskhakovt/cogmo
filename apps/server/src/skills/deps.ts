@@ -406,10 +406,9 @@ export function isLockfileContentRefusal(message: string): boolean {
 }
 
 /**
- * Prints the image's ABI tag, `py<major>.<minor>` with the machine appended off
- * x86_64, which names skill venvs. The
- * populate script and the reaper's both run it, so the two always agree on
- * which venvs are live. `-I` keeps the cwd off `sys.path` and ignores
+ * Prints the image's ABI tag, which names skill venvs: `py<major>.<minor>`,
+ * with the machine appended off x86_64. The populate script and the reaper's
+ * both run it, so the two always agree on which venvs are live. `-I` keeps the cwd off `sys.path` and ignores
  * `PYTHON*` variables, so `-m` runs the image's module whichever directory
  * the script runs in; without it, a `cogmo_skills_runtime` in the cwd would
  * run instead.

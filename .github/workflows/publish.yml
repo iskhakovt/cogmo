@@ -14,7 +14,8 @@ name: Publish
 # image that failed them, whichever way this workflow was started, nor tag one
 # image and leave another missing (.github/scripts/tag-release-images.sh). A
 # failure before it leaves untagged digests, which GHCR Cleanup removes;
-# "Re-run failed jobs" picks the publish up where it stopped.
+# "Re-run failed jobs" picks the publish up where it stopped, while the digest
+# artifacts last (7 days).
 #
 # Cache scopes per platform (`cogmo-amd64`, `cogmo-arm64`, …) avoid
 # moby/buildkit#2758, where a single buildx invocation building two
@@ -131,7 +132,7 @@ jobs:
           name: digests-cogmo-${{ matrix.slug }}
           path: /tmp/digests/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   base-images:
     name: Build devbase + skills (${{ matrix.slug }})
@@ -217,10 +218,11 @@ jobs:
           name: digests-base-${{ matrix.slug }}
           path: /tmp/digests/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # The release gate on CI can be overridden (`skip_ci_check`), and a dispatch
-  # of this workflow has none. This has no override.
+  # of this workflow has none. This has no override. It takes no Docker Hub
+  # login: it builds nothing, and the suites' images come from other registries.
   container-suites:
     name: Container E2E
     needs: [setup, base-images]
