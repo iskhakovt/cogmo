@@ -282,38 +282,25 @@ describe("recordPrOpened", () => {
     expect(await owed()).toEqual([`pushed-${taskId}`]);
   });
 
-  it.each(["TIMED_OUT", "NOT_FOUND"])(
-    "an attempt past its timeout (%s) records no failure for the read it cut off",
+  it.each(["TIMED_OUT", "NOT_FOUND", "CANCELLED", "WORKER_SHUTDOWN"])(
+    "an attempt aborted by %s records no failure for the read it cut off",
     async (reason) => {
       const taskId = await pushedTask();
-      const late = new AbortController();
+      const aborted = new AbortController();
       const cancelled = new CancelledFailure(reason);
-      late.abort(cancelled);
+      aborted.abort(cancelled);
 
       await expect(
         recordPrOpened(
           deps(prClient(new Error("aborted")).factory),
           { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
-          late.signal,
+          aborted.signal,
         ),
       ).rejects.toBe(cancelled);
       expect((await row(taskId)).status).toBe("pushed");
+      expect(await owed()).toEqual([`pushed-${taskId}`]);
     },
   );
-
-  it("a cancelled attempt's cut-off read fails the task pr_open_failed", async () => {
-    const taskId = await pushedTask();
-    const cancelled = new AbortController();
-    cancelled.abort(new CancelledFailure("CANCELLED"));
-
-    const recorded = await recordPrOpened(
-      deps(prClient(new Error("aborted")).factory),
-      { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
-      cancelled.signal,
-    );
-
-    expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
-  });
 
   it("fails the task pr_open_failed when the PR cannot be read, without retrying a 404", async () => {
     const taskId = await pushedTask();

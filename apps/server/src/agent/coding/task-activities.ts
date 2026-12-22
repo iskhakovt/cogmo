@@ -1,15 +1,6 @@
 /**
  * The coding runs' activities (design/coding-delegation.md → Activities):
- * each one use case with its deps bound at boot. A forward activity owned by
- * the run goes through `recordingActivity`, which ends the run on a throw; one
- * that is safe to repeat under the run's token goes through `resultActivity`
- * alone, so a throw is retried and the workflow records the failure once the
- * attempts are out. A long one heartbeats, and a session runs under the task
- * watch. One with a fenced effect heartbeats too,
- * since only a heartbeat learns that the server timed the attempt out and
- * fires its cancellation signal. The ones that touch only the database
- * are registered with or without a coding sandbox, so a run that can't plan
- * still records its failure and the lane's report still reconciles.
+ * each one use case with its deps bound at boot.
  */
 
 import { Context } from "@temporalio/activity";
@@ -183,10 +174,11 @@ export type CodingTaskStoreActivities = Pick<
 >;
 
 /**
- * The activities registered with or without a coding sandbox. With none, a
- * run fails at its first sandbox activity, its exit's release has nothing to
- * remove, and its teardown, which salvages the tree in containers, keeps the
- * tree and reports `errored`.
+ * The activities registered with or without a coding sandbox, so a run that
+ * can't plan still records its failure and the lane's report still
+ * reconciles. With none, a run fails at its first sandbox activity, its
+ * exit's release has nothing to remove, and its teardown, which salvages the
+ * tree in containers, keeps the tree and reports `errored`.
  */
 export function createCodingTaskStoreActivities(
   deps: CodingTaskStoreActivityDeps,
@@ -216,6 +208,19 @@ export function createCodingTaskStoreActivities(
   };
 }
 
+/**
+ * Every activity, for a process with a coding sandbox. A run's forward
+ * activity goes through one of two adapters:
+ *
+ * - `recordingActivity` ends the run on a throw.
+ * - `resultActivity` alone is for one that is safe to repeat under the run's
+ *   token: a throw is retried, and the workflow records the failure once the
+ *   attempts are out.
+ *
+ * A long one runs under `heartbeating`, and so does a short one that acts on
+ * its cancellation signal, which fires on a timeout only once a heartbeat
+ * learns of it.
+ */
 export function createCodingTaskActivities(deps: CodingTaskActivityDeps): CodingTaskActivities {
   const recording = { ...deps, cancellationSignal: () => Context.current().cancellationSignal };
   return {

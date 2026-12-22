@@ -108,6 +108,9 @@ slice that moves it.
   throw is recorded as a bug. The use case throws a `CancelledFailure` on that
   abort, never its I/O's own error. Reference:
   `recordingActivity` ([coding-delegation.md](../../design/coding-delegation.md#activities)).
+  A write that is safe to repeat under the run's token may go through
+  `resultActivity` alone, so its throw is retried and the workflow records the
+  failure once the attempts are out.
 - **A workflow reads a failure with `readActivityFailure(error, Schema)`**
   (`src/temporal/activity-failure.ts`): the error union the schema parses, or
   `{ kind: "internal" }`, for an exhaustive match. It catches only where that is the designed failure channel,

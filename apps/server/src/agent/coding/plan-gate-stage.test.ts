@@ -1,9 +1,12 @@
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { Database, Transactor } from "../../db/index.js";
+import type { Database, Transaction, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { DrizzleAgentStore } from "../store/index.js";
+import { profiles } from "../store/schema.js";
 import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
 import { type CodingTriggerSource, DrizzleCodingStore } from "./store/index.js";
@@ -15,6 +18,7 @@ let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
 const store = new DrizzleCodingStore();
+const agentStore = new DrizzleAgentStore();
 const owedEvents = new DrizzleOwedEventStore();
 
 beforeAll(async () => {
@@ -39,7 +43,10 @@ function deps() {
 }
 
 /** A task the run claimed and planned. */
-async function plannedTask(triggerSource: CodingTriggerSource): Promise<string> {
+async function plannedTask(
+  triggerSource: CodingTriggerSource,
+  conversationId?: string,
+): Promise<string> {
   const repo = await tx((trx) =>
     store
       .insertRepo(trx, {
@@ -62,6 +69,7 @@ async function plannedTask(triggerSource: CodingTriggerSource): Promise<string> 
       goal: "g",
       triggerSource,
       ...(triggerSource !== "user" && { triggerRef: "ref-1" }),
+      ...(conversationId !== undefined && { conversationId }),
       backend: "claude",
     }),
   );
@@ -70,6 +78,33 @@ async function plannedTask(triggerSource: CodingTriggerSource): Promise<string> 
   );
   await tx((trx) => store.setOwnedTaskFields(trx, task.id, TOKEN, { plan: "1. step" }));
   return task.id;
+}
+
+async function setAutoapprove(trx: Transaction, profileId: string, mode: "on" | "off") {
+  await trx.update(profiles).set({ codingAutoapproveMode: mode }).where(eq(profiles.id, profileId));
+}
+
+/** A conversation whose profile has coding autoapprove at `mode`. */
+async function conversationWith(mode: "on" | "off") {
+  return tx(async (trx) => {
+    const user = await agentStore.createUser(trx);
+    const profile = await agentStore
+      .createProfile(trx, {
+        userId: user.id,
+        name: "work",
+        basePrompt: "",
+        model: "m",
+        toolSet: [],
+      })
+      .then(expectOk);
+    await setAutoapprove(trx, profile.id, mode);
+    const conversation = await agentStore.createConversation(trx, {
+      userId: user.id,
+      profileId: profile.id,
+      isPrivate: true,
+    });
+    return { conversationId: conversation.id, profileId: profile.id };
+  });
 }
 
 async function owedNames(): Promise<string[]> {
@@ -162,6 +197,25 @@ describe("parkPlan", () => {
       expect(await owedNames()).toEqual([`plan-approved-${taskId}`]);
       expect(d.relay.wake).toHaveBeenCalledTimes(1);
     });
+
+    it.each([
+      { from: "on", to: "off", gate: "profile_autoapprove", owed: 1 },
+      { from: "off", to: "on", gate: "human_tap", owed: 0 },
+    ] as const)(
+      "keeps the gate it parked with autoapprove $from once the profile turns it $to, and wakes the relay",
+      async ({ from, to, gate, owed }) => {
+        const { conversationId, profileId } = await conversationWith(from);
+        const taskId = await plannedTask("user", conversationId);
+        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toEqual({ gate });
+        await tx((trx) => setAutoapprove(trx, profileId, to));
+        const d = deps();
+
+        expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({ gate });
+
+        expect(await owedNames()).toHaveLength(owed);
+        expect(d.relay.wake).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it.each(["executing", "failed"] as const)(
       "returns its success once a successor holds the task at %s",

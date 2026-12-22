@@ -9,7 +9,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { buildCodingTaskPresubmitRefusedEvent } from "../../inngest/events.js";
 import { logger } from "../../logger.js";
 import { cleanupAskpass } from "../../sandbox/askpass.js";
@@ -121,8 +121,26 @@ function handedBackEarlier(
   row: { status: CodingTaskStatus; fixPasses: number; claimedByRunId: string | null },
   args: HandBackForFixArgs,
 ): boolean {
-  const ended = row.claimedByRunId === args.token && row.status !== "pending_fix";
-  return row.fixPasses > args.fixPass && !ended;
+  if (row.fixPasses <= args.fixPass) return false;
+  const own = row.claimedByRunId === args.token;
+  return match(row.status)
+    .with("pending_fix", () => true)
+    .with(
+      P.union(
+        "queued",
+        "planning",
+        "awaiting_approval",
+        "executing",
+        "pending_verify",
+        "verifying",
+        "pushed",
+        "pr_open",
+        "failed",
+        "cancelled",
+      ),
+      () => !own,
+    )
+    .exhaustive();
 }
 
 /** The `failPresubmit` activity: the failure the row's verdict stands for, under the run's token. */

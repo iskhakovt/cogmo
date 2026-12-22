@@ -8,7 +8,6 @@
  * row; only the tip's sha and the PR's number leave an activity.
  */
 
-import { CancelledFailure } from "@temporalio/common";
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import {
@@ -219,9 +218,10 @@ export interface RecordPrOpenedArgs extends RunOwner {
  * failure is `pr_open_failed`.
  *
  * A repeat whose earlier attempt committed returns that attempt's outcome,
- * the advance or the failure, before it asks GitHub again. An attempt the
- * server has timed out records no failure for the read its abort cut off:
- * another attempt may hold the task.
+ * the advance or the failure, before it asks GitHub again. An aborted attempt
+ * throws its signal's reason and records no failure for the read the abort cut
+ * off: after a timeout or a worker shutdown another attempt follows, and after
+ * a cancel the workflow's exit records the failure.
  */
 export async function recordPrOpened(
   deps: OwnedWriteDeps & RepoIdentityDeps & GitHubDeps,
@@ -240,7 +240,7 @@ export async function recordPrOpened(
   if (identity.isErr()) return failedExit(deps, args, identity.error);
   const pr = await getPullRequest(deps, identity.value, remote, args.prNumber, signal);
   if (pr.isErr()) {
-    if (timedOut(signal)) throw signal.reason;
+    if (signal.aborted) throw signal.reason;
     return failedExit(deps, args, {
       reason: "pr_open_failed",
       detail: `PR #${args.prNumber} could not be read: ${describeError(pr.error)}`,
@@ -347,18 +347,6 @@ function recordedEarlier(
       () => null,
     )
     .exhaustive();
-}
-
-/**
- * Whether `signal` fired because the attempt is past its timeout: the
- * worker's own deadline, or a heartbeat the server no longer knows. The
- * reason is the `CancelledFailure` the worker names it with.
- */
-function timedOut(signal: AbortSignal): boolean {
-  return (
-    signal.reason instanceof CancelledFailure &&
-    (signal.reason.message === "TIMED_OUT" || signal.reason.message === "NOT_FOUND")
-  );
 }
 
 function logRefused(taskId: string, refused: ReadonlyArray<unknown>): void {

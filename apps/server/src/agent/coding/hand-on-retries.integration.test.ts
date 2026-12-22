@@ -9,6 +9,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { Octokit } from "@octokit/rest";
+import { WorkflowFailedError } from "@temporalio/client";
 import { sql as dsql, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -31,7 +32,6 @@ import {
 } from "../../test/coding-fixtures.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
 import type { CodingBackend } from "./backend.js";
-import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import type { PresubmitDecision } from "./presubmit-stage.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
@@ -40,6 +40,8 @@ import { codingTaskFunctions } from "./task-functions.js";
 
 const BRANCH_SHA = "a".repeat(40);
 const PR_NUMBER = 7;
+/** Longer than a cancel takes to reach a heartbeating activity, so a hung read ends by its abort. */
+const REQUEST_TIMEOUT_MS = 55_000;
 const ASSIGNMENT = { type: "host-path", branch: "cogmo/t", worktreePath: "/worktrees/t" } as const;
 
 /** Where the connection drops in a task's move to `to`. */
@@ -95,18 +97,29 @@ let decision: PresubmitDecision = "proceed";
 /** The exit's cleanup calls, by task. */
 const cleanups: Array<{ taskId: string; name: string }> = [];
 
+/** Told of each PR read when the running test has every read hang until it is aborted. */
+let onHungRead: (() => void) | null = null;
+
 /** A partial client: `recordPrOpened` calls `pulls.get` alone. */
 function octokit(): Octokit {
   return {
     pulls: {
-      get: async () => ({
-        data: {
-          number: PR_NUMBER,
-          html_url: `https://github.com/example/fixture/pull/${PR_NUMBER}`,
-          created_at: "2026-12-21T10:00:00Z",
-          head: { sha: BRANCH_SHA },
-        },
-      }),
+      get: async ({ request: { signal } }: { request: { signal: AbortSignal } }) => {
+        if (onHungRead !== null) {
+          onHungRead();
+          await new Promise((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+          );
+        }
+        return {
+          data: {
+            number: PR_NUMBER,
+            html_url: `https://github.com/example/fixture/pull/${PR_NUMBER}`,
+            created_at: "2026-12-21T10:00:00Z",
+            head: { sha: BRANCH_SHA },
+          },
+        };
+      },
     },
   } as unknown as Octokit;
 }
@@ -140,7 +153,7 @@ beforeAll(async () => {
     askpassBaseDir: "/askpass",
     presubmit: idlePresubmitDeps(),
     octokitFactory: octokit,
-    githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+    githubRequestTimeoutMs: REQUEST_TIMEOUT_MS,
   });
   const activities: CodingTaskActivities = {
     ...real,
@@ -192,6 +205,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   decision = "proceed";
+  onHungRead = null;
 });
 
 /** A queued task whose gate clears in the plan run, so its park owes `plan-approved`. */
@@ -309,6 +323,26 @@ describe.each([
       expect(cleaned(taskId)).toEqual([]);
     },
   );
+});
+
+describe("an operator's cancel during recordPrOpened", () => {
+  it("ends the run cancelled and the task run_terminated, not pr_open_failed", async () => {
+    const taskId = await insertCodingTaskAt(runInTx, store, "pending_verify", ASSIGNMENT);
+    const reading = new Promise<void>((resolve) => {
+      onHungRead = resolve;
+    });
+    const event = buildCodingTaskCliDoneEvent({ taskId, fixPass: 0 });
+    const run = ran(event, "coding-task-verify");
+    const ended = expect(run).rejects.toThrow(WorkflowFailedError);
+
+    await reading;
+    await flow.temporal.client.workflow.getHandle(`coding-task-verify:${event.id}`).cancel();
+
+    await ended;
+    expect(await row(taskId)).toMatchObject({ status: "failed", failureReason: "run_terminated" });
+    expect(await owedNames(taskId)).toEqual(["coding/task/pushed", "coding/task/failed"]);
+    expect(cleaned(taskId)).toContain("releaseTaskSandbox");
+  });
 });
 
 describe("a run's other retries", () => {
