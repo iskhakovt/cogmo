@@ -40,7 +40,10 @@ export function pipelineCli(io: CliIo, loadDeps: LoadDeps<PipelineCliDeps>) {
   });
 }
 
-/** 0 once the next waiter is owed; 1 for a run that isn't there, isn't parked on a gate, or moved under the command. */
+/**
+ * 0 once the next waiter is owed; 1 for a run that isn't there, isn't parked on
+ * a gate, or moved under the command.
+ */
 async function resume(args: { runId: string }, deps: PipelineCliDeps, io: CliIo): Promise<number> {
   const next = await resumePipelineRun(
     { runInTx: deps.runInTx, runStore: deps.pipelineRunStore, owedEvents: deps.owedEventStore },

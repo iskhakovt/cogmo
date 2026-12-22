@@ -137,8 +137,7 @@ export const TriggerSchema = z.discriminatedUnion("kind", [
 
 export type Trigger = z.infer<typeof TriggerSchema>;
 
-/** A gate stage's configuration. */
-export const GateSchema = z
+const GateSchema = z
   .object({
     timeout: DurationSchema,
     onTimeout: TimeoutActionSchema,

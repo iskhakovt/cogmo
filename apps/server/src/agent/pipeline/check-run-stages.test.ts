@@ -4,6 +4,7 @@
  */
 
 import { PGlite } from "@electric-sql/pglite";
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database } from "../../db/index.js";
@@ -62,6 +63,7 @@ describe("checkPipelineRunStages", { timeout: 30_000 }, () => {
   const PLAN: Stage = {
     id: "plan-gate",
     kind: "gate",
+    instructions: "Approve?",
     gate: { timeout: "3d", onTimeout: { kind: "abort" } },
   };
 
@@ -69,7 +71,10 @@ describe("checkPipelineRunStages", { timeout: 30_000 }, () => {
     ["is of another kind", [{ ...PLAN, kind: "agentic" }]],
     ["has a timeout that is no duration", [{ ...PLAN, gate: { ...PLAN.gate, timeout: "SECRET" } }]],
     ["has a configuration the schema refuses", [{ ...PLAN, gate: { ...PLAN.gate, SECRET: 1 } }]],
-    ["is in a definition that doesn't parse", [PLAN, { SECRET: "no id" }]],
+    ["has a timeout of no length", [{ ...PLAN, gate: { ...PLAN.gate, timeout: "0m" } }]],
+    ["sits beside one with no id", [PLAN, { SECRET: "no id" }]],
+    ["sits beside one of an unknown kind", [PLAN, { id: "next", kind: "SECRET" }]],
+    ["is the first of two with its id, and no gate", [{ ...PLAN, kind: "agentic" }, PLAN]],
   ])("refuses a parked run whose stage %s, naming its id and status alone", async (_, stages) => {
     const definition = await seedSlugDefinition(db, {
       ...validPipelineDefinition(),
@@ -90,10 +95,53 @@ describe("checkPipelineRunStages", { timeout: 30_000 }, () => {
     expect(refusal).not.toContain("plan-gate");
   });
 
-  it("passes a running run on a gate stage whose configuration doesn't parse", async () => {
+  it("refuses a running run whose definition doesn't parse", async () => {
     const definition = await seedSlugDefinition(db, {
       ...validPipelineDefinition(),
-      stages: [{ ...PLAN, gate: { timeout: "SECRET", onTimeout: { kind: "abort" } } }],
+      stages: [PLAN, { id: "next", kind: "SECRET" }],
+    } as unknown as PipelineDefinition);
+    const id = await insertSlugRun(db, definition, {
+      status: "running",
+      currentStage: "plan-gate",
+    });
+
+    await expect(checkPipelineRunStages(db)).rejects.toThrow(`${id} (running)`);
+  });
+
+  it.each<[PipelineRunStatus, string]>([
+    ["running", "gather-context"],
+    ["waiting_gate", "plan-gate"],
+  ])("refuses a %s run whose recorded outputs don't parse", async (status, stage) => {
+    const id = await runAt(status, stage);
+    await db.execute(sql`UPDATE pipeline_runs SET stage_outputs = '{"a": {"kind": "SECRET"}}'`);
+
+    const refusal = await checkPipelineRunStages(db).then(
+      () => "",
+      (error: Error) => error.message,
+    );
+
+    expect(refusal).toContain(`${id} (${status})`);
+    expect(refusal).not.toContain("SECRET");
+  });
+
+  it("refuses a parked run at an iteration no checkpoint can hold", async () => {
+    const id = await runAt("waiting_gate", "plan-gate");
+    await db.execute(sql`UPDATE pipeline_runs SET iteration = -1`);
+
+    await expect(checkPipelineRunStages(db)).rejects.toThrow(`${id} (waiting_gate)`);
+  });
+
+  it("passes a run whose gate claim doesn't parse, which the migration drops", async () => {
+    await runAt("running", "gather-context");
+    await db.execute(sql`UPDATE pipeline_runs SET gate_resolution = '{"gateKey": 1}'`);
+
+    await expect(checkPipelineRunStages(db)).resolves.toBeUndefined();
+  });
+
+  it("passes a running run on a gate stage with no configuration, which its stage fails", async () => {
+    const definition = await seedSlugDefinition(db, {
+      ...validPipelineDefinition(),
+      stages: [{ id: "plan-gate", kind: "gate" }],
     });
     await insertSlugRun(db, definition, { status: "running", currentStage: "plan-gate" });
 

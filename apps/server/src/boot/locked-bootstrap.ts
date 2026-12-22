@@ -34,9 +34,9 @@ export interface PrepareDataLayerDeps {
 
 /**
  * `bootstrapCore`'s locked step: refuse unfinished `git-remote` tasks and
- * pipeline runs their definition can't place, apply migrations, check `uuidv7()`, and bring the skills bare repo, its mirror
- * state, its layout, its toolchain and its `coding_repos` row to their
- * expected state.
+ * pipeline runs this release can't carry over, apply migrations, check
+ * `uuidv7()`, and bring the skills bare repo, its mirror state, its layout, its
+ * toolchain and its `coding_repos` row to their expected state.
  */
 export async function prepareDataLayer(
   deps: PrepareDataLayerDeps,

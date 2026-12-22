@@ -19,9 +19,8 @@ export interface MigrateAndSeedDeps {
 }
 
 /**
- * Refuse unfinished `git-remote` tasks and pipeline runs their definition
- * can't place, apply pending migrations, run `reset`
- * when given, and seed the default user, profile and fixed channels, all under
+ * Refuse unfinished `git-remote` tasks and pipeline runs this release can't
+ * carry over, apply pending migrations, run `reset` when given, and seed the default user, profile and fixed channels, all under
  * the bootstrap lock. Shared by `cogmo seed` and `cogmo setup`.
  */
 export async function migrateAndSeed(
