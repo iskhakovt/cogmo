@@ -1910,10 +1910,15 @@ describe.concurrent("turnWorkflow: controls", () => {
       "turnControlTestWorkflow",
     );
     await until(() => ranSoFar(started.conversationId, "pauseTurn") > 0, 15_000);
+    let resends = 0;
+    const wait = (ms: number) => {
+      resends += 1;
+      return sleep(ms);
+    };
     const sent = await sendTurnControl(
       {
         turnControl: temporalTurnControl(flow.temporal.client.workflow),
-        phaseRetry: { ...PHASE_RETRIES, wait: sleep },
+        phaseRetry: { ...PHASE_RETRIES, wait },
       },
       {
         executionKey: started.workflowId,
@@ -1923,6 +1928,7 @@ describe.concurrent("turnWorkflow: controls", () => {
       },
     );
     expect(sent).toEqual(ok(answered({ kind: "resumed" })));
+    expect(resends).toBeGreaterThan(0);
     expect((await started.ended).result).toMatchObject({ status: "completed" });
     expect(generations({ calls: started.calls() }, "resumeTurn")).toEqual([1]);
   });

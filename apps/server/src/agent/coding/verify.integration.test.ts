@@ -529,7 +529,9 @@ describe.concurrent("codingVerifyWorkflow", () => {
     await recordHistory(flow, "coding-task-verify-unrecorded-failure", workflowId, null);
   });
 
-  it("fails the run once when an exit activity exhausts, without a second exit", async () => {
+  it("fails the run once when an exit activity exhausts, without a second exit", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start(0, {
       openPullRequest: { kind: "exit", exit: { kind: "recorded", reason: "pr_open_failed" } },
       reconcileTaskPr: { kind: "throw" },
@@ -542,7 +544,9 @@ describe.concurrent("codingVerifyWorkflow", () => {
     expect(count(taskId, "recordRunFailure")).toBe(0);
   });
 
-  it("ends cancelled with no cleanup when the cancel arrives during the hand-back", async () => {
+  it("ends cancelled with no cleanup when the cancel arrives during the hand-back", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start(
       0,
       { handBackForFix: { kind: "sleep", ms: 2_000 } },
@@ -558,7 +562,9 @@ describe.concurrent("codingVerifyWorkflow", () => {
     expect(names(taskId)).toEqual([...TO_PRESUBMIT, "handBackForFix"]);
   });
 
-  it("on its own cancellation, records it, runs the exit, and ends cancelled", async () => {
+  it("on its own cancellation, records it, runs the exit, and ends cancelled", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start(0, { runVerify: { kind: "until_cancelled" } });
     const handle = flow.temporal.client.workflow.getHandle(workflowId);
     await until(
