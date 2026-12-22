@@ -59,9 +59,11 @@ variable "NPM_VERSION" {
 // CLI still exits at its `result` with a background command left running
 // (CLAUDE_CODE_DISABLE_BACKGROUND_TASKS); no replay shows that. Tracks the
 // `stable` dist-tag, not `latest`: `latest` and `next` are the same build,
-// so following it puts the sandbox CLI ahead of the stable rollout.
+// so following it puts the sandbox CLI ahead of the stable rollout. It goes
+// ahead of `stable` only for a model the stable build doesn't know: the 5.6
+// models need 2.1.354.
 variable "CLAUDE_CODE_VERSION" {
-  default = "2.1.332"
+  default = "2.1.355"
 }
 
 // Default group builds every image — used by publish.yml on release.
