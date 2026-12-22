@@ -272,4 +272,31 @@ describe("makeSandboxSkillTests", () => {
       ],
     });
   });
+
+  it("masks a credential the image's cut of a message ran through", async () => {
+    const password = new URL(CODE_GRANT.proxyEnv.HTTPS_PROXY ?? "").password;
+    const message = `test_a: ${"x".repeat(250)} ${password.slice(0, -1)}…`;
+    const h = sessionHarness(
+      BRIDGE_LISTENS,
+      reply({ type: "test_findings", findings: [{ line: 3, message }], count: 1 }),
+    );
+
+    const ran = await makeSandboxSkillTests({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      egress: stubContainerEgress(),
+    }).run({
+      files: FILES,
+      lockfile: null,
+      resourceLimits: {},
+      grant: CODE_GRANT,
+      signal: undefined,
+    });
+
+    expect(ran._unsafeUnwrapErr()).toEqual({
+      kind: "failed",
+      findings: [{ line: 3, message: `test_a: ${"x".repeat(250)} [egress credential]…` }],
+    });
+  });
 });

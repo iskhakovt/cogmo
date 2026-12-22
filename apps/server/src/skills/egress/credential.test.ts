@@ -15,6 +15,8 @@ const OTHER = "0190a5f0-0000-7000-8000-000000000002";
 const minted = mintEgressCredential(KEY, { class: "run", runId: RUN });
 const mac = minted.slice(minted.lastIndexOf(".") + 1);
 
+const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
 const basic = (text: string) => `Basic ${Buffer.from(text).toString("base64")}`;
 const metadata = (value: unknown) =>
   basic(`metadata:${Buffer.from(JSON.stringify(value)).toString("base64url")}`);
@@ -142,11 +144,12 @@ describe("egressMask, on text", () => {
     );
   });
 
-  const forms = [
-    minted,
-    new URL(proxyUrl(minted, 3128)).password,
-    proxyAuthorization(minted).slice("Basic ".length),
+  const formsOf = (credential: string) => [
+    credential,
+    new URL(proxyUrl(credential, 3128)).password,
+    proxyAuthorization(credential).slice("Basic ".length),
   ];
+  const forms = formsOf(minted);
   const everyCharacter = (text: string) => text.replace(/./g, (c) => escaped(c));
   const escaped = (c: string) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`;
 
@@ -177,12 +180,74 @@ describe("egressMask, on text", () => {
     expect(mask.text(`${text}-${minted}`)).toBe(`${text}-[egress credential]`);
   });
 
+  it.each([
+    ["two hex digits", "ab"],
+    ["one", "5"],
+    ["the pairs of a character encoded many times over", "25".repeat(100_000)],
+  ])("leaves %s that begin a text before a whole one", (_name, before) => {
+    for (const form of [...forms, ...forms.map(everyCharacter)]) {
+      expect(mask.text(`${before}${form}!`)).toBe(`${before}[egress credential]!`);
+    }
+  });
+
   it("masks two in a row, and leaves what follows one", () => {
     for (const form of forms) {
       expect(mask.text(`${form}-${form}-key.x`)).toBe(
         "[egress credential]-[egress credential]-key.x",
       );
     }
+  });
+
+  it.each([
+    ["as it is", (text: string) => text],
+    ["percent-encoded", everyCharacter],
+    ["percent-encoded twice", (text: string) => encodeURIComponent(everyCharacter(text))],
+    [
+      "percent-encoded nine times",
+      (text: string) => everyCharacter(text).replaceAll("%", `%${"25".repeat(8)}`),
+    ],
+  ])(
+    "leaves no part of a form, %s, that holds its MAC when a text is cut inside it",
+    (_name, encode) => {
+      for (const own of ["run", "verify_install", "verify_code"] as const) {
+        const credential = mintEgressCredential(
+          KEY,
+          own === "run" ? { class: own, runId: RUN } : { class: own, registerSessionId: RUN },
+        );
+        const hidden = egressMask(credential);
+        const claim = credential.slice(0, credential.lastIndexOf(".") + 1);
+        const others = Array.from(BASE64URL, (c) => formsOf(claim + c.repeat(mac.length)));
+        for (const [index, plain] of formsOf(credential).entries()) {
+          // How much of the form is the same whatever the MAC.
+          const open = Array.from(plain).findIndex((c, at) =>
+            others.some((other) => other[index]?.[at] !== c),
+          );
+          const form = encode(plain);
+          const width = form.length / plain.length;
+          for (let at = 1; at < form.length; at += 1) {
+            const start = form.slice(0, at);
+            for (const mark of ["", "…"]) {
+              const kept = hidden.text(`saw ${start}${mark}`);
+              // From the first hex digit that depends on the MAC.
+              if (at >= open * width + Math.max(1, width - 1))
+                expect(kept).toMatch(/^saw \[egress credential\]/);
+              // What comes before the MAC is no secret, and other text can end in it.
+              // The character it begins in may be the same for every MAC.
+              if (at <= (open - 1) * width) expect(kept).toBe(`saw ${start}${mark}`);
+            }
+            // Short of 16 characters of the form, and its padding, it is left.
+            if (form.length - at >= 18 * width) {
+              expect(hidden.text(`${form.slice(at)} seen`)).toBe("[egress credential] seen");
+            }
+          }
+        }
+      }
+    },
+  );
+
+  it("leaves a run's claim that ends a text", () => {
+    expect(mask.text(`wrote run.${RUN}`)).toBe(`wrote run.${RUN}`);
+    expect(mask.text(`wrote run.${RUN}.…`)).toBe(`wrote run.${RUN}.…`);
   });
 
   it("leaves other text alone", () => {

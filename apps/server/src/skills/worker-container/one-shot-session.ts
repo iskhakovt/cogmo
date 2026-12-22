@@ -11,6 +11,7 @@ import { loggableError } from "../../util/loggable-error.js";
 import { DEPENDENCY_EXEC_OPTIONS } from "../deps.js";
 import type { ContainerEgress, EgressGrant } from "../egress/container-egress.js";
 import type { EgressMask } from "../egress/credential.js";
+import { describeEgressUnavailable } from "../egress/egress-unavailable.js";
 import { sessionNetwork, withEgressBridge } from "./egress-bridge.js";
 import { asTaskUser, taskIsolation } from "./task-isolation.js";
 
@@ -81,7 +82,8 @@ export async function withOneShotSession<T, E>(
     await (signal ? abortable(image, signal) : image);
     const network = await sessionNetwork(host.egress, spec.kind === "populate" ? "bridge" : "none");
     if (network.isErr()) {
-      return err(unavailable(`${spec.name} session did not start: ${network.error}`));
+      const why = describeEgressUnavailable(network.error);
+      return err(unavailable(`${spec.name} session did not start: ${why}`));
     }
     session = await host.sandbox.create({
       taskId,
@@ -188,13 +190,12 @@ export async function execForReply<R>(
     });
     exec.stderr.setEncoding("utf-8");
     exec.stderr.on("data", (chunk: string) => {
-      // Twice what is quoted, so that the quoted half opens no credential midway.
-      stderr = (stderr + chunk).slice(-2 * STDERR_TAIL_BYTES);
+      stderr = (stderr + chunk).slice(-STDERR_TAIL_BYTES);
     });
     stdin.end(params.stdin);
 
     const exited = await exec.exited;
-    const tail = masked(stderr).slice(-STDERR_TAIL_BYTES).trim();
+    const tail = masked(stderr).trim();
     if (overflowed) {
       return err({
         kind: "overflow",

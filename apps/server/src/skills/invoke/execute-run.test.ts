@@ -102,6 +102,7 @@ function egressStub(healthy: boolean) {
     healthy: vi.fn(async () => healthy),
     containers: mock<ContainerEgress>(),
     registerSessions: mock<SkillEgressStore>(),
+    listenerId: async () => null,
   };
 }
 

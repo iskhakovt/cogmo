@@ -510,6 +510,7 @@ export class SkillRunnerImpl implements SkillRunner {
               runInTx: opts.runInTx,
               store: opts.egress.registerSessions,
               containers: opts.egress.containers,
+              listenerId: opts.egress.listenerId,
             }
           : undefined,
       cpythonChecks,

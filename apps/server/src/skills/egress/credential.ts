@@ -4,6 +4,7 @@ import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
 import type { SkillRegisterPhase } from "../store/egress.js";
+import { findWrittenForms, type WrittenForm } from "./written-forms.js";
 
 /**
  * The egress credential: `<class>.<subject fields>.<mac>`, the MAC over
@@ -100,8 +101,12 @@ export function verifyEgressCredential(
   return timingSafeEqual(given, expected) ? ok(subject) : err("invalid");
 }
 
+function metadataJson(credential: string): string {
+  return JSON.stringify({ tags: [credential] });
+}
+
 function metadataOf(credential: string): string {
-  return Buffer.from(JSON.stringify({ tags: [credential] })).toString("base64url");
+  return Buffer.from(metadataJson(credential)).toString("base64url");
 }
 
 /** The `Proxy-Authorization` that carries `credential`, in mockttp's metadata form. */
@@ -130,31 +135,35 @@ export interface EgressMask {
   json(value: unknown): unknown;
 }
 
-/** `text`, each of its characters as itself or percent-encoded, however many times over. */
-function anySpelling(text: string): string {
-  return Array.from(text, (character) => {
-    const hex = character.charCodeAt(0).toString(16).padStart(2, "0");
-    const code = hex.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
-    return `(?:${RegExp.escape(character)}|%(?:25)*${code})`;
-  }).join("");
+/** Where in base64 the first character is that holds any of the byte at `offset`. */
+function base64Index(offset: number): number {
+  return Math.floor((offset * 8) / 6);
 }
 
 /**
  * The mask for every form `credential` is written in: itself, a proxy URL's
  * password, and a `Proxy-Authorization`'s payload, with its padding or not.
- * It looks for these exact values and never for their shape, so nothing else
- * is masked and what stands beside one stays as it is.
+ * It looks for these exact values, whole or cut at a text's edge, and never
+ * for their shape, so nothing else is masked and what stands beside one stays
+ * as it is.
  */
 export function egressMask(credential: string): EgressMask {
   const password = metadataOf(credential);
   const payload = Buffer.from(`${METADATA_USER}:${password}`).toString("base64");
   const [unpadded = payload] = payload.split("=");
-  const padding = anySpelling("=").concat(`{0,${payload.length - unpadded.length}}`);
-  const forms = new RegExp(
-    [anySpelling(credential), anySpelling(password), anySpelling(unpadded) + padding].join("|"),
-    "g",
-  );
-  const mask = (text: string): string => text.replace(forms, MASKED_CREDENTIAL);
+  const macAt = credential.lastIndexOf(".") + 1;
+  const macAtInPassword = base64Index(metadataJson(credential).indexOf(credential) + macAt);
+  const macAtInPayload = base64Index(`${METADATA_USER}:`.length + macAtInPassword);
+  const forms: WrittenForm[] = [
+    { text: credential, macAt, padding: 0 },
+    { text: password, macAt: macAtInPassword, padding: 0 },
+    { text: unpadded, macAt: macAtInPayload, padding: payload.length - unpadded.length },
+  ];
+  const mask = (text: string): string => {
+    const spans = findWrittenForms(text, forms);
+    const kept = spans.map(({ start }, i) => text.slice(spans[i - 1]?.end ?? 0, start));
+    return [...kept, text.slice(spans.at(-1)?.end ?? 0)].join(MASKED_CREDENTIAL);
+  };
   return { text: mask, json: (value) => maskedJson(mask, value) };
 }
 

@@ -1539,9 +1539,9 @@ class Input(BaseModel):
     ) => {
       const host = { sandbox: confinedSandbox(client), image: SKILLS_IMAGE, egress: containers };
       const ran = await withRegisterEgress<null, string>(
-        { runInTx: tx, store: egressStore, containers },
+        { runInTx: tx, store: egressStore, containers, listenerId: async () => "listener" },
         TIP,
-        (detail) => detail,
+        ({ kind }) => kind,
         async (egress) => {
           await checks(host, egress);
           return ok(null);
@@ -1736,6 +1736,7 @@ class Input(BaseModel):
               credentialKey,
               issued: new IssuedSecrets(),
               registerSessions: egressStore,
+              listenerId: async () => "listener",
               // It answers the check before the register, and stops once the
               // lockfile compile is about to have its session.
               containers: {

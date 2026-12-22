@@ -642,6 +642,24 @@ describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
     expect(message).toContain("exec failed: http://metadata:[egress credential]@127.0.0.1:3128");
   });
 
+  it("creates no session while the proxy has no CA", async () => {
+    const h = sessionHarness();
+    const egress = stubContainerEgress();
+    egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+
+    const compiled = await makeSandboxLockfileCompiler({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      egress,
+    }).compile(["idna==3.10"], { grant });
+
+    expect(compiled._unsafeUnwrapErr()).toEqual({
+      kind: "transport_failed",
+      message: expect.stringContaining("no CA yet"),
+    });
+    expect(h.specs).toEqual([]);
+  });
+
   it("reads a bridge that does not listen as a compile that could not run", async () => {
     const h = sessionHarness({ bridge: { says: "", dies: Promise.resolve() } });
 
