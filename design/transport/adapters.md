@@ -13,7 +13,7 @@ This boundary also enables future permission tuning — e.g. restricting a third
 Contract pseudocode — return types shown as `Promise<T>` for readability. Actual return semantics vary by method:
 
 - **Result-based** (`Promise<Result<T, TransportError>>`): `createConversation`, `resumeConversation`, `emit`, and all admin mutators (`conversations.{list, getCurrent, setAlias, setProfile}`, `profiles.{list, create, update, delete}`).
-- **Raw values** (no Result wrapper): `senders.admits` (`boolean`), `resolveSession` (`Session | null`), `closeSession` (its outcome), `uploadAttachment` (`string`), `models.list` (`string[]`).
+- **Raw values** (no Result wrapper): `senders.admits` (`boolean`), `resolveSession` (`Session | null`), `closeSession` and `closeActiveSession` (their outcomes), `uploadAttachment` (`string`), `models.list` (`string[]`).
 
 Adapter authors should not assume uniform Result behavior — check the interface for each method.
 

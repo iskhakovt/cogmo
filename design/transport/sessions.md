@@ -212,7 +212,7 @@ This is the canonical "where can we reach this user for this profile?" query, us
 
 ## Cleanup
 
-**TODO:** Consider periodic cleanup of closed sessions. They are already excluded from routing, so cleanup is only about table size — may never be needed at personal scale.
+**TODO:** Consider periodic cleanup of closed sessions. They are already excluded from routing, but [Reachability Lookups](#reachability-lookups) read them, so a cleanup keeps each address's newest row per profile. It would only save table size, and may never be needed at personal scale.
 
 ## Session and Routing
 

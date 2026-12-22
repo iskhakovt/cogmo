@@ -372,7 +372,7 @@ The time-skipping test server isn't used: it is a separate Java binary, unsuppor
 
 How the functions moved from Inngest to Temporal, on the release train. Other docs name the slices by these numbers.
 
-- **A slice moved its functions wholesale.** The PR that added a function's Temporal version deleted its Inngest version. Functions sharing a concurrency key moved together, since the two engines' limits don't see each other. An event that triggers or cancels a Temporal function carries a stable id, added to its emitters in the slice that moved its first consumer ([Event fan-out](#event-fan-out)).
+- **A slice moved its functions wholesale.** The PR that added a function's Temporal version deleted its Inngest version. Functions sharing a concurrency key were to move together, since the two engines' limits don't see each other. `handle-message` and `pipeline-stage-runner` were the exception: between slices 6 and 6b their turns could overlap on one conversation, on train builds only. An event that triggers or cancels a Temporal function carries a stable id, added to its emitters in the slice that moved its first consumer ([Event fan-out](#event-fan-out)).
 - **Train commits are for tests only.** A build between two slices hands nothing over: work Inngest admitted for a consumer a later commit moved is stranded. Only `main` before the train merges and the finished major are deployed.
 - **A slice that moved work held in Postgres added its boot re-arm** ([Cutover](#cutover-proposed)).
 - **The Daytona backend and its `git-remote` transport left before slice 5** ([sandbox.md](sandbox.md#operator-upgrade-confirmed) → Daytona Removal), so the coding orchestrators were ported without the transport's steps. Its run-branch cleanup and sweeps went with it.
@@ -382,7 +382,7 @@ How the functions moved from Inngest to Temporal, on the release train. Other do
 | 1 | No function: `src/temporal/` with the client, the worker `serve` starts, the flow layer and the publisher; the container factory, the deployment docs and the Temporal rules. |
 | 2 | The leaves: crons, tickers, reapers and sweepers; `idle-timer`; the boundary waiter and janitor, with the transport's channel action port ([transport/adapters.md](transport/adapters.md) → Channel actions); the coding leaf functions; the model-catalog refresh; `scheduled-task-fire`. Telegram's per-channel functions became actions of that port, each with the slice that moved its trigger. The cutover runner, with the idle re-arm. |
 | 3 | The debounce router, with the inbound re-arm. |
-| 4 | The Observer, with a keyed cooldown write; the skills cron fire; the pipeline gate resolver and gate waiter, with the gate re-arm. |
+| 4 | The Observer; `recover-conversation`, with the keyed cooldown write; the skills cron fire; the pipeline gate resolver and gate waiter, with the gate re-arm. |
 | 5 | The coding orchestrators and Telegram's coding progress ([coding-delegation.md → Orchestration on Temporal](coding-delegation.md#orchestration-on-temporal-confirmed)). The lane's report replaced the reconciler's `inngest/function.failed` trigger, and their events are owed ([owed-events.md → Rollout](owed-events.md#rollout)). |
 | 6 | `handle-message` as `turnWorkflow` ([turn-workflow.md → Build order](turn-workflow.md#build-order)). |
 | 6b | `pipeline-stage-runner` as `pipelineStageWorkflow`, on the conversation's turn lane, with the stage re-arm ([stage-workflow.md → Build order](stage-workflow.md#build-order)). |

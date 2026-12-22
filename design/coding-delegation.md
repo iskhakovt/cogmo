@@ -373,7 +373,7 @@ Shared across them: `coding-run.ts` (the task and repo load), `fail-owned-task.t
 
 ## Container Lifecycle `[confirmed]`
 
-Each task has one depth-0 container, with the worktree bind-mounted at `/workspace` and a per-task home volume. An idle container is reaped and recreated on `--resume <sid>`, and a terminal status tears it down. The reaper, child containers, the Docker API proxy and the network and volume rows are in [sandbox.md](sandbox.md).
+Each task has one depth-0 container, with the worktree bind-mounted at `/workspace` and a per-task home volume. An idle container is reaped and recreated on `--resume <sid>`, and a run that ends its task tears it down ([Sunset triggers](#sunset-triggers)). The reaper, child containers, the Docker API proxy and the network and volume rows are in [sandbox.md](sandbox.md).
 
 **Invariant: one container per task.** Sharing a container across tasks causes state contamination — `pip install` in task A pollutes task B, long-running processes leak, failures cascade. Containers are cheap; clarity is worth the cold-start cost, which per-repo named cache volumes ([sandbox.md](sandbox.md) → Networks, Volumes, Images) flatten.
 
