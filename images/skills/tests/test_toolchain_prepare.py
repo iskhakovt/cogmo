@@ -127,8 +127,10 @@ def test_it_locks_with_registers_flags_and_fetches_what_it_locked(repo: Repo) ->
 
 def test_it_deletes_the_lockfile_it_wrote_for_a_skill_the_author_then_emptied(repo: Repo) -> None:
     skill_md = repo.write("skills/echo/SKILL.md", _SKILL_MD.format(extra='dependencies:\n  - "idna==3.10"\n'))
+    fixture = repo.write("skills/echo/fixtures/input.json", "{}\n")
     assert repo.prepare().returncode == 0
     skill_md.write_text("")
+    fixture.write_text("")
     result = repo.prepare()
     assert result.returncode == 0, result.stderr
     assert not (skill_md.parent / "requirements.lock").exists()

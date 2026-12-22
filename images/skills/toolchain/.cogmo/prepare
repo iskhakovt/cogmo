@@ -139,7 +139,7 @@ def prepare(root: Path, name: str) -> None:
     for file in ("SKILL.md", "skill.py", "test_skill.py", LOCKFILE):
         refuse_symlink(root, f"{relative}/{file}")
     skill = root / relative
-    if [path.name for path in skill.iterdir()] == [LOCKFILE]:
+    if [path for path in skill.rglob("*") if not path.is_dir()] == [skill / LOCKFILE]:
         # The author emptied a skill an earlier pass prepared.
         (skill / LOCKFILE).unlink()
         print(f"prepare: deleted {relative}/{LOCKFILE}, the skill is gone", flush=True)

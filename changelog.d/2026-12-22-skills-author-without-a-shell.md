@@ -2,4 +2,6 @@
 
 Register's lockfile compile takes wheels only too, so a skill whose dependency has none is refused there instead of failing at its first run.
 
-A skills task in flight across the upgrade fails `install_failed` if it was cut before this release's toolchain; delegate it again.
+`/repo add` refuses the name `skills`, whose row Cogmo writes itself.
+
+A skills task in flight across the upgrade fails `install_failed` if it was cut before this release's toolchain. The conversation gets a notice; delegate it again.
