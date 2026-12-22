@@ -624,9 +624,7 @@ The **reconciler** is a Schedule, `turn-reconcile`, every 5 minutes ([turn-batch
 
 ## `pipeline-stage-runner` `[proposed]`
 
-The stage series' starting point. Decided: the `pipeline_runs` columns below, and a stage turn whose iterations and tool results are stored in rows, as the chat turn's are. The stage runner shares the turn's lane and these: `reply_deliveries`, `deliverToSession`, the lane report's shape, the reconciler's delivery scan and the stranded-work rule. Everything else it needs is here.
-
-**Reopened** by [stage-workflow.md → Open questions](stage-workflow.md#open-questions) 1, which proposes the stage turn as a `turns` row; the stage's columns and design are in [stage-workflow.md](stage-workflow.md) until the owner answers.
+A pipeline stage's turn is a `turns` row with `batch_source = 'pipeline'`, driven by this workflow's body on the turn's lane: [stage-workflow.md](stage-workflow.md).
 
 ## Cutover and deploys
 
@@ -859,4 +857,4 @@ After the chat turn's series: [stage-workflow.md → Build order](stage-workflow
 - **The stage runner in slice 6's series:** its design would hold the chat turn's.
 - **A stage turn as one activity with no stored rows:** a retry re-bills every iteration and repeats `once` effects that Inngest memoizes today.
 - **Stage tool rows keyed by the call's digest alone:** every iteration re-bills, and a `once` call displaced from its position leaves its effect unreported.
-- **The stage as a `turns` row** (`batch_source = 'pipeline'`): the same windows as stored iterations, and it touches admission, routing and the Observer. Reopened by [stage-workflow.md → Open questions](stage-workflow.md#open-questions) 1.
+- **Stage-owned rows for a pipeline stage's turn:** every store guard, lease and scan is bound to the `turns` row, so it needs a second copy of each or an owner union through all of them ([stage-workflow.md](stage-workflow.md#decision-the-stage-turn-is-a-turn)).
