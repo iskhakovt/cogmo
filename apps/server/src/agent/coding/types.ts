@@ -26,7 +26,7 @@ const BaseShaSchema = z
 
 /**
  * Branch + worktree material derived from the task id
- * by the orchestrator's `allocate-worktree` step. Stored as one JSONB blob
+ * by the `allocateTaskWorktree` activity. Stored as one JSONB blob
  * (rather than separate columns) so the variant is atomic by construction:
  * either the worktree is allocated (validated by Zod on read and write) or
  * it isn't (column is null). No "half-allocated" intermediate state is

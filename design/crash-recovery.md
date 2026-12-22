@@ -4,7 +4,7 @@ How an agent turn, a chat turn's or a pipeline stage's, survives a worker crash,
 
 ## The model in one paragraph `[confirmed]`
 
-A workflow replays: a worker that rebuilds one re-runs its code against the recorded history, and an activity whose result is recorded isn't called again. An activity runs at least once: a crash after its write commits and before Temporal records the result runs it again. So a turn's content and progress live in Postgres rows each activity finds again by the turn's id and its position in it, and history holds ids, kinds and counts.
+A workflow replays: a worker that rebuilds one re-runs its code against the recorded history, and an activity whose result is recorded isn't called again. An activity can run more than once: after a crash between its write's commit and Temporal recording the result, it runs again if it has attempts left. So a turn's content and progress live in Postgres rows each activity finds again by the turn's id and its position in it, and history holds ids, kinds and counts.
 
 ## Where each part's durability is `[confirmed]`
 

@@ -2,9 +2,9 @@
 
 ## The Agentic Loop `[confirmed]`
 
-No framework. Raw SDK while loop + tool dispatch. Implemented in `src/agent/loop.ts`.
+No framework: raw SDK calls and a loop of our own, run as a Temporal workflow ([turn-workflow.md](turn-workflow.md)). `runTurnBody` (`src/agent/handle-message/turn-body.ts`) loops over three activities; `src/agent/loop.ts` holds one iteration's LLM call and `src/agent/loop/control.ts` the loop's decisions.
 
-The loop takes a system prompt, message history, tools, and an LLM provider. It calls the LLM, executes any tool calls, appends results, and repeats until the LLM stops without calling a tool. In `runStreamingAgentLoop` — the variant every production caller uses — a reply that stops at `max_tokens` is marked as cut off, and the call the cap interrupted is answered rather than run; see [agent-resilience.md](agent-resilience.md) → Class C. The non-streaming `runAgentLoop` has no production caller and no Class C classifier: it gates on content alone, so it runs every tool call it receives, capped or not. Returns the final text, full message history (defensive copy), `newMessages` (only the messages produced this invocation — intermediate tool_use/tool_result turns + final assistant), and usage stats. The orchestrator persists all `newMessages` with full `ContentBlock[]` content — tool invocations are available in the conversation history for replay, compaction, and Stage 1 correction extraction.
+`llmIteration` calls the LLM and stores its response, `toolCall` runs one tool call, and `completeIteration` closes the iteration over its results. The loop repeats until the LLM stops without calling a tool, or reaches the iteration cap. A reply that stops at `max_tokens` is marked as cut off, and the call the cap interrupted is answered rather than run; see [agent-resilience.md](agent-resilience.md) → Class C. `persistTurn` rebuilds the messages the turn keeps (tool_use/tool_result turns and the final assistant message) from its stored iterations and persists them with full `ContentBlock[]` content — tool invocations are available in the conversation history for replay, compaction, and Stage 1 correction extraction.
 
 Provider-agnostic — depends on the `LlmProvider` interface, not the Anthropic SDK directly. See `src/llm/provider.ts`.
 
@@ -51,7 +51,7 @@ This is the ACL boundary — the orchestrator decides which capabilities to expo
 
 **Why capabilities, not service injection:** Most agent frameworks (OpenAI Agents SDK, Vercel AI SDK, Mastra) pass rich context objects with direct service references. This works when tools are trusted first-party code. We design for the plugin model from day 1 — the capability interface is the same contract whether tools run in-process or across a WASM boundary. For WASM plugins (future), a bridge implements `Service` by routing method calls through a single dispatch function across the boundary. Tools always see the same typed interface regardless of execution environment.
 
-**Scoping:** Capabilities are pre-scoped by the orchestrator per conversation turn — userId, profile access rules baked in, reused across all tool calls in that turn. `capabilities.memory.recall(query)` already targets the right user's bank with the right access filters — the tool doesn't choose whose data to access.
+**Scoping:** Capabilities are pre-scoped by the orchestrator per conversation turn — userId, profile access rules baked in, the same for every tool call in that turn. `capabilities.memory.recall(query)` already targets the right user's bank with the right access filters — the tool doesn't choose whose data to access.
 
 ### Input Validation
 
@@ -109,7 +109,7 @@ The `ToolRegistry` holds `ToolSpec` entries. The agentic loop uses it to:
 3. Validate input against schema
 4. Execute handler with scoped capabilities
 
-The orchestrator constructs scoped `Service` once per conversation turn and passes it to the agentic loop. The loop threads it through `executeToolCalls` to each handler.
+Each `toolCall` activity builds the turn's scoped `Service` (`buildTurnService`) and passes it to the handler.
 
 ### Concurrent Tool Execution `[confirmed]`
 
@@ -117,13 +117,13 @@ Claude (and most modern tool-use protocols) can emit multiple `tool_use` blocks 
 
 **Opt-in safety.** Each `ToolSpec` carries an optional `parallelSafe: boolean` (default `false`). `true` declares the handler has no observable ordering dependency on sibling tool calls — independent provider calls, read-only HTTP, pure compute. `false` is required for any handler that writes shared state where a concurrent sibling write or read could race (`core_memory_update`, `write_file`, `delegate_coding`, `register_skill`).
 
-**Consecutive coalescing.** `executeToolCalls` walks the LLM's emission order, folds each maximal run of parallelSafe entries into one `Promise.all`, and leaves every unsafe entry as its own singleton group. A mix like `[image, image, image, core_memory_update, web_search]` yields three groups — `{img, img, img}` → `{update}` → `{search}` — fanned out within each, sequenced between.
+**Consecutive coalescing.** `planCallGroups` walks the LLM's emission order, folds each maximal run of parallelSafe entries into one group, at most 50 calls each, and leaves every unsafe entry as its own singleton group. A mix like `[image, image, image, core_memory_update, web_search]` yields three groups — `{img, img, img}` → `{update}` → `{search}` — fanned out within each, sequenced between.
 
 **Why consecutive coalescing rather than group-by-safety:** the LLM's emission order is treated as load-bearing for unsafe writes. If the model emits `[read_file, write_file, read_file]`, the second read should observe the write. Reordering by safety would let safe reads run concurrently with — or before — the write. Two adjacent unsafe entries also stay split into singletons, so `[write_file(p), write_file(p)]` still runs serially.
 
-**Unknown tools** short-circuit to an error `tool_result` with no side effects and coalesce with safe runs.
+**Unknown tools** are answered with an error `tool_result` in `llmIteration`, before any group is planned, so they join none.
 
-Reference: `executeToolCalls` in `src/agent/loop.ts`. See `design/decisions.md` for the tradeoff that drove this shape.
+Reference: `planCallGroups` in `src/agent/handle-message/turn-plan.ts`; `runCalls` in `turn-body.ts` runs each group's `toolCall` activities together. See `design/decisions.md` for the tradeoff that drove this shape.
 
 ### Turn Authority `[confirmed]`
 
@@ -229,7 +229,7 @@ A **sub-agent** is a specialist model the orchestrator can delegate a subtask to
 
 This satisfies **Security: Orchestrator Holds Secrets** trivially — the specialist never receives a `Service` or a key; the orchestrator's process makes the call.
 
-**Deferred.** Nested `runAgentLoop()` sub-agents with their own toolset (re-opens secrets/ACL + nested durability) and richer CRUD surfaces (wizard step, web UI, Telegram `/subagent`).
+**Deferred.** Sub-agents that run a loop of their own, with their own toolset (re-opens secrets/ACL + nested durability) and richer CRUD surfaces (wizard step, web UI, Telegram `/subagent`).
 
 ## Security: Orchestrator Holds Secrets `[confirmed]`
 
@@ -237,7 +237,7 @@ Sub-agents never see API keys — the orchestrator makes all external calls. In 
 
 ## Security: `fetch_url` Destinations `[confirmed]`
 
-`fetch_url` runs in the server process, so a URL taken from a page or a message would otherwise reach whatever the deployment can: Hindsight, Inngest, cloud metadata. Every hop is checked before it is connected to, and must be `http`/`https`. An IP literal is judged as written and a name by every address it resolves to; any non-public one refuses the call (`isBlockedAddress` in `src/util/blocked-address.ts`, shared with `ctx.http`). An IPv4 address embedded in an IPv6 one is judged where its format fixes the position (v4-mapped, NAT64's well-known `64:ff9b::/96`, 6to4); Teredo and the local-use translation block `64:ff9b:1::/48` are refused whole, the latter because RFC 8215 leaves the mechanism and prefix length to the operator. So on a network whose DNS64 synthesises into the local-use block, a name with only A records is refused too. Redirects are followed by hand, up to 10. A refusal names the host but not the address, which goes to the log. Neither a refusal nor a host that does not resolve falls back to Tavily, which would hand the full URL to a third party. A refusal is final. A lookup is retried only while the resolver reports itself unavailable (`EAI_AGAIN`, or no answer within 10s). A later hop's lookup cut off by the attempt's 15s budget is retried as an attempt timeout and, if that keeps happening, ends `transient`, so Tavily gets the original, public URL. The body is read up to 5 MiB (`readCapped` in `src/util/read-capped.ts`, shared with `ctx.http`); past it the read stops, the head is extracted and the result says it was cut, and the result is truncated at 50,000 characters. The residual is the DNS-rebinding gap described under `ctx.http.request` in [skills.md](skills.md).
+`fetch_url` runs in the server process, so a URL taken from a page or a message would otherwise reach whatever the deployment can: Hindsight, Temporal, cloud metadata. Every hop is checked before it is connected to, and must be `http`/`https`. An IP literal is judged as written and a name by every address it resolves to; any non-public one refuses the call (`isBlockedAddress` in `src/util/blocked-address.ts`, shared with `ctx.http`). An IPv4 address embedded in an IPv6 one is judged where its format fixes the position (v4-mapped, NAT64's well-known `64:ff9b::/96`, 6to4); Teredo and the local-use translation block `64:ff9b:1::/48` are refused whole, the latter because RFC 8215 leaves the mechanism and prefix length to the operator. So on a network whose DNS64 synthesises into the local-use block, a name with only A records is refused too. Redirects are followed by hand, up to 10. A refusal names the host but not the address, which goes to the log. Neither a refusal nor a host that does not resolve falls back to Tavily, which would hand the full URL to a third party. A refusal is final. A lookup is retried only while the resolver reports itself unavailable (`EAI_AGAIN`, or no answer within 10s). A later hop's lookup cut off by the attempt's 15s budget is retried as an attempt timeout and, if that keeps happening, ends `transient`, so Tavily gets the original, public URL. The body is read up to 5 MiB (`readCapped` in `src/util/read-capped.ts`, shared with `ctx.http`); past it the read stops, the head is extracted and the result says it was cut, and the result is truncated at 50,000 characters. The residual is the DNS-rebinding gap described under `ctx.http.request` in [skills.md](skills.md).
 
 ## Messaging Architecture
 
@@ -280,7 +280,7 @@ All behavioral instructions — global, profile-scoped, and channel-scoped — l
 
 ### Observation lineage `[confirmed]`
 
-Channel lineage is derived from the relational graph: `conversationId → channel_sessions → channels.type`. No denormalized column — the Observer's `load-active-channel-types` step calls `transportStore.getActiveChannelTypes(conversationId)` at extraction time.
+Channel lineage is derived from the relational graph: `conversationId → channel_sessions → channels.type`. No denormalized column — the Observer's `loadObserverFire` calls `transportStore.getActiveChannelTypes(conversationId)` at extraction time.
 
 The Observer threads the active channel set into the extraction prompt; the LLM decides per correction whether it's channel-specific ("don't use tables" → `channelType: "telegram"`) or general ("be more concise" → `channelType: null`). The extraction Zod schema carries `channelType` on the `new` discriminated-union variant only — `reinforce` / `contradiction` inherit scope from the matched rule. The prompt lists existing rules under ordinal labels (`R1`…`Rn`), not ids: the model echoes a label in `matchedExistingRuleId`, the extractor maps it back to the rule's id, and a reinforcement or contradiction whose label names no listed rule is skipped with a warning. Labels follow priority, then rule text, with the id only breaking an exact tie, so the prompt stays byte-stable across runs; a short label is also easy to copy exactly. `consolidateRules` labels each scope's rules the same way in `originalIds`. A `new` correction that omits `channelType` or `matchedExistingRuleId` parses as `null` for both: where decoding isn't constrained to the schema, a model can drop a field whose only meaning is "absent", repair retry included. The JSON Schema the model receives still lists both as required. Hallucinated channel values outside the active set are coerced back to `null` with a warning before reaching the DB. `consolidateRules` merges within one channel scope at a time: it groups active rules by `channel_type`, and `replaceRules` writes each merged row with its scope's `channelType`.
 

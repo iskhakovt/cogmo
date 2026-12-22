@@ -64,7 +64,7 @@ export function configDigest(args: {
   /** The renderer's placeholder wording, which rows the epoch sends can show. */
   rendererPlaceholders: string;
 }): string {
-  // Positional, so a scope whose keys a replayed step returns sorted digests the same.
+  // Positional, so a scope `jsonb` returns with its keys sorted digests the same.
   const scope =
     args.scope.kind === "classed"
       ? [args.scope.kind, args.scope.profileClass, args.scope.restricted]

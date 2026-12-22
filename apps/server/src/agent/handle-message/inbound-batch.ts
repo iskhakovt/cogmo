@@ -4,7 +4,7 @@ import type { InboundMessageSource } from "../../transport/store/schema.js";
 import { type InboundContent, renderInboundText } from "../conversation/inbound-content.js";
 import type { TurnBatchSource } from "../store/turns.js";
 
-/** One row of the turn's inbound batch, as `load-inbound` returns it. */
+/** One row of the turn's inbound batch. */
 export interface InboundRow {
   id: string;
   content: InboundContent;
