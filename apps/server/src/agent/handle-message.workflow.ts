@@ -34,7 +34,9 @@
  * interrupt) carries nothing and only counts: Postgres decides, through
  * `loadTurnFlags`. Every `decide` takes a recorded interrupt after a terminal
  * turn and a pending abandon; a running `llmIteration` is cancelled once a
- * watcher confirms the request. The stop answers the pending controls
+ * watcher confirms the request, then run once more at its generation, which
+ * returns the verdict its attempt stored or `interrupted`. A `resumeTurn`
+ * that finds the request takes it too. The stop answers the pending controls
  * `superseded { by: "interrupt" }`, closes the stream `stopped`, best-effort,
  * and runs `interruptTurn` non-cancellable, retried without limit.
  *
@@ -62,7 +64,6 @@ import {
   proxyActivities,
   proxyLocalActivities,
   setHandler,
-  TemporalFailure,
   workflowInfo,
 } from "@temporalio/workflow";
 import * as R from "remeda";
@@ -618,15 +619,14 @@ function takeInterrupt(run: Run, turnId: string, generation: number): Ended {
 
 /**
  * `decide` after an iteration whose `llmIteration` ran no step of the loop:
- * it read the request or a larger lease, or the interrupt cancelled it. A
- * terminal turn, an abandon or the interrupt ends the run; a held turn with
- * none of them is a bug, since nothing clears a request, and fails it
- * `internal`.
+ * it read the request or a larger lease. A terminal turn, an abandon or the
+ * interrupt ends the run; a held turn with none of them is a bug, since
+ * nothing clears a request, and fails it `internal`.
  */
 async function decideAfterStop(
   run: Run,
-  at: { turnId: string; iteration: number | null },
-  verdict: "stale" | "interrupted" | "cancelled",
+  at: { turnId: string; iteration: number },
+  verdict: "stale" | "interrupted",
 ): Promise<Ended> {
   const decided = await decide(run, at.turnId);
   return match(decided)
@@ -716,8 +716,7 @@ async function confirmInterrupt(run: Run, turnId: string): Promise<void> {
     const flags = await loadTurnFlags({ turnId });
     if (flags.interruptRequested) return;
   } catch (error) {
-    // A local activity out of attempts fails with its own failure, not an `ActivityFailure`.
-    if (isCancellation(error) || !(error instanceof TemporalFailure)) throw error;
+    rethrowUnlessActivityFailure(error);
     log.warn("turn: interrupt read out of attempts", {
       conversationId: run.conversationId,
       turnId,
@@ -784,8 +783,11 @@ async function prepareAndIterate(run: Run, held: HeldTurn): Promise<Ended> {
     .returnType<Promise<Ended>>()
     .with({ kind: "ended" }, async ({ ended }) => ended)
     .with({ kind: "go_on" }, async ({ generation }) => {
-      const ran = await pausable(run, held, generation, { step: "prepare" }, (g) =>
-        prepareTurn({ turnId, generation: g }),
+      const ran = await pausable(
+        run,
+        held,
+        { generation, next: { step: "prepare" }, interruptible: null },
+        (g) => prepareTurn({ turnId, generation: g }),
       );
       return match(ran)
         .returnType<Promise<Ended>>()
@@ -803,27 +805,26 @@ async function prepareAndIterate(run: Run, held: HeldTurn): Promise<Ended> {
 }
 
 /**
- * Run `call` at `generation` under `stoppable`, interruptible for an
+ * Run `call` at `generation` under `stoppable`, `interruptible` for an
  * iteration's `llmIteration`; a pausing kind out of attempts pauses the turn
  * and, once resumed, runs it again at the new generation. Any other failure
- * out of attempts ends the run with the exit of its kind; a confirmed
- * interrupt's cancellation runs `decide`, which takes it; a cancellation, or
+ * out of attempts ends the run with the exit of its kind; a cancellation, or
  * an error that isn't an activity's failure, is rethrown.
+ *
+ * A confirmed interrupt's cancellation runs `call` once more at the same
+ * generation, not interruptible, and its value is the call's: `llmIteration`
+ * returns a verdict its attempt stored before the cancel landed, and
+ * `interrupted` for a row it left `open` or `interrupted`, each before any
+ * provider call, since the turn carries the request.
  */
 async function pausable<T>(
   run: Run,
   held: HeldTurn,
-  generation: number,
-  next: TurnNext,
+  at: { generation: number; next: TurnNext; interruptible: { turnId: string } | null },
   call: (generation: number) => Promise<T>,
 ): Promise<Pausable<T>> {
-  const { turnId } = held;
-  run.phase = phaseOf(turnId, next);
-  const interruptible = match(next)
-    .returnType<{ turnId: string } | null>()
-    .with({ step: "prepare" }, () => null)
-    .with({ step: "iteration" }, () => ({ turnId }))
-    .exhaustive();
+  const { generation, next, interruptible } = at;
+  run.phase = phaseOf(held.turnId, next);
   const ran = await stoppable(run, () => call(generation), interruptible).catch(
     (error: unknown) => ({ kind: "failed", failKind: failKindOf(error) }) as const,
   );
@@ -831,13 +832,18 @@ async function pausable<T>(
     .returnType<Promise<Pausable<T>>>()
     .with({ kind: "ran" }, async ({ value }) => ({ kind: "ran", value, generation }))
     .with({ kind: "abandoned" }, async () => ({ kind: "ended", ended: ABANDONED }))
-    .with({ kind: "interrupted" }, async () => ({
-      kind: "ended",
-      ended: await decideAfterStop(run, { turnId, iteration: iterationOf(next) }, "cancelled"),
-    }))
+    .with({ kind: "interrupted" }, () => {
+      log.info("turn: interrupted step read again", {
+        conversationId: run.conversationId,
+        turnId: held.turnId,
+        iteration: iterationOf(next),
+        generation,
+      });
+      return pausable(run, held, { generation, next, interruptible: null }, call);
+    })
     .with({ kind: "failed" }, async ({ failKind }) => {
       if (!isPausing(failKind)) return { kind: "ended", ended: { kind: "fail", failKind } };
-      return pauseAndRetry(run, held, { generation, next, reason: failKind }, call);
+      return pauseAndRetry(run, held, { ...at, reason: failKind }, call);
     })
     .exhaustive();
 }
@@ -846,10 +852,15 @@ async function pausable<T>(
 async function pauseAndRetry<T>(
   run: Run,
   held: HeldTurn,
-  failure: { generation: number; next: TurnNext; reason: TurnPauseReason },
+  failure: {
+    generation: number;
+    next: TurnNext;
+    interruptible: { turnId: string } | null;
+    reason: TurnPauseReason;
+  },
   call: (generation: number) => Promise<T>,
 ): Promise<Pausable<T>> {
-  const { next } = failure;
+  const { next, interruptible } = failure;
   const paused = await pause(run, held, failure);
   return match(paused)
     .returnType<Promise<Pausable<T>>>()
@@ -866,7 +877,7 @@ async function pauseAndRetry<T>(
       if (shouldContinueAsNew(position, run.limits.historyLimit)) {
         return continueTurnAsNew(run, held, resumed.generation, next);
       }
-      return pausable(run, held, resumed.generation, next, call);
+      return pausable(run, held, { generation: resumed.generation, next, interruptible }, call);
     })
     .exhaustive();
 }
@@ -951,9 +962,10 @@ type PausedPhase = Extract<TurnPhase, { kind: "paused" }>;
  * superseding the pending controls; an abandon fails it `operator`,
  * superseding a pending `resume_now`; a recorded interrupt stops it,
  * superseding a pending `resume_now`; a pending `resume_now` or a due timer
- * resumes it, answering the `resume_now` `resumed`; otherwise the run sleeps
- * to the timer or the deadline, or until a control or a `turnInterrupt`
- * signal no read has answered arrives, and wakes again.
+ * resumes it, answering the `resume_now` `resumed`, unless `resumeTurn`
+ * finds a request recorded since the read, which stops it; otherwise the run
+ * sleeps to the timer or the deadline, or until a control or a
+ * `turnInterrupt` signal no read has answered arrives, and wakes again.
  */
 async function waitPaused(run: Run, paused: PausedPhase): Promise<PauseEnd> {
   const { conversationId } = run;
@@ -1007,18 +1019,25 @@ async function waitPaused(run: Run, paused: PausedPhase): Promise<PauseEnd> {
     })
     .with({ kind: "resume" }, async ({ by }) => {
       const resumed = await resumeTurn({ conversationId, turnId, generation });
-      return match(resumed)
-        .returnType<PauseEnd>()
-        .with({ kind: "resumed" }, () => {
-          log.info("turn: resumed", { conversationId, turnId, generation, by });
-          answer(run, "resumeNow", { kind: "resumed" });
-          return { kind: "resumed", generation };
-        })
-        .with({ kind: "stale" }, (stale) => ({
-          kind: "ended",
-          ended: staleTransition(run, turnId, "resumeTurn", stale),
-        }))
-        .exhaustive();
+      return (
+        match(resumed)
+          .returnType<PauseEnd>()
+          .with({ kind: "resumed" }, () => {
+            log.info("turn: resumed", { conversationId, turnId, generation, by });
+            answer(run, "resumeNow", { kind: "resumed" });
+            return { kind: "resumed", generation };
+          })
+          // A request committed after this wake's read: the turn stays paused, and stops.
+          .with({ kind: "interrupt_requested" }, () => ({
+            kind: "ended",
+            ended: takeInterrupt(run, turnId, generation),
+          }))
+          .with({ kind: "stale" }, (stale) => ({
+            kind: "ended",
+            ended: staleTransition(run, turnId, "resumeTurn", stale),
+          }))
+          .exhaustive()
+      );
     })
     .exhaustive();
 }
@@ -1144,8 +1163,15 @@ async function runIteration(
   iteration: number,
 ): Promise<Step> {
   const { turnId } = held;
-  const ran = await pausable(run, held, startGeneration, { step: "iteration", iteration }, (g) =>
-    llmIteration({ turnId, generation: g, iteration }),
+  const ran = await pausable(
+    run,
+    held,
+    {
+      generation: startGeneration,
+      next: { step: "iteration", iteration },
+      interruptible: { turnId },
+    },
+    (g) => llmIteration({ turnId, generation: g, iteration }),
   );
   return match(ran)
     .returnType<Promise<Step>>()

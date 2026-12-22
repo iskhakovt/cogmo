@@ -206,14 +206,17 @@ stateDiagram-v2
 |-|-|-|-|-|
 | — | `open` | `admitTurn` | [Admission](turn-batching.md#admission); a replay of a terminal key is `settled`, of an `open` or `paused` one `admitted` | As Admit; `pauses = 0` |
 | `open`, `paused` | same | Defer, by `routeWake` or `admitTurn` | `WHERE id AND status IN ('open','paused')` | As Defer |
+| `open`, `paused` | same | `requestInterrupt`, by `routeWake` under `interrupt` | `WHERE id AND status IN ('open','paused') AND batch_source = 'user' AND interrupt_wake_id IS NULL` | `interrupt_wake_id`, beside the Defer |
 | `open` | `paused` | `pauseTurn(generation)` | `WHERE id AND status = 'open' AND pauses = generation - 1`; a retry that finds the turn `paused` at this generation is this pause, already applied, and returns `paused` | `pause_reason`; `pauses = generation` |
-| `paused` | `open` | `resumeTurn(generation)` | `WHERE id AND status = 'paused' AND pauses = generation`; a retry that finds the turn `open` at this generation is this resume, already applied, and returns `resumed` | `pause_reason = NULL`; `resumed_at = now()` |
+| `paused` | `open` | `resumeTurn(generation)` | `WHERE id AND status = 'paused' AND pauses = generation AND interrupt_wake_id IS NULL`; a retry that finds the turn `open` at this generation is this resume, already applied, and returns `resumed`; one that finds it `paused` at this generation with a request returns `interrupt_requested` and writes nothing | `pause_reason = NULL`; `resumed_at = now()` |
 | `open` | `completed` | `persistTurn` | Complete | As Complete; the `reply_deliveries` rows |
 | `open`, `paused` | `interrupted` | `interruptTurn` | `WHERE id AND status IN ('open','paused') AND interrupt_wake_id IS NOT NULL AND user_message_id IS NOT NULL` | `pause_reason = NULL`; the kept transcript; `reply_message_id`; rows `answered`; iterations closed ([below](#iteration)); the settlement wake |
 | `open`, `paused` | `failed` (`released`) | `interruptTurn` | The same, with `user_message_id IS NULL` | `pause_reason = NULL`; rows `pending`; the settlement wake |
 | `open`, `paused` | `failed` | `failTurn` (`turn/fail-turn.ts`, over the kind) | `WHERE execution_key AND status IN ('open','paused')` | `failure_kind`; `pause_reason = NULL`; the rows `pending`; iterations `open`, `awaiting_tools`, `interrupted` to `failed`; `started` tool rows to `settled` `unknown`; per the kind table, the keyed cooldown write with the owed `conversation/cooldown/lapse-armed`; the settlement wake |
 
 Illegal: every other transition, and any write to a terminal turn but Consume and the reconciler's re-drive ([turn-batching.md → States](turn-batching.md#states)).
+
+The request has no status of its own: `interrupt_wake_id` is set once and never cleared, and the turn's status says what became of it ([Busy policy and interrupt](#busy-policy-and-interrupt)).
 
 ### Iteration
 
@@ -235,9 +238,9 @@ stateDiagram-v2
 
 | From | To | By | Guard | Writes |
 |-|-|-|-|-|
-| — | `open` | `llmIteration(n)` | The turn read `FOR SHARE` as `open`; keyed insert on `(turn_id, n)`; `n = 1` or iteration `n-1` `completed` | `lease` |
-| `open` | `open` | `llmIteration(n)` | The turn read `FOR SHARE` as `open`; `WHERE status = 'open' AND lease < mine` | `lease = mine` |
-| `open` | `awaiting_tools` / `completed` / `degraded` | `llmIteration(n)` | The turn read `FOR SHARE` as `open`; `WHERE status = 'open' AND lease = mine` | `outcome`; `degrade_reason`; for `awaiting_tools`, the `synthetic` rows of intercepted positions, with its lease |
+| — | `open` | `llmIteration(n)` | The turn read `FOR SHARE` as `open` with no request; keyed insert on `(turn_id, n)`; `n = 1` or iteration `n-1` `completed` | `lease` |
+| `open` | `open` | `llmIteration(n)` | The turn read `FOR SHARE` as `open` with no request; `WHERE status = 'open' AND lease < mine` | `lease = mine` |
+| `open` | `awaiting_tools` / `completed` / `degraded` | `llmIteration(n)` | The turn read `FOR SHARE` as `open` with no request; `WHERE status = 'open' AND lease = mine` | `outcome`; `degrade_reason`; for `awaiting_tools`, the `synthetic` rows of intercepted positions, with its lease |
 | — | `degraded` | `degradedReply` at the cap | The turn read `FOR SHARE` as `open`; keyed insert on `(turn_id, n+1)`, `n` the cap | `lease`, `degrade_reason = 'iteration_cap'`, `outcome` (`partial`, empty) |
 | `open` | `interrupted` | `llmIteration(n)` acknowledging a cancel, or at a fence that reads the request | The turn read `FOR SHARE` as `open` with `interrupt_wake_id` set, the lease of its generation or a later one; `WHERE status = 'open' AND lease = mine` | `outcome` (`partial`): what it streamed, and the head once a fence passed (`recordInterruptedFragment`) |
 | `open` | `interrupted` | `interruptTurn` | In its transaction, which holds the turn | `outcome` (`partial`, empty) |
@@ -334,7 +337,7 @@ type TurnPhase =
 | 6 | Paused, the timer due | The same |
 | 7 | Otherwise | Paused: sleep to the next timer or `deadline`, racing the controls; else go on |
 
-The requests the decision didn't take are answered `superseded` by it. An accepted `resume_now` is answered `resumed` once `resumeTurn` returns `resumed`, its replay included.
+The requests the decision didn't take are answered `superseded` by it. An accepted `resume_now` is answered `resumed` once `resumeTurn` returns `resumed`, its replay included. A `resumeTurn` that returns `interrupt_requested`, for the timer's resume or an operator's, takes the interrupt at the paused generation and answers a pending `resume_now` `superseded { by: "interrupt" }`.
 
 ### Shape
 
@@ -351,7 +354,8 @@ for n in nextIteration..MAX_ITERATIONS:            // 20
   verdict = pausable(cancellable(llmIteration(n, generation)))
     turn_failed            → done (superseded)
     stale                  → decide: terminal → done (superseded); else Fail internal
-    interrupted, or cancelled → decide            // takes the abandon or the interrupt
+    interrupted            → decide              // takes the abandon or the interrupt
+    cancelled              → llmIteration(n, generation), not interruptible: its stored verdict, or interrupted
     tools(calls)           → runCalls(calls), decide before each group; decide; c = completeIteration(n, generation)
                              c.continue → next n; c.degrade → degradedReply; break; c.turn_failed → done (superseded)
     continue               → next n
@@ -578,9 +582,9 @@ The request is `interrupt_wake_id` with the turn's status: `requested` while hel
 
 **Safe points** are `decide`'s, plus a running `llmIteration`, which the workflow cancels with `WAIT_CANCELLATION_COMPLETED` once the signal's watcher confirms the request ([Controls](#controls)). A running tool group is never cancelled. Once `finishStream(complete)` begins, the turn completes.
 
-**A cancelled `llmIteration`** ends one of three ways, and `interruptTurn` reads the row, not the result: the outcome committed first (an `awaiting_tools` iteration's calls become `not_started`); the attempt acknowledged and stored its fragment (`interrupted`); or it never acknowledged (`open`, closed with an empty fragment). Text a dead attempt streamed is on the user's screen and not in the transcript. A cancelled step that returns a value anyway keeps it: `final`, `truncated` and `degrade` go on to the ending, and the request is ignored, since no safe point lies before it; `tools` and `continue` reach a `decide`, which takes the interrupt. Only a thrown cancellation reads as interrupted.
+**A cancelled `llmIteration`** ends one of three ways, and `interruptTurn` reads the row, not the result: the outcome committed first (an `awaiting_tools` iteration's calls become `not_started`); the attempt acknowledged and stored its fragment (`interrupted`); or it never acknowledged (`open`, closed with an empty fragment). Text a dead attempt streamed is on the user's screen and not in the transcript. A cancelled step that returns a value anyway keeps it: `final`, `truncated` and `degrade` go on to the ending, and the request is ignored, since no safe point lies before it; `tools` and `continue` reach a `decide`, which takes the interrupt. A thrown cancellation runs `llmIteration` once more at the same generation, not interruptible. It returns, before any claim or provider call, the verdict a committed outcome stored (`final`, `truncated` and `degrade` end the turn, `tools` reaches the `decide` before the first group) or `interrupted` for a row left `open` or `interrupted`, which goes to `decide`, and `decide` takes the interrupt. An outcome stored after the request is refused (`recordIterationOutcome` reads the turn `FOR SHARE`): the attempt keeps what it streamed as the fragment and returns `interrupted`.
 
-**The `interrupting` phase** runs `finishStream(stopped)`, best-effort as `finishStream(failed)` is, then `interruptTurn`, non-cancellable and retried without limit as Fail is ([Activities](#activities)). A native cancel during `finishStream(stopped)` follows the exit's rule, Fail `cancelled` and rethrow, though a request is recorded; once `interruptTurn` has started, `interrupted` stands and the run rethrows the cancellation after it. `interruptTurn` first reads the turn, its inputs and rows, and rebuilds the view outside any transaction, since the rebuild reads object storage. Its transaction then takes the conversation write and the turn `FOR UPDATE` (`lockTurnForExit`), closes the iterations (`closeInterruptedTurnRows`), re-lists them, builds the kept messages and their heads, inserts them and transitions the turn. A user row or `turn_inputs` that appeared since the first read returns it to the rebuild, at most three times, as `preparation-fence.ts` bounds `prepareTurn`.
+**The `interrupting` phase** runs `finishStream(stopped)`, best-effort as `finishStream(failed)` is, then `interruptTurn`, non-cancellable and retried without limit as Fail is ([Activities](#activities)). A native cancel during `finishStream(stopped)` follows the exit's rule, Fail `cancelled` and rethrow, though a request is recorded; once `interruptTurn` has started, `interrupted` stands and the run rethrows the cancellation after it. `interruptTurn` first reads the turn and its inputs, and rebuilds the view under the pins, each read under the exit's bounded statements. The rebuild reads no attachment: every ref renders as a placeholder, since the kept rows' heads take only the view's `base` (the epoch's prompt and the frozen tools), its length and its history start, and the kept rows come from the iterations. Its transaction then takes the conversation write and the turn `FOR UPDATE` (`lockTurnForExit`), closes the iterations (`closeInterruptedTurnRows`), re-lists them, builds the kept messages and their heads, inserts them and transitions the turn. A user row or `turn_inputs` that appeared since the first read returns it to the rebuild, at most three times, as `preparation-fence.ts` bounds `prepareTurn`.
 
 - **No user row:** Fail as `released` (`releaseTurn`, guarded on `user_message_id IS NULL`); the settlement wake admits the turn's own and deferred rows with the new message.
 - **User row:** the kept transcript, then `interrupted` (`interruptTurn`). It holds the completed iterations as `persistTurn` writes them, the iterations closed above, and one assistant row with the closing copy ("Stopped to read your new message.", the stream's abort copy), a text block tagged `interrupt_notice`: the second block of the last iteration's fragment row when it has one, else a row of its own, since no adapter merges two consecutive assistant rows. The tag is one of `HARNESS_ROW_TAGS` and not a prompt tag, so the web history and the Observer show it, as they show the truncation notice. That row is the turn's `reply_message_id`. A turn with no iteration keeps its user row and the closing row; one with no `turn_inputs` (paused in `prepareTurn` after the user row) gives the closing row the user row's profile and model, no head and 0 output tokens. Rows `answered`. The next turn's request is the stored transcript under its own pins ([prompt-caching.md → Append-only Transcript](prompt-caching.md#append-only-transcript-confirmed)).
@@ -728,6 +732,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 | A terminal kind, the ceiling | `failed`, cooldown armed, lapse wake owed | One transaction |
 | `failTurnAndArm` committed, result lost | `failed` | The keyed write returns the recorded blob |
 | `failTurnAndArm` or `interruptTurn` during a database outage | Held turn, the workflow `failing` or `interrupting` | Retried without limit; the lane waits for Postgres, as everything on it does |
+| Object storage unreachable during `interruptTurn` | The exit commits | It reads Postgres only. The heads hash `base`, the view's length, its history start and the kept rows; a ref renders as one block whatever its bytes, so a placeholder leaves all four as the attachment would, and no rendered block reaches a stored row |
 | A bug in one of them | As above | Residual: the lane held until the build that fixes it; each attempt fails the same way |
 | A lock on the conversation row that is never released | As above | Each attempt ends at `lock_timeout` and retries. Residual: the lane held until the lock's holder ends; each attempt fails the same way |
 | A statement of the write always past `statement_timeout` | As above | Residual: the lane held until the statement's cause is fixed; each attempt fails the same way |
@@ -761,6 +766,12 @@ The major's tool table carries `retry` where the last release's carried `durable
 | A stray, duplicate or lost signal | Unchanged | A stray one is checked against `loadTurnFlags` before any cancel, and the count stops a busy loop; a lost one leaves the request for the next safe point or the pause timer |
 | A signal to a workflow that has closed | The request on a terminal row | Not-found is success; the request is ignored and the settlement wake answers the deferred rows |
 | An outcome committing while `llmIteration` is cancelled | The outcome | The rows decide: `awaiting_tools` closes its calls `not_started`, a `final` completes |
+| `llmIteration` commits its outcome, then the interrupt's cancel throws | The outcome | The re-run returns the stored verdict, and the run goes on from it |
+| An earlier attempt of `llmIteration`, past its fence, storing its outcome after the request (its retry returned `interrupted` without a claim) | The request | `recordIterationOutcome` reads the turn `FOR SHARE` with the request and writes nothing; the attempt stores what it streamed as the fragment. The read conflicts with `requestInterrupt`'s update, so an outcome committed before the request is the one the re-run reads, and none commits after it under the exit |
+| A request commits after a pause wake's read chose a resume | The request | `resumeTurn` refuses it (`interrupt_requested`), and the run stops the turn at the paused generation |
+| A local activity (`loadTurnFlags`, `resolveReplyTargets`) out of attempts | As the activity's failure | It reaches the workflow unwrapped and is read as an activity's failure: the turn takes its own exit. The watcher's read logs it and reads again at the next signal |
+| A confirmed interrupt whose cancel is never acknowledged | Paused, then the interrupt | The heartbeat timeout reads as `timed_out`: the turn pauses, the notice going out at generation 1, and the paused decision takes the interrupt. Residual: one pause notice before the stop |
+| A late claim beside `interruptTurn`, after the request | The request | The claim reads the turn `FOR SHARE` with the request and writes nothing (`interrupt_requested`, `llmIteration` returns `interrupted`). A request committed after that read waits on the share lock, so the exit's snapshot holds the claim and closes it |
 | A dead or unacknowledged `llmIteration` attempt after `interruptTurn` | `interrupted` | Its fragment write reads the turn terminal, through `40001` when its snapshot predates the commit. Residual: what it streamed is on screen and not in the transcript |
 | A late `setTurnUserMessage` racing the release | One of them | They update the same turn row, so the later one raises `40001`; `releaseTurn` requires `user_message_id IS NULL` and `chk_turns_released` backs it |
 | A late tool settle, `completeIteration`, outcome, cap row or apology after the stop | `interrupted` | Each reads the turn terminal and writes nothing. Residual: an effect or bill already past its fence |
@@ -873,7 +884,7 @@ The end line is the worker's observation. `cancellation` is one of `timed_out`, 
 
 Each step lands on `next-major` with its tests, typechecks alone and leaves no dead export. Steps are train commits: tests only, never deployed, and a build between two of them hands nothing over ([orchestration-temporal.md → On the train](orchestration-temporal.md#on-the-train)), so no step has a drain. No release has shipped these workflows, so a step that changes one's commands re-records its replay history instead of patching ([temporal.md → Versioning](../.agents/rules/temporal.md#versioning)).
 
-Steps 1 to 7 are built.
+Steps 1 to 8 are built.
 
 1. **Tool signal and keys.** `ToolCallContext.signal` and `turnId`, the handlers that honour the signal, the freshness map per conversation, `write_file` equal bytes, `start_pipeline` without a random key. On the Inngest path.
 2. **Reply deliveries.** `reply_deliveries`; the Inngest `handle-message` writes the rows and delivers them in its steps.

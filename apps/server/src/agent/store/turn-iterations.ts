@@ -86,6 +86,12 @@ export interface TurnIterationWithResults {
  */
 type GuardMiss = { kind: "turn_stale"; status: TurnStatusValue } | { kind: "not_found" };
 
+/** A guard's read of a runnable turn, with the interrupt request it carries. */
+interface OpenTurn {
+  kind: "open";
+  interruptWakeId: string | null;
+}
+
 /** The pause generation a lease, `10 × generation + attempt`, was taken at. */
 export function leaseGeneration(lease: number): number {
   return Math.floor(lease / 10);
@@ -97,11 +103,18 @@ export type IterationTransition =
   | { kind: "stale"; iteration: TurnIteration }
   | GuardMiss;
 
-/** `llmIteration`'s claim. `out_of_order`: the previous iteration is not `completed`. */
+/** `recordIterationOutcome`'s write. `interrupt_requested`: the turn carries an interrupt request. */
+export type OutcomeTransition = IterationTransition | { kind: "interrupt_requested" };
+
+/**
+ * `llmIteration`'s claim. `out_of_order`: the previous iteration is not
+ * `completed`; `interrupt_requested`: the turn carries an interrupt request.
+ */
 export type ClaimIterationOutcome =
   | { kind: "claimed"; iteration: TurnIteration }
   | { kind: "stale"; iteration: TurnIteration }
   | { kind: "out_of_order"; previous: TurnIteration["status"] | null }
+  | { kind: "interrupt_requested" }
   | GuardMiss;
 
 /** {@link TurnIterationStore.holdIteration}'s answer. */
@@ -188,6 +201,9 @@ export interface TurnIterationStore {
    * `open` row from a smaller lease. Iteration 1, or one after a `completed`
    * iteration. `stale` when the row is past `open` or held by a lease at least
    * as large, so an attempt claims once: a re-claim under its own lease is `stale`.
+   * `interrupt_requested`, writing nothing, when the turn read `FOR SHARE`
+   * carries a request: an exit whose snapshot predates the claim's commit
+   * would not see the row.
    */
   claimIteration(
     tx: Transaction,
@@ -209,12 +225,15 @@ export interface TurnIterationStore {
   /**
    * `open` → the verdict, `WHERE status = 'open' AND lease = lease`; an
    * `awaiting_tools` verdict writes its intercepted positions `synthetic`
-   * under the same lease.
+   * under the same lease. `interrupt_requested`, writing nothing, when the
+   * turn read `FOR SHARE` carries a request: the read and `requestInterrupt`'s
+   * update conflict, so an outcome committed before the request is one the
+   * workflow reads, and one after it never reaches a row the exit closes.
    */
   recordIterationOutcome(
     tx: Transaction,
     args: { turnId: string; iteration: number; lease: number; verdict: IterationVerdict },
-  ): Promise<IterationTransition>;
+  ): Promise<OutcomeTransition>;
 
   /**
    * `awaiting_tools` → `completed`, or `degraded` on a Class D trip. Either
@@ -537,8 +556,10 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     args: { turnId: string; iteration: number; lease: number },
   ): Promise<ClaimIterationOutcome> {
     const { turnId, iteration, lease } = args;
-    const miss = await this.#openTurn(tx, turnId, lease);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, lease);
+    if (open.kind !== "open") return open;
+    // A request committed after this read waits on the share lock, so the exit's snapshot holds this claim.
+    if (open.interruptWakeId !== null) return { kind: "interrupt_requested" };
     if (iteration > 1) {
       const previous = await this.getTurnIteration(tx, turnId, iteration - 1);
       const outOfOrder = match(previous?.status ?? null)
@@ -569,8 +590,8 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     args: { turnId: string; iteration: number; lease: number },
   ): Promise<IterationHold> {
     const { turnId, iteration, lease } = args;
-    const miss = await this.#openTurn(tx, turnId, lease);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, lease);
+    if (open.kind !== "open") return open;
     const [row] = await tx
       .select()
       .from(turnIterations)
@@ -586,10 +607,11 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
   async recordIterationOutcome(
     tx: Transaction,
     args: { turnId: string; iteration: number; lease: number; verdict: IterationVerdict },
-  ): Promise<IterationTransition> {
+  ): Promise<OutcomeTransition> {
     const { turnId, iteration, lease, verdict } = args;
-    const miss = await this.#openTurn(tx, turnId, lease);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, lease);
+    if (open.kind !== "open") return open;
+    if (open.interruptWakeId !== null) return { kind: "interrupt_requested" };
     const [written] = await tx
       .update(turnIterations)
       .set({
@@ -653,8 +675,8 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     },
   ): Promise<IterationTransition> {
     const { turnId, iteration, lease, close } = args;
-    const miss = await this.#openTurn(tx, turnId, lease);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, lease);
+    if (open.kind !== "open") return open;
     const [written] = await tx
       .update(turnIterations)
       .set({
@@ -684,8 +706,8 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     args: { turnId: string; iteration: number; lease: number },
   ): Promise<IterationTransition> {
     const { turnId, iteration, lease } = args;
-    const miss = await this.#openTurn(tx, turnId, lease);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, lease);
+    if (open.kind !== "open") return open;
     const row = single(
       await tx
         .insert(turnIterations)
@@ -733,8 +755,8 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     args: { turnId: string; iteration: number; apology: string },
   ): Promise<IterationTransition> {
     const { turnId, iteration, apology } = args;
-    const miss = await this.#openTurn(tx, turnId, null);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, null);
+    if (open.kind !== "open") return open;
     const [written] = await tx
       .update(turnIterations)
       .set({ apology })
@@ -755,8 +777,8 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     args: { turnId: string; iteration: number; position: number; lease: number },
   ): Promise<ToolCallTransition> {
     const { turnId, iteration, position, lease } = args;
-    const miss = await this.#openTurn(tx, turnId, lease);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, lease);
+    if (open.kind !== "open") return open;
     const [iterationRow] = await tx
       .select()
       .from(turnIterations)
@@ -806,8 +828,8 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
     },
   ): Promise<ToolCallTransition> {
     const { turnId, iteration, position, lease, outcome } = args;
-    const miss = await this.#openTurn(tx, turnId, lease);
-    if (miss !== null) return miss;
+    const open = await this.#openTurn(tx, turnId, lease);
+    if (open.kind !== "open") return open;
     const [written] = await tx
       .update(turnToolResults)
       .set({ status: "settled", outcome })
@@ -991,29 +1013,34 @@ export class DrizzleTurnIterationStore implements TurnIterationStore {
   }
 
   /**
-   * The turn read `FOR SHARE`: null when it is `open` and `lease`, if any, is
-   * of the turn's generation or a later one; else the miss. A lease of an
-   * earlier generation is a late attempt from before a resume, and reads
-   * `turn_stale` with the turn `open` (design/turn-workflow.md → Iteration).
+   * The turn read `FOR SHARE`: `open`, with its request, when it is `open`
+   * and `lease`, if any, is of the turn's generation or a later one; else the
+   * miss. A lease of an earlier generation is a late attempt from before a
+   * resume, and reads `turn_stale` with the turn `open`
+   * (design/turn-workflow.md → Iteration).
    */
   async #openTurn(
     tx: Transaction,
     turnId: string,
     lease: number | null,
-  ): Promise<GuardMiss | null> {
+  ): Promise<GuardMiss | OpenTurn> {
     const [turn] = await tx
-      .select({ status: turns.status, pauses: turns.pauses })
+      .select({
+        status: turns.status,
+        pauses: turns.pauses,
+        interruptWakeId: turns.interruptWakeId,
+      })
       .from(turns)
       .where(eq(turns.id, turnId))
       .for("share");
     if (turn === undefined) return { kind: "not_found" };
     // A paused turn is not runnable (design/turn-workflow.md → Iteration).
     return match(turn.status)
-      .returnType<GuardMiss | null>()
+      .returnType<GuardMiss | OpenTurn>()
       .with("open", (status) =>
         lease !== null && leaseGeneration(lease) < turn.pauses
           ? { kind: "turn_stale", status }
-          : null,
+          : { kind: "open", interruptWakeId: turn.interruptWakeId },
       )
       .with("paused", "completed", "interrupted", "failed", (status) => ({
         kind: "turn_stale",

@@ -66,8 +66,8 @@ async function openTurn() {
   return { conv, turn };
 }
 
-/** An open `user` turn of a new conversation, asked to stop when `requested`. */
-async function userTurn(requested: boolean) {
+/** An open `user` turn of a new conversation; `requestInterrupt` asks it to stop. */
+async function userTurn() {
   const conv = await seedConversation(tx);
   const channelSessionId = await seedSession(tx, conv.conversationId);
   const [row] = await db
@@ -95,7 +95,6 @@ async function userTurn(requested: boolean) {
       probedCooldownEpoch: null,
     });
   });
-  if (requested) await requestInterrupt(conv.conversationId, turn.id);
   return { conv, turn };
 }
 
@@ -278,6 +277,27 @@ describe("DrizzleTurnIterationStore", () => {
       expect(await claim(randomUUID(), 1, 11)).toEqual({ kind: "not_found" });
       expect(await tx((trx) => store.listTurnIterations(trx, turn.id))).toEqual([]);
     });
+
+    it("refuses a larger lease's take of an open row on a turn carrying an interrupt request", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await claim(turn.id, 1, 2)).toEqual({ kind: "interrupt_requested" });
+      expect(await tx((trx) => store.getTurnIteration(trx, turn.id, 1))).toMatchObject({
+        status: "open",
+        lease: 1,
+      });
+    });
+
+    it("inserts no new row on a turn carrying an interrupt request", async () => {
+      const { conv, turn } = await userTurn();
+      await completed(turn.id, 1, 1);
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await claim(turn.id, 2, 1)).toEqual({ kind: "interrupt_requested" });
+      expect(await tx((trx) => store.getTurnIteration(trx, turn.id, 2))).toBeUndefined();
+    });
   });
 
   describe("holdIteration", () => {
@@ -300,6 +320,28 @@ describe("DrizzleTurnIterationStore", () => {
   });
 
   describe("recordIterationOutcome", () => {
+    it("writes nothing on a turn carrying an interrupt request, the row left open under its lease", async () => {
+      const { conv, turn } = await userTurn();
+      assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      expect(await record(turn.id, 1, 1, { status: "completed", outcome: drained([]) })).toEqual({
+        kind: "interrupt_requested",
+      });
+      expect(
+        await record(turn.id, 1, 1, {
+          status: "awaiting_tools",
+          outcome: drained(["a"]),
+          intercepted: [],
+        }),
+      ).toEqual({ kind: "interrupt_requested" });
+
+      expect(await tx((trx) => store.getTurnIteration(trx, turn.id, 1))).toMatchObject({
+        status: "open",
+        lease: 1,
+      });
+    });
+
     it("stores the outcome only under the lease that holds the row, once", async () => {
       const { turn } = await openTurn();
       await claim(turn.id, 1, 11);
@@ -785,7 +827,7 @@ describe("DrizzleTurnIterationStore", () => {
       tx((trx) => store.closeInterruptedTurnRows(trx, { turnId, lease, notStartedContent: "no" }));
 
     it("recordInterruptedFragment writes the fragment under the row's lease once the turn holds a request", async () => {
-      const { conv, turn } = await userTurn(false);
+      const { conv, turn } = await userTurn();
       assertKind(await claim(turn.id, 1, 1), "claimed");
 
       expect(await fragment(turn.id, 1, 1)).toEqual({ kind: "turn_stale", status: "open" });
@@ -800,21 +842,22 @@ describe("DrizzleTurnIterationStore", () => {
     });
 
     it("recordInterruptedFragment refuses a smaller lease and a lease of an earlier generation", async () => {
-      const { conv, turn } = await userTurn(true);
+      const { conv, turn } = await userTurn();
       assertKind(await claim(turn.id, 1, 2), "claimed");
-
-      const smaller = await fragment(turn.id, 1, 1);
-      assertKind(smaller, "stale");
-      expect(smaller.iteration).toMatchObject({ status: "open", lease: 2 });
-
       await pauseAndResume(conv.conversationId, turn.id, 1);
+      assertKind(await claim(turn.id, 1, 12), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
+
+      const smaller = await fragment(turn.id, 1, 11);
+      assertKind(smaller, "stale");
+      expect(smaller.iteration).toMatchObject({ status: "open", lease: 12 });
       expect(await fragment(turn.id, 1, 2)).toEqual({ kind: "turn_stale", status: "open" });
-      assertKind(await fragment(turn.id, 1, 12), "stale");
     });
 
     it("recordInterruptedFragment writes nothing on a terminal turn", async () => {
-      const { conv, turn } = await userTurn(true);
+      const { conv, turn } = await userTurn();
       assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
       await releaseTurn(conv.conversationId, turn.id);
 
       expect(await fragment(turn.id, 1, 1)).toEqual({ kind: "turn_stale", status: "failed" });
@@ -823,7 +866,7 @@ describe("DrizzleTurnIterationStore", () => {
     });
 
     it("closeInterruptedTurnRows closes an open last iteration interrupted with an empty fragment, on a requested turn only", async () => {
-      const { conv, turn } = await userTurn(false);
+      const { conv, turn } = await userTurn();
       await completed(turn.id, 1, 1);
       assertKind(await claim(turn.id, 2, 1), "claimed");
 
@@ -847,7 +890,7 @@ describe("DrizzleTurnIterationStore", () => {
     });
 
     it("closeInterruptedTurnRows completes an awaiting iteration, a started call unknown and a missing one not_started at its lease", async () => {
-      const { turn } = await userTurn(true);
+      const { conv, turn } = await userTurn();
       await awaitingTools(turn.id, 1, 1, ["a", "b", "c"]);
       await start(turn.id, 1, 0, 1);
       await start(turn.id, 1, 1, 1);
@@ -860,6 +903,7 @@ describe("DrizzleTurnIterationStore", () => {
           outcome: { kind: "rejected", message: "no" },
         }),
       );
+      await requestInterrupt(conv.conversationId, turn.id);
 
       expect(await closeInterrupted(turn.id, 9)).toEqual({
         kind: "closed",
@@ -896,8 +940,9 @@ describe("DrizzleTurnIterationStore", () => {
     });
 
     it("closeInterruptedTurnRows keeps the fragment an iteration already holds", async () => {
-      const { turn } = await userTurn(true);
+      const { conv, turn } = await userTurn();
       assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
       assertKind(await fragment(turn.id, 1, 1), "transitioned");
 
       expect(await closeInterrupted(turn.id, 9)).toEqual({
@@ -913,8 +958,9 @@ describe("DrizzleTurnIterationStore", () => {
     });
 
     it("closeFailedTurnRows fails an interrupted iteration, keeping its fragment", async () => {
-      const { conv, turn } = await userTurn(true);
+      const { conv, turn } = await userTurn();
       assertKind(await claim(turn.id, 1, 1), "claimed");
+      await requestInterrupt(conv.conversationId, turn.id);
       assertKind(await fragment(turn.id, 1, 1), "transitioned");
       await releaseTurn(conv.conversationId, turn.id);
 

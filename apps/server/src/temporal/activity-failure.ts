@@ -3,9 +3,21 @@
  * imports only Temporal's workflow-safe packages and Zod.
  */
 
-import { ActivityFailure, ApplicationFailure, isCancellation } from "@temporalio/workflow";
+import {
+  ActivityFailure,
+  ApplicationFailure,
+  isCancellation,
+  TimeoutFailure,
+} from "@temporalio/workflow";
 import type { z } from "zod";
 import type { ApplicationFailureInfo } from "./flow/types.js";
+
+/**
+ * An activity's failure out of attempts: a remote activity's `ActivityFailure`
+ * around the failure it ended with, or a local activity's own failure, which
+ * reaches the workflow unwrapped, an `ApplicationFailure` or a `TimeoutFailure`.
+ */
+export type ActivityFailed = ActivityFailure | ApplicationFailure | TimeoutFailure;
 
 /** The first `ApplicationFailure` on an error's cause chain, as type and details. */
 export function applicationFailureOf(error: unknown): ApplicationFailureInfo | null {
@@ -18,14 +30,23 @@ export function applicationFailureOf(error: unknown): ApplicationFailureInfo | n
 }
 
 /**
- * Rethrow `error` unless it is an activity's failure: a cancellation of the
- * workflow, or anything that isn't an activity's failure, is never the
- * failure a workflow's catch is designed for.
+ * Rethrow `error` unless it is an activity's failure, remote or local: a
+ * cancellation of the workflow, or anything that isn't an activity's failure,
+ * is never the failure a workflow's catch is designed for.
  */
-export function rethrowUnlessActivityFailure(error: unknown): asserts error is ActivityFailure {
-  if (isCancellation(error) || !(error instanceof ActivityFailure)) {
+export function rethrowUnlessActivityFailure(error: unknown): asserts error is ActivityFailed {
+  const failed =
+    error instanceof ActivityFailure ||
+    error instanceof ApplicationFailure ||
+    error instanceof TimeoutFailure;
+  if (isCancellation(error) || !failed) {
     throw error;
   }
+}
+
+/** The failure an activity ended with: an `ActivityFailure`'s cause, a local activity's failure itself. */
+export function activityCauseOf(error: ActivityFailed): Error | undefined {
+  return error instanceof ActivityFailure ? error.cause : error;
 }
 
 /**

@@ -988,6 +988,29 @@ describe("DrizzleTurnStore", () => {
       expect(await request(conv, randomUUID(), "inbound-ready-3")).toEqual({ kind: "not_found" });
     });
 
+    it("resumeTurn refuses a paused turn carrying a request, writing nothing", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+      assertKind(await pause(conv, turn.id, 1), "paused");
+      assertKind(await request(conv, turn.id, "inbound-ready-1"), "transitioned");
+
+      const refused = await resume(conv, turn.id, 1);
+
+      assertKind(refused, "interrupt_requested");
+      expect(refused.turn).toMatchObject({ status: "paused", pauses: 1 });
+      expect(await pauseReasonOf(turn.id)).toBe("provider_unavailable");
+    });
+
+    it("resumeTurn's replay of a resume committed before the request returns resumed", async () => {
+      const conv = await seedConversation(tx);
+      const { turn } = await userTurn(conv);
+      assertKind(await pause(conv, turn.id, 1), "paused");
+      assertKind(await resume(conv, turn.id, 1), "resumed");
+      assertKind(await request(conv, turn.id, "inbound-ready-1"), "transitioned");
+
+      assertKind(await resume(conv, turn.id, 1), "resumed");
+    });
+
     it("requestInterrupt writes the wake on a paused user turn", async () => {
       const conv = await seedConversation(tx);
       const { turn } = await userTurn(conv);

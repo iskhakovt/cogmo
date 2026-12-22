@@ -9,13 +9,10 @@ import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import type { Message, TextBlock } from "../../llm/types.js";
 import { replayLoopControl } from "../loop/control.js";
-import type { TurnIterationOutcomeValue } from "../store/schema.js";
-import type { TurnIterationWithResults } from "../store/turn-iterations.js";
+import type { PartialOutcome, TurnIterationWithResults } from "../store/turn-iterations.js";
 import type { ToolRegistry } from "../tools.js";
 import type { SentRequest } from "../transcript-head.js";
 import { STREAM_STOPPED_COPY } from "./finish-stream.js";
-
-type PartialOutcome = Extract<TurnIterationOutcomeValue, { kind: "partial" }>;
 
 /**
  * The interrupted turn's closing copy, the text its stream's abort shows, as

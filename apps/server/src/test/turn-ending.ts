@@ -23,7 +23,7 @@ import { conversations, profiles, turns } from "../agent/store/schema.js";
 import type {
   ClaimIterationOutcome,
   IterationClose,
-  IterationTransition,
+  OutcomeTransition,
   ToolCallTransition,
   TurnIteration,
   TurnIterationWithResults,
@@ -317,13 +317,22 @@ export async function writeScriptRows(
 }
 
 function expectTransitioned(
-  outcome: ClaimIterationOutcome | IterationTransition | ToolCallTransition,
+  outcome: ClaimIterationOutcome | OutcomeTransition | ToolCallTransition,
   what: string,
 ): void {
   match(outcome)
     .with({ kind: P.union("claimed", "transitioned") }, () => undefined)
     .with(
-      { kind: P.union("stale", "out_of_order", "iteration_stale", "turn_stale", "not_found") },
+      {
+        kind: P.union(
+          "stale",
+          "out_of_order",
+          "interrupt_requested",
+          "iteration_stale",
+          "turn_stale",
+          "not_found",
+        ),
+      },
       ({ kind }) => {
         throw new Error(`${what} read ${kind}`);
       },

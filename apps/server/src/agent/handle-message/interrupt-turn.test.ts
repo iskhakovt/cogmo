@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
+import { z } from "zod";
 import type { Database, Transaction, Transactor } from "../../db/index.js";
 import type { ContentFrame, Message } from "../../llm/types.js";
 import { logger } from "../../logger.js";
@@ -18,15 +19,21 @@ import { UNKNOWN_TOOL_RESULT } from "../loop/control.js";
 import { DrizzleAgentStore } from "../store/index.js";
 import {
   conversations,
+  type FrozenTurnInputsValue,
+  type MessageRole,
   messages,
+  turnInputs,
   turnIterations,
   turns,
   turnToolResults,
 } from "../store/schema.js";
+import type { StoredContent } from "../stored-content.js";
 import { rowHeads } from "../transcript-head.js";
 import { recordTurnUserMessage } from "../turn/record-turn-user-message.js";
 import { type InterruptTurnDeps, interruptTurn } from "./interrupt-turn.js";
-import { INTERRUPT_NOTICE_BLOCK } from "./replay-interrupted-turn.js";
+import { rebuildTurnViewAt } from "./rebuild-turn-view.js";
+import { INTERRUPT_NOTICE_BLOCK, replayInterruptedTurn } from "./replay-interrupted-turn.js";
+import { frozenTools } from "./replay-turn-ending.js";
 
 let db: Database;
 let tx: Transactor;
@@ -56,12 +63,11 @@ const TOOL_ROUND: ScriptStep = {
 const REPLY: ScriptStep = { frames: [say("Done.")], stopReason: "end_turn" };
 const CLOSING: Message = { role: "assistant", content: [INTERRUPT_NOTICE_BLOCK] };
 
-function deps(attachmentReader: AttachmentReader = mock<AttachmentReader>()) {
+function deps() {
   return {
     runInTx: tx,
     agentStore: store,
     transportStore: new DrizzleTransportStore(),
-    attachmentReader,
     owedEvents: owedEventStore,
     relay: { wake: vi.fn(async () => undefined) },
   } satisfies InterruptTurnDeps;
@@ -75,21 +81,128 @@ async function request(turnId: string): Promise<void> {
     .where(eq(turns.id, turnId));
 }
 
+/** Iteration 2 under lease 1, claimed before the request: a claim refuses a requested turn. */
+const SECOND = { iteration: 2, lease: 1 };
+
 /**
- * A prepared turn whose loop ran `TOOL_ROUND` then `REPLY` live, its rows
- * kept through iteration `keep`, carrying a request.
+ * A prepared turn after `history` whose loop ran `TOOL_ROUND` then `REPLY`
+ * live, its rows kept through iteration `keep`, then `beforeRequest`'s
+ * writes, carrying a request.
  */
-async function preparedTurn(keep: number) {
-  const ended = await endedTurn(db, tx, [TOOL_ROUND, REPLY]);
+async function preparedTurn(
+  keep: number,
+  opts: {
+    beforeRequest?: (turnId: string) => Promise<unknown>;
+    history?: ReadonlyArray<{ role: MessageRole; content: StoredContent }>;
+  } = {},
+) {
+  const ended = await endedTurn(
+    db,
+    tx,
+    [TOOL_ROUND, REPLY],
+    opts.history === undefined ? {} : { history: opts.history },
+  );
   await db
     .delete(turnToolResults)
     .where(and(eq(turnToolResults.turnId, ended.turnId), gt(turnToolResults.iteration, keep)));
   await db
     .delete(turnIterations)
     .where(and(eq(turnIterations.turnId, ended.turnId), gt(turnIterations.iteration, keep)));
+  await opts.beforeRequest?.(ended.turnId);
   await request(ended.turnId);
   const args = { conversationId: ended.prep.conversationId, turnId: ended.turnId, generation: 0 };
-  return { ...ended, args, deps: deps(ended.prep.deps.attachmentReader) };
+  return { ...ended, args, deps: deps() };
+}
+
+function claimSecond(turnId: string) {
+  return tx((trx) => store.claimIteration(trx, { turnId, ...SECOND }));
+}
+
+/** The deps as the activity binds them, the boot's attachment reader among them. */
+type ActivityDeps = InterruptTurnDeps & { attachmentReader: AttachmentReader };
+
+/** `deps` carrying `reader`, as the activity's do. */
+function withReader(d: InterruptTurnDeps, reader: AttachmentReader): ActivityDeps {
+  return { ...d, attachmentReader: reader };
+}
+
+/** A reader that fails on every read: object storage unreachable. */
+const UNREACHABLE: AttachmentReader = {
+  readBase64: async () => {
+    throw new Error("object storage unreachable");
+  },
+};
+
+/** A reader that serves every object, as the activity's reader does with storage up. */
+const SERVING: AttachmentReader = { readBase64: async () => ok("AAEC") };
+
+/** A reader that finds no object. */
+const NOTHING: AttachmentReader = { readBase64: async () => err({ kind: "missing" }) };
+
+const PHOTO = {
+  type: "image_ref",
+  path: "normalized/photo.jpg",
+  mediaType: "image/jpeg",
+  width: 10,
+  height: 10,
+  bytes: 100,
+  original: { path: "inbound/photo.heic", mediaType: "image/heic" },
+} as const;
+const REPORT = {
+  type: "document_ref",
+  path: "inbound/report.pdf",
+  mediaType: "application/pdf",
+  name: "report.pdf",
+  bytes: 2_000,
+} as const;
+const ATTACHED_HISTORY: ReadonlyArray<{ role: MessageRole; content: StoredContent }> = [
+  { role: "user", content: [{ type: "text", text: "look at these" }, PHOTO, REPORT] },
+  { role: "assistant", content: [{ type: "text", text: "seen both" }] },
+];
+
+/**
+ * A prepared turn whose history and own row carry an image and a file,
+ * stopped after its tool round; with `compacted`, its inputs pin a view
+ * rewrite that keeps the history from its assistant row on, under a summary.
+ */
+async function attachedTurn(compacted: boolean) {
+  const turn = await preparedTurn(1, { history: ATTACHED_HISTORY });
+  // Past the store: the turn's own row as arrival writes one with attachments.
+  await db
+    .update(messages)
+    .set({ content: [{ type: "text", text: "and this one" }, PHOTO, REPORT] })
+    .where(eq(messages.id, turn.userMessageId));
+  const inputs: FrozenTurnInputsValue = compacted
+    ? {
+        ...turn.inputs,
+        pins: {
+          ...turn.inputs.pins,
+          viewRewrite: {
+            summary: "A photo and a report were shared.",
+            keptFromMessageId: expectDefined(turn.historyIds[1], "assistant row"),
+          },
+        },
+      }
+    : turn.inputs;
+  await db.update(turnInputs).set({ inputs }).where(eq(turnInputs.turnId, turn.turnId));
+  return { ...turn, inputs };
+}
+
+/** What the kept rows' heads take from the view `reader` renders: h₀, the view's length, its history start. */
+async function headView(turn: Awaited<ReturnType<typeof attachedTurn>>, reader: AttachmentReader) {
+  const { transcript, historyStart } = await rebuildTurnViewAt(
+    { ...turn.prep.deps, attachmentReader: reader },
+    {
+      conversationId: turn.args.conversationId,
+      userMessageId: turn.userMessageId,
+      inputs: turn.inputs,
+      log: logger,
+    },
+  );
+  return {
+    view: { base: transcript.base, historyLength: transcript.messages.length, historyStart },
+    messages: transcript.messages,
+  };
 }
 
 /** The rows after the turn's user row, in order. */
@@ -189,13 +302,12 @@ describe("interruptTurn", () => {
   });
 
   it("makes the closing copy the second block of a stored fragment's row", async () => {
-    const turn = await preparedTurn(1);
+    const turn = await preparedTurn(1, { beforeRequest: claimSecond });
     const sent = expectDefined(turn.result.requests.sent[0], "first request");
     await tx(async (trx) => {
-      const at = { turnId: turn.turnId, iteration: 2, lease: 1 };
-      await store.claimIteration(trx, at);
       await store.recordInterruptedFragment(trx, {
-        ...at,
+        turnId: turn.turnId,
+        ...SECOND,
         fragment: {
           kind: "partial",
           emitted: { text: "Half an ans", toolUseIds: [] },
@@ -216,8 +328,7 @@ describe("interruptTurn", () => {
   });
 
   it("closes an iteration no attempt acknowledged with an empty fragment, the closing row alone", async () => {
-    const turn = await preparedTurn(1);
-    await tx((trx) => store.claimIteration(trx, { turnId: turn.turnId, iteration: 2, lease: 1 }));
+    const turn = await preparedTurn(1, { beforeRequest: claimSecond });
 
     expect(expectOk(await interruptTurn(turn.deps, turn.args))).toEqual({ kind: "interrupted" });
 
@@ -232,31 +343,34 @@ describe("interruptTurn", () => {
   });
 
   it("closes an awaiting tool round at the turn's generation, logging a run whose generation differs", async () => {
-    const turn = await preparedTurn(1);
-    const first = expectDefined(
-      await tx((trx) => store.getTurnIteration(trx, turn.turnId, 1)),
-      "iteration 1",
-    );
-    if (first.status !== "completed") throw new Error(`iteration 1 is ${first.status}`);
-    const at = { turnId: turn.turnId, iteration: 2, lease: 1 };
-    await tx(async (trx) => {
-      await store.claimIteration(trx, at);
-      await store.recordIterationOutcome(trx, {
-        ...at,
-        verdict: {
-          status: "awaiting_tools",
-          intercepted: [],
-          outcome: {
-            ...first.outcome,
-            content: [
-              { type: "tool_use", id: "t2", name: "tool_a", input: { q: "y" } },
-              { type: "tool_use", id: "t3", name: "tool_a", input: { q: "z" } },
-            ],
-            head: { length: first.outcome.head.length + 2, digest: "b".repeat(64) },
-          },
-        },
-      });
-      await store.startToolCall(trx, { ...at, position: 0 });
+    const turn = await preparedTurn(1, {
+      beforeRequest: async (turnId) => {
+        const first = expectDefined(
+          await tx((trx) => store.getTurnIteration(trx, turnId, 1)),
+          "iteration 1",
+        );
+        if (first.status !== "completed") throw new Error(`iteration 1 is ${first.status}`);
+        const at = { turnId, ...SECOND };
+        await tx(async (trx) => {
+          await store.claimIteration(trx, at);
+          await store.recordIterationOutcome(trx, {
+            ...at,
+            verdict: {
+              status: "awaiting_tools",
+              intercepted: [],
+              outcome: {
+                ...first.outcome,
+                content: [
+                  { type: "tool_use", id: "t2", name: "tool_a", input: { q: "y" } },
+                  { type: "tool_use", id: "t3", name: "tool_a", input: { q: "z" } },
+                ],
+                head: { length: first.outcome.head.length + 2, digest: "b".repeat(64) },
+              },
+            },
+          });
+          await store.startToolCall(trx, { ...at, position: 0 });
+        });
+      },
     });
     // Past the store: the turn paused twice and resumed, which the run never saw.
     await db.update(turns).set({ pauses: 2 }).where(eq(turns.id, turn.turnId));
@@ -350,6 +464,101 @@ describe("interruptTurn", () => {
     expect(await readTurn(turnId)).toMatchObject({ status: "interrupted" });
     const [, closing] = await db.select().from(messages).orderBy(asc(messages.id));
     expect(closing).toMatchObject({ content: [INTERRUPT_NOTICE_BLOCK], model: "user-row-model" });
+  });
+
+  it.each([
+    { name: "a view as its rows render", compacted: false },
+    { name: "a compacted view", compacted: true },
+  ])(
+    "writes the heads a serving reader gives, for $name with attachments in its history and its own row",
+    async ({ compacted }) => {
+      const turn = await attachedTurn(compacted);
+      const served = await headView(turn, SERVING);
+      const unread = await headView(turn, NOTHING);
+      // The two renders differ in every attachment's block, and nowhere the heads read.
+      expect(served.messages).not.toEqual(unread.messages);
+      expect(JSON.stringify(served.messages)).toContain('"type":"image"');
+      expect(JSON.stringify(served.messages)).toContain('"type":"document"');
+      expect(unread.view).toEqual(served.view);
+
+      expect(expectOk(await interruptTurn(withReader(turn.deps, UNREACHABLE), turn.args))).toEqual({
+        kind: "interrupted",
+      });
+
+      const replayed = replayInterruptedTurn(
+        await tx((trx) => store.listTurnIterations(trx, turn.turnId)),
+        frozenTools(turn.inputs),
+      );
+      const heads = rowHeads(
+        { ...served.view, sent: replayed.sent, diverged: replayed.diverged, violatedAt: null },
+        replayed.kept,
+        { historyStart: served.view.historyStart, compacted },
+      );
+      const rows = await rowsAfter(turn.args.conversationId, turn.userMessageId);
+      expect(rows.map((r) => r.transcriptHead)).toEqual(heads);
+      expect(heads.filter((head) => head !== null)).not.toEqual([]);
+      if (compacted) expect(heads.at(-1)?.status).toBe("compacted");
+    },
+  );
+
+  it("stores the kept rows from the iterations: no placeholder reaches a row, and the history keeps its refs", async () => {
+    const turn = await attachedTurn(false);
+    const before = await db
+      .select({ id: messages.id, content: messages.content })
+      .from(messages)
+      .where(eq(messages.conversationId, turn.args.conversationId))
+      .orderBy(asc(messages.id));
+
+    expectOk(await interruptTurn(withReader(turn.deps, SERVING), turn.args));
+
+    const all = await db
+      .select({ id: messages.id, content: messages.content })
+      .from(messages)
+      .where(eq(messages.conversationId, turn.args.conversationId))
+      .orderBy(asc(messages.id));
+    expect(all.slice(0, before.length)).toEqual(before);
+    const [round, results] = turn.result.newMessages;
+    expect(all.slice(before.length).map((row) => row.content)).toEqual([
+      expectDefined(round, "round").content,
+      expectDefined(results, "results").content,
+      [INTERRUPT_NOTICE_BLOCK],
+    ]);
+    expect(JSON.stringify(all)).not.toContain("could not be read");
+    expect(JSON.stringify(all)).not.toContain("no longer attached");
+  });
+
+  it("commits through object storage being down: the rebuild reads no attachment", async () => {
+    const turn = await attachedTurn(false);
+
+    expect(expectOk(await interruptTurn(withReader(turn.deps, UNREACHABLE), turn.args))).toEqual({
+      kind: "interrupted",
+    });
+    expect(await readTurn(turn.turnId)).toMatchObject({ status: "interrupted" });
+  });
+
+  it("reads the turn and rebuilds its view under the exit's lock_timeout and statement_timeout", async () => {
+    const turn = await attachedTurn(false);
+    const SettingsSchema = z.object({
+      rows: z.array(z.object({ lock: z.string(), statement: z.string() })),
+    });
+    const seen: Array<{ lock: string; statement: string } | undefined> = [];
+    const runInTx: Transactor = (cb) =>
+      tx(async (trx) => {
+        const result = await cb(trx);
+        const settings = await trx.execute(
+          sql`SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS statement`,
+        );
+        seen.push(SettingsSchema.parse(settings).rows[0]);
+        return result;
+      });
+
+    expectOk(await interruptTurn(withReader({ ...turn.deps, runInTx }, SERVING), turn.args));
+
+    // The turn's read, the epoch, the history, then the exit write.
+    expect(seen.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(seen.map((s) => JSON.stringify(s)))).toEqual(
+      new Set([JSON.stringify({ lock: "2s", statement: "5s" })]),
+    );
   });
 
   it("throws after three builds of a turn that moves under every read, writing nothing", async () => {

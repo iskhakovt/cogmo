@@ -15,7 +15,6 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
 import * as schema from "../../db/schemas.js";
 import { type Transactor, transactor } from "../../db/transactor.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
@@ -26,7 +25,6 @@ import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.
 import { pendingUserRow } from "../../test/turn-preparation.js";
 import { DrizzleTransportStore } from "../../transport/store/index.js";
 import { inboundMessages } from "../../transport/store/schema.js";
-import type { AttachmentReader } from "../attachments/attachment-reader.js";
 import { interruptTurn } from "../handle-message/interrupt-turn.js";
 import { turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
@@ -564,7 +562,6 @@ describe("a stopped turn's settlement wake", () => {
         runInTx: observer,
         agentStore,
         transportStore: new DrizzleTransportStore(),
-        attachmentReader: mock<AttachmentReader>(),
         owedEvents: new DrizzleOwedEventStore(),
         relay: { wake: async () => undefined },
       },

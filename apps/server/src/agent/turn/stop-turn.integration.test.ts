@@ -39,7 +39,8 @@ import { prepareTurn } from "../handle-message/prepare-turn.js";
 import { INTERRUPT_NOTICE_BLOCK } from "../handle-message/replay-interrupted-turn.js";
 import { type InterruptTurnArgs, turnFailedWriteKey } from "../handle-message/turn-activities.js";
 import { DrizzleAgentStore } from "../store/index.js";
-import { messages, profiles, turns } from "../store/schema.js";
+import { messages, profiles, type TurnIterationOutcomeValue, turns } from "../store/schema.js";
+import type { PartialOutcome } from "../store/turn-iterations.js";
 import { failTurn } from "./fail-turn.js";
 import { recordTurnUserMessage } from "./record-turn-user-message.js";
 import { routeWake } from "./route-wake.js";
@@ -86,9 +87,13 @@ interface Stopping {
 
 /**
  * A `user` turn after one exchange, prepared or stopped before its user row,
- * carrying the request a `user` wake recorded under the `interrupt` policy.
+ * then `beforeRequest`'s writes, carrying the request a `user` wake recorded
+ * under the `interrupt` policy.
  */
-async function stopping(shape: "prepared" | "bare"): Promise<Stopping> {
+async function stopping(
+  shape: "prepared" | "bare",
+  beforeRequest?: (turnId: string) => Promise<void>,
+): Promise<Stopping> {
   const prep = await turnPreparation(observer);
   // The fixture names every org profile alike; the file's one database holds many.
   await db
@@ -107,6 +112,7 @@ async function stopping(shape: "prepared" | "bare"): Promise<Stopping> {
     "question 2",
   );
   if (shape === "prepared") expectOk(await prepareTurn(prep.deps, { turnId, generation: 0 }));
+  await beforeRequest?.(turnId);
   const deferred = await pendingUserRow(db, conversationId, sessionId, "stop");
   const routed = await routeWake(
     {
@@ -133,19 +139,18 @@ async function stopping(shape: "prepared" | "bare"): Promise<Stopping> {
   };
 }
 
-function interruptDeps(runInTx: Transactor, turn: Stopping): InterruptTurnDeps {
+function interruptDeps(runInTx: Transactor): InterruptTurnDeps {
   return {
     runInTx,
     agentStore,
     transportStore: new DrizzleTransportStore(),
-    attachmentReader: turn.prep.deps.attachmentReader,
     owedEvents: owedEventStore,
     relay: { wake: async () => undefined },
   };
 }
 
 /** `interruptTurn` as `createTurnActivities` binds it, over a transactor an outage can refuse. */
-function activity(turn: Stopping) {
+function activity() {
   const refusing: Transactor = (cb) => {
     if (outage.remaining > 0) {
       outage.remaining--;
@@ -155,12 +160,9 @@ function activity(turn: Stopping) {
     }
     return observer(cb);
   };
-  return resultActivity(
-    (args: InterruptTurnArgs) => interruptTurn(interruptDeps(refusing, turn), args),
-    {
-      conversation_not_found: "outcome",
-    },
-  );
+  return resultActivity((args: InterruptTurnArgs) => interruptTurn(interruptDeps(refusing), args), {
+    conversation_not_found: "outcome",
+  });
 }
 
 /**
@@ -281,7 +283,7 @@ describe("interruptTurn's attempts", () => {
     "fails each attempt through a database outage past five attempts, and the next commits $arm once",
     async ({ arm, shape }) => {
       const turn = await stopping(shape);
-      const attempt = activity(turn);
+      const attempt = activity();
       outage.remaining = 6;
 
       const ends: unknown[] = [];
@@ -308,7 +310,7 @@ describe("interruptTurn's attempts", () => {
     "ends each attempt at lock_timeout while another session holds the conversation row, then commits $arm",
     async ({ arm, shape }) => {
       const turn = await stopping(shape);
-      const attempt = activity(turn);
+      const attempt = activity();
       let release = () => {};
       const released = new Promise<void>((resolve) => {
         release = resolve;
@@ -350,8 +352,8 @@ describe("interruptTurn's attempts", () => {
       const turn = await stopping(shape);
 
       const { won, lost, seen } = await race(
-        (runInTx) => interruptTurn(interruptDeps(runInTx, turn), turn.args),
-        (runInTx) => interruptTurn(interruptDeps(runInTx, turn), turn.args),
+        (runInTx) => interruptTurn(interruptDeps(runInTx), turn.args),
+        (runInTx) => interruptTurn(interruptDeps(runInTx), turn.args),
       );
 
       expect(expectOk(won)).toEqual({ kind: arm });
@@ -362,10 +364,24 @@ describe("interruptTurn's attempts", () => {
   );
 });
 
-/** Claim the prepared turn's first iteration, as `llmIteration`'s first attempt does. */
-async function claimFirst(turn: Stopping): Promise<void> {
+/** A drained reply as `llmIteration` stores it: text, `end_turn`. */
+const DRAINED_REPLY: Extract<TurnIterationOutcomeValue, { kind: "drained" }> = {
+  kind: "drained",
+  content: [{ type: "text", text: "The whole answer." }],
+  stopReason: "end_turn",
+  model: "model-1",
+  usage: { inputTokens: 10, outputTokens: 5 },
+  repaired: null,
+  emitted: { text: "The whole answer.", toolUseIds: [] },
+  head: { length: 3, digest: "a".repeat(64) },
+  verdict: { kind: "ok" },
+  syntheticMessages: [],
+};
+
+/** Claim the prepared turn's first iteration, as `llmIteration`'s first attempt does before the request. */
+async function claimFirst(turnId: string): Promise<void> {
   const claimed = await observer((tx) =>
-    agentStore.claimIteration(tx, { turnId: turn.turnId, iteration: 1, lease: 1 }),
+    agentStore.claimIteration(tx, { turnId, iteration: 1, lease: 1 }),
   );
   assertKind(claimed, "claimed");
 }
@@ -423,13 +439,42 @@ async function firstIteration(turn: Stopping) {
   );
 }
 
+/**
+ * The agent store with the exit held once it has locked the conversation:
+ * its snapshot taken and the turn not yet locked.
+ */
+function heldAfterSnapshot() {
+  let reached = () => {};
+  const atSnapshot = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  let resume = () => {};
+  const resumed = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const store = new Proxy(agentStore, {
+    get(target, property) {
+      if (property === "lockConversationForTurn") {
+        return async (...args: Parameters<DrizzleAgentStore["lockConversationForTurn"]>) => {
+          const locked = await target.lockConversationForTurn(...args);
+          reached();
+          await resumed;
+          return locked;
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { store, atSnapshot, resume };
+}
+
 describe("the exit racing the turn's late writes", () => {
   it("the exit first: a fragment write waiting on its lock reads the turn interrupted through 40001", async () => {
-    const turn = await stopping("prepared");
-    await claimFirst(turn);
+    const turn = await stopping("prepared", claimFirst);
 
     const { won, lost, seen } = await race(
-      (runInTx) => interruptTurn(interruptDeps(runInTx, turn), turn.args),
+      (runInTx) => interruptTurn(interruptDeps(runInTx), turn.args),
       (runInTx) => storeFragment(runInTx, turn),
     );
 
@@ -444,12 +489,11 @@ describe("the exit racing the turn's late writes", () => {
   });
 
   it("a stored fragment first: the exit waiting on its lock keeps the fragment, through 40001", async () => {
-    const turn = await stopping("prepared");
-    await claimFirst(turn);
+    const turn = await stopping("prepared", claimFirst);
 
     const { won, lost, seen } = await race(
       (runInTx) => storeFragment(runInTx, turn),
-      (runInTx) => interruptTurn(interruptDeps(runInTx, turn), turn.args),
+      (runInTx) => interruptTurn(interruptDeps(runInTx), turn.args),
     );
 
     assertKind(won, "transitioned");
@@ -469,8 +513,7 @@ describe("the exit racing the turn's late writes", () => {
   });
 
   it("Fail first: a fragment write waiting on its lock reads the turn failed through 40001", async () => {
-    const turn = await stopping("prepared");
-    await claimFirst(turn);
+    const turn = await stopping("prepared", claimFirst);
 
     const { won, lost, seen } = await race(
       (runInTx) => fail(runInTx, turn),
@@ -484,8 +527,7 @@ describe("the exit racing the turn's late writes", () => {
   });
 
   it("a stored fragment first: Fail waiting on its lock closes the fragment's iteration failed, through 40001", async () => {
-    const turn = await stopping("prepared");
-    await claimFirst(turn);
+    const turn = await stopping("prepared", claimFirst);
 
     const { won, lost, seen } = await race(
       (runInTx) => storeFragment(runInTx, turn),
@@ -499,12 +541,103 @@ describe("the exit racing the turn's late writes", () => {
     expect(await turnRow(turn.turnId)).toMatchObject({ status: "failed", failureKind: "internal" });
   });
 
+  it("a late claim between the exit's snapshot and its turn lock is refused, so no open iteration outlives the exit", async () => {
+    const turn = await stopping("prepared");
+    const held = heldAfterSnapshot();
+    const exit = interruptTurn({ ...interruptDeps(observer), agentStore: held.store }, turn.args);
+    await held.atSnapshot;
+
+    const claimed = await observer((tx) =>
+      agentStore.claimIteration(tx, { turnId: turn.turnId, iteration: 1, lease: 1 }),
+    );
+    held.resume();
+
+    expect(expectOk(await exit)).toEqual({ kind: "interrupted" });
+    expect(await observer((tx) => agentStore.getTurnIteration(tx, turn.turnId, 1))).toBeUndefined();
+    expect(claimed).toEqual({ kind: "interrupt_requested" });
+    await expectStoppedOnce(turn, "interrupted");
+  });
+
+  it("the exit first: a claim waiting on its lock reads the turn interrupted through 40001", async () => {
+    const turn = await stopping("prepared");
+
+    const { won, lost, seen } = await race(
+      (runInTx) => interruptTurn(interruptDeps(runInTx), turn.args),
+      (runInTx) =>
+        runInTx((tx) =>
+          agentStore.claimIteration(tx, { turnId: turn.turnId, iteration: 1, lease: 1 }),
+        ),
+    );
+
+    expect(expectOk(won)).toEqual({ kind: "interrupted" });
+    expect(lost).toEqual({ kind: "turn_stale", status: "interrupted" });
+    expect(seen).toEqual({ attempts: 2, serializationFailures: 1 });
+    expect(await observer((tx) => agentStore.getTurnIteration(tx, turn.turnId, 1))).toBeUndefined();
+    await expectStoppedOnce(turn, "interrupted");
+  });
+
+  it.each([
+    { name: "a final reply", verdict: { status: "completed" } },
+    { name: "a degrade", verdict: { status: "degraded", reason: "stuck_loop" } },
+  ] as const)(
+    "$name an earlier attempt stores after the request is refused; its text is kept as the fragment, and the exit keeps it",
+    async ({ verdict }) => {
+      const turn = await stopping("prepared", claimFirst);
+      // The workflow's re-run reads the row open and takes the interrupt.
+      expect((await firstIteration(turn)).status).toBe("open");
+
+      const stored = await observer((tx) =>
+        agentStore.recordIterationOutcome(tx, {
+          turnId: turn.turnId,
+          iteration: 1,
+          lease: 1,
+          verdict: { ...verdict, outcome: DRAINED_REPLY },
+        }),
+      );
+
+      expect(stored).toEqual({ kind: "interrupt_requested" });
+      // `llmIteration` keeps what the attempt streamed, as at a fence that reads the request.
+      const fragment: PartialOutcome = {
+        kind: "partial",
+        emitted: { text: DRAINED_REPLY.emitted.text, toolUseIds: [] },
+      };
+      assertKind(
+        await observer((tx) =>
+          agentStore.recordInterruptedFragment(tx, {
+            turnId: turn.turnId,
+            iteration: 1,
+            lease: 1,
+            fragment,
+          }),
+        ),
+        "transitioned",
+      );
+      expect(expectOk(await interruptTurn(interruptDeps(observer), turn.args))).toEqual({
+        kind: "interrupted",
+      });
+      expect(await firstIteration(turn)).toMatchObject({
+        status: "interrupted",
+        outcome: fragment,
+      });
+      const [, closing, ...more] = await turnMessages(turn);
+      expect(more).toEqual([]);
+      expect(closing?.content).toEqual([
+        { type: "text", text: DRAINED_REPLY.emitted.text },
+        INTERRUPT_NOTICE_BLOCK,
+      ]);
+      expect(await turnRow(turn.turnId)).toMatchObject({
+        status: "interrupted",
+        replyMessageId: closing?.id,
+      });
+    },
+  );
+
   it("the release first: a late user row reads the turn released through 40001 and writes nothing", async () => {
     const turn = await stopping("bare");
     const inboundId = expectDefined((await turnRow(turn.turnId)).inboundIds[0], "the turn's row");
 
     const { won, lost, seen } = await race(
-      (runInTx) => interruptTurn(interruptDeps(runInTx, turn), turn.args),
+      (runInTx) => interruptTurn(interruptDeps(runInTx), turn.args),
       (runInTx) => writeUserRow(runInTx, turn, inboundId),
     );
 
@@ -520,7 +653,7 @@ describe("the exit racing the turn's late writes", () => {
 
     const { won, lost, seen } = await race(
       (runInTx) => writeUserRow(runInTx, turn, inboundId),
-      (runInTx) => interruptTurn(interruptDeps(runInTx, turn), turn.args),
+      (runInTx) => interruptTurn(interruptDeps(runInTx), turn.args),
     );
 
     const { userMessageId } = expectOk(won);

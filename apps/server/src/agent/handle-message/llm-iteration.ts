@@ -193,6 +193,7 @@ async function runIteration(
     .with({ kind: "claimed" }, () => runClaimed(deps, args, loaded, tools))
     .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
     .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
+    .with({ kind: "interrupt_requested" }, async () => ok({ kind: "interrupted" }))
     .with({ kind: "out_of_order" }, ({ previous }) => {
       throw new Error(`llmIteration: iteration ${iteration} claimed after a ${previous} one`);
     })
@@ -328,8 +329,14 @@ async function streamClaimed(
   if (stream.isErr()) return settledOrStale(deps, args, tools);
   const push = async (event: StreamEvent): Promise<void> => {
     signal.throwIfAborted();
-    if (event.type === "text_delta") streamed.emitted.text += event.text;
-    else if (event.type === "tool_start") streamed.emitted.toolUseIds.push(event.id);
+    match(event)
+      .with({ type: "text_delta" }, ({ text }) => {
+        streamed.emitted.text += text;
+      })
+      .with({ type: "tool_start" }, ({ id }) => {
+        streamed.emitted.toolUseIds.push(id);
+      })
+      .otherwise(() => undefined);
     // A push that fails is recorded on its handle, which then gets final delivery.
     await stream.value.push(event);
   };
@@ -371,32 +378,36 @@ async function streamClaimed(
       verdict: decided.verdict,
     }),
   );
-  return match(written)
-    .returnType<Promise<IterationOutcome>>()
-    .with({ kind: "transitioned" }, async () => {
-      // The notice goes before the seal, so a notice that never lands leaves
-      // the iteration unsealed. A cancellation stops both, and the retry
-      // returns the stored verdict without them.
-      if (decided.notice !== null) {
+  return (
+    match(written)
+      .returnType<Promise<IterationOutcome>>()
+      .with({ kind: "transitioned" }, async () => {
+        // The notice goes before the seal, so a notice that never lands leaves
+        // the iteration unsealed. A cancellation stops both, and the retry
+        // returns the stored verdict without them.
+        if (decided.notice !== null) {
+          signal.throwIfAborted();
+          const append = await deps.deliveryRouter.prepareAppend(ctx);
+          signal.throwIfAborted();
+          if (append.isOk()) await append.value.push({ type: "text_delta", text: decided.notice });
+          turnLogger.warn(
+            { event: "agent.truncated", maxTokens: inputs.limits.maxOutputTokens },
+            "agent loop reply truncated at the output cap",
+          );
+        }
         signal.throwIfAborted();
-        const append = await deps.deliveryRouter.prepareAppend(ctx);
-        signal.throwIfAborted();
-        if (append.isOk()) await append.value.push({ type: "text_delta", text: decided.notice });
-        turnLogger.warn(
-          { event: "agent.truncated", maxTokens: inputs.limits.maxOutputTokens },
-          "agent loop reply truncated at the output cap",
-        );
-      }
-      signal.throwIfAborted();
-      await stream.value.seal();
-      return ok(decided.result);
-    })
-    .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
-    .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
-    .with({ kind: "not_found" }, () => {
-      throw new Error(`llmIteration: iteration ${iteration} of turn ${turnId} has no row`);
-    })
-    .exhaustive();
+        await stream.value.seal();
+        return ok(decided.result);
+      })
+      .with({ kind: "stale" }, () => settledOrStale(deps, args, tools))
+      .with({ kind: "turn_stale" }, async () => ok({ kind: "turn_failed" }))
+      // A request that committed after the last fence: the response's text is the fragment.
+      .with({ kind: "interrupt_requested" }, () => interruptedAtFence(deps, args, tools, streamed))
+      .with({ kind: "not_found" }, () => {
+        throw new Error(`llmIteration: iteration ${iteration} of turn ${turnId} has no row`);
+      })
+      .exhaustive()
+  );
 }
 
 /**

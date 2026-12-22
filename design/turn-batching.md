@@ -88,6 +88,7 @@ stateDiagram-v2
     open --> open: defer
     open --> completed: complete
     open --> failed: fail
+    open --> interrupted: (slice 6) interrupt after the user row
   }
   state "settlement wake" as W {
     [*] --> none: admit
@@ -98,7 +99,7 @@ stateDiagram-v2
   }
 ```
 
-`answered`, `legacy`, `exempt`, `completed`, `failed` and `consumed` are terminal; a terminal turn's `settlement_wake` is `none` or moves once, `owed` → `consumed`; from slice 6 it may pass through `redriven` on the way. Slice 6 adds `paused` ([Rollout](#rollout)) and `interrupted` ([Interrupt](#interrupt-slice-6-confirmed)).
+`answered`, `legacy`, `exempt`, `completed`, `interrupted`, `failed` and `consumed` are terminal; a terminal turn's `settlement_wake` is `none` or moves once, `owed` → `consumed`; from slice 6 it may pass through `redriven` on the way. Slice 6 adds `paused` ([Rollout](#rollout)) and `interrupted` ([Interrupt](#interrupt-slice-6-confirmed)); the turn's full table, the pause and the interrupt included, is [turn-workflow.md → Turn](turn-workflow.md#turn).
 
 | Transition | By | Guard | Writes, in one transaction |
 |-|-|-|-|

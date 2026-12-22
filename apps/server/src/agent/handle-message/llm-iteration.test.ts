@@ -1426,6 +1426,57 @@ describe("llmIteration under an interrupt", () => {
     expect(await tx((trx) => store.getTurnIteration(trx, turnId, 1))).toBeUndefined();
   });
 
+  it("returns interrupted for a request its read missed and its claim finds, with no row and no provider call", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const claim = store.claimIteration.bind(store);
+    vi.spyOn(store, "claimIteration").mockImplementationOnce(async (trx, args) => {
+      await trx.execute(
+        sql`UPDATE turns SET batch_source = 'user', interrupt_wake_id = ${`inbound-ready-${turnId}`} WHERE id = ${turnId}`,
+      );
+      return claim(trx, args);
+    });
+    const { provider, chatStream } = scripted(says("hi"));
+
+    const result = await run(
+      { ...deps(prep, provider, streams().router), agentStore: store },
+      turnId,
+      1,
+      11,
+    );
+
+    expect(expectOk(result)).toEqual({ kind: "interrupted" });
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(await tx((trx) => store.getTurnIteration(trx, turnId, 1))).toBeUndefined();
+  });
+
+  it("keeps a drained response's text as the fragment and returns interrupted when the request commits before its outcome", async () => {
+    const prep = await turnPreparation(tx);
+    const { turnId } = await preparedTurn(db, tx, prep, "question");
+    const record = store.recordIterationOutcome.bind(store);
+    vi.spyOn(store, "recordIterationOutcome").mockImplementationOnce(async (trx, args) => {
+      await trx.execute(
+        sql`UPDATE turns SET batch_source = 'user', interrupt_wake_id = ${`inbound-ready-${turnId}`} WHERE id = ${turnId}`,
+      );
+      return record(trx, args);
+    });
+    const s = streams();
+
+    const result = await run(
+      { ...deps(prep, scripted(says("hi")).provider, s.router), agentStore: store },
+      turnId,
+      1,
+      11,
+    );
+
+    expect(expectOk(result)).toEqual({ kind: "interrupted" });
+    expect(await iterationRow(turnId, 1)).toMatchObject({
+      status: "interrupted",
+      lease: 11,
+      outcome: { kind: "partial", emitted: { text: "hi", toolUseIds: [] } },
+    });
+  });
+
   it("keeps interruptTurn's empty fragment when cancelled after the turn was interrupted", async () => {
     const prep = await turnPreparation(tx);
     const { turnId } = await preparedTurn(db, tx, prep, "question");

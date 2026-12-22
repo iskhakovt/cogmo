@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, type SQL, sql } from "drizzle-orm";
 import * as R from "remeda";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import {
@@ -97,11 +97,16 @@ export type PauseTurnTransition =
 
 /**
  * Resume: `paused` at generation g → `open`. `resumed` with the turn open at
- * g, by this write or by an earlier attempt of it; `stale` with the turn as
- * found otherwise; `not_found` when no turn has the id.
+ * g, by this write or by an earlier attempt of it; `interrupt_requested`
+ * with the turn paused at g carrying an interrupt request, written nothing;
+ * `stale` with the turn as found otherwise; `not_found` when no turn has the
+ * id.
  */
 export type ResumeTurnTransition =
-  { kind: "resumed"; turn: Turn } | { kind: "stale"; turn: Turn } | { kind: "not_found" };
+  | { kind: "resumed"; turn: Turn }
+  | { kind: "interrupt_requested"; turn: Turn }
+  | { kind: "stale"; turn: Turn }
+  | { kind: "not_found" };
 
 /** Pause's arguments: the reason and the generation the pause makes, 1 for the first. */
 export interface TurnPause {
@@ -293,9 +298,10 @@ export interface TurnStore {
   ): Promise<PauseTurnTransition>;
 
   /**
-   * Resume: `paused` → `open`, `WHERE status = 'paused' AND pauses = generation`,
-   * clearing the reason and setting `resumed_at`. A turn already `open` at
-   * the generation is this resume, applied before.
+   * Resume: `paused` → `open`, `WHERE status = 'paused' AND pauses = generation
+   * AND interrupt_wake_id IS NULL`, clearing the reason and setting
+   * `resumed_at`. A turn already `open` at the generation is this resume,
+   * applied before; one paused at it with a request is `interrupt_requested`.
    */
   resumeTurn(
     tx: Transaction,
@@ -683,16 +689,29 @@ export class DrizzleTurnStore implements TurnStore {
   ): Promise<ResumeTurnTransition> {
     const found = await this.#lockedTurn(tx, locked, turnId);
     if (found === undefined) return { kind: "not_found" };
-    // A turn already open at the generation is this resume, applied before.
-    const replayed = match(found)
+    // A turn already open at the generation is this resume, applied before; a
+    // request, which routing writes behind the same conversation write, keeps
+    // the turn paused for the stop.
+    const decided = match(found)
       .returnType<ResumeTurnTransition | null>()
       .with({ status: "open", pauses: generation }, (turn) => ({ kind: "resumed", turn }))
+      .with({ status: "paused", pauses: generation, interruptWakeId: P.string }, (turn) => ({
+        kind: "interrupt_requested",
+        turn,
+      }))
       .otherwise(() => null);
-    if (replayed !== null) return replayed;
+    if (decided !== null) return decided;
     const [row] = await tx
       .update(turns)
       .set({ status: "open", pauseReason: null, resumedAt: sql`now()` })
-      .where(and(eq(turns.id, turnId), eq(turns.status, "paused"), eq(turns.pauses, generation)))
+      .where(
+        and(
+          eq(turns.id, turnId),
+          eq(turns.status, "paused"),
+          eq(turns.pauses, generation),
+          isNull(turns.interruptWakeId),
+        ),
+      )
       .returning();
     return row === undefined
       ? { kind: "stale", turn: found }

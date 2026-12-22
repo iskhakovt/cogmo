@@ -19,7 +19,6 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
 import * as schema from "../db/schemas.js";
 import { type Transactor, transactor } from "../db/transactor.js";
 import type { TurnBusyPolicy } from "../env.js";
@@ -35,7 +34,6 @@ import { fileDatabaseUrl, fileDefaultUserId } from "../test/integration-file.js"
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
-import type { AttachmentReader } from "./attachments/attachment-reader.js";
 import { interruptTurn } from "./handle-message/interrupt-turn.js";
 import type {
   ConversationNotFound,
@@ -669,7 +667,6 @@ describe("route-wake", () => {
           runInTx,
           agentStore,
           transportStore: new DrizzleTransportStore(),
-          attachmentReader: mock<AttachmentReader>(),
           owedEvents: owedEventStore,
           relay: { wake: async () => undefined },
         },

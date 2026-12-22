@@ -372,11 +372,15 @@ export interface ResumeTurnArgs {
 
 /**
  * Resume's outcome. `resumed`: the turn is open at `generation`, by this
- * call or an earlier attempt of it. `stale`: the guard didn't hold; the
- * turn's status and generation as found.
+ * call or an earlier attempt of it. `interrupt_requested`: the turn is
+ * paused at `generation` and carries an interrupt request, so it stays
+ * paused for the stop. `stale`: the guard didn't hold; the turn's status and
+ * generation as found.
  */
 export type ResumeTurnVerdict =
-  { kind: "resumed" } | { kind: "stale"; status: TurnStatusValue; generation: number };
+  | { kind: "resumed" }
+  | { kind: "interrupt_requested" }
+  | { kind: "stale"; status: TurnStatusValue; generation: number };
 
 export interface FailTurnAndArmArgs {
   conversationId: string;

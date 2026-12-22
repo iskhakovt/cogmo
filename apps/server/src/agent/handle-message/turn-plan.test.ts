@@ -92,6 +92,13 @@ describe("failKindOf", () => {
     expect(failKindOf(activityFailure(bug))).toBe("internal");
   });
 
+  it("reads a local activity's own failure out of attempts: a timeout timed_out, else internal", () => {
+    const timeout = new TimeoutFailure("timed out", undefined, TimeoutType.START_TO_CLOSE);
+    expect(failKindOf(timeout)).toBe("timed_out");
+    const bug = ApplicationFailure.create({ type: "Error", message: "flags", nonRetryable: true });
+    expect(failKindOf(bug)).toBe("internal");
+  });
+
   it("rethrows a cancellation and an error that isn't an activity's failure", () => {
     const cancelled = activityFailure(new CancelledFailure("cancelled"));
     expect(() => failKindOf(cancelled)).toThrow(cancelled);

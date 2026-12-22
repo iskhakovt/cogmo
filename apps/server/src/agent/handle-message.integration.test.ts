@@ -114,7 +114,9 @@ interface Failing {
  * `endAfterMs` (null: never) has passed and it returns `final`; on the cancel
  * it acknowledges after `ackMs`, keeping its fragment (a `fragment` call)
  * and throwing the cancellation, or returns `value` when that is set, as an
- * outcome that committed first.
+ * outcome that committed first. `commit_then_cancel`: heartbeats until its
+ * cancel, then stores `verdict` and throws the cancellation, as an attempt
+ * whose outcome committed before its check of the signal.
  */
 type LlmStep =
   | LlmIterationVerdict
@@ -127,7 +129,8 @@ type LlmStep =
       ackMs: number;
       value: LlmIterationVerdict | null;
       endAfterMs: number | null;
-    };
+    }
+  | { kind: "commit_then_cancel"; verdict: LlmIterationVerdict };
 
 /** How a stream close ends: it closes, `throws` on every attempt, or `blocks` past a cancel. */
 type StreamClose = "closes" | "throws" | "blocks";
@@ -171,6 +174,10 @@ interface Script {
   requestOn: { activity: FakeActivity; signal: boolean } | null;
   /** The request reads recorded from the turn's continued run on, never in its first run. */
   requestInContinuedRun: boolean;
+  /** `loadTurnFlags` fails out of attempts once a `toolCall` has started. */
+  flagsBreakOnToolCall: boolean;
+  /** `resolveReplyTargets` fails out of attempts. */
+  targetsThrow: boolean;
   /** Fail's attempts that throw before one commits. */
   failThrows: number;
   fail: FailTurnVerdict | "conversation_not_found";
@@ -228,6 +235,8 @@ const inFlight = new Map<string, { now: number; max: number }>();
 const requests = new Set<string>();
 /** The conversations whose `loadTurnFlags` fails out of attempts. */
 const brokenFlags = new Set<string>();
+/** The verdict an iteration's row stores, by `<conversationId>:<iteration>`, which a later call returns. */
+const storedIterations = new Map<string, LlmIterationVerdict>();
 /** The first run id each conversation's turn workflow ran under. */
 const firstRuns = new Map<string, string>();
 
@@ -256,6 +265,8 @@ function script(overrides: Partial<Script>): Script {
     stopDelayMs: 0,
     requestOn: null,
     requestInContinuedRun: false,
+    flagsBreakOnToolCall: false,
+    targetsThrow: false,
     failThrows: 0,
     fail: { kind: "failed", turnId: randomUUID() },
     failByKind: {},
@@ -385,6 +396,11 @@ const fakeLlmIteration = resultActivity(
     iteration: number;
   }): Promise<Result<LlmIterationVerdict, { kind: ProviderFailureKind } | { kind: "stale" }>> => {
     const s = record("llmIteration", args);
+    // As `llmIteration` reads the rows: a stored verdict, then a request, before any claim.
+    const conversationId = conversationOf(args);
+    const stored = storedIterations.get(`${conversationId}:${args.iteration}`);
+    if (stored !== undefined) return ok(stored);
+    if (requests.has(conversationId)) return ok({ kind: "interrupted" });
     await routeScriptedRequest("llmIteration", args);
     const step: LlmStep = s.iterations[args.iteration - 1] ?? { kind: "continue" };
     if ("fail" in step) {
@@ -401,6 +417,11 @@ const fakeLlmIteration = resultActivity(
         return ok({ kind: "final" });
       })
       .with({ kind: "stream" }, (stream) => streamStep(args, stream))
+      .with({ kind: "commit_then_cancel" }, async ({ verdict }) => {
+        const cancelled = await untilCancelled().catch((reason: unknown) => reason);
+        storedIterations.set(`${conversationId}:${args.iteration}`, verdict);
+        throw cancelled;
+      })
       .otherwise(async (verdict) => ok(verdict));
   },
   { ...PROVIDER_DISPOSITIONS, stale: "outcome" },
@@ -477,6 +498,7 @@ const activities: TurnActivities = {
     const s = record("toolCall", args);
     await routeScriptedRequest("toolCall", args);
     const conversationId = conversationOf(args);
+    if (s.flagsBreakOnToolCall) brokenFlags.add(conversationId);
     const flight = inFlight.get(conversationId) ?? { now: 0, max: 0 };
     inFlight.set(conversationId, flight);
     flight.now += 1;
@@ -512,7 +534,8 @@ const activities: TurnActivities = {
       .exhaustive();
   },
   resolveReplyTargets: async (args) => {
-    record("resolveReplyTargets", args);
+    const s = record("resolveReplyTargets", args);
+    if (s.targetsThrow) throw ApplicationFailure.nonRetryable(`targets: ${MARKER}`, "Error");
     return { targets: [{ sessionId: randomUUID(), parts: ["text"], batch: false }] };
   },
   persistTurn: async (args) => {
@@ -572,10 +595,15 @@ const activities: TurnActivities = {
   },
   resumeTurn: async (args) => {
     const s = record("resumeTurn", args);
+    await routeScriptedRequest("resumeTurn", args);
     await sleep(s.resumeDelayMs);
     const state = turnState(args.conversationId);
     if (s.staleAt?.activity === "resumeTurn") {
       return { kind: "stale", status: s.staleAt.status, generation: state.generation };
+    }
+    // As the store's guard: a paused turn carrying a request stays paused.
+    if (state.status === "paused" && requests.has(args.conversationId)) {
+      return { kind: "interrupt_requested" };
     }
     if (state.status === "paused" && state.generation === args.generation) state.status = "open";
     return state.status === "open" && state.generation === args.generation
@@ -2160,6 +2188,13 @@ async function interrupt(started: Started): Promise<void> {
   await started.handle.signal(turnInterruptSignal);
 }
 
+/** How a started run ended, or null, the run terminated, when it has not ended within `ms`. */
+async function endedWithin(started: Started, ms: number) {
+  const ended = await Promise.race([started.ended, sleep(ms).then(() => null)]);
+  if (ended === null) await started.handle.terminate("the run did not end in time");
+  return ended;
+}
+
 /** A `stream` step acknowledging its cancel after `ackMs`, keeping its fragment. */
 function streaming(ackMs: number): LlmStep {
   return { kind: "stream", ackMs, value: null, endAfterMs: null };
@@ -2248,18 +2283,19 @@ describe("turnWorkflow: the interrupt", () => {
       stop: "interrupted",
     });
     const ran = { calls: started.calls() };
-    // The watcher's read, the acknowledged cancel's fragment, then decide and
-    // the stop: under WAIT_CANCELLATION_COMPLETED nothing runs before the
-    // attempt ends.
+    // The watcher's read, the acknowledged cancel's fragment, the iteration
+    // read again, which returns `interrupted`, then decide and the stop: under
+    // WAIT_CANCELLATION_COMPLETED nothing runs before the attempt ends.
     expect(namesFrom(ran, "llmIteration")).toEqual([
       "llmIteration",
       "loadTurnFlags",
       "fragment",
+      "llmIteration",
       "loadTurnFlags",
       "finishStream",
       "interruptTurn",
     ]);
-    expect(callsOf(ran, "llmIteration")).toHaveLength(1);
+    expect(generations(ran, "llmIteration")).toEqual([0, 0]);
     expect(callsOf(ran, "finishStream").map((c) => c.args.ending)).toEqual(["stopped"]);
     expect(callsOf(ran, "interruptTurn").map((c) => c.args.generation)).toEqual([0]);
     expect(await started.handle.query(turnStateQuery)).toEqual({
@@ -2293,6 +2329,59 @@ describe("turnWorkflow: the interrupt", () => {
     expect(callsOf(ran, "finishStream").map((c) => c.args.ending)).toEqual([
       status === "interrupted" ? "stopped" : "complete",
     ]);
+  });
+
+  it.each<[string, LlmIterationVerdict, string[]]>([
+    ["final", { kind: "final" }, []],
+    ["truncated", { kind: "truncated" }, []],
+    ["degrade", { kind: "degrade", reason: "refusal" }, ["degradedReply"]],
+  ])(
+    "completes a turn whose %s outcome committed before the cancel the interrupt sent",
+    async (_, verdict, closing) => {
+      const started = await startScripted(
+        script({ iterations: [{ kind: "commit_then_cancel", verdict }] }),
+        "turnWorkflow",
+      );
+      await until(() => ranSoFar(started.conversationId, "llmIteration") > 0, 15_000);
+      await interrupt(started);
+      const { result } = await started.ended;
+      expect(result).toMatchObject({ status: "completed" });
+      const ran = { calls: started.calls() };
+      // The watcher's read and the cancel, then the iteration read once more at
+      // its generation, which returns the stored verdict: the turn ends on it.
+      expect(namesFrom(ran, "llmIteration").slice(0, 3)).toEqual([
+        "llmIteration",
+        "loadTurnFlags",
+        "llmIteration",
+      ]);
+      expect(generations(ran, "llmIteration")).toEqual([0, 0]);
+      expect(names(ran)).not.toContain("interruptTurn");
+      expect(names(ran)).not.toContain("failTurnAndArm");
+      expect(names(ran).filter((name) => name === "degradedReply")).toEqual(closing);
+      expect(callsOf(ran, "finishStream").map((c) => c.args.ending)).toEqual(["complete"]);
+      expect((await scheduledIn(started.workflowId)).cancels).toBe(1);
+    },
+  );
+
+  it("stops a turn whose tools outcome committed before the cancel at the first group's decide: no call runs", async () => {
+    const started = await startScripted(
+      script({ iterations: [{ kind: "commit_then_cancel", verdict: tools([0, true, "safe"]) }] }),
+      "turnWorkflow",
+    );
+    await until(() => ranSoFar(started.conversationId, "llmIteration") > 0, 15_000);
+    await interrupt(started);
+    const ended = await endedWithin(started, 20_000);
+    expect(ended?.result).toMatchObject({ status: "interrupted", stop: "interrupted" });
+    const ran = { calls: started.calls() };
+    expect(namesFrom(ran, "llmIteration")).toEqual([
+      "llmIteration",
+      "loadTurnFlags",
+      "llmIteration",
+      "loadTurnFlags",
+      "finishStream",
+      "interruptTurn",
+    ]);
+    expect(names(ran)).not.toContain("toolCall");
   });
 
   it("takes a request committed while llmIteration returned tools before the first group: no call runs", async () => {
@@ -2414,6 +2503,50 @@ describe("turnWorkflow: the interrupt", () => {
     expect(generations(ran, "interruptTurn")).toEqual([1]);
   });
 
+  it("takes the interrupt when resumeTurn finds a request committed after the decision, answering resume_now superseded", async () => {
+    const started = await startScripted(
+      script({
+        prepare: { fail: "auth", pauses: 1 },
+        stop: { kind: "released" },
+        requestOn: { activity: "resumeTurn", signal: false },
+      }),
+      "turnControlTestWorkflow",
+    );
+    await untilPhase(started, "paused");
+    const resumed = control(started, resumeNow(1), randomUUID());
+    const ended = await endedWithin(started, 20_000);
+    expect(await resumed).toEqual(answered({ kind: "superseded", by: "interrupt" }));
+    expect(ended?.result).toEqual({
+      status: "interrupted",
+      turnId: expect.any(String),
+      stop: "released",
+    });
+    const ran = { calls: started.calls() };
+    expect(namesFrom(ran, "resumeTurn")).toEqual(["resumeTurn", "finishStream", "interruptTurn"]);
+    expect(generations(ran, "prepareTurn")).toEqual([0]);
+    expect(generations(ran, "interruptTurn")).toEqual([1]);
+  });
+
+  it("takes the interrupt when the timer's resumeTurn finds a request committed after the decision", async () => {
+    const started = await startScripted(
+      script({
+        prepare: { fail: "auth", pauses: 1 },
+        stop: { kind: "released" },
+        requestOn: { activity: "resumeTurn", signal: false },
+      }),
+      "turnPauseTestWorkflow",
+    );
+    const ended = await endedWithin(started, 20_000);
+    expect(ended?.result).toEqual({
+      status: "interrupted",
+      turnId: expect.any(String),
+      stop: "released",
+    });
+    const ran = { calls: started.calls() };
+    expect(namesFrom(ran, "resumeTurn")).toEqual(["resumeTurn", "finishStream", "interruptTurn"]);
+    expect(generations(ran, "prepareTurn")).toEqual([0]);
+  });
+
   it("takes an abandon over an interrupt at one paused decision: Fail with operator, no stop", async () => {
     const started = await startScripted(
       script({ iterations: [{ fail: "auth" }], pauseNoticeDelayMs: 1_500 }),
@@ -2504,8 +2637,51 @@ describe("turnWorkflow: the interrupt", () => {
     expect((await started.ended).result).toMatchObject({ status: "interrupted" });
     const ran = { calls: started.calls() };
     expect(callsOf(ran, "fragment")).toHaveLength(1);
-    expect(callsOf(ran, "llmIteration")).toHaveLength(1);
+    // The cancelled attempt, then its read once more.
+    expect(callsOf(ran, "llmIteration")).toHaveLength(2);
     expect((await scheduledIn(started.workflowId)).cancels).toBe(1);
+  });
+
+  it("fails the turn internal through its own exit when the read before a tool group runs out of attempts", async () => {
+    const started = await startScripted(
+      script({
+        iterations: [tools([0, false, "safe"], [1, false, "safe"]), { kind: "final" }],
+        flagsBreakOnToolCall: true,
+      }),
+      "turnWorkflow",
+    );
+    const ended = await endedWithin(started, 20_000);
+    brokenFlags.delete(started.conversationId);
+    expect(ended?.failure ?? null).toBeNull();
+    expect(ended?.result).toEqual({ status: "failed", kind: "internal" });
+    const ran = { calls: started.calls() };
+    expect(callsOf(ran, "toolCall").map((c) => c.args.position)).toEqual([0]);
+    expect(namesFrom(ran, "toolCall").slice(1, 4)).toEqual([
+      "loadTurnFlags",
+      "finishStream",
+      "failTurnAndArm",
+    ]);
+    const turnRun = expectDefined(callsOf(ran, "admitTurn")[0], "admission").runId;
+    expect(callsOf(ran, "failTurnAndArm").map((c) => [c.args.kind, c.runId])).toEqual([
+      ["internal", turnRun],
+    ]);
+    expect(callsOf(ran, "finishStream").map((c) => c.args.ending)).toEqual(["failed"]);
+  });
+
+  it("fails the turn internal through its own exit when resolveReplyTargets runs out of attempts", async () => {
+    const started = await startScripted(script({ targetsThrow: true }), "turnWorkflow");
+    const ended = await endedWithin(started, 20_000);
+    expect(ended?.failure ?? null).toBeNull();
+    expect(ended?.result).toEqual({ status: "failed", kind: "internal" });
+    const ran = { calls: started.calls() };
+    expect(namesFrom(ran, "resolveReplyTargets")).toEqual([
+      "resolveReplyTargets",
+      "finishStream",
+      "failTurnAndArm",
+      "notifyTurnFailure",
+    ]);
+    expect(names(ran)).not.toContain("persistTurn");
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual(["internal"]);
   });
 
   it("takes a request recorded across a continue-as-new at the continued run's first decide", async () => {

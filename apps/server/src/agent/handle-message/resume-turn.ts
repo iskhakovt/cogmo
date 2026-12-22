@@ -13,8 +13,10 @@ export interface ResumeTurnDeps {
  * Resume (design/turn-workflow.md → States, Pauses): `paused` at generation
  * g → `open`, in one transaction behind the conversation write. A turn found
  * `open` at g is this resume, committed by an earlier attempt, and returns
- * `resumed`; any other turn is `stale` as found. The workflow holds the turn
- * it admitted, so a missing conversation or turn is a bug.
+ * `resumed`; one paused at g carrying an interrupt request stays paused and
+ * returns `interrupt_requested`; any other turn is `stale` as found. The
+ * workflow holds the turn it admitted, so a missing conversation or turn is a
+ * bug.
  */
 export async function resumeTurn(
   deps: ResumeTurnDeps,
@@ -28,6 +30,7 @@ export async function resumeTurn(
     return match(resumed)
       .returnType<ResumeTurnVerdict>()
       .with({ kind: "resumed" }, () => ({ kind: "resumed" }))
+      .with({ kind: "interrupt_requested" }, () => ({ kind: "interrupt_requested" }))
       .with({ kind: "stale" }, ({ turn }) => ({
         kind: "stale",
         status: turn.status,

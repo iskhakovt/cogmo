@@ -10,6 +10,7 @@ import { TimeoutFailure } from "@temporalio/workflow";
 import * as R from "remeda";
 import { match } from "ts-pattern";
 import {
+  activityCauseOf,
   readActivityFailure,
   rethrowUnlessActivityFailure,
 } from "../../temporal/activity-failure.js";
@@ -77,7 +78,7 @@ export function shouldContinueAsNew(position: HistoryPosition, historyLimit: num
  */
 export function failKindOf(error: unknown): TurnFailKind {
   rethrowUnlessActivityFailure(error);
-  if (error.cause instanceof TimeoutFailure) return "timed_out";
+  if (activityCauseOf(error) instanceof TimeoutFailure) return "timed_out";
   return readActivityFailure(error, TurnProviderFailureSchema).kind;
 }
 
