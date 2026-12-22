@@ -1,4 +1,4 @@
-# Rebuilding from an Empty Temporal `[proposed]`
+# Rebuilding from an Empty Temporal `[confirmed]`
 
 Temporal's databases are not backed up. When they are lost, or when cogmo's database is restored from a backup and Temporal is ahead of it, the operator gives Temporal an empty start and runs `cogmo temporal rebuild`; the next `serve` re-arms the work from Postgres.
 
