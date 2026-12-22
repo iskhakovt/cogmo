@@ -1,6 +1,7 @@
 import type { Result } from "neverthrow";
 import type { ResourceLimits } from "../sandbox/index.js";
 import type { LockfileSnapshot } from "./deps.js";
+import type { EgressGrant } from "./egress/container-egress.js";
 import type { SkillTestsRequest, TestFinding } from "./protocol.js";
 
 /** Why a skill's tests gave no pass (design/skills.md → Register-time tests → Outcomes). */
@@ -28,6 +29,8 @@ export interface SkillTests {
     lockfile: LockfileSnapshot | null;
     /** The skill's own limits, which the session takes where they exceed the defaults. */
     resourceLimits: Partial<ResourceLimits>;
+    /** The suite's way out; undefined where the deployment has no egress proxy. */
+    grant?: EgressGrant | undefined;
     signal: AbortSignal | undefined;
   }): Promise<Result<number, SkillTestsError>>;
 }

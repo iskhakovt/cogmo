@@ -250,7 +250,9 @@ describe("DefaultCtxHandler", () => {
       ["files.write", { path: `${credential}.txt`, content: "a" }],
       ["files.write", { path: "[egress credential].txt", content: "b" }],
       ["files.read", { path: `${credential}.txt` }],
+      ["files.read", { path: "[egress credential].txt" }],
       ["files.list", { prefix: credential }],
+      ["files.list", { prefix: "[egress credential]" }],
     ])("is refused in a workspace path (%s %#)", async (method, args) => {
       const { d, h } = writing(egressMask(credential));
       const { kind, message } = await refusal(h.handle({ method, args }));
@@ -265,7 +267,11 @@ describe("DefaultCtxHandler", () => {
       const { d, h } = writing(undefined);
       const args = { path: `${credential}.txt`, content: "a" };
       await served(h.handle({ method: "files.write", args }));
+      await served(h.handle({ method: "files.read", args: { path: args.path } }));
+      await served(h.handle({ method: "files.list", args: { prefix: credential } }));
       expect(d.files.write).toHaveBeenCalledWith(args.path, "a");
+      expect(d.files.read).toHaveBeenCalledWith(args.path);
+      expect(d.files.list).toHaveBeenCalledWith(credential);
     });
 
     it("leaves a request as the skill wrote it", async () => {

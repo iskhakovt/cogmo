@@ -1,6 +1,6 @@
 {
-  "id": "4b40032e-b848-4def-957a-3a3ec763fc80",
-  "prevId": "bb20a891-e287-4d98-8046-afa89e785c5f",
+  "id": "d5ef1b55-26bd-4243-ae73-11e213168a13",
+  "prevId": "fb7060e4-d83d-440e-ba20-1c9a3ea19781",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -260,12 +260,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "verify_findings": {
-          "name": "verify_findings",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -324,7 +318,7 @@
         },
         "chk_coding_tasks_queued_bare": {
           "name": "chk_coding_tasks_queued_bare",
-          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0 AND \"coding_tasks\".\"published_commit\" IS NULL AND \"coding_tasks\".\"verify_findings\" IS NULL)"
+          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0 AND \"coding_tasks\".\"published_commit\" IS NULL)"
         },
         "chk_coding_tasks_plan_at_gate": {
           "name": "chk_coding_tasks_plan_at_gate",
@@ -340,7 +334,7 @@
         },
         "chk_coding_tasks_published_after_gate": {
           "name": "chk_coding_tasks_published_after_gate",
-          "value": "(\"coding_tasks\".\"published_commit\" IS NULL AND \"coding_tasks\".\"verify_findings\" IS NULL) OR \"coding_tasks\".\"status\" NOT IN ('planning', 'awaiting_approval')"
+          "value": "\"coding_tasks\".\"published_commit\" IS NULL OR \"coding_tasks\".\"status\" NOT IN ('planning', 'awaiting_approval')"
         },
         "chk_coding_tasks_fix_passes_bound": {
           "name": "chk_coding_tasks_fix_passes_bound",
@@ -348,7 +342,7 @@
         },
         "chk_coding_tasks_fix_owed": {
           "name": "chk_coding_tasks_fix_owed",
-          "value": "\"coding_tasks\".\"status\" <> 'pending_fix' OR (\"coding_tasks\".\"presubmit_fix_passes\" >= 1 AND (COALESCE(\"coding_tasks\".\"presubmit_verdict\"->>'kind' = 'refused' AND (\"coding_tasks\".\"presubmit_verdict\"->>'fixPass')::int = \"coding_tasks\".\"presubmit_fix_passes\" - 1, false) OR COALESCE((\"coding_tasks\".\"verify_findings\"->>'fixPass')::int = \"coding_tasks\".\"presubmit_fix_passes\" - 1, false)))"
+          "value": "\"coding_tasks\".\"status\" <> 'pending_fix' OR (COALESCE(\"coding_tasks\".\"presubmit_verdict\"->>'kind' = 'refused', false) AND \"coding_tasks\".\"presubmit_fix_passes\" >= 1)"
         },
         "chk_coding_tasks_verify_output_with_verify": {
           "name": "chk_coding_tasks_verify_output_with_verify",
@@ -4963,7 +4957,13 @@
           "name": "run_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "register_session_id": {
+          "name": "register_session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "credential_class": {
           "name": "credential_class",
@@ -5046,6 +5046,21 @@
           "method": "btree",
           "with": {}
         },
+        "idx_skill_egress_register_session_id": {
+          "name": "idx_skill_egress_register_session_id",
+          "columns": [
+            {
+              "expression": "register_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "idx_skill_egress_pending": {
           "name": "idx_skill_egress_pending",
           "columns": [
@@ -5072,12 +5087,29 @@
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
+        },
+        "skill_egress_register_session_id_skill_register_sessions_id_fk": {
+          "name": "skill_egress_register_session_id_skill_register_sessions_id_fk",
+          "tableFrom": "skill_egress",
+          "tableTo": "skill_register_sessions",
+          "columnsFrom": ["register_session_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
+        "chk_skill_egress_subject": {
+          "name": "chk_skill_egress_subject",
+          "value": "num_nonnulls(\"skill_egress\".\"run_id\", \"skill_egress\".\"register_session_id\") = 1"
+        },
+        "chk_skill_egress_class_subject": {
+          "name": "chk_skill_egress_class_subject",
+          "value": "(\"skill_egress\".\"credential_class\" IN ('run', 'populate')) = (\"skill_egress\".\"run_id\" IS NOT NULL)"
+        },
         "chk_skill_egress_failure_reason": {
           "name": "chk_skill_egress_failure_reason",
           "value": "(\"skill_egress\".\"outcome\" IN ('denied', 'failed')) = (\"skill_egress\".\"failure_reason\" IS NOT NULL)"
@@ -5087,6 +5119,58 @@
           "value": "(\"skill_egress\".\"outcome\" <> 'pending' OR (\"skill_egress\".\"status\" IS NULL AND \"skill_egress\".\"response_bytes\" IS NULL)) AND (\"skill_egress\".\"outcome\" NOT IN ('forwarded', 'shadowed') OR (\"skill_egress\".\"status\" IS NOT NULL AND \"skill_egress\".\"response_bytes\" IS NOT NULL))"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.skill_register_sessions": {
+      "name": "skill_register_sessions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "uuidv7()"
+        },
+        "skill_name": {
+          "name": "skill_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tip_sha": {
+          "name": "tip_sha",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phase": {
+          "name": "phase",
+          "type": "skill_register_phase",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.skill_runs": {
@@ -7311,7 +7395,7 @@
     "public.skill_egress_class": {
       "name": "skill_egress_class",
       "schema": "public",
-      "values": ["run", "populate"]
+      "values": ["run", "populate", "verify_install", "verify_code"]
     },
     "public.skill_egress_failure_reason": {
       "name": "skill_egress_failure_reason",
@@ -7333,6 +7417,11 @@
       "name": "skill_egress_outcome",
       "schema": "public",
       "values": ["pending", "forwarded", "shadowed", "denied", "failed"]
+    },
+    "public.skill_register_phase": {
+      "name": "skill_register_phase",
+      "schema": "public",
+      "values": ["register_install", "register_code", "done"]
     },
     "public.skill_risk_tier": {
       "name": "skill_risk_tier",

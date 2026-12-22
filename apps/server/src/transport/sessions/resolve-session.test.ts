@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { logger } from "../../logger.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
+import type { CloseSessionOutcome } from "../store/index.js";
+import type { ChannelSessionReceive } from "../store/schema.js";
 import { resolveSession } from "./resolve-session.js";
 
 const FAKE_TX = { __mockTx: true } as never;
@@ -15,9 +17,21 @@ const activeSession = {
   receive: "routed" as const,
 };
 
-function stores(lastMessageAgoMs: number | null, closeOutcome?: unknown) {
+function stores(
+  lastMessageAgoMs: number | null,
+  opts: {
+    openedAgoMs?: number;
+    receive?: ChannelSessionReceive;
+    closeOutcome?: CloseSessionOutcome;
+  } = {},
+) {
+  const { openedAgoMs = 3 * HOUR_MS, receive = "routed", closeOutcome } = opts;
   const transportStore = mockTransportStore({
-    resolveSession: vi.fn().mockResolvedValue(activeSession),
+    resolveSession: vi.fn().mockResolvedValue({
+      ...activeSession,
+      receive,
+      openedAt: new Date(Date.now() - openedAgoMs),
+    }),
     ...(closeOutcome !== undefined && { closeSession: vi.fn().mockResolvedValue(closeOutcome) }),
   });
   const agentStore = mockAgentStore({
@@ -60,7 +74,7 @@ describe("resolveSession", () => {
   });
 
   it("returns null and logs when the close finds the session already closed", async () => {
-    const deps = stores(2 * HOUR_MS, { kind: "stale", status: "closed" });
+    const deps = stores(2 * HOUR_MS, { closeOutcome: { kind: "stale", status: "closed" } });
     const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
 
     try {
@@ -77,6 +91,18 @@ describe("resolveSession", () => {
   it("returns the session when its conversation is within the window", async () => {
     const deps = stores(5 * 60 * 1000);
     expect(await resolveSession(deps, FAKE_TX, args)).toEqual(activeSession);
+    expect(deps.transportStore.closeSession).not.toHaveBeenCalled();
+  });
+
+  it("returns a session opened within the window on a conversation quiet for longer", async () => {
+    const deps = stores(2 * HOUR_MS, { openedAgoMs: 5 * 60 * 1000 });
+    expect(await resolveSession(deps, FAKE_TX, args)).toEqual(activeSession);
+    expect(deps.transportStore.closeSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps a live-stream session however long it has been quiet", async () => {
+    const deps = stores(2 * HOUR_MS, { receive: "all" });
+    expect(await resolveSession(deps, FAKE_TX, args)).toEqual({ ...activeSession, receive: "all" });
     expect(deps.transportStore.closeSession).not.toHaveBeenCalled();
   });
 

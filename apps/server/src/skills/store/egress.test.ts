@@ -4,13 +4,14 @@ import { profiles, users } from "../../agent/store/schema.js";
 import type { Database, Transactor } from "../../db/index.js";
 import { expectDefined, expectPgError } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { DrizzleSkillEgressStore, type EgressEnd, type EgressRequestRow } from "./egress.js";
 import {
-  DrizzleSkillEgressStore,
-  type EgressEnd,
-  type EgressRequestRow,
-  type SkillEgressClass,
-} from "./egress.js";
-import { egressCaGenerations, skillEgress, skillRuns, skills } from "./schema.js";
+  egressCaGenerations,
+  skillEgress,
+  skillRegisterSessions,
+  skillRuns,
+  skills,
+} from "./schema.js";
 
 let db: Database;
 let tx: Transactor;
@@ -101,7 +102,7 @@ function rejected(query: PromiseLike<unknown>): Promise<unknown> {
 }
 
 describe("getEgressRun", () => {
-  const readAs = (subject: { class: SkillEgressClass; runId: string }) =>
+  const readAs = (subject: { class: "run" | "populate"; runId: string }) =>
     tx((trx) => store.getEgressRun(trx, subject));
   const read = (id: string) => readAs({ class: "run", runId: id });
   const readPopulate = (id: string) => readAs({ class: "populate", runId: id });
@@ -166,7 +167,111 @@ describe("getEgressRun", () => {
   });
 });
 
+describe("skill_register_sessions", () => {
+  const insert = () =>
+    tx((trx) => store.insertRegisterSession(trx, { skillName: "weather", tipSha: SHA }));
+  const startCode = (id: string) => tx((trx) => store.startRegisterCode(trx, id));
+  const end = (id: string) => tx((trx) => store.endRegisterSession(trx, id));
+  const read = (id: string, phase: "register_install" | "register_code") =>
+    tx((trx) => store.getEgressRegisterSession(trx, { phase, registerSessionId: id }));
+  const admitted = { kind: "admitted", skillName: "weather", tipSha: SHA };
+  const refused = { kind: "not_admitted" };
+  /** How many minutes from now the row expires. */
+  const minutesLeft = async (id: string) => {
+    const [row] = await db
+      .select({
+        minutes: sql<number>`round(extract(epoch from expires_at - now()) / 60)::int`,
+      })
+      .from(skillRegisterSessions)
+      .where(eq(skillRegisterSessions.id, id));
+    return expectDefined(row, "session").minutes;
+  };
+
+  it("admits each phase alone, and neither once done", async () => {
+    const id = await insert();
+    expect(await read(id, "register_install")).toEqual(admitted);
+    expect(await read(id, "register_code")).toEqual(refused);
+
+    expect(await startCode(id)).toBe(true);
+    expect(await read(id, "register_install")).toEqual(refused);
+    expect(await read(id, "register_code")).toEqual(admitted);
+
+    expect(await end(id)).toBe(true);
+    expect(await read(id, "register_install")).toEqual(refused);
+    expect(await read(id, "register_code")).toEqual(refused);
+  });
+
+  it("makes each transition once, and none out of its order", async () => {
+    const id = await insert();
+    expect(await startCode(id)).toBe(true);
+    expect(await startCode(id)).toBe(false);
+    expect(await end(id)).toBe(true);
+    expect(await end(id)).toBe(false);
+    expect(await startCode(id)).toBe(false);
+
+    const compiledOnly = await insert();
+    expect(await end(compiledOnly)).toBe(true);
+    expect(await startCode(skillId)).toBe(false);
+    expect(await end(skillId)).toBe(false);
+  });
+
+  it("gives each phase a bound of its own, past which it is refused", async () => {
+    const id = await insert();
+    expect(await minutesLeft(id)).toBe(12);
+    await startCode(id);
+    expect(await minutesLeft(id)).toBe(15);
+
+    await db.update(skillRegisterSessions).set({ expiresAt: sql`now() - interval '1 second'` });
+    expect(await read(id, "register_code")).toEqual(refused);
+  });
+
+  it("moves no other row, and knows none by an id without one", async () => {
+    const id = await insert();
+    const other = await insert();
+    await end(other);
+    expect(await read(id, "register_install")).toEqual(admitted);
+    expect(await read(skillId, "register_install")).toEqual({ kind: "missing" });
+  });
+});
+
 describe("skill_egress", () => {
+  it("records a register's request under its session", async () => {
+    const registerSessionId = await tx((trx) =>
+      store.insertRegisterSession(trx, { skillName: "weather", tipSha: SHA }),
+    );
+    const { method, origin, path, requestBytes } = request();
+    await tx((trx) =>
+      store.beginEgress(trx, {
+        credentialClass: "verify_install",
+        registerSessionId,
+        method,
+        origin,
+        path,
+        requestBytes,
+      }),
+    );
+
+    expect(await rows()).toMatchObject([
+      { credentialClass: "verify_install", runId: null, registerSessionId },
+    ]);
+  });
+
+  it("refuses a request of no subject, of two, or of the other kind's class", async () => {
+    const registerSessionId = await tx((trx) =>
+      store.insertRegisterSession(trx, { skillName: "weather", tipSha: SHA }),
+    );
+    const pending = { ...request(), outcome: "pending" } as const;
+    const insert = (row: Partial<typeof skillEgress.$inferInsert>) =>
+      rejected(db.insert(skillEgress).values({ ...pending, ...row }));
+
+    const none = { credentialClass: "verify_code", runId: null } as const;
+    expectPgError(await insert(none), "23514", "chk_skill_egress_subject");
+    expectPgError(await insert({ registerSessionId }), "23514", "chk_skill_egress_subject");
+    const mixed = "chk_skill_egress_class_subject";
+    expectPgError(await insert({ credentialClass: "verify_code" }), "23514", mixed);
+    expectPgError(await insert({ runId: null, registerSessionId }), "23514", mixed);
+  });
+
   it("completes a pending row once", async () => {
     const id = await begin();
     expect(await rows()).toMatchObject([{ outcome: "pending", status: null, responseBytes: null }]);

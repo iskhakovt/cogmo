@@ -36,9 +36,9 @@ export type CreateConversationOpts =
 /** The session lifecycle and inbound emission — the chat path every adapter drives. */
 export interface TransportSessions {
   /**
-   * The active session on `platformAddress`, or null. When the session's
-   * conversation has been quiet past the idle window, closes it and returns
-   * null — the lookup, the idle check and the close share one transaction.
+   * The active session on `platformAddress`, or null. When the session has
+   * been quiet past the idle window, closes it and returns null; see
+   * `sessions/resolve-session.ts` for what counts as activity.
    */
   resolveSession(platformAddress: string): Promise<Session | null>;
 

@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "neverthrow";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { isWriteRequest } from "../ast-rules.js";
 import {
   type Destination,
@@ -22,7 +22,7 @@ import type { RecordedRefusalReason } from "./reasons.js";
 export type EgressAdmission =
   /** No credential, more than one, or one whose MAC fails: there is no subject. */
   | { kind: "missing" }
-  /** A valid credential whose subject is not in flight. */
+  /** A valid credential whose subject is not where its class is admitted. */
   | { kind: "revoked"; subject: EgressSubject }
   | {
       kind: "admitted";
@@ -32,7 +32,9 @@ export type EgressAdmission =
       limits: EgressLimitsKey;
       /** A shadow run's writes are recorded and answered, never sent. */
       shadow: boolean;
-    };
+    }
+  /** Every request to an allowed host is recorded and answered, none sent. */
+  | { kind: "shadow_only"; subject: EgressSubject; allow: ReadonlyArray<string> };
 
 export interface EgressRequest {
   method: string;
@@ -103,7 +105,7 @@ export function decideEgress(
       subject,
       target: egressTarget(request.method, request.url),
     }))
-    .with({ kind: "admitted" }, (known) => {
+    .with({ kind: P.union("admitted", "shadow_only") }, (known) => {
       const url = checkedUrl(request.url);
       const target = egressTarget(request.method, request.url);
       const refuse = (reason: RecordedRefusalReason) =>
@@ -119,6 +121,7 @@ export function decideEgress(
       ) {
         return refuse("host_not_allowed");
       }
+      if (known.kind === "shadow_only") return { kind: "shadow", subject: known.subject, target };
       const path = { kind: "literal", path: url.value.pathname } as const;
       if (known.shadow && isWriteRequest(request.method, host, path)) {
         return { kind: "shadow", subject: known.subject, target };
