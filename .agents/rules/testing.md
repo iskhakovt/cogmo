@@ -85,6 +85,11 @@ Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace 
 ## Temporal Tests
 
 - **Workflows and the flow layer are integration tier.** Lanes, windows, cancels and Schedules need a server, and run against the dev server in real time with short periods. `startFlowHarness` (`src/temporal/test/harness.ts`) gives a file a worker on its task queue, a dispatcher over its functions, and a journal of what the handlers did. An activity's use case stays a unit test over fake deps.
+- **A suite whose tests share no state runs them concurrently.** Where fakes are
+  scripted per id and every read filters by that id, use `describe.concurrent`:
+  such a test mostly waits out a production retry delay or timeout. A suite with
+  a shared fault switch, model or worker restart stays sequential, and so does a
+  group that counts calls at once or fills the worker's activity slots.
 - **An activity with a durable write has a lost-result test:** it commits, its
   result is lost, and the retry repeats no effect and returns a verdict from
   which the workflow finishes what is still owed. At one attempt, the test is

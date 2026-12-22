@@ -269,7 +269,7 @@ const CREATED: ActivityName[] = [
 
 const EXIT: ActivityName[] = ["releaseTaskSandbox", "teardownTaskWorktree", "notifyCodingStream"];
 
-describe("codingExecuteWorkflow", () => {
+describe.concurrent("codingExecuteWorkflow", () => {
   it("resumes the plan's container, runs the session, hands off, then notifies", async () => {
     const { taskId, workflowId, token } = await start({}, APPROVED);
 

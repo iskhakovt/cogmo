@@ -222,7 +222,7 @@ const FORWARD: ActivityName[] = [
   "parkPlan",
 ];
 
-describe("codingPlanWorkflow", () => {
+describe.concurrent("codingPlanWorkflow", () => {
   it("claims, plans and parks, then notifies, every write under the run's token", async () => {
     const { taskId, workflowId } = await start({});
 
@@ -469,7 +469,7 @@ describe("codingPlanWorkflow", () => {
   });
 });
 
-describe("codingRunFailedWorkflow", () => {
+describe.concurrent("codingRunFailedWorkflow", () => {
   it("reconciles a run that failed at the top with its token's run id and its phase", async () => {
     // The exit's own record fails out of its attempts: the failure reaches the top.
     const { taskId, workflowId } = await start({

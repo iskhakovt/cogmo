@@ -246,7 +246,7 @@ const attempts = (name: ActivityName): ActivityName[] => Array(5).fill(name);
 
 const EXIT: ActivityName[] = ["releaseTaskSandbox", "teardownTaskWorktree"];
 
-describe("codingVerifyWorkflow", () => {
+describe.concurrent("codingVerifyWorkflow", () => {
   it("runs the suite, pushes, releases, passes the pre-submit and parks at pr_open", async () => {
     const { taskId, workflowId, token } = await start(0, {});
 
