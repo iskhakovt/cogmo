@@ -1,5 +1,11 @@
 import { z } from "zod";
-import type { LoggableError } from "../../util/loggable-error.js";
+import {
+  FRAME,
+  IDENTIFIER,
+  isLoggableCode,
+  type LoggableError,
+  MAX_FRAMES,
+} from "../../util/loggable-error.js";
 import type { EgressCompletion } from "./audit.js";
 import type { EgressSubject } from "./credential.js";
 import type { EgressTarget } from "./policy.js";
@@ -107,6 +113,8 @@ const StartSchema = z.object({
   }),
   /** How long a call may go unanswered. */
   callMs: PositiveInt,
+  /** At how many calls unanswered or unsent the next one fails. */
+  maxCalls: PositiveInt,
 });
 export type EgressStart = z.infer<typeof StartSchema>;
 
@@ -130,20 +138,37 @@ export const FromEgressChildSchema = z.discriminatedUnion("type", [
 ]);
 export type FromEgressChild = z.infer<typeof FromEgressChildSchema>;
 
+/** What the process logs, each a whole message: a line saying anything else is withheld. */
+export const EGRESS_CHILD_MESSAGES = [
+  "skills egress proxy crashed",
+  "skills egress proxy got a malformed message",
+  "skills egress proxy did not start",
+  "completing an egress audit row failed",
+  "closing an egress proxy that did not start failed",
+  "egress request refused: it could not be judged",
+  "egress admission failed; refusing the request",
+  "recording a refused egress request failed",
+  "egress request refused without a row",
+  "an egress connection failed to open; dropping it",
+] as const;
+
+const Identifier = z.string().regex(IDENTIFIER);
+
+/** The shapes `loggableError` gives its fields. */
 const LoggedErrorSchema = z.object({
-  name: z.string(),
-  type: z.string().exactOptional(),
-  code: z.union([z.string(), z.number()]).exactOptional(),
-  status: z.number().exactOptional(),
-  constraint: z.string().exactOptional(),
-  frames: z.array(z.string()).exactOptional(),
+  name: Identifier,
+  type: Identifier.exactOptional(),
+  code: z.union([z.string(), z.number()]).refine(isLoggableCode).exactOptional(),
+  status: z.number().int().min(100).max(599).exactOptional(),
+  constraint: Identifier.exactOptional(),
+  frames: z.array(z.string().max(1_000).regex(FRAME)).max(MAX_FRAMES).exactOptional(),
 }) satisfies z.ZodType<LoggableError>;
 
 /** A line of the process's own logger, and the fields of it that are logged again. */
 export const EgressChildLogSchema = z.object({
   level: z.literal([10, 20, 30, 40, 50, 60]),
   component: z.literal("skills.egress"),
-  msg: z.string(),
+  msg: z.enum(EGRESS_CHILD_MESSAGES),
   err: LoggedErrorSchema.exactOptional(),
   reason: z.string().refine(isEgressRefusal).exactOptional(),
 });

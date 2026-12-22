@@ -55,9 +55,12 @@ const ago = (ms: number) => new Date(Date.now() - ms);
 const MIN = 60_000;
 
 async function cutoverAt(at: Date): Promise<void> {
-  await db
-    .insert(orchestrationCutovers)
-    .values({ kind: "inngest_to_temporal", status: "done", createdAt: at });
+  await db.insert(orchestrationCutovers).values({
+    kind: "inngest_to_temporal",
+    status: "done",
+    namespaceId: "namespace-1",
+    createdAt: at,
+  });
 }
 
 async function inbound(

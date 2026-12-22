@@ -138,7 +138,6 @@ describe("completeTurn", () => {
     const outcome = (await completeTurn(d, args(conv, turnId, row, [])))._unsafeUnwrap();
 
     assertKind(outcome, "completed");
-    expect(outcome.clearedCooldownEpoch).toBe(epoch);
     const [turn] = await db.select().from(turns);
     expect(turn).toMatchObject({
       status: "completed",
@@ -174,7 +173,6 @@ describe("completeTurn", () => {
     )._unsafeUnwrap();
 
     assertKind(outcome, "completed");
-    expect(outcome.clearedCooldownEpoch).toBeNull();
     const [conversation] = await db.select().from(conversations);
     expect(conversation?.cooldownState?.lastErroredAt).toBe(epoch);
     expect(await db.select().from(owedEvents)).toEqual([]);
@@ -192,7 +190,6 @@ describe("completeTurn", () => {
     const outcome = (await completeTurn(d, args(conv, turnId, row, [])))._unsafeUnwrap();
 
     assertKind(outcome, "completed");
-    expect(outcome.clearedCooldownEpoch).toBeNull();
     const [conversation] = await db.select().from(conversations);
     expect(conversation?.cooldownState?.lastErroredAt).toBe(newer);
   });

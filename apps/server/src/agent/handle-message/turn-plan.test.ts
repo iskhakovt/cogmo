@@ -10,7 +10,6 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_MAX_ITERATIONS } from "../loop.js";
 import type { IterationCall } from "./llm-iteration.js";
 import {
-  degradedEventFields,
   failKindOf,
   isPausing,
   MAX_ITERATIONS,
@@ -148,19 +147,6 @@ describe("isPausing", () => {
     expect(isPausing(failKindOf(activityFailure(badRequest)))).toBe(false);
     const bug = ApplicationFailure.create({ type: "TypeError", message: "bug" });
     expect(isPausing(failKindOf(activityFailure(bug)))).toBe(false);
-  });
-});
-
-describe("degradedEventFields", () => {
-  it("carries the closed reason, with no subtype at the cap", () => {
-    expect(degradedEventFields("iteration_cap")).toEqual({
-      subtype: null,
-      reason: "iteration_cap",
-    });
-    expect(degradedEventFields("stuck_loop")).toEqual({
-      subtype: "stuck_loop",
-      reason: "stuck_loop",
-    });
   });
 });
 

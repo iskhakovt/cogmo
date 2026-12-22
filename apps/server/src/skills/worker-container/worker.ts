@@ -81,8 +81,8 @@ export interface ContainerSkillWorkerOptions {
  * deadline. Inside the container the task's relay enforces the wall clock;
  * the supervisor kills an unresponsive relay 2 s later (reaping it takes up
  * to 2 s), spends up to 2 s clearing the task's processes, and gives the
- * egress bridge 2 s to drop the task's connections before `task_exited`. This is the safety net for a supervisor that itself hung
- * or was stopped.
+ * egress bridge 2 s to drop the task's connections before `task_exited`.
+ * This is the safety net for a supervisor that itself hung or was stopped.
  */
 const SUPERVISOR_GRACE_S = 10;
 

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { tsupOptions } from "../../tsup.config.js";
 import type { EgressAudit } from "../skills/egress/audit.js";
-import { forkEgressChild, runOnEgressChild } from "../skills/egress/child-host.js";
+import { EgressCalls, forkEgressChild, runOnEgressChild } from "../skills/egress/child-host.js";
 import { probeEgressProxy } from "../skills/egress/probe.js";
 
 /**
@@ -143,6 +143,7 @@ describe("tsup build", () => {
         },
         audit: mock<EgressAudit>(),
         admit: async () => ({ kind: "missing" }),
+        calls: new EgressCalls(10),
         timing: { startMs: 30_000, callMs: 1_000, stopMs: 10_000 },
         signal: new AbortController().signal,
       });

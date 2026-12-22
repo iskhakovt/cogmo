@@ -1,4 +1,5 @@
 import { Console } from "node:console";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { match } from "ts-pattern";
 import type { z } from "zod";
 import { logger } from "../../logger.js";
@@ -83,13 +84,21 @@ export function runEgressChild(start: (options: EgressProxyOptions) => Promise<E
   });
 }
 
-type Ask = <T>(call: EgressCall, answer: z.ZodType<T>, callMs: number) => Promise<T>;
+type Ask = <T>(
+  call: EgressCall,
+  answer: z.ZodType<T>,
+  limits: Pick<EgressStart, "callMs" | "maxCalls">,
+) => Promise<T>;
 
 /** The calls in flight. One that is unanswered, failed or answered with something else rejects. */
 function createCalls() {
   const pending = new Map<number, PendingCall>();
   let last = 0;
-  const ask: Ask = async (call, answer, callMs) => {
+  /** Calls that are unanswered, or whose message `cogmo serve` has not taken yet. */
+  let open = 0;
+  const ask: Ask = async (call, answer, { callMs, maxCalls }) => {
+    if (open >= maxCalls) throw new Error("too many calls wait for cogmo serve");
+    open += 1;
     last += 1;
     const id = last;
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
@@ -98,45 +107,55 @@ function createCalls() {
       () => reject(new DOMException("cogmo serve did not answer", "TimeoutError")),
       callMs,
     );
+    const written = Promise.withResolvers<void>();
     try {
-      send({ type: "call", id, call }, reject);
+      send({ type: "call", id, call }, (e) => {
+        written.resolve();
+        if (e !== null) reject(e);
+      });
       return answer.parse(await promise);
     } finally {
       clearTimeout(deadline);
       pending.delete(id);
+      void written.promise.then(() => {
+        open -= 1;
+      });
     }
   };
   return {
     ask,
     get: (id: number) => pending.get(id),
+    /** Resolves once no call is pending, those that an answer leads to included. */
     idle: async () => {
-      await Promise.allSettled([...pending.values()].map(({ settled }) => settled));
+      while (pending.size > 0) {
+        await Promise.allSettled([...pending.values()].map(({ settled }) => settled));
+        await nextTurn();
+      }
     },
   };
 }
 
-function send(message: FromEgressChild, failed: (error: Error) => void): void {
+function send(message: FromEgressChild, written: (error: Error | null) => void): void {
   if (process.send === undefined) throw new Error("the egress proxy's process has no IPC channel");
-  process.send(message, undefined, undefined, (e: Error | null) => {
-    if (e !== null) failed(e);
-  });
+  process.send(message, undefined, undefined, written);
 }
 
 function proxyOptions(
-  { type: _type, callMs, credentialKey, ...options }: EgressStart,
+  { type: _type, callMs, maxCalls, credentialKey, ...options }: EgressStart,
   ask: Ask,
 ): EgressProxyOptions {
+  const limits = { callMs, maxCalls };
   const done = async (call: EgressCall) => {
-    await ask(call, DoneAnswerSchema, callMs);
+    await ask(call, DoneAnswerSchema, limits);
   };
   const audit: EgressAudit = {
-    begin: (args) => ask({ method: "begin", ...args }, BeginAnswerSchema, callMs),
+    begin: (args) => ask({ method: "begin", ...args }, BeginAnswerSchema, limits),
     complete: (rowId, completion) => done({ method: "complete", rowId, completion }),
     refused: (args) => done({ method: "refused", ...args }),
     shadowed: (args) => done({ method: "shadowed", ...args }),
   };
   const admit = async (subject: EgressSubject): Promise<EgressAdmission> =>
-    match(await ask({ method: "admit", subject }, AdmitAnswerSchema, callMs))
+    match(await ask({ method: "admit", subject }, AdmitAnswerSchema, limits))
       .returnType<EgressAdmission>()
       .with({ kind: "missing" }, ({ kind }) => ({ kind }))
       .with({ kind: "revoked" }, ({ kind }) => ({ kind, subject }))

@@ -1,4 +1,5 @@
 import { ok, type Result } from "neverthrow";
+import type { Transaction } from "../../db/index.js";
 import type { DispatchError } from "../../temporal/flow/dispatcher.js";
 import { cooldownLapseArmedEvent } from "../cooldown-lapse-armed-event.js";
 import type { AgentStore } from "../store/index.js";
@@ -16,6 +17,18 @@ interface Epoch {
   cooldownSeconds: number;
 }
 
+/** The cooldown epochs {@link rearmCooldownLapses} owes a lapse for. */
+export async function listLapsingEpochs(
+  tx: Transaction,
+  { agentStore }: Pick<RearmCooldownLapsesDeps, "agentStore">,
+  handover: Handover,
+): Promise<ReadonlyArray<Epoch>> {
+  const waiting = await agentStore.listWaitingCooldowns(tx, { createdBefore: handover.createdAt });
+  return waiting.flatMap(({ conversationId, cooldown }) =>
+    lapsingEpoch(conversationId, cooldown, dayBefore(handover)),
+  );
+}
+
 /**
  * The cooldown lapses' re-arm: `conversation/cooldown/lapse-armed` owed, under
  * the arming write's id, for a cooldown of one failure armed within the day
@@ -28,14 +41,8 @@ export async function rearmCooldownLapses(
   deps: RearmCooldownLapsesDeps,
   handover: Handover,
 ): Promise<Result<number, DispatchError>> {
-  const waiting = await deps.runInTx((tx) =>
-    deps.agentStore.listWaitingCooldowns(tx, { createdBefore: handover.createdAt }),
-  );
-  const events = waiting
-    .flatMap(({ conversationId, cooldown }) =>
-      lapsingEpoch(conversationId, cooldown, dayBefore(handover)),
-    )
-    .map(cooldownLapseArmedEvent);
+  const epochs = await deps.runInTx((tx) => listLapsingEpochs(tx, deps, handover));
+  const events = epochs.map(cooldownLapseArmedEvent);
   return ok(await oweInBatches(deps, "cooldown-lapse", events));
 }
 

@@ -1,9 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   buildInCooldownReply,
   COOLDOWN_BASE_SECONDS,
   COOLDOWN_CAP_SECONDS,
-  calculateElapsedCooldown,
   cooldownEndsAt,
   formatRemainingCooldown,
   isInCooldown,
@@ -159,30 +158,5 @@ describe("buildInCooldownReply", () => {
     expect(buildInCooldownReply(state, NOW)).toBe(
       "I hit an error on the last message and I'm waiting before trying again. Try again in 2 minutes.",
     );
-  });
-});
-
-describe("calculateElapsedCooldown", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-19T12:00:00.000Z"));
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("returns wall-clock seconds since lastErroredAt", () => {
-    expect(calculateElapsedCooldown("2026-05-19T11:55:00.000Z")).toBe(300);
-  });
-
-  it("clamps to 0 when the anchor is in the future (clock skew defense)", () => {
-    // Without Math.max(0, ...), a host whose clock moved backward after
-    // the cooldown was written would produce a negative value on the
-    // bus — downstream consumers shouldn't have to special-case that.
-    expect(calculateElapsedCooldown("2026-05-19T12:01:00.000Z")).toBe(0);
-  });
-
-  it("returns 0 for now-equals-anchor", () => {
-    expect(calculateElapsedCooldown("2026-05-19T12:00:00.000Z")).toBe(0);
   });
 });

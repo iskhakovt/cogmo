@@ -141,56 +141,47 @@ async function turnRow(turnId: string) {
 
 describe("failTurn", () => {
   it.each([
-    ["internal", "bug"],
-    ["bad_request", "B"],
-    ["auth", "B"],
-    ["billing", "B"],
-    ["provider_unavailable", "A"],
-    ["timed_out", "A"],
-  ] as const)(
-    "%s fails the open turn, arms the cooldown as %s and owes the lapse wake",
-    async (kind, causeClass) => {
-      const conv = await seedConversation(tx);
-      const { executionKey, turnId, row } = await openTurn(conv);
-      const writeKey = turnFailedWriteKey(executionKey);
+    "internal",
+    "bad_request",
+    "auth",
+    "billing",
+    "provider_unavailable",
+    "timed_out",
+  ] as const)("%s fails the open turn, arms the cooldown and owes the lapse wake", async (kind) => {
+    const conv = await seedConversation(tx);
+    const { executionKey, turnId, row } = await openTurn(conv);
+    const writeKey = turnFailedWriteKey(executionKey);
 
-      const verdict = (await fail(conv, executionKey, kind))._unsafeUnwrap();
+    const verdict = (await fail(conv, executionKey, kind))._unsafeUnwrap();
 
-      assertKind(verdict, "armed");
-      expect(verdict).toMatchObject({
-        turnId,
-        cooldownSeconds: 60,
-        consecutiveFailures: 1,
-        causeClass,
-      });
-      expect(await cooldown(conv)).toEqual({
-        lastErroredAt: verdict.lastErroredAt,
-        cooldownSeconds: 60,
-        consecutiveFailures: 1,
-        writeKey,
-      });
-      expect(await turnRow(turnId)).toMatchObject({
-        status: "failed",
-        failureKind: kind,
-        settlementWake: "none",
-      });
-      const [inbound] = await db.select().from(inboundMessages).where(eq(inboundMessages.id, row));
-      expect(inbound).toMatchObject({ batchStatus: "pending", turnId: null });
-      expect(await owed()).toEqual([
-        {
-          id: `cooldown-lapse-armed-${writeKey}`,
-          name: "conversation/cooldown/lapse-armed",
-          data: {
-            conversationId: conv.conversationId,
-            writeKey,
-            cooldownSeconds: 60,
-            maxChecks: 5,
-            minRecheckMs: 1_000,
-          },
+    expect(verdict).toEqual({ kind: "armed", turnId });
+    expect(await cooldown(conv)).toEqual({
+      lastErroredAt: expect.any(String),
+      cooldownSeconds: 60,
+      consecutiveFailures: 1,
+      writeKey,
+    });
+    expect(await turnRow(turnId)).toMatchObject({
+      status: "failed",
+      failureKind: kind,
+      settlementWake: "none",
+    });
+    const [inbound] = await db.select().from(inboundMessages).where(eq(inboundMessages.id, row));
+    expect(inbound).toMatchObject({ batchStatus: "pending", turnId: null });
+    expect(await owed()).toEqual([
+      {
+        id: `cooldown-lapse-armed-${writeKey}`,
+        name: "conversation/cooldown/lapse-armed",
+        data: {
+          conversationId: conv.conversationId,
+          writeKey,
+          cooldownSeconds: 60,
+          maxChecks: 5,
+          minRecheckMs: 1_000,
         },
-      ]);
-    },
-  );
+      },
+    ]);
+  });
 
   it.each(["cancelled", "terminated", "operator"] as const)(
     "%s fails the open turn and arms nothing",
@@ -358,8 +349,8 @@ describe("failTurn", () => {
 
     const verdict = (await fail(conv, executionKey, "provider_unavailable"))._unsafeUnwrap();
 
-    assertKind(verdict, "armed");
-    expect(verdict).toMatchObject({ turnId, consecutiveFailures: 1, causeClass: "A" });
+    expect(verdict).toEqual({ kind: "armed", turnId });
+    expect(await cooldown(conv)).toMatchObject({ consecutiveFailures: 1 });
     expect(await turnRow(turnId)).toMatchObject({
       status: "failed",
       failureKind: "provider_unavailable",
@@ -426,21 +417,17 @@ describe("failTurn", () => {
 
     const verdict = (await fail(conv, second.executionKey, "provider_unavailable"))._unsafeUnwrap();
 
-    assertKind(verdict, "armed");
-    expect(verdict).toMatchObject({
-      turnId: second.turnId,
+    expect(verdict).toEqual({ kind: "armed", turnId: second.turnId });
+    expect(await cooldown(conv)).toMatchObject({
       cooldownSeconds: 120,
       consecutiveFailures: 2,
-      causeClass: "A",
-    });
-    expect(await cooldown(conv)).toMatchObject({
       writeKey: turnFailedWriteKey(second.executionKey),
       priorWriteKeys: [turnFailedWriteKey(first.executionKey)],
     });
     expect(await owed()).toEqual([]);
   });
 
-  it("replays a committed arming write with its recorded blob and turn, writing nothing", async () => {
+  it("replays a committed arming write with its turn, writing nothing", async () => {
     const conv = await seedConversation(tx);
     const { executionKey } = await openTurn(conv);
     const first = (await fail(conv, executionKey, "internal"))._unsafeUnwrap();
@@ -608,8 +595,12 @@ describe("failTurn", () => {
       )
     )._unsafeUnwrap();
 
-    assertKind(verdict, "armed");
-    expect(verdict.lastErroredAt).toBe(dbNow.toISOString());
+    expect(verdict).toEqual({ kind: "armed", turnId: "turn-1" });
+    expect(conversationStore.writeCooldownState).toHaveBeenCalledWith(
+      expect.anything(),
+      "conv-1",
+      expect.objectContaining({ lastErroredAt: dbNow.toISOString() }),
+    );
     const bounded = expectDefined(turnStore.boundExitWrite.mock.invocationCallOrder[0], "bound");
     const locked = expectDefined(
       turnStore.lockConversationForTurn.mock.invocationCallOrder[0],

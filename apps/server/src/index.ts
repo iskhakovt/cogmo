@@ -14,7 +14,13 @@ import { bootstrapSandbox } from "./boot/sandbox.js";
 import { SERVE_SHUTDOWN_BOUNDS, stopEgressListener } from "./boot/shutdown.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps, ServeCoreDeps } from "./boot/stages.js";
-import { connectOrchestration, createOrchestration, temporalTarget } from "./boot/temporal.js";
+import {
+  type CheckedTemporal,
+  connectOrchestration,
+  createOrchestration,
+  refuseOtherNamespace,
+  temporalTarget,
+} from "./boot/temporal.js";
 import { env } from "./env.js";
 import { logger } from "./logger.js";
 import type { TemporalConnection } from "./temporal/client.js";
@@ -31,8 +37,8 @@ export type { BootstrapOptions } from "./boot/stages.js";
  * `bootstrapCore`, so one-shot CLIs don't wait on dependencies they may never
  * touch.
  */
-async function verifyDependencies(core: CoreDeps): Promise<TemporalConnection> {
-  const checked: { temporal: TemporalConnection | null } = { temporal: null };
+async function verifyDependencies(core: CoreDeps): Promise<CheckedTemporal> {
+  const checked: { temporal: CheckedTemporal | null } = { temporal: null };
   await closingOnFailure(checked, () =>
     runBootChecks(independentProbeContext(), [
       (context) =>
@@ -85,9 +91,11 @@ export async function bootstrap(opts: BootstrapOptions = {}) {
 
 async function bootstrapStages(
   core: ServeCoreDeps,
-  temporal: TemporalConnection,
+  temporal: CheckedTemporal,
   opts: BootstrapOptions,
 ) {
+  // Before anything acts on the work, which another namespace may be running.
+  await refuseOtherNamespace({ runInTx: core.runInTx, store: core.agentStore }, temporal);
   const orchestration = createOrchestration(temporal, temporalFunctions());
   const sandbox = await bootstrapSandbox(core, opts);
   const { skillRunner, egress } = await bootstrapSkillRunner(

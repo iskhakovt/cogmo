@@ -26,7 +26,7 @@ const functions = [
   defineFunction({ id: "plain", trigger: "coding/task/start", workflowType: "plainWorkflow" }),
   defineFunction({
     id: "once",
-    trigger: "coding/task/pushed",
+    trigger: "coding/task/pr-opened",
     workflowType: "onceWorkflow",
     idempotency: (event) => event.data.taskId,
   }),
@@ -189,7 +189,7 @@ describe("emit", () => {
 
   it("names an idempotent run by its key, not the event id", async () => {
     await dispatcher.emit([
-      { name: "coding/task/pushed", id: "e2", data: { taskId: "t9", branchSha: "s" } },
+      { name: "coding/task/pr-opened", id: "e2", data: { taskId: "t9", prNumber: 1 } },
     ]);
     expect(client.start).toHaveBeenCalledWith(
       "onceWorkflow",

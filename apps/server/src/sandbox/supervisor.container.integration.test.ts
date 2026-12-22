@@ -1,6 +1,9 @@
 /// <reference path="../../test/vitest.d.ts" />
 
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Docker from "dockerode";
@@ -155,6 +158,65 @@ describe.skipIf(!SHOULD_RUN)("LocalDockerSandboxClient (runc on a rootless daemo
       expect(await sessionNetwork(handle)).toEqual({ interfaces: ["lo"], defaultRoute: false });
     } finally {
       await sandbox.deleteByTaskId(taskId);
+    }
+  });
+
+  it.each([
+    { user: "root", uid: "0:0" },
+    { user: "an unprivileged uid", uid: "1000:1000" },
+  ])("gives a none session, as $user, its egress socket as the one way out", async ({ uid }) => {
+    const inst = await tx((trx) =>
+      insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
+    );
+    testFileInstanceIds.push(inst.id);
+    // Not under `tmpdir()`: the socket's path has to fit a Unix address.
+    const socketDir = mkdtempSync("/tmp/cogmo-eg-");
+    const targetPath = join(socketDir, "target.sock");
+    const target = net.createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", (line) => socket.end(`target got ${String(line)}`));
+    });
+    target.listen(targetPath);
+    await once(target, "listening");
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: inst.id,
+      socketDir,
+    });
+    sandboxes.push(sandbox);
+    const taskId = randomUUID();
+
+    try {
+      const handle = await sandbox.create({
+        taskId,
+        image: TEST_IMAGE,
+        resourceLimits: RESOURCE_LIMITS,
+        expiresAt: new Date(Date.now() + 60_000),
+        network: "none",
+        dockerSocket: false,
+        egressSocket: { targetPath },
+      });
+      const sh = (script: string) => handle.exec(["sh", "-c", script], { user: uid });
+      const ask = () => sh("echo hello | nc local:/run/cogmo/egress.sock");
+
+      expect(await ask()).toMatchObject({ exitCode: 0, stdout: "target got hello\n" });
+      expect(await sessionNetwork(handle)).toEqual({ interfaces: ["lo"], defaultRoute: false });
+
+      for (const attempt of [
+        "rm -f /run/cogmo/egress.sock",
+        "touch /tmp/other && mv -f /tmp/other /run/cogmo/egress.sock",
+        "chmod 0 /run/cogmo/egress.sock",
+      ]) {
+        expect((await sh(attempt)).exitCode, attempt).not.toBe(0);
+      }
+      expect(await ask()).toMatchObject({ exitCode: 0, stdout: "target got hello\n" });
+    } finally {
+      await sandbox.deleteByTaskId(taskId);
+      target.close();
+      rmSync(socketDir, { recursive: true, force: true });
     }
   });
 

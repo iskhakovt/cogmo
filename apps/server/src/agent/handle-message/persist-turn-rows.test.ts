@@ -221,7 +221,6 @@ describe("persistTurnRows", () => {
     expect(outcome).toEqual({
       kind: "persisted",
       replyMessageId,
-      clearedCooldownEpoch: null,
       stage: null,
     });
     const persisted = await rowsAfter(ended.userMessageId);
@@ -318,7 +317,7 @@ describe("persistTurnRows", () => {
     expect(await rowsAfter(ended.userMessageId)).toEqual([]);
   });
 
-  it("returns the cleared epoch once, and on a replay the same reply with nothing written", async () => {
+  it("returns on a replay the same reply, with nothing written", async () => {
     const ended = await persistable([REPLY], { probed: true });
     const args = { turnId: ended.turnId, targets: TARGETS, streamed: [] };
 
@@ -326,13 +325,13 @@ describe("persistTurnRows", () => {
     const written = await rowsAfter(ended.userMessageId);
     const replay = await persistTurnRows(ended.deps, args);
 
-    expect(first).toMatchObject({ kind: "persisted", clearedCooldownEpoch: EPOCH });
-    expect(replay).toEqual({ ...first, clearedCooldownEpoch: null });
+    expect(first).toMatchObject({ kind: "persisted" });
+    expect(replay).toEqual(first);
     expect(await rowsAfter(ended.userMessageId)).toEqual(written);
     expect(ended.deliveries).toHaveLength(3);
   });
 
-  it("returns the committed reply, without the epoch, to an attempt that read the turn open before the commit", async () => {
+  it("returns the committed reply to an attempt that read the turn open before the commit", async () => {
     const ended = await persistable([REPLY], { probed: true });
     const args = { turnId: ended.turnId, targets: TARGETS, streamed: [] };
     const first = await persistTurnRows(ended.deps, args);
@@ -342,7 +341,7 @@ describe("persistTurnRows", () => {
 
     const late = await persistTurnRows(ended.deps, args);
 
-    expect(late).toEqual({ ...first, clearedCooldownEpoch: null });
+    expect(late).toEqual(first);
     expect(await rowsAfter(ended.userMessageId)).toEqual(written);
     expect(ended.deliveries).toHaveLength(3);
   });

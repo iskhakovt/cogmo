@@ -10,6 +10,7 @@ import type { ModelCliDeps } from "./cli/model.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
 import type { SchedulesCliDeps } from "./cli/schedules.js";
 import type { SkillsCliDeps } from "./cli/skills.js";
+import type { TemporalCliDeps } from "./cli/temporal.js";
 import type { TurnControlCliDeps } from "./cli/turn.js";
 import { sendLogsTo } from "./logger.js";
 import { RESET_SCOPES, type ResetScope } from "./setup/reset-scopes.js";
@@ -86,6 +87,8 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
   pipeline: async () => (await import("./cli/pipeline.js")).pipelineCli(CONSOLE_IO, loadCore),
   schedules: async () =>
     (await import("./cli/schedules.js")).schedulesCli(CONSOLE_IO, loadSchedulesDeps),
+  temporal: async () =>
+    (await import("./cli/temporal.js")).temporalCli(CONSOLE_IO, loadRebuildDeps),
   "migrate-memories": async () =>
     (await import("./cli/memory-migrations.js")).migrateMemoriesCli(loadMigrationDeps),
   backfill: async () => (await import("./cli/memory-migrations.js")).backfillCli(loadMigrationDeps),
@@ -170,6 +173,37 @@ async function loadTurnControlDeps(): Promise<TurnControlCliDeps> {
   };
 }
 
+async function loadRebuildDeps(): Promise<TemporalCliDeps> {
+  // Ahead of every import that opens the pool: `DATABASE_URL` may carry `serve`'s name.
+  const { nameConnections, REBUILD_CONNECTIONS } = await import("./db/connection-name.js");
+  nameConnections(REBUILD_CONNECTIONS);
+  const { hasHandover } = await import("./agent/cutover/has-handover.js");
+  const { db } = await import("./db/index.js");
+  return {
+    // Ahead of `loadCore`, which migrates: a database never handed over stays
+    // as its release left it.
+    hasHandover: () => hasHandover(db),
+    loadRebuild: async () => {
+      const { countHandoverWork } = await import("./agent/cutover/count-handover-work.js");
+      const { withRebuildNamespace } = await import("./boot/temporal.js");
+      const { sessionTiming } = await import("./boot/transport.js");
+      const { countServeConnections } = await import("./db/connection-name.js");
+      const { bootstrapLock, runInTx, agentStore, pipelineRunStore, codingStore } =
+        await loadCore();
+      const { idleTimeoutMs } = sessionTiming();
+      const work = { agentStore, runStore: pipelineRunStore, codingStore, idleTimeoutMs };
+      return {
+        bootstrapLock,
+        runInTx,
+        store: agentStore,
+        withNamespace: withRebuildNamespace,
+        countServeConnections: () => countServeConnections(db),
+        countWork: (tx, handover) => countHandoverWork(tx, work, handover),
+      };
+    },
+  };
+}
+
 async function loadModelDeps(): Promise<ModelCliDeps> {
   const { env } = await import("./env.js");
   const { runInTx, agentStore, modelCatalogStore } = await loadCore();
@@ -195,7 +229,9 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
             const { temporalFunctions } = await import("./boot/runtime.js");
             const { buildModelCatalogRefreshRequested } = await import("./temporal/events.js");
             const event = buildModelCatalogRefreshRequested(randomUUID());
-            await withPublisher(temporalFunctions(), (publisher) => publisher.send(event));
+            await withPublisher({ runInTx, store: agentStore }, temporalFunctions(), (publisher) =>
+              publisher.send(event),
+            );
           },
   };
 }
@@ -317,6 +353,9 @@ async function webToken(): Promise<number> {
 }
 
 async function serve(): Promise<number> {
+  // Ahead of every import that opens the pool.
+  const { nameConnections, SERVE_CONNECTIONS } = await import("./db/connection-name.js");
+  nameConnections(SERVE_CONNECTIONS);
   const { bootstrap } = await import("./index.js");
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");

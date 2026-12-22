@@ -55,95 +55,10 @@ export const conversationIdle = eventType("conversation/idle", {
 });
 
 /**
- * Fired when a turn exits via the degraded off-ramp: either the in-loop
- * Class C repair budget for a subtype exhausted, or Class D loop-pathology /
- * iteration-cap fingerprint tripped. The conversation stays `active` — the
- * user got a system-generated apology and can retry. See
- * design/agent-resilience.md → Off-ramps + Degraded reply.
- *
- * The turn workflow emits it through the `emit` activity with id
- * `conversation-degraded-<turnId>` (`conversationDegradedEventId`), and
- * `runId` carrying the turn's execution key.
- *
- * `subtype` carries the classifier verdict when the loop exited through a
- * Class C / D tagged off-ramp (`empty_end_turn`, `stream_truncation`,
- * `refusal`, `context_overflow`, `max_tokens`, `stuck_loop`,
- * `stuck_loop_cumulative`). It is `null` when the loop exited via the
- * iteration-cap backstop — that path has no classifier subtype;
- * `reason: "iteration_cap"` carries the distinguishing label. The subtype
- * enum mirrors `DegradeSubtype` in `agent/repair.ts`, and `reason` mirrors
- * `turn_degrade_reason` (`agent/store/schema/turns.ts`); each moves with its
- * source.
- */
-export const conversationDegraded = eventType("conversation/degraded", {
-  schema: z.object({
-    conversationId: z.string(),
-    runId: z.string(),
-    triggerInboundId: z.string().nullable(),
-    subtype: z
-      .enum([
-        "empty_end_turn",
-        "stream_truncation",
-        "refusal",
-        "context_overflow",
-        "max_tokens",
-        "stuck_loop",
-        "stuck_loop_cumulative",
-      ])
-      .nullable(),
-    reason: z.enum([
-      "empty_end_turn",
-      "stream_truncation",
-      "refusal",
-      "context_overflow",
-      "max_tokens",
-      "stuck_loop",
-      "stuck_loop_cumulative",
-      "iteration_cap",
-    ]),
-  }),
-});
-
-// --- Auto-repair cooldown telemetry ---
-
-/**
- * Discriminator for `conversation/cooldown/entered.causeClass`.
- * Matches `design/agent-resilience.md` → Failure taxonomy:
- *  - `"A"` — transport/infra transient that exhausted its retries.
- *  - `"B"` — provider-permanent: a provider failure no retry fixes.
- *  - `"invariant"` — history-invariant violation.
- *  - `"bug"` — programmer-bug exception or otherwise unclassified.
- *
- * Class C and D do NOT trigger cooldown so they never appear here.
- */
-export const cooldownCauseClass = ["A", "B", "invariant", "bug"] as const;
-export type CooldownCauseClass = (typeof cooldownCauseClass)[number];
-
-/**
- * Fires after each Fail that writes `cooldown_state` (initial arm or
- * doubled-on-half-open-failure), with id `cooldown-entered-<writeKey>`
- * (`cooldownEnteredEventId`). Pairs with `conversation/cooldown/cleared`. No
- * function consumes either.
- *
- * See `design/agent-resilience.md` → Telemetry.
- */
-export const conversationCooldownEntered = eventType("conversation/cooldown/entered", {
-  schema: z.object({
-    conversationId: z.string(),
-    /** The failed turn's execution key: its turn workflow's id. */
-    runId: z.string(),
-    lastErroredAt: z.string().datetime({ offset: true }),
-    cooldownSeconds: z.number().int().positive(),
-    consecutiveFailures: z.number().int().positive(),
-    causeClass: z.enum(cooldownCauseClass),
-  }),
-});
-
-/**
  * A streak's first failure armed a cooldown (design/turn-batching.md → After
- * a failure): the Fail emits it when its keyed write returns
- * `consecutiveFailures` 1, and `cooldown-lapse-wake` runs once per arming
- * write on it. `writeKey` is that write's key, which the epoch's blob holds; `maxChecks` and
+ * a failure): recorded with the arming write that sets `consecutiveFailures`
+ * to 1, and `cooldown-lapse-wake` runs once per arming write on it. `writeKey`
+ * is that write's key, which the epoch's blob holds; `maxChecks` and
  * `minRecheckMs` are the run's caps, fixed when it is armed. Id
  * `cooldown-lapse-armed-<writeKey>`.
  */
@@ -158,62 +73,6 @@ export const conversationCooldownLapseArmed = eventType("conversation/cooldown/l
     minRecheckMs: z.number().int().positive(),
   }),
 });
-
-/**
- * Discriminator for `conversation/cooldown/cleared.clearedBy`.
- * Matches `design/agent-resilience.md` → Clear triggers.
- *
- * `secrets_rotated` is reserved — the `/secrets rotate` clear trigger
- * is a deferred follow-up; the value is in the union today so
- * subscribers don't need a schema change when that command ships.
- */
-export const cooldownClearedBy = [
-  "success",
-  "model_switch",
-  "profile_switch",
-  "user_repair",
-  "secrets_rotated",
-] as const;
-export type CooldownClearedBy = (typeof cooldownClearedBy)[number];
-
-/**
- * Fires when `cooldown_state` clears (success past the threshold,
- * `/repair`, `/model`, `/profile`, future `/secrets rotate`). Pairs
- * with `conversation/cooldown/entered`.
- *
- * `elapsedCooldownSeconds` is the wall-clock distance from
- * `cooldown_state.lastErroredAt` to the clear moment. Can be less than
- * the prior `cooldownSeconds` (e.g. `/repair` mid-window) OR greater
- * (e.g. half-open probe ran after the window elapsed); the prior `entered`
- * event's `cooldownSeconds` tells the two apart.
- *
- * See `design/agent-resilience.md` → Telemetry.
- */
-export const conversationCooldownCleared = eventType("conversation/cooldown/cleared", {
-  schema: z.object({
-    conversationId: z.string(),
-    clearedBy: z.enum(cooldownClearedBy),
-    elapsedCooldownSeconds: z.number().nonnegative(),
-  }),
-});
-
-export type ConversationCooldownClearedData = z.infer<typeof conversationCooldownCleared.schema>;
-
-/**
- * Build a `conversation/cooldown/cleared` event payload under a required
- * `id`, so a caller's retry sends the same event.
- *
- * Canonical id: `cooldownClearedEventId` (`agent/cooldown.ts`), keyed on the
- * specific cooldown being cleared. Two paths attempting
- * to clear the same cooldown (theoretical race; in practice the second
- * sees `priorState === null` and skips) dedup to one event.
- */
-export function buildConversationCooldownClearedEvent(
-  data: ConversationCooldownClearedData,
-  id: string,
-) {
-  return { ...conversationCooldownCleared.create(data), id };
-}
 
 // --- Boundary hold events ---
 
@@ -541,51 +400,6 @@ export function buildCodingTaskPresubmitRefusedEvent(data: { taskId: string; fix
     ...codingTaskPresubmitRefused.create(data),
     id: `presubmit-refused-${data.taskId}-f${data.fixPass}`,
   };
-}
-
-/**
- * Coding delegation — the verify suite's verdict, owed with `runVerify`'s
- * write on either verdict. No function consumes it.
- */
-export const codingTaskVerifyComplete = eventType("coding/task/verify-complete", {
-  schema: z.object({
-    taskId: z.string(),
-    ok: z.boolean(),
-    exitCode: z.number().int(),
-    durationMs: z.number().int().nonnegative(),
-  }),
-});
-
-export type CodingTaskVerifyCompleteData = z.infer<typeof codingTaskVerifyComplete.schema>;
-
-/** Build a `coding/task/verify-complete` event under `verify-complete-<taskId>`, suffixed per pass: one verdict per task and pass. */
-export function buildCodingTaskVerifyCompleteEvent(
-  data: CodingTaskVerifyCompleteData,
-  fixPass: number,
-) {
-  return {
-    ...codingTaskVerifyComplete.create(data),
-    id: `verify-complete-${data.taskId}${passSuffix(fixPass)}`,
-  };
-}
-
-/**
- * Coding delegation — the verified branch is pushed and the task reads
- * `pushed`, owed with that transition. `branchSha` is the pushed tip. No
- * function consumes it.
- */
-export const codingTaskPushed = eventType("coding/task/pushed", {
-  schema: z.object({
-    taskId: z.string(),
-    branchSha: z.string(),
-  }),
-});
-
-export type CodingTaskPushedData = z.infer<typeof codingTaskPushed.schema>;
-
-/** Build a `coding/task/pushed` event under `pushed-<taskId>`: one push per task. */
-export function buildCodingTaskPushedEvent(data: CodingTaskPushedData) {
-  return { ...codingTaskPushed.create(data), id: `pushed-${data.taskId}` };
 }
 
 /**
