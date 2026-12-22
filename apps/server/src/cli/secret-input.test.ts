@@ -1,6 +1,6 @@
 import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { err, ok } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { readSecretValue } from "./secret-input.js";
@@ -25,22 +25,23 @@ describe("readSecretValue", () => {
     expect(await readSecretValue("key", Readable.from([]), new PassThrough())).toEqual(ok(""));
   });
 
-  it("refuses piped bytes that aren't UTF-8", async () => {
-    const utf16 = Buffer.from("\ufeffsk-1", "utf16le");
+  it.each(["\ufeffsk-1", "sk-1"])("refuses %j piped as UTF-16", async (value) => {
+    const utf16 = Buffer.from(value, "utf16le");
     expect(await readSecretValue("key", piped(utf16), new PassThrough())).toEqual(
       err({ kind: "not_text" }),
     );
   });
 
   /** A terminal the chunks are typed or pasted on, and everything it showed. */
-  async function typed(chunks: ReadonlyArray<string>) {
+  async function typed(chunks: ReadonlyArray<string | { pauseMs: number }>) {
     const setRawMode = vi.fn();
     const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode });
     const prompts = new PassThrough();
     const reading = readSecretValue("key", input, prompts);
     for (const chunk of chunks) {
       await setImmediate();
-      input.write(chunk);
+      if (typeof chunk === "string") input.write(chunk);
+      else await setTimeout(chunk.pauseMs);
     }
     const value = await reading;
     prompts.end();
@@ -52,12 +53,22 @@ describe("readSecretValue", () => {
     expect(value).toEqual(ok("QZQ"));
     expect(screen).toContain('New value for "key"');
     expect(screen).not.toMatch(/[QZ▪•*]/);
-    expect(setRawMode).toHaveBeenLastCalledWith(false);
+    // Raw throughout: a prompt that left it midway would let the rest show.
+    expect(setRawMode.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("reads a line pasted between a terminal's marks", async () => {
+    expect((await typed(["\u001b[200~QZQ\u001b[201~", "\r"])).value).toEqual(ok("QZQ"));
   });
 
   it.each([
     ["in one piece", ["QZ1\rQZ2\rQZ3\r"]],
     ["in several", ["QZ1\r", "QZ2\r", "QZ3"]],
+    ["slowly", ["QZ1\r", { pauseMs: 60 }, "QZ2\r", { pauseMs: 60 }, "QZ3"]],
+    [
+      "between marks, with a stall",
+      ["\u001b[200~QZ1\r", { pauseMs: 250 }, "QZ2\r", { pauseMs: 250 }, "QZ3\u001b[201~"],
+    ],
   ])("refuses several lines pasted %s, showing none and leaving none unread", async (_, chunks) => {
     const { value, screen, unread } = await typed(chunks);
     expect(value).toEqual(err({ kind: "several_lines" }));
@@ -65,8 +76,9 @@ describe("readSecretValue", () => {
     expect(unread).toBeNull();
   });
 
-  it("reads an empty line on a terminal as empty, and Ctrl-C as a cancel", async () => {
+  it("reads an empty line on a terminal as empty, and Ctrl-C or Ctrl-D as a cancel", async () => {
     expect((await typed(["\r"])).value).toEqual(ok(""));
     expect((await typed(["Q", "\u0003"])).value).toEqual(err({ kind: "cancelled" }));
+    expect((await typed(["\u0004"])).value).toEqual(err({ kind: "cancelled" }));
   });
 });
