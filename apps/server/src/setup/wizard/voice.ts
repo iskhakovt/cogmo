@@ -7,6 +7,7 @@ import * as p from "@clack/prompts";
 import type { SttProviderTypeValue, TtsProviderTypeValue } from "../../agent/store/schema.js";
 import { ElevenLabsTtsProvider } from "../../voice/elevenlabs.js";
 import { OpenAIVoiceProvider } from "../../voice/openai.js";
+import { TtsRequestError } from "../../voice/tts-request-error.js";
 import type { TtsProvider } from "../../voice/types.js";
 import { cancelGuard, type WizardDeps } from "./step.js";
 
@@ -296,8 +297,7 @@ export async function stepConfigureVoice(deps: WizardDeps): Promise<void> {
     s.stop("TTS provider validated.");
     probeOk = true;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    s.stop(`TTS probe failed: ${message}`);
+    s.stop(`TTS probe failed: ${describeProbeFailure(err)}`);
     p.log.warn(
       "If the model is tier-locked or the name is wrong, re-run setup and pick a different TTS model or provider.",
     );
@@ -318,6 +318,12 @@ export async function stepConfigureVoice(deps: WizardDeps): Promise<void> {
       `Voice config saved UNVALIDATED — probe failed; first voice reply will surface any auth issue (${summary}). Takes effect on the next message.`,
     );
   }
+}
+
+/** The probe's failure for the operator, with what the provider said of it. */
+function describeProbeFailure(err: unknown): string {
+  if (err instanceof TtsRequestError) return `${err.message}: ${err.reply}`;
+  return err instanceof Error ? err.message : String(err);
 }
 
 async function saveVoiceConfig(

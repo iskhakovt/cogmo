@@ -15,6 +15,8 @@ const log = logger.child({ component: "skills.register" });
 /** The skill register's tests read. */
 interface TestedSkill {
   name: string;
+  /** The tip, which the log names in place of the skill. */
+  gitSha: string;
   manifest: SkillManifest;
   lockfile: LockfileSnapshot | null;
   /** The skill's files at the tip; null without a `test_skill.py`. */
@@ -58,7 +60,7 @@ function planTests(
  * Register's run of a container-tier skill's tests, after its schemas and
  * last in step 5. Resolves to what the deploy's classifier log records: the
  * count that passed, or why the suite did not run. A suite that cannot run is
- * logged at error.
+ * logged at error without its detail, which the rejection carries.
  */
 export async function checkRegisterTests(
   tests: SkillTests | undefined,
@@ -87,7 +89,7 @@ export async function checkRegisterTests(
             }))
             .with({ kind: "unavailable" }, ({ detail }) => {
               log.error(
-                { skillName: skill.name, detail },
+                { gitSha: skill.gitSha },
                 "the skill's tests could not run; the register pauses",
               );
               return { kind: "registrar_unavailable", cause: "sandbox", detail };

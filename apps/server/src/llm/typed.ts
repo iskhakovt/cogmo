@@ -21,8 +21,9 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { ZodType } from "zod";
+import type { ZodError, ZodType } from "zod";
 import { logger } from "../logger.js";
+import { loggableError } from "../util/loggable-error.js";
 import { extractText } from "./content.js";
 import {
   MissingToolCallError,
@@ -208,16 +209,17 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
     if (validated.success) {
       return { data: validated.data, usage: totalUsage, model: response.model, retries };
     }
+    const issues = loggableIssues(validated.error, jsonSchema);
     if (!canRetry()) {
       logger.warn(
-        { name, retries, err: validated.error },
+        { name, retries, err: loggableError(validated.error), issues },
         "chatTyped: zod validation failed, no retry budget",
       );
       throw validated.error;
     }
 
     const errorMessage = validated.error.message;
-    logger.debug({ name, retry: retries + 1, error: errorMessage }, "chatTyped: retrying");
+    logger.debug({ name, retry: retries + 1, issues }, "chatTyped: retrying");
 
     messages.push(
       { role: "assistant", content: text },
@@ -228,6 +230,35 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
     );
     retries++;
   }
+}
+
+/**
+ * What a log line may record of a rejected answer: each issue's code and path.
+ * A message or a key of the answer's own can quote the conversation, so a path
+ * names only the schema's properties and shows any other key as `*`.
+ */
+function loggableIssues(
+  error: ZodError,
+  jsonSchema: unknown,
+): ReadonlyArray<{ code: string; path: string }> {
+  const known = new Set(propertyNames(jsonSchema));
+  return error.issues.map(({ code, path }) => ({
+    code,
+    path: path
+      .map((key) => (typeof key === "number" || known.has(String(key)) ? String(key) : "*"))
+      .join("."),
+  }));
+}
+
+/** Every property name a JSON schema declares, at any depth. */
+function propertyNames(schema: unknown): ReadonlyArray<string> {
+  if (typeof schema !== "object" || schema === null) return [];
+  return Object.entries(schema).flatMap(([key, value]: [string, unknown]) => [
+    ...(key === "properties" && typeof value === "object" && value !== null
+      ? Object.keys(value)
+      : []),
+    ...propertyNames(value),
+  ]);
 }
 
 /**

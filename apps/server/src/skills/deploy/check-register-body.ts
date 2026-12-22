@@ -1,6 +1,7 @@
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { SkillsCapabilities } from "../capabilities.js";
 import type { SkillTree } from "../python-ast.js";
 import type { SkillFinding } from "../skill-gates.js";
@@ -8,9 +9,11 @@ import type { ClassifierLog, SkillManifest } from "../types.js";
 
 const log = logger.child({ component: "skills.register" });
 
-/** The skill register's body checks read: its name, parsed frontmatter, `skill.py` and `test_skill.py`. */
+/** The skill register's body checks read: its name, tip, parsed frontmatter, `skill.py` and `test_skill.py`. */
 interface CheckedSkill {
   name: string;
+  /** The tip, which the log names in place of the skill. */
+  gitSha: string;
   manifest: SkillManifest;
   body: string;
   /** Null without one; the gates bound its size alone. */
@@ -49,22 +52,25 @@ export type RegisterBodyRejection =
  * before its transaction and its sandbox sessions: the register-time gates' three stages, then the AST
  * classifier on the tree the gates parsed, each rejecting with one kind. A
  * throw from either is the pausing `registrar_unavailable` (`parser`), logged
- * at error.
+ * at error without its text, which the rejection carries.
  */
 export async function checkRegisterBody(
   checks: RegisterBodyChecks,
   skill: CheckedSkill,
   capabilities: SkillsCapabilities,
 ): Promise<Result<ClassifierLog, RegisterBodyRejection>> {
-  const judged = await ResultAsync.fromPromise(judge(checks, skill, capabilities), describeError);
+  const judged = await ResultAsync.fromPromise(
+    judge(checks, skill, capabilities),
+    (thrown) => thrown,
+  );
   return judged.match(
     (verdict) => verdict,
-    (detail) => {
+    (thrown) => {
       log.error(
-        { skillName: skill.name, detail },
+        { gitSha: skill.gitSha, err: loggableError(thrown) },
         "the register-time gates could not run; the register pauses",
       );
-      return err({ kind: "registrar_unavailable", cause: "parser", detail });
+      return err({ kind: "registrar_unavailable", cause: "parser", detail: describeError(thrown) });
     },
   );
 }

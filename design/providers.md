@@ -234,9 +234,9 @@ This rule avoids two failure modes: yielding duplicated content (the agent sees 
 
 ### Observability
 
-- `logger.warn` per fallback transition — fields: `op`, `fromProvider`, `toProvider`, `errClass`, `errMessage`. One line per hop, easy to grep.
-- `logger.error` when the chain exhausts — fields: `op`, ordered `attempts` list with provider names and error descriptions.
-- `AllProvidersFailedError.attempts` carries the same list for programmatic inspection.
+- `logger.warn` per fallback transition — fields: `op`, `fromProvider`, `toProvider`, `err` (the error's class, HTTP status, network code and stack frames, as `loggableError` reads them) and `providerCode` (the provider's own error code or type, when it is a documented one). One line per hop, easy to grep.
+- `logger.error` when the chain exhausts — fields: `op`, ordered `attempts` list with each provider's name, `err` and `providerCode`.
+- A provider's message can quote the prompt, so neither line records it. `AllProvidersFailedError.attempts` carries the errors themselves for programmatic inspection.
 
 The wrapper does not deduplicate requests, rate-limit transitions, or track health state — it is stateless. A provider that just returned 500 will be tried again on the next turn. This is intentional for the single-user deployment: complexity that pays off at scale (circuit breakers, health checks) is noise here.
 
