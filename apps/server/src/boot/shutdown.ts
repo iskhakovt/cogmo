@@ -258,8 +258,8 @@ export function stopOwedRelay(
 }
 
 /**
- * Stops the egress listener of a boot that failed. The last thing it does
- * waits for the database, which may be why the boot failed.
+ * Stops the egress listener, at shutdown or after a failed boot. The last
+ * thing it does waits for the database, which may be away.
  */
 export function stopEgressListener(
   listener: NonNullable<ServeResources["egress"]>,

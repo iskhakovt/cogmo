@@ -210,6 +210,9 @@ export async function openGate(server: Mockttp, options: GateOptions): Promise<G
         log.error({ err: loggableError(e) }, "recording a refused egress request failed");
         answer = "unavailable";
       }
+    } else {
+      // At `debug`, so a stray client cannot fill the log.
+      log.debug({ reason }, "egress request refused without a row");
     }
     socket.end(rawRefusal(answer));
   };
