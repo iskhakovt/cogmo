@@ -386,7 +386,7 @@ There is no further grace: five failures in a row are the server's threshold, an
 
 ## Skills egress listener `[confirmed]`
 
-One entry, `skills:egress` / `egress-listener`, registered only where `COGMO_SKILLS_EGRESS_PORT` turns the proxy on ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)). It reads the listener's state in this process's memory. The first matching row decides:
+One entry, `skills:egress` / `egress-listener`, registered only where `COGMO_SKILLS_EGRESS_DIR` turns the proxy on ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)). It reads the listener's state in this process's memory. The first matching row decides:
 
 | Condition | Status | `reason` | `output` |
 |-|-|-|-|
@@ -397,7 +397,7 @@ One entry, `skills:egress` / `egress-listener`, registered only where `COGMO_SKI
 
 The failure is held through the retries, so one outage is one verdict line. The 2 minutes cover a deploy, whose old process holds the proxy until it exits. **Residual:** a second `cogmo serve` left running beside the holder warns `stale` for as long as it waits.
 
-**Operator action:** `could not start` is usually the port in use, whose error code the log line carries; `could not read its CA`, a master key other than the one that sealed it, or, before its first CA, a secret of the operator's already named `egress-ca/1`. `stale` means another process holds the proxy lock, or the database is out of reach.
+**Operator action:** `could not start` is usually the socket's directory, removed or no longer writable since the boot, or a full disk, whose error code the log line carries; `could not read its CA`, a master key other than the one that sealed it, or, before its first CA, a secret of the operator's already named `egress-ca/1`. `stale` means another process holds the proxy lock, or the database is out of reach.
 
 ## Alerting `[proposed]`
 

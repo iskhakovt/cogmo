@@ -2,13 +2,13 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { assertOwnPrivateDir } from "./child-bundle.js";
+import { assertOwnPrivateDir } from "./private-dir.js";
 
 describe("assertOwnPrivateDir", () => {
   let root: string;
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "cogmo-child-bundle-"));
+    root = await mkdtemp(join(tmpdir(), "cogmo-private-dir-"));
   });
 
   afterEach(async () => {
@@ -25,7 +25,7 @@ describe("assertOwnPrivateDir", () => {
     await mkdir(dir);
     await chmod(dir, 0o777);
     await expect(assertOwnPrivateDir(dir)).rejects.toThrow(
-      `refusing the wasm child bundle at ${dir}: ${dir} has mode 777, not 700`,
+      `refusing the directory ${dir}: it has mode 777, not 700`,
     );
   });
 
@@ -38,7 +38,7 @@ describe("assertOwnPrivateDir", () => {
       const getuid = vi.spyOn(process, "getuid").mockReturnValue(ownUid + 1);
       try {
         await expect(assertOwnPrivateDir(dir)).rejects.toThrow(
-          `refusing the wasm child bundle at ${dir}: ${dir} is owned by uid ${ownUid}, not this process's`,
+          `refusing the directory ${dir}: it is owned by uid ${ownUid}, not this process's`,
         );
       } finally {
         getuid.mockRestore();
@@ -50,7 +50,9 @@ describe("assertOwnPrivateDir", () => {
     const target = await mkdtemp(join(root, "bundle-"));
     const link = join(root, "link");
     await symlink(target, link);
-    await expect(assertOwnPrivateDir(link)).rejects.toThrow(/not a directory of its own/);
+    for (const named of [link, `${link}/`]) {
+      await expect(assertOwnPrivateDir(named)).rejects.toThrow(/not a directory of its own/);
+    }
   });
 
   it("refuses a file", async () => {

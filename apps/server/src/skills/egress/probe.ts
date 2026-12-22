@@ -8,15 +8,14 @@ const PROBE_URL = "http://probe.invalid/";
 export const EGRESS_PROBE_TIMEOUT_MS = 2_000;
 
 /**
- * Whether the egress proxy answers on `port`: a request without a credential
+ * Whether the egress proxy answers on `socketPath`: a request without a credential
  * gets the refusal that only the proxy gives.
  */
-export function probeEgressProxy(port: number, timeoutMs: number): Promise<boolean> {
+export function probeEgressProxy(socketPath: string, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     const probe = request(
       {
-        host: "127.0.0.1",
-        port,
+        socketPath,
         path: PROBE_URL,
         agent: false,
         signal: AbortSignal.timeout(timeoutMs),

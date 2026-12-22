@@ -24,12 +24,12 @@ import {
 
 /**
  * `ctx.http` as the egress proxy's client (design/skills.md → Egress proxy →
- * One path): a plain absolute-URL request on loopback with the run's
- * credential. The proxy decides, sends and records; there is no other way out.
+ * One path): a plain absolute-URL request on its Unix socket with the
+ * run's credential. The proxy decides, sends and records; there is no other way out.
  */
 
 export interface ProxiedCtxHttpOptions {
-  port: number;
+  socketPath: string;
   credential: string;
   /** The run ended: its requests in flight end with it. */
   signal: AbortSignal;
@@ -81,7 +81,7 @@ const DEFAULT_HEADERS = {
 } as const;
 
 async function sendProxied(
-  { port, credential, signal }: ProxiedCtxHttpOptions,
+  { socketPath, credential, signal }: ProxiedCtxHttpOptions,
   request: CtxHttpRequest,
 ): Promise<CtxHttpAnswer> {
   // Not the path: it may hold a secret the run was given.
@@ -93,8 +93,7 @@ async function sendProxied(
   url.hash = "";
   const outgoing = runUntraced(() =>
     httpRequest({
-      host: "127.0.0.1",
-      port,
+      socketPath,
       method: request.method,
       path: url.href,
       headers: {

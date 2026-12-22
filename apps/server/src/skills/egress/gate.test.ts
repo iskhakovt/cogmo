@@ -1,6 +1,10 @@
-import { createServer, Server } from "node:net";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { connect, createServer, Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Mockttp } from "mockttp";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { type GateOptions, openGate } from "./gate.js";
 
@@ -27,8 +31,16 @@ const EVENTS = [
   "clientError",
 ];
 
+let dir: string;
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "gate-"));
+});
+
+afterAll(() => rm(dir, { recursive: true, force: true }));
+
 const options = (): GateOptions => ({
-  port: 0,
+  socketPath: join(dir, "s"),
   credentialKey: new Uint8Array(32),
   limits: { connections: 1, connectionsPerCredential: 1, unauthenticatedMs: 100 },
   admit: mock<GateOptions>().admit,
@@ -39,8 +51,10 @@ const options = (): GateOptions => ({
 describe("a mockttp the gate does not fit", () => {
   it("opens over one that has every part", async () => {
     const gate = await openGate(serverWith(EVENTS), options());
+    const client = connect(join(dir, "s"));
+    await expect(once(client, "connect")).resolves.toEqual([]);
+    client.destroy();
 
-    expect(gate.port).toBeGreaterThan(0);
     await gate.close();
   });
 

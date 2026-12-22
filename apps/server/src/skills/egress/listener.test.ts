@@ -45,7 +45,7 @@ function run(over: Partial<EgressListenerDeps> = {}) {
   });
   serve.listenerStopped.mockImplementation(say("stopped", undefined));
   serve.heartbeat.mockResolvedValue(true);
-  const proxy: EgressProxy = { port: 1, close: say("close", undefined) };
+  const proxy: EgressProxy = { socketPath: "s", close: say("close", undefined) };
   const deps: EgressListenerDeps = {
     lock: { tryTake: vi.fn(async () => held) },
     runInTx,
@@ -122,11 +122,11 @@ describe("runEgressListener", () => {
   });
 
   it("publishes a failed start, and retries with the CA it read", async () => {
-    const taken = Object.assign(new Error("listen 127.0.0.1:1"), { code: "EADDRINUSE" });
+    const refused = Object.assign(new Error("listen"), { code: "EACCES" });
     const start = vi
       .fn<EgressListenerDeps["start"]>()
-      .mockRejectedValueOnce(taken)
-      .mockResolvedValue({ port: 1, close: async () => undefined });
+      .mockRejectedValueOnce(refused)
+      .mockResolvedValue({ socketPath: "s", close: async () => undefined });
     const { journal, listener: up } = run({ start });
     await vi.waitFor(() => expect(up.state().kind).toBe("listening"));
 
@@ -264,7 +264,7 @@ describe("runEgressListener", () => {
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
     const stopped = up.stop();
     starting.resolve({
-      port: 1,
+      socketPath: "s",
       close: async () => {
         journal.push("close");
       },

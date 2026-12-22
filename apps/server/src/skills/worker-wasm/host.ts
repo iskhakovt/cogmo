@@ -18,6 +18,7 @@ import {
   type GateOutcome,
   unreportedTaskKind,
 } from "../dispatcher.js";
+import { assertOwnPrivateDir } from "../private-dir.js";
 import {
   type DispatchGate,
   fromTaskResult,
@@ -642,7 +643,7 @@ async function buildSourceEntry(): Promise<Result<string, string>> {
  * create a name in the shared temporary directory first.
  */
 async function bundleFromSource(): Promise<string> {
-  const { buildWasmChild, assertOwnPrivateDir } = await import("./child-bundle.js");
+  const { buildWasmChild } = await import("./child-bundle.js");
   const root = await realpath(tmpdir());
   const buildDir = await mkdtemp(join(root, "cogmo-wasm-build-"));
   try {

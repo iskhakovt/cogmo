@@ -170,7 +170,7 @@ export async function startPinTunnel(options: PinTunnelOptions): Promise<PinTunn
     return addresses.some(isBlocked) ? err("blocked_address") : ok(addresses);
   }
 
-  const port = await listenOnLoopback(server, 0);
+  const port = await listenOnLoopback(server);
 
   return {
     issue: (subjectClass) => {

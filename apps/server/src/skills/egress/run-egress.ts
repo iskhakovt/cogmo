@@ -20,18 +20,18 @@ export interface RunEgressSession {
 }
 
 export function createRunEgress(deps: {
-  port: number;
+  socketPath: string;
   credentialKey: Uint8Array;
   issued: IssuedSecrets;
 }): RunEgress {
-  const { port, credentialKey, issued } = deps;
+  const { socketPath, credentialKey, issued } = deps;
   return {
     open: (runId) => {
       const ended = new AbortController();
       issued.open(runId);
       return {
         http: proxiedCtxHttp({
-          port,
+          socketPath,
           credential: mintEgressCredential(credentialKey, { class: "run", runId }),
           signal: ended.signal,
         }),
@@ -42,6 +42,6 @@ export function createRunEgress(deps: {
         },
       };
     },
-    healthy: () => probeEgressProxy(port, EGRESS_PROBE_TIMEOUT_MS),
+    healthy: () => probeEgressProxy(socketPath, EGRESS_PROBE_TIMEOUT_MS),
   };
 }

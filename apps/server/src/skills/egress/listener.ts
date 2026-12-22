@@ -38,7 +38,7 @@ export interface EgressListenerDeps {
   /** The CA to sign with, read once each time the lock is taken, in the holder's transactions. */
   takeUpCa(runInTx: Transactor): Promise<EgressCa>;
   start(ca: EgressCa): Promise<EgressProxy>;
-  probe(port: number): Promise<boolean>;
+  probe(socketPath: string): Promise<boolean>;
   timing: EgressListenerTiming;
 }
 
@@ -92,7 +92,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
     let misses = 0;
     const beat = async (): Promise<ListenerEnd | null> => {
       if (!(await held.held())) return { kind: "displaced" };
-      misses = (await deps.probe(proxy.port)) ? 0 : misses + 1;
+      misses = (await deps.probe(proxy.socketPath)) ? 0 : misses + 1;
       if (misses >= PROBE_MISSES) return { kind: "dead" };
       const listening = await ResultAsync.fromPromise(
         held.runInTx((tx) => serve.heartbeat(tx, instanceId)),
@@ -158,7 +158,7 @@ export function runEgressListener(deps: EgressListenerDeps): EgressListener {
         if (!(await held.runInTx((tx) => serve.listenerListening(tx, instanceId)))) return;
         state = { kind: "listening" };
         backoffMs = timing.minBackoffMs;
-        log.info({ port: proxy.port }, "skills egress proxy listening");
+        log.info({ socketPath: proxy.socketPath }, "skills egress proxy listening");
         end = await watch(held, proxy);
       } finally {
         await proxy.close();

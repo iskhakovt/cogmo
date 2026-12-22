@@ -15,7 +15,7 @@ import { mockFilesService } from "../test/factories.js";
 import { fileLlmockUrl } from "../test/integration-file.js";
 
 /**
- * A deployment that never set `COGMO_SKILLS_EGRESS_PORT`: `cogmo serve`'s boot
+ * A deployment that never set `COGMO_SKILLS_EGRESS_DIR`: `cogmo serve`'s boot
  * leaves the proxy's lock, heartbeat and liveness entry alone, and `ctx.http`
  * goes out from the host.
  */
@@ -55,9 +55,9 @@ afterAll(async () => {
   await booted?.orchestration.temporal.close();
 });
 
-describe("a boot without COGMO_SKILLS_EGRESS_PORT", () => {
+describe("a boot without COGMO_SKILLS_EGRESS_DIR", () => {
   it("runs no listener, holds no lock, writes no row but the process's own and adds no liveness entry", async () => {
-    expect(env.COGMO_SKILLS_EGRESS_PORT).toBeUndefined();
+    expect(env.COGMO_SKILLS_EGRESS_DIR).toBeUndefined();
     expect(booted.egressListener).toBeNull();
 
     const held = await db.execute(sql`
