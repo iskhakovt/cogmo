@@ -17,7 +17,7 @@ import {
 import type { CtxHttp } from "./ctx-http.js";
 import type { CtxFailure, CtxHandler } from "./dispatcher.js";
 import { isEgressCaSecret } from "./egress/ca.js";
-import { redactEgressCredentials, redactEgressCredentialsIn } from "./egress/credential.js";
+import { redactEgressCredentialsIn } from "./egress/credential.js";
 import { parseHttpUrl } from "./http-destination.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -428,7 +428,8 @@ export class DefaultCtxHandler implements CtxHandler {
   }
 
   #logInfo(args: unknown): Outcome {
-    const parsed = CTX_CONTRACT["log.info"].args.safeParse(args);
+    // A container-tier skill can read its run's egress credential.
+    const parsed = CTX_CONTRACT["log.info"].args.safeParse(redactEgressCredentialsIn(args));
     if (!parsed.success) {
       return refused(
         "invalid_args",
@@ -441,13 +442,12 @@ export class DefaultCtxHandler implements CtxHandler {
         // Skill-supplied fields go FIRST so the trusted host fields below
         // can't be spoofed (object-spread later wins). A skill calling
         // `ctx.log.info("hi", skillRunId="evil")` will have its `skillRunId`
-        // overwritten by the real one. A container-tier skill can read
-        // its egress credential, so what it logs is masked.
-        ...redactEgressCredentialsIn(parsed.data.fields),
+        // overwritten by the real one.
+        ...parsed.data.fields,
         skillRunId: this.#runId,
         skillName: this.#manifest.name,
       },
-      redactEgressCredentials(parsed.data.message),
+      parsed.data.message,
     );
     return served("log.info", null, null);
   }

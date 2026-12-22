@@ -98,8 +98,10 @@ export function redactEgressCredentials(text: string): string {
  * A JSON value with every egress credential in it masked, keys included. It is
  * masked as its text: neither a credential nor its mask has a character JSON escapes.
  */
-export function redactEgressCredentialsIn<T>(value: T): T {
-  return value === undefined ? value : JSON.parse(redactEgressCredentials(JSON.stringify(value)));
+export function redactEgressCredentialsIn(value: unknown): unknown {
+  return value === undefined
+    ? undefined
+    : JSON.parse(redactEgressCredentials(JSON.stringify(value)));
 }
 
 /** The credential in a `Proxy-Authorization` value of exactly `proxyAuthorization`'s form. */
