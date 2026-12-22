@@ -6,7 +6,7 @@ Each adapter implements the `AdapterModule` contract (`channelType` + `setup()`)
 
 - **Direct** — registered clients over HTTP: `/api/direct/` on the web server, a reply feed per client ([transport/direct-ingress.md](transport/direct-ingress.md)). The console script (`scripts/console.ts`) is one such client, for dev interaction.
 - [transport/telegram.md](transport/telegram.md) — Telegram (primary): grammY, long polling, DMs only
-- [web-ui.md](web-ui.md) — Web UI: single-user browser cockpit (chat channel + admin surface over `Transport`), designed, not yet implemented
+- [web-ui.md](web-ui.md) — Web UI: single-user browser cockpit (chat channel + admin surface over `Transport`)
 - Discord, Slack — future
 
 ## MCP Integrations `[proposed]`
@@ -40,7 +40,7 @@ This enables the Skill Library (evolution stage 2) — agent writes a skill, reg
 
 ## Skill Library `[research]`
 
-From Voyager.
+From Voyager. The library cogmo has is Python, one directory per skill ([skills.md](skills.md)); the layout below is the research it started from.
 
 ```
 skills/

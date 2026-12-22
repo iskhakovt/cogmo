@@ -1,5 +1,5 @@
 import { match } from "ts-pattern";
-import { hostAllowed } from "./http-destination.js";
+import { hostListed } from "./http-destination.js";
 import type { SkillEffect } from "./types.js";
 
 /**
@@ -312,9 +312,9 @@ function decodeAsciiEscapes(path: string): string {
   );
 }
 
-/** Whether `network.allow` admits a `WRITE_ENDPOINTS` host, for a request whose host is not literal. */
+/** Whether `network.allow` admits a `WRITE_ENDPOINTS` host on any port, for a request whose host is not literal. */
 export function admitsWriteEndpoint(allow: ReadonlyArray<string>): boolean {
-  return WRITE_ENDPOINTS.some((endpoint) => hostAllowed(endpoint.host, allow));
+  return WRITE_ENDPOINTS.some((endpoint) => hostListed(endpoint.host, allow));
 }
 
 /** A `WRITE_ENDPOINTS` path pattern as a whole-path, case-insensitive match, `*` within one segment. */

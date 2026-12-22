@@ -13,7 +13,9 @@ import {
   type Orchestration,
   refuseOtherNamespace,
 } from "./boot/temporal.js";
+import type { Transactor } from "./db/index.js";
 import { bootstrap } from "./index.js";
+import type { DrizzleServeStore } from "./serve/store/index.js";
 
 vi.mock("./boot/checks.js", () => ({
   checkS3Bucket: vi.fn(),
@@ -60,6 +62,34 @@ describe("bootstrap", () => {
       expect.anything(),
     );
     expect(booted.orchestration).toBe(orchestration);
+  });
+
+  it("records the process once, for its sandbox and its egress listener", async () => {
+    const serveStore = mock<DrizzleServeStore>();
+    serveStore.insertInstance.mockResolvedValue("process-1");
+    const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
+    const listen = vi.fn(() => ({ state: vi.fn(), stop: vi.fn(async () => {}) }));
+    vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>({ runInTx, serveStore }));
+    vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
+      for (const check of checks) await check(context);
+    });
+    vi.mocked(connectOrchestration).mockResolvedValue(mock<CheckedTemporal>());
+    vi.mocked(createOrchestration).mockReturnValue(mock<Orchestration>());
+    vi.mocked(bootstrapSandbox).mockResolvedValue(mock<SandboxDeps>());
+    vi.mocked(bootstrapSkillRunner).mockResolvedValue({
+      skillRunner: mock<SkillRunnerHandle["skillRunner"]>(),
+      egress: { run: { open: vi.fn(), healthy: vi.fn() }, listen },
+    });
+    vi.mocked(bootstrapRuntime).mockResolvedValue(mock<RuntimeDeps>());
+
+    await bootstrap();
+
+    expect(serveStore.insertInstance).toHaveBeenCalledTimes(1);
+    expect(listen).toHaveBeenCalledWith("process-1");
+    expect(bootstrapSandbox).toHaveBeenCalledWith(
+      expect.objectContaining({ serveInstanceId: "process-1" }),
+      expect.anything(),
+    );
   });
 
   it("closes the Temporal connection when another boot check fails after it connected", async () => {
@@ -133,7 +163,7 @@ describe("bootstrap", () => {
     const connection = mock<CheckedTemporal>();
     connection.close.mockResolvedValue();
     const refusal = new Error("other namespace");
-    const core = mock<CoreDeps>();
+    const core = mock<CoreDeps>({ agentStore: mock<CoreDeps["agentStore"]>() });
     vi.mocked(bootstrapCore).mockResolvedValue(core);
     vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
       for (const check of checks) await check(context);

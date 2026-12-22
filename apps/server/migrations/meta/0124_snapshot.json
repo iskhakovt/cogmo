@@ -1,5 +1,5 @@
 {
-  "id": "0700547e-f3e7-4a18-8cb4-10b14b9fb734",
+  "id": "86ba54ff-d897-4b10-85c1-80c4bc765e0a",
   "prevId": "bf23a768-0fe9-46f5-a3ef-81dcc0d33c27",
   "version": "7",
   "dialect": "postgresql",
@@ -1027,12 +1027,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "namespace_id": {
-          "name": "namespace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1041,47 +1035,14 @@
           "default": "now()"
         }
       },
-      "indexes": {
-        "uq_orchestration_cutovers_inngest": {
-          "name": "uq_orchestration_cutovers_inngest",
-          "columns": [
-            {
-              "expression": "kind",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "kind = 'inngest_to_temporal'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "uq_orchestration_cutovers_current": {
-          "name": "uq_orchestration_cutovers_current",
-          "columns": [
-            {
-              "expression": "(true)",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "status IN ('rearming', 'done')",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "uq_orchestration_cutovers_namespace": {
-          "name": "uq_orchestration_cutovers_namespace",
+        "uq_orchestration_cutovers_kind": {
+          "name": "uq_orchestration_cutovers_kind",
           "nullsNotDistinct": false,
-          "columns": ["namespace_id"]
+          "columns": ["kind"]
         }
       },
       "policies": {},
@@ -3890,6 +3851,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "serve_instance_id": {
+          "name": "serve_instance_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -3899,7 +3866,17 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "cogmo_instances_serve_instance_id_serve_instances_id_fk": {
+          "name": "cogmo_instances_serve_instance_id_serve_instances_id_fk",
+          "tableFrom": "cogmo_instances",
+          "tableTo": "serve_instances",
+          "columnsFrom": ["serve_instance_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -6975,12 +6952,12 @@
     "public.cutover_kind": {
       "name": "cutover_kind",
       "schema": "public",
-      "values": ["inngest_to_temporal", "temporal_rebuild"]
+      "values": ["inngest_to_temporal"]
     },
     "public.cutover_status": {
       "name": "cutover_status",
       "schema": "public",
-      "values": ["rearming", "done", "superseded"]
+      "values": ["rearming", "done"]
     },
     "public.evolution_trigger": {
       "name": "evolution_trigger",

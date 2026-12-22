@@ -13,7 +13,7 @@ import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
 import { bootstrapSandbox } from "./boot/sandbox.js";
 import { SERVE_SHUTDOWN_BOUNDS, stopEgressListener } from "./boot/shutdown.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
-import type { BootstrapOptions, CoreDeps } from "./boot/stages.js";
+import type { BootstrapOptions, CoreDeps, ServeCoreDeps } from "./boot/stages.js";
 import {
   type CheckedTemporal,
   connectOrchestration,
@@ -72,14 +72,28 @@ async function closingOnFailure<T>(
   }
 }
 
+/**
+ * Stage 1 as `cogmo serve` runs it: the data layer, and the process's one
+ * `serve_instances` row. One-shot CLIs call `bootstrapCore`, which inserts none.
+ */
+async function bootstrapServeCore(opts: BootstrapOptions): Promise<ServeCoreDeps> {
+  const core = await bootstrapCore(opts);
+  const serveInstanceId = await core.runInTx((tx) => core.serveStore.insertInstance(tx));
+  return { ...core, serveInstanceId };
+}
+
 /** Aggregate bootstrap — wires every stage together. */
 export async function bootstrap(opts: BootstrapOptions = {}) {
-  const core = await bootstrapCore(opts);
+  const core = await bootstrapServeCore(opts);
   const held = { temporal: await verifyDependencies(core) };
   return closingOnFailure(held, () => bootstrapStages(core, held.temporal, opts));
 }
 
-async function bootstrapStages(core: CoreDeps, temporal: CheckedTemporal, opts: BootstrapOptions) {
+async function bootstrapStages(
+  core: ServeCoreDeps,
+  temporal: CheckedTemporal,
+  opts: BootstrapOptions,
+) {
   // Before anything acts on the work, which another namespace may be running.
   await refuseOtherNamespace({ runInTx: core.runInTx, store: core.agentStore }, temporal);
   const orchestration = createOrchestration(temporal, temporalFunctions());
@@ -91,7 +105,7 @@ async function bootstrapStages(core: CoreDeps, temporal: CheckedTemporal, opts: 
     opts,
   );
   // Before the runtime, whose liveness registry reads the listener's state.
-  const egressListener = egress?.listen() ?? null;
+  const egressListener = egress?.listen(core.serveInstanceId) ?? null;
   const runtime = await bootstrapRuntime(
     core,
     sandbox,

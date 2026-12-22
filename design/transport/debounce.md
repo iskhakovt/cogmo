@@ -172,17 +172,6 @@ The orchestrator emits `response/ready { conversationId, messageId }` after pers
 
 ## Schema
 
-```sql
-inbound_messages (
-  id                UUID v7 PK,
-  channel_session_id UUID FK → channel_sessions NOT NULL,
-  conversation_id   UUID FK → conversations NOT NULL,  -- denormalized for query performance
-  content           JSONB NOT NULL,                     -- InboundContentSchema (src/agent/conversation/inbound-content.ts): text, images, files, voice
-  platform_ts       TIMESTAMPTZ NOT NULL,               -- when the user sent it (from platform API)
-  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()   -- when we persisted it
-);
-```
-
-`conversation_id` is denormalized from `channel_sessions` — set once at persist time, never mutated. Avoids a join when admission reads the pending rows (`WHERE conversation_id = ? AND batch_status = 'pending'`, `idx_inbound_pending`). Each row's `batch_status` and `turn_id` are its place in turn batching ([turn-batching.md → Schema](../turn-batching.md#schema)).
+The table is in [sessions.md → Schema](sessions.md#schema). `conversation_id` is denormalized from `channel_sessions` — set once at persist time, never mutated. Avoids a join when admission reads the pending rows (`WHERE conversation_id = ? AND batch_status = 'pending'`, `idx_inbound_pending`). Each row's `batch_status` and `turn_id` are its place in turn batching ([turn-batching.md → Schema](../turn-batching.md#schema)).
 
 User is derived from `conversation.userId`, not stored on the inbound message.

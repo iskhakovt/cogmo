@@ -6,6 +6,7 @@ import { db } from "../db/index.js";
 import { env } from "../env.js";
 import { bootstrap } from "../index.js";
 import { AnthropicProvider } from "../llm/anthropic.js";
+import { cogmoInstances } from "../sandbox/store/schema.js";
 import { serveHeartbeats, serveInstances } from "../serve/store/schema.js";
 import { EGRESS_PROXY_LOCK_KEY } from "../skills/egress/proxy-lock.js";
 import { skillContextCalls, skillEgress, skills } from "../skills/store/schema.js";
@@ -15,8 +16,8 @@ import { fileLlmockUrl } from "../test/integration-file.js";
 
 /**
  * A deployment that never set `COGMO_SKILLS_EGRESS_PORT`: `cogmo serve`'s boot
- * leaves the proxy's lock, rows and liveness entry alone, and `ctx.http` goes
- * out from the host.
+ * leaves the proxy's lock, heartbeat and liveness entry alone, and `ctx.http`
+ * goes out from the host.
  */
 
 const MANIFEST = `---
@@ -55,7 +56,7 @@ afterAll(async () => {
 });
 
 describe("a boot without COGMO_SKILLS_EGRESS_PORT", () => {
-  it("runs no listener, holds no lock, writes no row and adds no liveness entry", async () => {
+  it("runs no listener, holds no lock, writes no row but the process's own and adds no liveness entry", async () => {
     expect(env.COGMO_SKILLS_EGRESS_PORT).toBeUndefined();
     expect(booted.egressListener).toBeNull();
 
@@ -65,7 +66,14 @@ describe("a boot without COGMO_SKILLS_EGRESS_PORT", () => {
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
         AND ((classid::bigint << 32) | objid::bigint) = ${EGRESS_PROXY_LOCK_KEY}`);
     expect([...held]).toEqual([]);
-    expect(await db.select().from(serveInstances)).toEqual([]);
+    expect(await db.select({ id: serveInstances.id }).from(serveInstances)).toEqual([
+      { id: booted.serveInstanceId },
+    ]);
+    const sandboxes = await db.select().from(cogmoInstances);
+    expect(sandboxes.map((row) => row.id)).toEqual(
+      booted.sandboxInstanceId === null ? [] : [booted.sandboxInstanceId],
+    );
+    expect(sandboxes.every((row) => row.serveInstanceId === booted.serveInstanceId)).toBe(true);
     expect(await db.select().from(serveHeartbeats)).toEqual([]);
     expect(booted.liveness.results().map(({ check }) => check)).not.toContain("skills:egress");
   });

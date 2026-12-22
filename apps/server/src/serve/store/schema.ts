@@ -21,7 +21,8 @@ export const egressListenerFailure = pgEnum("egress_listener_failure", [
 ]);
 
 /**
- * One row per serve process that keeps a heartbeat, its id the process's
+ * One row per Cogmo process that keeps records of its own: every `cogmo serve`,
+ * and a CLI command that builds a sandbox client. Its id is the process's
  * instance id. It carries no status: liveness is the heartbeat's.
  */
 export const serveInstances = pgTable("serve_instances", {

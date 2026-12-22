@@ -148,15 +148,14 @@ A namespace method validates its id arguments (`invalid_id`), calls one use case
 4. **A non-UUID id is a crash, not an error**, on the web path: `rpc-contract.ts` accepts `z.string()` for ids and only `scheduling` guards. (Telegram callback regexes already pin a UUID.) One `invalid_id` guard at the operator boundary.
 5. **Facade logic is tested only against a mocked store.** Hoisted use cases get PGlite tests for ownership and the cross-user `*_not_found` collapse. The `40001` convergence the keyed inbound inserts rely on needs the real driver and stays in the integration tier (`keyed-insert.integration.test.ts` is the shape); it is out of scope here.
 6. **`AdapterModule` is a plugin boundary and it changes.** `AdapterDeps` gains `operator`. The Adapter Interface and Trust Boundary sections of `adapters.md`, the AGENTS.md row and the namespace rule land in the split PR itself, not after.
-7. **The cooldown clear is written three times** (`profiles.update`, `conversations.setProfile`, `conversations.repair`). One use case, `agent/conversation/clear-cooldown.ts`, emitting through the `EventPublisher` port.
+7. **The cooldown clear is written three times** (`profiles.update`, `conversations.setProfile`, `conversations.repair`). One use case, `agent/conversation/clear-cooldown.ts`, which clears the column and emits nothing.
 8. **`conversations.summary` is a read model** computed in the facade from `llm/models` limits. It belongs in `agent/conversation/summarize-conversation-state.ts`.
 9. **`repos.cloneAndAdd` runs git from a facade method** with the URL validated only as non-empty and no `--` before it. The use case validates through the existing `parseRemoteUrl` (`agent/coding/open-pr.ts`, already used by `skills/configure-remote.ts`), rejects a leading `-` and embedded userinfo (the `todo.md` item on credential-bearing URLs), and passes `--`. This is a behaviour change and gets a red-first test.
 10. **The web gate already resolves a user id** from `web_sessions` and then passes the owner *handle* to every call. After the split the gate mints the `Principal` through the web channel's `transport.identify(ownerHandle, { expectUserId: session.userId })`, so the comparison happens inside transport (the gate is fenced from `userIdOf`); a mismatch is `identity_rejected`, which the gate turns into a 401 and a warn log. The chat path uses the same principal.
 11. **Design docs disagree on what `Transport` is**, and `identity.md:15` / `adapters.md:105` state a rule (`adapters never see user ids`) that is already untrue (adapters receive a `TransportStore` and profile DTOs with `userId`). The rewrite narrows it to what the branded `Principal` guarantees and names the remaining exposure as follow-up.
 12. **Test factories.** `mockTransport*` is used directly in 15 files (41 call sites) and by 18 more through `telegram/{harness,command-fixtures}.ts`. The factory gets an `Operator` twin; the churn lands with the signature change (slice 2), not the split.
 13. **Identity resolution is mode-agnostic** (`resolveIdentity` tries the wildcard row first regardless of channel mode; no CHECK ties `is_wildcard` to the mode). `transport.identify` queries only the channel mode's row type, with a red-first test for the stray-wildcard case.
-14. **`transport/command-service.ts`** is a second control-command surface with no production caller. Slice 3 deletes it.
-15. **The event port.** `EventPublisher` (`src/temporal/event-publisher.ts`) is what slice 1's cooldown and pipelines rows emit through. Coding's plan approval and `conversations.repair`'s resume record an owed event in the transition's transaction instead ([owed-events.md](owed-events.md)).
+14. **The event port.** `EventPublisher` (`src/temporal/event-publisher.ts`) is what slice 1's pipelines row emits through. Coding's plan approval and `conversations.repair`'s resume record an owed event in the transition's transaction instead ([owed-events.md](owed-events.md)).
 
 ## Migration plan
 
@@ -176,7 +175,7 @@ No interface change. Each PR hoists one namespace's methods into `(deps, args)` 
 | Namespace | Use cases | Notes |
 |-|-|-|
 | `repos` | `agent/coding/{clone-repo,add-repo,remove-repo}.ts` | URL validation and `--` (gap 9, red-first test). `runGit` stays where it is. |
-| `profiles` | `agent/profile/{create,update,delete,set-class}-profile.ts`; `agent/conversation/clear-cooldown.ts` | Gap 7; the clear use case is shared with `conversations`. Needs `EventPublisher`. `delete`'s count-then-delete lives in the store and is a separate fix, not this plan. |
+| `profiles` | `agent/profile/{create,update,delete,set-class}-profile.ts`; `agent/conversation/clear-cooldown.ts` | Gap 7; the clear use case is shared with `conversations`. `delete`'s count-then-delete lives in the store and is a separate fix, not this plan. |
 | `conversations` | `agent/conversation/{summarize-conversation-state,set-alias,set-profile,repair-conversation,set-voice-mode,compact-conversation-for-user}.ts` | Gap 8; `setProfile`/`repair` reuse `clear-cooldown`. `compactionFailureReason` moves as is. |
 | `coding` | `agent/coding/{approve-plan,cancel-task}.ts` | Ownership + conditional transition; the approval's event stays owed in the transition's transaction. Keeps returning `identity_rejected` until slice 2 swaps it. |
 | `pipelines` | `agent/pipeline/resolve-gate-for-user.ts` | Gate-token check + emit through `EventPublisher`. Returns `identity_rejected` until slice 2, as `coding` does. |
@@ -194,7 +193,6 @@ Still one facade. `principal.ts` with the class and `resolvePrincipal` (`ownerPr
 - `src/operator/` with `Operator`, `OperatorError`, `createOperator`; namespace files `git mv`'d from `transport/namespaces/`; `Transport` shrinks to the channel contract; the five address-keyed operator methods become id-keyed and their adapter callers resolve via `transport.current`.
 - `AdapterDeps` gains `operator`; `startChannels` builds one `Operator` and hands it to every adapter; `boot/web.ts` and the RPC context carry both. `ownerPrincipal` is added and the CLI dependency loaders in `main.ts` build an `Operator` the same way `boot/` does (`createOperator` with the features the env enables), so the CLI commands that duplicate facade operations (`skills`, `scheduling`, `subagent`) call `operator.*` with the owner principal.
 - `packages/contracts`: `TransportErrorSchema` → `OperatorErrorSchema`, `TRANSPORT_ERROR` → `OPERATOR_ERROR`, parity assert kept.
-- `transport/command-service.ts` deleted.
 - Docs in the same PR: AGENTS.md `src/operator/` row and the shrunk `src/transport/` row; the namespace rule in `store-pattern.md`; `adapters.md` Adapter Interface and Trust Boundary sections rewritten to point at the two interface files; `web-ui.md` Admin path; `overview.md` glossary (`Operator`, `Principal`); this doc's sections → `[confirmed]`. `todo.md` carries one entry per remaining slice under "Operator facade"; each is deleted as its slice lands.
 
 ## Test strategy
@@ -209,5 +207,5 @@ Still one facade. `principal.ts` with the class and `resolvePrincipal` (`ownerPr
 
 - **Scope creep in slice 1.** Each PR hoists one namespace and changes behaviour only where the table says. The store-level fixes the review found (`profiles.delete`, keyed inbound insert) are separate PRs.
 - **Contract break for the SPA and Telegram renderers.** `feature_disabled`, `invalid_id` and the rename change `data.code` values both re-narrow on. Each lands with its consumers in the same PR; the parity assert catches a missed mirror.
-- **Idempotent emits.** The hoisted pipeline and cooldown emits and the coding approval's owed event are made outside any workflow and must keep their event names and idempotency ids; a unit assertion on the sent event's name and `id` is the gate.
+- **Idempotent emits.** The hoisted pipeline emit and the owed events of the coding approval and `/repair`'s resume are made outside any workflow and must keep their event names and idempotency ids; a unit assertion on the sent event's name and `id` is the gate.
 - **A half-moved tree.** Slice 3 is a large mechanical diff and is one PR, opened and merged the same day.

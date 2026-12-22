@@ -35,6 +35,7 @@ import {
   resolveContainerHost,
 } from "../../test/container-host.js";
 import { createTestDatabase } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import { runTeardown, type TeardownStep } from "../../test/teardown.js";
 import type { CodingEvent } from "./backend.js";
 import { ClaudeCodeBackend } from "./claude.js";
@@ -156,7 +157,7 @@ function llmockUrl(): string {
 
 async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; instanceId: string }> {
   const inst = await tx((trx) =>
-    store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+    insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
   );
   testFileInstanceIds.push(inst.id);
   const sandbox = await LocalDockerSandboxClient.create({

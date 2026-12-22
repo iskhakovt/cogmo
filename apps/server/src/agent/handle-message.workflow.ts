@@ -5,31 +5,19 @@
  * the chat turn's preparation, ending and exit. Every activity rebuilds what
  * it needs from rows, so history holds ids, kinds, counts and positions only.
  *
- * After a reply it announces it and emits the ending's telemetry; after Fail
- * it sends the failure notice per the kind table and, for an armed cooldown,
- * the `entered` telemetry. All four are best-effort.
+ * After a reply it announces it; after Fail it sends the failure notice per
+ * the kind table. Both are best-effort.
  */
 
 import { CancellationScope, continueAsNew, log, proxyActivities } from "@temporalio/workflow";
 import { match } from "ts-pattern";
 import type { ActivityOutcome } from "../temporal/activity.js";
-import type { FlowActivities } from "../temporal/flow/activities.js";
 import type { FlowEventOf } from "../temporal/flow/types.js";
-import {
-  calculateElapsedCooldown,
-  cooldownClearedEventId,
-  cooldownEnteredEventId,
-} from "./cooldown.js";
-import {
-  TELEMETRY_EMIT_OPTIONS,
-  TURN_ACTIVITY_OPTIONS,
-} from "./handle-message/activity-options.js";
-import {
-  conversationDegradedEventId,
-  type TurnActivities,
-  type TurnFailKind,
-  type TurnWakeOrigin,
-  turnFailedWriteKey,
+import { TURN_ACTIVITY_OPTIONS } from "./handle-message/activity-options.js";
+import type {
+  TurnActivities,
+  TurnFailKind,
+  TurnWakeOrigin,
 } from "./handle-message/turn-activities.js";
 import {
   bestEffort,
@@ -43,9 +31,7 @@ import {
   type TurnResult,
   type TurnRun,
 } from "./handle-message/turn-body.js";
-import { degradedEventFields } from "./handle-message/turn-plan.js";
 import { exitOwesNotice } from "./handle-message/turn-report-kind.js";
-import type { TurnDegradeReasonValue } from "./store/schema.js";
 
 const { admitTurn } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.admitTurn);
 const { notifyInCooldown } = proxyActivities<TurnActivities>(
@@ -56,8 +42,6 @@ const { notifyTurnFailure } = proxyActivities<TurnActivities>(
 );
 const { prepareTurn } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.prepareTurn);
 const { announceReply } = proxyActivities<TurnActivities>(TURN_ACTIVITY_OPTIONS.announceReply);
-
-const { emit: emitTelemetry } = proxyActivities<FlowActivities>(TELEMETRY_EMIT_OPTIONS);
 
 /** Why admission opened no turn. */
 type SkipReason = "none" | "deferred" | "settled" | "cooldown" | "conversation_not_found";
@@ -87,8 +71,8 @@ export async function runTurn(
     {
       open: (run) => admit(run, event),
       prepare: async (at) => outcomeValue(await prepareTurn(at)).kind,
-      afterReply: (run, reply) => announceAndReport(run, event, reply),
-      afterFail: notifyAndReport,
+      afterReply: announce,
+      afterFail: notify,
       continueAsNew: (carry) => continueAsNew<typeof turnWorkflow>(event, carry),
     },
     { conversationId: event.data.conversationId, carried, limits },
@@ -141,14 +125,13 @@ async function admit(run: TurnRun, event: TurnWake): Promise<TurnOpening<SkipRea
     .exhaustive();
 }
 
-/** Announce the reply, then emit the ending's telemetry: out of attempts either is logged, and the reply stands. */
-async function announceAndReport(
+/** Announce the reply: out of attempts it is logged, and the reply stands. */
+async function announce(
   run: TurnRun,
-  event: TurnWake,
-  reply: { turnId: string; persisted: PersistedTurn; degraded: TurnDegradeReasonValue | null },
+  reply: { turnId: string; persisted: PersistedTurn },
 ): Promise<void> {
   const { conversationId } = run;
-  const { turnId, persisted, degraded } = reply;
+  const { turnId, persisted } = reply;
   run.phase = { kind: "finishing", turnId, step: "announce" };
   await bestEffort(run, "announceReply", async () => {
     const announced = await announceReply({
@@ -163,92 +146,24 @@ async function announceAndReport(
       )
       .exhaustive();
   });
-  const events = endingEvents(run, event, {
-    turnId,
-    clearedCooldownEpoch: persisted.clearedCooldownEpoch,
-    degraded,
-  });
-  if (events.length > 0) await bestEffort(run, "emit", () => emitTelemetry(events));
 }
 
-/** `conversation/cooldown/cleared` when the persist cleared an epoch, `conversation/degraded` for a degraded reply. */
-function endingEvents(
-  run: TurnRun,
-  event: TurnWake,
-  ending: {
-    turnId: string;
-    clearedCooldownEpoch: string | null;
-    degraded: TurnDegradeReasonValue | null;
-  },
-) {
-  const { conversationId } = run;
-  const { turnId, clearedCooldownEpoch, degraded } = ending;
-  return [
-    ...(clearedCooldownEpoch === null
-      ? []
-      : [
-          {
-            name: "conversation/cooldown/cleared" as const,
-            id: cooldownClearedEventId(conversationId, clearedCooldownEpoch),
-            data: {
-              conversationId,
-              clearedBy: "success" as const,
-              elapsedCooldownSeconds: calculateElapsedCooldown(clearedCooldownEpoch),
-            },
-          },
-        ]),
-    ...(degraded === null
-      ? []
-      : [
-          {
-            name: "conversation/degraded" as const,
-            id: conversationDegradedEventId(turnId),
-            data: {
-              conversationId,
-              runId: run.executionKey,
-              triggerInboundId: event.data.triggerInboundId,
-              ...degradedEventFields(degraded),
-            },
-          },
-        ]),
-  ];
-}
-
-/** Fail's `entered` telemetry, for an arming Fail. */
-type Entered = FlowEventOf<"conversation/cooldown/entered">;
-
-/** The failure notice `exitOwesNotice` gives Fail's verdict, then an armed cooldown's telemetry. */
-async function notifyAndReport(
+/** The failure notice `exitOwesNotice` gives Fail's verdict. */
+async function notify(
   run: TurnRun,
   exit: { kind: TurnFailKind; written: ExitWritten },
 ): Promise<void> {
-  const { conversationId, executionKey } = run;
+  const { conversationId } = run;
   const { kind, written } = exit;
   if (written.kind === "conversation_not_found") return;
   // The notice names the admitted turn, else the turn Fail found by the key.
-  const [turnId, entered] = match(written)
-    .returnType<[string | null, Entered | null]>()
-    .with({ kind: "armed" }, (armed) => [
-      run.turnId ?? armed.turnId,
-      {
-        name: "conversation/cooldown/entered",
-        id: cooldownEnteredEventId(turnFailedWriteKey(executionKey)),
-        data: {
-          conversationId,
-          runId: executionKey,
-          lastErroredAt: armed.lastErroredAt,
-          cooldownSeconds: armed.cooldownSeconds,
-          consecutiveFailures: armed.consecutiveFailures,
-          causeClass: armed.causeClass,
-        },
-      },
-    ])
-    .with({ kind: "failed" }, (failed) => [run.turnId ?? failed.turnId, null])
-    .with({ kind: "no_turn" }, { kind: "superseded" }, () => [run.turnId, null])
-    .with({ kind: "settled" }, (settled) => [settled.turnId, null])
+  const turnId = match(written)
+    .returnType<string | null>()
+    .with({ kind: "armed" }, { kind: "failed" }, (failed) => run.turnId ?? failed.turnId)
+    .with({ kind: "no_turn" }, { kind: "superseded" }, () => run.turnId)
+    .with({ kind: "settled" }, (settled) => settled.turnId)
     .exhaustive();
   if (exitOwesNotice(written.kind, kind)) {
     await bestEffort(run, "notifyTurnFailure", () => notifyTurnFailure({ conversationId, turnId }));
   }
-  if (entered !== null) await bestEffort(run, "emit", () => emitTelemetry([entered]));
 }

@@ -2,10 +2,10 @@
  * The verify run's publishing activities (design/coding-delegation.md →
  * Activities): `commitAndPush`, the passed tree committed and the task's
  * branch pushed from the run's container under the task watch; `markPushed`,
- * `verifying → pushed` with `coding/task/pushed` owed; and `recordPrOpened`,
- * the opened PR attached to the task and `pushed → pr_open` with
- * `coding/task/pr-opened` owed. Push output and GitHub's messages stay on the
- * row; only the tip's sha and the PR's number leave an activity.
+ * `verifying → pushed`; and `recordPrOpened`, the opened PR attached to the
+ * task and `pushed → pr_open` with `coding/task/pr-opened` owed. Push output
+ * and GitHub's messages stay on the row; only the tip's sha and the PR's number
+ * leave an activity.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -13,14 +13,10 @@ import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
 import { askpassMaterialsFor } from "../../sandbox/askpass.js";
 import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
-import {
-  buildCodingTaskFailedEvent,
-  buildCodingTaskPrOpenedEvent,
-  buildCodingTaskPushedEvent,
-} from "../../temporal/events.js";
+import { buildCodingTaskFailedEvent, buildCodingTaskPrOpenedEvent } from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import { describeError } from "../../util/describe-error.js";
-import { loadTaskAndRepo } from "./coding-run.js";
+import { loadTaskAndRepo, type TaskStoreDeps } from "./coding-run.js";
 import { commitAuthorFor, runCommitAndPush } from "./commit-push.js";
 import {
   exitOfFailure,
@@ -163,43 +159,27 @@ async function readHeadSha(
   }
 }
 
-export interface MarkPushedArgs extends RunOwner {
-  /** The tip `commitAndPush` published. */
-  branchSha: string;
-}
-
 /**
- * The `markPushed` activity: `verifying → pushed` under the run's token, with
- * `pushed-<taskId>` owed. `pushed` under the same token is an earlier
- * attempt's commit, so a repeat reads it as its own success.
+ * The `markPushed` activity: `verifying → pushed` under the run's token.
+ * `pushed` under the same token is an earlier attempt's commit, so a repeat
+ * reads it as its own success.
  */
 export async function markPushed(
-  deps: OwnedWriteDeps,
-  args: MarkPushedArgs,
+  deps: TaskStoreDeps,
+  args: RunOwner,
 ): Promise<Result<"advanced", RunExit>> {
-  const marked = await deps.runInTx(async (tx) => {
-    const moved = await deps.store.transitionTaskStatus(tx, args.taskId, "verifying", "pushed", {
+  const moved = await deps.runInTx((tx) =>
+    deps.store.transitionTaskStatus(tx, args.taskId, "verifying", "pushed", {
       claimant: args.token,
-    });
-    return match(moved)
-      .returnType<Promise<Result<"advanced", RunExit>>>()
-      .with({ kind: "transitioned" }, async () => {
-        const recorded = await deps.owedEvents.record(tx, [
-          buildCodingTaskPushedEvent({ taskId: args.taskId, branchSha: args.branchSha }),
-        ]);
-        const refused = refusedOf(recorded);
-        if (refused.length > 0) log.error({ taskId: args.taskId, refused }, "pushed refused");
-        return ok("advanced");
-      })
-      .with({ kind: "stale", status: "pushed", claimedByRunId: args.token }, async () =>
-        ok("advanced"),
-      )
-      .with({ kind: "stale" }, async ({ status }) => err(exitOfLeft(leftRow(status))))
-      .with({ kind: "not_found" }, async (row) => err(exitOfLeft(row)))
-      .exhaustive();
-  });
-  if (marked.isOk()) void deps.relay.wake();
-  return marked;
+    }),
+  );
+  return match(moved)
+    .returnType<Result<"advanced", RunExit>>()
+    .with({ kind: "transitioned" }, () => ok("advanced"))
+    .with({ kind: "stale", status: "pushed", claimedByRunId: args.token }, () => ok("advanced"))
+    .with({ kind: "stale" }, ({ status }) => err(exitOfLeft(leftRow(status))))
+    .with({ kind: "not_found" }, (row) => err(exitOfLeft(row)))
+    .exhaustive();
 }
 
 export interface RecordPrOpenedArgs extends RunOwner {

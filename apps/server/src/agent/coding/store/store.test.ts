@@ -12,6 +12,7 @@ import {
   REFUSED_PRESUBMIT_VERDICT,
 } from "../../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../../test/pglite.js";
+import { insertSandboxInstance } from "../../../test/sandbox-instance.js";
 import { DrizzleAgentStore } from "../../store/index.js";
 import { PRESUBMIT_FIX_PASSES, type PresubmitVerdict } from "../types.js";
 import { type CodingBackend, type CodingTaskStatus, DrizzleCodingStore } from "./index.js";
@@ -120,7 +121,7 @@ async function claimAs(id: string, runId: string): Promise<void> {
 }
 
 async function seedContainer(): Promise<string> {
-  const inst = await tx((trx) => sandboxStore.insertInstance(trx, { host: "h", pid: 1 }));
+  const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const c = await tx((trx) =>
     sandboxStore.insertContainer(trx, {
       dockerId: `d-${Math.random().toString(36).slice(2)}`,

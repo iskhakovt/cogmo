@@ -1,7 +1,13 @@
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { isWriteRequest } from "../ast-rules.js";
-import { hostAllowed, parseHttpUrl } from "../http-destination.js";
+import {
+  type Destination,
+  defaultPort,
+  destinationAllowed,
+  parseHttpUrl,
+  portOf,
+} from "../http-destination.js";
 import type { EgressSubject } from "./credential.js";
 import type { RecordedRefusalReason } from "./reasons.js";
 
@@ -29,8 +35,8 @@ export interface EgressRequest {
   method: string;
   /** Absolute, as the wire layer read it. */
   url: string;
-  /** The host the wire layer would connect to: a tunnel's, else the URL's. */
-  destinationHost: string;
+  /** Where the wire layer would connect: an absolute URL's destination, else the tunnel's. */
+  destination: Destination;
   headers: ReadonlyArray<readonly [name: string, value: string]>;
   /** Body bytes held; zero when the body passed the cap and was dropped. */
   heldBodyBytes: number;
@@ -68,10 +74,15 @@ export function normalizeHost(host: string): string {
     .replace(/\.$/, "");
 }
 
-/** The host of a `Host` header or a `CONNECT` target, normalised; null when it is not one. */
-export function hostOfAuthority(authority: string): string | null {
-  const parsed = /^(\[[^\]]+\]|[^:[\]/@?#\\\s]+)(?::\d{1,5})?$/.exec(authority.trim())?.[1];
-  return parsed === undefined ? null : normalizeHost(parsed);
+/**
+ * Where a `Host` header or a `CONNECT` target points, its host normalised and a
+ * port it leaves out `impliedPort`; null when it is not one.
+ */
+export function destinationOfAuthority(authority: string, impliedPort: number): Destination | null {
+  const parsed = /^(\[[^\]]+\]|[^:[\]/@?#\\\s]+)(?::(\d{1,5}))?$/.exec(authority.trim());
+  if (parsed?.[1] === undefined) return null;
+  const port = parsed[2] === undefined ? impliedPort : Number(parsed[2]);
+  return port < 1 || port > 65_535 ? null : { host: normalizeHost(parsed[1]), port };
 }
 
 export function decideEgress(
@@ -96,7 +107,12 @@ export function decideEgress(
       if (url.isErr()) return refuse("not_http");
       if (overCap(request, requestCapBytes)) return refuse("too_large");
       const host = normalizeHost(url.value.hostname);
-      if (!namesOnly(request, host) || !hostAllowed(host, known.allow)) {
+      // The URL's port is the one connected to, since the URL is what is sent.
+      const destination = { host, port: portOf(url.value) };
+      if (
+        !namesOnly(request, destination, defaultPort(url.value.protocol)) ||
+        !destinationAllowed(destination, known.allow, "web")
+      ) {
         return refuse("host_not_allowed");
       }
       const path = { kind: "literal", path: url.value.pathname } as const;
@@ -130,16 +146,19 @@ export function egressTarget(method: string, url: string): EgressTarget {
 }
 
 /**
- * Whether the destination and every `Host` header name `host`. A server that
- * routes by `Host` would otherwise take the request to a tenant the allowlist
- * never named.
+ * Whether the wire's destination and every `Host` header name `checked`, port
+ * included. A server that routes by `Host` would otherwise take the request to
+ * a tenant the allowlist never named.
  */
-function namesOnly(request: EgressRequest, host: string): boolean {
+function namesOnly(request: EgressRequest, checked: Destination, impliedPort: number): boolean {
   const hosts = request.headers.filter(([name]) => name.toLowerCase() === "host");
+  const isChecked = (named: Destination | null) =>
+    named !== null && named.host === checked.host && named.port === checked.port;
+  const { host, port } = request.destination;
   return (
-    normalizeHost(request.destinationHost) === host &&
+    isChecked({ host: normalizeHost(host), port }) &&
     hosts.length <= 1 &&
-    hosts.every(([, value]) => hostOfAuthority(value) === host)
+    hosts.every(([, value]) => isChecked(destinationOfAuthority(value, impliedPort)))
   );
 }
 

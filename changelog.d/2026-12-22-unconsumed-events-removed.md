@@ -1,0 +1,1 @@
+Cogmo publishes only events something consumes: `conversation/degraded`, `conversation/cooldown/entered`, `conversation/cooldown/cleared`, `coding/task/verify-complete` and `coding/task/pushed` are gone. A failed turn's kind and a degraded turn's reason are on its rows.

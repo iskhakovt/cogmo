@@ -15,20 +15,6 @@ import { createConversations } from "./conversations.js";
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
-// Every `publisher.send` call whose payload carries `eventName`. Returning all
-// matches lets a test assert the event fired exactly once.
-function sendCallsForEvent(calls: unknown[][], eventName: string): unknown[][] {
-  return calls.filter((c) => {
-    const payload = c[0];
-    return (
-      typeof payload === "object" &&
-      payload !== null &&
-      "name" in payload &&
-      payload.name === eventName
-    );
-  });
-}
-
 /** An owed-event store that records every event as `owed`. */
 function owedEventsRecording() {
   const owedEvents = mock<Pick<OwedEventStore, "record">>();
@@ -52,8 +38,6 @@ function setup(overrides?: {
 }) {
   const transportStore = overrides?.transportStore ?? mockTransportStore();
   const agentStore = overrides?.agentStore ?? mockAgentStore();
-  const send = vi.fn().mockResolvedValue(undefined);
-  const publisher = { send } as any;
   const owedEvents = overrides?.owedEvents ?? owedEventsRecording();
   const relay = mock<Pick<OwedEventRelay, "wake">>();
   relay.wake.mockResolvedValue(undefined);
@@ -62,14 +46,13 @@ function setup(overrides?: {
     runInTx: fakeRunInTx,
     transportStore,
     agentStore,
-    publisher,
     owedEvents,
     relay,
     defaultProfileId: "profile-1",
     mcpRegistry: undefined,
     compactConversation: undefined,
   });
-  return { conversations, transportStore, agentStore, send, owedEvents, relay };
+  return { conversations, transportStore, agentStore, owedEvents, relay };
 }
 
 describe("conversations.setAlias", () => {
@@ -275,67 +258,6 @@ describe("conversations.setProfile", () => {
     await conversations.setProfile("handle", "c1", "p-new");
     expect(clearCooldown).not.toHaveBeenCalled();
   });
-
-  // Telemetry — emit AFTER the tx commits so a rolled-back tx
-  // doesn't produce a phantom `cleared` event. Emit fires only
-  // when a clear actually happened (prior cooldown_state non-null).
-  it("emits conversation/cooldown/cleared with clearedBy=profile_switch when a clear happens", async () => {
-    // Fake timers pin `elapsedCooldownSeconds` to an exact value
-    // (3600s = the gap between `lastErroredAt` and `now`). Without
-    // fake timers the integration assertion can only do
-    // `expect.any(Number)`, missing a Math.max regression or a
-    // wrong-anchor wiring slip.
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-19T12:00:00.000Z"));
-    try {
-      const agentStore = mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: "c1",
-          userId: "user-1",
-          profileId: "p-old",
-          isPrivate: true,
-          cooldownState: {
-            lastErroredAt: "2026-05-19T11:00:00.000Z",
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-          },
-        }),
-        getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
-      });
-      const { conversations, send } = setup({ agentStore });
-      await conversations.setProfile("handle", "c1", "p-new");
-      const clearedCalls = sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared");
-      expect(clearedCalls).toHaveLength(1);
-      expect(clearedCalls[0]?.[0]).toMatchObject({
-        name: "conversation/cooldown/cleared",
-        // Event id keyed on (conversationId, lastErroredAt).
-        id: "cooldown-cleared-c1-2026-05-19T11:00:00.000Z",
-        data: {
-          conversationId: "c1",
-          clearedBy: "profile_switch",
-          elapsedCooldownSeconds: 3600,
-        },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("does NOT emit cleared when cooldown_state was already NULL", async () => {
-    const agentStore = mockAgentStore({
-      getConversation: vi.fn().mockResolvedValue({
-        id: "c1",
-        userId: "user-1",
-        profileId: "p-old",
-        isPrivate: true,
-        cooldownState: null,
-      }),
-      getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
-    });
-    const { conversations, send } = setup({ agentStore });
-    await conversations.setProfile("handle", "c1", "p-new");
-    expect(sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared")).toHaveLength(0);
-  });
 });
 
 describe("conversations.repair", () => {
@@ -446,60 +368,6 @@ describe("conversations.repair", () => {
     expect(clearCooldown).not.toHaveBeenCalled();
   });
 
-  it("emits conversation/cooldown/cleared with clearedBy=user_repair on a real clear", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-19T11:00:30.000Z")); // 30s into the cooldown
-    try {
-      const agentStore = mockAgentStore({
-        getConversation: vi.fn().mockResolvedValue({
-          id: "c1",
-          userId: "user-1",
-          profileId: "p1",
-          isPrivate: true,
-          cooldownState: {
-            lastErroredAt: "2026-05-19T11:00:00.000Z",
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-          },
-        }),
-      });
-      const { conversations, send } = setup({ agentStore });
-      await conversations.repair("handle", "c1");
-      const clearedCalls = sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared");
-      expect(clearedCalls).toHaveLength(1);
-      expect(clearedCalls[0]?.[0]).toMatchObject({
-        name: "conversation/cooldown/cleared",
-        id: "cooldown-cleared-c1-2026-05-19T11:00:00.000Z",
-        // Clear fired mid-window — elapsed < the prior cooldownSeconds
-        data: { conversationId: "c1", clearedBy: "user_repair", elapsedCooldownSeconds: 30 },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("reports the clear when its telemetry event can't be sent", async () => {
-    const agentStore = mockAgentStore({
-      getConversation: vi.fn().mockResolvedValue({
-        id: "c1",
-        userId: "user-1",
-        profileId: "p1",
-        isPrivate: true,
-        cooldownState: {
-          lastErroredAt: "2026-05-19T11:00:00.000Z",
-          cooldownSeconds: 60,
-          consecutiveFailures: 1,
-        },
-      }),
-    });
-    const { conversations, send } = setup({ agentStore });
-    send.mockRejectedValue(new Error("publisher down"));
-
-    const res = await conversations.repair("handle", "c1");
-
-    expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: true, resumeRequested: false });
-  });
-
   it("records turn/resume.requested for the paused turn's generation in the repair's transaction", async () => {
     const agentStore = mockAgentStore({
       getConversation: vi.fn().mockResolvedValue(OWNED_CONVERSATION),
@@ -555,21 +423,6 @@ describe("conversations.repair", () => {
 
     expect(res._unsafeUnwrap()).toEqual({ wasCoolingDown: false, resumeRequested: false });
     expect(relay.wake).not.toHaveBeenCalled();
-  });
-
-  it("does NOT emit cleared when /repair was a no-op", async () => {
-    const agentStore = mockAgentStore({
-      getConversation: vi.fn().mockResolvedValue({
-        id: "c1",
-        userId: "user-1",
-        profileId: "p1",
-        isPrivate: true,
-        cooldownState: null,
-      }),
-    });
-    const { conversations, send } = setup({ agentStore });
-    await conversations.repair("handle", "c1");
-    expect(sendCallsForEvent(send.mock.calls, "conversation/cooldown/cleared")).toHaveLength(0);
   });
 });
 
@@ -865,7 +718,6 @@ describe("conversations.compact", () => {
       runInTx: fakeRunInTx,
       transportStore,
       agentStore,
-      publisher: { send: vi.fn().mockResolvedValue(undefined) } as never,
       owedEvents: owedEventsRecording(),
       relay: { wake: vi.fn().mockResolvedValue(undefined) },
       defaultProfileId: "profile-1",

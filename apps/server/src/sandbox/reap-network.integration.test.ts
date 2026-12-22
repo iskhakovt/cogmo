@@ -2,6 +2,7 @@ import Docker from "dockerode";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Transactor } from "../db/index.js";
 import { createTestDatabase } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "./labels.js";
 import { reapNetwork } from "./reap-network.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -43,7 +44,7 @@ describe("reapNetwork (real Docker)", () => {
   }
 
   it("removes the network its row names by exact id, and leaves one named that id once it is gone", async () => {
-    const inst = await tx((trx) => store.insertInstance(trx, { host: "test-host", pid: 7 }));
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "test-host", pid: 7 }));
     const labels = { [LABEL_MANAGED]: "true", [LABEL_INSTANCE]: inst.id };
     const deps = { docker, store, runInTx: tx };
     const created: string[] = [];

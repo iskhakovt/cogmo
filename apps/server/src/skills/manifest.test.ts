@@ -294,13 +294,16 @@ dependencies:
       expect(result.value.manifest.network).toBeUndefined();
     });
 
-    it("accepts hostnames and a '*.' subdomain prefix", () => {
+    it("accepts hostnames, a '*.' subdomain prefix and a port", () => {
       const yaml = `${MIN_FIELDS}
 network:
   allow:
     - api.example.com
     - "*.cdn.example.com"
-    - 93.184.216.34`;
+    - 93.184.216.34
+    - api.example.com:8443
+    - "*.cdn.example.com:1"
+    - api.example.com:65535`;
       const result = parseManifest(frontmatter(yaml));
       expect(result.isOk()).toBe(true);
       if (!result.isOk()) return;
@@ -308,6 +311,9 @@ network:
         "api.example.com",
         "*.cdn.example.com",
         "93.184.216.34",
+        "api.example.com:8443",
+        "*.cdn.example.com:1",
+        "api.example.com:65535",
       ]);
     });
 
@@ -316,12 +322,30 @@ network:
       expect(parseManifest(frontmatter(yaml)).isOk()).toBe(true);
     });
 
+    it("bounds the host at 253 characters, whatever port follows", () => {
+      const label = "a".repeat(63);
+      const parses = (host: string) =>
+        parseManifest(frontmatter(`${MIN_FIELDS}\nnetwork:\n  allow:\n    - "${host}"`)).isOk();
+      const longest = `${label}.${label}.${label}.${"a".repeat(61)}`;
+
+      expect(parses(longest)).toBe(true);
+      expect(parses(`${longest}:65535`)).toBe(true);
+      expect(parses(`${longest}a`)).toBe(false);
+      expect(parses(`${longest}a:443`)).toBe(false);
+    });
+
     it.each([
       ["bare wildcard", "*"],
       ["wildcard without a dot", "*example.com"],
       ["interior wildcard", "api.*.example.com"],
       ["scheme", "https://api.example.com"],
-      ["port", "api.example.com:443"],
+      ["port 0", "api.example.com:0"],
+      ["port above 65535", "api.example.com:65536"],
+      ["six-digit port", "api.example.com:100000"],
+      ["port with a leading zero", "api.example.com:0443"],
+      ["port that is not a number", "api.example.com:https"],
+      ["empty port", "api.example.com:"],
+      ["port before a path", "api.example.com:443/v1"],
       ["path", "api.example.com/v1"],
       ["single label", "localhost"],
       ["IPv6 literal", "::1"],

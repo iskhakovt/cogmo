@@ -42,6 +42,7 @@ describe("admitsWriteEndpoint", () => {
   it.each([
     [["api.telegram.org"], true],
     [["*.telegram.org"], true],
+    [["api.telegram.org:8443"], true],
     [["telegram.org", "api.example.com"], false],
   ])("for %o is %s", (allow, expected) => {
     expect(admitsWriteEndpoint(allow)).toBe(expected);

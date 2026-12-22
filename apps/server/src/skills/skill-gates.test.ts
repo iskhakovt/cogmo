@@ -424,6 +424,8 @@ describe("effects", () => {
     ["a secret name with an escape", 'ctx.secrets.get("ot\\x68er")'],
     ["a declared bound secret", 'ctx.secrets.get("bound")'],
     ["a host under an allowed zone at depth", 'ctx.http.get("https://a.b.example.com/")'],
+    ["a port of a host listed without one", 'ctx.http.get("https://api.example.com:8443/")'],
+    ["the port an entry names", 'ctx.http.get("https://ported.test:8443/")'],
     ["a host matching an entry in another case", 'ctx.http.get("https://API.EXAMPLE.ORG/")'],
     [
       "an f-string with an empty authority, whose host the field supplies",
@@ -439,7 +441,7 @@ describe("effects", () => {
     ],
   ])("accepts %s", async (_label, call) => {
     const manifest = network(
-      ["api.example.com", "*.example.com", "Api.Example.Org"],
+      ["api.example.com", "*.example.com", "Api.Example.Org", "ported.test:8443"],
       [{ name: "bound", binding: { destination: "https://api.example.com/*" } }],
     );
     expect(await findingsUnder(manifest, calling(call))).toEqual([]);
@@ -463,10 +465,18 @@ describe("effects", () => {
       'ctx.http.get("https://api.example.com:99999/")',
       "could not parse url",
     ],
+    [
+      "a port its host's entry does not name",
+      'ctx.http.get("https://ported.test/")',
+      "port 443 of 'ported.test' is not in",
+    ],
     ["a post to a host outside network.allow", 'ctx.http.post("https://evil.org/")', "'evil.org'"],
   ])("refuses %s", async (_label, call, message) => {
     expect(
-      await findingsUnder(network(["api.example.com", "*.example.com"], []), calling(call)),
+      await findingsUnder(
+        network(["api.example.com", "*.example.com", "ported.test:8443"], []),
+        calling(call),
+      ),
     ).toEqual([
       expect.stringMatching(new RegExp(`^effects 2:\\d+ .*${message.replace(/[()]/g, "\\$&")}`)),
     ]);
