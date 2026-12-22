@@ -43,17 +43,14 @@ export interface PersistTurnRowsArgs {
 }
 
 /**
- * Complete's outcome. `persisted` names the reply row; `clearedCooldownEpoch`
- * is the cooldown epoch this call cleared, null on a replay of a committed
- * Complete, whose attempt cleared it; `stage` is what it did to a pipeline
- * turn's run, null for a chat turn. `turn_failed`: the turn failed first, and
- * nothing was written.
+ * Complete's outcome. `persisted` names the reply row; `stage` is what
+ * it did to a pipeline turn's run, null for a chat turn. `turn_failed`: the
+ * turn failed first, and nothing was written.
  */
 export type PersistedTurn =
   | {
       kind: "persisted";
       replyMessageId: string;
-      clearedCooldownEpoch: string | null;
       stage: StageTurnEnded | null;
     }
   | { kind: "turn_failed" };
@@ -84,7 +81,6 @@ export async function persistTurnRows(
     .with({ status: "completed" }, async (completed) => ({
       kind: "persisted",
       replyMessageId: completed.replyMessageId,
-      clearedCooldownEpoch: null,
       stage: await deps.runInTx((tx) => completedStage(tx, deps, completed)),
     }))
     .with({ status: P.union("failed", "paused", "interrupted") }, async () => ({
@@ -192,18 +188,17 @@ async function completeOpenTurn(
     (outcome) =>
       match(outcome)
         .returnType<PersistedTurn>()
-        .with({ kind: "completed" }, ({ replyMessageId, clearedCooldownEpoch, stage }) => {
+        .with({ kind: "completed" }, ({ replyMessageId, stage }) => {
           // Counted by the attempt that wrote, so a replay counts nothing.
           agentIterations.record(replayed.iterations, {
             model: replayed.model ?? inputs.snapshot.model,
           });
           reportInTurnViolation(requests, requestClass(open.batchSource).site, turnLogger);
-          return { kind: "persisted", replyMessageId, clearedCooldownEpoch, stage };
+          return { kind: "persisted", replyMessageId, stage };
         })
         .with({ kind: "already_completed" }, ({ replyMessageId, stage }) => ({
           kind: "persisted",
           replyMessageId,
-          clearedCooldownEpoch: null,
           stage,
         }))
         .exhaustive(),

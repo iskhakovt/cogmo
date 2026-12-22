@@ -54,7 +54,6 @@ function suite(script: { output: string; exitCode: number }) {
     args: (taskId: string) => ({
       taskId,
       token: TOKEN,
-      fixPass: 0,
       state: LIVE_STATE,
       timeoutSeconds: 30,
     }),
@@ -86,7 +85,7 @@ describe("readVerifyTimeout", () => {
 });
 
 describe("runVerify", () => {
-  it("a passing suite stores its output on the row and owes verify-complete alone", async () => {
+  it("a passing suite stores its output on the row and owes nothing", async () => {
     const taskId = await verifyingTask();
     const s = suite({ output: "all green\n", exitCode: 0 });
 
@@ -95,10 +94,7 @@ describe("runVerify", () => {
     const task = await row(taskId);
     expect(task.status).toBe("verifying");
     expect(task.verifyOutput).toContain("all green");
-    expect(await owed()).toEqual([
-      { name: "coding/task/verify-complete", id: `verify-complete-${taskId}` },
-    ]);
-    expect(s.deps.relay.wake).toHaveBeenCalled();
+    expect(await owed()).toEqual([]);
   });
 
   it("runs the suite under the cap the workflow sized the activity with", async () => {
@@ -134,7 +130,7 @@ describe("runVerify", () => {
     expect(stored).toContain("REDACTED");
   });
 
-  it("a failing suite fails the task with its output and owes verify-complete with task-failed", async () => {
+  it("a failing suite fails the task with its output and owes task-failed alone", async () => {
     const taskId = await verifyingTask();
     const s = suite({ output: "1 failed\n", exitCode: 3 });
 
@@ -148,10 +144,8 @@ describe("runVerify", () => {
     expect(task.failureReason).toBe("verify_failed");
     expect(task.failureDetail).toMatch(/^exit 3\n\n1 failed/);
     expect(task.verifyOutput).toContain("1 failed");
-    expect((await owed()).map((e) => e.name)).toEqual([
-      "coding/task/verify-complete",
-      "coding/task/failed",
-    ]);
+    expect((await owed()).map((e) => e.name)).toEqual(["coding/task/failed"]);
+    expect(s.deps.relay.wake).toHaveBeenCalled();
   });
 
   it("a container this process did not start fails the task sandbox_not_released, running nothing", async () => {

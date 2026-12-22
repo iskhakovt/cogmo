@@ -77,18 +77,16 @@ CHECK chk_turns_settlement_wake: (settlement_wake <> 'none') =
 
 **Every exit settles the rows deferred to it.** Each terminal transition records the settlement wake when `deferred_ids` is not empty, whatever the kind; `abandoned` and `released` add the turn's own rows to its authority ([turn-batching.md → Admission](turn-batching.md#admission)). After an arming kind the wake meets the cooldown and is spent, and the rows wait for the lapse wake or the next arrival, as turn-batching has it.
 
-| Failure kind | Arms the cooldown | `causeClass` | Own rows | Notice | Written by |
-|-|-|-|-|-|-|
-| `internal` | Yes | `bug` | `pending`, wait for the lapse wake | Failure | The workflow's Fail; the lane report |
-| `bad_request`, `auth`, `billing` | Yes | `B` | As `internal` | Failure | The workflow (`auth`, `billing` at the pause ceiling or at `MAX_PAUSES`) |
-| `provider_unavailable`, `timed_out` | Yes | `A` | As `internal` | Failure | The workflow at the pause ceiling or at `MAX_PAUSES`; `timed_out` also for a timeout outside `pausable` |
-| `abandoned` | No | — | In the settlement wake | None | The [reconciler](#stranded-work-and-the-reconciler); a handover's re-arm ([temporal-rebuild.md](temporal-rebuild.md#the-steps)) |
-| `released` | No | — | In the settlement wake | None | `interruptTurn` before the user row |
-| `operator` | No | — | `pending` until the next arrival, which the notice invites | Failure | The workflow, on an operator's [abandon](#controls) (`cogmo turn abandon`) |
-| `cancelled`, `terminated` | No | — | As `operator` | Failure: the cancel exit's for `cancelled`, the lane report's for `terminated` | A native cancel; the lane report |
-| `rows_deleted` | No | — | None left | None | Admission replay; `prepareTurn` before the user row |
-
-`causeClass` is `conversation/cooldown/entered`'s, derived from the kind (`agent/turn/fail-turn.ts`).
+| Failure kind | Arms the cooldown | Own rows | Notice | Written by |
+|-|-|-|-|-|
+| `internal` | Yes | `pending`, wait for the lapse wake | Failure | The workflow's Fail; the lane report |
+| `bad_request`, `auth`, `billing` | Yes | As `internal` | Failure | The workflow (`auth`, `billing` at the pause ceiling or at `MAX_PAUSES`) |
+| `provider_unavailable`, `timed_out` | Yes | As `internal` | Failure | The workflow at the pause ceiling or at `MAX_PAUSES`; `timed_out` also for a timeout outside `pausable` |
+| `abandoned` | No | In the settlement wake | None | The [reconciler](#stranded-work-and-the-reconciler); a handover's re-arm ([temporal-rebuild.md](temporal-rebuild.md#the-steps)) |
+| `released` | No | In the settlement wake | None | `interruptTurn` before the user row |
+| `operator` | No | `pending` until the next arrival, which the notice invites | Failure | The workflow, on an operator's [abandon](#controls) (`cogmo turn abandon`) |
+| `cancelled`, `terminated` | No | As `operator` | Failure: the cancel exit's for `cancelled`, the lane report's for `terminated` | A native cancel; the lane report |
+| `rows_deleted` | No | None left | None | Admission replay; `prepareTurn` before the user row |
 
 ### `turn_inputs`
 
@@ -304,7 +302,7 @@ A window event without an `origin` reads as `window`. `turn/wake` carries `{ con
 
 `turnWorkflow` in `agent/handle-message.workflow.ts`: `defineFunction({ id: "handle-message", trigger: "turn/wake", workflowType: "turnWorkflow", concurrency: conversationTurnLane })`, the lane `{ scope: "conversation-turn", key: conversationId, limit: 1 }`.
 
-**The turn's body** is `runTurnBody` in `agent/handle-message/turn-body.ts`, workflow code shared by the turns' workflows: `decide`, `pausable`, the iteration loop, the controls and the exits. `turnWorkflow` passes it the chat turn's parts (`TurnParts`): `open` (`admitTurn`), `prepare` (`prepareTurn`), `afterReply` (`announceReply` and the ending's telemetry), `afterFail` (the failure notice and the `entered` telemetry) and `continueAsNew`.
+**The turn's body** is `runTurnBody` in `agent/handle-message/turn-body.ts`, workflow code shared by the turns' workflows: `decide`, `pausable`, the iteration loop, the controls and the exits. `turnWorkflow` passes it the chat turn's parts (`TurnParts`): `open` (`admitTurn`), `prepare` (`prepareTurn`), `afterReply` (`announceReply`), `afterFail` (the failure notice) and `continueAsNew`.
 
 **Input:** the `turn/wake` event; after a continue-as-new, `carried: { turnId, generation, deadline, next }`, where `next` is `{ step: "prepare" }` or `{ step: "iteration"; iteration }`, the activity the continued run starts with.
 
@@ -380,14 +378,13 @@ for n in nextIteration..MAX_ITERATIONS:            // 20
 cap reached                → degradedReply(iteration_cap)
 finishStream(complete) → resolveReplyTargets → persistTurn(targets, streamed)
   turn_failed → done (superseded)
-→ deliverToSession × owedDeliveryIds → announceReply → emit(cooldown cleared, degraded) → done (completed)
+→ deliverToSession × owedDeliveryIds → announceReply → done (completed)
 ```
 
 - `pausable(f)` wraps `prepareTurn` and `llmIteration`, the two activities that call a provider; it runs `f`, and a failure out of attempts is classified, a `TimeoutFailure` as `timed_out` and anything else through `readActivityFailure`. The pausing kinds are `auth`, `billing`, `provider_unavailable` and `timed_out`. A terminal kind runs [Fail](#failure-exit-and-cooldown-ordering). A pausing kind runs `pauseTurn(generation + 1)`, whose replay after a lost result returns the committed generation, then the notice at generation 1 and `decidePaused` at each wake until it resumes or exits. A pausing kind at or past `deadline`, or at `MAX_PAUSES` (50, per turn, read from `turns.pauses`), fails the turn with its reason at once: no `pauseTurn`, no pause notice. A failure out of attempts of any other activity is terminal: `timed_out` for a `TimeoutFailure`, else `internal`.
 - `turn_failed`, from any activity, means another writer settled the turn: the run leaves the turn as it is, writes no exit and returns `superseded`.
 - `admitTurn` runs in `CancellationScope.nonCancellable`, so a cancel during admission acts on the turn it admitted or none. A native cancellation (cogmo issues none) is an abandon with kind `cancelled`, its cleanup in a non-cancellable scope.
 - `runCalls` walks the call plan, a position, a `parallelSafe` flag and the tool's `retry` class per call, running consecutive parallel-safe calls as one `Promise.allSettled` of `toolCall`s, at most 50 at a time, each through the proxy of its class; a position whose activity runs out of attempts is left to `completeIteration`, which reads it from the rows.
-- The ending's `emit`, after the reply is delivered and announced, sends `conversation/cooldown/cleared` when `persistTurn` cleared an epoch, and `conversation/degraded` for a degraded reply, with id `conversation-degraded-<turnId>` and its `runId` the execution key.
 
 **Continue-as-new** happens at an iteration boundary or a resume, with no activity running and every control answered, when `continueAsNewSuggested` or `historyLength` passes 8,000; never while paused. At a resume, `next` names the paused activity, which the continued run runs again. The carried input is under 1 KB; the workflow id survives it, and the lane sees one execution.
 
@@ -417,15 +414,14 @@ Each is a use-case file under `agent/handle-message/`, registered through `creat
 | `degradedReply` | turn, reason, generation → — | Heartbeat, 5 min | 3 | `apology` set once |
 | `finishStream` | turn, `complete` \| `stopped` \| `failed` → `{ sessions }`: per session, `textCovered` and the positions of the media it sent | 2 min | 3 | Read-and-close of the process's handles |
 | `resolveReplyTargets` | turn → session ids, parts and `batch` | **Local**, 5 s | 3 | Read |
-| `persistTurn` | turn, targets, streamed → `persisted { replyMessageId, clearedCooldownEpoch, owedDeliveryIds, stage }`, `stage` null for a chat turn \| `turn_failed` | 30 s | 5 | Complete's replay |
+| `persistTurn` | turn, targets, streamed → `persisted { replyMessageId, owedDeliveryIds, stage }`, `stage` null for a chat turn \| `turn_failed` | 30 s | 5 | Complete's replay |
 | `deliverToSession`, `failDelivery` | delivery row, conversation, turn, and for `deliverToSession` `finishStream`'s sessions (none from the reconciler) → `delivered` \| `skipped` / — | 2 min / 30 s | 5 | `WHERE status = 'owed'` |
 | `announceReply` | turn → `announced` \| `unannounced` | 30 s | 5 | Event id `response-ready-<replyMessageId>` |
 | `loadTurnFlags` | turn → `{ status, interruptRequested, generation }`; `interruptRequested` from `interrupt_wake_id` | **Local**, 5 s | 3 | Read |
 | `pauseTurn` | conversation, turn, reason, generation → `paused { generation }` \| `stale { status, generation }` | 30 s | 5 | Guarded transition behind the conversation write; a replay finding `paused` at its generation returns `paused`. After a `paused` it quiets the turn's stream in this process ([Pauses](#pauses)). It sends nothing: the workflow runs `notifyPaused` after a `paused` at generation 1 |
 | `resumeTurn` | conversation, turn, generation → `resumed` \| `interrupt_requested` \| `stale { status, generation }` | 30 s | 5 | Guarded transition behind the conversation write; a replay finding `open` at its generation returns `resumed`; a turn `paused` at its generation with a request returns `interrupt_requested`, writing nothing |
-| `failTurnAndArm` | conversation, execution key, kind, write key → `armed { turnId, lastErroredAt, cooldownSeconds, consecutiveFailures, causeClass }` \| `failed { turnId, stageRun }` \| `no_turn` \| `settled { turnId, status }` \| `superseded` \| `conversation_not_found`; `turnId` is the turn the key holds, on a replay too; `stageRun` is `failed { runId }` or `left` for a `pipeline` turn, read back from the run row on a replay, and null for a chat turn ([stage-workflow.md → Run ownership](stage-workflow.md#run-ownership)) | 30 s, non-cancellable | Unlimited | The keyed cooldown write ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)) |
+| `failTurnAndArm` | conversation, execution key, kind, write key → `armed { turnId }` \| `failed { turnId, stageRun }` \| `no_turn` \| `settled { turnId, status }` \| `superseded` \| `conversation_not_found`; `turnId` is the turn the key holds, on a replay too; `stageRun` is `failed { runId }` or `left` for a `pipeline` turn, read back from the run row on a replay, and null for a chat turn ([stage-workflow.md → Run ownership](stage-workflow.md#run-ownership)) | 30 s, non-cancellable | Unlimited | The keyed cooldown write ([turn-batching.md → After a failure](turn-batching.md#after-a-failure)) |
 | `interruptTurn` | conversation, turn, the run's generation → `interrupted` \| `released` \| `terminal { status }` \| `conversation_not_found` | 2 min, non-cancellable | Unlimited | Guarded transitions; keyed closing rows; a replay returns `interrupted` or `released` from the committed row, `terminal` only for another terminal status. Its lease's generation is `turns.pauses` read under the lock; one that differs from the run's is logged at error, and the row's is used |
-| `emit` | events → — | 30 s | 3, best-effort: telemetry, after the reply or the notice | Event ids |
 | `resumePausedTurn` (`resume-paused-turn`) | request id, conversation, turn, generation → `resumed` \| `superseded { by }` (accepted, then `decide` took another exit) \| `rejected { reason }` \| `not_running` (the workflow is closed or unknown); `unreachable` thrown retryable | 30 s | 5 | The update id, the request's event id; the generation check; a sender's deadline ([Controls](#controls)) |
 
 `notifyInCooldown` takes the conversation and the admission's cooldown epoch, and sends nothing once that cooldown has lapsed or been replaced. `notifyPaused` takes the conversation, the turn and a generation, `routeWake`'s read or the first pause's 1, and sends the pause notice only while the turn is still `paused` at that generation. The turn workflow runs it after `pauseTurn` returns `paused` at generation 1, best-effort as routing does: out of attempts it is logged and the pause goes on, so a slow delivery can't fail a turn that paused.
@@ -496,7 +492,7 @@ The fence reads, in a transaction of its own, the turn `open` and the row `open`
 
 | Write | Guard | What a stale attempt can still do |
 |-|-|-|
-| The reply rows, `completed`, the inbounds `answered`, the delivery rows, the cooldown clear, the settlement wake | Complete's: under the conversation lock, the turn `open`; `completed` returns its reply with `clearedCooldownEpoch` null, `failed` returns `turn_failed`; both write nothing | Nothing |
+| The reply rows, `completed`, the inbounds `answered`, the delivery rows, the cooldown clear, the settlement wake | Complete's: under the conversation lock, the turn `open`; `completed` returns its reply, `failed` returns `turn_failed`; both write nothing | Nothing |
 
 `planReplyDeliveries` plans the rows from per-session facts: a session owes media when a medium its handle didn't send can still reach it, its text uncovered or its adapter with a batch `deliver`; `text` is `owed` while the session lacks the text or owes media, else `streamed` for covered text or `skipped` (`no_text`). A row records no more than its status, so `deliverToSession` reads which text is covered and which media were sent from `finishStream`'s result. The iterations' heads are checked against one another ([prompt-caching.md → Head check](prompt-caching.md#head-check-confirmed)): one that doesn't extend the one before it heads the rows `diverged`, and the attempt that wrote them counts it once after its commit, as the interrupt's exit does. Residual: a post-stream degrade stores no response, so its usage and reported transformations are missing from the reply's counts and `diverged`.
 
@@ -510,11 +506,11 @@ A pausing kind out of attempts (`auth`, `billing` at once; `provider_unavailable
 
 ## Failure exit and cooldown ordering
 
-On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(failed)`, `failTurnAndArm(writeKey: "turn-failed:<execution_key>")`, `notifyTurnFailure` per the kind table, for the turn `admitTurn` returned, or Fail's `turnId` when admission never returned (on `no_turn` the notice names the admitted turn, or none when admission never returned), then `emit` of `conversation/cooldown/entered` when `armed` (id `cooldown-entered-<writeKey>`, its `runId` the execution key). A `cancelled` exit sends it too: admission is non-cancellable and the workflow holds the admitted turn before any cancellable step, so a cancel of a run that admitted a turn always reaches this exit, which then rethrows the cancellation, and the lane report's Fail of that job replays its write and sends nothing (`exitOwesNotice`, `reportOwesNotice`, `agent/handle-message/turn-report-kind.ts`). Any other exit returns `{ status: "failed", kind }` without throwing, so the lane reports nothing.
+On a terminal kind, the ceiling or an abandon, the workflow runs `finishStream(failed)`, `failTurnAndArm(writeKey: "turn-failed:<execution_key>")`, `notifyTurnFailure` per the kind table, for the turn `admitTurn` returned, or Fail's `turnId` when admission never returned (on `no_turn` the notice names the admitted turn, or none when admission never returned). A `cancelled` exit sends it too: admission is non-cancellable and the workflow holds the admitted turn before any cancellable step, so a cancel of a run that admitted a turn always reaches this exit, which then rethrows the cancellation, and the lane report's Fail of that job replays its write and sends nothing (`exitOwesNotice`, `reportOwesNotice`, `agent/handle-message/turn-report-kind.ts`). Any other exit returns `{ status: "failed", kind }` without throwing, so the lane reports nothing.
 
 - **The cooldown is armed before the lane releases**: it all runs inside the job the lane holds, and `failTurnAndArm` never runs out of attempts ([Activities](#activities)).
 - **A turn clears only the cooldown it probed**: Complete clears `WHERE lastErroredAt = probed_cooldown_epoch` (`agent/turn/complete-turn.ts`); a pause arms nothing.
-- **What a transition owes is recorded in its transaction** and drained by the relay or by the reconciler: the lapse wake with an arming Fail, the settlement wake with every exit, the delivery rows with Complete. `conversation/cooldown/entered` and `conversation/cooldown/cleared` are telemetry, emitted after the commit; a workflow terminated in between, an emit out of its three attempts, or a `persistTurn` retried into `already_completed`, emits none ([owed-events.md](owed-events.md#inventory) classes them disposable).
+- **What a transition owes is recorded in its transaction** and drained by the relay or by the reconciler: the lapse wake with an arming Fail, the settlement wake with every exit, the delivery rows with Complete.
 
 ## Streaming and delivery
 
@@ -613,7 +609,7 @@ The lane report never writes `released`: `TURN_FAIL_KINDS` leaves it out, as it 
 
 | Report `reason` | Turn by `execution_key` | Does |
 |-|-|-|
-| `failed`, `timed_out`, `lane_error` | Held | Fail with the failure's type if it is a Fail kind, else `internal`, write key `failed:<jobId>`; notice for Fail's `turnId`; `emit` `entered`, best-effort |
+| `failed`, `timed_out`, `lane_error` | Held | Fail with the failure's type if it is a Fail kind, else `internal`, write key `failed:<jobId>`; notice for Fail's `turnId` |
 | `terminated` | Held | Fail `terminated`; notice for Fail's `turnId` |
 | `cancelled` | Failed `cancelled` by the workflow's cancel exit | Fail replays it as `failed`; no notice: the exit sent it |
 | `failed`, `timed_out`, `lane_error` | None | Notice; the rows stay `pending` for the next arrival |
@@ -690,7 +686,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 | A paused turn on Telegram | The stream key open, its handles quiet | No typing indicator until the resumed turn streams ([Pauses](#pauses)). After a restart no handle is left, and the resumed activity opens one |
 | A late attempt of the generation before the pause pushes after it | The stream key open, its handles quiet | Its lease is below the pause's, so the handles stay quiet; the resumed lease takes its text back |
 | A terminal kind, the ceiling | `failed`, cooldown armed, lapse wake owed | One transaction |
-| `failTurnAndArm` committed, result lost | `failed` | The keyed write returns the recorded blob |
+| `failTurnAndArm` committed, result lost | `failed` | The keyed write writes nothing and returns `armed` with the turn's id |
 | `failTurnAndArm` or `interruptTurn` during a database outage | Held turn, the workflow `failing` or `interrupting` | Retried without limit; the lane waits for Postgres, as everything on it does |
 | Object storage unreachable during `interruptTurn` | The exit commits | It reads Postgres only. The heads hash `base`, the view's length, its history start and the kept rows; a ref renders as one block whatever its bytes, so a placeholder leaves all four as the attachment would, and no rendered block reaches a stored row |
 | A bug in one of them | As above | Residual: the lane held until the build that fixes it; each attempt fails the same way |

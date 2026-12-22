@@ -48,22 +48,6 @@ export function isInCooldown(state: CooldownState | null, now: Date): boolean {
 export const COOLDOWN_LAPSE_CAPS = { maxChecks: 5, minRecheckMs: 1_000 } as const;
 
 /**
- * The `conversation/cooldown/entered` id of the write that armed a cooldown,
- * by the Fail's write key: one per arming write.
- */
-export function cooldownEnteredEventId(key: string): string {
-  return `cooldown-entered-${key}`;
-}
-
-/**
- * The `conversation/cooldown/cleared` id of a clear, keyed on the cleared
- * epoch: two clears of one cooldown are one event.
- */
-export function cooldownClearedEventId(conversationId: string, lastErroredAt: string): string {
-  return `cooldown-cleared-${conversationId}-${lastErroredAt}`;
-}
-
-/**
  * The `conversation/cooldown/lapse-armed` id of the write that armed an epoch,
  * by its key: one lapse wake per arming write.
  */
@@ -109,18 +93,4 @@ export function formatRemainingCooldown(state: CooldownState, now: Date): string
  */
 export function buildInCooldownReply(state: CooldownState, now: Date): string {
   return `I hit an error on the last message and I'm waiting before trying again. Try again in ${formatRemainingCooldown(state, now)}.`;
-}
-
-/**
- * Wall-clock seconds from a cooldown's `lastErroredAt` anchor to now.
- * Shared by every clear-site so the elapsed math can't drift between
- * `handle-message`'s success-path emit and the transport-side emits.
- *
- * `Math.max(0, ...)` guards against clock skew on hosts whose system
- * clock moved backward between the cooldown write and the clear (NTP
- * step, VM clock drift). Downstream consumers can assume the field is
- * non-negative even under adversarial timing.
- */
-export function calculateElapsedCooldown(lastErroredAt: string): number {
-  return Math.max(0, (Date.now() - Date.parse(lastErroredAt)) / 1000);
 }

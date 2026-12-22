@@ -1,9 +1,9 @@
 /**
  * The pure decisions `turnWorkflow` makes (design/turn-workflow.md → The
- * workflow): how an iteration's calls run, when a run continues as new, which
- * Fail kind a failure out of attempts is and whether it pauses, and what
- * `conversation/degraded` carries. Workflow-safe: the workflow SDK's failure
- * classes, pure helpers and types only.
+ * workflow): how an iteration's calls run, when a run continues as new, and
+ * which Fail kind a failure out of attempts is and whether it pauses.
+ * Workflow-safe: the workflow SDK's failure classes, pure helpers and types
+ * only.
  */
 
 import { TimeoutFailure } from "@temporalio/workflow";
@@ -14,7 +14,6 @@ import {
   readActivityFailure,
   rethrowUnlessActivityFailure,
 } from "../../temporal/activity-failure.js";
-import type { TurnDegradeReasonValue } from "../store/schema.js";
 import type { IterationCall } from "./llm-iteration.js";
 import {
   type TurnFailKind,
@@ -98,33 +97,6 @@ export function isPausing(kind: TurnFailKind): kind is TurnPauseReason {
       "terminated",
       "operator",
       () => false,
-    )
-    .exhaustive();
-}
-
-/**
- * `conversation/degraded`'s `subtype` and `reason` for a degraded reply: the
- * closed degrade reason, and the classifier's subtype, none at the cap.
- */
-export function degradedEventFields(reason: TurnDegradeReasonValue): {
-  subtype: Exclude<TurnDegradeReasonValue, "iteration_cap"> | null;
-  reason: TurnDegradeReasonValue;
-} {
-  return match(reason)
-    .returnType<{
-      subtype: Exclude<TurnDegradeReasonValue, "iteration_cap"> | null;
-      reason: TurnDegradeReasonValue;
-    }>()
-    .with("iteration_cap", () => ({ subtype: null, reason }))
-    .with(
-      "empty_end_turn",
-      "stream_truncation",
-      "refusal",
-      "context_overflow",
-      "max_tokens",
-      "stuck_loop",
-      "stuck_loop_cumulative",
-      (subtype) => ({ subtype, reason }),
     )
     .exhaustive();
 }

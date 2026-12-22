@@ -56,17 +56,15 @@ export interface CompleteTurnArgs {
 }
 
 /**
- * `completed`: this call wrote the reply; `clearedCooldownEpoch` is the
- * epoch it cleared, if any. `already_completed`: an earlier attempt's commit
- * stands, and its reply is the turn's. `stage` is what Complete did to the run
- * of a pipeline stage's turn, read back from the run by a later attempt; null
- * for a chat turn.
+ * `completed`: this call wrote the reply. `already_completed`: an earlier
+ * attempt's commit stands, and its reply is the turn's. `stage` is what
+ * Complete did to the run of a pipeline stage's turn, read back from the run by
+ * a later attempt; null for a chat turn.
  */
 export type CompleteTurnOutcome =
   | {
       kind: "completed";
       replyMessageId: string;
-      clearedCooldownEpoch: string | null;
       stage: StageTurnEnded | null;
     }
   | { kind: "already_completed"; replyMessageId: string; stage: StageTurnEnded | null };
@@ -122,7 +120,7 @@ export async function completeTurn(
           deliveries: args.deliveries.rows,
         });
         const epoch = open.probedCooldownEpoch;
-        const cleared = epoch !== null && (await turnStore.clearCooldownEpoch(tx, locked, epoch));
+        if (epoch !== null) await turnStore.clearCooldownEpoch(tx, locked, epoch);
         const owesWake = completed.turn.settlementWake === "owed";
         if (owesWake) {
           await deps.owedEvents.record(tx, [
@@ -134,7 +132,6 @@ export async function completeTurn(
           outcome: {
             kind: "completed",
             replyMessageId: reply.id,
-            clearedCooldownEpoch: cleared ? epoch : null,
             stage,
           },
           owesWake,
