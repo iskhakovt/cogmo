@@ -2122,7 +2122,7 @@ created, mounted, in use ──creating process dies──▶ orphaned ──rec
 | Two serves at once | one listener | the second tries until the first releases; between the release and its listener's bind, `egressListener` is false. **Residual:** register in that gap classifies `network:` skills as no listener allows |
 | The holder dies mid-request | the request's row `pending`; the lock released with the connection | the next holder's sweep marks the row `failed: process_lost` before its listener starts |
 | The holder's lock connection drops while the process lives | the lock released at once; the holder learns of it only when it next uses that connection | the holder asks on every 30 s heartbeat whether its connection still holds the lock and, finding it gone or no answer, stops its listener (`stopped`) and takes the lock again before restarting it. **Residual:** for up to one heartbeat interval a waiting serve can take the lock, sweep `pending` rows the old holder is still completing, and run a second listener |
-| A holder that lost the lock writes late | nothing written | every write a holder makes of the proxy's shared state (the sweep, the listener's transitions, the heartbeat) commits on the lock's own connection, after that transaction checked the lock: losing the connection aborts it. Only the row's own `stopped`, which names no other process, is written outside it |
+| A holder that lost the lock writes late | nothing written | every write a holder makes of the proxy's shared state (the sweep, the CA it takes up, the listener's transitions, the heartbeat) commits on the lock's own connection, after that transaction checked the lock: losing the connection aborts it. Only the row's own `stopped`, which names no other process, is written outside it, once the lock is released |
 
 **Per-run identity.** No credential, no egress.
 
@@ -2668,7 +2668,7 @@ skill_egress (
   method          TEXT NOT NULL,
   origin          TEXT NOT NULL,
   path            TEXT NOT NULL,             -- never the query string; a path binding's templated segment as the template, never the value;
-                                             -- a raw secret issued to the run as {{raw}}
+                                             -- a raw secret issued to the run as {{raw}}; empty for a run of another process
   request_bytes   INT NOT NULL,              -- the request body's
   response_bytes  INT,                       -- nullable: null while pending, and for a process_lost row
   status          INT,                       -- nullable: null when denied, failed before a response, or pending;
