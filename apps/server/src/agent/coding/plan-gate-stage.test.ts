@@ -1,9 +1,12 @@
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { Database, Transactor } from "../../db/index.js";
+import type { Database, Transaction, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore, type OwedEventStore } from "../../temporal/store/index.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { DrizzleAgentStore } from "../store/index.js";
+import { profiles } from "../store/schema.js";
 import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
 import type { PlanStreamHandle } from "./progress-stream.js";
 import { type CodingTriggerSource, DrizzleCodingStore } from "./store/index.js";
@@ -15,6 +18,7 @@ let db: Database;
 let tx: Transactor;
 let close: () => Promise<void>;
 const store = new DrizzleCodingStore();
+const agentStore = new DrizzleAgentStore();
 const owedEvents = new DrizzleOwedEventStore();
 
 beforeAll(async () => {
@@ -39,7 +43,10 @@ function deps() {
 }
 
 /** A task the run claimed and planned. */
-async function plannedTask(triggerSource: CodingTriggerSource): Promise<string> {
+async function plannedTask(
+  triggerSource: CodingTriggerSource,
+  conversationId?: string,
+): Promise<string> {
   const repo = await tx((trx) =>
     store
       .insertRepo(trx, {
@@ -62,6 +69,7 @@ async function plannedTask(triggerSource: CodingTriggerSource): Promise<string> 
       goal: "g",
       triggerSource,
       ...(triggerSource !== "user" && { triggerRef: "ref-1" }),
+      ...(conversationId !== undefined && { conversationId }),
       backend: "claude",
     }),
   );
@@ -70,6 +78,33 @@ async function plannedTask(triggerSource: CodingTriggerSource): Promise<string> 
   );
   await tx((trx) => store.setOwnedTaskFields(trx, task.id, TOKEN, { plan: "1. step" }));
   return task.id;
+}
+
+async function setAutoapprove(trx: Transaction, profileId: string, mode: "on" | "off") {
+  await trx.update(profiles).set({ codingAutoapproveMode: mode }).where(eq(profiles.id, profileId));
+}
+
+/** A conversation whose profile has coding autoapprove at `mode`. */
+async function conversationWith(mode: "on" | "off") {
+  return tx(async (trx) => {
+    const user = await agentStore.createUser(trx);
+    const profile = await agentStore
+      .createProfile(trx, {
+        userId: user.id,
+        name: "work",
+        basePrompt: "",
+        model: "m",
+        toolSet: [],
+      })
+      .then(expectOk);
+    await setAutoapprove(trx, profile.id, mode);
+    const conversation = await agentStore.createConversation(trx, {
+      userId: user.id,
+      profileId: profile.id,
+      isPrivate: true,
+    });
+    return { conversationId: conversation.id, profileId: profile.id };
+  });
 }
 
 async function owedNames(): Promise<string[]> {
@@ -82,7 +117,7 @@ describe("parkPlan", () => {
     const taskId = await plannedTask("user");
     const d = deps();
 
-    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({ gate: "human_tap" });
+    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
 
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(row?.status).toBe("awaiting_approval");
@@ -95,9 +130,7 @@ describe("parkPlan", () => {
     const taskId = await plannedTask("evolution");
     const d = deps();
 
-    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toEqual({
-      gate: "no_interactive_gate",
-    });
+    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
 
     const row = await tx((trx) => store.getTask(trx, taskId));
     expect(row?.status).toBe("awaiting_approval");
@@ -139,6 +172,81 @@ describe("parkPlan", () => {
     const exit = await parkPlan(deps(), { taskId, token: TOKEN });
 
     expect(exit._unsafeUnwrapErr()).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+  });
+
+  describe("repeated under the token that already parked the task", () => {
+    /** An automated task parked by `TOKEN`, as an attempt whose result was lost leaves it. */
+    async function parkedTask(): Promise<string> {
+      const taskId = await plannedTask("evolution");
+      expectOk(await parkPlan(deps(), { taskId, token: TOKEN }));
+      return taskId;
+    }
+
+    it("returns its success, keeping the stamp and the one plan-approved", async () => {
+      const taskId = await parkedTask();
+      const before = await tx((trx) => store.getTask(trx, taskId));
+      const d = deps();
+
+      expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
+
+      expect(await tx((trx) => store.getTask(trx, taskId))).toEqual(before);
+      expect(await owedNames()).toEqual([`plan-approved-${taskId}`]);
+      expect(d.relay.wake).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { from: "on", to: "off", owed: 1 },
+      { from: "off", to: "on", owed: 0 },
+    ] as const)(
+      "keeps the park it made with autoapprove $from once the profile turns it $to, and wakes the relay",
+      async ({ from, to, owed }) => {
+        const { conversationId, profileId } = await conversationWith(from);
+        const taskId = await plannedTask("user", conversationId);
+        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toBe("parked");
+        const before = await tx((trx) => store.getTask(trx, taskId));
+        await tx((trx) => setAutoapprove(trx, profileId, to));
+        const d = deps();
+
+        expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
+
+        expect(await tx((trx) => store.getTask(trx, taskId))).toEqual(before);
+        expect(await owedNames()).toHaveLength(owed);
+        expect(d.relay.wake).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(["executing", "failed"] as const)(
+      "returns its success once a successor holds the task at %s",
+      async (status) => {
+        const taskId = await parkedTask();
+        const successor = "coding-task-execute-t@run-2";
+        await tx((trx) =>
+          store.transitionTaskStatus(trx, taskId, "awaiting_approval", "executing", {
+            claim: successor,
+          }),
+        );
+        if (status === "failed") {
+          await tx((trx) =>
+            store.failTaskIfOwned(trx, taskId, successor, {
+              reason: "cli_exit_error",
+              detail: "claude exit code 1",
+            }),
+          );
+        }
+
+        expect(expectOk(await parkPlan(deps(), { taskId, token: TOKEN }))).toBe("parked");
+        expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe(status);
+      },
+    );
+
+    it("returns ended for a task cancelled before a successor took it", async () => {
+      const taskId = await parkedTask();
+      await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
+
+      const exit = await parkPlan(deps(), { taskId, token: TOKEN });
+
+      expect(exit._unsafeUnwrapErr()).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+    });
   });
 });
 

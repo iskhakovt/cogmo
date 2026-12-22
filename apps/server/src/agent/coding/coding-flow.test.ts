@@ -33,7 +33,7 @@ import { handOffToVerify } from "./execute-outcomes.js";
 import { runExecuteSession } from "./execute-session.js";
 import { findEndedCodingTasks } from "./find-ended-coding-tasks.js";
 import { notifyCodingStream } from "./notify-coding-stream.js";
-import { type Gate, notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
+import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
 import { runPlanSession } from "./plan-session.js";
 import { loadCodingProgressSnapshot } from "./progress-snapshot.js";
 import {
@@ -268,7 +268,7 @@ async function planTask(
     backend: CodingBackend;
     planStream?: (id: string) => PlanStreamHandle;
   },
-): Promise<Gate> {
+): Promise<void> {
   const deps = {
     runInTx: tx,
     store,
@@ -293,9 +293,8 @@ async function planTask(
   expectOk(await createTaskSandbox(deps, { ...owner, phase: "plan" }, LIVE));
   const bounds = { cancellation: new AbortController().signal, intervalMs: 60_000 };
   expectOk(await runPlanSession(deps, owner, bounds));
-  const { gate } = expectOk(await parkPlan(deps, owner));
+  expectOk(await parkPlan(deps, owner));
   await notifyPlanFinalized(deps, { taskId });
-  return gate;
 }
 
 /**
@@ -425,15 +424,14 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       ],
     });
 
-    const gate = await planTask(taskId, {
+    await planTask(taskId, {
       sandbox,
       backend,
       planStream: (id) => registry.planStream(id),
     });
 
-    expect(gate).toBe("human_tap");
-
     const afterPlan = await tx((trx) => store.getTask(trx, taskId));
+    expect(afterPlan?.planApprovedAt).toBeNull();
     expect(afterPlan?.status).toBe("awaiting_approval");
     expect(afterPlan?.sessionId).toBe("sess-from-plan");
     expect(afterPlan?.plan).toBe("## Plan\n1. Edit foo.ts\n");
@@ -562,7 +560,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
         { kind: "complete", exitCode: 0, isError: false },
       ],
     });
-    expect(await planTask(task.id, { sandbox, backend })).toBe("no_interactive_gate");
+    await planTask(task.id, { sandbox, backend });
 
     const afterPlan = await tx((trx) => store.getTask(trx, task.id));
     expect(afterPlan?.status).toBe("awaiting_approval");
@@ -715,7 +713,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
     });
 
     const { sandbox } = fakeSandbox();
-    const gate = await planTask(task.id, {
+    await planTask(task.id, {
       sandbox,
       backend: flowBackend({
         planEvents: [
@@ -727,7 +725,7 @@ describe("coding flow — plan → approve → execute → pending_verify", () =
       }),
       planStream: (id) => registry.planStream(id),
     });
-    expect(gate).toBe("human_tap");
+    expect((await tx((trx) => store.getTask(trx, task.id)))?.planApprovedAt).toBeNull();
     await tick();
     expect(bot.sendMessage).toHaveBeenCalledTimes(1);
 

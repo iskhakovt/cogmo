@@ -9,10 +9,12 @@
 export const OPEN_PULL_REQUEST_TIMEOUT_MS = 120_000;
 
 /**
- * `recordPrOpened`: the PR's read and its retries within
- * `READ_RETRY_WINDOW_MS`, whose last request can run one request deadline past it.
+ * `recordPrOpened`: the limit on one attempt and on all of them together, so
+ * one that times out is the last. It covers the PR's read and its retries within
+ * `READ_RETRY_WINDOW_MS`, whose last request can run one request deadline past
+ * it, and leaves a worker restart room for another attempt.
  */
-export const RECORD_PR_OPENED_TIMEOUT_MS = 60_000;
+export const RECORD_PR_OPENED_TIMEOUT_MS = 180_000;
 
 /**
  * `getPullRequest`'s retry window: the read and its retries start within it.
