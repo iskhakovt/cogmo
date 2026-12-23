@@ -4,7 +4,7 @@
  * (`deps-reaper-function.ts`).
  */
 
-import { proxyActivities } from "@temporalio/workflow";
+import { isCancellation, proxyActivities } from "@temporalio/workflow";
 import type { CronArgs } from "../temporal/flow/types.js";
 import type {
   SkillDepsReaperActivities,
@@ -28,7 +28,10 @@ const { purgeSkillEgressLog } = proxyActivities<SkillDepsReaperActivities>({
   retry: { maximumAttempts: 3 },
 });
 
-/** Both parts run to their end whatever the other does; then a failure of either fails the run. */
+/**
+ * Both parts run to their end whatever the other does; then a failure of
+ * either fails the run, and the run's cancellation goes before a failure.
+ */
 export async function skillVenvsReaperWorkflow(
   _args: CronArgs,
 ): Promise<{ deps: SkillDepsReapSummary; egressLog: SkillEgressPurge }> {
@@ -36,7 +39,11 @@ export async function skillVenvsReaperWorkflow(
     reapUnreachableSkillDeps(),
     purgeSkillEgressLog(),
   ]);
-  if (deps.status === "rejected") throw deps.reason;
-  if (egressLog.status === "rejected") throw egressLog.reason;
-  return { deps: deps.value, egressLog: egressLog.value };
+  if (deps.status === "fulfilled" && egressLog.status === "fulfilled") {
+    return { deps: deps.value, egressLog: egressLog.value };
+  }
+  const reasons = [deps, egressLog].flatMap((part) =>
+    part.status === "rejected" ? [part.reason] : [],
+  );
+  throw reasons.find(isCancellation) ?? reasons[0];
 }

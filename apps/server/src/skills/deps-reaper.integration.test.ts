@@ -11,6 +11,7 @@ import {
   recordHistory,
   runCronOnce,
   startFlowHarness,
+  until,
 } from "../temporal/test/harness.js";
 import {
   type SkillDepsReaperActivities,
@@ -74,5 +75,28 @@ describe("skillVenvsReaperWorkflow", () => {
 
     await expect(run.result).rejects.toThrow();
     expect(purgeSkillEgressLog).toHaveBeenCalledTimes(3);
+  });
+
+  it("ends cancelled when a cancel arrives after the reap has failed", async () => {
+    let endPurge = (_: { deleted: number }): void => undefined;
+    reapUnreachableSkillDeps.mockRejectedValueOnce(new Error("transient"));
+    purgeSkillEgressLog.mockReset().mockReturnValueOnce(
+      new Promise((resolve) => {
+        endPurge = resolve;
+      }),
+    );
+
+    const run = await runCronOnce(flow, skillVenvsReaperFunction);
+    const settled = expect(run.result).rejects.toThrow();
+    const handle = flow.temporal.client.workflow.getHandle(run.workflowId);
+    await until(async () => {
+      const { events } = await handle.fetchHistory();
+      return events?.some((event) => event.activityTaskFailedEventAttributes) ?? false;
+    }, 15_000);
+    await handle.cancel();
+    await settled;
+    endPurge({ deleted: 0 });
+
+    expect((await handle.describe()).status.name).toBe("CANCELLED");
   });
 });

@@ -1,7 +1,7 @@
 import type { Transactor } from "../../db/index.js";
 import type { SkillEgressStore } from "../store/egress.js";
 
-/** How long a request stays in `skill_egress` once it has ended (design/skills.md → Egress proxy → Audit). */
+/** How long an ended request stays in `skill_egress`, from when it began (design/skills.md → Egress proxy → Audit). */
 export const EGRESS_LOG_RETENTION_DAYS = 30;
 
 /** Rows per transaction, so that a backlog is never one long delete. */

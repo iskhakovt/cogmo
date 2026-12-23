@@ -16,7 +16,7 @@ const log = logger.child({ component: "skills.deps-reaper-function" });
 export interface SkillDepsReaperDeps {
   runInTx: Transactor;
   store: SkillStore;
-  /** The egress log's. Read whether or not the proxy runs: its rows outlive its setting. */
+  /** Purged whether or not the proxy runs: the log's rows outlive its setting. */
   egressStore: Pick<SkillEgressStore, "deleteExpiredEgress">;
   /**
    * Container-capable sandbox. Mounts the same `/skill-venvs` volume the
@@ -58,7 +58,7 @@ export type SkillDepsReapSummary =
         | { reapedDirs: string[]; error?: "reap_failed" | "bundled_unreadable" };
     };
 
-/** What one purge of the egress log deleted. */
+/** What the purge's last attempt deleted; an earlier attempt's batches are not counted. */
 export interface SkillEgressPurge {
   deleted: number;
 }
@@ -66,11 +66,11 @@ export interface SkillEgressPurge {
 /**
  * The skills' daily clean-up, `skillVenvsReaperWorkflow`
  * (`deps-reaper.workflow.ts`): two parts, neither waiting for the other. One
- * deletes `skill_egress` rows past retention (`purgeEgressLog`). The other sweeps
- * unreachable `/skill-venvs/<hash>/` directories, and the host's wasm wheel
- * directories when `wheelsRoot` is set (a reachable hash's directory for a
- * Pyodide release other than the installed one is unreachable). Unreachable = no `skills` row
- * (enabled or disabled) carries that `lockfile_hash`. A 7-day grace
+ * deletes `skill_egress` rows past retention (`purgeEgressLog`). The other
+ * sweeps unreachable `/skill-venvs/<hash>/` directories, and the host's wasm
+ * wheel directories when `wheelsRoot` is set (a reachable hash's directory for
+ * a Pyodide release other than the installed one is unreachable). Unreachable
+ * = no `skills` row (enabled or disabled) carries that `lockfile_hash`. A 7-day grace
  * window protects the rollback-then-roll-forward case where a hash
  * temporarily leaves the reachable set; if the rollback sticks past
  * the grace window the venv gets reaped and a re-populate runs on
