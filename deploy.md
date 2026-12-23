@@ -154,7 +154,6 @@ Defaults below match the in-image expectations: every host-state path sits under
 | Variable | Default | Purpose |
 |-|-|-|
 | `TEMPORAL_NAMESPACE` | `cogmo` | The namespace Cogmo's workflows run in. `serve` refuses to start when the server doesn't have it. Each deployment needs a namespace of its own: workflow ids are namespace-wide, and boot deletes every Cogmo cron Schedule in the namespace that it doesn't declare. |
-| `TEMPORAL_TASK_QUEUE` | `cogmo` | The task queue Cogmo's worker polls and starts workflows on. |
 | `TEMPORAL_TLS` | — | `true` / `1` connects to the frontend over TLS; unset, `false` or `0` connects in plaintext. The `TEMPORAL_TLS_*` variables below are refused while it is off. See [Temporal](#temporal) → TLS. |
 | `TEMPORAL_TLS_CA_FILE` | — | PEM CA certificates to trust for the server's certificate. Unset, the system's roots. |
 | `TEMPORAL_TLS_CERT_FILE` | — | PEM client certificate for mutual TLS. Set together with `TEMPORAL_TLS_KEY_FILE`. |
