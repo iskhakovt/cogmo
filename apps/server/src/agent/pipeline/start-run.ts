@@ -16,6 +16,7 @@ import type { Transaction, Transactor } from "../../db/index.js";
 import { buildPipelineStageDueEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import { isClientAddress } from "../../transport/direct/client-address.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
 import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
@@ -75,6 +76,11 @@ function firstStageOf(definitionId: string, compiled: PipelineDefinition): strin
   // through `jsonbZod` cannot reach the throw.
   if (first === undefined) throw new Error(`pipeline definition ${definitionId} has no stages`);
   return first;
+}
+
+/** Whether someone can read what is sent to the address: a Direct address outside a client's has no feed. */
+function hasReader({ channelType, platformAddress }: ReachableChannel): boolean {
+  return channelType !== "direct" || isClientAddress(platformAddress);
 }
 
 /**
@@ -137,11 +143,10 @@ export async function startPipelineRun(
               chat.channelId === ch.channelId && chat.platformAddress === ch.platformAddress,
           ),
       );
-      if (channels.length === 0) {
-        return err(
-          left.length > 0 ? { kind: "chat_left", gates: false } : { kind: "no_reachable_channel" },
-        );
+      if (left.length > 0 && !channels.some(hasReader)) {
+        return err({ kind: "chat_left", gates: false });
       }
+      if (channels.length === 0) return err({ kind: "no_reachable_channel" });
       const showsGates = (ch: ReachableChannel) => deps.gateChannelTypes.has(ch.channelType);
       const hasGates = definition.compiled.stages.some((stage) => stage.kind === "gate");
       if (hasGates && !channels.some(showsGates)) {

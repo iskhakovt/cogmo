@@ -4,6 +4,7 @@ import type { Transactor } from "../../db/index.js";
 import { OwedEventSchema } from "../../temporal/owed/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { turnFixture } from "../../test/factories.js";
+import { clientAddress } from "../../transport/direct/client-address.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { type StartPipelineRunDeps, startPipelineRun } from "./start-run.js";
@@ -264,7 +265,7 @@ describe("startPipelineRun", () => {
     const FEED = {
       channelId: "direct-1",
       channelType: "direct",
-      platformAddress: "client/main",
+      platformAddress: clientAddress(crypto.randomUUID(), "main"),
       receive: "routed" as const,
     };
 

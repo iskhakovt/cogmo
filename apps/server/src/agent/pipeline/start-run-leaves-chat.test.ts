@@ -11,6 +11,7 @@ import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { seedProfile, seedUser } from "../../test/agent-store-fixtures.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { clientAddress } from "../../transport/direct/client-address.js";
 import { resumeSession } from "../../transport/sessions/resume-session.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
 import { supersedeSession } from "../../transport/sessions/supersede-session.js";
@@ -64,8 +65,7 @@ async function askToStart(opts: { gated: boolean }) {
     (await tx((trx) => agentStore.createConversation(trx, { userId, profileId, isPrivate: true })))
       .id;
   /** A chat of the user's on a channel of its own. */
-  const openChat = async (type: string, conversationId: string) => {
-    const platformAddress = `${type}-chat`;
+  const openChat = async (type: string, conversationId: string, platformAddress: string) => {
     return tx(async (trx) => {
       const channel = await transportStore.createChannel(trx, {
         type,
@@ -81,7 +81,7 @@ async function askToStart(opts: { gated: boolean }) {
   };
 
   const origin = await newConversation();
-  const chat = await openChat("telegram", origin);
+  const chat = await openChat("telegram", origin, "42");
   const at = { channelId: chat.channelId, platformAddress: chat.platformAddress };
   const inbound = await tx((trx) =>
     transportStore.persistInbound(trx, {
@@ -180,6 +180,9 @@ async function askToStart(opts: { gated: boolean }) {
   };
 }
 
+/** An address of a Direct client, whose feed someone reads. */
+const FEED = clientAddress(crypto.randomUUID(), "main");
+
 type Asked = Awaited<ReturnType<typeof askToStart>>;
 
 const LEAVES: ReadonlyArray<{ how: string; leave: (asked: Asked) => Promise<unknown> }> = [
@@ -207,7 +210,7 @@ describe("startPipelineRun after the user left the chat that asked", () => {
 
   it.each(LEAVES)("$how: runs in the user's other chat", async ({ leave }) => {
     const asked = await askToStart({ gated: false });
-    const other = await asked.openChat("direct", await asked.newConversation());
+    const other = await asked.openChat("direct", await asked.newConversation(), FEED);
     await leave(asked);
     const before = await asked.chatIsOn();
 
@@ -217,9 +220,17 @@ describe("startPipelineRun after the user left the chat that asked", () => {
     expect(await conversationAt(other)).toBe(conversationId);
   });
 
+  it("starts nothing when the only other address is a Direct one no client reads", async () => {
+    const asked = await askToStart({ gated: false });
+    await asked.openChat("direct", await asked.newConversation(), "console-1234");
+    await asked.startFresh();
+
+    expect((await asked.start())._unsafeUnwrapErr()).toEqual({ kind: "chat_left", gates: false });
+  });
+
   it("refuses a gated pipeline when the only chat with buttons is the one left", async () => {
     const asked = await askToStart({ gated: true });
-    await asked.openChat("direct", await asked.newConversation());
+    await asked.openChat("direct", await asked.newConversation(), FEED);
     await asked.startFresh();
 
     expect((await asked.start())._unsafeUnwrapErr()).toEqual({ kind: "chat_left", gates: true });
