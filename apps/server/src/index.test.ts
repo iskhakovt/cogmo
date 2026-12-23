@@ -1,3 +1,4 @@
+import Docker from "dockerode";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { runBootChecks } from "./boot/checks.js";
@@ -77,11 +78,13 @@ describe("bootstrap", () => {
     expect(booted.orchestration).toBe(orchestration);
   });
 
-  it("records the process once, for its sandbox and its egress listener", async () => {
+  it("records the process once, for its sandbox, which gets the checked daemon, and its egress listener", async () => {
     const serveStore = mock<DrizzleServeStore>();
     serveStore.insertInstance.mockResolvedValue("process-1");
     const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
     const listen = vi.fn(() => ({ state: vi.fn(), stop: vi.fn(async () => {}) }));
+    const docker = new Docker();
+    vi.mocked(checkSandboxDaemons).mockResolvedValueOnce(docker);
     vi.mocked(bootstrapCore).mockResolvedValue(mock<CoreDeps>({ runInTx, serveStore }));
     vi.mocked(runBootChecks).mockImplementation(async (context, checks) => {
       for (const check of checks) await check(context);
@@ -101,6 +104,7 @@ describe("bootstrap", () => {
     expect(listen).toHaveBeenCalledWith("process-1");
     expect(bootstrapSandbox).toHaveBeenCalledWith(
       expect.objectContaining({ serveInstanceId: "process-1" }),
+      docker,
       expect.anything(),
     );
   });

@@ -7,6 +7,7 @@
  * the stages they need. See `src/main.ts` for the dispatch.
  */
 
+import type Docker from "dockerode";
 import { checkS3Bucket, independentProbeContext, runBootChecks } from "./boot/checks.js";
 import { bootstrapCore } from "./boot/core.js";
 import { verifyHindsight } from "./boot/memory.js";
@@ -86,21 +87,22 @@ async function bootstrapServeCore(opts: BootstrapOptions): Promise<ServeCoreDeps
 /** Aggregate bootstrap — wires every stage together. */
 export async function bootstrap(opts: BootstrapOptions = {}) {
   // Before stage 1 migrates the database, which the previous release can't undo.
-  await checkSandboxDaemons(opts);
+  const docker = await checkSandboxDaemons(opts);
   const core = await bootstrapServeCore(opts);
   const held = { temporal: await verifyDependencies(core) };
-  return closingOnFailure(held, () => bootstrapStages(core, held.temporal, opts));
+  return closingOnFailure(held, () => bootstrapStages(core, held.temporal, docker, opts));
 }
 
 async function bootstrapStages(
   core: ServeCoreDeps,
   temporal: CheckedTemporal,
+  docker: Docker | null,
   opts: BootstrapOptions,
 ) {
   // Before anything acts on the work, which another namespace may be running.
   await refuseOtherNamespace({ runInTx: core.runInTx, store: core.agentStore }, temporal);
   const orchestration = createOrchestration(temporal, temporalFunctions());
-  const sandbox = await bootstrapSandbox(core, opts);
+  const sandbox = await bootstrapSandbox(core, docker, opts);
   const { skillRunner, egress } = await bootstrapSkillRunner(
     core,
     { invoke: sandbox.sandbox, register: sandbox.sandbox },

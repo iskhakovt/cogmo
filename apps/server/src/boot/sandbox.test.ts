@@ -255,7 +255,7 @@ describe("scheduleReconcileCrashedInstances", () => {
   });
 });
 
-describe("bootstrapSandbox", () => {
+describe("checkSandboxDaemons and bootstrapSandbox", () => {
   /** `cogmo serve`'s core: stage 2 reads only the transactor and these two stores. */
   function serveCore(serveInstanceId: string): ServeCoreDeps {
     return Object.assign(mock<ServeCoreDeps>(), core, { serveInstanceId });
@@ -308,16 +308,13 @@ describe("bootstrapSandbox", () => {
       error:
         /\(DOCKER_HOST\): .*daemon error.*; the daemon the proxy forwards to \(SANDBOX_HOST_DOCKER_SOCKET=.*answered 500/s,
     },
-  ] as const)(
-    "fails boot on $daemon, before inserting its instance row",
-    async ({ modes, error }) => {
-      taskDaemonMode = modes.task;
-      proxyDaemonMode = modes.proxy;
-      overrideEnv(localDockerEnv());
+  ] as const)("fails boot on $daemon", async ({ modes, error }) => {
+    taskDaemonMode = modes.task;
+    proxyDaemonMode = modes.proxy;
+    overrideEnv(localDockerEnv());
 
-      await expect(checkSandboxDaemons()).rejects.toThrow(error);
-    },
-  );
+    await expect(checkSandboxDaemons()).rejects.toThrow(error);
+  });
 
   // An /info that can't be read says nothing about the daemon, so the flag
   // that accepts a rootful daemon doesn't accept it.
@@ -471,7 +468,10 @@ describe("bootstrapSandbox", () => {
     venvsVolumeExists = true;
     const lines = captureLogLines("warn");
     try {
-      const deps = await bootstrapSandbox(serveCore(await serveProcess()));
+      const deps = await bootstrapSandbox(
+        serveCore(await serveProcess()),
+        await checkSandboxDaemons(),
+      );
 
       expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
       expect(lines().filter((line) => "volume" in line)).toEqual([
@@ -489,9 +489,11 @@ describe("bootstrapSandbox", () => {
     overrideEnv(localDockerEnv());
     const serveInstanceId = await serveProcess();
 
-    const deps = await bootstrapSandbox(serveCore(serveInstanceId));
+    const docker = await checkSandboxDaemons();
+    const deps = await bootstrapSandbox(serveCore(serveInstanceId), docker);
 
     expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
+    expect(deps.sandboxDocker).toBe(expectDefined(docker, "the checked client"));
     const row = expectDefined((await instances())[0], "instance row");
     expect(deps.sandboxInstanceId).toBe(row.id);
     expect(row.serveInstanceId).toBe(serveInstanceId);
@@ -561,8 +563,9 @@ describe("bootstrapSandbox", () => {
     overrideEnv({ ...localDockerEnv(), SANDBOX_RUNTIME: undefined });
     const seen = requestCounts();
 
-    await checkSandboxDaemons();
-    expect(await bootstrapSandbox(serveCore(await serveProcess()))).toEqual(NO_SANDBOX);
+    const docker = await checkSandboxDaemons();
+    expect(docker).toBeNull();
+    expect(await bootstrapSandbox(serveCore(await serveProcess()), docker)).toEqual(NO_SANDBOX);
     expect(requestCounts()).toEqual(seen);
   });
 
@@ -573,8 +576,8 @@ describe("bootstrapSandbox", () => {
     const seen = requestCounts();
     const opts = { sandboxClientOverride: { client, instanceId: "instance-1" } };
 
-    await checkSandboxDaemons(opts);
-    const deps = await bootstrapSandbox(serveCore(await serveProcess()), opts);
+    const docker = await checkSandboxDaemons(opts);
+    const deps = await bootstrapSandbox(serveCore(await serveProcess()), docker, opts);
 
     expect(deps.sandbox).toBe(client);
     expect(deps.sandboxInstanceId).toBe("instance-1");

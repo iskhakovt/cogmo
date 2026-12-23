@@ -1,7 +1,6 @@
 /**
- * A PGlite database migrated to every committed migration but the last, for
- * tests of what runs ahead of `migratePerFile`: a refused start shows as that
- * file left unapplied.
+ * A database migrated part of the way, for tests of what runs ahead of
+ * `migratePerFile`: a refused start shows as the later files left unapplied.
  */
 
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
