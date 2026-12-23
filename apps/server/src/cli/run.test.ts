@@ -108,7 +108,7 @@ describe("runCli", () => {
       const { io, out, err } = captureIo();
 
       expect(await runCli(cli, ["-q8hZ"], io)).toBe(EXIT_USAGE);
-      expect(err.join("\n")).toContain('"-q8hZ" reads as short flags, -h among them');
+      expect(err.join("\n")).toContain("argument 1 reads as short flags, -h among them");
       expect(out).toEqual([]);
       expect(handler).not.toHaveBeenCalled();
     });

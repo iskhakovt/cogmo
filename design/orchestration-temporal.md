@@ -386,7 +386,7 @@ How the functions moved from Inngest to Temporal, on the release train. Other do
 | 5 | The coding orchestrators and Telegram's coding progress ([coding-delegation.md → Orchestration on Temporal](coding-delegation.md#orchestration-on-temporal-confirmed)). The lane's report replaced the reconciler's `inngest/function.failed` trigger, and their events are owed ([owed-events.md → Rollout](owed-events.md#rollout)). |
 | 6 | `handle-message` as `turnWorkflow` ([turn-workflow.md → Build order](turn-workflow.md#build-order)). |
 | 6b | `pipeline-stage-runner` as `pipelineStageWorkflow`, on the conversation's turn lane, with the stage re-arm ([stage-workflow.md → Build order](stage-workflow.md#build-order)). |
-| 7 | The Direct channel's HTTP edge ([transport/direct-ingress.md](transport/direct-ingress.md)), which replaced `direct-inbound`; then Inngest left the code, the rules and the docs. What it leaves set in the environment is handled as [Leftover `INNGEST_*` settings](#leftover-inngest_-settings-confirmed) says. |
+| 7 | The Direct channel's HTTP edge ([transport/direct-ingress.md](transport/direct-ingress.md)), which replaced `direct-inbound`; then Inngest left the code, the rules and the docs. What it leaves set in the environment is handled as [Leftover settings](#leftover-settings-confirmed) says. |
 
 ### Cutover `[proposed]`
 
@@ -437,7 +437,7 @@ The skills repo is restored with the database because the major's boot commits i
 
 **Cost.** One pass: a query per row above, over conversations active in the hour before the stop, parked gates and unfinished tasks and runs, and one dispatcher call per item. No model call.
 
-#### Leftover `INNGEST_*` settings `[confirmed]`
+#### Leftover settings `[confirmed]`
 
 Once slice 7 has taken Inngest out of the code, nothing reads any `INNGEST_*` variable: cogmo's own (`INNGEST_BASE_URL`, `INNGEST_MODE`, `INNGEST_SERVE_PORT`, `INNGEST_DEV`, and `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` with their `_FILE` forms) or one the SDK read. **`serve` ignores the ones still set and starts.** Once the cutover row reads `done`, it logs one warning that names them, never their values, and says to remove them when Inngest is retired. A boot that stops before `done` logs nothing: going back needs them.
 
@@ -448,6 +448,8 @@ Once slice 7 has taken Inngest out of the code, nothing reads any `INNGEST_*` va
 | Ignore them silently | Dead credentials would stay in the environment unnoticed. |
 
 So slice 7 also takes `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` off the list of variables read through `_FILE` (`src/env.ts`): an operator who deletes the key files but leaves the variables must not be stopped at boot by a missing file.
+
+**`TEMPORAL_TASK_QUEUE`**, which no release read, is treated the same: `serve` ignores it whatever its value, starts, and logs one warning that names it once the cutover row reads `done`. The task queue is always `cogmo` (`src/temporal/task-queue.ts`). A workflow stays on the queue it was started on, so a changed name would leave the work in progress waiting for a worker that never comes, with nothing failing. A namespace holds one deployment, so nothing needs a second name.
 
 #### Cutover residuals
 

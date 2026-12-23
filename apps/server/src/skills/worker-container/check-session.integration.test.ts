@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   SKILLS_TEST_IMAGE,
+  SKILLS_TEST_IMAGE_VERSION,
   type SkillsImageSandbox,
   skillsImageSuitesRun,
   startSkillsImageSandbox,
@@ -75,7 +76,7 @@ describe.skipIf(!RUNS)("register's CPython checks in the skills image", () => {
     expect(checked._unsafeUnwrap()).toEqual({
       findings: [],
       suppressions: [],
-      toolchainVersion: "test",
+      toolchainVersion: SKILLS_TEST_IMAGE_VERSION,
       testRunner: true,
     });
   }, 120_000);

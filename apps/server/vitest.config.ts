@@ -1,11 +1,12 @@
 import { availableParallelism } from "node:os";
 import { defineConfig, defineProject } from "vitest/config";
+import { SlowFilesFirst } from "./test/slow-files-first.js";
 
 /** Integration worker count. Set explicitly because `test/integration-setup.ts`
  * creates one Temporal namespace per worker slot, and `globalSetup` runs before
  * Vitest resolves its own default. That default, one per CPU but one, has no
  * ceiling, so this caps it at 8: every file shares one Postgres, Hindsight and
- * Temporal container. Override with `INTEGRATION_MAX_WORKERS=N`. */
+ * Temporal container. Override with `INTEGRATION_MAX_WORKERS=N`, as CI does. */
 const INTEGRATION_MAX_WORKERS = (() => {
   const v = Number(process.env.INTEGRATION_MAX_WORKERS);
   return Number.isFinite(v) && v >= 1 ? v : Math.min(Math.max(availableParallelism() - 1, 1), 8);
@@ -99,6 +100,8 @@ export default defineConfig({
   test: {
     reporters: ["default", "junit"],
     outputFile: { junit: "test-results/junit.xml" },
+    // On CI only: a set sequencer overrides `--sequence.shuffle.files`.
+    ...(process.env.CI && { sequence: { sequencer: SlowFilesFirst } }),
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov", "json-summary"],

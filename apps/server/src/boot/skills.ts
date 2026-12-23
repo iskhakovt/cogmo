@@ -155,11 +155,13 @@ export function createSkillFunctions(
     sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
   });
 
-  // Daily reaper that sweeps unreachable `/skill-venvs/<hash>/` dirs after
-  // the grace window. See `src/skills/deps-reaper-function.ts`.
+  // Daily clean-up: sweeps unreachable `/skill-venvs/<hash>/` dirs after the
+  // grace window, and deletes egress log rows past retention. See
+  // `src/skills/deps-reaper-function.ts`.
   const skillDepsReaper = createSkillDepsReaperActivities({
     runInTx: core.runInTx,
     store: core.skillStore,
+    egressStore: core.skillEgressStore,
     sandbox: sandbox.sandbox ?? undefined,
     image: env.COGMO_SKILLS_IMAGE,
     depsCacheVolumeName: env.COGMO_SKILLS_DEPS_VOLUME,

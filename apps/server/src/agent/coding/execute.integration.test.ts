@@ -271,7 +271,7 @@ const CREATED: ActivityName[] = [
 
 const EXIT: ActivityName[] = ["releaseTaskSandbox", "teardownTaskWorktree", "notifyCodingStream"];
 
-describe("codingExecuteWorkflow", () => {
+describe.concurrent("codingExecuteWorkflow", () => {
   it("resumes the plan's container, runs the session, hands off, then notifies", async () => {
     const { taskId, workflowId, token } = await start({}, APPROVED);
 
@@ -350,7 +350,9 @@ describe("codingExecuteWorkflow", () => {
     expect(names(taskId)).toEqual(["claimCodingTask"]);
   });
 
-  it("fails an invariant miss outside the exit, and the lane's report reconciles it", async () => {
+  it("fails an invariant miss outside the exit, and the lane's report reconciles it", async ({
+    expect,
+  }) => {
     const { taskId, workflowId, token } = await start(
       { checkExecutable: { kind: "invariant" } },
       APPROVED,
@@ -514,7 +516,9 @@ describe("codingExecuteWorkflow", () => {
     expect(names(taskId).slice(-3)).toEqual(EXIT);
   });
 
-  it("fails the run once when an exit activity exhausts, without a second exit", async () => {
+  it("fails the run once when an exit activity exhausts, without a second exit", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start(
       {
         runExecuteSession: { kind: "exit", exit: { kind: "recorded", reason: "cli_exit_error" } },
@@ -529,7 +533,9 @@ describe("codingExecuteWorkflow", () => {
     expect(count(taskId, "recordRunFailure")).toBe(0);
   });
 
-  it("still sends the handed-off notice when the cancel arrives during the hand-off", async () => {
+  it("still sends the handed-off notice when the cancel arrives during the hand-off", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start(
       { handOffToVerify: { kind: "sleep", ms: 2_000 } },
       APPROVED,
@@ -544,7 +550,9 @@ describe("codingExecuteWorkflow", () => {
     expect(names(taskId)).toEqual([...RESUMED, "notifyCodingStream"]);
   });
 
-  it("on its own cancellation, records it, runs the exit, and ends cancelled", async () => {
+  it("on its own cancellation, records it, runs the exit, and ends cancelled", async ({
+    expect,
+  }) => {
     const { taskId, workflowId } = await start(
       { runExecuteSession: { kind: "until_cancelled" } },
       APPROVED,

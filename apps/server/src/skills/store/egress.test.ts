@@ -301,6 +301,59 @@ describe("skill_egress", () => {
     ]);
   });
 
+  describe("deleteExpiredEgress", () => {
+    /** An ended request, or a pending one, whose row is `age` old. */
+    async function aged(age: string, end: EgressEnd | null): Promise<string> {
+      const id = await begin();
+      if (end !== null) await complete(id, end);
+      await db
+        .update(skillEgress)
+        .set({ createdAt: sql`now() - ${age}::interval` })
+        .where(eq(skillEgress.id, id));
+      return id;
+    }
+    const forwarded: EgressEnd = { outcome: "forwarded", status: 200, responseBytes: 9 };
+    const lost: EgressEnd = {
+      outcome: "failed",
+      failureReason: "process_lost",
+      status: null,
+      responseBytes: 0,
+    };
+    const purge = (limit: number) =>
+      tx((trx) => store.deleteExpiredEgress(trx, { olderThanDays: 30, limit }));
+    const ids = async () => (await rows()).map((row) => row.id);
+
+    it("deletes ended rows past the age, and keeps younger and pending ones", async () => {
+      await aged("30 days 1 minute", forwarded);
+      await aged("31 days", lost);
+      const young = await aged("29 days 23 hours", forwarded);
+      const pending = await aged("90 days", null);
+
+      expect(await purge(10)).toBe(2);
+      expect(await ids()).toEqual([young, pending]);
+    });
+
+    it("takes the oldest up to its limit, past a pending row in front", async () => {
+      const pending = await aged("90 days", null);
+      await aged("60 days", forwarded);
+      await aged("50 days", forwarded);
+      const last = await aged("40 days", forwarded);
+
+      expect(await purge(2)).toBe(2);
+      expect(await ids()).toEqual([pending, last]);
+      expect(await purge(2)).toBe(1);
+      expect(await purge(2)).toBe(0);
+    });
+
+    it("leaves the run a deleted row named", async () => {
+      await aged("31 days", forwarded);
+
+      await purge(10);
+
+      expect(await db.select().from(skillRuns).where(eq(skillRuns.id, runId))).toHaveLength(1);
+    });
+  });
+
   it("inserts a refused request at its outcome", async () => {
     await tx((trx) =>
       store.insertEndedEgress(trx, request(), {

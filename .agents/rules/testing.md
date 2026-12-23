@@ -14,7 +14,7 @@
 - **Mock call history resets between tests; implementations don't.** `clearMocks` is on — it is Vitest 5's default, not something `vitest.config.ts` sets, so don't go looking for it there. Vitest runs `.mockClear()` on every spy before each test. A `beforeAll` that installs `mockResolvedValue`/`mockReturnValueOnce` still holds for the whole file, but `mock.calls` starts empty in every test — assert call counts inside the test that makes the calls, never across tests. Use `mockReset()` when the implementation itself has to go. `restoreMocks` and `mockReset` are both off, so a `vi.spyOn` on a module-level singleton stays installed for the rest of the file unless the test restores it (`spy.mockRestore()`, or a file-level `vi.restoreAllMocks()`).
 - **Coverage patterns** — `design/testing.md` → "Coverage Patterns" lists concrete recipes (JSONB raw-SQL bypass, discriminated-union parse tests, audit invariants, error-path matrix, resource-cleanup invariants, concurrency invariants, CLI exit-code matrix). Apply to new test code.
 - **Integration tests pass in isolation, ship in parallel.** Vitest's integration tier runs files in parallel forks by default — that's the deployment model, not an implementation detail. Before declaring an integration test stable, run it alongside its noisiest peers (`pnpm test:integration --run a.test.ts b.test.ts`), not just `--run my.test.ts`. Tests that touch what files share (sockets, port bindings, Docker containers, a Hindsight bank — see Integration Test Isolation below) collide under parallel forks in ways single-file runs hide. CI passing isn't proof either — slower runners can give timing windows that don't exist locally; when local fails and CI passes, suspect CI luck first and reproduce on the prior committed state (`git stash` + rerun) before blaming local environment. If a test relies on per-fork state but participates in a shared event/RPC bus, that's a design bug — fix the design (e.g. move the resource to `globalSetup` and `provide()` its URL), don't paper over with retries or sequential pragmas.
-- **A red integration run outranks a green one, whichever side it came from.** The bullet above covers local-fail/CI-pass. The mirror case is local-pass/CI-fail, and it is equally not luck: a 2-core runner overlaps files differently from a 10-core workstation, and an uncached run orders them by size, so a file overlaps different neighbours on the resources files still share. So neither green clears a change: explain the red run, and never let the green side stand as the explanation. Which side is red tells you where to look — CI-only points at fork count and file order, local-only at timing windows a slower runner papers over — and a change touching anything a cassette depends on (the model a profile carries, the order turns are issued, which rows a suite writes) needs the failing configuration reproduced, not a rerun until it agrees with you.
+- **A red integration run outranks a green one, whichever side it came from.** The bullet above covers local-fail/CI-pass. The mirror case is local-pass/CI-fail, and it is equally not luck: a 4-core runner overlaps files differently from a 10-core workstation, and CI starts the slow files `test/slow-files-first.ts` lists and then orders by size, so a file overlaps different neighbours on the resources files still share. So neither green clears a change: explain the red run, and never let the green side stand as the explanation. Which side is red tells you where to look — CI-only points at fork count and file order, local-only at timing windows a slower runner papers over — and a change touching anything a cassette depends on (the model a profile carries, the order turns are issued, which rows a suite writes) needs the failing configuration reproduced, not a rerun until it agrees with you.
 - **Test containers are defined in `dev/containers.ts`** — tests import a factory rather than building a `GenericContainer` inline, so each image pin has one home; the `no-inline-test-container` Biome plugin enforces it.
 - **Framework:** Vitest. See `design/testing.md` for full details.
 
@@ -76,7 +76,7 @@ Each integration file gets its own state from `test/integration-setup-per-file.t
 | Seeded user | that seed; the owner `bootstrap()` resolves, and the id of its Hindsight bank | `fileDefaultUserId()` |
 | llmock | loads `suites/<file>/` (Cassettes above) | `fileLlmockUrl()` |
 | Skills bare repo | a fresh directory under `inject("skillsRoot")`, since every `bootstrap()` initializes and registers the repo there | `COGMO_SKILLS_PATH` |
-| Temporal task queue | `cogmo-test-<uuid>`, polled only by the file's own worker | `fileTemporal()` |
+| Temporal task queue | `cogmo-test-<uuid>` in place of the app's fixed name (`src/temporal/task-queue.ts`), polled only by the file's own worker | `fileTemporal()` |
 
 Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace per worker slot (`slot-<n>`), which the per-file setup picks by `VITEST_POOL_ID`; `fileTemporal()` also returns its address and the slot's namespace. Every file shares one Hindsight (partitioned by bank, so by user), RustFS, the Docker daemon, and the MCP echo and Telegram mocks.
 
@@ -85,6 +85,14 @@ Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace 
 ## Temporal Tests
 
 - **Workflows and the flow layer are integration tier.** Lanes, windows, cancels and Schedules need a server, and run against the dev server in real time with short periods. `startFlowHarness` (`src/temporal/test/harness.ts`) gives a file a worker on its task queue, a dispatcher over its functions, and a journal of what the handlers did. An activity's use case stays a unit test over fake deps.
+- **A suite whose tests share no state runs them concurrently.** Where fakes are
+  scripted per id and every read filters by that id, use `describe.concurrent`:
+  such a test mostly waits out a production retry delay or timeout. An async
+  assertion there (`.rejects`, `.resolves`) takes `expect` from the test's
+  context, since the imported one can record it on another test. Three kinds
+  stay sequential: a suite with a shared fault switch, model or worker restart,
+  a group that counts calls at once or fills the worker's activity slots, and
+  a test that must beat a timer of milliseconds.
 - **An activity with a durable write has a lost-result test:** it commits, its
   result is lost, and the retry repeats no effect and returns a verdict from
   which the workflow finishes what is still owed. At one attempt, the test is

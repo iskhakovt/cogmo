@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from cogmo_skills_runtime import skill_tests, supervisor
+from cogmo_skills_runtime.abi import python_abi_tag
 from cogmo_skills_runtime.skill_tests import Suite
 
 from .distributions import install
@@ -505,7 +506,7 @@ async def test_runs_without_a_marker():
 
 
 def _site_packages(venvs: Path, lockfile_hash: str) -> Path:
-    return venvs / f"{lockfile_hash}-py{_MINOR}" / "lib" / f"python{_MINOR}" / "site-packages"
+    return venvs / f"{lockfile_hash}-{python_abi_tag()}" / "lib" / f"python{_MINOR}" / "site-packages"
 
 
 def test_the_skill_venv_comes_before_the_tools_venv(suite: Suite, venvs: Path) -> None:

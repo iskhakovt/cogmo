@@ -219,7 +219,7 @@ describe("renderToolchainClaudeMd", () => {
     expect(cap).toBeDefined();
 
     expect(rendered).toContain(
-      `## test_skill.py\n\nRegister checks \`test_skill.py\` as it checks \`skill.py\`: at most 1000 lines and 120000 characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${runtime.join(", ")} and the modules a declared dependency installs, it may import ${tests.slice(0, -1).join(", ")} and ${tests.at(-1)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. For a container-tier skill, register also runs the suite with no network and within ${cap} s: a test that reaches a real host, or a suite that runs longer, passes \`.cogmo/verify\` and is refused.\n`,
+      `## test_skill.py\n\nRegister checks \`test_skill.py\` as it checks \`skill.py\`: at most 1000 lines and 120000 characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${runtime.join(", ")} and the modules a declared dependency installs, it may import ${tests.slice(0, -1).join(", ")} and ${tests.at(-1)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. For a container-tier skill, register also runs the suite out of reach of any real host and within ${cap} s: a test that needs a real answer, or a suite that runs longer, passes \`.cogmo/verify\` and is refused.\n`,
     );
   });
 
