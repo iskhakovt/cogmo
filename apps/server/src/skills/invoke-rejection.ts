@@ -13,7 +13,10 @@ export type SkillInvokeRejection =
   | { kind: "not_found"; name: string }
   | { kind: "disabled"; name: string }
   | { kind: "invalid_inputs"; name: string; issues: readonly string[] }
-  /** A `tier: container` skill on a deployment with no sandbox configured. */
+  /**
+   * A `tier: container` skill in a process that runs none: a `cogmo serve`
+   * with no sandbox configured, or any CLI command.
+   */
   | { kind: "sandbox_unavailable"; name: string }
   /** A `tier: wasm` skill whose lockfile's packages the host could not make available. */
   | { kind: "wasm_packages_unavailable"; name: string; error: WasmPackagesError }
@@ -32,7 +35,7 @@ export function describeInvokeRejection(rejection: SkillInvokeRejection): string
     .with(
       { kind: "sandbox_unavailable" },
       ({ name }) =>
-        `skill '${name}' is tier=container but no sandbox is configured (set SANDBOX_RUNTIME)`,
+        `skill '${name}' is tier=container, which runs only in \`cogmo serve\` with SANDBOX_RUNTIME set`,
     )
     .with(
       { kind: "wasm_packages_unavailable" },

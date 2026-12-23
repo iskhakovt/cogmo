@@ -820,7 +820,7 @@ export interface ToolHistorySummary {
  * message array, keyed by tool name.
  *
  * Derives from the message array rather than maintaining a separate
- * counter — a replay rebuilds the loop from stored rows or step results,
+ * counter — a retried iteration rebuilds the loop from stored rows,
  * so a closure-held counter would silently reset mid-turn. Scanning the
  * already-built message array reflects the actual current state regardless
  * of replay topology. See
