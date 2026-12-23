@@ -77,8 +77,8 @@ export async function startCogmo(
       ]);
     },
     async kill() {
-      killing = true;
-      proc.kill("SIGKILL");
+      // False when it is gone already.
+      killing ||= proc.kill("SIGKILL");
       await exited;
     },
     exited,
