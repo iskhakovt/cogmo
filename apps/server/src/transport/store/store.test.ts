@@ -1289,6 +1289,30 @@ describe("DrizzleTransportStore", () => {
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result.map((ch) => ch.platformAddress)).toEqual([`${active}/main`]);
+
+      // The rows are active still: nothing closed them.
+      const sessions = await tx((trx) =>
+        store.getActiveSessionsForConversation(trx, conversationId),
+      );
+      expect(sessions.map((session) => session.platformAddress)).toEqual([`${active}/main`]);
+    });
+
+    it("keeps another channel's address that reads like a revoked client's", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const { id: client } = expectOk(
+        await tx((trx) => store.insertDirectClient(trx, { name: "console", tokenHash: "hash" })),
+      );
+      await seedSession(await seedChannel("web"), conversationId, `${client}/main`);
+      expectOk(
+        await tx((trx) => store.revokeDirectClient(trx, { name: "console", now: new Date() })),
+      );
+
+      const [channels, sessions] = await tx(async (trx) => [
+        await store.findReachableChannelsForUserProfile(trx, userId, profileId),
+        await store.getActiveSessionsForConversation(trx, conversationId),
+      ]);
+      expect(channels).toHaveLength(1);
+      expect(sessions).toHaveLength(1);
     });
 
     it("dedups on (channelId, platformAddress) — newest session's receive mode wins", async () => {

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, like, lt, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -14,7 +14,11 @@ import { aliases, conversations, messages } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
-import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
+import {
+  type DirectClientStore,
+  DrizzleDirectClientStore,
+  notAtRevokedClient,
+} from "./direct-clients.js";
 import { type DirectReplyStore, DrizzleDirectReplyStore } from "./direct-replies.js";
 import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
 import { DrizzleReplyDeliveryStore, type ReplyDeliveryStore } from "./reply-deliveries.js";
@@ -31,7 +35,6 @@ import {
   channelSessions,
   channels,
   chatDefaultProfiles,
-  directClients,
   FIXED_IDENTITY_CHANNEL,
   inboundMessages,
   userIdentities,
@@ -313,7 +316,7 @@ export interface TransportStore
   /** Get a session by ID. */
   getSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
-  /** Find all active sessions for a conversation (for lifecycle management). */
+  /** A conversation's active sessions, a revoked Direct client's left out. */
   getActiveSessionsForConversation(
     tx: Transaction,
     conversationId: string,
@@ -1023,6 +1026,7 @@ export class DrizzleTransportStore implements TransportStore {
         and(
           eq(channelSessions.conversationId, conversationId),
           eq(channelSessions.status, "active"),
+          notAtRevokedClient(tx),
         ),
       );
   }
@@ -1471,18 +1475,7 @@ export class DrizzleTransportStore implements TransportStore {
                 ),
               ),
           ),
-          notExists(
-            tx
-              .select({ x: sql<number>`1` })
-              .from(directClients)
-              .where(
-                and(
-                  eq(directClients.status, "revoked"),
-                  // An address `clientAddress` built (`direct/client-address.ts`).
-                  like(channelSessions.platformAddress, sql`${directClients.id} || '/%'`),
-                ),
-              ),
-          ),
+          notAtRevokedClient(tx),
         ),
       )
       .orderBy(

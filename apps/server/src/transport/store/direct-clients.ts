@@ -1,9 +1,10 @@
-import { and, asc, eq, like } from "drizzle-orm";
+import { and, asc, eq, inArray, like, notExists, sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import type { Transaction } from "../../db/index.js";
 import {
   ACTIVE_DIRECT_CLIENT,
   channelSessions,
+  channels,
   type DirectClientStatus,
   directClients,
   directReplyCursors,
@@ -68,6 +69,29 @@ function isActiveHolding(tokenHash: string) {
   return and(eq(directClients.tokenHash, tokenHash), eq(directClients.status, "active"));
 }
 
+/**
+ * A `channel_sessions` filter that leaves out a revoked Direct client's
+ * sessions, whatever their status: nobody can read what is sent there. A
+ * session can be active for one that was revoked before revoking closed them,
+ * or opened while the revoke committed.
+ */
+export function notAtRevokedClient(tx: Transaction) {
+  return notExists(
+    tx
+      .select({ x: sql<number>`1` })
+      .from(directClients)
+      .innerJoin(channels, eq(channels.type, "direct"))
+      .where(
+        and(
+          eq(directClients.status, "revoked"),
+          eq(channels.id, channelSessions.channelId),
+          // An address `clientAddress` built (`direct/client-address.ts`).
+          like(channelSessions.platformAddress, sql`${directClients.id} || '/%'`),
+        ),
+      ),
+  );
+}
+
 export class DrizzleDirectClientStore implements DirectClientStore {
   async insertDirectClient(
     tx: Transaction,
@@ -114,6 +138,10 @@ export class DrizzleDirectClientStore implements DirectClientStore {
       .set({ status: "closed" })
       .where(
         and(
+          inArray(
+            channelSessions.channelId,
+            tx.select({ id: channels.id }).from(channels).where(eq(channels.type, "direct")),
+          ),
           like(channelSessions.platformAddress, `${clientId}/%`),
           eq(channelSessions.status, "active"),
         ),

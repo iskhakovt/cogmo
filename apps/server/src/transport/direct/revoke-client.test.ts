@@ -57,9 +57,9 @@ async function addClient(name: string): Promise<string> {
   return expectOk(await addDirectClient({ runInTx: tx, transportStore }, { name })).id;
 }
 
-function openSession(platformAddress: string) {
+function openSession(platformAddress: string, channel = channelId) {
   return tx((trx) =>
-    transportStore.swapSession(trx, channelId, platformAddress, {
+    transportStore.swapSession(trx, channel, platformAddress, {
       conversationId,
       receive: "routed",
     }),
@@ -92,6 +92,20 @@ describe("revokeDirectClient", () => {
       [clientAddress(kept, "main")]: "active",
       "chat-42": "active",
     });
+  });
+
+  it("leaves another channel's session at the same address open", async () => {
+    const client = await addClient("console");
+    const web = await tx((trx) =>
+      transportStore.createChannel(trx, { type: "web", credentials: {}, identityMode: "fixed" }),
+    );
+    await openSession(clientAddress(client, "main"), web.id);
+
+    expectOk(
+      await revokeDirectClient({ runInTx: tx, transportStore }, { name: "console", now: NOW }),
+    );
+
+    expect(await statuses()).toEqual({ [clientAddress(client, "main")]: "active" });
   });
 
   it("closes nothing for a name no active client has", async () => {
