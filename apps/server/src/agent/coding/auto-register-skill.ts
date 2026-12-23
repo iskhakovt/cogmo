@@ -128,9 +128,11 @@ async function postRejection(
   }
 }
 
+/** `signal`, its activity's cancellation, stops the register as its deadline does. */
 export async function autoRegisterSkill(
   deps: AutoRegisterSkillDeps,
   args: { taskId: string },
+  signal?: AbortSignal,
 ): Promise<AutoRegisterResult> {
   // One tx for (task, repo, identity, conversation) — atomic snapshot.
   const snapshot = await deps.runInTx(async (tx) => {
@@ -184,10 +186,11 @@ export async function autoRegisterSkill(
     await runGit(["-C", deps.skillsRepoPath, "fetch", repo.remoteUrl, `+${branch}:${branch}`], env);
   });
 
+  const deadline = AbortSignal.timeout(REGISTER_TIMEOUT_MS);
   const result = await deps.skillRunner.register({
     branch,
     origin,
-    signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+    signal: signal === undefined ? deadline : AbortSignal.any([deadline, signal]),
   });
   const errors = result.status === "rejected" ? result.errors : [];
   const logLevel = result.status === "live" ? "info" : "warn";

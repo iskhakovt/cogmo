@@ -15,9 +15,9 @@ export const CooldownStateSchema = z.object({
   cooldownSeconds: z.number().int().positive(),
   consecutiveFailures: z.number().int().positive(),
   /**
-   * The key of the write that armed this epoch: its `conversation/errored`
-   * id. A write under the same key returns this blob and advances nothing.
-   * Absent on a blob armed without one.
+   * The key of the write that armed this epoch, Fail's `writeKey`
+   * (`agent/turn/fail-turn.ts`). A write under the same key returns this blob
+   * and advances nothing. Absent on a blob armed without one.
    */
   writeKey: z.string().optional(),
   /**
@@ -41,8 +41,8 @@ export const conversations = pgTable(
       .references(() => profiles.id),
     isPrivate: boolean("is_private").notNull(),
     /**
-     * Conversation-level circuit-breaker state. Set by
-     * `recover-conversation` after `handle-message` exhausts retries;
+     * Conversation-level circuit-breaker state. Set by Fail
+     * (`agent/turn/fail-turn.ts`) in the transaction that fails a turn;
      * cleared on the first successful turn past the cooldown threshold,
      * by `/repair`, or by `/model` / `/profile` switches.
      * `handle-message`'s entry guard reads this column and returns a
