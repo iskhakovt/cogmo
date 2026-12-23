@@ -1,0 +1,1 @@
+**Images are published for a release tag only, and once per release.** Publish refuses a commit without a tag for its version, and Release does nothing on a commit that is already released. To publish a release that has no images, run Publish on its tag ([CONTRIBUTING.md](../CONTRIBUTING.md#release-process)). The release job has no write access to pull requests.
