@@ -1,8 +1,8 @@
 /**
  * `coding-task-verify`'s run (design/coding-delegation.md → The workflows):
- * claim the task, then the suite's timeout, credentials → image → sandbox
- * (whose create writes the askpass dir after removing the task's
- * containers), the suite, the commit and push, the container's release, and the
+ * claim the task, then the suite's timeout, credentials → image, the three
+ * sessions that stage the tree, run the suite and publish the commit, each
+ * created once the one before is gone, the last one's release, and the
  * pre-submit, which hands back to a fix pass, fails the task, or proceeds to
  * `pushed`, the PR and its record at `pr_open`. Every `RunExit`, and every
  * failure the catch maps, takes the exit: release the sandbox, tear the
@@ -16,12 +16,14 @@ import {
   CancellationScope,
   defineQuery,
   log,
+  patched,
   proxyActivities,
   setHandler,
   workflowInfo,
 } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
 import type { SandboxSessionState } from "../../sandbox/index.js";
+import type { ActivityOutcome } from "../../temporal/activity.js";
 import type { FlowEventOf } from "../../temporal/flow/types.js";
 import type { RunOwner } from "./fail-owned-task.js";
 import {
@@ -75,6 +77,21 @@ const { createTaskSandbox } = proxyActivities<CodingTaskActivities>({
 const { commitAndPush } = proxyActivities<CodingTaskActivities>({
   ...FORWARD,
   startToCloseTimeout: "10m",
+  heartbeatTimeout: "1m",
+  retry: { maximumAttempts: 1 },
+});
+
+const { stageTree } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "30m",
+  heartbeatTimeout: "1m",
+  retry: { maximumAttempts: 1 },
+});
+
+// One attempt: a second commit over the same tree would differ in its time.
+const { publishTree } = proxyActivities<CodingTaskActivities>({
+  ...FORWARD,
+  startToCloseTimeout: "25m",
   heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
 });
@@ -156,10 +173,13 @@ type Forward = { kind: "parked"; at: Parked } | { kind: "exit"; exit: RunExit };
 /** How the forward path ended, with the phase an exit left from. */
 type Ended = { kind: "parked"; at: Parked } | { kind: "exit"; cause: ExitCause; from: VerifyPhase };
 
+/** The phases that run in a session just created. */
+type SessionPhase = "staging" | "verifying" | "publishing";
+
 /** The run's progress, as the forward path reports it. */
 interface Progress {
-  enter(phase: Exclude<VerifyPhase, "exiting" | "verifying">): void;
-  verifying(sandbox: SandboxSessionState): void;
+  enter(phase: Exclude<VerifyPhase, "exiting" | SessionPhase>): void;
+  running(phase: SessionPhase, sandbox: SandboxSessionState): void;
   released(): void;
 }
 
@@ -179,8 +199,8 @@ export async function codingVerifyWorkflow(event: VerifyEvent): Promise<CodingRu
     enter: (phase) => {
       state = { phase, sandbox: state.sandbox };
     },
-    verifying: (sandbox) => {
-      state = { phase: "verifying", sandbox };
+    running: (phase, sandbox) => {
+      state = { phase, sandbox };
     },
     released: () => {
       state = { phase: "releasing", sandbox: null };
@@ -254,22 +274,13 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   if (!credentials.ok) return exited(credentials.error);
   progress.enter("pulling_image");
   await ensureTaskImage({ taskId: owner.taskId });
-  progress.enter("creating_sandbox");
-  const created = await createTaskSandbox({ ...ids, phase: "verify" });
-  if (!created.ok) return exited(created.error);
-  const sandbox = created.value;
-  progress.verifying(sandbox);
-  const { runVerify } = suiteActivity(timeoutSeconds);
-  const verified = await runVerify({
-    ...ids,
-    state: sandbox,
-    timeoutSeconds,
-  });
-  if (!verified.ok) return exited(verified.error);
-  progress.enter("pushing");
-  const pushed = await commitAndPush({ ...ids, state: sandbox });
-  if (!pushed.ok) return exited(pushed.error);
-  const { branchSha } = pushed.value;
+  // Called at the first create: a run open across the deploy that has not
+  // reached it takes the three sessions.
+  const published = patched("coding-verify-three-sessions")
+    ? await verifyInSessions(ids, timeoutSeconds, progress)
+    : await verifyInOneContainer(ids, timeoutSeconds, progress);
+  if (!published.ok) return exited(published.error);
+  const { branchSha } = published.value;
   progress.enter("releasing");
   const released = await releaseVerifySandbox(ids);
   if (!released.ok) return exited(released.error);
@@ -302,6 +313,53 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
       return recorded.ok ? { kind: "parked", at: "pr_open" } : exited(recorded.error);
     })
     .exhaustive();
+}
+
+type Published = ActivityOutcome<{ branchSha: string }, RunExit>;
+
+/** Stage, suite and publish: each create first removes the container before it. */
+async function verifyInSessions(
+  ids: RunOwner,
+  timeoutSeconds: number,
+  progress: Progress,
+): Promise<Published> {
+  progress.enter("creating_sandbox");
+  const stage = await createTaskSandbox({ ...ids, phase: "stage" });
+  if (!stage.ok) return stage;
+  progress.running("staging", stage.value);
+  const staged = await stageTree({ ...ids, state: stage.value });
+  if (!staged.ok) return staged;
+
+  progress.enter("creating_sandbox");
+  const suite = await createTaskSandbox({ ...ids, phase: "suite" });
+  if (!suite.ok) return suite;
+  progress.running("verifying", suite.value);
+  const { runVerify } = suiteActivity(timeoutSeconds);
+  const verified = await runVerify({ ...ids, state: suite.value, timeoutSeconds });
+  if (!verified.ok) return verified;
+
+  progress.enter("creating_sandbox");
+  const publish = await createTaskSandbox({ ...ids, phase: "publish" });
+  if (!publish.ok) return publish;
+  progress.running("publishing", publish.value);
+  return publishTree({ ...ids, state: publish.value, stagedSha: staged.value.sha });
+}
+
+/** The order of a run opened before `coding-verify-three-sessions`, kept for its replay. */
+async function verifyInOneContainer(
+  ids: RunOwner,
+  timeoutSeconds: number,
+  progress: Progress,
+): Promise<Published> {
+  progress.enter("creating_sandbox");
+  const created = await createTaskSandbox({ ...ids, phase: "verify" });
+  if (!created.ok) return created;
+  progress.running("verifying", created.value);
+  const { runVerify } = suiteActivity(timeoutSeconds);
+  const verified = await runVerify({ ...ids, state: created.value, timeoutSeconds });
+  if (!verified.ok) return verified;
+  progress.enter("pushing");
+  return commitAndPush({ ...ids, state: created.value });
 }
 
 type MarkPushedOutcome = Awaited<ReturnType<typeof markPushed>>;

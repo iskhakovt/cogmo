@@ -63,6 +63,7 @@ import {
   runPresubmit,
 } from "./presubmit-stage.js";
 import type { ExecuteStreamHandle, PlanStreamHandle } from "./progress-stream.js";
+import { type PublishTreeArgs, publishTree } from "./publish-tree.js";
 import {
   type ReconcileCodingRunArgs,
   type ReconcileVerdict,
@@ -71,6 +72,7 @@ import {
 import { type RecordRunFailureArgs, recordRunFailure } from "./record-run-failure.js";
 import { recordingActivity } from "./recording-activity.js";
 import { RUN_EXIT_DISPOSITIONS, type RunExit } from "./run-exit.js";
+import { type StageTreeArgs, stageTree } from "./stage-tree.js";
 import type { CodingStore } from "./store/index.js";
 import { releaseTaskSandbox, tryResumeTaskSandbox } from "./task-sandbox.js";
 import { TASK_WATCH_INTERVAL_MS } from "./task-watch.js";
@@ -138,7 +140,10 @@ export interface CodingTaskActivities {
   readHandOff(args: HandOffToVerifyArgs): Promise<HandOffDisposition>;
   readVerifyHandOff(args: ReadVerifyHandOffArgs): Promise<HandOffDisposition>;
   readVerifyTimeout(args: { taskId: string }): Promise<number>;
+  stageTree(args: StageTreeArgs): Promise<ActivityOutcome<{ sha: string }, RunExit>>;
   runVerify(args: RunVerifyArgs): Promise<ActivityOutcome<"passed", RunExit>>;
+  publishTree(args: PublishTreeArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
+  /** It only refuses; the success is what a run opened under the order before recorded. */
   commitAndPush(args: CommitAndPushArgs): Promise<ActivityOutcome<{ branchSha: string }, RunExit>>;
   releaseVerifySandbox(args: RunOwner): Promise<ActivityOutcome<"released", RunExit>>;
   runPresubmit(args: RunPresubmitArgs): Promise<ActivityOutcome<PresubmitDecision, RunExit>>;
@@ -254,10 +259,18 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
         runVerify(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
       ),
     ),
-    commitAndPush: recordingActivity("commitAndPush", recording, (args) =>
+    stageTree: recordingActivity("stageTree", recording, (args) =>
       heartbeating((cancellation) =>
-        commitAndPush(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
+        stageTree(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
       ),
+    ),
+    publishTree: recordingActivity("publishTree", recording, (args) =>
+      heartbeating((cancellation) =>
+        publishTree(deps, args, { cancellation, intervalMs: TASK_WATCH_INTERVAL_MS }),
+      ),
+    ),
+    commitAndPush: recordingActivity("commitAndPush", recording, (args) =>
+      commitAndPush(deps, args),
     ),
     releaseVerifySandbox: resultActivity(
       (args: RunOwner) => heartbeating((signal) => releaseVerifySandbox(deps, args, signal)),

@@ -1,23 +1,19 @@
 /**
  * The verify run's publishing activities (design/coding-delegation.md →
- * Activities): `commitAndPush`, the passed tree committed and the task's
- * branch pushed from the run's container under the task watch; `markPushed`,
+ * Activities): `commitAndPush`, which refuses the old order's push; `markPushed`,
  * `verifying → pushed`; and `recordPrOpened`, the opened PR attached to the
- * task and `pushed → pr_open` with `coding/task/pr-opened` owed. Push output
- * and GitHub's messages stay on the row; only the tip's sha and the PR's number
- * leave an activity.
+ * task and `pushed → pr_open` with `coding/task/pr-opened` owed. GitHub's
+ * messages stay on the row.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
 import { logger } from "../../logger.js";
-import { askpassMaterialsFor } from "../../sandbox/askpass.js";
-import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
+import type { SandboxSessionState } from "../../sandbox/index.js";
 import { buildCodingTaskFailedEvent, buildCodingTaskPrOpenedEvent } from "../../temporal/events.js";
 import { refusedOf } from "../../temporal/store/index.js";
 import { describeError } from "../../util/describe-error.js";
 import { loadTaskAndRepo, type TaskStoreDeps } from "./coding-run.js";
-import { commitAuthorFor, runCommitAndPush } from "./commit-push.js";
 import {
   exitOfFailure,
   exitOfLeft,
@@ -30,133 +26,26 @@ import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
 import { type CodingTaskRow, leftRow } from "./store/index.js";
 import { maskTaskFailure } from "./task-failure.js";
-import { CONTAINER_NOT_LIVE, liveRunContainer, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
-import { watchedWork } from "./task-watch.js";
+import { SINGLE_VERIFY_CONTAINER_REFUSED } from "./task-sandbox.js";
 import type { TaskFailure } from "./types.js";
 
 const log = logger.child({ component: "coding.verify-publish" });
 
-const SHA = /^[0-9a-f]{40}$/;
-
-export interface CommitAndPushDeps extends OwnedWriteDeps, RepoIdentityDeps {
-  sandbox: Pick<SandboxClient, "tryResumeByTaskId">;
-  /** Host root of the per-task askpass dirs, mounted in the run's container. */
-  askpassBaseDir: string;
-}
-
 export interface CommitAndPushArgs extends RunOwner {
-  /** The container the run created, with the askpass dir mounted. */
+  /** The container the run created. */
   state: SandboxSessionState;
 }
 
-type Pushed = { kind: "landed"; branchSha: string } | { kind: "failed"; failure: TaskFailure };
-
 /**
- * The `commitAndPush` activity. A clean tree (`nothing_to_commit`, a re-run
- * of a pushed task) publishes the tip HEAD names. The PAT reaches git through
- * the mounted askpass dir, never as an argument.
+ * The `commitAndPush` activity, registered for the replay of a run opened
+ * before the three sessions. Its container held the task's code beside the
+ * push's credentials and was another process's, so nothing runs in it.
  */
 export async function commitAndPush(
-  deps: CommitAndPushDeps,
+  deps: OwnedWriteDeps,
   args: CommitAndPushArgs,
-  bounds: { cancellation: AbortSignal; intervalMs: number },
-): Promise<Result<{ branchSha: string }, RunExit>> {
-  const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
-  const assignment = task.worktreeAssignment;
-  // The plan run allocated it; the claim's pass reached verify through it.
-  if (assignment === null) throw new Error(`coding task ${args.taskId} has no worktree`);
-  const identity = await loadRepoIdentity(deps, repo);
-  if (identity.isErr()) return failedExit(deps, args, identity.error);
-  const askpass = askpassMaterialsFor(deps.askpassBaseDir, args.taskId);
-  const watched = await watchedWork(
-    deps,
-    { ...args, live: ["verifying"] },
-    bounds,
-    async (signal): Promise<Pushed | { kind: "not_live" }> => {
-      const container = await liveRunContainer(deps.sandbox, args.taskId, args.state);
-      if (container === null) return { kind: "not_live" };
-      const commit = await runCommitAndPush({
-        container,
-        worktreeDir: WORKTREE_DIR_IN_CONTAINER,
-        branch: assignment.branch,
-        commitMessage: task.goal,
-        signingKeyPath: askpass.signingKeyPath,
-        askpassEnv: askpass.env,
-        author: commitAuthorFor(identity.value),
-        signal,
-      });
-      return match(commit)
-        .returnType<Promise<Pushed>>()
-        .with({ kind: "pushed" }, async ({ commitSha }) => ({
-          kind: "landed",
-          // An unread sha after the push is read again, as a clean tree's is.
-          branchSha: SHA.test(commitSha) ? commitSha : await readHeadSha(container, signal),
-        }))
-        .with({ kind: "nothing_to_commit" }, async () => ({
-          kind: "landed",
-          branchSha: await readHeadSha(container, signal),
-        }))
-        .with({ kind: "branch_conflict" }, async ({ output }) => ({
-          kind: "failed",
-          failure: { reason: "branch_conflict", detail: output },
-        }))
-        .with({ kind: "auth_failed" }, async ({ output }) => ({
-          kind: "failed",
-          failure: { reason: "auth_failed", detail: output },
-        }))
-        .with({ kind: "failed" }, async ({ output }) => ({
-          kind: "failed",
-          failure: { reason: "push_failed", detail: output },
-        }))
-        .with({ kind: "aborted" }, () => {
-          // `watchedWork` returns the watch's exit or throws Temporal's
-          // cancellation for any abort; an abort with neither is a bug.
-          throw new Error("commit and push aborted with no abort signalled");
-        })
-        .exhaustive();
-    },
-  );
-  if (watched.isErr()) return err(watched.error);
-  return match(watched.value)
-    .returnType<Promise<Result<{ branchSha: string }, RunExit>>>()
-    .with({ kind: "landed" }, async ({ branchSha }) => ok({ branchSha }))
-    .with({ kind: "failed" }, ({ failure }) => failedExit(deps, args, failure))
-    .with({ kind: "not_live" }, () => failedExit(deps, args, CONTAINER_NOT_LIVE))
-    .exhaustive();
-}
-
-/** HEAD's sha in the worktree, under the caps `runGit` puts on the same command. */
-async function readHeadSha(
-  container: Pick<SandboxSession, "execStreaming">,
-  signal: AbortSignal,
-): Promise<string> {
-  const handle = await container.execStreaming(["git", "rev-parse", "HEAD"], {
-    workingDir: WORKTREE_DIR_IN_CONTAINER,
-    timeoutMs: 60_000,
-    idleTimeoutMs: 30_000,
-    signal,
-  });
-  try {
-    const chunks: Buffer[] = [];
-    const drain = (async () => {
-      for await (const _ of handle.stderr) {
-        // Drained against backpressure.
-      }
-    })();
-    for await (const chunk of handle.stdout) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    const { exitCode } = await handle.wait();
-    await drain;
-    const sha = Buffer.concat(chunks).toString("utf8").trim();
-    // An empty sha would be published as the tip.
-    if (exitCode !== 0 || !SHA.test(sha)) {
-      throw new Error(`git rev-parse HEAD failed (exit ${exitCode})`);
-    }
-    return sha;
-  } finally {
-    await handle.dispose();
-  }
+): Promise<Result<never, RunExit>> {
+  return failedExit(deps, args, SINGLE_VERIFY_CONTAINER_REFUSED);
 }
 
 /**

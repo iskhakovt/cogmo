@@ -46,7 +46,7 @@
  */
 
 import { execFile as execFileCb } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket, connect as tcpConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,11 +109,11 @@ import {
 } from "./gitea.js";
 import { fileDatabaseUrl, fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { insertSandboxInstance } from "./sandbox-instance.js";
+import { buildTaskImage, DEVBASE_IMAGE } from "./task-image.js";
 import { runTeardown, type TeardownStep } from "./teardown.js";
 
 const execFileP = promisify(execFileCb);
 
-const DEVBASE_IMAGE = "ghcr.io/iskhakovt/cogmo-devbase:test";
 const SKILLS_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
 const SKILLS_REPO = "skills";
 
@@ -188,7 +188,7 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
     await rm(hoisted.worktreesDir, { recursive: true, force: true });
     await mkdir(hoisted.worktreesDir, { mode: 0o700 });
 
-    await buildTaskImage(hoisted.taskImage, daemon.rootless);
+    await buildTaskImage(docker, hoisted.taskImage, daemon.rootless);
     taskImageBuilt = true;
 
     giteaContainer = await startGiteaContainer();
@@ -441,41 +441,6 @@ describe.skipIf("skip" in daemon)("skill-authoring e2e", { timeout: 40 * 60_000 
 });
 
 // --- Helpers ─────────────────────────────────────────────────────────
-
-/**
- * The task image: `cogmo-devbase:test` run as the test process's uid in a
- * container, with its home chowned to it. Why: `design/testing.md` ->
- * Skill-Authoring Integration -> Task container.
- */
-async function buildTaskImage(tag: string, rootless: boolean): Promise<void> {
-  const user = rootless
-    ? "0:0"
-    : `${expectDefined(process.getuid?.(), "uid")}:${expectDefined(process.getgid?.(), "gid")}`;
-  const dir = await mkdtemp(join(tmpdir(), "cogmo-skill-authoring-image-"));
-  try {
-    await writeFile(
-      join(dir, "Dockerfile"),
-      [
-        `FROM ${DEVBASE_IMAGE}`,
-        "USER 0:0",
-        `RUN chown -R ${user} /home/vscode`,
-        `USER ${user}`,
-        "ENV HOME=/home/vscode IS_SANDBOX=1",
-        "",
-      ].join("\n"),
-    );
-    const stream = await docker.buildImage({ context: dir, src: ["Dockerfile"] }, { t: tag });
-    const output = await new Promise<ReadonlyArray<{ error?: string }>>((resolve, reject) => {
-      docker.modem.followProgress(stream, (err: Error | null, res: Array<{ error?: string }>) =>
-        err ? reject(err) : resolve(res),
-      );
-    });
-    const failed = output.find((line) => line.error !== undefined);
-    if (failed) throw new Error(`building ${tag} failed: ${failed.error}`);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
 
 interface Forwarder {
   readonly port: number;

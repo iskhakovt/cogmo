@@ -3,6 +3,7 @@
  * is created from, re-attaching to it, and releasing it.
  */
 
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type {
@@ -18,11 +19,18 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
 import type { WorktreeAssignment } from "./types.js";
+import type { VerifyScratch } from "./verify-scratch.js";
 
 const log = logger.child({ component: "coding.task-sandbox" });
 
 const HOME_VOLUME_PREFIX = "cogmo-task-home";
 export const WORKTREE_DIR_IN_CONTAINER = "/workspace";
+
+/** Where the stage session mounts the scratch tree, which the suite session has at `/workspace`. */
+export const STAGED_TREE_DIR = "/cogmo-verify/tree";
+/** The scratch cache, at one path in the stage and the suite session. */
+const VERIFY_CACHE_DIR = "/cogmo-verify/cache";
+const VERIFY_CACHE_ENV = "COGMO_VERIFY_CACHE";
 
 /** Carries the assignment's `baseSha` to the skills repo's `.cogmo/verify`. */
 const VERIFY_BASE_ENV = "COGMO_VERIFY_BASE";
@@ -79,7 +87,6 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
 export function taskSessionSpec(args: {
   task: Pick<CodingTaskRow, "id">;
   assignment: WorktreeAssignment;
-  askpass: AskpassSpec | undefined;
   image: string;
   resourceLimits: ResourceLimits;
   taskTtlMs: number;
@@ -89,9 +96,6 @@ export function taskSessionSpec(args: {
     taskId: args.task.id,
     worktree: buildWorktreeSpec(args.assignment),
     homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
-    ...(args.askpass && {
-      askpass: { hostDir: args.askpass.hostDir, containerDir: args.askpass.containerDir },
-    }),
     image: args.image,
     resourceLimits: args.resourceLimits,
     expiresAt: new Date(Date.now() + args.taskTtlMs),
@@ -107,6 +111,68 @@ export function taskSessionSpec(args: {
     // The repo under work may start containers (testcontainers, compose).
     dockerSocket: true,
   };
+}
+
+/** The verify run's sessions (design/coding-delegation.md → Tests without credentials). */
+export type VerifySession =
+  | { phase: "stage"; scratch: VerifyScratch }
+  | { phase: "suite"; scratch: VerifyScratch }
+  | { phase: "publish"; askpass: AskpassSpec };
+
+/**
+ * The spec of a verify session. None has the Claude token or the task's home
+ * volume; only `publish` has the askpass dir, with the worktree read-only; the
+ * suite has the scratch tree where the author had the worktree, and only it
+ * has a Docker API, for a repo whose tests start containers.
+ */
+export function verifySessionSpec(args: {
+  task: Pick<CodingTaskRow, "id">;
+  assignment: WorktreeAssignment;
+  session: VerifySession;
+  image: string;
+  resourceLimits: ResourceLimits;
+  taskTtlMs: number;
+}): SessionSpec {
+  const { assignment, session } = args;
+  const worktree = buildWorktreeSpec(assignment);
+  const base = {
+    taskId: args.task.id,
+    image: args.image,
+    resourceLimits: args.resourceLimits,
+    expiresAt: new Date(Date.now() + args.taskTtlMs),
+    // The install, the suite's own downloads and the push reach out.
+    network: "bridge",
+  } as const;
+  const env = {
+    ...(assignment.baseSha !== undefined && { [VERIFY_BASE_ENV]: assignment.baseSha }),
+    [VERIFY_CACHE_ENV]: VERIFY_CACHE_DIR,
+  };
+  return match(session)
+    .returnType<SessionSpec>()
+    .with({ phase: "stage" }, ({ scratch }) => ({
+      ...base,
+      worktree,
+      scratch: [
+        { hostPath: scratch.tree, containerPath: STAGED_TREE_DIR },
+        { hostPath: scratch.cache, containerPath: VERIFY_CACHE_DIR },
+      ],
+      env,
+      dockerSocket: false,
+    }))
+    .with({ phase: "suite" }, ({ scratch }) => ({
+      ...base,
+      worktree: { hostPath: scratch.tree },
+      scratch: [{ hostPath: scratch.cache, containerPath: VERIFY_CACHE_DIR }],
+      env: { ...env, ...RYUK_DISABLED_ENV },
+      dockerSocket: true,
+    }))
+    .with({ phase: "publish" }, ({ askpass }) => ({
+      ...base,
+      worktree: { ...worktree, readOnly: true },
+      askpass: { hostDir: askpass.hostDir, containerDir: askpass.containerDir },
+      dockerSocket: false,
+    }))
+    .exhaustive();
 }
 
 /**
@@ -140,6 +206,12 @@ export async function liveRunContainer(
 export const CONTAINER_NOT_LIVE = {
   reason: "sandbox_not_released",
   detail: "the run's container is gone, or another process instance started it",
+} as const;
+
+/** A verify run of the old order, one container for the task's code and the push, open across the upgrade. */
+export const SINGLE_VERIFY_CONTAINER_REFUSED = {
+  reason: "sandbox_not_released",
+  detail: "Cogmo was upgraded while the task was being verified",
 } as const;
 
 /**

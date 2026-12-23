@@ -56,7 +56,7 @@ export interface PresubmitStageDeps extends OwnedWriteDeps, RepoIdentityDeps {
 export interface RunPresubmitArgs extends RunOwner {
   /** The run's pass, from its trigger: the verdict's key with the token. */
   fixPass: number;
-  /** The tip `commitAndPush` published, which the PR names. */
+  /** The tip `publishTree` published, which the PR names. */
   branchSha: string;
 }
 

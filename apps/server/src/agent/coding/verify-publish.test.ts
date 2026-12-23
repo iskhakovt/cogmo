@@ -6,8 +6,6 @@ import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { expectDefined, expectOk } from "../../test/assertions.js";
 import {
-  fakeCodingSandbox,
-  fakeExecHandle,
   identitySecrets,
   insertCodingTaskAt,
   PARKED_PR_METADATA,
@@ -44,7 +42,6 @@ afterAll(async () => {
 const TOKEN = "coding-task-verify:cli-done-t@run-1";
 const OTHER = "coding-task-verify:cli-done-t@run-0";
 const ASSIGNMENT = { type: "host-path", branch: "cogmo/t", worktreePath: "/worktrees/t" } as const;
-const BOUNDS = { cancellation: new AbortController().signal, intervalMs: 3_600_000 };
 const SHA = "b".repeat(40);
 const LIVE_STATE = {
   taskId: "t",
@@ -538,101 +535,14 @@ describe("recordPrOpened", () => {
 });
 
 describe("commitAndPush", () => {
-  /** The run's live container, answering each git command by its subcommand. */
-  function container(answers: Partial<Record<string, { stdout?: string; exitCode?: number }>>) {
-    const commands: string[][] = [];
-    const fake = fakeCodingSandbox(async (cmd) => {
-      commands.push([...cmd]);
-      const sub = cmd.find((arg) => ["status", "add", "commit", "push", "rev-parse"].includes(arg));
-      return fakeExecHandle(answers[sub ?? ""] ?? {});
-    });
-    fake.setResumable(true);
-    return {
-      fake,
-      commands,
-      deps: {
-        ...writeDeps(),
-        sandbox: fake.sandbox,
-        secretsStore: identitySecrets(),
-        askpassBaseDir: "/askpass",
-      },
-    };
-  }
-
-  it("commits a dirty tree as the identity and publishes the pushed sha", async () => {
+  it("fails a run of the old order sandbox_not_released", async () => {
     const taskId = await verifyingTask(TOKEN);
-    const c = container({ status: { stdout: " M a.ts\n" }, "rev-parse": { stdout: `${SHA}\n` } });
 
-    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
-
-    expect(expectOk(pushed)).toEqual({ branchSha: SHA });
-    const commit = expectDefined(
-      c.commands.find((cmd) => cmd.includes("commit")),
-      "the commit",
-    );
-    expect(commit).toContain("user.name=cogmo-bot");
-    expect(commit.at(-1)).toBe("a task the previous release started");
-    expect(c.commands.find((cmd) => cmd.includes("push"))).toContain("cogmo/t");
-  });
-
-  it("publishes HEAD for a clean tree, a re-run of a pushed task", async () => {
-    const taskId = await verifyingTask(TOKEN);
-    const c = container({ "rev-parse": { stdout: `${SHA}\n` } });
-
-    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
-
-    expect(expectOk(pushed)).toEqual({ branchSha: SHA });
-    expect(c.commands.some((cmd) => cmd.includes("commit"))).toBe(false);
-  });
-
-  it("throws on a HEAD that does not read as a sha, publishing nothing", async () => {
-    const taskId = await verifyingTask(TOKEN);
-    const c = container({ "rev-parse": { stdout: "\n" } });
-
-    await expect(
-      commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS),
-    ).rejects.toThrow(/rev-parse HEAD failed/);
-  });
-
-  it.each([
-    {
-      output: "remote: Invalid username or password.\nfatal: Authentication failed",
-      reason: "auth_failed",
-    },
-    { output: " ! [rejected] cogmo/t -> cogmo/t (non-fast-forward)", reason: "branch_conflict" },
-    { output: "fatal: unable to access: Could not resolve host", reason: "push_failed" },
-  ] as const)("a refused push fails the task $reason", async ({ output, reason }) => {
-    const taskId = await verifyingTask(TOKEN);
-    const c = container({ push: { stdout: output, exitCode: 1 } });
-
-    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
-
-    expect(pushed._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason });
-    expect((await row(taskId)).failureReason).toBe(reason);
-  });
-
-  it("a container this process did not start fails the task sandbox_not_released", async () => {
-    const taskId = await verifyingTask(TOKEN);
-    const c = container({});
-    c.fake.setResumable(false);
-
-    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
+    const pushed = await commitAndPush(writeDeps(), { taskId, token: TOKEN, state: LIVE_STATE });
 
     expect(pushed._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "sandbox_not_released" });
-    expect(c.commands).toEqual([]);
-  });
-
-  it("a missing GitHub identity fails the task credentials_unavailable before any git", async () => {
-    const taskId = await verifyingTask(TOKEN);
-    const c = container({});
-    c.deps.secretsStore.getSecret.mockResolvedValue(undefined);
-
-    const pushed = await commitAndPush(c.deps, { taskId, token: TOKEN, state: LIVE_STATE }, BOUNDS);
-
-    expect(pushed._unsafeUnwrapErr()).toEqual({
-      kind: "recorded",
-      reason: "credentials_unavailable",
-    });
-    expect(c.commands).toEqual([]);
+    expect((await row(taskId)).failureDetail).toBe(
+      "Cogmo was upgraded while the task was being verified",
+    );
   });
 });

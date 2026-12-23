@@ -1,14 +1,22 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { err, ok } from "neverthrow";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { cleanupAskpass } from "../../sandbox/askpass.js";
 import type { SandboxClient } from "../../sandbox/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
-import { expectOk } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import {
   codingRepoRow,
   codingTaskRow,
@@ -27,9 +35,12 @@ const LIVE = new AbortController().signal;
 const OWNER = { taskId: "task-1", token: "coding-task-start-x@run-1" };
 const PLAN = { ...OWNER, phase: "plan" } as const;
 const EXECUTE = { ...OWNER, phase: "execute" } as const;
-const VERIFY = { ...OWNER, phase: "verify" } as const;
-const ASSIGNMENT = { type: "host-path", branch: "cogmo/task-1", worktreePath: "/wt/t" } as const;
-const ASKPASS_BASE = mkdtempSync(join(tmpdir(), "cogmo-create-askpass-"));
+const PUBLISH = { ...OWNER, phase: "publish" } as const;
+const ROOT = mkdtempSync(join(tmpdir(), "cogmo-create-"));
+const ASKPASS_BASE = join(ROOT, "askpass");
+const WORKTREE = join(ROOT, "wt");
+const SCRATCH = `${WORKTREE}.verify`;
+const ASSIGNMENT = { type: "host-path", branch: "cogmo/task-1", worktreePath: WORKTREE } as const;
 
 function deps(load: typeof loadCodingSandboxEnv) {
   const store = mock<CodingStore>();
@@ -57,10 +68,18 @@ function deps(load: typeof loadCodingSandboxEnv) {
   };
 }
 
+function createdSpec(d: { sandbox: Pick<SandboxClient, "create"> }) {
+  return expectDefined(vi.mocked(d.sandbox.create).mock.calls[0], "the create")[0];
+}
+
 const TOKEN_PRESENT: typeof loadCodingSandboxEnv = async () => ok({ CLAUDE_CODE_OAUTH_TOKEN: "t" });
 
 describe("createTaskSandbox", () => {
-  beforeEach(() => cleanupAskpass({ baseDir: ASKPASS_BASE, rootTaskId: OWNER.taskId }));
+  beforeEach(() => {
+    cleanupAskpass({ baseDir: ASKPASS_BASE, rootTaskId: OWNER.taskId });
+    rmSync(SCRATCH, { recursive: true, force: true });
+  });
+  afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
   it("creates the container and writes its row id under the run's token", async () => {
     const d = deps(TOKEN_PRESENT);
@@ -195,10 +214,10 @@ describe("createTaskSandbox", () => {
     });
   });
 
-  it("mounts the task's askpass dir for verify, writing no container id or usage", async () => {
+  it("mounts the task's askpass dir for publish, writing no container id or usage", async () => {
     const d = deps(TOKEN_PRESENT);
 
-    expectOk(await createTaskSandbox(d, VERIFY, LIVE));
+    expectOk(await createTaskSandbox(d, PUBLISH, LIVE));
 
     expect(d.sandbox.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -209,7 +228,7 @@ describe("createTaskSandbox", () => {
     expect(d.store.setTaskResourceUsage).not.toHaveBeenCalled();
   });
 
-  it("writes verify's askpass dir after the removal that wipes it, so the create mounts it", async () => {
+  it("writes publish's askpass dir after the removal that wipes it, so the create mounts it", async () => {
     const d = deps(TOKEN_PRESENT);
     const pat = join(ASKPASS_BASE, OWNER.taskId, "pat");
     // As the supervisor's: the task's askpass dir goes with its containers.
@@ -222,16 +241,16 @@ describe("createTaskSandbox", () => {
       return fakeCodingSandbox().sandbox.create(spec);
     });
 
-    expectOk(await createTaskSandbox(d, VERIFY, LIVE));
+    expectOk(await createTaskSandbox(d, PUBLISH, LIVE));
 
     expect(mounted).toBe(FIXTURE_IDENTITY.pat);
   });
 
-  it("fails verify's create credentials_unavailable on a missing GitHub identity, creating nothing", async () => {
+  it("fails publish's create credentials_unavailable on a missing GitHub identity, creating nothing", async () => {
     const d = { ...deps(TOKEN_PRESENT), secretsStore: mock<SecretsStore>() };
     d.store.getTaskClaim.mockResolvedValue({ status: "verifying", claimedByRunId: OWNER.token });
 
-    expect((await createTaskSandbox(d, VERIFY, LIVE))._unsafeUnwrapErr()).toEqual({
+    expect((await createTaskSandbox(d, PUBLISH, LIVE))._unsafeUnwrapErr()).toEqual({
       kind: "recorded",
       reason: "credentials_unavailable",
     });
@@ -256,7 +275,7 @@ describe("createTaskSandbox", () => {
       return load?.(tx, name);
     });
 
-    const attempt = createTaskSandbox(d, VERIFY, LIVE);
+    const attempt = createTaskSandbox(d, PUBLISH, LIVE);
     await loading.promise;
     // The attempt outlived its timeout, and the run's exit failed the task.
     d.store.getTaskClaim.mockResolvedValue({ status: "failed", claimedByRunId: OWNER.token });
@@ -278,7 +297,7 @@ describe("createTaskSandbox", () => {
       .mockResolvedValueOnce({ status: "verifying", claimedByRunId: OWNER.token })
       .mockResolvedValue({ status: "failed", claimedByRunId: OWNER.token });
 
-    expect((await createTaskSandbox(d, VERIFY, LIVE))._unsafeUnwrapErr()).toMatchObject({
+    expect((await createTaskSandbox(d, PUBLISH, LIVE))._unsafeUnwrapErr()).toMatchObject({
       kind: "left",
       via: "ended",
     });
@@ -294,7 +313,7 @@ describe("createTaskSandbox", () => {
       return fakeCodingSandbox().sandbox.create(spec);
     });
 
-    expect((await createTaskSandbox(d, VERIFY, LIVE))._unsafeUnwrapErr()).toMatchObject({
+    expect((await createTaskSandbox(d, PUBLISH, LIVE))._unsafeUnwrapErr()).toMatchObject({
       kind: "left",
       via: "ended",
     });
@@ -308,7 +327,7 @@ describe("createTaskSandbox", () => {
     const timedOut = new AbortController();
     vi.mocked(d.sandbox.deleteByTaskId).mockImplementation(async () => timedOut.abort());
 
-    await expect(createTaskSandbox(d, VERIFY, timedOut.signal)).rejects.toThrow();
+    await expect(createTaskSandbox(d, PUBLISH, timedOut.signal)).rejects.toThrow();
     expect(existsSync(join(ASKPASS_BASE, OWNER.taskId))).toBe(false);
     expect(d.sandbox.create).not.toHaveBeenCalled();
   });
@@ -336,28 +355,21 @@ describe("createTaskSandbox", () => {
     expect(d.sandbox.create).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { at: "while the Claude token loads", during: "load" },
-    { at: "under the create", during: "create" },
-  ] as const)("removes the askpass dir it wrote when cancelled $at", async ({ during }) => {
+  it("removes the askpass dir it wrote when cancelled under the create", async () => {
     const cancelled = new AbortController();
     const dir = join(ASKPASS_BASE, OWNER.taskId);
-    let written = false;
-    const d = deps(async (tx, secrets) => {
-      written = existsSync(dir);
-      if (during === "load") cancelled.abort();
-      return TOKEN_PRESENT(tx, secrets);
-    });
+    const d = deps(TOKEN_PRESENT);
     d.store.getTaskClaim.mockResolvedValue({ status: "verifying", claimedByRunId: OWNER.token });
+    let written = false;
     vi.mocked(d.sandbox.create).mockImplementation(async (spec) => {
+      written = existsSync(dir);
       cancelled.abort();
       return fakeCodingSandbox().sandbox.create(spec);
     });
 
-    await expect(createTaskSandbox(d, VERIFY, cancelled.signal)).rejects.toThrow();
+    await expect(createTaskSandbox(d, PUBLISH, cancelled.signal)).rejects.toThrow();
     expect(written).toBe(true);
     expect(existsSync(dir)).toBe(false);
-    expect(d.sandbox.create).toHaveBeenCalledTimes(during === "create" ? 1 : 0);
   });
 
   it("a cancelled attempt removes nothing", async () => {
@@ -376,5 +388,81 @@ describe("createTaskSandbox", () => {
     expectOk(await createTaskSandbox(d, EXECUTE, LIVE));
 
     expect(vi.mocked(d.sandbox.create).mock.calls[0]?.[0]).not.toHaveProperty("askpass");
+  });
+
+  it("creates the scratch directory anew for the stage session", async () => {
+    const d = deps(TOKEN_PRESENT);
+    mkdirSync(join(SCRATCH, "tree"), { recursive: true });
+    writeFileSync(join(SCRATCH, "tree", "stale.ts"), "");
+
+    expectOk(await createTaskSandbox(d, { ...OWNER, phase: "stage" }, LIVE));
+
+    expect(readdirSync(SCRATCH).sort()).toEqual(["cache", "tree"]);
+    expect(readdirSync(join(SCRATCH, "tree"))).toEqual([]);
+    expect(createdSpec(d)).toMatchObject({ worktree: { hostPath: WORKTREE } });
+  });
+
+  it("creates the suite session over what the stage left", async () => {
+    const d = deps(TOKEN_PRESENT);
+    mkdirSync(join(SCRATCH, "tree"), { recursive: true });
+    writeFileSync(join(SCRATCH, "tree", "staged.ts"), "");
+
+    expectOk(await createTaskSandbox(d, { ...OWNER, phase: "suite" }, LIVE));
+
+    expect(readdirSync(join(SCRATCH, "tree"))).toEqual(["staged.ts"]);
+    expect(createdSpec(d)).toMatchObject({ worktree: { hostPath: join(SCRATCH, "tree") } });
+  });
+
+  it("removes the scratch directory before the publish session", async () => {
+    const d = deps(TOKEN_PRESENT);
+    mkdirSync(join(SCRATCH, "tree"), { recursive: true });
+
+    expectOk(await createTaskSandbox(d, PUBLISH, LIVE));
+
+    expect(existsSync(SCRATCH)).toBe(false);
+    expect(createdSpec(d)).toMatchObject({ worktree: { hostPath: WORKTREE, readOnly: true } });
+  });
+
+  it.each(["stage", "suite", "publish"] as const)(
+    "loads no Claude token for the %s session, and writes no row",
+    async (phase) => {
+      const load = vi.fn(TOKEN_PRESENT);
+      const d = deps(load);
+
+      expectOk(await createTaskSandbox(d, { ...OWNER, phase }, LIVE));
+
+      expect(load).not.toHaveBeenCalled();
+      expect(createdSpec(d).env ?? {}).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+      expect(d.store.setOwnedTaskFields).not.toHaveBeenCalled();
+      expect(d.store.setTaskResourceUsage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["stage", "publish"] as const)(
+    "leaves the scratch directory of a task that ended under the %s create",
+    async (phase) => {
+      const d = deps(TOKEN_PRESENT);
+      mkdirSync(join(SCRATCH, "tree"), { recursive: true });
+      writeFileSync(join(SCRATCH, "tree", "kept.ts"), "");
+      d.store.getTaskClaim
+        .mockResolvedValueOnce({ status: "verifying", claimedByRunId: OWNER.token })
+        .mockResolvedValue({ status: "failed", claimedByRunId: OWNER.token });
+
+      expect(
+        (await createTaskSandbox(d, { ...OWNER, phase }, LIVE))._unsafeUnwrapErr(),
+      ).toMatchObject({ kind: "left", via: "ended" });
+      expect(readdirSync(join(SCRATCH, "tree"))).toEqual(["kept.ts"]);
+      expect(d.sandbox.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("creates no single verify container, failing the task", async () => {
+    const d = deps(TOKEN_PRESENT);
+
+    expect(
+      (await createTaskSandbox(d, { ...OWNER, phase: "verify" }, LIVE))._unsafeUnwrapErr(),
+    ).toEqual({ kind: "recorded", reason: "sandbox_not_released" });
+    expect(d.sandbox.create).not.toHaveBeenCalled();
+    expect(existsSync(join(ASKPASS_BASE, OWNER.taskId))).toBe(false);
   });
 });

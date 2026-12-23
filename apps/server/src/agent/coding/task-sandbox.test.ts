@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { fakeRunInTx } from "../../test/factories.js";
 import type { CodingStore } from "./store/index.js";
-import { buildWorktreeSpec, releaseTaskSandbox, taskSessionSpec } from "./task-sandbox.js";
+import {
+  buildWorktreeSpec,
+  releaseTaskSandbox,
+  taskSessionSpec,
+  type VerifySession,
+  verifySessionSpec,
+} from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
 
 const TASK_ID = "019d0000-0000-7000-8000-000000000abc";
@@ -34,7 +40,6 @@ describe("taskSessionSpec", () => {
     return taskSessionSpec({
       task: { id: TASK_ID },
       assignment,
-      askpass: undefined,
       image: "cogmo/devbase:test",
       resourceLimits: { cpus: 1, memory_bytes: 1024, pids: 64 },
       taskTtlMs: 60_000,
@@ -85,6 +90,84 @@ describe("taskSessionSpec", () => {
     });
 
     expect(spec.dockerSocket).toBe(true);
+  });
+});
+
+describe("verifySessionSpec", () => {
+  const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
+  const WORKTREE = "/srv/cogmo/worktrees/cogmo/abc12345";
+  const scratch = { tree: `${WORKTREE}.verify/tree`, cache: `${WORKTREE}.verify/cache` };
+  const askpass = { hostDir: "/srv/cogmo/askpass/t", containerDir: "/tmp/cogmo-askpass" };
+
+  function specFor(session: VerifySession) {
+    return verifySessionSpec({
+      task: { id: TASK_ID },
+      assignment: {
+        type: "host-path",
+        branch: "cogmo/abc12345",
+        worktreePath: WORKTREE,
+        baseSha: BASE_SHA,
+      },
+      session,
+      image: "cogmo/devbase:test",
+      resourceLimits: { cpus: 1, memory_bytes: 1024, pids: 64 },
+      taskTtlMs: 60_000,
+    });
+  }
+
+  it("stages in the worktree beside the scratch tree and cache, with no Docker socket", () => {
+    const spec = specFor({ phase: "stage", scratch });
+
+    expect(spec).toMatchObject({
+      worktree: { hostPath: WORKTREE },
+      scratch: [
+        { hostPath: scratch.tree, containerPath: "/cogmo-verify/tree" },
+        { hostPath: scratch.cache, containerPath: "/cogmo-verify/cache" },
+      ],
+      dockerSocket: false,
+    });
+    expect(spec.env).toEqual({
+      COGMO_VERIFY_BASE: BASE_SHA,
+      COGMO_VERIFY_CACHE: "/cogmo-verify/cache",
+    });
+  });
+
+  it("runs the suite over the scratch tree, never the worktree", () => {
+    const spec = specFor({ phase: "suite", scratch });
+
+    expect(spec).toMatchObject({
+      worktree: { hostPath: scratch.tree },
+      scratch: [{ hostPath: scratch.cache, containerPath: "/cogmo-verify/cache" }],
+      dockerSocket: true,
+    });
+    expect(spec.env).toEqual({
+      COGMO_VERIFY_BASE: BASE_SHA,
+      COGMO_VERIFY_CACHE: "/cogmo-verify/cache",
+      TESTCONTAINERS_RYUK_DISABLED: "true",
+    });
+  });
+
+  it("publishes from a read-only worktree with the askpass dir and no Docker socket", () => {
+    const spec = specFor({ phase: "publish", askpass });
+
+    expect(spec).toMatchObject({
+      worktree: { hostPath: WORKTREE, readOnly: true },
+      askpass,
+      dockerSocket: false,
+    });
+    expect(spec).not.toHaveProperty("scratch");
+    expect(spec).not.toHaveProperty("env");
+  });
+
+  it("gives no session the task's home, and the sessions that run its code no askpass dir", () => {
+    const stage = specFor({ phase: "stage", scratch });
+    const suite = specFor({ phase: "suite", scratch });
+
+    for (const spec of [stage, suite, specFor({ phase: "publish", askpass })]) {
+      expect(spec).not.toHaveProperty("homeVolume");
+    }
+    expect(stage).not.toHaveProperty("askpass");
+    expect(suite).not.toHaveProperty("askpass");
   });
 });
 

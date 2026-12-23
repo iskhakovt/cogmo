@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { promisify } from "node:util";
@@ -193,12 +193,18 @@ function salvageSandbox(script: Record<string, ScriptEntry>, opts: { createFails
   return { sandbox, calls, specs, askpassFiles, execs };
 }
 
+const TREE_SHA = "7".repeat(40);
+/** HEAD and its tree in the worktree; the fetched ref alone in the scratch repo. */
+const REV_PARSE = (cmd: ReadonlyArray<string>) => ({
+  stdout: cmd.some((a) => a.startsWith("--git-dir=")) ? `${SHA}\n` : `${SHA}\n${TREE_SHA}\n`,
+});
+
 /** A tree with uncommitted work: after the WIP commit, HEAD holds one commit no remote ref has. */
 const DIRTY_SCRIPT: Record<string, ScriptEntry> = {
   status: { stdout: "?? in-progress.ts\n" },
   add: {},
   commit: { stdout: "[cogmo/x 1234567] wip\n" },
-  "rev-parse": { stdout: `${SHA}\n` },
+  "rev-parse": REV_PARSE,
   "rev-list": { stdout: "1\n" },
   init: {},
   fetch: {},
@@ -209,11 +215,17 @@ const SALVAGE_FLAGS = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "cred
 
 function teardown(
   sandbox: ReturnType<typeof salvageSandbox>["sandbox"],
-  args: { taskId: string; worktreePath: string; identity?: GitHubIdentity },
+  args: {
+    taskId: string;
+    worktreePath: string;
+    identity?: GitHubIdentity;
+    publishedTreeSha?: string;
+  },
 ) {
   return teardownWorktree({
     repoPath,
     remoteUrl: REMOTE_URL,
+    publishedTreeSha: null,
     ...args,
     sandbox,
     image: IMAGE,
@@ -323,7 +335,7 @@ describe("teardownWorktree", () => {
     const { worktreePath } = await allocatedWorktree(taskId);
     const { sandbox, calls, execs } = salvageSandbox({
       status: { stdout: "" },
-      "rev-parse": { stdout: `${SHA}\n` },
+      "rev-parse": REV_PARSE,
       "rev-list": { stdout: "0\n" },
     });
 
@@ -425,6 +437,29 @@ describe("teardownWorktree", () => {
     expect(existsSync(join(askpassBaseDir, taskId))).toBe(false);
   });
 
+  it("removes a worktree whose tree was published, though no remote ref holds its HEAD", async () => {
+    const taskId = uniqueTaskId();
+    const { worktreePath } = await allocatedWorktree(taskId);
+    mkdirSync(join(`${worktreePath}.verify`, "tree"), { recursive: true });
+    const { sandbox, calls } = salvageSandbox({
+      status: { stdout: "" },
+      "rev-parse": REV_PARSE,
+      "rev-list": { stdout: "1\n" },
+    });
+
+    const result = await teardown(sandbox, {
+      taskId,
+      worktreePath,
+      identity: IDENTITY,
+      publishedTreeSha: TREE_SHA,
+    });
+
+    expect(result).toEqual({ kind: "removed_clean" });
+    expect(calls).not.toContain("create:askpass");
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(`${worktreePath}.verify`)).toBe(false);
+  });
+
   it("refuses to push when the tree's HEAD moved after the commit", async () => {
     const taskId = uniqueTaskId();
     const { worktreePath } = await allocatedWorktree(taskId);
@@ -434,7 +469,7 @@ describe("teardownWorktree", () => {
       ...DIRTY_SCRIPT,
       // The scratch repo's fetched ref is another commit than the tree's HEAD.
       "rev-parse": (cmd) => ({
-        stdout: `${cmd.some((a) => a.startsWith("--git-dir=")) ? other : SHA}\n`,
+        stdout: cmd.some((a) => a.startsWith("--git-dir=")) ? `${other}\n` : REV_PARSE(cmd).stdout,
       }),
     });
 
@@ -675,6 +710,7 @@ describe("safeTeardownWorktree", () => {
       repo: codingRepoRow({ localPath: repoPath, remoteUrl: REMOTE_URL }),
       taskId,
       worktreeAssignment: { type: "host-path", branch, worktreePath },
+      publishedTreeSha: null,
     });
 
     // The outcome is the step's result.
@@ -710,6 +746,7 @@ describe("safeTeardownWorktree", () => {
         repo: codingRepoRow({ localPath: repoPath }),
         taskId,
         worktreeAssignment: { type: "host-path", branch, worktreePath },
+        publishedTreeSha: null,
       },
     );
 
@@ -730,6 +767,7 @@ describe("safeTeardownWorktree", () => {
       repo: codingRepoRow({ localPath: repoPath }),
       taskId,
       worktreeAssignment: { type: "host-path", branch, worktreePath },
+      publishedTreeSha: null,
     });
 
     expect(specs).toHaveLength(1);
@@ -749,6 +787,7 @@ describe("safeTeardownWorktree", () => {
         repo: codingRepoRow({ localPath: repoPath }),
         taskId,
         worktreeAssignment: { type: "host-path", branch, worktreePath },
+        publishedTreeSha: null,
       }),
     ).resolves.toEqual({
       kind: "errored",
@@ -765,6 +804,7 @@ describe("safeTeardownWorktree", () => {
       repo: codingRepoRow({ localPath: repoPath }),
       taskId: uniqueTaskId(),
       worktreeAssignment: { type: "git-remote", branch: "cogmo/abc" },
+      publishedTreeSha: null,
     });
 
     expect(result).toEqual({ kind: "no_host_worktree" });

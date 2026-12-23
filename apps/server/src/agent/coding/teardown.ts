@@ -41,6 +41,7 @@ import { runWipCommit, runWipPush, type WipCommitResult } from "./commit-push.js
 import type { CodingRepoRow, CodingStore } from "./store/index.js";
 import { taskImage, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
+import { removeVerifyScratch } from "./verify-scratch.js";
 import { removeWorktree } from "./worktree.js";
 
 const log = logger.child({ component: "coding.teardown" });
@@ -64,6 +65,8 @@ export interface TeardownWorktreeOpts {
   remoteUrl: string;
   /** Host filesystem path of the worktree to tear down. */
   worktreePath: string;
+  /** The tree of the task's last published commit; null when it has none. */
+  publishedTreeSha: string | null;
   /** Task UUID — the salvage containers' lineage label, the WIP commit and ref. */
   taskId: string;
   /**
@@ -116,15 +119,19 @@ export async function teardownWorktree(opts: TeardownWorktreeOpts): Promise<Tear
  * running shares the tree or outlives into the push, then commit.
  */
 async function salvage(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
-  const ready = await reap(opts).andThen(() =>
-    ResultAsync.fromPromise(opts.sandbox.ensureImagePresent(opts.image), loggableErrorText),
-  );
+  const ready = await reap(opts)
+    // Best effort, and only once no container has it mounted.
+    .andThen(() => ResultAsync.fromSafePromise(removeVerifyScratch(opts.worktreePath)))
+    .andThen(() =>
+      ResultAsync.fromPromise(opts.sandbox.ensureImagePresent(opts.image), loggableErrorText),
+    );
   if (ready.isErr()) return { kind: "salvage_unavailable_kept", reason: ready.error };
   const committed = await inSalvageContainer(opts, undefined, (session) =>
     runWipCommit({
       container: session,
       worktreeDir: WORKTREE_DIR_IN_CONTAINER,
       taskId: opts.taskId,
+      publishedTreeSha: opts.publishedTreeSha,
     }),
   );
   return match(committed)
@@ -309,7 +316,12 @@ export type SafeTeardownResult =
  */
 export async function safeTeardownWorktree(
   deps: TeardownDeps,
-  args: { repo: CodingRepoRow; taskId: string; worktreeAssignment: WorktreeAssignment },
+  args: {
+    repo: CodingRepoRow;
+    taskId: string;
+    worktreeAssignment: WorktreeAssignment;
+    publishedTreeSha: string | null;
+  },
 ): Promise<SafeTeardownResult> {
   const { repo, taskId, worktreeAssignment: assignment } = args;
   if (assignment.type !== "host-path") {
@@ -337,6 +349,7 @@ export async function safeTeardownWorktree(
       repoPath: repo.localPath,
       remoteUrl: repo.remoteUrl,
       worktreePath: assignment.worktreePath,
+      publishedTreeSha: args.publishedTreeSha,
       taskId,
       ...(resolved.isOk() && { identity: resolved.value }),
       sandbox: deps.sandbox,
@@ -367,6 +380,7 @@ export async function teardownTaskWorktree(
     repo,
     taskId: args.taskId,
     worktreeAssignment: task.worktreeAssignment,
+    publishedTreeSha: task.publishedCommit?.treeSha ?? null,
   });
   log.info({ taskId: args.taskId, teardown: result }, "task worktree teardown");
   return result.kind;

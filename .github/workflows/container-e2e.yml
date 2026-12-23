@@ -135,6 +135,7 @@ jobs:
             src/skills/deps.container.integration.test.ts \
             src/skills/worker-container/check-session.integration.test.ts \
             src/skills/worker-container/test-session.integration.test.ts \
+            src/agent/coding/verify-sessions.container.integration.test.ts \
             src/agent/coding/claude-cli.integration.test.ts \
             src/test/skill-authoring.integration.test.ts
 

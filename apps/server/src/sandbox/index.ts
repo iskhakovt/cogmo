@@ -16,6 +16,15 @@ export type { ResourceLimits } from "./types.js";
 export interface WorktreeSpec {
   /** Host path bind-mounted at `/workspace`. */
   hostPath: string;
+  /** Mounts it read-only. Omitted = read-write. */
+  readOnly?: boolean;
+}
+
+/** A host directory mounted read-write beside the working tree. */
+export interface ScratchMountSpec {
+  /** Must exist: the create fails on a missing source rather than making one. */
+  hostPath: string;
+  containerPath: string;
 }
 
 /** Persistent per-task scratch volume mounted at the image's home dir. */
@@ -122,6 +131,8 @@ export interface SessionSpec {
    * the container tier omits it because skill workers don't run in a checkout.
    */
   worktree?: WorktreeSpec;
+  /** Host directories beside the working tree. Optional: coding verify's stage and suite have them. */
+  scratch?: ReadonlyArray<ScratchMountSpec>;
   /**
    * Persistent per-task scratch. Optional — coding-delegation uses it to
    * persist the Claude Code CLI's session state across exec calls; skills

@@ -844,6 +844,37 @@ describe("LocalDockerSandboxClient — proxy wiring", () => {
     );
   });
 
+  it("mounts a read-only worktree and the scratch directories, whose source must exist", async () => {
+    const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+    const { docker, calls } = fakeDocker({ dockerId: "docker-scratch" });
+    const sandbox = await LocalDockerSandboxClient.create({
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      docker,
+      store,
+      runInTx: tx,
+      instanceId: inst.id,
+    });
+
+    await sandbox.create({
+      taskId: "019d0000-0000-7000-8000-000000000ffe",
+      worktree: { hostPath: "/tmp/wt", readOnly: true },
+      scratch: [{ hostPath: "/tmp/wt.verify/tree", containerPath: "/cogmo-verify/tree" }],
+      image: "alpine",
+      resourceLimits: RESOURCE_LIMITS,
+      expiresAt: new Date(Date.now() + 60_000),
+      network: "bridge",
+      dockerSocket: false,
+    });
+
+    const host = expectDefined(calls.create[0], "first create call").HostConfig;
+    expect(host?.Binds).toContain("/tmp/wt:/workspace:ro");
+    expect(host?.Mounts).toContainEqual({
+      Type: "bind",
+      Source: "/tmp/wt.verify/tree",
+      Target: "/cogmo-verify/tree",
+    });
+  });
+
   it("stopTask wipes the askpass dir when askpassBaseDir is configured", async () => {
     const { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
