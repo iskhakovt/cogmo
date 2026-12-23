@@ -112,6 +112,8 @@ Releases are cut on demand, not on every merge. The version is never bumped by h
    - Runs the Container E2E suites against the pushed devbase and skills images, on both architectures.
    - Tags all three `<version>` and `latest`. If a suite fails, nothing is tagged: the version has no images until a re-run passes.
 
+If a release has no images, use "Re-run failed jobs" on its run. If Publish never started, or its digests have expired (7 days), run it on the tag: `gh workflow run publish.yml --ref vX.Y.Z`. It also moves `latest`, so do this for the newest release only. Publish refuses a commit without a release tag, and dispatching Release again on a released commit does nothing.
+
 `chore:`/`docs:`/`refactor:`/etc. commits land in `main` without producing a version on their own. The next release that includes a `feat:` or `fix:` picks them up.
 
 A commit whose message contains `[skip release]` (or `[release skip]`) is ignored when semantic-release computes the version, so it cannot trigger a release or raise the bump on its own. It still appears in the next release's notes; to keep a change out of a release entirely, revert it before dispatching.
