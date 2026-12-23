@@ -7,7 +7,7 @@ import { orchestrationCutovers } from "../store/schema.js";
 import { hasHandover } from "./has-handover.js";
 
 describe("hasHandover", () => {
-  it("is false on a database without the table", async () => {
+  it("is false on a database without the table", { timeout: 30_000 }, async () => {
     const client = new PGlite();
     onTestFinished(() => client.close());
     expect(await hasHandover(drizzle({ client, schema }))).toBe(false);

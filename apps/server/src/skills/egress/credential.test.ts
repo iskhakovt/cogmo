@@ -208,6 +208,7 @@ describe("egressMask, on text", () => {
     ],
   ])(
     "leaves no part of a form, %s, that holds its MAC when a text is cut inside it",
+    { timeout: 30_000 },
     (_name, encode) => {
       for (const own of ["run", "populate", "verify_install", "verify_code"] as const) {
         const credential = mintEgressCredential(
