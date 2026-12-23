@@ -141,13 +141,14 @@ export class DrizzleDirectClientStore implements DirectClientStore {
       eq(channelSessions.status, "active"),
     );
     // Locked in the order a rotation takes them (`findReachableChannelsForUserProfile`), so the
-    // two can't deadlock. The UPDATE matches the same rows: one snapshot serves both.
+    // two can't deadlock, and no stronger than the UPDATE locks them, so a delivery row's foreign
+    // key check doesn't wait. The UPDATE matches the same rows: one snapshot serves both.
     await tx
       .select({ id: channelSessions.id })
       .from(channelSessions)
       .where(active)
       .orderBy(asc(channelSessions.channelId), asc(channelSessions.platformAddress))
-      .for("update");
+      .for("no key update");
     await tx.update(channelSessions).set({ status: "closed" }).where(active);
   }
 
