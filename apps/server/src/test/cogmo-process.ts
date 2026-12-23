@@ -1,11 +1,14 @@
 /** `cogmo` as a deployment runs it: `src/main.ts` in a process of its own, on the integration stack. */
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { err, ok } from "neverthrow";
 import { inject, vi } from "vitest";
+import { onFreePort } from "./free-port.js";
 
 export interface CogmoExit {
   code: number | null;
+  /** Whether the test ended it, through `kill()`. */
+  killed: boolean;
   stdout: string;
   stderr: string;
 }
@@ -20,17 +23,10 @@ export interface CogmoProcess {
   exited: Promise<CogmoExit>;
 }
 
-/** A port nothing listens on. */
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  if (address === null || typeof address === "string") throw new Error("no port assigned");
-  return address.port;
-}
-
-/** Start `cogmo <args>` over this file's environment and `env`. */
+/**
+ * Start `cogmo <args>` over this file's environment and `env`. A `serve` that
+ * is to finish booting needs a web port of its own: {@link startServe}.
+ */
 export async function startCogmo(
   args: readonly string[],
   env: Readonly<Record<string, string>>,
@@ -42,13 +38,13 @@ export async function startCogmo(
       HINDSIGHT_API_KEY: inject("hindsightApiKey"),
       MODEL_CATALOG_URL: "off",
       WEB_HOST: "127.0.0.1",
-      WEB_PORT: String(await freePort()),
       DEBOUNCE_IDLE_SECONDS: "0",
       DEBOUNCE_MAXWAIT_SECONDS: "0",
       LOG_LEVEL: "info",
       ...env,
     },
   });
+  let killed = false;
   let stdout = "";
   let stderr = "";
   proc.stdout?.on("data", (chunk) => {
@@ -59,7 +55,7 @@ export async function startCogmo(
   });
   const exited = new Promise<CogmoExit>((resolve, reject) => {
     proc.on("error", reject);
-    proc.on("close", (code) => resolve({ code, stdout, stderr }));
+    proc.on("close", (code) => resolve({ code, killed, stdout, stderr }));
   });
   const output = () => stdout + stderr;
   return {
@@ -81,11 +77,42 @@ export async function startCogmo(
       ]);
     },
     async kill() {
+      killed = true;
       proc.kill("SIGKILL");
       await exited;
     },
     exited,
   };
+}
+
+/** Print what `serve` said if it ends unasked: its test sees only what is missing. */
+export function printEarlyExit(serve: CogmoProcess): void {
+  void serve.exited.then(({ code, killed }) => {
+    if (!killed) console.error(`cogmo serve exited ${code} on its own:\n${serve.output()}`);
+  });
+}
+
+/**
+ * Start `cogmo serve` and wait until it takes requests, the last step of its
+ * boot that can fail on a port. When something took its port first, another
+ * `serve` starts on the same database, and `output()` holds what both said.
+ */
+export async function startServe(env: Readonly<Record<string, string>>): Promise<CogmoProcess> {
+  let earlier = "";
+  return onFreePort(async (port) => {
+    const serve = await startCogmo(["serve"], { ...env, WEB_PORT: String(port) });
+    try {
+      await serve.logged("web server listening");
+    } catch (error) {
+      await serve.kill();
+      const output = serve.output();
+      if (!output.includes(`EADDRINUSE: address already in use 127.0.0.1:${port}`)) throw error;
+      earlier += output;
+      return err({ kind: "port_taken", output });
+    }
+    printEarlyExit(serve);
+    return ok({ ...serve, output: () => earlier + serve.output() });
+  });
 }
 
 /** Run `cogmo <args>` to its end. */
