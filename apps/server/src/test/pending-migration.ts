@@ -1,7 +1,6 @@
 /**
- * A PGlite database migrated to every committed migration but the last, for
- * tests of what runs ahead of `migratePerFile`: a refused start shows as that
- * file left unapplied.
+ * A database migrated part of the way, for tests of what runs ahead of
+ * `migratePerFile`: a refused start shows as the later files left unapplied.
  */
 
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,6 +36,11 @@ export async function migrateAllButLast(): Promise<PGlite> {
 
 /** Applies the journal's first `count` migrations to `client`, as `migratePerFile` does. */
 export async function applyFirstMigrations(client: PGlite, count: number): Promise<void> {
+  await migrateFirst(drizzle({ client, schema }), count);
+}
+
+/** {@link applyFirstMigrations} on any driver's database. */
+export async function migrateFirst(database: Database, count: number): Promise<void> {
   const folder = mkdtempSync(join(tmpdir(), "cogmo-migrations-"));
   try {
     cpSync(MIGRATIONS_FOLDER, folder, { recursive: true });
@@ -44,7 +48,7 @@ export async function applyFirstMigrations(client: PGlite, count: number): Promi
       join(folder, "meta/_journal.json"),
       JSON.stringify({ ...journal, entries: journal.entries.slice(0, count) }),
     );
-    await migratePerFile(drizzle({ client, schema }), { migrationsFolder: folder });
+    await migratePerFile(database, { migrationsFolder: folder });
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
