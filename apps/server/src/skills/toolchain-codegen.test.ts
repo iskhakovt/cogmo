@@ -179,7 +179,9 @@ describe("renderToolchainClaudeMd", () => {
 
   it("tells an author with no shell what Cogmo does before the checks", () => {
     expect(rendered).toContain("Cogmo formats `skill.py` and `test_skill.py`");
-    expect(rendered).toContain("To delete or restore a file, empty it.");
+    expect(rendered).toContain(
+      "one the branch started with returns to that version, any other is deleted. To delete or restore a file, empty it.",
+    );
     expect(rendered).toContain("Cogmo writes `requirements.lock` from that list");
   });
 
@@ -249,7 +251,9 @@ describe("renderToolchainClaudeMd", () => {
 
   it("states SkillError, the idempotency key, the read-only entries and whose packages pyproject.toml holds", () => {
     expect(rendered).toContain("`SkillError(kind, message)`");
-    expect(rendered).toContain('`ctx.run()["key"]` as its `Idempotency-Key` header');
+    expect(rendered).toContain(
+      'Pass `ctx.run()["key"]` as the `Idempotency-Key` header of a write request, which `ctx.http` does not add itself',
+    );
     expect(rendered).toContain(
       "Cogmo owns `pyproject.toml`, `uv.lock`, `CLAUDE.md`, `.gitignore` and `.cogmo/`",
     );

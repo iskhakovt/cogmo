@@ -38,7 +38,7 @@ async def run(inputs: Input, ctx: Ctx) -> Output: ...
 
 - `Input` and `Output` are the skill's contract: register derives the tool's schemas from them.
 - Raise `SkillError(kind, message)` for an expected failure, with `retryable=True` when a later attempt may succeed (an outage, a rate limit). Never catch an exception to return success: any other exception is a defect.
-- Reach the outside only through `ctx`. A write request through `ctx.http` sends `ctx.run()["key"]` as its `Idempotency-Key` header, so a retry cannot act twice.
+- Reach the outside only through `ctx`. Pass `ctx.run()["key"]` as the `Idempotency-Key` header of a write request, which `ctx.http` does not add itself: a destination that honours it acts once however often the call is retried.
 
 Register refuses a `skill.py` that breaks any of these:
 
@@ -96,6 +96,6 @@ Skills share the runtime's pydantic: when a dependency needs it, also declare `p
 
 Cogmo runs `uv run --locked --group dev .cogmo/verify` on the finished branch, with no network. It checks each skill changed since the commit the branch was cut from, in this order: the suppression rule below, ruff, `ruff format --check`, pyrefly and pytest. All must pass.
 
-Before the checks Cogmo formats `skill.py` and `test_skill.py`, so write the code and leave its layout alone. It also undoes the change to a file left empty: one that `main` has returns to `main`'s version, any other is deleted. To delete or restore a file, empty it.
+Before the checks Cogmo formats `skill.py` and `test_skill.py`, so write the code and leave its layout alone. It also undoes the change to a file left empty: one the branch started with returns to that version, any other is deleted. To delete or restore a file, empty it.
 
 Fix a finding rather than suppress it. A suppression names its rule and covers one line: `# noqa: <code>` or `# ruff: ignore[<code>]` for ruff, `# pyrefly: ignore[<error>]` for pyrefly; pyrefly ignores `# type: ignore`. One that suppresses nothing, or names no rule the tool knows, is itself a finding. Register refuses a pragma that covers more (`# ruff: noqa`, `# ruff: file-ignore`, `# ruff: disable`, `# pyrefly: ignore-errors`), one that names no rule (`# noqa`, `# pyrefly: ignore`), the formatter's (`# fmt: off`, `# fmt: on`, `# fmt: skip`, `# yapf: disable`, `# yapf: enable`), and more than 100 in a file, and records each suppression in `skill.py` on the deploy for review.
