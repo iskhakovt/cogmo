@@ -342,9 +342,11 @@ jobs:
       # runtime on the high-volume PR-push path. Revisit if Codecov's
       # PR-coverage / patch-coverage reports become a desired signal —
       # those need both a base (main) and a head (PR) report.
+      # Coverage makes calculation-heavy tests 2 to 4 times slower, so the 5 s
+      # default is raised here alone; a test's own limit still wins.
       - name: Unit tests (with coverage)
         if: github.event_name == 'push'
-        run: pnpm test:unit --coverage --coverage.reportsDirectory=coverage/unit
+        run: pnpm test:unit --coverage --coverage.reportsDirectory=coverage/unit --testTimeout=20000
       - name: Unit tests
         if: github.event_name != 'push'
         run: pnpm test:unit
