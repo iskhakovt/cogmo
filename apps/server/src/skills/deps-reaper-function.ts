@@ -5,7 +5,9 @@ import type { SandboxClient } from "../sandbox/index.js";
 import { defineFunction } from "../temporal/flow/define.js";
 import { heartbeating } from "../temporal/heartbeat.js";
 import { DEPS_REAP_GRACE_DAYS, type ReapSkillVenvsError, reapSkillVenvs } from "./deps-reaper.js";
+import { purgeEgressLog } from "./egress/purge-egress-log.js";
 import type { BundledDistribution, BundledPackagesUnreadable } from "./pyodide-compat.js";
+import type { SkillEgressStore } from "./store/egress.js";
 import type { SkillStore } from "./store/index.js";
 import { reapWasmWheelDirs, sweepWasmWheelTmpDirs } from "./worker-wasm/wheel-cache.js";
 
@@ -14,6 +16,8 @@ const log = logger.child({ component: "skills.deps-reaper-function" });
 export interface SkillDepsReaperDeps {
   runInTx: Transactor;
   store: SkillStore;
+  /** Purged whether or not the proxy runs: the log's rows outlive its setting. */
+  egressStore: Pick<SkillEgressStore, "deleteExpiredEgress">;
   /**
    * Container-capable sandbox. Mounts the same `/skill-venvs` volume the
    * populator writes to. When undefined (wasm-only deployments, or
@@ -54,12 +58,19 @@ export type SkillDepsReapSummary =
         | { reapedDirs: string[]; error?: "reap_failed" | "bundled_unreadable" };
     };
 
+/** What the purge's last attempt deleted; an earlier attempt's batches are not counted. */
+export interface SkillEgressPurge {
+  deleted: number;
+}
+
 /**
- * Daily, `skillVenvsReaperWorkflow` (`deps-reaper.workflow.ts`) sweeps
- * unreachable `/skill-venvs/<hash>/` directories, and the host's wasm wheel
- * directories when `wheelsRoot` is set (a reachable hash's directory for a
- * Pyodide release other than the installed one is unreachable). Unreachable = no `skills` row
- * (enabled or disabled) carries that `lockfile_hash`. A 7-day grace
+ * The skills' daily clean-up, `skillVenvsReaperWorkflow`
+ * (`deps-reaper.workflow.ts`): two parts, neither waiting for the other. One
+ * deletes `skill_egress` rows past retention (`purgeEgressLog`). The other
+ * sweeps unreachable `/skill-venvs/<hash>/` directories, and the host's wasm
+ * wheel directories when `wheelsRoot` is set (a reachable hash's directory for
+ * a Pyodide release other than the installed one is unreachable). Unreachable
+ * = no `skills` row (enabled or disabled) carries that `lockfile_hash`. A 7-day grace
  * window protects the rollback-then-roll-forward case where a hash
  * temporarily leaves the reachable set; if the rollback sticks past
  * the grace window the venv gets reaped and a re-populate runs on
@@ -84,12 +95,19 @@ export const skillVenvsReaperFunction = defineFunction({
 
 export interface SkillDepsReaperActivities {
   reapUnreachableSkillDeps(): Promise<SkillDepsReapSummary>;
+  purgeSkillEgressLog(): Promise<SkillEgressPurge>;
 }
 
 export function createSkillDepsReaperActivities(
   deps: SkillDepsReaperDeps,
 ): SkillDepsReaperActivities {
-  return { reapUnreachableSkillDeps: () => heartbeating(() => reapUnreachableSkillDeps(deps)) };
+  return {
+    reapUnreachableSkillDeps: () => heartbeating(() => reapUnreachableSkillDeps(deps)),
+    purgeSkillEgressLog: () =>
+      heartbeating((signal) =>
+        purgeEgressLog({ runInTx: deps.runInTx, store: deps.egressStore }, signal),
+      ),
+  };
 }
 
 /** One reap of the venv volume and the wasm wheel root, each where it is configured. */

@@ -3,10 +3,11 @@ import { mock } from "vitest-mock-extended";
 import type { BootstrapLock } from "../../db/bootstrap-lock.js";
 import type { Database, Transactor } from "../../db/index.js";
 import { deriveMasterKey, generateMasterKey, parseMasterKey } from "../../secrets/encryption.js";
+import { isEgressCaSecret } from "../../secrets/names.js";
 import { DrizzleSecretsStore, type SecretsStore } from "../../secrets/store/index.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { DrizzleSkillEgressStore } from "../store/egress.js";
-import { type EgressCaDeps, isEgressCaSecret } from "./ca.js";
+import type { EgressCaDeps } from "./ca.js";
 import { rotateEgressCa } from "./rotate-egress-ca.js";
 import { takeUpEgressCa } from "./take-up-egress-ca.js";
 

@@ -3,6 +3,7 @@ import { match } from "ts-pattern";
 import { describeFileError } from "../agent/files.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { isEgressCaSecret } from "../secrets/names.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
 import { loggableError } from "../util/loggable-error.js";
@@ -16,7 +17,6 @@ import {
 } from "./ctx-contract.js";
 import type { CtxHttp } from "./ctx-http.js";
 import type { CtxFailure, CtxHandler } from "./dispatcher.js";
-import { isEgressCaSecret } from "./egress/ca.js";
 import { type EgressMask, MASKED_CREDENTIAL } from "./egress/credential.js";
 import { parseHttpUrl } from "./http-destination.js";
 import type { SkillRunServices } from "./run-as.js";

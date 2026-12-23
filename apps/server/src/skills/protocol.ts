@@ -79,7 +79,7 @@ export const TaskInvokeSchema = z.object({
   wallClockS: z.number().positive().optional(),
   /**
    * sha256 of `requirements.lock`. When present, the container task process
-   * activates `/skill-venvs/<lockfileHash>-py<major>.<minor>/` before
+   * activates `/skill-venvs/<lockfileHash>-<ABI tag>/` before
    * running the skill — sets `VIRTUAL_ENV`, prepends `<venv>/bin` to
    * PATH, prepends `<venv>/lib/pythonX.Y/site-packages` to `sys.path`.
    * The supervisor's own runtime venv (where `cogmo_skills_runtime` lives)
@@ -89,7 +89,8 @@ export const TaskInvokeSchema = z.object({
    * `python_abi_tag()` (`cogmo_skills_runtime.abi`) so an image upgrade
    * that changes Python minor (e.g. `python:3.14-slim` ->
    * `python:3.15-slim`) automatically routes to a fresh `<hash>-py3.15/`
-   * venv; the stale `<hash>-py3.14/` dir is reaped by the per-hash sweep
+   * venv, and so does one on another architecture; the stale
+   * `<hash>-py3.14/` dir is reaped by the per-hash sweep
    * on its next cron tick. Host doesn't need to know the image's Python
    * ABI -- the task process + populate script (same image, same runtime)
    * agree by construction.

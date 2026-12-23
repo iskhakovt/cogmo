@@ -220,7 +220,8 @@ const FIELD_NOTES: Readonly<Record<string, string>> = {
   effects: "Every effect the code has, from the list below.",
   secrets: "The names the code reads with `ctx.secrets.get`.",
   dependencies: "Direct dependencies, each pinned exactly.",
-  network: "The hosts `ctx.http` may reach; none when absent.",
+  network:
+    "The hosts the skill may reach, through `ctx.http` or a container-tier skill's own HTTP client; none when absent. An entry admits ports 80 and 443; name another as `host:port`.",
 };
 
 function code(value: string): string {
@@ -347,7 +348,7 @@ export function renderToolchainClaudeMd(): string {
     "",
     "## test_skill.py",
     "",
-    `Register checks \`test_skill.py\` as it checks \`skill.py\`: at most ${SKILL_BODY_MAX_LINES} lines and ${SKILL_BODY_MAX_CHARACTERS} characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${listOf(IMPORT_RUNTIME_ROOTS)} and the modules a declared dependency installs, it may import ${inWords(IMPORT_TEST_ROOTS)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. No suite has a network, so a test that reaches a real host fails. For a container-tier skill, register also runs the suite within ${SUITE_CAP_S} s: one that runs longer passes \`.cogmo/verify\` and is refused.`,
+    `Register checks \`test_skill.py\` as it checks \`skill.py\`: at most ${SKILL_BODY_MAX_LINES} lines and ${SKILL_BODY_MAX_CHARACTERS} characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${listOf(IMPORT_RUNTIME_ROOTS)} and the modules a declared dependency installs, it may import ${inWords(IMPORT_TEST_ROOTS)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. No suite reaches a real host, so a test that needs a real answer fails. For a container-tier skill, register also runs the suite within ${SUITE_CAP_S} s: one that runs longer passes \`.cogmo/verify\` and is refused.`,
     "",
     "## SKILL.md frontmatter",
     "",

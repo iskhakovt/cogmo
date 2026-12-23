@@ -9,9 +9,13 @@ import { insertSandboxInstance } from "./sandbox-instance.js";
 
 /**
  * The skills image this commit builds, as `VERSION=test docker buildx bake
- * --load skills` tags it: what the Container E2E workflow loads before its tests.
+ * --load skills` tags it: what the Container E2E workflow loads before its
+ * tests. In a publish it is the image being released, under the same tag.
  */
 export const SKILLS_TEST_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
+
+/** The `VERSION` that image was built with, which Container E2E sets in a publish. */
+export const SKILLS_TEST_IMAGE_VERSION = process.env.COGMO_TEST_SKILLS_VERSION ?? "test";
 
 /**
  * Whether the skills image's integration files run: when `SANDBOX_RUNTIME`

@@ -1,0 +1,1 @@
+The skills egress proxy's request log (`skill_egress`) is kept for 30 days. The skills' daily clean-up deletes older requests in small batches, whether or not the proxy is on; a request still in flight is never deleted. A database backup made earlier still holds the older rows.

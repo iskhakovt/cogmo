@@ -12,14 +12,16 @@
 // model — the answer is always "the same version".
 //
 // Build pipeline:
-//   - publish.yml on release: VERSION=<dunamai>. Three `metadata-action`
-//     calls (one per image) emit per-target bake-files with `tags` (semver
-//     + `latest`) + OCI labels; bake-action layers them on top of this
-//     file, so the empty `*-meta` stubs below populate at runtime.
-//   - container-e2e.yml: VERSION=test, --load skills. No platform override
-//     needed (skills is already amd64-only by default).
-//   - Local: `docker buildx bake skills` builds with default tag :dev.
-//     For cogmo, bake `cogmo-e2e` (native platform, no GHA cache).
+//   - publish.yml on release: VERSION=<dunamai>. Each target is built on a
+//     native runner per platform and pushed by digest; the merge job applies
+//     the tags (semver + `latest`). For devbase and skills, `metadata-action`
+//     emits a bake-file of OCI labels that bake-action layers on the `*-meta`
+//     targets below.
+//   - container-e2e.yml: VERSION=test, --load skills and devbase, on an amd64
+//     and an arm64 runner.
+//   - Local: `docker buildx bake --load skills` builds for this machine's
+//     platform with default tag :dev. For cogmo, bake `cogmo-e2e` (native
+//     platform, no GHA cache).
 //
 // Local-dev convention: the runtime defaults to `cogmo-{devbase,skills}:latest`
 // when `process.env.VERSION` is unset (publish.yml pushes `:latest` alongside
@@ -66,18 +68,15 @@ variable "CLAUDE_CODE_VERSION" {
   default = "2.1.355"
 }
 
-// Default group builds every image — used by publish.yml on release.
-// Per-image targeting (`--targets skills`) is for the Container E2E
-// build→test loop.
+// Default group builds every image. The workflows name their targets.
 group "default" {
   targets = ["cogmo", "devbase", "skills"]
 }
 
-// Per-image meta targets. publish.yml's three `metadata-action` calls each
-// emit a JSON bake-file that redefines the corresponding `*-meta` with
-// release tags + OCI labels; bake-action layers them on top of this file.
-// Workflows without metadata-action (PR check, Container E2E, local) fall
-// through to these in-file fallback tags.
+// Per-image meta targets. publish.yml's `metadata-action` calls emit a JSON
+// bake-file that adds OCI labels to `devbase-meta` and `skills-meta`, and it
+// clears these tags, since it pushes by digest. Workflows without
+// metadata-action (PR check, Container E2E, local) use the tags.
 target "cogmo-meta" {
   tags = ["${REGISTRY}/cogmo:${VERSION}"]
 }
@@ -88,12 +87,10 @@ target "skills-meta" {
   tags = ["${REGISTRY}/cogmo-skills:${VERSION}"]
 }
 
-target "_common" {
-  // Multi-arch is the production default. Apple Silicon dev machines plus
-  // Graviton / Ampere / Hetzner CAX cloud consumers all pull the right
-  // layer transparently. devbase and skills override to amd64-only below:
-  // only their amd64 builds run in CI.
-  platforms = ["linux/amd64", "linux/arm64"]
+// This machine's architecture (`amd64`, `arm64`), which names the cache scope
+// of devbase and skills: one scope per platform, as for cogmo below.
+variable "LOCAL_ARCH" {
+  default = split("/", BAKE_LOCAL_PLATFORM)[1]
 }
 
 // Build inputs for the runtime app image, shared by the release target and
@@ -111,7 +108,10 @@ target "_cogmo-build" {
 }
 
 target "cogmo" {
-  inherits = ["_common", "cogmo-meta", "_cogmo-build"]
+  inherits = ["cogmo-meta", "_cogmo-build"]
+  // Every image is published for both platforms, so ARM hosts (Graviton,
+  // Ampere, Hetzner CAX, Apple Silicon) pull a native one.
+  platforms = ["linux/amd64", "linux/arm64"]
   // Per-platform cache scopes — single buildx invocation on a single
   // runner needs split scopes to avoid moby/buildkit#2758 (last platform's
   // cache manifest overwrites the first's, so subsequent runs cache-miss).
@@ -143,8 +143,11 @@ target "cogmo-e2e" {
   platforms = [BAKE_LOCAL_PLATFORM]
 }
 
+// devbase and skills set no `platforms`, so bake builds the one of the machine
+// it runs on: `--load` takes a single platform, and the workflows run them on a
+// native runner per platform.
 target "devbase" {
-  inherits   = ["_common", "devbase-meta"]
+  inherits   = ["devbase-meta"]
   context    = "./images/devbase"
   dockerfile = "Dockerfile"
   args = {
@@ -155,11 +158,8 @@ target "devbase" {
     UV_VERSION          = "${UV_VERSION}"
     UV_DIGEST           = "${UV_DIGEST}"
   }
-  // amd64-only — see _common comment. Single-platform cache scope matches
-  // the platform.
-  platforms  = ["linux/amd64"]
-  cache-from = ["type=gha,scope=devbase-amd64"]
-  cache-to   = ["type=gha,scope=devbase-amd64,mode=max"]
+  cache-from = ["type=gha,scope=devbase-${LOCAL_ARCH}"]
+  cache-to   = ["type=gha,scope=devbase-${LOCAL_ARCH},mode=max"]
 }
 
 // Build inputs for the skills image, shared by the release target and the
@@ -177,10 +177,9 @@ target "_skills-build" {
 }
 
 target "skills" {
-  inherits   = ["_common", "_skills-build", "skills-meta"]
-  platforms  = ["linux/amd64"]
-  cache-from = ["type=gha,scope=skills-amd64"]
-  cache-to   = ["type=gha,scope=skills-amd64,mode=max"]
+  inherits   = ["_skills-build", "skills-meta"]
+  cache-from = ["type=gha,scope=skills-${LOCAL_ARCH}"]
+  cache-to   = ["type=gha,scope=skills-${LOCAL_ARCH},mode=max"]
 }
 
 // The skills runtime's mutation testing, run by hand through

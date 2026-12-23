@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, max, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, max, ne, sql } from "drizzle-orm";
 import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
@@ -124,6 +124,15 @@ export interface SkillEgressStore {
    * holds the proxy lock and forwards nothing yet, so their holder is gone.
    */
   failLostEgress(tx: Transaction): Promise<number>;
+  /**
+   * Delete up to `limit` ended rows older than `olderThanDays` by the
+   * database's clock, oldest first; returns how many. A `pending` row stays
+   * whatever its age.
+   */
+  deleteExpiredEgress(
+    tx: Transaction,
+    args: { olderThanDays: number; limit: number },
+  ): Promise<number>;
 
   getActiveCa(tx: Transaction): Promise<EgressCaGeneration | null>;
   /** Every generation not `retired`, oldest first. */
@@ -256,6 +265,29 @@ export class DrizzleSkillEgressStore implements SkillEgressStore {
       .where(PENDING_EGRESS)
       .returning({ id: skillEgress.id });
     return lost.length;
+  }
+
+  async deleteExpiredEgress(
+    tx: Transaction,
+    { olderThanDays, limit }: { olderThanDays: number; limit: number },
+  ): Promise<number> {
+    // Ids are UUIDv7, so the primary key yields the oldest rows first.
+    const expired = tx
+      .select({ id: skillEgress.id })
+      .from(skillEgress)
+      .where(
+        and(
+          lt(skillEgress.createdAt, sql`now() - make_interval(days => ${olderThanDays})`),
+          ne(skillEgress.outcome, "pending"),
+        ),
+      )
+      .orderBy(asc(skillEgress.id))
+      .limit(limit);
+    const deleted = await tx
+      .delete(skillEgress)
+      .where(inArray(skillEgress.id, expired))
+      .returning({ id: skillEgress.id });
+    return deleted.length;
   }
 
   async getActiveCa(tx: Transaction): Promise<EgressCaGeneration | null> {

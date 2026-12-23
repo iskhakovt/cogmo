@@ -14,7 +14,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { basename, join } from "node:path";
-import { afterAll, afterEach, expect, inject, type RunnerTestSuite } from "vitest";
+import { afterAll, afterEach, expect, inject, type RunnerTestSuite, vi } from "vitest";
 import { cloneDatabase, seedDatabase } from "./integration-database.js";
 import { createMock, suiteCassette } from "./llmock-setup.js";
 
@@ -24,7 +24,12 @@ if (temporalNamespace === undefined) {
 }
 process.env.TEMPORAL_ADDRESS = inject("temporalAddress");
 process.env.TEMPORAL_NAMESPACE = temporalNamespace;
-process.env.TEMPORAL_TASK_QUEUE = `cogmo-test-${randomUUID()}`;
+process.env.INTEGRATION_TASK_QUEUE = `cogmo-test-${randomUUID()}`;
+
+// The app's queue name is a constant, so the app a file boots gets its own here.
+vi.mock("../src/temporal/task-queue.js", () => ({
+  TASK_QUEUE: process.env.INTEGRATION_TASK_QUEUE,
+}));
 
 process.env.COGMO_SKILLS_PATH = mkdtempSync(join(inject("skillsRoot"), "file-"));
 

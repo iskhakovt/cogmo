@@ -19,6 +19,7 @@ from unittest.mock import mock_open
 import pytest
 
 from cogmo_skills_runtime import supervisor
+from cogmo_skills_runtime.abi import python_abi_tag
 from cogmo_skills_runtime.supervisor import (
     _activate_skill_venv,
     _Bridge,
@@ -351,15 +352,11 @@ class TestActivateSkillVenv:
         return venv
 
     def test_skill_venv_path_includes_python_abi(self) -> None:
-        """Image bumps that change Python minor must route to a fresh
-        venv. The path embeds `py<major>.<minor>` so the populate
-        script and supervisor (same image, same `sys.version_info`)
-        construct the same path."""
-        import sys
-
+        """An image on another Python minor or architecture must route to
+        a fresh venv. The path embeds the ABI tag, which the populate
+        script reads from the same module."""
         venv = _skill_venv_path(self._HASH)
-        expected_suffix = f"-py{sys.version_info.major}.{sys.version_info.minor}"
-        assert venv.endswith(self._HASH + expected_suffix)
+        assert venv.endswith(f"{self._HASH}-{python_abi_tag()}")
 
     @pytest.mark.parametrize(
         "bad",
