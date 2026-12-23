@@ -283,8 +283,11 @@ describe("startTemporalWorker", () => {
     const worker = mock<TemporalWorker>();
     worker.run.mockResolvedValue(undefined);
     vi.mocked(createTemporalWorker).mockResolvedValue(worker);
+    // The environment is parsed on import.
+    vi.resetModules();
+    const fresh = await import("./temporal.js");
 
-    await startTemporalWorker(
+    await fresh.startTemporalWorker(
       {
         temporal: Object.assign(temporalConnection(), { namespaceId: "namespace-1" }),
         registry: createRegistry([]),
