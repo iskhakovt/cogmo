@@ -573,19 +573,13 @@ The simplest self-hosted setup. One container exposes Tempo (traces), Mimir/Prom
 docker run -d --name lgtm --network cogmo \
   -p 3000:3000 -p 4318:4318 \
   grafana/otel-lgtm
+```
 
-docker run -d --name cogmo --network cogmo \
-  --restart=unless-stopped \
-  --stop-timeout 60 \
-  -e DATABASE_URL=postgresql://... \
-  -e COGMO_MASTER_KEY=... \
-  -e HINDSIGHT_URL=http://hindsight:8888 \
-  -e HINDSIGHT_API_KEY=... \
-  -e TEMPORAL_ADDRESS=temporal:7233 \
+Add these to `serve`'s `docker run` ([Bootstrap sequence](#bootstrap-sequence), step 3), before the image name:
+
+```bash
   -e OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 \
   -e OTEL_SERVICE_NAME=cogmo \
-  -p 127.0.0.1:9090:9090 \
-  ghcr.io/iskhakovt/cogmo:<version>
 ```
 
 Open `http://localhost:3000` and add Tempo / Prometheus / Loki as data sources (preconfigured in `grafana/otel-lgtm`).
@@ -598,21 +592,13 @@ Open `http://localhost:3000` and add Tempo / Prometheus / Loki as data sources (
 
 Grafana Cloud's OTLP gateway accepts HTTP/protobuf only. Get the endpoint, instance ID, and token from the console (Connections → Add new connection → OpenTelemetry).
 
+Add these to `serve`'s `docker run`, as above:
+
 ```bash
-docker run -d --name cogmo --network cogmo \
-  --restart=unless-stopped \
-  --stop-timeout 60 \
-  -e DATABASE_URL=postgresql://... \
-  -e COGMO_MASTER_KEY=... \
-  -e HINDSIGHT_URL=http://hindsight:8888 \
-  -e HINDSIGHT_API_KEY=... \
-  -e TEMPORAL_ADDRESS=temporal:7233 \
   -e OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-eu-west-2.grafana.net/otlp \
   -e OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic $(printf '%s' '<instance-id>:<token>' | base64)" \
   -e OTEL_SERVICE_NAME=cogmo \
   -e OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod \
-  -p 127.0.0.1:9090:9090 \
-  ghcr.io/iskhakovt/cogmo:<version>
 ```
 
 The credentials live in env vars here for brevity — in production put them in your secret manager and inject via `--env-file` or systemd `LoadCredential`, the same as `COGMO_MASTER_KEY`.

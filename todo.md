@@ -53,7 +53,6 @@
 - [ ] `p3` Close the late failure write of `checkTaskCredentials`: a timed-out attempt can fail a task its next attempt would pass. Give it a `scheduleToCloseTimeout` equal to its `startToCloseTimeout`, as `recordPrOpened` has, so no attempt follows one that times out.
 - [ ] `p3` Move `handOffToVerify`'s container removal into its own activity, so its write can be retried as the hand-on writes are (design/coding-delegation.md → Not in this slice).
 - [ ] `p3` Retry a throw out of `runPresubmit`: `recordingActivity` ends the run on one, though the verdict makes a repeat safe.
-- [ ] `p3` Heartbeat the coding auto-register's activity (`agent/coding/auto-register-skill.workflow.ts`): it runs for up to 10 minutes with no heartbeat, so a dead worker shows only at that limit and a cancel never reaches it. Wrap it in `heartbeating` with a `heartbeatTimeout`; check whether that changes the workflow's recorded commands (temporal.md → Versioning).
 - [ ] `p3` Order a fix pass's failure notice after a coding progress stream that outlived the first execute session: both render the failure, and the notice can come first.
 - [ ] `p3` Build every lease through one helper beside `leaseGeneration` (`agent/store/turn-iterations.ts`): `create-turn-activities.ts`, `attempt-keys.ts` and `stop-turn.ts` each write `10 × generation + attempt`.
 - [ ] `p2` Coding cutover: a task abandoned at `executing`, `verifying` or `pushed` keeps its worktree on disk, since cleaning it needs the salvage path (`teardownTaskWorktree`); the `executing` arm also removes no container or askpass directory, where `verifying` and `pushed` do (`agent/cutover/rearm-coding-tasks.ts`).
@@ -69,8 +68,8 @@
 - [ ] `p3` `send_document` with a non-ASCII `mediaType` fails: the object store rejects the upload's `Content-Type`. Refuse it as a tool rejection, or normalise it.
 - [ ] `p3` Bound `turn-retention`'s database reads and deletes against the activity's budget: a blocked statement runs to `startToCloseTimeout`, and the age path is not reached in that attempt.
 - [ ] `p3` Tell a web tab its turn is paused: `notifyConversation` skips the web adapter, so the tab's turn just stays running for the whole pause (design/turn-workflow.md → Failure modes).
-- [ ] `p3` Two unused pieces of the event and cron contracts: only a test workflow calls `cronTriggerId` (`temporal/flow/cron.workflow.ts`), and nothing sends or reads `prUrl` on `coding/task/pr-opened` (`temporal/events.ts`). Delete the helper or correct its comment; mark `prUrl` retired, since a released event field isn't removed.
-- [ ] `p3` Correct comments that describe code that is gone: `createCodingOrchestrator` and "the step recording it" in `temporal/events.ts`, `recover-conversation` and any other deleted id in the `cooldown_state` comment of `agent/store/schema/conversations.ts`, "step results" in `agent/repair.ts`.
+- [ ] `p3` Mark `prUrl` on `coding/task/pr-opened` (`temporal/events.ts`) retired: nothing sends or reads it, and a released event field isn't removed.
+- [ ] `p3` Correct two comments in `temporal/events.ts` that describe code that is gone: `createCodingOrchestrator` and "the step recording it".
 
 ### Coding delegation & sandbox
 
@@ -303,7 +302,6 @@ One PR per slice. S5 to S8 in order. The draft's slices (design/skills.md → Sk
 - [ ] `p3` design/skills.md → `ctx` contract, the `ctx.http.request` row: calls are audited to `skill_context_calls` by origin alone, not origin and path. (Waits for #1064, which edits that file.)
 - [ ] `p3` Settle a Direct delivery whose feed append was refused as `refused`. The adapter drops the refusal with a warning (`logUnwritten`, `transport/adapters/direct.ts`), so a revoke that commits between a delivery's session read and its append leaves it recorded `delivered`. `Adapter`'s `deliver` and `sendVoice` need an outcome for it (`transport/types.ts`).
 - [ ] `p2` Deliver the acknowledgement of a pipeline a Direct client's turn starts. Starting it moves the user's sessions to the pipeline's conversation and closes the one that asked, so the reply commits with no delivery owed to that client (`agent/pipeline/start-run.ts`, `agent/handle-message/turn-body.ts`). The reply stays readable at the status endpoint.
-- [ ] `p2` `cogmo skills run` can't run a container-tier skill, and its error says to set `SANDBOX_RUNTIME` even where it is set: the command gives the runner no `sandbox`, so that a run stays off its own client (`skills/runner.ts`). Give the command a way to run one, or have the error say that container-tier skills run through `serve`.
 - [ ] `p3` Record why a skills worker died as an enum, not a free string (`skills/worker-state.ts`). (deep review 2026-10-27, S7)
 - [ ] `p3` Let approve accept the lockfile it reviewed. Approve recompiles with `verifyFresh`, so a reviewed sha becomes unapprovable once a transitive dependency publishes a release. (deep review 2026-10-27, L12)
 - [ ] `p3` Close any active Telegram `channel_sessions` at a negative `platform_address` in prod. Before the private-chat gate (#725), the owner's message in a group opened a session at the group's id on a conversation marked private, and broadcast and receive-all delivery still reach it. Check once after deploy and close what it finds; delete this entry if it finds none.
@@ -331,7 +329,6 @@ One PR per slice. S5 to S8 in order. The draft's slices (design/skills.md → Sk
 - [ ] `p3` Provider-level extra request body: an `llm_providers.attrs.extraBody` default under each routing row's `model_providers.extra_body`, deep-merged so a provider-wide flag (Venice's `venice_parameters.include_venice_system_prompt`) and a model's thinking control (`venice_parameters.disable_thinking`) share one nested object. Today every field lives on the row ([design/providers.md](design/providers.md) → Extra request body); land this when a provider-wide field is wanted on more than one model, with `cogmo provider set --extra-body` and the same reserved-key check.
 - [ ] `p3` Read Venice's cache counts. `fromOpenAIUsage` (`src/llm/openai-compat.ts`) takes cache writes from `prompt_tokens_details.cache_write_tokens`, OpenRouter's name; Venice reports them as `cache_creation_input_tokens`, so a Venice row's writes go uncounted. Before giving a Venice provider `cacheDialect: openai` (Venice documents `prompt_cache_key` for every model), check on a live turn whether its Qwen models cache without explicit `cache_control` markers — their pricing lists a cache write above the input price, the explicit-cache shape — and whether `cached_tokens` comes back.
 - [ ] `p3` Stop the skills-remote wizard step importing `env` at load, which makes every `cogmo setup` require the Hindsight variables; inject what it reads. (deep review 2026-10-27, L13)
-- [ ] `p3` deploy.md → Observability: the two Grafana `docker run` examples leave out the object storage settings `serve` checks at boot, and the state mount. Show the telemetry variables as additions to the bootstrap command instead.
 
 ### Scheduling
 
@@ -445,7 +442,6 @@ One PR per slice. S5 to S8 in order. The draft's slices (design/skills.md → Sk
 
 - [ ] `p3` Sweep confidence markers: upgrade `[proposed]` on shipped, tested sections, and tag `[confirmed]` sections that describe pending rollout steps as pending. (deep review 2026-10-27, D10)
 - [ ] `p3` The Temporal move's design still reads as unfinished: `next-major` as a live branch in orchestration-temporal.md, sandbox.md, stage-workflow.md, turn-workflow.md and turn-batching.md, and the Cutover as `[proposed]` there and in data-model.md. Changing the heading changes its `#cutover-proposed` anchor, so update the links with it.
-- [ ] `p3` Add `direct_replies` to `transport/store/`'s row in store-pattern.md.
 
 ## Later
 
