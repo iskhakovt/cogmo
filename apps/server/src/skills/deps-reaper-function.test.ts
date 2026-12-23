@@ -7,18 +7,23 @@
 import { chmod, mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { asc } from "drizzle-orm";
 import { err } from "neverthrow";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../db/index.js";
 import type { SandboxClient } from "../sandbox/index.js";
+import { expectDefined } from "../test/assertions.js";
+import { createTestDatabase } from "../test/pglite.js";
 import {
   createSkillDepsReaperActivities,
   type SkillDepsReaperDeps,
   skillVenvsReaperFunction,
 } from "./deps-reaper-function.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
+import { DrizzleSkillEgressStore, type SkillEgressStore } from "./store/egress.js";
 import type { SkillStore } from "./store/index.js";
+import { skillEgress, skillRegisterSessions } from "./store/schema.js";
 
 vi.mock("../temporal/heartbeat.js", () => ({
   heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
@@ -51,6 +56,7 @@ describe("reapUnreachableSkillDeps", () => {
     const deps: SkillDepsReaperDeps = {
       runInTx,
       store,
+      egressStore: mock<SkillEgressStore>(),
       sandbox: undefined,
       image: "cogmo-skills:test",
       depsCacheVolumeName: "deps-vol-x",
@@ -69,6 +75,7 @@ describe("reapUnreachableSkillDeps", () => {
     const deps: SkillDepsReaperDeps = {
       runInTx,
       store,
+      egressStore: mock<SkillEgressStore>(),
       sandbox,
       image: "cogmo-skills:test",
       depsCacheVolumeName: undefined,
@@ -90,6 +97,7 @@ describe("reapUnreachableSkillDeps", () => {
     const deps: SkillDepsReaperDeps = {
       runInTx,
       store,
+      egressStore: mock<SkillEgressStore>(),
       sandbox,
       image: "cogmo-skills:test",
       depsCacheVolumeName: "deps-vol-x",
@@ -123,6 +131,7 @@ describe("reapUnreachableSkillDeps", () => {
       const deps: SkillDepsReaperDeps = {
         runInTx,
         store,
+        egressStore: mock<SkillEgressStore>(),
         sandbox: undefined,
         image: "cogmo-skills:test",
         depsCacheVolumeName: undefined,
@@ -154,6 +163,7 @@ describe("reapUnreachableSkillDeps", () => {
         const deps: SkillDepsReaperDeps = {
           runInTx,
           store,
+          egressStore: mock<SkillEgressStore>(),
           sandbox: undefined,
           image: "cogmo-skills:test",
           depsCacheVolumeName: undefined,
@@ -189,6 +199,7 @@ describe("reapUnreachableSkillDeps", () => {
       const deps: SkillDepsReaperDeps = {
         runInTx,
         store,
+        egressStore: mock<SkillEgressStore>(),
         sandbox: undefined,
         image: "cogmo-skills:test",
         depsCacheVolumeName: undefined,
@@ -206,5 +217,72 @@ describe("reapUnreachableSkillDeps", () => {
     } finally {
       await rm(wheelsRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe("purgeSkillEgressLog", () => {
+  it("deletes expired rows where neither a sandbox nor a wheel root is configured", async () => {
+    const egressStore = mock<SkillEgressStore>();
+    egressStore.deleteExpiredEgress.mockResolvedValue(3);
+
+    const result = await createSkillDepsReaperActivities({
+      runInTx,
+      store: mock<SkillStore>(),
+      egressStore,
+      sandbox: undefined,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      loadBundled: loadBundledPackages,
+    }).purgeSkillEgressLog();
+
+    expect(result).toEqual({ deleted: 3 });
+  });
+
+  it("repeats nothing on the retry after an attempt whose result was lost", async () => {
+    const { db, tx, close } = await createTestDatabase();
+    onTestFinished(close);
+    const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const [session] = await db
+      .insert(skillRegisterSessions)
+      .values({
+        skillName: "weather",
+        tipSha: "a".repeat(40),
+        phase: "done",
+        expiresAt: daysAgo(90),
+      })
+      .returning({ id: skillRegisterSessions.id });
+    const request = (path: string) => ({
+      registerSessionId: expectDefined(session, "session").id,
+      credentialClass: "verify_install" as const,
+      method: "GET",
+      origin: "https://api.test",
+      path,
+      requestBytes: 0,
+    });
+    const ended = { outcome: "forwarded" as const, status: 200, responseBytes: 1 };
+    await db.insert(skillEgress).values([
+      { ...request("/expired"), ...ended, createdAt: daysAgo(31) },
+      { ...request("/young"), ...ended, createdAt: daysAgo(1) },
+      { ...request("/pending"), outcome: "pending", createdAt: daysAgo(90) },
+    ]);
+    const { purgeSkillEgressLog } = createSkillDepsReaperActivities({
+      runInTx: tx,
+      store: mock<SkillStore>(),
+      egressStore: new DrizzleSkillEgressStore(),
+      sandbox: undefined,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      loadBundled: loadBundledPackages,
+    });
+
+    await purgeSkillEgressLog();
+    const retried = await purgeSkillEgressLog();
+
+    expect(retried).toEqual({ deleted: 0 });
+    const kept = await db
+      .select({ path: skillEgress.path })
+      .from(skillEgress)
+      .orderBy(asc(skillEgress.path));
+    expect(kept).toEqual([{ path: "/pending" }, { path: "/young" }]);
   });
 });
