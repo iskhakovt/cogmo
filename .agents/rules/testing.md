@@ -76,7 +76,7 @@ Each integration file gets its own state from `test/integration-setup-per-file.t
 | Seeded user | that seed; the owner `bootstrap()` resolves, and the id of its Hindsight bank | `fileDefaultUserId()` |
 | llmock | loads `suites/<file>/` (Cassettes above) | `fileLlmockUrl()` |
 | Skills bare repo | a fresh directory under `inject("skillsRoot")`, since every `bootstrap()` initializes and registers the repo there | `COGMO_SKILLS_PATH` |
-| Temporal task queue | `cogmo-test-<uuid>`, polled only by the file's own worker | `fileTemporal()` |
+| Temporal task queue | `cogmo-test-<uuid>` in place of the app's fixed name (`src/temporal/task-queue.ts`), polled only by the file's own worker | `fileTemporal()` |
 
 Temporal is one dev server (`temporal` in `dev/containers.ts`) with a namespace per worker slot (`slot-<n>`), which the per-file setup picks by `VITEST_POOL_ID`; `fileTemporal()` also returns its address and the slot's namespace. Every file shares one Hindsight (partitioned by bank, so by user), RustFS, the Docker daemon, and the MCP echo and Telegram mocks.
 

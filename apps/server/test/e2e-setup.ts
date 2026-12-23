@@ -4,6 +4,7 @@ import type { StartedTestContainer } from "testcontainers";
 import { GenericContainer, Network, Wait } from "testcontainers";
 import type { GlobalSetupContext } from "vitest/node";
 import * as c from "../dev/containers.js";
+import { TASK_QUEUE } from "../src/temporal/task-queue.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "../src/test/cassette-model.js";
 import { repoRoot } from "../src/test/repo-root.js";
 import { createMock, E2E_CASSETTE } from "./llmock-setup.js";
@@ -26,9 +27,8 @@ const BAKE_TIMEOUT_MS = 20 * 60_000;
 /** How long a timed-out bake gets to exit on SIGTERM before SIGKILL. */
 const BAKE_KILL_GRACE_MS = 10_000;
 
-/** The app container's Temporal namespace, which the dev server creates at start, and task queue. */
+/** The app container's Temporal namespace, which the dev server creates at start. */
 const TEMPORAL_NAMESPACE = "cogmo";
-const TEMPORAL_TASK_QUEUE = "cogmo-e2e";
 /** The app container's web port: `WEB_PORT`'s default, which the container keeps. */
 const WEB_PORT = 9090;
 
@@ -255,7 +255,6 @@ export async function setup({ provide }: GlobalSetupContext) {
       S3_BUCKET: "cogmo-files",
       TEMPORAL_ADDRESS: "temporal:7233",
       TEMPORAL_NAMESPACE,
-      TEMPORAL_TASK_QUEUE,
       DEBOUNCE_IDLE_SECONDS: "0",
       DEBOUNCE_MAXWAIT_SECONDS: "0",
       LOG_LEVEL: "info",
@@ -283,7 +282,7 @@ export async function setup({ provide }: GlobalSetupContext) {
   provide("e2eTemporal", {
     address: `${tmp.getHost()}:${tmp.getMappedPort(7233)}`,
     namespace: TEMPORAL_NAMESPACE,
-    taskQueue: TEMPORAL_TASK_QUEUE,
+    taskQueue: TASK_QUEUE,
   });
   // Exposed so tests can `docker exec` into the app container. There's no
   // way to pass the testcontainers handle itself through `provide` (not

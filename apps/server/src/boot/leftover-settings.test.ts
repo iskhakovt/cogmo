@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.js";
-import { warnLeftoverInngestSettings } from "./leftover-inngest-settings.js";
+import { warnLeftoverSettings } from "./leftover-settings.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("warnLeftoverInngestSettings", () => {
+describe("warnLeftoverSettings", () => {
   it("names every INNGEST_* variable still set in one warning, never a value", () => {
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
 
-    warnLeftoverInngestSettings({
+    warnLeftoverSettings({
       INNGEST_SIGNING_KEY_FILE: "/run/secrets/PLANTED",
       INNGEST_BASE_URL: "http://PLANTED:8288",
       INNGEST_ENV: "PLANTED",
@@ -26,10 +26,20 @@ describe("warnLeftoverInngestSettings", () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain("PLANTED");
   });
 
+  it("names TEMPORAL_TASK_QUEUE when it is set, never its value", () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+
+    warnLeftoverSettings({ TEMPORAL_TASK_QUEUE: "PLANTED" });
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("TEMPORAL_TASK_QUEUE is ignored"));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("PLANTED");
+  });
+
   it("logs nothing when none is set", () => {
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
 
-    warnLeftoverInngestSettings({ TEMPORAL_ADDRESS: "temporal:7233" });
+    warnLeftoverSettings({ TEMPORAL_ADDRESS: "temporal:7233", TEMPORAL_TASK_QUEUE: "" });
 
     expect(warn).not.toHaveBeenCalled();
   });

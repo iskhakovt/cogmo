@@ -30,6 +30,7 @@ import { createDispatcher, type Dispatcher, FLOW_CAPS } from "../temporal/flow/d
 import { reconcileSchedules } from "../temporal/flow/schedules.js";
 import { readNamespaceContents } from "../temporal/namespace-contents.js";
 import { createPublisher } from "../temporal/publisher.js";
+import { TASK_QUEUE } from "../temporal/task-queue.js";
 import {
   describeTemporalTlsError,
   type TemporalTlsEnv,
@@ -126,7 +127,7 @@ export function createOrchestration(
   const registry = createRegistry(functions);
   const dispatcher = createDispatcher({
     client: temporal.client.workflow,
-    taskQueue: env.TEMPORAL_TASK_QUEUE,
+    taskQueue: TASK_QUEUE,
     registry,
     caps: FLOW_CAPS,
   });
@@ -235,17 +236,16 @@ export async function startTemporalWorker(
   shutdownGraceMs: number,
 ): Promise<RunningWorker> {
   const { temporal, registry, dispatcher, publisher } = orchestration;
-  const taskQueue = env.TEMPORAL_TASK_QUEUE;
   const schedules = await reconcileSchedules({
     schedules: temporal.client.schedule,
-    taskQueue,
+    taskQueue: TASK_QUEUE,
     registry,
   });
   logger.info(schedules, "temporal schedules reconciled");
   const worker = await createTemporalWorker({
     connection: temporal.connection,
     namespace: temporal.namespace,
-    taskQueue,
+    taskQueue: TASK_QUEUE,
     dispatcher,
     publisher,
     activities,
@@ -256,7 +256,7 @@ export async function startTemporalWorker(
     attemptKeys: turnAttemptKeys,
   });
   const stopped = worker.run();
-  logger.info({ namespace: temporal.namespace, taskQueue }, "temporal worker running");
+  logger.info({ namespace: temporal.namespace, taskQueue: TASK_QUEUE }, "temporal worker running");
   return {
     stopped,
     async stop() {
