@@ -233,6 +233,28 @@ describe("notifyPaused", () => {
     );
   });
 
+  it("follows the chat of a message deferred to the paused turn too", async () => {
+    const { conversationId } = await seedConversation(tx);
+    const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
+    const deferred = crypto.randomUUID();
+    await pause(conversationId, turnId, 1);
+    await tx(async (trx) => {
+      const locked = expectDefined(
+        await store.lockConversationForTurn(trx, conversationId),
+        "lock",
+      );
+      await store.deferToTurn(trx, locked, turnId, [deferred]);
+    });
+    const d = deps();
+
+    await notifyPaused(d, { conversationId, turnId, generation: 1 });
+
+    expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      { conversationId, inboundIds: [...(await inboundIdsOf(turnId)), deferred] },
+      PAUSED_NOTICE,
+    );
+  });
+
   it("sends nothing once the turn has resumed", async () => {
     const { conversationId } = await seedConversation(tx);
     const turnId = await admitScheduledTurn(db, tx, conversationId, "question");

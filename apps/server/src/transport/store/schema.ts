@@ -157,7 +157,7 @@ export const channelSessions = pgTable(
   },
   (t) => [
     // One active session per address; key of the keyed insert behind
-    // `swapSession`. See design/transport/sessions.md → Lifecycle.
+    // every open. See design/transport/sessions.md → Lifecycle.
     uniqueIndex("uq_sessions_active_address")
       .on(t.channelId, t.platformAddress)
       .where(ACTIVE_SESSION),
@@ -405,8 +405,8 @@ export type ReplyDeliveryStatus = (typeof replyDeliveryStatus.enumValues)[number
 
 /**
  * `reply_deliveries.reason`, set exactly in `skipped` and `failed`. `skipped`
- * has `refused` (no session, adapter or capability, a session that is not
- * active, no TTS provider, a reply over the voice cap) or `no_text` (nothing
+ * has `refused` (no session, adapter or capability, a chat its user has left,
+ * no TTS provider, a reply over the voice cap) or `no_text` (nothing
  * to send); `failed` has `out_of_attempts`.
  */
 export const replyDeliveryReason = pgEnum("reply_delivery_reason", [

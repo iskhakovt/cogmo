@@ -18,7 +18,7 @@ export interface LoadedSystemPrompt {
   configDigest: string;
   /** The conversation's current epoch, or null before its first. */
   snapshot: EpochSnapshot | null;
-  /** The channel types of the conversation's active sessions: the turn context's delivery channels. */
+  /** The channel types the reply can reach, a moved chat's included: the turn context's delivery channels. */
   channelTypes: string[];
   /** The blocks the turn sees that changed since `snapshot` read core memory; none without one. */
   coreMemoryChanges: CoreMemoryChange[];
@@ -30,13 +30,18 @@ export interface LoadedSystemPrompt {
  * it, in one read.
  */
 export async function loadSystemPrompt(
-  deps: SystemPromptDeps & { transportStore: Pick<TransportStore, "getActiveChannelTypes"> },
+  deps: SystemPromptDeps & { transportStore: Pick<TransportStore, "getReplyChannelTypes"> },
   args: RenderSystemPromptArgs & { conversationId: string },
+  /** The inbounds the turn answers, whose chats its reply goes to; none for a broadcast. */
+  inboundIds: ReadonlyArray<string>,
 ): Promise<LoadedSystemPrompt> {
   return deps.runInTx(async (tx) => {
     const { rendered, configDigest, coreMemory } = await renderSystemPrompt(tx, deps, args);
     const channelTypes = [
-      ...(await deps.transportStore.getActiveChannelTypes(tx, args.conversationId)),
+      ...(await deps.transportStore.getReplyChannelTypes(tx, {
+        conversationId: args.conversationId,
+        inboundIds,
+      })),
     ];
     const latest = await deps.agentStore.getLatestSystemPromptSnapshot(tx, args.conversationId);
     if (latest === undefined) {

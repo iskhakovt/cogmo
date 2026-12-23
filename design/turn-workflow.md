@@ -706,7 +706,7 @@ The major's tool table carries `retry` where the last release's carried `durable
 | `persistTurn` committed, result lost | `completed` | The retry returns the reply id |
 | The workflow terminated after `persistTurn` | Deliveries `owed` | The reconciler, after 15 minutes; a send of the closed workflow still running is a duplicate, the at-least-once residual |
 | A system move takes the chat elsewhere while its turn runs | Unchanged | Streams, deliveries and the turn's notices follow the chat under the asking session's id ([sessions.md → Replies follow a move](transport/sessions.md#replies-follow-a-move-confirmed)) |
-| The user leaves the chat while its turn runs | Unchanged | Later pushes skip it and its owed row settles `skipped` (`refused`) |
+| The user leaves the chat while its turn runs | Unchanged | The iteration streaming to it runs to its end; later ones skip it, and its owed row settles `skipped` (`refused`) |
 | `deliverToSession` sent, then died | `owed` | Residual: the session gets the reply twice |
 | A delivery out of attempts | `failed` (`out_of_attempts`) | The transcript holds the reply |
 | Two wakes at once | One turn | The second Defers, and the first turn's exit wakes its rows |

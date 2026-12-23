@@ -138,6 +138,7 @@ export async function freezeTurnInputs(
   const loadedSystemPrompt = await loadSystemPrompt(
     { ...systemPromptDeps, transportStore: deps.transportStore },
     systemPromptArgs,
+    args.routing.kind === "reply" ? args.routing.inboundIds : [],
   );
 
   return {

@@ -152,7 +152,7 @@ Control commands (`/new`, `/resume`, `/sessions`, `/name`, `/profile`, `/model`,
 
 ### Outbound
 
-A turn streams to an adapter that implements `StreamingAdapter`, then sends each target session what its stream didn't cover: the `deliverToSession` activity calls `DeliveryRouter.sendToSession`, which renders the part and calls `adapter.deliver()` (or `sendVoice()`) with the session's `platformAddress` ([streaming.md](streaming.md)). The adapter implements the platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, etc.). A closed session is refused before the adapter is called, and its delivery row is settled as skipped.
+A turn streams to an adapter that implements `StreamingAdapter`, then sends each target session what its stream didn't cover: the `deliverToSession` activity calls `DeliveryRouter.sendToSession`, which renders the part and calls `adapter.deliver()` (or `sendVoice()`) with the session's `platformAddress` ([streaming.md](streaming.md)). The adapter implements the platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, etc.). A session whose chat the user has left is refused before the adapter is called, and its delivery row is settled as skipped.
 
 ## Adapter Flows
 

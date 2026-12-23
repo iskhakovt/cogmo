@@ -344,6 +344,15 @@ export interface TransportStore
   getActiveChannelTypes(tx: Transaction, conversationId: string): Promise<ReadonlyArray<string>>;
 
   /**
+   * {@link getActiveChannelTypes}, with the channels of the chats that sent
+   * these inbound rows and still get the reply (`getSourceSessions`).
+   */
+  getReplyChannelTypes(
+    tx: Transaction,
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
+  ): Promise<ReadonlyArray<string>>;
+
+  /**
    * Smallest `voice_max_reply_chars` across the conversation's active channels
    * and the channel of `sessionId`, the session the clip goes to, whose chat
    * may have been moved off the conversation; null when neither exists. The
@@ -1114,14 +1123,28 @@ export class DrizzleTransportStore implements TransportStore {
     tx: Transaction,
     conversationId: string,
   ): Promise<ReadonlyArray<string>> {
+    return this.getReplyChannelTypes(tx, { conversationId, inboundIds: [] });
+  }
+
+  async getReplyChannelTypes(
+    tx: Transaction,
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
+  ): Promise<ReadonlyArray<string>> {
+    const sources = await this.getSourceSessions(tx, params);
     const rows = await tx
       .selectDistinct({ type: channels.type })
       .from(channelSessions)
       .innerJoin(channels, eq(channelSessions.channelId, channels.id))
       .where(
-        and(
-          eq(channelSessions.conversationId, conversationId),
-          eq(channelSessions.status, "active"),
+        or(
+          and(
+            eq(channelSessions.conversationId, params.conversationId),
+            eq(channelSessions.status, "active"),
+          ),
+          inArray(
+            channelSessions.id,
+            sources.map(({ id }) => id),
+          ),
         ),
       )
       .orderBy(asc(channels.type));
@@ -1554,7 +1577,7 @@ export class DrizzleTransportStore implements TransportStore {
     //
     // The notExists clause excludes addresses currently bound to an
     // active session on a different profile for the same user. Without
-    // it, rotation would `swapSession` over the user's in-flight
+    // it, rotation would move a session over the user's in-flight
     // conversation on another profile, silently hijacking their context
     // to the scheduled fire's profile. Self-joining the same tables
     // requires aliases (`other_cs`, `other_conv`).

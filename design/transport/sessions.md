@@ -48,7 +48,7 @@ One filter decides it for every read, so no two of a turn's sends can disagree:
 
 | Read | Used by |
 |-|-|
-| `getSourceSessions` | the targets of each iteration, append and final reply, and of a turn's notices |
+| `getSourceSessions` | the targets of each iteration, append and final reply, and of a turn's notices; with `getReplyChannelTypes`, the channels the turn context names |
 | `getReplySession` | each `sendToSession`: a first send, a retry and the reconciler's. `DeliveryRouterDeps` offers the router no other read of one session |
 | `findLeftChats` | a pipeline's start, to leave alone the chats the user has left ([pipelines.md](../pipelines.md#starting-a-run-and-running-a-stage-confirmed)) |
 
@@ -212,7 +212,7 @@ Session lifecycle is adapter-specific: Telegram creates a long-lived session on 
 
 One call, `createConversation(address, handle, { supersede: true })`: in a single transaction, open the new conversation and swap the chat's active session for one pointing at it.
 
-Closing the old session stops pending responses from the old conversation from being delivered. `sendToSession` reads the session before it sends and refuses a closed one, so the delivery is skipped. This handles the "response arrives after `/new`" edge case without cancelling orchestrator runs.
+Closing the old session stops pending responses from the old conversation from being delivered. `sendToSession` reads the session before it sends and refuses one whose chat the user has left ([Replies follow a move](#replies-follow-a-move-confirmed)), so the delivery is skipped. This handles the "response arrives after `/new`" edge case without cancelling orchestrator runs.
 
 ### `/end` Command
 

@@ -716,6 +716,7 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     getNewestInboundId: vi.fn().mockResolvedValue(null),
     getActiveSessionsForConversation: vi.fn().mockResolvedValue([]),
     getActiveChannelTypes: vi.fn().mockResolvedValue([]),
+    getReplyChannelTypes: vi.fn().mockResolvedValue([]),
     getVoiceMaxReplyChars: vi.fn().mockResolvedValue(null),
     getSourceSessions: vi.fn().mockResolvedValue([]),
     findLeftChats: vi.fn().mockResolvedValue([]),

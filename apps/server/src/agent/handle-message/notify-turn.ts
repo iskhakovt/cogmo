@@ -94,7 +94,7 @@ export async function notifyPaused(deps: NotifyTurnDeps, args: NotifyPausedArgs)
     return;
   }
   await deps.deliveryRouter.notifyTurn(
-    { conversationId, inboundIds: paused.inboundIds },
+    { conversationId, inboundIds: [...paused.inboundIds, ...paused.deferredIds] },
     TURN_PAUSED_NOTICE,
   );
 }

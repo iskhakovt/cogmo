@@ -922,6 +922,62 @@ describe("DrizzleTransportStore", () => {
     });
   });
 
+  describe("a chat a system move took off the conversation", () => {
+    async function movedChat(moved: { receive: "none" | "routed" | "all" }) {
+      const { conversationId, userId, profileId } = await seedConversation();
+      const channelId = await seedChannel("telegram");
+      const at = [channelId, "chat"] as const;
+      const { session } = await tx((trx) =>
+        store.swapSession(trx, ...at, { conversationId, receive: moved.receive }),
+      );
+      const { id: inboundId } = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "user",
+          channelSessionId: session.id,
+          conversationId,
+          content: "question",
+          platformTs: new Date(),
+        }),
+      );
+      const onto = await tx((trx) =>
+        agentStore.createConversation(trx, { userId, profileId, isPrivate: true }),
+      );
+      await tx((trx) =>
+        store.moveSession(trx, ...at, { conversationId: onto.id, receive: "routed" }),
+      );
+      return {
+        channelId,
+        sessionId: session.id,
+        turn: { conversationId, inboundIds: [inboundId] },
+      };
+    }
+
+    it("counts among the reply's channel types, and not the conversation's", async () => {
+      const { turn } = await movedChat({ receive: "routed" });
+      expect(await tx((trx) => store.getReplyChannelTypes(trx, turn))).toEqual(["telegram"]);
+      expect(await tx((trx) => store.getActiveChannelTypes(trx, turn.conversationId))).toEqual([]);
+    });
+
+    it("gets no reply when it was muted", async () => {
+      const { sessionId, turn } = await movedChat({ receive: "none" });
+      expect(await tx((trx) => store.getSourceSessions(trx, turn))).toEqual([]);
+      expect(await tx((trx) => store.getReplySession(trx, sessionId))).toBeUndefined();
+    });
+
+    it("counts as left once its session closes, unless it is a Web UI tab", async () => {
+      const chat = await movedChat({ receive: "routed" });
+      await tx((trx) => store.closeActiveSession(trx, chat.channelId, "chat"));
+      expect(await tx((trx) => store.findLeftChats(trx, chat.turn))).toEqual([
+        { channelId: chat.channelId, platformAddress: "chat" },
+      ]);
+
+      await truncateAll(db);
+      const tab = await movedChat({ receive: "all" });
+      await tx((trx) => store.closeActiveSession(trx, tab.channelId, "chat"));
+      expect(await tx((trx) => store.findLeftChats(trx, tab.turn))).toEqual([]);
+    });
+  });
+
   describe("getActiveChannelTypes", () => {
     it("lists each active session's channel type once, in name order", async () => {
       const { conversationId } = await seedConversation();
