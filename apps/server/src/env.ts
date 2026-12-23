@@ -243,8 +243,6 @@ export const env = createEnv({
      * fan-out.
      */
     TEMPORAL_NAMESPACE: z.string().min(1).default("cogmo"),
-    /** The task queue the in-process worker polls and every workflow starts on. */
-    TEMPORAL_TASK_QUEUE: z.string().min(1).default("cogmo"),
     /**
      * TLS and mutual TLS to the frontend (src/temporal/tls.ts). Unset, the
      * connection is plaintext; the TLS files need `TEMPORAL_TLS=true`.

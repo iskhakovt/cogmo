@@ -273,4 +273,33 @@ describe("startTemporalWorker", () => {
       expect.objectContaining({ attemptKeys: turnAttemptKeys }),
     );
   });
+
+  it("polls and schedules on the fixed task queue, whatever TEMPORAL_TASK_QUEUE says", async () => {
+    vi.stubEnv("TEMPORAL_TASK_QUEUE", "elsewhere");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.mocked(reconcileSchedules).mockResolvedValue({ created: [], updated: [], deleted: [] });
+    const worker = mock<TemporalWorker>();
+    worker.run.mockResolvedValue(undefined);
+    vi.mocked(createTemporalWorker).mockResolvedValue(worker);
+    // The environment is parsed on import.
+    vi.resetModules();
+    const fresh = await import("./temporal.js");
+
+    await fresh.startTemporalWorker(
+      {
+        temporal: Object.assign(temporalConnection(), { namespaceId: "namespace-1" }),
+        registry: createRegistry([]),
+        dispatcher: mock<Dispatcher>(),
+        publisher: mock<EventPublisher>(),
+      },
+      [],
+      1000,
+    );
+
+    const onTheQueue = expect.objectContaining({ taskQueue: "cogmo" });
+    expect(createTemporalWorker).toHaveBeenCalledWith(onTheQueue);
+    expect(reconcileSchedules).toHaveBeenCalledWith(onTheQueue);
+  });
 });

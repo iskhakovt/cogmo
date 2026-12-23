@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { withDatabase } from "../../../test/integration-database.js";
 import { bootstrapCore } from "../../boot/core.js";
 import { temporalFunctions } from "../../boot/runtime.js";
@@ -45,6 +45,10 @@ import { connectNamespace, createNamespace } from "../../test/temporal-namespace
 import { channelSessions, channels } from "../../transport/store/schema.js";
 import type { Stage } from "../pipeline/types.js";
 import { addProvider } from "../provider/add-provider.js";
+
+// `serve` runs in a process of its own here, so this one publishes on the same
+// fixed queue; the namespaces are the file's own.
+vi.unmock("../../temporal/task-queue.js");
 
 const { conversations, messages, modelProviders, orchestrationCutovers, pipelineRuns } = schema;
 const { profiles, scheduledTaskFires, turns } = schema;
