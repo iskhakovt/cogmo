@@ -199,7 +199,7 @@ How the codecs are patched and confined: [transport/attachments.md](transport/at
 
 ## Deployment `[confirmed]`
 
-Each release is one Docker image: the Node.js process and the built web UI. It needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
+A deployment runs one Docker image, `cogmo`: the Node.js process and the built web UI. Each release publishes it with the two images its sandbox starts, `cogmo-devbase` for coding tasks and `cogmo-skills` for container-tier skills, at the same version. Each is a manifest list for `linux/amd64` and `linux/arm64`, so an ARM host runs all three natively. How they are built, tested and tagged: [ci.md → Publishing](ci.md#publishing-confirmed). The deployment needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
 
 ### Rolling back the epoch reason
 

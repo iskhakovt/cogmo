@@ -406,9 +406,9 @@ export function isLockfileContentRefusal(message: string): boolean {
 }
 
 /**
- * Prints the image's `py<major>.<minor>` tag, which names skill venvs. The
- * populate script and the reaper's both run it, so the two always agree on
- * which venvs are live. `-I` keeps the cwd off `sys.path` and ignores
+ * Prints the image's ABI tag, which names skill venvs: `py<major>.<minor>`,
+ * with the machine appended off x86_64. The populate script and the reaper's
+ * both run it, so the two always agree on which venvs are live. `-I` keeps the cwd off `sys.path` and ignores
  * `PYTHON*` variables, so `-m` runs the image's module whichever directory
  * the script runs in; without it, a `cogmo_skills_runtime` in the cwd would
  * run instead.
@@ -442,8 +442,8 @@ export const PYTHON_ABI_TAG_COMMAND = `${RUNTIME_PYTHON} -I -m cogmo_skills_runt
 const POPULATE_SCRIPT = `set -eu
 HASH="$1"
 SESSIONID="$2"
-# The runtime's Python ABI tag, so the venv path varies with the
-# image's Python version. An image bump from python:3.14 to
+# The runtime's ABI tag, so the venv path varies with the image's
+# Python version and architecture. An image bump from python:3.14 to
 # python:3.15 produces a different PY_ABI -> different VENV path ->
 # fresh populate; the stale 3.14 dir orphans and the reaper cleans
 # it up on its next tick. The supervisor builds the same path from
@@ -531,12 +531,12 @@ export async function isVenvReady(session: SandboxSession, lockfileHash: string)
 
 /**
  * Ensure a per-lockfile-hash virtualenv exists at
- * `/skill-venvs/<hash>-py<major>.<minor>/` on the shared deps-cache
+ * `/skill-venvs/<hash>-<ABI tag>/` on the shared deps-cache
  * volume. Idempotent -- the second call (or any concurrent call
  * ordered after a successful one) no-ops via the `.ready` marker.
  *
- * The path includes the runtime's Python ABI so an image bump that
- * changes Python minor populates a fresh venv (and orphans the old
+ * The path includes the runtime's ABI tag so an image on another Python
+ * minor or architecture populates a fresh venv (and orphans the old
  * one for the reaper). The host doesn't need to know the image's
  * ABI: the populate script reads it from `PYTHON_ABI_TAG_COMMAND`,
  * which prints the `python_abi_tag()` the supervisor builds the same
