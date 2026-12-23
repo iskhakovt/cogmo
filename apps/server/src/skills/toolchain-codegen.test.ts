@@ -254,6 +254,7 @@ describe("renderToolchainClaudeMd", () => {
     expect(rendered).toContain(
       'Pass `ctx.run()["key"]` as the `Idempotency-Key` header of a write request, which `ctx.http` does not add itself',
     );
+    expect(rendered).toContain("appends to the key a fixed suffix of each one's own");
     expect(rendered).toContain(
       "Cogmo owns `pyproject.toml`, `uv.lock`, `CLAUDE.md`, `.gitignore` and `.cogmo/`",
     );

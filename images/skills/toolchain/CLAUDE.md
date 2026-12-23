@@ -38,7 +38,7 @@ async def run(inputs: Input, ctx: Ctx) -> Output: ...
 
 - `Input` and `Output` are the skill's contract: register derives the tool's schemas from them.
 - Raise `SkillError(kind, message)` for an expected failure, with `retryable=True` when a later attempt may succeed (an outage, a rate limit). Never catch an exception to return success: any other exception is a defect.
-- Reach the outside only through `ctx`. Pass `ctx.run()["key"]` as the `Idempotency-Key` header of a write request, which `ctx.http` does not add itself: a destination that honours it acts once however often the call is retried.
+- Reach the outside only through `ctx`. Pass `ctx.run()["key"]` as the `Idempotency-Key` header of a write request, which `ctx.http` does not add itself: a destination that honours it acts once however often the call is retried. A skill that makes several writes appends to the key a fixed suffix of each one's own.
 
 Register refuses a `skill.py` that breaks any of these:
 
