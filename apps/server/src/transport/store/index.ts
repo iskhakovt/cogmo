@@ -14,7 +14,11 @@ import { aliases, conversations, messages } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
-import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
+import {
+  type DirectClientStore,
+  DrizzleDirectClientStore,
+  notAtRevokedClient,
+} from "./direct-clients.js";
 import { type DirectReplyStore, DrizzleDirectReplyStore } from "./direct-replies.js";
 import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
 import { DrizzleReplyDeliveryStore, type ReplyDeliveryStore } from "./reply-deliveries.js";
@@ -312,7 +316,7 @@ export interface TransportStore
   /** Get a session by ID. */
   getSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
-  /** Find all active sessions for a conversation (for lifecycle management). */
+  /** A conversation's active sessions, a revoked Direct client's left out. */
   getActiveSessionsForConversation(
     tx: Transaction,
     conversationId: string,
@@ -418,7 +422,8 @@ export interface TransportStore
    * `(channelId, platformAddress)` with the newest row's `receive` mode.
    * Closed sessions are included — a `/end`-ed Telegram chat is still
    * reachable, the rotation just opens a fresh session against the same
-   * `(channelId, platformAddress)`.
+   * `(channelId, platformAddress)`. A revoked Direct client's addresses are
+   * not: nobody can read what is sent there.
    */
   findReachableChannelsForUserProfile(
     tx: Transaction,
@@ -616,6 +621,9 @@ export class DrizzleTransportStore implements TransportStore {
     this.#directClients,
   );
   readonly revokeDirectClient = this.#directClients.revokeDirectClient.bind(this.#directClients);
+  readonly closeDirectClientSessions = this.#directClients.closeDirectClientSessions.bind(
+    this.#directClients,
+  );
   readonly listDirectClients = this.#directClients.listDirectClients.bind(this.#directClients);
   readonly lockActiveDirectClient = this.#directClients.lockActiveDirectClient.bind(
     this.#directClients,
@@ -1018,6 +1026,7 @@ export class DrizzleTransportStore implements TransportStore {
         and(
           eq(channelSessions.conversationId, conversationId),
           eq(channelSessions.status, "active"),
+          notAtRevokedClient(tx),
         ),
       );
   }
@@ -1466,6 +1475,7 @@ export class DrizzleTransportStore implements TransportStore {
                 ),
               ),
           ),
+          notAtRevokedClient(tx),
         ),
       )
       .orderBy(

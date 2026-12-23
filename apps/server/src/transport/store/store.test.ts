@@ -1268,6 +1268,53 @@ describe("DrizzleTransportStore", () => {
       expect(result[0]?.channelId).toBe(channelId);
     });
 
+    it("leaves out a revoked Direct client's addresses and keeps an active one's", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const channelId = await seedChannel();
+      const addClient = async (name: string) =>
+        expectOk(
+          await tx((trx) => store.insertDirectClient(trx, { name, tokenHash: `hash-${name}` })),
+        ).id;
+      const revoked = await addClient("console");
+      const active = await addClient("laptop");
+      const sessionId = await seedSession(channelId, conversationId, `${revoked}/closed`);
+      await tx((trx) => store.closeSession(trx, sessionId));
+      await seedSession(channelId, conversationId, `${revoked}/main`);
+      await seedSession(channelId, conversationId, `${active}/main`);
+      expectOk(
+        await tx((trx) => store.revokeDirectClient(trx, { name: "console", now: new Date() })),
+      );
+
+      const result = await tx((trx) =>
+        store.findReachableChannelsForUserProfile(trx, userId, profileId),
+      );
+      expect(result.map((ch) => ch.platformAddress)).toEqual([`${active}/main`]);
+
+      // The rows are active still: nothing closed them.
+      const sessions = await tx((trx) =>
+        store.getActiveSessionsForConversation(trx, conversationId),
+      );
+      expect(sessions.map((session) => session.platformAddress)).toEqual([`${active}/main`]);
+    });
+
+    it("keeps another channel's address that reads like a revoked client's", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const { id: client } = expectOk(
+        await tx((trx) => store.insertDirectClient(trx, { name: "console", tokenHash: "hash" })),
+      );
+      await seedSession(await seedChannel("web"), conversationId, `${client}/main`);
+      expectOk(
+        await tx((trx) => store.revokeDirectClient(trx, { name: "console", now: new Date() })),
+      );
+
+      const [channels, sessions] = await tx(async (trx) => [
+        await store.findReachableChannelsForUserProfile(trx, userId, profileId),
+        await store.getActiveSessionsForConversation(trx, conversationId),
+      ]);
+      expect(channels).toHaveLength(1);
+      expect(sessions).toHaveLength(1);
+    });
+
     it("dedups on (channelId, platformAddress) — newest session's receive mode wins", async () => {
       // A rotation on the same chat closes the old row and opens a fresh one
       // with the same (channelId, platformAddress). The query must collapse

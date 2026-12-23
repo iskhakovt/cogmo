@@ -32,7 +32,7 @@ Each open is a use case under `src/transport/sessions/`, composed inside the cal
 | supersede | active → closed, ∅ → active | none: whatever is active on the address goes | conversation insert, then `swapSession`; the closed id is logged — a reply in flight to it will be skipped at delivery, and that line is the record | `supersede-session.ts`, behind `createConversation(…, { supersede: true })` (`/new`) and a hold resolved fresh |
 | resume | active → closed, ∅ → active | the target conversation exists, is the caller's and is private | `swapSession` onto it; the closed id is logged | `resume-session.ts`, behind `resumeConversation` (`/resume`, the Web UI stream open) and a hold resolved as resume |
 | rotate | active → closed, ∅ → active, on every reachable channel of a user+profile | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `swapSession` per channel, keeping each channel's `receive`; each closed id is logged | `rotate-sessions.ts`, behind `admitScheduledFire` and the pipeline run start |
-| close | active → closed | by id: `status = 'active'`, a conditional `UPDATE … WHERE id = $1 AND status = 'active'` whose empty RETURNING is `stale` (with the status the row holds) or `not_found`; by address: the address's active row, `none` when there is none | one conditional UPDATE each: `closeSession` / `closeActiveSession` on the store, no use case | by id: `Transport.closeSession` (Web UI stream disconnect) and the lazy rotation in `resolve-session.ts`; by address: `Transport.closeActiveSession` (`/end`, direct `/new`), with no lookup to go stale against |
+| close | active → closed | by id: `status = 'active'`, a conditional `UPDATE … WHERE id = $1 AND status = 'active'` whose empty RETURNING is `stale` (with the status the row holds) or `not_found`; by address: the address's active row, `none` when there is none; by Direct client: every active row at `<clientId>/…` on a `direct` channel, in the transaction that revokes the client | one conditional UPDATE each: `closeSession` / `closeActiveSession` / `closeDirectClientSessions` on the store, no use case; the last first locks its rows in a rotation's order | by id: `Transport.closeSession` (Web UI stream disconnect) and the lazy rotation in `resolve-session.ts`; by address: `Transport.closeActiveSession` (`/end`, direct `/new`), with no lookup to go stale against; by Direct client: `direct/revoke-client.ts` |
 
 Transitions not in the table are illegal; nothing reopens a closed row. A `swapSession` whose insert lands on an existing row is an invariant violation — the close in the same transaction freed the address — and throws.
 
@@ -74,7 +74,7 @@ Every open goes through `swapSession`, which closes whatever is active on the ad
 1. **Supersede** — `/new`, a boundary hold resolved as fresh, a scheduled fire into an idle conversation (which rotates every reachable channel for the user+profile; see [scheduling.md](../scheduling.md) → *Synthetic conversation turn*) and a pipeline run's start.
 2. **Resume** — `/resume`, the Web UI's stream open, a boundary hold resolved as resume.
 3. **Lazy rotation on stale inbound** — `resolveSession` closes a session quiet past the idle window ([What is a Session](#what-is-a-session)) and returns null; the next inbound starts a fresh conversation (or, when the prior was substantial, fires the [boundary hold](#boundary-hold-resume--start-fresh-prompt-confirmed) instead).
-4. **Explicit close** — by address, in one statement: `/end`, Direct's `DELETE` session route; by id: the Web UI's stream disconnect.
+4. **Explicit close** — by address, in one statement: `/end`, Direct's `DELETE` session route; by id: the Web UI's stream disconnect; by Direct client: `cogmo direct-client revoke`.
 
 The idle timer does **not** close sessions. Its only job is emitting `conversation/idle` for the Observer; reachability is unrelated to whether the user is mid-conversation.
 
@@ -206,7 +206,7 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 
 ## Reachability Lookups
 
-`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can `swapSession` onto a fresh conversation.
+`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can `swapSession` onto a fresh conversation. A revoked Direct client's addresses are left out, as its sessions are from `getActiveSessionsForConversation` ([direct-ingress.md](direct-ingress.md#replies)).
 
 This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire` when it rotates onto a fresh conversation.
 
