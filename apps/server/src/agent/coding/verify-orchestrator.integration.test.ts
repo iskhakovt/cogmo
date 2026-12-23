@@ -68,10 +68,12 @@ import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import { NULL_EXECUTE_STREAM, NULL_PLAN_STREAM } from "./progress-stream.js";
 import type { PublishTreeDeps } from "./publish-tree.js";
 import { DrizzleCodingStore } from "./store/index.js";
+import { codingTasks } from "./store/schema.js";
 import { type CodingTaskActivityDeps, createCodingTaskActivities } from "./task-activities.js";
 import { codingTaskFunctions } from "./task-functions.js";
 import { TASK_WATCH_INTERVAL_MS } from "./task-watch.js";
 import type { TeardownDeps } from "./teardown.js";
+import { PRESUBMIT_FIX_PASSES } from "./types.js";
 
 const execFileP = promisify(execFile);
 
@@ -362,7 +364,7 @@ async function seedTask(verifyCommand: string): Promise<{ taskId: string; branch
       backend: "claude",
     });
   });
-  const branch = `cogmo/${task.id.slice(0, 8)}`;
+  const branch = `cogmo/${task.id}`;
   await execFileP("git", ["-C", worktreePath, "checkout", "-q", "-b", branch]);
   const { stdout: head } = await execFileP("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
   await parkCodingTaskAt(runInTx, store, task.id, "planning");
@@ -379,9 +381,9 @@ async function seedTask(verifyCommand: string): Promise<{ taskId: string; branch
   return { taskId: task.id, branch };
 }
 
-/** Emit the task's `cli-done`, and the verify run's workflow id. */
-async function startVerify(taskId: string): Promise<string> {
-  const event = buildCodingTaskCliDoneEvent({ taskId, fixPass: 0 });
+/** Emit the task's `cli-done` for `fixPass`, and the verify run's workflow id. */
+async function startVerify(taskId: string, fixPass = 0): Promise<string> {
+  const event = buildCodingTaskCliDoneEvent({ taskId, fixPass });
   (await flow.dispatcher.emit([event]))._unsafeUnwrap();
   const workflowId = `coding-task-verify:${event.id}`;
   await until(async () => {
@@ -447,12 +449,57 @@ describe("the verify run's real activities: gitea and a scoped octokit", () => {
     await deleteGiteaBranch(gitea, GITEA_REPO, branch);
   }, 120_000);
 
-  it("a failing suite fails the task, pushes nothing and salvages the tree", async () => {
+  it("a failing suite hands the task back with its output, and the fix pass's verify publishes", async () => {
+    const { taskId, branch } = await seedTask("test -f FIXED.md || { echo no fix; exit 7; }");
+    writeFileSync(join(worktreePath, "TASK.md"), "work\n");
+    const result = (id: string) => flow.temporal.client.workflow.getHandle(id).result();
+
+    expect(await result(await startVerify(taskId))).toBe("pending_fix");
+
+    const parked = expectDefined(await runInTx((tx) => store.getTask(tx, taskId)), "the task");
+    expect(parked).toMatchObject({
+      status: "pending_fix",
+      presubmitFixPasses: 1,
+      verifyOutput: null,
+      publishedCommit: null,
+      verifyFindings: {
+        fixPass: 0,
+        reason: "verify_failed",
+        output: expect.stringMatching(/^exit 7\n\nno fix\n/),
+      },
+    });
+    expect(await giteaBranchSha(gitea, GITEA_REPO, branch)).toBeNull();
+    expect(await owedNames(taskId)).toEqual(["coding/task/presubmit-refused"]);
+
+    // The fix pass: a session's change in the worktree the hand-back kept.
+    writeFileSync(join(worktreePath, "FIXED.md"), "fixed\n");
+    for (const [from, to] of [
+      ["pending_fix", "executing"],
+      ["executing", "pending_verify"],
+    ] as const) {
+      const moved = await runInTx((tx) => store.transitionTaskStatus(tx, taskId, from, to));
+      expect(moved.kind).toBe("transitioned");
+    }
+
+    expect(await result(await startVerify(taskId, 1))).toBe("pr_open");
+    const head = expectDefined(await giteaBranchSha(gitea, GITEA_REPO, branch), "the branch");
+    expect((await runInTx((tx) => store.getTask(tx, taskId)))?.publishedCommit?.commitSha).toBe(
+      head,
+    );
+  }, 120_000);
+
+  it("a failing suite with no pass left fails the task, pushes nothing and salvages the tree", async () => {
     const { taskId, branch } = await seedTask("exit 7");
+    await runInTx((tx) =>
+      tx
+        .update(codingTasks)
+        .set({ presubmitFixPasses: PRESUBMIT_FIX_PASSES })
+        .where(eq(codingTasks.id, taskId)),
+    );
     writeFileSync(join(worktreePath, "IN-PROGRESS.md"), "unfinished\n");
     const created = createdBodies.length;
 
-    const workflowId = await startVerify(taskId);
+    const workflowId = await startVerify(taskId, PRESUBMIT_FIX_PASSES);
     expect(await flow.temporal.client.workflow.getHandle(workflowId).result()).toBe("failed");
 
     const row = expectDefined(await runInTx((tx) => store.getTask(tx, taskId)), "the task");

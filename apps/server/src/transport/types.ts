@@ -136,8 +136,8 @@ export const ChannelActionSchema = z.discriminatedUnion("kind", [
     reason: CodingTaskFailureReasonSchema,
     /** What the task's row says went wrong beyond the reason; null when it says nothing. */
     detail: z.string().nullable(),
-    /** The pushed branch. */
-    branch: z.string(),
+    /** The pushed branch; null when the task never pushed one. */
+    branch: z.string().nullable(),
   }),
   /** Post how a register ended to a session: a deploy with its buttons, or a rejection's errors. */
   z.object({

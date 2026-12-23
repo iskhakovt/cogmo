@@ -904,6 +904,13 @@
       "when": 1797976936018,
       "tag": "0128_coding_published_commit",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797976997911,
+      "tag": "0129_coding_verify_findings",
+      "breakpoints": true
     }
   ]
 }

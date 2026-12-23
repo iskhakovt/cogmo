@@ -382,10 +382,11 @@ export function buildCodingTaskCliDoneEvent(data: { taskId: string; fixPass: num
 }
 
 /**
- * Coding delegation — the skills repo's pre-submit refused a task's pushed
- * tip and granted fix pass `fixPass` (design/coding-delegation.md →
- * Skills-repo pre-submit). The execute orchestrator takes it as its second
- * trigger. It carries no findings: the fix session reads them from the row.
+ * Coding delegation — a verify run granted fix pass `fixPass`, after a failed
+ * suite or the skills repo's pre-submit refusal (design/coding-delegation.md →
+ * Tests without credentials → State machine). The execute orchestrator takes
+ * it as its second trigger. It carries no findings: the fix session reads them
+ * from the row.
  */
 export const codingTaskPresubmitRefused = eventType("coding/task/presubmit-refused", {
   schema: z.object({

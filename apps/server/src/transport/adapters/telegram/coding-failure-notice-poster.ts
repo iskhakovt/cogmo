@@ -52,7 +52,7 @@ function fitTail(detail: string, room: number): string {
  * The notice as one message: the failure as `describeTaskFailure` words it,
  * its detail fitted to Telegram's limit (a refusal's findings cut at a
  * finding boundary with a count of the rest, any other detail kept from its
- * end), then the pushed branch, which a stale base's detail tells the owner
+ * end), then the pushed branch if there is one, which a stale base's detail tells the owner
  * what to do with. Plain text: details quote author-controlled code, and a
  * Markdown parse failure would 400 the whole send.
  */
@@ -63,7 +63,7 @@ function failureNoticeText(
   const text = (detail: string) =>
     [
       `❌ ${describeTaskFailure({ reason: notice.reason, detail })}`,
-      `Branch: ${notice.branch}`,
+      ...(notice.branch === null ? [] : [`Branch: ${notice.branch}`]),
     ].join("\n");
   const detail = FINDINGS_DETAIL[notice.reason]
     ? fitFindings(

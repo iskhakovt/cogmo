@@ -240,7 +240,10 @@ describe("runExecuteSession", () => {
 
     expect(b.execute).not.toHaveBeenCalled();
     const fix: FixContext = expect.objectContaining({
-      findings: ["ruff: skills/echo/skill.py:1:1: E501 Line too long"],
+      cause: {
+        kind: "refused",
+        findings: ["ruff: skills/echo/skill.py:1:1: E501 Line too long"],
+      },
     });
     expect(b.fix).toHaveBeenCalledWith(expect.anything(), fix);
     const row = await tx((trx) => store.getTask(trx, taskId));

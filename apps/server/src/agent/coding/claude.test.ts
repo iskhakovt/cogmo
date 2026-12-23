@@ -16,7 +16,7 @@ import {
   lifecycleExec,
   SETTLED_EXEC_FAILURES,
 } from "../../test/coding-fixtures.js";
-import type { BackendCallContext, CodingEvent } from "./backend.js";
+import type { BackendCallContext, CodingEvent, FixContext } from "./backend.js";
 import { ClaudeCodeBackend } from "./claude.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 
@@ -121,6 +121,7 @@ const task: CodingTaskRow = {
   planApprovedAt: null,
   prMetadata: null,
   publishedCommit: null,
+  verifyFindings: null,
   status: "queued",
   failureReason: null,
   failureDetail: null,
@@ -541,7 +542,10 @@ describe("ClaudeCodeBackend.execute", () => {
 });
 
 describe("ClaudeCodeBackend.fix", () => {
-  const fix = { findings: ["ruff: skills/echo/skill.py:1:1: E501"], tokenBudgetLeft: 42_000 };
+  const fix: FixContext = {
+    cause: { kind: "refused", findings: ["ruff: skills/echo/skill.py:1:1: E501"] },
+    tokenBudgetLeft: 42_000,
+  };
   const planned = { ...task, sessionId: "sess-plan-prior", plan: "## Plan\n1. Do X\n" };
 
   it("starts a fresh execute session, no --resume, with the fix prompt on stdin", async () => {
@@ -564,7 +568,7 @@ describe("ClaudeCodeBackend.fix", () => {
       .find((line) => line.trim().length > 0);
     const content = StdinFrameSchema.parse(JSON.parse(firstFrame ?? "")).message.content;
     expect(content).toContain("# Approved plan");
-    expect(content).toContain(fix.findings[0]);
+    expect(content).toContain("ruff: skills/echo/skill.py:1:1: E501");
     expect(events.map((e) => e.kind)).not.toContain("plan_ready");
   });
 });
@@ -802,7 +806,10 @@ describe("ClaudeCodeBackend stream-json schema robustness", () => {
 describe("ClaudeCodeBackend under an abort signal", () => {
   const INIT = '{"type":"system","subtype":"init","session_id":"sess-abort","model":"m"}\n';
   const planned = { ...task, sessionId: "sess-abort", plan: "## Plan\n" };
-  const fix = { findings: ["a finding"], tokenBudgetLeft: 1_000 };
+  const fix: FixContext = {
+    cause: { kind: "refused", findings: ["a finding"] },
+    tokenBudgetLeft: 1_000,
+  };
   const runs = {
     plan: (ctx: BackendCallContext) => new ClaudeCodeBackend({ model: "opus" }).plan(ctx),
     execute: (ctx: BackendCallContext) =>

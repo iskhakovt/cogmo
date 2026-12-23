@@ -63,6 +63,7 @@ function taskRow(taskId: string) {
     status: "failed",
     failureDetail: DETAIL,
     worktreeAssignment: { type: "host-path", branch: BRANCH, worktreePath: "/w" },
+    publishedCommit: { commitSha: "a".repeat(40), treeSha: "b".repeat(40) },
   });
 }
 

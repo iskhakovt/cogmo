@@ -26,6 +26,7 @@ import type { RunExit } from "./run-exit.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 import { codingTaskFunctions } from "./task-functions.js";
 import { codingVerifyStateQuery } from "./verify.workflow.js";
+import type { VerifyDecision } from "./verify-stage.js";
 
 /**
  * What a scripted activity does: its default, an exit, a plain throw, a plain
@@ -47,6 +48,8 @@ type ActivityName = keyof CodingTaskActivities;
 
 interface Script {
   steps: Partial<Record<ActivityName, Step>>;
+  /** What `runVerify` decides of a suite that ran. */
+  suite?: VerifyDecision;
   /** What `runPresubmit` decides. */
   decision?: PresubmitDecision;
   /** What `recordRunFailure` finds, when not the run's own failure. */
@@ -124,7 +127,7 @@ const activities: CodingTaskActivities = {
   ensureTaskImage: (args) => plain("ensureTaskImage", args, undefined),
   createTaskSandbox: (args) => scripted("createTaskSandbox", args, sessionState(args.phase)),
   stageTree: (args) => scripted("stageTree", args, { sha: STAGED_SHA }),
-  runVerify: (args) => scripted("runVerify", args, "passed" as const),
+  runVerify: (args) => scripted("runVerify", args, scripts.get(args.taskId)?.suite ?? "passed"),
   publishTree: (args) => scripted("publishTree", args, { branchSha: BRANCH_SHA }),
   commitAndPush: notCalled("commitAndPush"),
   releaseVerifySandbox: (args) => scripted("releaseVerifySandbox", args, "released" as const),
@@ -281,6 +284,7 @@ describe.concurrent("codingVerifyWorkflow", () => {
       ...owner,
       state: sessionState("suite"),
       timeoutSeconds: 60,
+      fixPass: 0,
     });
     expect(argsOf(taskId, "publishTree")).toEqual({
       ...owner,
@@ -315,6 +319,34 @@ describe.concurrent("codingVerifyWorkflow", () => {
     const owner = { taskId, token: await token() };
     expect(argsOf(taskId, "claimCodingTask")).toEqual({ ...owner, claim: "verify", fixPass: 1 });
     expect(argsOf(taskId, "handBackForFix")).toEqual({ ...owner, fixPass: 1 });
+  });
+
+  it("hands a failed suite back for a fix, its container released and nothing published", async () => {
+    const { taskId, workflowId, token } = await start(1, {}, { suite: "hand_back" });
+
+    expect(await result(workflowId)).toBe("pending_fix");
+
+    expect(names(taskId)).toEqual([...upTo("runVerify"), "releaseVerifySandbox", "handBackForFix"]);
+    const owner = { taskId, token: await token() };
+    expect(argsOf(taskId, "runVerify")).toMatchObject({ fixPass: 1 });
+    expect(argsOf(taskId, "handBackForFix")).toEqual({ ...owner, fixPass: 1 });
+    await recordHistory(flow, "coding-task-verify-suite-hand-back", workflowId, null);
+  });
+
+  it("parks at pending_fix when a failed suite's lost hand-back is found handed off", async () => {
+    const { taskId, workflowId } = await start(
+      0,
+      { handBackForFix: { kind: "throw" } },
+      {
+        suite: "hand_back",
+        failureExit: { kind: "left", via: "moved", status: "executing" },
+        handOff: "handed_off",
+      },
+    );
+
+    expect(await result(workflowId)).toBe("pending_fix");
+    expect(names(taskId).slice(-2)).toEqual(["recordRunFailure", "readVerifyHandOff"]);
+    expect(count(taskId, "releaseTaskSandbox")).toBe(0);
   });
 
   it("fails a pre-submit with no pass left and cleans up, with no PR to reconcile", async () => {
@@ -372,7 +404,7 @@ describe.concurrent("codingVerifyWorkflow", () => {
   );
 
   it("stages and publishes once: a lost result fails the run", async () => {
-    for (const name of ["stageTree", "publishTree"] as const) {
+    for (const name of ["stageTree", "runVerify", "publishTree"] as const) {
       const { taskId, workflowId } = await start(0, { [name]: { kind: "throw" } });
 
       expect(await result(workflowId)).toBe("failed");
@@ -380,6 +412,7 @@ describe.concurrent("codingVerifyWorkflow", () => {
       expect(argsOf(taskId, "recordRunFailure")).toMatchObject({
         cause: { kind: "failed", activity: name },
       });
+      expect(count(taskId, "handBackForFix")).toBe(0);
     }
   });
 

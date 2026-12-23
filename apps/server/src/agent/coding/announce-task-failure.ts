@@ -87,7 +87,7 @@ export async function announceTaskFailure(
     return { kind: "skipped", reason: "reason_not_announced" };
   }
   if (task.conversationId === null) return { kind: "skipped", reason: "no_conversation" };
-  // The pre-submit, and so a fix pass, judges a branch the verify run pushed.
+  // The plan run allocated it, ahead of every verify run and fix pass.
   if (!task.worktreeAssignment) {
     throw new Error(`coding task ${taskId} failed ${failed.reason} with no worktree_assignment`);
   }

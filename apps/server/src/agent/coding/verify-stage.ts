@@ -4,8 +4,9 @@
  * and `runVerify`, the repo's verify command in the run's container under the
  * task watch.
  * One transaction records the verdict: the masked output on the row, which
- * the PR body reads, and on a failing one the task's failure with
- * `coding/task/failed` owed. Only the verdict's outcome leaves the activity.
+ * the PR body reads, and on a failing one the findings its fix pass reads or,
+ * with no pass left, the task's failure with `coding/task/failed` owed. Only
+ * the verdict's outcome leaves the activity.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -23,10 +24,9 @@ import {
   type RunOwner,
 } from "./fail-owned-task.js";
 import type { RunExit } from "./run-exit.js";
-import { maskTaskFailure } from "./task-failure.js";
 import { CONTAINER_NOT_LIVE, liveRunContainer } from "./task-sandbox.js";
 import { watchedWork } from "./task-watch.js";
-import type { TaskFailure } from "./types.js";
+import { PRESUBMIT_FIX_PASSES, type VerifyFindings } from "./types.js";
 import { runVerifyStreaming, type VerifyResult } from "./verify.js";
 
 const log = logger.child({ component: "coding.verify-stage" });
@@ -49,7 +49,15 @@ export interface RunVerifyArgs extends RunOwner {
   state: SandboxSessionState;
   /** The suite's cap, as `readVerifyTimeout` read it to size this activity. */
   timeoutSeconds: number;
+  /**
+   * The run's pass, from its trigger. Absent from a run opened before a failed
+   * suite was handed back, whose history has no hand-back: the task fails.
+   */
+  fixPass?: number;
 }
+
+/** What a suite that ran decides: go on, or hand the task back for a fix pass. */
+export type VerifyDecision = "passed" | "hand_back";
 
 type Suite = { kind: "verdict"; verdict: VerifyResult } | { kind: "not_live" };
 
@@ -57,7 +65,7 @@ export async function runVerify(
   deps: RunVerifyDeps,
   args: RunVerifyArgs,
   bounds: { cancellation: AbortSignal; intervalMs: number },
-): Promise<Result<"passed", RunExit>> {
+): Promise<Result<VerifyDecision, RunExit>> {
   const { repo } = await loadTaskAndRepo(deps, args.taskId);
   const watched = await watchedWork(
     deps,
@@ -82,14 +90,17 @@ export async function runVerify(
   );
   if (watched.isErr()) return err(watched.error);
   return match(watched.value)
-    .returnType<Promise<Result<"passed", RunExit>>>()
+    .returnType<Promise<Result<VerifyDecision, RunExit>>>()
     .with({ kind: "not_live" }, () => failedExit(deps, args, CONTAINER_NOT_LIVE))
     .with({ kind: "verdict" }, ({ verdict }) => recordVerdict(deps, args, verdict))
     .exhaustive();
 }
 
 /** A non-zero verdict: the suite failed, or its cap killed it. */
-function verifyFailure(verdict: VerifyResult): TaskFailure {
+function verifyFailure(verdict: VerifyResult): {
+  reason: VerifyFindings["reason"];
+  detail: string;
+} {
   return {
     reason: verdict.timedOut ? "verify_timed_out" : "verify_failed",
     detail: `exit ${verdict.exitCode}\n\n${verdict.output}`,
@@ -101,12 +112,18 @@ async function recordVerdict(
   deps: OwnedWriteDeps,
   args: RunVerifyArgs,
   verdict: VerifyResult,
-): Promise<Result<"passed", RunExit>> {
-  const failure = verdict.ok ? null : maskTaskFailure(verifyFailure(verdict));
-  type Recorded = { result: Result<"passed", RunExit>; refused: ReadonlyArray<unknown> };
+): Promise<Result<VerifyDecision, RunExit>> {
+  const failure = verdict.ok ? null : verifyFailure(verdict);
+  const { fixPass } = args;
+  const findings: VerifyFindings | null =
+    failure !== null && fixPass !== undefined && fixPass < PRESUBMIT_FIX_PASSES
+      ? { runId: args.token, fixPass, reason: failure.reason, output: failure.detail }
+      : null;
+  type Recorded = { result: Result<VerifyDecision, RunExit>; refused: ReadonlyArray<unknown> };
   const { result, refused } = await deps.runInTx(async (tx) => {
     const written = await deps.store.setOwnedTaskFields(tx, args.taskId, args.token, {
       verifyOutput: verdict.output,
+      ...(findings !== null && { verifyFindings: findings }),
     });
     return match(written)
       .returnType<Promise<Recorded>>()
@@ -116,6 +133,7 @@ async function recordVerdict(
       }))
       .with({ kind: "written" }, async () => {
         if (failure === null) return { result: ok("passed"), refused: [] };
+        if (findings !== null) return { result: ok("hand_back"), refused: [] };
         const failed = await deps.store.failTaskIfOwned(tx, args.taskId, args.token, failure);
         const owed = match(failed)
           .with({ kind: "failed" }, () => [

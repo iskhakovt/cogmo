@@ -17,7 +17,12 @@ import {
   isTerminalCodingTaskStatus,
 } from "../agent/coding/store/index.js";
 import { codingTasks } from "../agent/coding/store/schema.js";
-import type { PresubmitVerdict, PrMetadata, WorktreeAssignment } from "../agent/coding/types.js";
+import type {
+  PresubmitVerdict,
+  PrMetadata,
+  VerifyFindings,
+  WorktreeAssignment,
+} from "../agent/coding/types.js";
 import type { Transactor } from "../db/index.js";
 import { type ExecBackend, runExec } from "../sandbox/exec-run.js";
 import {
@@ -79,6 +84,7 @@ export function codingTaskRow(overrides: Partial<CodingTaskRow> = {}): CodingTas
     planApprovedAt: null,
     prMetadata: null,
     publishedCommit: null,
+    verifyFindings: null,
     status: "queued",
     failureReason: null,
     failureDetail: null,
@@ -316,6 +322,14 @@ export const PASSED_PRESUBMIT_VERDICT = {
   sha: "b".repeat(40),
   riskTier: "notify",
 } as const satisfies PresubmitVerdict;
+
+/** A suite that failed at the first pass. */
+export const FAILED_SUITE_FINDINGS = {
+  runId: "verify-run-1",
+  fixPass: 0,
+  reason: "verify_failed",
+  output: "exit 1\n\n1 failed\n",
+} satisfies VerifyFindings;
 
 /** A refusal written by the verify run `verify-run-1` at the first pass. */
 export const REFUSED_PRESUBMIT_VERDICT = {

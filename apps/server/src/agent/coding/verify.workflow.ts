@@ -277,14 +277,24 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   // Called at the first create: a run open across the deploy that has not
   // reached it takes the three sessions.
   const published = patched("coding-verify-three-sessions")
-    ? await verifyInSessions(ids, timeoutSeconds, progress)
+    ? await verifyInSessions(owner, timeoutSeconds, progress)
     : await verifyInOneContainer(ids, timeoutSeconds, progress);
   if (!published.ok) return exited(published.error);
-  const { branchSha } = published.value;
   progress.enter("releasing");
   const released = await releaseVerifySandbox(ids);
   if (!released.ok) return exited(released.error);
   progress.released();
+  return match(published.value)
+    .returnType<Promise<Forward>>()
+    .with({ kind: "hand_back" }, () => handBack(owner, progress))
+    .with({ kind: "published" }, ({ branchSha }) => openPr(owner, branchSha, progress))
+    .exhaustive();
+}
+
+/** The pre-submit on the published tip, then the PR, a hand-back or a failure. */
+async function openPr(owner: VerifyOwner, branchSha: string, progress: Progress): Promise<Forward> {
+  const exited = (exit: RunExit): Forward => ({ kind: "exit", exit });
+  const ids = ownerIds(owner);
   progress.enter("presubmit");
   const decision = await runPresubmit({ ...ids, fixPass: owner.fixPass, branchSha });
   if (!decision.ok) return exited(decision.error);
@@ -295,11 +305,7 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
       const failed = await failPresubmit(ids);
       return exited(failed.ok ? failed.value : failed.error);
     })
-    .with("hand_back", async () => {
-      progress.enter("handing_back");
-      const handedBack = await handBackForFix({ ...ids, fixPass: owner.fixPass });
-      return handedBack.ok ? { kind: "parked", at: "pending_fix" } : exited(handedBack.error);
-    })
+    .with("hand_back", () => handBack(owner, progress))
     .with("proceed", async () => {
       progress.enter("marking_pushed");
       const marked = await markPushedOrFound(owner);
@@ -315,14 +321,28 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
     .exhaustive();
 }
 
-type Published = ActivityOutcome<{ branchSha: string }, RunExit>;
+/** The task handed to its next fix pass, after a failed suite or a refusal. */
+async function handBack(owner: VerifyOwner, progress: Progress): Promise<Forward> {
+  progress.enter("handing_back");
+  const handedBack = await handBackForFix({ ...ownerIds(owner), fixPass: owner.fixPass });
+  return handedBack.ok
+    ? { kind: "parked", at: "pending_fix" }
+    : { kind: "exit", exit: handedBack.error };
+}
+
+/** The branch published at a tip the suite passed, or a failed suite to hand back. */
+type Published = ActivityOutcome<
+  { kind: "published"; branchSha: string } | { kind: "hand_back" },
+  RunExit
+>;
 
 /** Stage, suite and publish: each create first removes the container before it. */
 async function verifyInSessions(
-  ids: RunOwner,
+  owner: VerifyOwner,
   timeoutSeconds: number,
   progress: Progress,
 ): Promise<Published> {
+  const ids = ownerIds(owner);
   progress.enter("creating_sandbox");
   const stage = await createTaskSandbox({ ...ids, phase: "stage" });
   if (!stage.ok) return stage;
@@ -335,14 +355,34 @@ async function verifyInSessions(
   if (!suite.ok) return suite;
   progress.running("verifying", suite.value);
   const { runVerify } = suiteActivity(timeoutSeconds);
-  const verified = await runVerify({ ...ids, state: suite.value, timeoutSeconds });
+  const verified = await runVerify({
+    ...ids,
+    state: suite.value,
+    timeoutSeconds,
+    fixPass: owner.fixPass,
+  });
   if (!verified.ok) return verified;
+  return match(verified.value)
+    .returnType<Promise<Published>>()
+    .with("hand_back", async () => ({ ok: true, value: { kind: "hand_back" } }))
+    .with("passed", () => publishStaged(ids, staged.value.sha, progress))
+    .exhaustive();
+}
 
+/** The staged commit pushed from a session of its own. */
+async function publishStaged(
+  ids: RunOwner,
+  stagedSha: string,
+  progress: Progress,
+): Promise<Published> {
   progress.enter("creating_sandbox");
   const publish = await createTaskSandbox({ ...ids, phase: "publish" });
   if (!publish.ok) return publish;
   progress.running("publishing", publish.value);
-  return publishTree({ ...ids, state: publish.value, stagedSha: staged.value.sha });
+  const published = await publishTree({ ...ids, state: publish.value, stagedSha });
+  return published.ok
+    ? { ok: true, value: { kind: "published", branchSha: published.value.branchSha } }
+    : published;
 }
 
 /** The order of a run opened before `coding-verify-three-sessions`, kept for its replay. */
@@ -359,7 +399,10 @@ async function verifyInOneContainer(
   const verified = await runVerify({ ...ids, state: created.value, timeoutSeconds });
   if (!verified.ok) return verified;
   progress.enter("pushing");
-  return commitAndPush({ ...ids, state: created.value });
+  const pushed = await commitAndPush({ ...ids, state: created.value });
+  return pushed.ok
+    ? { ok: true, value: { kind: "published", branchSha: pushed.value.branchSha } }
+    : pushed;
 }
 
 type MarkPushedOutcome = Awaited<ReturnType<typeof markPushed>>;

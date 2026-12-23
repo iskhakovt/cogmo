@@ -92,7 +92,7 @@ const { readHandOff } = proxyActivities<CodingTaskActivities>({
   retry: { maximumAttempts: 3 },
 });
 
-/** The execute run's trigger: the plan gate clearing, or a pre-submit refusal's fix pass. */
+/** The execute run's trigger: the plan gate clearing, or a fix pass granted. */
 export type ExecuteEvent =
   FlowEventOf<"coding/task/plan-approved"> | FlowEventOf<"coding/task/presubmit-refused">;
 

@@ -6,6 +6,7 @@ import { DrizzleSandboxStore } from "../../../sandbox/store/index.js";
 import type { ContainerLabels, ResourceLimits } from "../../../sandbox/types.js";
 import { expectDefined, expectOk } from "../../../test/assertions.js";
 import {
+  FAILED_SUITE_FINDINGS,
   PARKED_PR_METADATA,
   PASSED_PRESUBMIT_VERDICT,
   parkCodingTaskAt,
@@ -1771,7 +1772,7 @@ describe("DrizzleCodingStore", () => {
       });
     });
 
-    describe("the pre-submit's fix passes", () => {
+    describe("the fix passes", () => {
       const KEY = {
         runId: REFUSED_PRESUBMIT_VERDICT.runId,
         fixPass: REFUSED_PRESUBMIT_VERDICT.fixPass,
@@ -1800,7 +1801,7 @@ describe("DrizzleCodingStore", () => {
         expect(await violatedCheck(setPasses(id, 1))).toBe("chk_coding_tasks_queued_bare");
       });
 
-      it("refuses pending_fix without a refused verdict or a granted pass", async () => {
+      it("refuses pending_fix with no refused verdict or failed suite, or no granted pass", async () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
         await claimAs(id, KEY.runId);
@@ -1818,6 +1819,60 @@ describe("DrizzleCodingStore", () => {
         ).toBe("chk_coding_tasks_fix_owed");
         await db.execute(toPendingFix);
         expect((await row(id)).status).toBe("pending_fix");
+      });
+
+      it("holds pending_fix on findings of the pass before alone, and on neither of an earlier one", async () => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "verifying");
+        const toPendingFix = (passes: number) =>
+          db.execute(
+            sql`UPDATE coding_tasks SET status = 'pending_fix', presubmit_fix_passes = ${passes} WHERE id = ${id}`,
+          );
+        const findings = JSON.stringify(FAILED_SUITE_FINDINGS);
+        const verdict = JSON.stringify(REFUSED_PRESUBMIT_VERDICT);
+        await db.execute(
+          sql`UPDATE coding_tasks SET verify_findings = ${findings}::jsonb, presubmit_verdict = ${verdict}::jsonb WHERE id = ${id}`,
+        );
+        expect(await violatedCheck(toPendingFix(2))).toBe("chk_coding_tasks_fix_owed");
+        await db.execute(sql`UPDATE coding_tasks SET presubmit_verdict = NULL WHERE id = ${id}`);
+        await toPendingFix(1);
+        expect((await row(id)).verifyFindings).toEqual(FAILED_SUITE_FINDINGS);
+      });
+
+      it("holds findings only past the gate", async () => {
+        const id = await seedTask();
+        const setFindings = () =>
+          db.execute(
+            sql`UPDATE coding_tasks SET verify_findings = ${JSON.stringify(FAILED_SUITE_FINDINGS)}::jsonb WHERE id = ${id}`,
+          );
+        expect(await violatedCheck(setFindings())).toBe("chk_coding_tasks_queued_bare");
+        await parkCodingTaskAt(tx, store, id, "planning");
+        expect(await violatedCheck(setFindings())).toBe("chk_coding_tasks_published_after_gate");
+      });
+
+      it.each([
+        {
+          name: "grants the next pass on this run's failed suite at its pass",
+          key: KEY,
+          moves: true,
+        },
+        { name: "refuses another run's", key: { ...KEY, runId: "verify-run-2" }, moves: false },
+        { name: "refuses another pass's", key: { ...KEY, fixPass: 1 }, moves: false },
+      ])("transitionTaskPendingFix $name findings", async ({ key, moves }) => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, key.runId);
+        await setPasses(id, key.fixPass);
+        await tx((trx) =>
+          store.setOwnedTaskFields(trx, id, key.runId, {
+            verifyFindings: { ...FAILED_SUITE_FINDINGS, runId: KEY.runId },
+          }),
+        );
+
+        expect((await tx((trx) => store.transitionTaskPendingFix(trx, id, key))).kind).toBe(
+          moves ? "transitioned" : "stale",
+        );
+        expect((await row(id)).status).toBe(moves ? "pending_fix" : "verifying");
       });
 
       it("holds the plan and its approval at pending_fix", async () => {
