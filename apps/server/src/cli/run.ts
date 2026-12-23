@@ -48,9 +48,9 @@ export async function runCli(cli: Cli, argv: readonly string[], io: CliIo): Prom
     return EXIT_USAGE;
   }
   const cluster = helpCluster(argv);
-  if (cluster !== undefined) {
+  if (cluster !== -1) {
     io.err(
-      `error: "${cluster}" reads as short flags, -h among them; put \`--\` before a value that starts with "-"`,
+      `error: argument ${cluster + 1} reads as short flags, -h among them; put \`--\` before a value that starts with "-"`,
     );
     return EXIT_USAGE;
   }
@@ -59,15 +59,15 @@ export async function runCli(cli: Cli, argv: readonly string[], io: CliIo): Prom
 }
 
 /**
- * A token before `--` that cmd-ts reads as a cluster of short flags
- * including `-h`: an API key like `-q8hZ` would otherwise print help and exit
- * 0 without running the command. A cluster alongside an explicit `-h` or
- * `--help` never gets here — cmd-ts rejects the repeated help flag.
+ * The index of the first token before `--` that cmd-ts reads as a cluster of
+ * short flags including `-h`, or -1: an API key like `-q8hZ` would otherwise
+ * print help and exit 0 without running the command. A cluster alongside an
+ * explicit `-h` or `--help` never gets here — cmd-ts rejects the repeated flag.
  */
-function helpCluster(argv: readonly string[]): string | undefined {
+function helpCluster(argv: readonly string[]): number {
   const end = argv.indexOf("--");
   const flags = end === -1 ? argv : argv.slice(0, end);
-  return flags.find((arg) => /^-[^-]+/.test(arg) && arg !== "-h" && arg.includes("h"));
+  return flags.findIndex((arg) => /^-[^-]+/.test(arg) && arg !== "-h" && arg.includes("h"));
 }
 
 /**

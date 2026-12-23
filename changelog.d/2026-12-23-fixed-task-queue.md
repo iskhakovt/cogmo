@@ -1,0 +1,1 @@
+The Temporal task queue is always `cogmo`; the `TEMPORAL_TASK_QUEUE` setting is gone. Changing it after the first start would have left the work in progress on a queue no worker polls. `serve` ignores the variable if it is still set and names it in a warning.

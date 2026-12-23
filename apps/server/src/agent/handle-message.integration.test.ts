@@ -737,7 +737,7 @@ function tools(...plan: Array<[number, boolean, IterationCall["retry"]]>): LlmIt
 /** The epoch of the cooldown a scripted admission finds open. */
 const COOLDOWN_EPOCH = "2026-05-19T12:00:00.000Z";
 
-describe("turnWorkflow: admission", () => {
+describe.concurrent("turnWorkflow: admission", () => {
   it.each([
     [{ kind: "none" } as const, "none"],
     [{ kind: "deferred", turnId: randomUUID() } as const, "deferred"],
@@ -779,7 +779,7 @@ describe("turnWorkflow: admission", () => {
   });
 });
 
-describe("turnWorkflow: a plain turn", () => {
+describe.concurrent("turnWorkflow: a plain turn", () => {
   it("runs through the turn lane: admit, prepare, one iteration, the ending, deliveries, announce", async () => {
     const conversationId = randomUUID();
     const deliveries = [randomUUID(), randomUUID()];
@@ -828,6 +828,8 @@ describe("turnWorkflow: a plain turn", () => {
   });
 });
 
+// Not concurrent: its group of 60 calls fills the worker's 50 activity slots,
+// and its first test counts calls that run at once.
 describe("turnWorkflow: tools", () => {
   it("runs three parallel-safe calls at once, then the serial call, then closes the iteration", async () => {
     const ran = await runScripted(
@@ -901,7 +903,7 @@ describe("turnWorkflow: tools", () => {
   });
 });
 
-describe("turnWorkflow: degraded endings", () => {
+describe.concurrent("turnWorkflow: degraded endings", () => {
   it("ends on llmIteration's degrade with the degraded reply, emitting nothing", async () => {
     const ran = await runScripted(
       script({ iterations: [{ kind: "degrade", reason: "refusal" }] }),
@@ -936,7 +938,7 @@ describe("turnWorkflow: degraded endings", () => {
   });
 });
 
-describe("turnWorkflow: a turn another writer settled", () => {
+describe.concurrent("turnWorkflow: a turn another writer settled", () => {
   it.each<[string, Partial<Script>]>([
     ["prepareTurn", { prepare: { kind: "turn_failed" } }],
     ["llmIteration", { iterations: [{ kind: "turn_failed" }] }],
@@ -977,7 +979,7 @@ describe("turnWorkflow: a turn another writer settled", () => {
   });
 });
 
-describe("turnWorkflow: the exit", () => {
+describe.concurrent("turnWorkflow: the exit", () => {
   it("fails the turn with bad_request out of attempts: stream closed failed, Fail, the notice, no event", async () => {
     const kind = "bad_request";
     const turnId = randomUUID();
@@ -1127,6 +1129,8 @@ function expectTimers(timers: number[], pauses: number[]): void {
   }
 }
 
+// Not concurrent: each wait must reach its sleep within the 200 ms timer, and
+// neighbours in the same worker use that time up.
 describe("turnWorkflow: pauses", () => {
   it.each<[keyof TurnActivities, FailingKind, Partial<Script>]>([
     [
@@ -1179,19 +1183,6 @@ describe("turnWorkflow: pauses", () => {
       }
     },
   );
-
-  it("pauses a timeout out of attempts, resumes on the timer and completes the turn", {
-    timeout: 120_000,
-  }, async () => {
-    const ran = await runScripted(
-      script({ iterations: [{ fail: "timed_out", pauses: 1 }] }),
-      "turnPauseTestWorkflow",
-    );
-    expect(ran.result).toMatchObject({ status: "completed" });
-    expect(callsOf(ran, "pauseTurn").map((c) => c.args.reason)).toEqual(["timed_out"]);
-    expect(generations(ran, "llmIteration")).toEqual([0, 0, 0, 1]);
-    expect(generations(ran, "resumeTurn")).toEqual([1]);
-  });
 
   it("doubles the timer for the second pause, each pause at its own generation", async () => {
     const ran = await runScripted(
@@ -1254,21 +1245,6 @@ describe("turnWorkflow: pauses", () => {
     expect(names(ran).slice(-3)).toEqual(["finishStream", "failTurnAndArm", "notifyTurnFailure"]);
   });
 
-  it("fails the pausing failure after the last pause with its kind", async () => {
-    const ran = await runScripted(
-      script({ iterations: [{ fail: "provider_unavailable" }] }),
-      "turnPauseTestWorkflow",
-    );
-    expect(ran.result).toEqual({ status: "failed", kind: "provider_unavailable" });
-    const pauses = Array.from({ length: TEST_TURN_LIMITS.maxPauses }, (_, i) => i + 1);
-    expect(generations(ran, "pauseTurn")).toEqual(pauses);
-    expect(generations(ran, "resumeTurn")).toEqual(pauses);
-    expect(R.unique(generations(ran, "llmIteration"))).toEqual([0, ...pauses]);
-    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual([
-      "provider_unavailable",
-    ]);
-  });
-
   it("ends superseded when another writer fails the paused turn", async () => {
     const ran = await runScripted(
       script({ iterations: [{ fail: "auth", pauses: 1 }], failWhilePaused: true }),
@@ -1318,7 +1294,37 @@ describe("turnWorkflow: pauses", () => {
   });
 });
 
-describe("turnWorkflow: deliveries", () => {
+describe.concurrent("turnWorkflow: pauses after long retries", () => {
+  it("pauses a timeout out of attempts, resumes on the timer and completes the turn", {
+    timeout: 120_000,
+  }, async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "timed_out", pauses: 1 }] }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toMatchObject({ status: "completed" });
+    expect(callsOf(ran, "pauseTurn").map((c) => c.args.reason)).toEqual(["timed_out"]);
+    expect(generations(ran, "llmIteration")).toEqual([0, 0, 0, 1]);
+    expect(generations(ran, "resumeTurn")).toEqual([1]);
+  });
+
+  it("fails the pausing failure after the last pause with its kind", async () => {
+    const ran = await runScripted(
+      script({ iterations: [{ fail: "provider_unavailable" }] }),
+      "turnPauseTestWorkflow",
+    );
+    expect(ran.result).toEqual({ status: "failed", kind: "provider_unavailable" });
+    const pauses = Array.from({ length: TEST_TURN_LIMITS.maxPauses }, (_, i) => i + 1);
+    expect(generations(ran, "pauseTurn")).toEqual(pauses);
+    expect(generations(ran, "resumeTurn")).toEqual(pauses);
+    expect(R.unique(generations(ran, "llmIteration"))).toEqual([0, ...pauses]);
+    expect(callsOf(ran, "failTurnAndArm").map((c) => c.args.kind)).toEqual([
+      "provider_unavailable",
+    ]);
+  });
+});
+
+describe.concurrent("turnWorkflow: deliveries", () => {
   it("fails a delivery out of attempts and delivers the rest", async () => {
     const [first, second] = [randomUUID(), randomUUID()];
     const ran = await runScripted(
@@ -1341,7 +1347,7 @@ describe("turnWorkflow: deliveries", () => {
   });
 });
 
-describe("turnWorkflow: the exit's other outcomes", () => {
+describe.concurrent("turnWorkflow: the exit's other outcomes", () => {
   it.each<[string, Script["fail"]]>([
     ["superseded", { kind: "superseded" }],
     ["conversation_not_found", "conversation_not_found"],
@@ -1437,7 +1443,7 @@ function expectCancelled(failure: unknown): void {
   expect(failure instanceof WorkflowFailedError && failure.cause).toBeInstanceOf(CancelledFailure);
 }
 
-describe("turnWorkflow: a native cancel", () => {
+describe.concurrent("turnWorkflow: a native cancel", () => {
   it("fails the turn cancelled through a non-cancellable exit, sends the notice with no report and ends cancelled", async () => {
     const turnId = randomUUID();
     const ran = await cancelDuring(
@@ -1558,7 +1564,7 @@ function exitCalls(ran: { calls: Call[] }): Array<[string, unknown]> {
   );
 }
 
-describe("turnWorkflow: a native cancel and the lane's report", () => {
+describe.concurrent("turnWorkflow: a native cancel and the lane's report", () => {
   it("sends one failure notice for a cancelled turn: the exit's, the report's Fail replaying it", async () => {
     const turnId = randomUUID();
     const ran = await cancelOnLane(
@@ -1605,7 +1611,7 @@ describe("turnWorkflow: a native cancel and the lane's report", () => {
   });
 });
 
-describe("turnWorkflow: continue-as-new", () => {
+describe.concurrent("turnWorkflow: continue-as-new", () => {
   it("continues as new at an iteration boundary past the history bound and runs each iteration once", async () => {
     const ran = await runScripted(
       script({
@@ -1635,7 +1641,7 @@ describe("turnWorkflow: continue-as-new", () => {
   });
 });
 
-describe("turnWorkflow: continue-as-new at a resume", () => {
+describe.concurrent("turnWorkflow: continue-as-new at a resume", () => {
   it("continues as new once a pause resumed, and the continued run runs the paused activity again", async () => {
     const ran = await runScripted(
       script({ iterations: [{ fail: "auth", pauses: 1 }] }),
@@ -1664,7 +1670,7 @@ describe("turnWorkflow: continue-as-new at a resume", () => {
   });
 });
 
-describe("turnWorkflow: history", () => {
+describe.concurrent("turnWorkflow: history", () => {
   it("holds no content an activity's error carried, across tools, a degrade, a failure and a pause", async () => {
     const tooled = await runScripted(
       script({
@@ -1786,7 +1792,7 @@ async function updatesIn(workflowId: string): Promise<{ requests: unknown[]; ans
   };
 }
 
-describe("turnWorkflow: controls", () => {
+describe.concurrent("turnWorkflow: controls", () => {
   it("resumes a paused turn at once on resume_now for its generation, the timer far off", async () => {
     const started = await startScripted(
       script({ iterations: [{ fail: "auth", pauses: 1 }] }),
@@ -1908,10 +1914,15 @@ describe("turnWorkflow: controls", () => {
       "turnControlTestWorkflow",
     );
     await until(() => ranSoFar(started.conversationId, "pauseTurn") > 0, 15_000);
+    let resends = 0;
+    const wait = (ms: number) => {
+      resends += 1;
+      return sleep(ms);
+    };
     const sent = await sendTurnControl(
       {
         turnControl: temporalTurnControl(flow.temporal.client.workflow),
-        phaseRetry: { ...PHASE_RETRIES, wait: sleep },
+        phaseRetry: { ...PHASE_RETRIES, wait },
       },
       {
         executionKey: started.workflowId,
@@ -1921,6 +1932,7 @@ describe("turnWorkflow: controls", () => {
       },
     );
     expect(sent).toEqual(ok(answered({ kind: "resumed" })));
+    expect(resends).toBeGreaterThan(0);
     expect((await started.ended).result).toMatchObject({ status: "completed" });
     expect(generations({ calls: started.calls() }, "resumeTurn")).toEqual([1]);
   });
@@ -2153,7 +2165,7 @@ async function failedMarkersIn(workflowId: string): Promise<number> {
   return (history.events ?? []).filter((e) => e.markerRecordedEventAttributes?.failure).length;
 }
 
-describe("turnWorkflow: the interrupt", () => {
+describe.concurrent("turnWorkflow: the interrupt", () => {
   it("releases a turn interrupted during admission: decide takes it before prepareTurn", async () => {
     const ran = await runScripted(
       script({

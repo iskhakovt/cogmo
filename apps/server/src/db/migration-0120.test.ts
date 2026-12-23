@@ -8,7 +8,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DrizzlePipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { PipelineDefinition } from "../agent/pipeline/types.js";
 import {
@@ -23,21 +23,20 @@ import { transactor } from "./transactor.js";
 
 const BEFORE = migrationIndex("0120_pipeline_stage_cursor");
 
-let base: PGlite;
+let migrated: Awaited<ReturnType<PGlite["dumpDataDir"]>>;
 let client: PGlite;
 let db: Database;
 let tx: Transactor;
 const runStore = new DrizzlePipelineRunStore();
 
 beforeAll(async () => {
-  base = new PGlite();
+  const base = new PGlite();
   await applyFirstMigrations(base, BEFORE);
-}, 60_000);
-afterAll(async () => {
+  migrated = await base.dumpDataDir("none");
   await base.close();
-});
+}, 60_000);
 beforeEach(async () => {
-  client = new PGlite({ loadDataDir: await base.dumpDataDir() });
+  client = new PGlite({ loadDataDir: migrated });
   db = drizzle({ client, schema });
   tx = transactor(db);
 });

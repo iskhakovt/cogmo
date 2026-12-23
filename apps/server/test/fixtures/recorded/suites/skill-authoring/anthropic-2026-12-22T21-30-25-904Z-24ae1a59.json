@@ -1,0 +1,66 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<turn_context>\nCurrent time: [NOW]\n\nReply modality: text\n</turn_context>\n\nCreate a skill called btc-spot that fetches the current bitcoin USD price from coingecko (https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd) and returns { price: <number> }. Fetch it with `await ctx.http.get(url)`, which returns a dict with 'status' and 'body' — parse the body with json.loads. Do NOT use urllib or any third-party HTTP library, do NOT declare dependencies in SKILL.md, do NOT create a requirements.lock file.",
+        "model": "claude-sonnet-5",
+        "turnIndex": 2,
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "Submitted (task queued). The plan for `btc-spot` will show up as a separate message with Approve/Revise/Cancel options — I'll flag it when it lands.\n\nIn the meantime — what should I call you, what do you do, and what timezone are you in? Also curious how you like me to communicate (terse vs. detailed, formal vs. casual).",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 1274,
+          "cache_read_input_tokens": 14397,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 1274
+          },
+          "output_tokens": 113
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 722,
+        "interChunkDelaysMs": [
+          1,
+          0,
+          0,
+          201,
+          0,
+          0,
+          0,
+          37,
+          58,
+          53,
+          45,
+          50,
+          51,
+          49,
+          51,
+          48,
+          49,
+          48,
+          52,
+          50,
+          49,
+          48,
+          51,
+          51,
+          50,
+          50,
+          53,
+          47,
+          2,
+          0
+        ],
+        "totalDurationMs": 1966
+      },
+      "metadata": {
+        "systemHash": "17f5b76b",
+        "toolsHash": "40938454",
+        "requestHash": "978e5cd5e6df9de6"
+      }
+    }
+  ]
+}

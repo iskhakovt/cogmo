@@ -1,10 +1,13 @@
 """The ABI tag that names skill venvs, as the supervisor and the host's
 shell scripts both read it."""
 
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from cogmo_skills_runtime.abi import python_abi_tag
 
@@ -13,14 +16,22 @@ from cogmo_skills_runtime.abi import python_abi_tag
 # package as the image does: installed in the interpreter's environment.
 _TAG_COMMAND = [sys.executable, "-I", "-m", "cogmo_skills_runtime.abi"]
 
+_PYTHON = f"py{sys.version_info.major}.{sys.version_info.minor}"
 
-def test_tag_is_the_running_python_major_and_minor() -> None:
-    """`deps-reaper.ts` deletes only `<hash>` and
-    `<hash>-py<major>.<minor>` directories, so the tag keeps that shape,
-    and a venv is per Python minor, so the tag names the running one."""
-    tag = python_abi_tag()
-    assert re.fullmatch(r"py[0-9]+\.[0-9]+", tag)
-    assert tag == f"py{sys.version_info.major}.{sys.version_info.minor}"
+
+@pytest.mark.parametrize(("machine", "tag"), [("x86_64", _PYTHON), ("aarch64", f"{_PYTHON}-aarch64")])
+def test_tag_names_the_python_minor_and_the_architecture(
+    monkeypatch: pytest.MonkeyPatch, machine: str, tag: str
+) -> None:
+    """A venv holds wheels built for one Python minor and one architecture."""
+    uname = os.uname()
+    monkeypatch.setattr(os, "uname", lambda: os.uname_result((*uname[:4], machine)))
+    assert python_abi_tag() == tag
+
+
+def test_tag_has_the_shape_the_reaper_deletes() -> None:
+    """`deps-reaper.ts` matches directories by this pattern."""
+    assert re.fullmatch(r"py[0-9]+\.[0-9]+(-[a-z0-9_]+)?", python_abi_tag())
 
 
 def test_module_entry_point_prints_the_tag_and_nothing_else() -> None:

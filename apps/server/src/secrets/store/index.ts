@@ -25,6 +25,9 @@ export interface SecretsStore {
     },
   ): Promise<{ id: string }>;
 
+  /** Replace an existing secret's value. False if the row is gone; it never creates one. */
+  replaceSecretValue(tx: Transaction, id: string, plaintext: string): Promise<boolean>;
+
   /** Get a decrypted secret by name. `undefined` if not found. */
   getSecret(tx: Transaction, name: string): Promise<string | undefined>;
 
@@ -92,6 +95,16 @@ export class DrizzleSecretsStore implements SecretsStore {
         })
         .returning({ id: secrets.id }),
     );
+  }
+
+  async replaceSecretValue(tx: Transaction, id: string, plaintext: string): Promise<boolean> {
+    const { ciphertext, nonce } = encrypt(this.#key, plaintext);
+    const rows = await tx
+      .update(secrets)
+      .set({ ciphertext: toBase64(ciphertext), nonce: toBase64(nonce), validatedAt: null })
+      .where(eq(secrets.id, id))
+      .returning({ id: secrets.id });
+    return rows.length === 1;
   }
 
   getSecret(tx: Transaction, name: string): Promise<string | undefined> {
