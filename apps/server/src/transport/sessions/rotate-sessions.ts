@@ -34,7 +34,6 @@ export async function rotateSessions(
       logger.info(
         {
           channelId: ch.channelId,
-          platformAddress: ch.platformAddress,
           sessionId: swapped.session.id,
           closedSessionIds: swapped.closedIds,
         },
