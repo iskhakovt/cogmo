@@ -573,19 +573,13 @@ The simplest self-hosted setup. One container exposes Tempo (traces), Mimir/Prom
 docker run -d --name lgtm --network cogmo \
   -p 3000:3000 -p 4318:4318 \
   grafana/otel-lgtm
+```
 
-docker run -d --name cogmo --network cogmo \
-  --restart=unless-stopped \
-  --stop-timeout 60 \
-  -e DATABASE_URL=postgresql://... \
-  -e COGMO_MASTER_KEY=... \
-  -e HINDSIGHT_URL=http://hindsight:8888 \
-  -e HINDSIGHT_API_KEY=... \
-  -e TEMPORAL_ADDRESS=temporal:7233 \
+Add these to `serve`'s `docker run` ([Bootstrap sequence](#bootstrap-sequence), step 3), before the image name:
+
+```bash
   -e OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318 \
   -e OTEL_SERVICE_NAME=cogmo \
-  -p 127.0.0.1:9090:9090 \
-  ghcr.io/iskhakovt/cogmo:<version>
 ```
 
 Open `http://localhost:3000` and add Tempo / Prometheus / Loki as data sources (preconfigured in `grafana/otel-lgtm`).
@@ -598,21 +592,13 @@ Open `http://localhost:3000` and add Tempo / Prometheus / Loki as data sources (
 
 Grafana Cloud's OTLP gateway accepts HTTP/protobuf only. Get the endpoint, instance ID, and token from the console (Connections → Add new connection → OpenTelemetry).
 
+Add these to `serve`'s `docker run`, as above:
+
 ```bash
-docker run -d --name cogmo --network cogmo \
-  --restart=unless-stopped \
-  --stop-timeout 60 \
-  -e DATABASE_URL=postgresql://... \
-  -e COGMO_MASTER_KEY=... \
-  -e HINDSIGHT_URL=http://hindsight:8888 \
-  -e HINDSIGHT_API_KEY=... \
-  -e TEMPORAL_ADDRESS=temporal:7233 \
   -e OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-eu-west-2.grafana.net/otlp \
   -e OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic $(printf '%s' '<instance-id>:<token>' | base64)" \
   -e OTEL_SERVICE_NAME=cogmo \
   -e OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod \
-  -p 127.0.0.1:9090:9090 \
-  ghcr.io/iskhakovt/cogmo:<version>
 ```
 
 The credentials live in env vars here for brevity — in production put them in your secret manager and inject via `--env-file` or systemd `LoadCredential`, the same as `COGMO_MASTER_KEY`.
@@ -657,7 +643,7 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 1. Set up Temporal's databases, server and namespace ([Temporal](#temporal)).
 2. Stop any client that posts to Inngest's event API, such as a Direct client of the previous release: a post after the stop is lost. Then stop `serve`, then Inngest, then Redis. Keep Inngest's and Redis's data.
 3. Back up the database and the skills repo (`COGMO_SKILLS_PATH`) together: the major's boot commits its toolchain to the repo and records that in the database.
-4. Change the settings, keeping a copy of the previous release's for going back. Set `TEMPORAL_ADDRESS` and whichever other [Temporal variables](#temporal-connection) your setup needs. Unset `DEBOUNCE_RESUME_POLICY`, and set `SANDBOX_RUNTIME` to `runc` if it is `sysbox`: the major refuses to start on either. If you pin `COGMO_SKILLS_IMAGE`, set it to the image of the same release as Cogmo, whether or not the skills egress proxy is on: container-tier workers refuse one that speaks another supervisor protocol. Then start its `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't carry over](#pipeline-runs-the-major-cant-carry-over).
+4. Change the settings, keeping a copy of the previous release's for going back. Set `TEMPORAL_ADDRESS` and whichever other [Temporal variables](#temporal-connection) your setup needs. Unset `DEBOUNCE_RESUME_POLICY`, and set `SANDBOX_RUNTIME` to `runc` if it is `sysbox`: the major refuses to start on either. The Docker daemons the sandbox uses must run rootless, whichever `SANDBOX_RUNTIME` you had: otherwise move the sandbox to a rootless daemon, or set `SANDBOX_ALLOW_ROOTFUL_DAEMON=true` ([Sandbox backend](#sandbox-backend)). If you pin `COGMO_SKILLS_IMAGE`, set it to the image of the same release as Cogmo, whether or not the skills egress proxy is on: container-tier workers refuse one that speaks another supervisor protocol. Then start its `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't carry over](#pipeline-runs-the-major-cant-carry-over).
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis, and remove every `INNGEST_*` setting with its key files. Keep them until this step: going back needs them. The major ignores any left behind and names them in a warning at boot.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
 7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo secrets set` on the row it uses ([Replacing a secret](#replacing-a-secret)), then restart `serve`.

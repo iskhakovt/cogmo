@@ -224,7 +224,7 @@ describe("dispatchSkillCronFire", () => {
       // A deployment without SANDBOX_RUNTIME: retries can't clear it.
       rejection: { kind: "sandbox_unavailable", name: "morning-brief" } as const,
       reason: "sandbox_unavailable",
-      detail: expect.stringContaining("no sandbox is configured"),
+      detail: expect.stringContaining("runs only in `cogmo serve` with SANDBOX_RUNTIME set"),
     },
     {
       // A manifest requiring inputs the cron path can't supply.

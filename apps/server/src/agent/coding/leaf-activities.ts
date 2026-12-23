@@ -5,6 +5,7 @@
  * transient failure.
  */
 
+import { heartbeating } from "../../temporal/heartbeat.js";
 import { type AnnounceTaskFailureDeps, announceTaskFailure } from "./announce-task-failure.js";
 import { type AutoRegisterSkillDeps, autoRegisterSkill } from "./auto-register-skill.js";
 
@@ -24,7 +25,8 @@ export interface CodingLeafActivities {
 
 export function createCodingLeafActivities(deps: CodingLeafActivityDeps): CodingLeafActivities {
   return {
-    autoRegisterSkill: (args) => autoRegisterSkill(deps.autoRegister, args),
+    autoRegisterSkill: (args) =>
+      heartbeating((signal) => autoRegisterSkill(deps.autoRegister, args, signal)),
     announceTaskFailure: (failed) => announceTaskFailure(deps.announce, failed),
   };
 }

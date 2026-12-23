@@ -13,6 +13,7 @@ const { autoRegisterSkill } = proxyActivities<CodingLeafActivities>({
   // The fetch, register's own deadline (`REGISTER_TIMEOUT_MS`, 300 s), and up
   // to a minute's wait on a rejection's post.
   startToCloseTimeout: "10 minutes",
+  heartbeatTimeout: "1m",
   retry: { maximumAttempts: 1 },
 });
 

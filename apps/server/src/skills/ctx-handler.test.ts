@@ -417,7 +417,7 @@ describe("DefaultCtxHandler", () => {
       }
     });
 
-    it("audits origin and path but not the query, which carries credentials", async () => {
+    it("audits the origin alone: a path or a query can carry a credential", async () => {
       const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(okResponse("{}"));
       try {
         const d = deps();
@@ -425,21 +425,79 @@ describe("DefaultCtxHandler", () => {
         await served(
           h.handle({
             method: "http.request",
-            args: { method: "GET", url: "https://api.example.com/v1/things?api_key=hunter2" },
+            args: {
+              method: "GET",
+              url: "https://api.example.com/bot12:hunter1/things?api_key=hunter2",
+            },
           }),
         );
         expect(d.recordContextCall).toHaveBeenCalledWith(
           expect.objectContaining({
             method: "http.request",
-            target: "https://api.example.com/v1/things",
+            target: "https://api.example.com",
             ok: true,
           }),
         );
         const recorded = JSON.stringify(vi.mocked(d.recordContextCall).mock.calls);
-        expect(recorded).not.toContain("hunter2");
+        expect(recorded).not.toMatch(/hunter[12]/);
       } finally {
         fetchMock.mockRestore();
       }
+    });
+
+    describe("a refusal's message leaves out the url's path", () => {
+      const url = "https://api.example.com/bot12:hunter1/send";
+      const publicAddress = async () => [{ address: "93.184.216.34", family: 4 }];
+      const failing = (error: Error) => vi.fn<Fetch>().mockRejectedValue(error);
+
+      it.each([
+        {
+          refusal: "no network block",
+          handler: () => makeHandler(manifest(""), deps(), publicAddress),
+        },
+        {
+          refusal: "a host not on the list",
+          handler: () =>
+            makeHandler(
+              manifest("network:\n  allow:\n    - other.example.com\n"),
+              deps(),
+              publicAddress,
+            ),
+        },
+        {
+          refusal: "an unresolved host",
+          handler: () =>
+            makeHandler(httpManifest(), deps(), () => Promise.reject(new Error("ENOTFOUND"))),
+        },
+        {
+          refusal: "an internal address",
+          handler: () =>
+            makeHandler(httpManifest(), deps(), async () => [{ address: "127.0.0.1", family: 4 }]),
+        },
+        {
+          refusal: "a failed request",
+          handler: () =>
+            makeHandler(httpManifest(), deps(), publicAddress, failing(new Error("ECONNREFUSED"))),
+        },
+      ])("$refusal", async ({ handler }) => {
+        const { message } = await refusal(
+          handler().handle({ method: "http.request", args: { method: "GET", url } }),
+        );
+        expect(message).toContain("api.example.com");
+        expect(message).not.toContain("hunter1");
+      });
+
+      it("a url with credentials, which fetch refuses by quoting it whole", async () => {
+        const h = makeHandler(httpManifest(), deps(), publicAddress);
+        const refused = await refusal(
+          h.handle({
+            method: "http.request",
+            args: { method: "GET", url: "https://user:hunter2@api.example.com/bot12:hunter1/send" },
+          }),
+        );
+        expect(refused.kind).toBe("invalid_args");
+        expect(refused.message).not.toMatch(/hunter[12]/);
+      });
     });
 
     it("sends the request through the injected fetch, not the global one", async () => {
@@ -1044,7 +1102,7 @@ describe("DefaultCtxHandler", () => {
         expect(d.recordContextCall).toHaveBeenCalledWith(
           expect.objectContaining({
             method: "http.request",
-            target: "https://api.example.com/v1",
+            target: "https://api.example.com",
             ok: false,
             error: "not_in_allowlist",
           }),
