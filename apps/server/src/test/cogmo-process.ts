@@ -7,7 +7,7 @@ import { onFreePort } from "./free-port.js";
 
 export interface CogmoExit {
   code: number | null;
-  /** Whether the test ended it, through `kill()`. */
+  /** Whether `kill()` ended it, and not an exit just before. */
   killed: boolean;
   stdout: string;
   stderr: string;
@@ -44,7 +44,7 @@ export async function startCogmo(
       ...env,
     },
   });
-  let killed = false;
+  let killing = false;
   let stdout = "";
   let stderr = "";
   proc.stdout?.on("data", (chunk) => {
@@ -55,7 +55,7 @@ export async function startCogmo(
   });
   const exited = new Promise<CogmoExit>((resolve, reject) => {
     proc.on("error", reject);
-    proc.on("close", (code) => resolve({ code, killed, stdout, stderr }));
+    proc.on("close", (code) => resolve({ code, killed: killing && code === null, stdout, stderr }));
   });
   const output = () => stdout + stderr;
   return {
@@ -77,7 +77,7 @@ export async function startCogmo(
       ]);
     },
     async kill() {
-      killed = true;
+      killing = true;
       proc.kill("SIGKILL");
       await exited;
     },
@@ -85,17 +85,20 @@ export async function startCogmo(
   };
 }
 
-/** Print what `serve` said if it ends unasked: its test sees only what is missing. */
+/** Print what `serve` said if it ends unasked; the test would fail only on what `serve` didn't do. */
 export function printEarlyExit(serve: CogmoProcess): void {
-  void serve.exited.then(({ code, killed }) => {
-    if (!killed) console.error(`cogmo serve exited ${code} on its own:\n${serve.output()}`);
-  });
+  serve.exited.then(
+    ({ code, killed }) => {
+      if (!killed) console.error(`cogmo serve exited ${code} on its own:\n${serve.output()}`);
+    },
+    (error: unknown) => console.error("cogmo serve could not be run:", error),
+  );
 }
 
 /**
- * Start `cogmo serve` and wait until it takes requests, the last step of its
- * boot that can fail on a port. When something took its port first, another
- * `serve` starts on the same database, and `output()` holds what both said.
+ * Start `cogmo serve` and wait until its web server listens. When something
+ * took its port first, another `serve` starts on the same database, and
+ * `output()` holds what both said.
  */
 export async function startServe(env: Readonly<Record<string, string>>): Promise<CogmoProcess> {
   let earlier = "";
