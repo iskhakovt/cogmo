@@ -71,9 +71,8 @@ function isActiveHolding(tokenHash: string) {
 
 /**
  * A `channel_sessions` filter that leaves out a revoked Direct client's
- * sessions, whatever their status: nobody can read what is sent there. A
- * session can be active for one that was revoked before revoking closed them,
- * or opened while the revoke committed.
+ * sessions, whatever their status: nobody can read what is sent there. One
+ * can be active still, such as one opened while the revoke committed.
  */
 export function notAtRevokedClient(tx: Transaction) {
   return notExists(
