@@ -14,7 +14,7 @@ Self-hosted personal agent runtime with persistent memory, Telegram and a web UI
 
 ## What it is
 
-A long-running Node.js process that runs a durable agentic loop on Inngest (raw Anthropic + OpenAI SDKs, no framework), keeps facts about you in a Hindsight memory server, and routes messages through pluggable channel adapters — Telegram and a browser cockpit served from the same process. Architecture, data flow, and the roadmap for self-evolution live in [`design/`](design/) — start with [`design/overview.md`](design/overview.md) and [`design/architecture.md`](design/architecture.md).
+A long-running Node.js process that runs a durable agentic loop on Temporal (raw Anthropic + OpenAI SDKs, no framework), keeps facts about you in a Hindsight memory server, and routes messages through pluggable channel adapters — Telegram and a browser cockpit served from the same process. Architecture, data flow, and the roadmap for self-evolution live in [`design/`](design/) — start with [`design/overview.md`](design/overview.md) and [`design/architecture.md`](design/architecture.md).
 
 ## Status
 
@@ -35,17 +35,16 @@ Next: ingestion (Gmail and Calendar over MCP), prompt optimization, and the full
 
 Cogmo runs as a single container that talks to your own infrastructure. You provide:
 
-- **PostgreSQL 18 with pgvector**, shared by Cogmo and Hindsight
-- **Redis 7+** (Inngest queue and state)
-- **[Inngest](https://www.inngest.com/)**, self-hosted
-- **[Hindsight](https://github.com/vectorize-io/hindsight)** memory server, in the version range Cogmo checks at boot
+- **PostgreSQL 18 with pgvector**, shared by Cogmo and Hindsight; Temporal's databases can sit on it too
+- **[Temporal](https://temporal.io/)**, self-hosted, with a namespace for Cogmo
+- **[Hindsight](https://github.com/hindsightai/hindsight)** memory server, in the version range Cogmo checks at boot
 - **An S3-compatible bucket** for files and attachments; `serve` checks it at boot
 
 Cogmo provides:
 
 - A Docker image at `ghcr.io/iskhakovt/cogmo` (check [packages](https://github.com/iskhakovt/cogmo/pkgs/container/cogmo) for the latest tag; pin one)
 - A guided setup wizard (`cogmo setup`) that validates credentials live and writes them encrypted to your DB
-- A `serve` entrypoint that connects to Inngest, starts your channel adapters, and serves the web UI and health check on port 9090
+- A `serve` entrypoint that connects to Temporal, starts your channel adapters, and serves the web UI and health check on port 9090
 
 Full step-by-step instructions — env vars, Hindsight configuration, persistent state, securing internal services, observability — are in [`deploy.md`](deploy.md).
 
@@ -57,18 +56,16 @@ Generate a master key once and keep it in your secret manager — it encrypts ev
 docker run --rm ghcr.io/iskhakovt/cogmo:<version> gen-key
 ```
 
-Once the container can reach your DB, Redis, Inngest, and Hindsight, run the wizard:
+Once the container can reach your DB, Temporal and Hindsight (`--network` below names the Docker network they share), run the wizard:
 
 ```bash
-docker run --rm -it \
+docker run --rm -it --network cogmo \
   -v /var/lib/cogmo:/var/lib/cogmo \
   -e DATABASE_URL=postgresql://... \
   -e COGMO_MASTER_KEY=... \
   -e HINDSIGHT_URL=http://hindsight:8888 \
   -e HINDSIGHT_API_KEY=... \
-  -e INNGEST_BASE_URL=http://inngest:8288 \
-  -e INNGEST_EVENT_KEY=... \
-  -e INNGEST_SIGNING_KEY=... \
+  -e TEMPORAL_ADDRESS=temporal:7233 \
   ghcr.io/iskhakovt/cogmo:<version> setup
 ```
 
@@ -77,15 +74,15 @@ It applies migrations, seeds the default user and profile, then walks you throug
 1. **LLM provider** (required) — Anthropic, OpenRouter, OpenAI, or any OpenAI-compatible endpoint, plus the models to route to it, picked from the provider's live list.
 2. **Telegram** — a `@BotFather` token (checked with `getMe`) and an allowlist of user IDs.
 3. **Optional tools and outputs** — Tavily web search, fal.ai and other image providers, voice.
-4. **Coding delegation** — GitHub identity, Claude Code auth, Daytona sandbox, skills repo remote.
+4. **Coding delegation** — GitHub identity, Claude Code auth, skills repo remote.
 5. **Hindsight check** and a summary of what was configured.
 
-Credentials are checked against the live service where one offers a cheap check (an LLM, Claude Code, Daytona or voice credential that fails can still be saved after a warning) and stored encrypted (AES-256-GCM, HKDF-derived from `COGMO_MASTER_KEY`) in the `secrets` table. `cogmo setup` is re-runnable: each step offers Keep / Modify / Skip, and `--reset secrets|channels|all` wipes scoped state first. `--non-interactive` reads the provider, Telegram and optional credentials from `COGMO_*` env vars instead. See [`design/setup.md`](design/setup.md) for the full UX contract.
+Credentials are checked against the live service where one offers a cheap check (an LLM, Claude Code or voice credential that fails can still be saved after a warning) and stored encrypted (AES-256-GCM, HKDF-derived from `COGMO_MASTER_KEY`) in the `secrets` table. `cogmo setup` is re-runnable: each step offers Keep / Modify / Skip, and `--reset secrets|channels|all` wipes scoped state first. `--non-interactive` reads the provider, Telegram and optional credentials from `COGMO_*` env vars instead. See [`design/setup.md`](design/setup.md) for the full UX contract.
 
 Then start the long-running process with the same env vars plus the bucket, a persistent state directory, and room for a graceful shutdown. Create `/var/lib/cogmo` on the host owned by UID 1000 first ([`deploy.md` → Bind-mount permissions](deploy.md#bind-mount-permissions)):
 
 ```bash
-docker run -d \
+docker run -d --name cogmo --network cogmo \
   --restart=unless-stopped \
   --stop-timeout 60 \
   -v /var/lib/cogmo:/var/lib/cogmo \
@@ -93,9 +90,7 @@ docker run -d \
   -e COGMO_MASTER_KEY=... \
   -e HINDSIGHT_URL=... \
   -e HINDSIGHT_API_KEY=... \
-  -e INNGEST_BASE_URL=... \
-  -e INNGEST_EVENT_KEY=... \
-  -e INNGEST_SIGNING_KEY=... \
+  -e TEMPORAL_ADDRESS=... \
   -e S3_ENDPOINT=... -e S3_BUCKET=... -e S3_ACCESS_KEY=... -e S3_SECRET_KEY=... \
   -p 127.0.0.1:9090:9090 \
   ghcr.io/iskhakovt/cogmo:<version>
@@ -113,4 +108,4 @@ Message your bot on Telegram, or open the web UI through an HTTPS proxy in front
 | Track what's queued / in progress | [`todo.md`](todo.md), [`progress.md`](progress.md) |
 | Deploy to your own host | [`deploy.md`](deploy.md) |
 
-The repo is a pnpm workspace: the backend in `apps/server/`, the web UI SPA in `apps/web/`, and shared contracts in `packages/contracts/`. Local dev uses testcontainers — `pnpm dev` boots Postgres, Redis, Inngest, RustFS, and Hindsight, applies migrations, runs the backend, and starts the web UI (Vite dev server on http://localhost:5173, proxying to the backend on :9090). It prints a login token to paste into the web UI. No `docker-compose.yml` is shipped for end users.
+The repo is a pnpm workspace: the backend in `apps/server/`, the web UI SPA in `apps/web/`, and shared contracts in `packages/contracts/`. Local dev uses testcontainers — `pnpm dev` boots Postgres, Temporal, RustFS, and Hindsight, applies migrations, runs the backend, and starts the web UI (Vite dev server on http://localhost:5173, proxying to the backend on :9090). It prints a login token to paste into the web UI. No `docker-compose.yml` is shipped for end users.

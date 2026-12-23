@@ -1,9 +1,10 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { DirectStatus } from "@cogmo/contracts";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { RouterClient } from "@orpc/server";
-import { err } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { DrizzleAgentStore } from "../agent/store/index.js";
@@ -11,7 +12,9 @@ import type { Database, Transactor } from "../db/index.js";
 import type { CheckResult, LivenessReadings } from "../liveness/registry.js";
 import { logger } from "../logger.js";
 import { expectDefined, resolvesWithin } from "../test/assertions.js";
+import { failedStatement } from "../test/database-error.js";
 import { mockTransportDeep } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { createTestDatabase } from "../test/pglite.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { CloseSessionOutcome } from "../transport/store/index.js";
@@ -60,6 +63,7 @@ beforeAll(async () => {
 
   ({ server } = createWebServer({
     webTransport: mockTransportDeep({ models: { list: async () => ["gpt", "claude"] } }),
+    directTransport: null,
     webSessionStore: new DrizzleWebSessionStore(),
     webStreamRegistry: new WebStreamRegistry(),
     liveness,
@@ -231,6 +235,7 @@ describe("web server", () => {
         const fakeRunInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
         ({ server: lookupServer } = createWebServer({
           webTransport: null,
+          directTransport: null,
           webSessionStore,
           webStreamRegistry: new WebStreamRegistry(),
           liveness,
@@ -254,22 +259,23 @@ describe("web server", () => {
       });
 
       it("answers the public body when the lookup rejects", async () => {
-        findValidByTokenHash.mockRejectedValueOnce(new Error("database down"));
-        const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
-        try {
-          const res = await fetch(`${lookupBase}/health`, {
-            headers: { cookie: `${sessionCookieName(true)}=some-token` },
-          });
+        const tokenHash = hashSessionToken("some-token");
+        findValidByTokenHash.mockRejectedValueOnce(failedStatement([tokenHash], "57014"));
+        const lines = captureLogLines("warn");
 
-          expect(res.status).toBe(200);
-          expect(await res.json()).not.toHaveProperty("checks");
-          expect(warn).toHaveBeenCalledWith(
-            { err: expect.any(Error) },
-            expect.stringContaining("session lookup failed"),
-          );
-        } finally {
-          warn.mockRestore();
-        }
+        const res = await fetch(`${lookupBase}/health`, {
+          headers: { cookie: `${sessionCookieName(true)}=some-token` },
+        });
+
+        expect(res.status).toBe(200);
+        expect(await res.json()).not.toHaveProperty("checks");
+        expect(lines()).toEqual([
+          expect.objectContaining({
+            msg: expect.stringContaining("session lookup failed"),
+            err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+          }),
+        ]);
+        expect(JSON.stringify(lines())).not.toContain(tokenHash);
       });
 
       it("answers the public body when the lookup passes its deadline", async () => {
@@ -392,6 +398,7 @@ describe("web server", () => {
       // Separate server with no web-scoped Transport (web channel unprovisioned).
       const { server: server503 } = createWebServer({
         webTransport: null,
+        directTransport: null,
         webSessionStore: new DrizzleWebSessionStore(),
         webStreamRegistry: new WebStreamRegistry(),
         liveness,
@@ -458,6 +465,7 @@ describe("web server", () => {
       await expect(
         startWebServer({
           webTransport: null,
+          directTransport: null,
           webSessionStore: new DrizzleWebSessionStore(),
           webStreamRegistry: new WebStreamRegistry(),
           liveness,
@@ -500,6 +508,7 @@ describe("web chat routes", () => {
     transport = mockTransportDeep(overrides);
     chatWeb = createWebServer({
       webTransport: transport,
+      directTransport: null,
       webSessionStore: new DrizzleWebSessionStore(),
       webStreamRegistry: chatRegistry,
       liveness,
@@ -779,6 +788,7 @@ describe("dev CORS (WEB_DEV_ALLOW_ORIGIN)", () => {
   beforeAll(async () => {
     ({ server: corsServer } = createWebServer({
       webTransport: mockTransportDeep(),
+      directTransport: null,
       webSessionStore: new DrizzleWebSessionStore(),
       webStreamRegistry: new WebStreamRegistry(),
       liveness,
@@ -849,6 +859,7 @@ describe("dev CORS (WEB_DEV_ALLOW_ORIGIN)", () => {
   it("tolerates a trailing slash in the configured origin", async () => {
     const { server: slashServer } = createWebServer({
       webTransport: mockTransportDeep(),
+      directTransport: null,
       webSessionStore: new DrizzleWebSessionStore(),
       webStreamRegistry: new WebStreamRegistry(),
       liveness,
@@ -868,5 +879,159 @@ describe("dev CORS (WEB_DEV_ALLOW_ORIGIN)", () => {
     } finally {
       await new Promise<void>((resolve) => slashServer.close(() => resolve()));
     }
+  });
+});
+
+describe("/api/direct/ dispatch", () => {
+  async function withServer(
+    directTransport: ReturnType<typeof mockTransportDeep> | null,
+    body: (base: string) => Promise<void>,
+  ): Promise<void> {
+    const { server: direct } = createWebServer({
+      webTransport: mockTransportDeep(),
+      directTransport,
+      webSessionStore: new DrizzleWebSessionStore(),
+      webStreamRegistry: new WebStreamRegistry(),
+      liveness,
+      runInTx: tx,
+      verifyLoginToken: (candidate) => candidate === VALID_TOKEN,
+      ownerUserId,
+      sessionTtlDays: 30,
+      cookieSecure: true,
+      staticRoot: "/nonexistent-cogmo-dist",
+      webDevAllowOrigin: null,
+    });
+    await new Promise<void>((resolve) => direct.listen(0, "127.0.0.1", resolve));
+    try {
+      await body(`http://127.0.0.1:${(direct.address() as AddressInfo).port}`);
+    } finally {
+      await new Promise<void>((resolve) => direct.close(() => resolve()));
+    }
+  }
+
+  const ACCEPT = {
+    method: "POST",
+    body: JSON.stringify({ address: "main", text: "hi", sentAt: T0 }),
+  } as const;
+
+  it("serves a POST with no Origin, Sec-Fetch-Site or Content-Type ahead of the CSRF gate", async () => {
+    const transport = mockTransportDeep();
+    await withServer(transport, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/messages`, {
+        ...ACCEPT,
+        headers: { authorization: "Bearer t", "idempotency-key": "k" },
+      });
+      expect(res.status).toBe(202);
+      expect(transport.acceptKeyed).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("serves a DELETE with no Origin or Sec-Fetch-Site ahead of the CSRF gate", async () => {
+    const transport = mockTransportDeep();
+    await withServer(transport, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/sessions/main`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer t" },
+      });
+      expect(res.status).toBe(200);
+      expect(transport.closeDirectSession).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("logs a failed close by its route template, never its address", async () => {
+    const transport = mockTransportDeep();
+    vi.mocked(transport.closeDirectSession).mockRejectedValue(new Error("boom"));
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      await withServer(transport, async (directBase) => {
+        const res = await fetch(`${directBase}/api/direct/sessions/private-chat?x=1`, {
+          method: "DELETE",
+          headers: { authorization: "Bearer t" },
+        });
+        expect(res.status).toBe(500);
+      });
+      expect(error).toHaveBeenCalledWith(
+        expect.objectContaining({ url: "/api/direct/sessions/{address}" }),
+        "web request handler failed",
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain("private-chat");
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it.each([
+    ["a failed statement", failedStatement(["private-chat"], "23505"), { code: "23505" }],
+    ["any other error", new TypeError("no session at private-chat"), { name: "TypeError" }],
+  ])("logs %s without its text", async (_case, failure, fields) => {
+    const transport = mockTransportDeep();
+    vi.mocked(transport.closeDirectSession).mockRejectedValue(failure);
+    const lines = captureLogLines("error");
+
+    await withServer(transport, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/sessions/other`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer t" },
+      });
+      expect(res.status).toBe(500);
+    });
+
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        msg: "web request handler failed",
+        err: expect.objectContaining(fields),
+        url: "/api/direct/sessions/{address}",
+      }),
+    ]);
+    expect(JSON.stringify(lines())).not.toContain("private-chat");
+  });
+
+  it("answers 500 to a status outside the DirectStatus contract", async () => {
+    const transport = mockTransportDeep();
+    // Intentionally invalid: a state the contract does not name.
+    const bogus = { state: "bogus" } as unknown as DirectStatus;
+    vi.mocked(transport.directStatus).mockResolvedValue(ok(bogus));
+    const error = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      await withServer(transport, async (directBase) => {
+        const res = await fetch(
+          `${directBase}/api/direct/messages/0190f5a0-0000-7000-8000-000000000000`,
+          { headers: { authorization: "Bearer t" } },
+        );
+        expect(res.status).toBe(500);
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("answers 401 to a valid session cookie without a bearer token", async () => {
+    const transport = mockTransportDeep();
+    await withServer(transport, async (directBase) => {
+      const loginRes = await fetch(`${directBase}/api/session`, {
+        method: "POST",
+        headers: jsonHeaders(),
+        body: JSON.stringify({ token: VALID_TOKEN }),
+      });
+      const setCookie = expectDefined(loginRes.headers.get("set-cookie"), "set-cookie");
+      const cookie = expectDefined(setCookie.split(";")[0], "cookie pair");
+
+      const res = await fetch(`${directBase}/api/direct/messages`, {
+        ...ACCEPT,
+        headers: jsonHeaders({ cookie, "idempotency-key": "k" }),
+      });
+      expect(res.status).toBe(401);
+      expect(transport.acceptKeyed).not.toHaveBeenCalled();
+    });
+  });
+
+  it("answers 503 when no Direct channel is provisioned", async () => {
+    await withServer(null, async (directBase) => {
+      const res = await fetch(`${directBase}/api/direct/messages`, {
+        ...ACCEPT,
+        headers: { authorization: "Bearer t", "idempotency-key": "k" },
+      });
+      expect(res.status).toBe(503);
+    });
   });
 });

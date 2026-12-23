@@ -17,16 +17,22 @@ import { canonicalKeyOrder } from "../util/canonical-key-order.js";
 /**
  * Marks a block the agent loop wrote rather than the user or the model:
  * `continuation` is the empty-reply continuation prompt (a user text block),
- * `volume_nudge` the volume-cluster nudge (a `tool_result`), and
+ * `volume_nudge` the volume-cluster nudge (a `tool_result`),
  * `truncation_notice` the notice on a reply cut off at the output cap (an
- * assistant text block). Adapters map blocks field by field, so the tag never
- * reaches the wire. See design/prompt-caching.md → Stored shapes.
+ * assistant text block), and `interrupt_notice` an interrupted turn's closing
+ * copy (an assistant text block). Adapters map blocks field by field, so the
+ * tag never reaches the wire. See design/prompt-caching.md → Stored shapes.
  *
  * Each of these marks its row as the loop's, so the row is never the turn's
  * own (`isTurnRowContent`). A tag that rides on the turn's own row joins the
  * schema's values and not this list.
  */
-export const HARNESS_ROW_TAGS = ["continuation", "volume_nudge", "truncation_notice"] as const;
+export const HARNESS_ROW_TAGS = [
+  "continuation",
+  "volume_nudge",
+  "truncation_notice",
+  "interrupt_notice",
+] as const;
 
 /**
  * Tags arrival writes on the turn's own row (design/transport/attachments.md):
@@ -231,8 +237,8 @@ export interface LlmResponse extends ResponseMeta {
  *
  * Most members mirror what a provider stream yields, but the union is the
  * orchestrator→adapter presentation channel, not a pure provider transcript:
- * `status` is emitted by the pre-flight compaction stage, and `retract` by the
- * degraded off-ramp.
+ * `retract` comes from the degraded off-ramp and the delivery router's stream
+ * fence. Nothing emits `status`; it is kept for a compaction banner (todo.md).
  *
  * `retract` names the streamed assistant output that the turn is NOT going to
  * persist, so the user is never left reading something the transcript doesn't
@@ -243,7 +249,9 @@ export interface LlmResponse extends ResponseMeta {
  * `context_overflow` or `refusal` degrade never even executed. Output from
  * earlier iterations of the turn is deliberately NOT named: those messages are
  * persisted, so they stay on screen. See design/agent-resilience.md → Degraded
- * reply.
+ * reply. The fence sends it to a handle when a larger lease takes over an
+ * iteration, naming what that handle took from the superseded leases for the
+ * iteration, which is the stream's tail (`transport/fenced-streams.ts`).
  *
  * Attachments already delivered mid-stream (`sendPhoto`, `sendDocument`) can't
  * be taken back and are never named. Adapters apply the retraction to whatever
@@ -365,6 +373,12 @@ export interface ChatOptions {
    * stream throws with `signal.reason` as soon as the signal fires.
    */
   signal?: AbortSignal;
+  /**
+   * Awaited before each request a provider that tries several candidates
+   * starts, the first included; a rejection stops the call with that error and
+   * starts no request. A single adapter does not call it.
+   */
+  beforeRequest?: () => Promise<void>;
 }
 
 // --- Token counting ---

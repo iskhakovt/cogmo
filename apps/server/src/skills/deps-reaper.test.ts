@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { failedStatement } from "../test/database-error.js";
 import { PYTHON_ABI_TAG_COMMAND } from "./deps.js";
 import { reapSkillVenvs } from "./deps-reaper.js";
 
@@ -71,7 +72,7 @@ function buildHarness(): ReaperHarness {
 }
 
 describe("reapSkillVenvs", () => {
-  it("creates a session with no network, threads `depsCacheVolume` onto it and pipes reachable hashes via stdin", async () => {
+  it("creates a session with no network, mounts the venv volume for writing and pipes reachable hashes via stdin", async () => {
     const h = buildHarness();
     const promise = reapSkillVenvs({
       sandbox: h.sandbox,
@@ -86,7 +87,7 @@ describe("reapSkillVenvs", () => {
     expect(h.sandbox.create).toHaveBeenCalledWith(
       expect.objectContaining({
         image: "cogmo-skills:test",
-        depsCacheVolume: { volumeName: "deps-vol-x" },
+        dependencyCache: { volume: "deps-vol-x", readOnly: false },
         network: "none",
         dockerSocket: false,
         // Local-Docker names the session's cgroup slice after its task id, which must be a UUID.
@@ -138,7 +139,7 @@ describe("reapSkillVenvs", () => {
   it("returns `transport_failed` when sandbox.create rejects", async () => {
     const sandbox = mock<SandboxClient>();
     sandbox.ensureImagePresent.mockResolvedValue();
-    sandbox.create.mockRejectedValue(new Error("Daytona quota exceeded"));
+    sandbox.create.mockRejectedValue(new Error("sandbox quota exceeded"));
     const result = await reapSkillVenvs({
       sandbox,
       image: "cogmo-skills:test",
@@ -148,7 +149,25 @@ describe("reapSkillVenvs", () => {
     expect(result.isErr()).toBe(true);
     if (!result.isErr()) return;
     expect(result.error.kind).toBe("transport_failed");
-    expect(result.error.message).toContain("Daytona quota exceeded");
+    expect(result.error.message).toContain("sandbox quota exceeded");
+  });
+
+  it("names a create that failed in the database by the error's class", async () => {
+    const sandbox = mock<SandboxClient>();
+    sandbox.ensureImagePresent.mockResolvedValue();
+    sandbox.create.mockRejectedValue(failedStatement(["PLANTED-PARAM"], "23505"));
+
+    const result = await reapSkillVenvs({
+      sandbox,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: "deps-vol-x",
+      reachableHashes: new Set(),
+    });
+
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: "transport_failed",
+      message: "DrizzleQueryError (23505)",
+    });
   });
 
   it("returns `transport_failed` when execStreaming itself rejects", async () => {

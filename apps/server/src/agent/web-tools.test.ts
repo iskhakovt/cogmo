@@ -4,6 +4,8 @@ import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
+import { toolCallContext } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
 import type { ResolveHost } from "../util/blocked-address.js";
 import type { Service } from "./service.js";
 import type { ToolSpec } from "./tools.js";
@@ -19,6 +21,9 @@ import { createWebTools } from "./web-tools.js";
 // constructs that from the message when the abort was built from a string,
 // so the class is lost and `instanceof AbortError` is false downstream.
 //
+// So is its signal contract: no attempt starts once the signal has aborted,
+// and an abort rejects with the signal's reason.
+//
 // Tests that mock a 5xx (retryable) response must use mockResolvedValue
 // instead of mockResolvedValueOnce — otherwise the second attempt sees
 // `undefined` and throws a TypeError instead of the expected error.
@@ -27,13 +32,18 @@ vi.mock("../util/with-retry.js", async () => {
     await vi.importActual<typeof import("../util/with-retry.js")>("../util/with-retry.js");
   return {
     ...actual,
-    withRetry: async <T>(fn: () => Promise<T>, opts?: { retries?: number }): Promise<T> => {
+    withRetry: async <T>(
+      fn: () => Promise<T>,
+      opts?: { retries?: number; signal?: AbortSignal },
+    ): Promise<T> => {
       const maxAttempts = (opts?.retries ?? 3) + 1;
       let lastError: unknown;
       for (let i = 0; i < maxAttempts; i++) {
+        opts?.signal?.throwIfAborted();
         try {
           return await fn();
         } catch (e) {
+          opts?.signal?.throwIfAborted();
           lastError = e;
           if (e instanceof actual.AbortError) {
             throw (e as { originalError?: unknown }).originalError ?? e;
@@ -54,6 +64,7 @@ type FetchInit = {
   body?: string;
   method?: string;
   redirect?: string;
+  signal?: AbortSignal | null;
 };
 const mockFetch = vi.fn<(input: string, init?: FetchInit) => Promise<unknown>>();
 vi.stubGlobal("fetch", mockFetch);
@@ -217,6 +228,89 @@ describe("web_search", () => {
 
     const result = (await search!.handler({ query: "obscure" }, stubService()))._unsafeUnwrap();
     expect(result).toBe("No results found.");
+  });
+});
+
+describe("the call's signal", () => {
+  it("reaches web_search's and web_answer's requests", async () => {
+    const [search, answer] = createWebTools("tavily-key", "openrouter-key", publicHost);
+    mockFetch
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [] }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: "yes" } }] }),
+      });
+    const ctx = toolCallContext("k");
+
+    await expectDefined(search, "web_search").handler({ query: "q" }, stubService(), ctx);
+    await expectDefined(answer, "web_answer").handler({ question: "q?" }, stubService(), ctx);
+
+    expect(fetchInit(0)?.signal).toBe(ctx.signal);
+    expect(fetchInit(1)?.signal).toBe(ctx.signal);
+  });
+
+  it("interrupts fetch_url's direct request in flight and sends no Tavily fallback", async () => {
+    mockFetch.mockImplementation((url: string, init?: FetchInit) =>
+      url === TAVILY_EXTRACT
+        ? Promise.resolve(tavilyExtracts("the article"))
+        : new Promise((_resolve, rejectFetch) => {
+            const signal = init?.signal;
+            signal?.addEventListener("abort", () => rejectFetch(signal.reason), { once: true });
+          }),
+    );
+    const controller = new AbortController();
+
+    const call = fetchUrlTool("tavily-key", publicHost).handler(
+      { url: "https://example.com/article" },
+      stubService(),
+      toolCallContext("k", { signal: controller.signal }),
+    );
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce());
+    const direct = expectDefined(fetchInit(0)?.signal, "direct request's signal");
+    expect(direct.aborted).toBe(false);
+    controller.abort(new Error("call cancelled"));
+
+    await vi.waitFor(() => expect(direct.aborted).toBe(true));
+    await expect(call).rejects.toThrow("call cancelled");
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(["https://example.com/article"]);
+  });
+
+  it("throws web_search's and web_answer's abort instead of rejecting the call", async () => {
+    const [search, answer] = createWebTools("tavily-key", "openrouter-key", publicHost);
+    const reason = new Error("call cancelled");
+    const controller = new AbortController();
+    mockFetch.mockImplementation(async () => {
+      controller.abort(reason);
+      throw reason;
+    });
+    const ctx = toolCallContext("k", { signal: controller.signal });
+
+    await expect(
+      expectDefined(search, "web_search").handler({ query: "q" }, stubService(), ctx),
+    ).rejects.toBe(reason);
+    await expect(
+      expectDefined(answer, "web_answer").handler({ question: "q?" }, stubService(), ctx),
+    ).rejects.toBe(reason);
+  });
+
+  it("throws the abort of fetch_url's Tavily fallback instead of rejecting the call", async () => {
+    const reason = new Error("call cancelled");
+    const controller = new AbortController();
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === TAVILY_EXTRACT) {
+        controller.abort(reason);
+        throw reason;
+      }
+      return { ok: false, status: 503, statusText: "Service Unavailable", headers: new Headers() };
+    });
+
+    await expect(
+      fetchUrlTool("tavily-key", publicHost).handler(
+        { url: "https://example.com/article" },
+        stubService(),
+        toolCallContext("k", { signal: controller.signal }),
+      ),
+    ).rejects.toBe(reason);
   });
 });
 
@@ -964,5 +1058,119 @@ describe("fetch_url", () => {
     expect(outcome._unsafeUnwrapErr().message).toBe(
       "Failed to fetch URL. Direct fetch: Fetch failed: 403 Forbidden. Tavily fallback: Tavily Extract error: 432 plan limit exceeded",
     );
+  });
+});
+
+describe("web tool log lines", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { tool: "web_search", input: { query: "q" }, status: 432 },
+    { tool: "web_search", input: { query: "q" }, status: 503 },
+    { tool: "web_answer", input: { question: "q" }, status: 400 },
+    { tool: "web_answer", input: { question: "q" }, status: 502 },
+  ])("$tool logs a $status by status, not by the reply the model reads", async (failure) => {
+    const warned = captureLogLines("warn");
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: failure.status,
+      text: async () => "SENTINEL reply",
+    });
+    const tool = expectDefined(
+      createWebTools("key", "key", publicHost).find((t) => t.name === failure.tool),
+      failure.tool,
+    );
+
+    const outcome = await tool.handler(failure.input, stubService());
+
+    expect(outcome._unsafeUnwrapErr().message).toContain(`${failure.status} SENTINEL reply`);
+    expect(JSON.stringify(warned())).not.toContain("SENTINEL");
+    expect(warned()).toEqual([
+      expect.objectContaining({
+        tool: failure.tool,
+        err: { name: "UpstreamError", status: failure.status, frames: expect.any(Array) },
+      }),
+    ]);
+  });
+
+  it.each([
+    {
+      failure: "a bot block",
+      page: () => new Response("", { status: 403, statusText: "SENTINEL" }),
+      cause: { reason: "threw", err: expect.objectContaining({ status: 403 }) },
+    },
+    {
+      failure: "a dropped connection",
+      page: () => {
+        throw new TypeError("SENTINEL", {
+          cause: Object.assign(new Error("SENTINEL"), { code: "ECONNRESET" }),
+        });
+      },
+      cause: {
+        reason: "threw",
+        err: expect.objectContaining({ name: "TypeError", code: "ECONNRESET" }),
+      },
+    },
+    {
+      failure: "a redirect loop",
+      page: () => new Response(null, { status: 302, headers: { location: "/SENTINEL" } }),
+      cause: { reason: "redirect_loop" },
+    },
+    {
+      failure: "an unparseable redirect",
+      page: () => new Response(null, { status: 302, headers: { location: "http://[SENTINEL" } }),
+      cause: { reason: "unparseable_location" },
+    },
+  ])(
+    "fetch_url logs why it falls back on $failure, and Tavily's refusal by status",
+    async (page) => {
+      const informed = captureLogLines("info");
+      const warned = captureLogLines("warn");
+      mockFetch.mockImplementation(async (url) =>
+        url.startsWith("https://api.tavily.com/")
+          ? { ok: false, status: 432, text: async () => "SENTINEL reply" }
+          : page.page(),
+      );
+
+      const outcome = await fetchUrlTool("key", publicHost).handler(
+        { url: "https://example.com/a?token=SENTINEL" },
+        stubService(),
+      );
+
+      expect(outcome._unsafeUnwrapErr().message).toContain("SENTINEL reply");
+      expect(JSON.stringify([informed(), warned()])).not.toContain("SENTINEL");
+      expect(informed()).toEqual([
+        expect.objectContaining({
+          msg: "fetch_url falling back to Tavily Extract",
+          url: "example.com",
+          ...page.cause,
+        }),
+      ]);
+      expect(warned()).toEqual([
+        expect.objectContaining({
+          tool: "fetch_url",
+          err: expect.objectContaining({ name: "UpstreamError", status: 432 }),
+        }),
+      ]);
+    },
+  );
+
+  it("fetch_url logs a failed lookup by host and code", async () => {
+    const informed = captureLogLines("info");
+    const failing: ResolveHost = async () => {
+      throw Object.assign(new Error("SENTINEL"), { code: "ENOTFOUND" });
+    };
+
+    await fetchUrlTool(undefined, failing).handler({ url: "https://example.com/" }, stubService());
+
+    expect(JSON.stringify(informed())).not.toContain("SENTINEL");
+    expect(informed()).toEqual([
+      expect.objectContaining({
+        host: "example.com",
+        err: { name: "Error", code: "ENOTFOUND", frames: expect.any(Array) },
+      }),
+    ]);
   });
 });

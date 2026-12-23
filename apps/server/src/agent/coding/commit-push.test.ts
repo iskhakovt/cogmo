@@ -10,13 +10,17 @@ import {
   type ExecFailure,
   type ExecOptions,
   type ExecStreamingHandle,
-  type LocalDockerSessionState,
+  execFailureError,
   type SandboxSession,
   unwrapExit,
 } from "../../sandbox/index.js";
 import { assertKind, expectDefined } from "../../test/assertions.js";
-import { fakeExecHandle } from "../../test/coding-fixtures.js";
-import { runCheckoutFixBase, runCommitAndPush, runWipCommit, runWipPush } from "./commit-push.js";
+import {
+  fakeExecHandle,
+  lifecycleExec,
+  SETTLED_EXEC_FAILURES,
+} from "../../test/coding-fixtures.js";
+import { runCommitAndPush, runWipCommit, runWipPush } from "./commit-push.js";
 
 interface FakeExecResult {
   stdout?: string;
@@ -70,10 +74,7 @@ function fakeContainer(script: Record<string, FakeExecResult | FakeExecResult[]>
   });
 
   return {
-    container: { execStreaming } as unknown as Pick<
-      SandboxSession<LocalDockerSessionState>,
-      "execStreaming"
-    >,
+    container: { execStreaming } as unknown as Pick<SandboxSession, "execStreaming">,
     calls,
   };
 }
@@ -415,7 +416,7 @@ describe("runCommitAndPush", () => {
   it("truncates oversized git output to the last 8 KiB with a marker", async () => {
     // 12 KiB stderr — exceeds the 8 KiB cap. Push exits non-zero so
     // the failure path returns `output`, which is what the orchestrator
-    // persists into `failure_reason` and the Inngest event payload.
+    // persists into `failure_reason`.
     const longTail = "trailing diagnostic line\n".repeat(700);
     const { container } = fakeContainer({
       status: { stdout: "" },
@@ -435,7 +436,7 @@ describe("runCommitAndPush", () => {
       author,
     });
 
-    expect(result.kind).toBe("failed");
+    assertKind(result, "failed");
     expect(result.output.length).toBeLessThanOrEqual(8 * 1024 + 64);
     expect(result.output).toContain("[cogmo: output truncated to last 8 KiB]");
     // The cap-from-the-end preserves the most-recent trailing lines.
@@ -462,7 +463,7 @@ describe("runCommitAndPush", () => {
       author,
     });
 
-    expect(result.kind).toBe("failed");
+    assertKind(result, "failed");
     expect(result.output).not.toContain(pat);
     expect(result.output).toContain("'https://REDACTED@github.com/o/r.git/'");
     expect(result.output).toContain("MY_TOKEN_ghp_REDACTED");
@@ -487,8 +488,121 @@ describe("runCommitAndPush", () => {
       author,
     });
 
+    assertKind(result, "failed");
     expect(result.output).toContain("[cogmo: output truncated to last 8 KiB]");
     expect(result.output).not.toContain(pat.slice(10));
+  });
+});
+
+describe("runCommitAndPush under an abort signal", () => {
+  const SCRIPT: Record<string, { stdout: string; exit: number | "never" }> = {
+    status: { stdout: "M src/foo.ts\n", exit: 0 },
+    add: { stdout: "", exit: 0 },
+    commit: { stdout: "[cogmo/abc 1234567] foo\n", exit: 0 },
+    push: { stdout: "", exit: "never" },
+    "rev-parse": { stdout: "deadbeef\n", exit: 0 },
+  };
+
+  /** Each git subcommand on the real exec lifecycle, the push running until its exec settles. */
+  function lifecycleContainer() {
+    const calls: { sub: string; signal: AbortSignal | undefined }[] = [];
+    const execStreaming = vi.fn(async (cmd: ReadonlyArray<string>, opts?: ExecOptions) => {
+      const sub = expectDefined(
+        cmd.slice(1).find((a) => !isFlagValue(a)),
+        "the git subcommand",
+      );
+      calls.push({ sub, signal: opts?.signal });
+      return lifecycleExec(opts ?? {}, expectDefined(SCRIPT[sub], `a script for ${sub}`));
+    });
+    return {
+      container: { execStreaming },
+      calls,
+    };
+  }
+
+  const params = {
+    worktreeDir: "/workspace",
+    branch: "cogmo/abc12345",
+    commitMessage: "test goal",
+    signingKeyPath: "/tmp/cogmo-askpass/signing-key",
+    askpassEnv,
+    author,
+  };
+
+  it.each(SETTLED_EXEC_FAILURES)(
+    "a git exec settled $kind before a late abort keeps its failure",
+    async (failure) => {
+      const controller = new AbortController();
+      const execStreaming = vi.fn(async () => {
+        const handle = fakeExecHandle({ exited: Promise.resolve(err(failure)) });
+        controller.abort();
+        return handle;
+      });
+      await expect(
+        runCommitAndPush({ ...params, container: { execStreaming }, signal: controller.signal }),
+      ).rejects.toThrow(execFailureError(failure).message);
+    },
+  );
+
+  it("a start that fails with anything but a disposal rethrows, the signal aborted or not", async () => {
+    for (const abort of [true, false]) {
+      const controller = new AbortController();
+      const unreachable = new Error("docker daemon unreachable");
+      const execStreaming = vi.fn(async () => {
+        if (abort) controller.abort();
+        throw unreachable;
+      });
+      await expect(
+        runCommitAndPush({ ...params, container: { execStreaming }, signal: controller.signal }),
+      ).rejects.toBe(unreachable);
+    }
+  });
+
+  it("aborting during the push stops it and returns aborted, with every git exec under the signal", async () => {
+    const { container, calls } = lifecycleContainer();
+    const controller = new AbortController();
+
+    const result = runCommitAndPush({ ...params, container, signal: controller.signal });
+    await vi.waitFor(() => expect(calls.map((c) => c.sub)).toContain("push"));
+    expect(calls.map((c) => c.signal)).toEqual(calls.map(() => controller.signal));
+    controller.abort();
+
+    expect(await result).toEqual({ kind: "aborted" });
+    expect(calls.map((c) => c.sub)).toEqual(["status", "add", "commit", "push"]);
+  });
+
+  it("a signal aborted before the run starts no git command past the first refused exec", async () => {
+    const { container, calls } = lifecycleContainer();
+
+    const result = await runCommitAndPush({ ...params, container, signal: AbortSignal.abort() });
+
+    expect(result).toEqual({ kind: "aborted" });
+    expect(calls.map((c) => c.sub)).toEqual(["status"]);
+  });
+
+  it("a signal that never aborts changes nothing: a failed push is push output, a transport failure throws", async () => {
+    const { container } = fakeContainer({
+      status: { stdout: "" },
+      push: { stderr: "fatal: unable to access\n", exitCode: 128 },
+    });
+
+    const result = await runCommitAndPush({
+      ...params,
+      container,
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toEqual({ kind: "failed", output: "fatal: unable to access\n" });
+
+    const transportError = new Error("hijacked socket reset");
+    const broken = fakeContainer({ status: { transportError } });
+    await expect(
+      runCommitAndPush({
+        ...params,
+        container: broken.container,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toBe(transportError);
   });
 });
 
@@ -526,66 +640,6 @@ function hostSession(root: string): Pick<SandboxSession, "execStreaming"> {
     },
   };
 }
-
-describe("runCheckoutFixBase", () => {
-  const SHA = "c".repeat(40);
-  const args = { worktreeDir: "/workspace", branch: "cogmo/abc12345", sha: SHA, askpassEnv };
-
-  /** A container scripted per git subcommand, recording each exec's argv and options. */
-  function scripted(results: Partial<Record<"fetch" | "checkout", FakeExecResult>>) {
-    const calls: { cmd: ReadonlyArray<string>; opts: ExecOptions | undefined }[] = [];
-    const execStreaming = vi.fn(async (cmd: ReadonlyArray<string>, opts?: ExecOptions) => {
-      calls.push({ cmd, opts });
-      const sub = cmd.includes("fetch") ? "fetch" : "checkout";
-      return fakeExec(expectDefined(results[sub], `a scripted ${sub}`));
-    });
-    return { container: { execStreaming }, calls };
-  }
-
-  it("fetches the branch from origin under the askpass env, then checks out the refused tip", async () => {
-    const { container, calls } = scripted({ fetch: {}, checkout: {} });
-
-    expect(await runCheckoutFixBase({ container, ...args })).toEqual({ kind: "checked_out" });
-
-    expect(calls.map(({ cmd }) => cmd.slice(-4))).toEqual([
-      [expect.any(String), "fetch", "origin", "cogmo/abc12345"],
-      ["checkout", "-B", "cogmo/abc12345", SHA],
-    ]);
-    expect(calls.map(({ opts }) => opts)).toEqual([
-      { workingDir: "/workspace", env: askpassEnv, timeoutMs: 5 * 60_000, idleTimeoutMs: 30_000 },
-      { workingDir: "/workspace", env: askpassEnv, timeoutMs: 60_000, idleTimeoutMs: 30_000 },
-    ]);
-  });
-
-  it("reads a fetch the remote refuses on auth as auth_failed, and checks nothing out", async () => {
-    const refusal =
-      "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/u/skills.git/'";
-    const { container, calls } = scripted({ fetch: { stderr: refusal, exitCode: 128 } });
-
-    expect(await runCheckoutFixBase({ container, ...args })).toEqual({
-      kind: "auth_failed",
-      output: refusal,
-    });
-    expect(calls).toHaveLength(1);
-  });
-
-  it("throws on any other fetch failure, and on a failed checkout", async () => {
-    const missing = scripted({
-      fetch: { stderr: "fatal: couldn't find remote ref cogmo/abc12345", exitCode: 128 },
-    });
-    await expect(runCheckoutFixBase({ container: missing.container, ...args })).rejects.toThrow(
-      /git fetch origin cogmo\/abc12345 failed \(exit 128\): fatal: couldn't find remote ref/,
-    );
-
-    const unknownSha = scripted({
-      fetch: {},
-      checkout: { stderr: `fatal: reference is not a tree: ${SHA}`, exitCode: 128 },
-    });
-    await expect(runCheckoutFixBase({ container: unknownSha.container, ...args })).rejects.toThrow(
-      /git checkout -B cogmo\/abc12345 c{40} failed \(exit 128\)/,
-    );
-  });
-});
 
 describe("the WIP salvage against a real clone", () => {
   const execFileP = promisify(execFile);

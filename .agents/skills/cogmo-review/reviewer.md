@@ -51,7 +51,7 @@ surrounding file at the ref to confirm it.
 
 Review only what the diff introduces or changes. Pre-existing code is out of
 scope unless the diff extends the pattern. Test files are code: the idiom
-items (section 1) apply to them as well as section 6.
+items (section 1) apply to them as well as section 7.
 
 ## 3a. `code` mode checklist
 
@@ -63,10 +63,10 @@ the rule (`file` + a short exact quote).
 - 1a Expected failures are tagged values — a discriminated union in a
   `Result` (neverthrow), not an `Error` subclass told apart with `instanceof`
   (code-style.md → Error handling). A throw is right only where it is the
-  framework's channel (an Inngest step failure / `NonRetriableError`,
+  framework's channel (an activity's `ApplicationFailure`,
   p-retry's `AbortError`, oRPC's `fail`, a provider stream), converted from
-  the `Result` once at that edge; and for fatal boot checks and invariant
-  violations. A violation: a function that throws on an anticipated outcome
+  the `Result` once at that edge; and for fatal boot and setup checks and
+  invariant violations. A violation: a function that throws on an anticipated outcome
   (failed model or HTTP call, parse failure, missing row, partial batch
   failure, `AggregateError`) for its caller to catch, or domain code that
   unwraps a `Result` into a throw. Also a violation: anticipated failures
@@ -103,16 +103,17 @@ the rule (`file` + a short exact quote).
   parameters every caller passes identically.
 
 **2. Architecture & DDD, as the repo defines it** — `AGENTS.md`, `store-pattern.md`, `state-machines.md`
-- 2a Infrastructure modules (`db/`, `inngest/`, `llm/`, `memory/`, `util/`)
+- 2a Infrastructure modules (`db/`, `temporal/`, `llm/`, `memory/`, `util/`)
   hold no domain logic.
-- 2b Inngest functions are thin controllers: receive, call domain use cases,
-  emit. Decision logic lives in a domain module testable without Inngest.
+- 2b Workflows are thin controllers: receive, call domain use cases as
+  activities, emit. Decision logic lives in a domain module testable without
+  Temporal.
 - 2c Stores: stateless, `tx` first, no internal `runInTx`; multi-store
   workflows live in one use-case file per action.
 - 2d Lifecycle invariants live in one place (the store transition / one use
   case per transition), not spread through an orchestrator's branches.
 - 2e Tools reach outside only through `Service`.
-- 2f Components communicate via Inngest events, not direct imports across
+- 2f Components communicate via events, not direct imports across
   domains.
 - 2g A new extension point defines its interface first; consumers depend on
   the interface.
@@ -128,68 +129,120 @@ the rule (`file` + a short exact quote).
 - 3f No implicit state: a boolean, a nullable-column combination, a string
   outcome or a cursor standing in for a status.
 
-**4. Inngest** — `.agents/rules/inngest.md`
-- 4a Every added step: state the replay cost (what the bare body re-runs).
-- 4b Expensive, billable or non-deterministic work is inside a step.
-- 4c Step ids and idempotency keys derive from durable state only — never
-  model output (including model-chosen citations, indices or ids parsed from
-  a completion), clocks, or fresh uuids. Keys include a digest of the request,
-  not only its slot.
-- 4d No bare-body gate on state the run's own steps mutate.
-- 4e Nothing after a parallel step group assumes a body ran in this invocation.
-- 4f `ToolSpec.durable` set and justified on both sides.
-- 4g No broad catch around `step.run` outside the rule's carve-outs; StepError
-  rethrown unwrapped.
+**4. Temporal: retries, keys and claims** — `.agents/rules/temporal.md`, `store-pattern.md` → Keyed inserts, `state-machines.md`
+- 4a Every added or changed activity: state what a retry after its commit does,
+  or, at one attempt, who settles the unknown outcome.
+- 4b Expensive or billable work is an activity, and a later failure reuses its
+  finished result. State what repeating an unfinished attempt costs.
+- 4c Event ids, workflow ids and idempotency keys derive from durable state
+  only — never model output (including model-chosen citations, indices or ids
+  parsed from a completion), clocks, or fresh uuids; the one exception is
+  temporal.md's request edge with no row. Where the model may decide again, a
+  key includes a digest of the request, not only its slot.
+- 4d A run claims its row with a conditional UPDATE before its failure and
+  teardown handling; no activity acts on a status an earlier one read without a
+  guard of its own.
+- 4e A recovery on an existing key resumes the remaining phases; it doesn't
+  assume the request finished.
+- 4f `ToolSpec.retry` set and justified by temporal.md → Activities.
+- 4g A catch around an activity call maps to the designed failure channel for
+  everything it can throw.
+- 4h A counter is recorded once per unit of work, or its comment says it counts
+  attempts.
 
-**5. Data** — `.agents/rules/architecture-rules.md`
-- 5a Migrations and snapshots from `pnpm db:generate`; hand-written SQL only
+**5. Temporal: workflows, activities and events** — `.agents/rules/temporal.md` (n/a if the diff touches no workflow, activity or flow-layer function)
+- 5a Workflow files import only `@temporalio/workflow`, `@temporalio/common`,
+  pure modules and types; no I/O, and time and randomness only from the
+  sandbox. A domain workflow is `<name>.workflow.ts` in its owning module,
+  re-exported from `src/temporal/workflows.ts`.
+- 5b Activities are use cases with deps bound at boot; idempotent on durable
+  state (the keyed-insert shape); ids in, verdicts out; no secrets and no
+  personal data in what history stores (arguments, results, signals, the
+  events a Temporal function receives or emits, failure messages) or in
+  workflow state and query results.
+- 5c Every `proxyActivities` sets `startToCloseTimeout` and
+  `retry.maximumAttempts` (unlimited only for `emit`, `startRun`,
+  `failTurnAndArm` and `interruptTurn`, the last two non-cancellable, one
+  write transaction each with value outcomes and per-statement `lock_timeout`
+  and `statement_timeout`); long work
+  heartbeats and aborts on cancellation; a local activity only for a
+  seconds-long call.
+- 5d A use case's `Result` converts once, through `resultActivity` with a
+  disposition per kind; a workflow reads a failure with
+  `readActivityFailure`; no catch swallows a cancellation.
+- 5e Workflow-local state is a discriminated union matched `.exhaustive()`,
+  readable through a query; signal handlers are synchronous;
+  `allHandlersFinished` is awaited before completing or continuing as new,
+  never continue-as-new inside a handler; a long-lived workflow continues as
+  new below the signal cap with a carry that fits a payload.
+- 5f A change to a shipped workflow's commands is behind `patched()`; job,
+  signal, activity-argument and result schemas change additively; a removed
+  workflow type or activity stays registered.
+- 5g Functions are declared through `defineFunction`; a workflow id
+  comes from the dispatcher, or from the Schedule of a function with a cron and
+  no trigger; every emitted event carries an id;
+  workflows emit through `emit`.
+- 5h Functions that must not overlap on a key share one lane with
+  `limit: 1` (temporal.md → Functions).
+- 5i A new or changed workflow has an integration test on the dev server and
+  a committed history replayed by `src/temporal/flow/replay.test.ts`
+  (testing.md → Temporal Tests).
+
+**6. Data** — `.agents/rules/architecture-rules.md`
+- 6a Migrations and snapshots from `pnpm db:generate`; hand-written SQL only
   as commented data statements, in a `--custom` file or around the generated
   DDL, which may be rearranged for them (add nullable, backfill, `SET NOT
   NULL`) if it ends in the snapshot's schema; journal edited only to rename a
   tag.
-- 5b New columns NOT NULL unless the nullability is justified in a comment or
+- 6b New columns NOT NULL unless the nullability is justified in a comment or
   the design doc.
-- 5c JSONB through `jsonbZod` with a named schema.
-- 5d The owning design doc's schema updated in the same diff.
-- 5e `pgEnum` for closed value sets; UUIDv7 `id` + `created_at` on new tables.
-- 5f `.proto` changes, and code that reads, writes or digests connector
+- 6c JSONB through `jsonbZod` with a named schema; content whose bytes matter is
+  in canonical key order.
+- 6d The owning design doc's schema updated in the same diff.
+- 6e `pgEnum` for closed value sets; UUIDv7 `id` + `created_at` on new tables.
+- 6f `.proto` changes, and code that reads, writes or digests connector
   messages, follow `.agents/rules/protobuf.md` (presence, oneofs, unknown
   values, no deletions in v1, keys over canonical JSON, message bounds,
   regenerated code committed).
 
-**6. Tests** — `.agents/rules/testing.md`, `AGENTS.md` → Commits & PRs
-- 6a Red is behavioural: each new test would fail against the old code for the
+**7. Tests** — `.agents/rules/testing.md`, `AGENTS.md` → Commits & PRs
+- 7a Red is behavioural: each new test would fail against the old code for the
   behaviour it names — not merely because a new symbol is missing.
-- 6b Tests target the contract, one module per file.
-- 6c Every new error path and every swallowing catch has a test.
-- 6d `mock<T>()` instead of `as any` partials (outside the rule's caveats).
-- 6e `expectDefined` / `assertKind` instead of `!` and `as` narrowing.
-- 6f Inngest functions with new steps have replay tests.
+- 7b Tests target the contract, one module per file.
+- 7c Every new error path and every swallowing catch has a test.
+- 7d `mock<T>()` instead of `as any` partials (outside the rule's caveats).
+- 7e `expectDefined` / `assertKind` instead of `!` and `as` narrowing.
+- 7f An activity with a durable write has a lost-result test: it commits, its
+  result is lost, and the retry repeats no effect and returns a verdict the
+  workflow can finish from; at one attempt, whatever settles the unknown
+  outcome is tested (testing.md → Temporal Tests).
 
-**7. Bookkeeping** — `AGENTS.md` → Task Tracking, Commits & PRs
-- 7a Completed `todo.md` entry deleted; progress.md checked off where one exists.
-- 7b One new `changelog.d/YYYY-MM-DD-<slug>.md` fragment; present tense; no
-  existing fragment edited.
-- 7c Conventional, lowercase PR title; type matches the release impact.
-- 7d PR body: what and why, no per-file breakdown or LOC counts, untested
+**8. Bookkeeping** — `AGENTS.md` → Task Tracking, Commits & PRs
+- 8a Completed `todo.md` entry deleted; progress.md checked off where one exists.
+- 8b One new `changelog.d/YYYY-MM-DD-<slug>.md` fragment (none for a docs-only PR);
+  present tense; no existing fragment edited.
+- 8c Conventional, lowercase PR title; type matches the release impact.
+- 8d PR body: what and why, no per-file breakdown or LOC counts, untested
   paths flagged, no backslash-escaped backticks (a heredoc-built body).
 
 ## 3b. `design` mode checklist
 
 Read the doc at the ref (`git show <ref>:<path>`), plus the code it claims
 things about. Same three statuses. Sources: `state-machines.md` → "Design
-before code", `inngest.md`, `architecture-rules.md`, `AGENTS.md` confidence
-markers.
+before code", `temporal.md`, `store-pattern.md`, `architecture-rules.md`,
+`AGENTS.md` confidence markers.
 
 - D1 The unit and its durable id; bounds cannot shift on a re-plan.
 - D2 Complete state set as a `pgEnum`, with a diagram.
 - D3 Transition table: every legal transition with guard and writes; illegal
   transitions stated or implied by omission.
-- D4 Failure-mode table covering each crash point: inside a step before
-  Inngest records it; between writes across Postgres / Hindsight / LLM; a step
-  failing after retries; a function retry; a run in flight across a deploy;
-  two runs at once. Each row: state left, and why it is safe or which residual.
-- D5 Idempotency keys and step ids from durable state only.
+- D4 Failure-mode table covering each crash point: inside an activity
+  before Temporal records its result; between writes across Postgres /
+  Hindsight / LLM; an activity out of attempts; a second run of the function;
+  a workflow in flight across a deploy; two runs at once. Each row: state left,
+  and why it is safe or which residual.
+- D5 Idempotency keys, event ids and workflow ids from durable state only, but
+  for temporal.md's request edge with no row.
 - D6 Error taxonomy separates terminal-for-the-unit from pause-the-work
   (auth, billing, unreachable provider), as `Result` error unions.
 - D7 Backlog / backfill / migration of existing data cannot skip or
@@ -199,6 +252,9 @@ markers.
   thin controllers, events) and the confidence markers used correctly.
 - D10 Claims about existing code verified: name each one you checked and
   whether it held, with `file:line`.
+- D11 A unit held in workflow history maps each item above as
+  `state-machines.md` → Workflow-internal units does, and keeps domain
+  lifecycle state in Postgres.
 
 ## 4. Guardrails
 

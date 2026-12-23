@@ -1,4 +1,3 @@
-import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
 
@@ -33,26 +32,4 @@ export async function buildWasmChild(opts: { sourceDir: string; outDir: string }
     sourcemap: true,
     logLevel: "warning",
   });
-}
-
-/**
- * Throw unless `dir`, a bundle directory another process published under the
- * shared temporary directory, is one this user can trust: a real directory,
- * not a link, owned by this uid and closed to everyone else (`0o700`, as
- * `mkdtemp` creates it). Anything else may hold a planted child. A fatal
- * setup check: it runs only when the server runs from source.
- */
-export async function assertOwnPrivateDir(dir: string): Promise<void> {
-  const refuse = (reason: string) =>
-    new Error(`refusing the wasm child bundle at ${dir}: ${reason}`);
-  const stats = await lstat(dir);
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw refuse(`${dir} is not a directory of its own`);
-  }
-  if (stats.uid !== process.getuid?.()) {
-    throw refuse(`${dir} is owned by uid ${stats.uid}, not this process's`);
-  }
-  if ((stats.mode & 0o777) !== 0o700) {
-    throw refuse(`${dir} has mode ${(stats.mode & 0o777).toString(8)}, not 700`);
-  }
 }

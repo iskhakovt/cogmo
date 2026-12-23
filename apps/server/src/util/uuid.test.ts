@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUuid, UUID_PATTERN, UUID_RE, UuidSchema } from "./uuid.js";
+import { isUuid, UUID_PATTERN, UUID_RE, UuidSchema, uuidv7Millis } from "./uuid.js";
 
 const VALID = "019d0000-0000-7000-8000-00000000aaaa";
 
@@ -39,5 +39,20 @@ describe("UUID utilities", () => {
     expect(UuidSchema.safeParse(VALID).success).toBe(true);
     expect(UuidSchema.safeParse("nope").success).toBe(false);
     expect(UuidSchema.safeParse(VALID.toUpperCase()).success).toBe(false);
+  });
+});
+
+describe("uuidv7Millis", () => {
+  it("reads the millisecond timestamp a UUIDv7 carries", () => {
+    // 0x019d1234_5678 ms.
+    expect(uuidv7Millis("019d1234-5678-7abc-89de-f01234567890")).toBe(0x019d12345678);
+  });
+
+  it.each([
+    "01234567-89ab-cdef-0123-456789abcdef", // version nibble c
+    "019d1234-5678-4abc-89de-f01234567890", // a UUIDv4
+    "not-a-uuid",
+  ])("is null for %s, which is no UUIDv7", (s) => {
+    expect(uuidv7Millis(s)).toBeNull();
   });
 });

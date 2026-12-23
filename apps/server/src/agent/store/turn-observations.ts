@@ -9,9 +9,26 @@ import {
   type ObservationPhaseValue,
   type ObservationSkipReasonValue,
   type ObservationStatusValue,
+  type TurnBatchSourceValue,
   type TurnKindValue,
+  turnBatchSource,
   turnObservations,
+  turns,
 } from "./schema.js";
+
+/**
+ * Whether the turn that answers the inbounds of a failed turn of the source
+ * again is a unit of its own, without the failed turn's user row; a new source
+ * takes a side here. A stage's prompt is one unit from its first row: a
+ * restarted stage opens its next turn on the same prompt
+ * (design/stage-workflow.md → States), and both turns share its cursor.
+ */
+const REANSWERED: { readonly [S in TurnBatchSourceValue]: boolean } = {
+  user: true,
+  scheduled: true,
+  pipeline: false,
+};
+const REANSWERED_SOURCES = turnBatchSource.enumValues.filter((source) => REANSWERED[source]);
 
 /** An answered turn with no observation row for a phase yet. */
 export interface UndiscoveredTurn {
@@ -236,14 +253,34 @@ export class DrizzleTurnObservationStore implements TurnObservationStore {
     tx: Transaction,
     params: { conversationId: string; phase: ObservationPhaseValue },
   ): Promise<ReadonlyArray<OpenTurn>> {
-    // Each turn's oldest row: one per cursor, the lowest id first.
+    // Each turn's oldest row: one per cursor, the lowest id first. A failed
+    // turn's user row is no row of the turn that later answers its inbounds
+    // (design/turn-batching.md → What reads the turn), though it shares their
+    // cursor, so it starts no turn. A failed pipeline turn's does: a restarted
+    // stage's turns are one unit.
     const turnStarts = tx
       .selectDistinctOn([messages.lastInboundMessageId], {
         cursor: messages.lastInboundMessageId,
         firstMessageId: messages.id,
       })
       .from(messages)
-      .where(eq(messages.conversationId, params.conversationId))
+      .where(
+        and(
+          eq(messages.conversationId, params.conversationId),
+          notExists(
+            tx
+              .select({ id: turns.id })
+              .from(turns)
+              .where(
+                and(
+                  eq(turns.userMessageId, messages.id),
+                  eq(turns.status, "failed"),
+                  inArray(turns.batchSource, REANSWERED_SOURCES),
+                ),
+              ),
+          ),
+        ),
+      )
       .orderBy(messages.lastInboundMessageId, asc(messages.id))
       .as("turn_starts");
     const rows = await tx

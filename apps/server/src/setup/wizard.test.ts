@@ -2,7 +2,6 @@ import * as p from "@clack/prompts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildWizardDeps } from "../test/wizard.js";
 import { stepConfigureClaudeCodeAuth } from "./wizard/claude-code-auth.js";
-import { stepConfigureDaytona } from "./wizard/daytona.js";
 import { stepConfigureGitHubIdentity } from "./wizard/github-identity.js";
 import { stepValidateHindsight } from "./wizard/hindsight.js";
 import { stepConfigureImageProviders } from "./wizard/image-providers.js";
@@ -19,7 +18,6 @@ vi.mock("@clack/prompts", async () =>
   (await import("../test/clack-prompts-mock.js")).clackPromptsMock(),
 );
 vi.mock("./wizard/claude-code-auth.js", () => ({ stepConfigureClaudeCodeAuth: vi.fn() }));
-vi.mock("./wizard/daytona.js", () => ({ stepConfigureDaytona: vi.fn() }));
 vi.mock("./wizard/github-identity.js", () => ({ stepConfigureGitHubIdentity: vi.fn() }));
 vi.mock("./wizard/hindsight.js", () => ({ stepValidateHindsight: vi.fn() }));
 vi.mock("./wizard/image-providers.js", () => ({ stepConfigureImageProviders: vi.fn() }));
@@ -47,7 +45,6 @@ const STEPS_IN_ORDER = [
   stepConfigureVoice,
   stepConfigureGitHubIdentity,
   stepConfigureClaudeCodeAuth,
-  stepConfigureDaytona,
   stepConfigureSkillsRemote,
   stepValidateHindsight,
   stepSummary,

@@ -4,7 +4,16 @@ export type CheckStatus = "pass" | "warn";
 
 /** Why an entry warns: `/health`'s `reason`. */
 export type CheckReason =
-  "failed" | "wedged" | "flapping" | "retrying" | "stale" | "unsupported" | "check_error";
+  | "failed"
+  | "wedged"
+  | "flapping"
+  | "retrying"
+  | "stale"
+  | "overdue"
+  | "paused"
+  | "missing"
+  | "unsupported"
+  | "check_error";
 
 /** One evaluation of a check. `observedValue` is in seconds. */
 export type CheckReading =
@@ -15,7 +24,7 @@ export type CheckReading =
       /** Fixed text and a normalized code, never platform text. */
       readonly output: string;
       readonly observedValue: number | null;
-      /** Platform text for the verdict log line only; never leaves the process otherwise. */
+      /** The check's own detail (platform text, row ids) for the verdict log line only; never leaves the process otherwise. */
       readonly detail: string | null;
     };
 

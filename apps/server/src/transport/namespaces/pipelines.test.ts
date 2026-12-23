@@ -2,21 +2,25 @@
  * `Transport.pipelines.resolveGate` — the pipeline gate keyboard's entry
  * point. Identity before existence, the gate token against the gate the run
  * is actually parked on, and the emitted decision are the contracts; the run
- * store and Inngest client are mocked.
+ * store and publisher are mocked.
  */
 
-import type { Inngest } from "inngest";
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { gateToken } from "../../agent/pipeline/gate-keyboard.js";
+import { gateToken, type ParsedPipelineGateCallback } from "../../agent/pipeline/gate-keyboard.js";
 import type {
   PipelineRunRow,
   PipelineRunStore,
   PipelineRunWithDefinition,
 } from "../../agent/pipeline/store/index.js";
-import { validPipelineDefinition } from "../../agent/pipeline/test-fixtures.js";
+import {
+  PLAN_GATE,
+  parkedAt,
+  pipelineRunRow,
+  validPipelineDefinition,
+} from "../../agent/pipeline/test-fixtures.js";
 import type { Transactor } from "../../db/index.js";
-import { pipelineGateKey } from "../../inngest/events.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { expectDefined } from "../../test/assertions.js";
 import { mockTransportStore } from "../../test/factories.js";
 import { createPipelines } from "./pipelines.js";
@@ -29,25 +33,21 @@ const OTHER_HANDLE = "tg-other";
 const OWNER_ID = "019d0000-0000-7000-8000-000000000001";
 const OTHER_ID = "019d0000-0000-7000-8000-000000000002";
 const RUN_ID = "019d0000-0000-7000-8000-0000000000aa";
-const PLAN_GATE_TOKEN = gateToken(pipelineGateKey(RUN_ID, "plan-gate", 0));
+
+/** The plan gate's button, in the form the keyboard posts unless named otherwise. */
+const button = (
+  action: "approve" | "cancel",
+  gate: { form: "index" | "slug"; key: string } = { form: "index", key: `${RUN_ID}:1:0` },
+): ParsedPipelineGateCallback => ({
+  form: gate.form,
+  runId: RUN_ID,
+  action,
+  token: gateToken(gate.key),
+});
 
 function loaded(overrides: Partial<PipelineRunRow> = {}): PipelineRunWithDefinition {
   return {
-    run: {
-      id: RUN_ID,
-      definitionId: "def-1",
-      conversationId: "conv-1",
-      status: "waiting_gate",
-      currentStage: "plan-gate",
-      iteration: 0,
-      stageOutputs: {},
-      failureReason: null,
-      failureDetail: null,
-      gateResolution: null,
-      idempotencyKey: null,
-      createdAt: new Date("2026-09-12T00:00:00Z"),
-      ...overrides,
-    },
+    run: pipelineRunRow({ ...parkedAt(PLAN_GATE, 0), id: RUN_ID, ...overrides }),
     definition: {
       id: "def-1",
       userId: OWNER_ID,
@@ -68,15 +68,13 @@ function makePipelines(opts: { runStore?: PipelineRunStore } = {}) {
     if (handle === OTHER_HANDLE) return { userId: OTHER_ID };
     return undefined;
   });
-  // A plain spy for `send`: typing the whole client as a MockProxy<Inngest>
-  // exceeds the compiler's instantiation depth.
-  const send = vi.fn().mockResolvedValue({ ids: [] });
-  const inngest = mock<Inngest>({ send });
+  const send = vi.fn().mockResolvedValue(undefined);
+  const publisher = mock<EventPublisher>({ send });
   const pipelines = createPipelines({
     channelId: "ch-1",
     runInTx: fakeRunInTx,
     transportStore,
-    inngest,
+    publisher,
     pipelineRunStore: opts.runStore,
   });
   return { pipelines, send };
@@ -93,7 +91,7 @@ describe("Transport.pipelines.resolveGate", () => {
       runStore.getRunWithDefinition.mockResolvedValue(loaded());
       const { pipelines, send } = makePipelines({ runStore });
 
-      const result = await pipelines.resolveGate(RUN_ID, PLAN_GATE_TOKEN, action, OWNER_HANDLE);
+      const result = await pipelines.resolveGate(button(action), OWNER_HANDLE);
 
       expect(result._unsafeUnwrap()).toEqual({
         runId: RUN_ID,
@@ -102,29 +100,52 @@ describe("Transport.pipelines.resolveGate", () => {
       });
       expect(send).toHaveBeenCalledTimes(1);
       const sent = expectDefined(send.mock.calls[0], "send call")[0];
+      expect(sent).toMatchObject({ name: "pipeline/gate.resolved" });
+      expect(sent).toHaveProperty("data", { runId: RUN_ID, gateKey: `${RUN_ID}:1:0`, decision });
+      // Keyed on the gate and the decision: a tap racing the gate's timeout,
+      // or the other button, is a different event and still reaches the
+      // resolver, whose conditional transition picks the winner.
       expect(sent).toMatchObject({
-        name: "pipeline/gate.resolved",
-        data: {
-          runId: RUN_ID,
-          gateKey: `${RUN_ID}:plan-gate:0`,
-          conversationId: "conv-1",
-          decision,
-        },
+        id: `pipeline-gate-resolved-${RUN_ID}:1:0-${decision}`,
       });
-      // Not bus-deduped: a tap racing the gate's timeout must reach the
-      // resolver so its conditional transition can pick the winner.
-      expect(sent).not.toMatchObject({ id: expect.anything() });
     },
   );
+
+  it("settles the gate it names from a button in the slug form", async () => {
+    const runStore = mock<PipelineRunStore>();
+    runStore.getRunWithDefinition.mockResolvedValue(loaded());
+    const { pipelines, send } = makePipelines({ runStore });
+    const tap = button("approve", { form: "slug", key: `${RUN_ID}:plan-gate:0` });
+
+    expect((await pipelines.resolveGate(tap, OWNER_HANDLE)).isOk()).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: `pipeline-gate-resolved-${RUN_ID}:1:0-approved` }),
+    );
+  });
+
+  it("refuses a slug-form button of an earlier gate whose stage is named for the current index", async () => {
+    // The earlier gate is named "1", and the run is parked at index 1.
+    const runStore = mock<PipelineRunStore>();
+    runStore.getRunWithDefinition.mockResolvedValue(loaded());
+    const { pipelines, send } = makePipelines({ runStore });
+    const tap = button("approve", { form: "slug", key: `${RUN_ID}:1:0` });
+
+    expect((await pipelines.resolveGate(tap, OWNER_HANDLE))._unsafeUnwrapErr()).toMatchObject({
+      code: "pipeline_gate_not_pending",
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it("refuses a keyboard from an earlier gate of the same run, without emitting", async () => {
     // The run is parked at a later gate; the tap comes from the plan gate's
     // leftover buttons.
     const runStore = mock<PipelineRunStore>();
-    runStore.getRunWithDefinition.mockResolvedValue(loaded({ currentStage: "sign-off" }));
+    runStore.getRunWithDefinition.mockResolvedValue(
+      loaded(parkedAt({ id: "sign-off", index: 2 }, 0)),
+    );
     const { pipelines, send } = makePipelines({ runStore });
 
-    const result = await pipelines.resolveGate(RUN_ID, PLAN_GATE_TOKEN, "approve", OWNER_HANDLE);
+    const result = await pipelines.resolveGate(button("approve"), OWNER_HANDLE);
 
     expect(result._unsafeUnwrapErr()).toEqual({
       code: "pipeline_gate_not_pending",
@@ -139,7 +160,7 @@ describe("Transport.pipelines.resolveGate", () => {
     runStore.getRunWithDefinition.mockResolvedValue(loaded());
     const { pipelines, send } = makePipelines({ runStore });
 
-    const result = await pipelines.resolveGate(RUN_ID, PLAN_GATE_TOKEN, "approve", OTHER_HANDLE);
+    const result = await pipelines.resolveGate(button("approve"), OTHER_HANDLE);
 
     expect(result._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
     expect(send).not.toHaveBeenCalled();
@@ -150,7 +171,7 @@ describe("Transport.pipelines.resolveGate", () => {
     runStore.getRunWithDefinition.mockResolvedValue(undefined);
     const { pipelines } = makePipelines({ runStore });
 
-    const result = await pipelines.resolveGate(RUN_ID, PLAN_GATE_TOKEN, "approve", "tg-unknown");
+    const result = await pipelines.resolveGate(button("approve"), "tg-unknown");
 
     expect(result._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
     expect(runStore.getRunWithDefinition).not.toHaveBeenCalled();
@@ -161,7 +182,7 @@ describe("Transport.pipelines.resolveGate", () => {
     runStore.getRunWithDefinition.mockResolvedValue(loaded({ status: "cancelled" }));
     const { pipelines, send } = makePipelines({ runStore });
 
-    const result = await pipelines.resolveGate(RUN_ID, PLAN_GATE_TOKEN, "approve", OWNER_HANDLE);
+    const result = await pipelines.resolveGate(button("approve"), OWNER_HANDLE);
 
     expect(result._unsafeUnwrapErr()).toEqual({
       code: "pipeline_gate_not_pending",
@@ -176,7 +197,7 @@ describe("Transport.pipelines.resolveGate", () => {
     runStore.getRunWithDefinition.mockResolvedValue(undefined);
     const { pipelines } = makePipelines({ runStore });
 
-    const result = await pipelines.resolveGate(RUN_ID, PLAN_GATE_TOKEN, "cancel", OWNER_HANDLE);
+    const result = await pipelines.resolveGate(button("cancel"), OWNER_HANDLE);
 
     expect(result._unsafeUnwrapErr()).toEqual({ code: "pipeline_run_not_found", runId: RUN_ID });
   });
@@ -184,7 +205,7 @@ describe("Transport.pipelines.resolveGate", () => {
   it("returns pipelines_disabled when no run store is wired", async () => {
     const { pipelines, send } = makePipelines();
 
-    const result = await pipelines.resolveGate(RUN_ID, PLAN_GATE_TOKEN, "approve", OWNER_HANDLE);
+    const result = await pipelines.resolveGate(button("approve"), OWNER_HANDLE);
 
     expect(result._unsafeUnwrapErr()).toEqual({ code: "pipelines_disabled" });
     expect(send).not.toHaveBeenCalled();

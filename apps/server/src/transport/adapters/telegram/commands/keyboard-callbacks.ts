@@ -1,6 +1,7 @@
 /** Taps on the plan, pipeline-gate and skill deploy keyboards, as what the adapter writes back. */
 
 import { match, P } from "ts-pattern";
+import type { ParsedPipelineGateCallback } from "../../../../agent/pipeline/gate-keyboard.js";
 import type { RolledBack } from "../../../../skills/deploy/rollback-deploy.js";
 import type { ParsedSkillsDeployCallback } from "../../../../skills/skills-keyboard.js";
 import type { Transport } from "../../../transport.js";
@@ -87,15 +88,10 @@ export interface PipelineGateCallbackOutcome {
  */
 export async function handlePipelineGateCallback(
   transport: Transport,
-  parsed: { runId: string; action: "approve" | "cancel"; token: string },
+  parsed: ParsedPipelineGateCallback,
   tapperPlatformHandle: string,
 ): Promise<PipelineGateCallbackOutcome> {
-  const res = await transport.pipelines.resolveGate(
-    parsed.runId,
-    parsed.token,
-    parsed.action,
-    tapperPlatformHandle,
-  );
+  const res = await transport.pipelines.resolveGate(parsed, tapperPlatformHandle);
   if (res.isErr()) {
     return {
       editText: errorMessage(res.error),

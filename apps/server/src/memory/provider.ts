@@ -73,6 +73,8 @@ export interface RecallOptions {
   tagsMatch?: TagsMatch;
   /** Compound tag filter — passed through to Hindsight's `tag_groups`. Combine with simple `tags` only when intentional. */
   tagGroups?: TagGroup[];
+  /** Aborts the request and its retries. */
+  signal?: AbortSignal;
 }
 
 export interface RecallResult {
@@ -91,6 +93,8 @@ export interface ReflectOptions {
   /** Compound tag filter — passed through to Hindsight's `tag_groups`. Combine with simple `tags` only when intentional. */
   tagGroups?: TagGroup[];
   budget?: ReflectBudget;
+  /** Aborts the request and its retries. */
+  signal?: AbortSignal;
 }
 
 export interface ReflectResult {

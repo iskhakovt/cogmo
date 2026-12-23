@@ -142,7 +142,12 @@ describe("ClassifierLogSchema", () => {
     const log = {
       ...STUB,
       declared_network: ["api.example.com"],
-      capabilities: { wasmHardened: false, reviewPanel: true, wasmMemoryBounded: false },
+      capabilities: {
+        wasmHardened: false,
+        reviewPanel: true,
+        wasmMemoryBounded: false,
+        egressListener: false,
+      },
     };
     expect(ClassifierLogSchema.parse(log)).toEqual(log);
   });
@@ -193,7 +198,8 @@ describe("ClassifierLogSchema", () => {
     expect(() => ClassifierLogSchema.parse({ ...STUB, suppressions: [suppression] })).toThrow();
   });
 
-  // Every reason a stored row can hold, `wasm_tier_held` among them once the hold lifts.
+  // Every reason a stored row can hold: `wasm_tier_held` once the hold lifts, and
+  // `no_offline_session`, which nothing writes.
   it.each([
     { kind: "passed", count: 3 },
     ...[
@@ -242,6 +248,7 @@ describe("ClassifierLogSchema", () => {
       wasmHardened: true,
       reviewPanel: false,
       wasmMemoryBounded: true,
+      egressListener: false,
     });
   });
 
@@ -253,7 +260,12 @@ describe("ClassifierLogSchema", () => {
         "container_unenforced" as const,
         "container_shared_worker" as const,
       ],
-      capabilities: { wasmHardened: true, reviewPanel: false, wasmMemoryBounded: true },
+      capabilities: {
+        wasmHardened: true,
+        reviewPanel: false,
+        wasmMemoryBounded: true,
+        egressListener: true,
+      },
     };
     const parsed = ClassifierLogSchema.parse(log);
     expect(parsed).toEqual(log);

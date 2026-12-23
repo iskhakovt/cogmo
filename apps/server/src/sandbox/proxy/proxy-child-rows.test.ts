@@ -33,6 +33,7 @@ import {
   startFakeDockerDaemon,
 } from "../../test/fake-docker-daemon.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import { runReap } from "../reaper.js";
 import { DrizzleSandboxStore } from "../store/index.js";
 import { storeChildContainers } from "../store-child-containers.js";
@@ -115,7 +116,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const own = await tx((trx) =>
     store.insertContainer(trx, {
       dockerId: OWN_DOCKER_ID,
@@ -123,7 +124,7 @@ beforeEach(async () => {
       rootTaskId: TASK_ID,
       depth: 0,
       image: "devbase",
-      runtime: "sysbox-runc",
+      runtime: "runc",
       labels: { "cogmo.managed": "true" },
       resourceLimits: LIMITS,
       ttlExpiresAt: TTL,
@@ -134,7 +135,6 @@ beforeEach(async () => {
     taskId: TASK_ID,
     anchor: { rowId: own.id, dockerId: OWN_DOCKER_ID },
     parentDepth: 0,
-    runtime: "sysbox-runc",
     cgroupParent: "cogmo-task-abc.slice",
     instanceId: instance.id,
     resourceLimits: LIMITS,
@@ -355,7 +355,7 @@ async function insertChildRow(
       rootTaskId: TASK_ID,
       depth: 1,
       image: IMAGE,
-      runtime: "sysbox-runc",
+      runtime: "runc",
       labels: {},
       resourceLimits: LIMITS,
       ttlExpiresAt: TTL,
@@ -382,7 +382,7 @@ describe("child rows", () => {
       rootTaskId: TASK_ID,
       depth: 1,
       image: IMAGE,
-      runtime: "sysbox-runc",
+      runtime: "runc",
       status: "starting",
       ttlExpiresAt: TTL,
       instanceId: scope.instanceId,
@@ -881,7 +881,6 @@ describe("two teardowns of one task", () => {
       docker: new Docker({ socketPath: daemon.socketPath }),
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: scope.instanceId,
       proxy,
     });
@@ -918,7 +917,6 @@ describe("a create outliving the teardown's wait", () => {
       docker: new Docker({ socketPath: daemon.socketPath }),
       store,
       runInTx: tx,
-      runtime: "runc",
       instanceId: scope.instanceId,
       proxy,
     });
@@ -961,6 +959,7 @@ describe("a create outliving the teardown's wait", () => {
       store,
       runInTx: tx,
       instanceId: scope.instanceId,
+      socketDir: join(baseDir, "sockets"),
       now: () => new Date(),
     });
 

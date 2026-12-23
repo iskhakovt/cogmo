@@ -48,7 +48,7 @@ src/mcp/
   adapter.ts             # McpToolAdapter: ToolSpec → MCP callTool
   approval.ts            # tool-schema hash pinning, approval state machine
   config.ts              # zod schemas for server config + glob matchers
-  index.ts               # exports
+  errors.ts              # pool, addServer and approveServer error unions
 ```
 
 **Boundary rule.** `src/agent/` depends on `McpRegistry` (interface), never on `@modelcontextprotocol/sdk` directly. Same pattern as `MemoryProvider` and `LlmProvider`.
@@ -57,14 +57,14 @@ src/mcp/
 
 | Cogmo surface | MCP integration |
 |-|-|
-| `ToolRegistry` ([src/agent/tools.ts](../../src/agent/tools.ts)) | Stays static, in-process tools only. MCP tools are merged at request time. |
-| Agent loop tool list ([src/agent/loop.ts](../../src/agent/loop.ts)) | `tools = [...registry.snapshot(), ...mcpTools]` once per turn. |
-| `Service` ([src/agent/service.ts](../../src/agent/service.ts)) | MCP handlers receive the same scoped `Service`. ACL boundary unchanged. |
+| `ToolRegistry` ([src/agent/tools.ts](../../apps/server/src/agent/tools.ts)) | Stays static, in-process tools only. MCP tools are merged at request time. |
+| Agent loop tool list ([src/agent/loop.ts](../../apps/server/src/agent/loop.ts)) | `tools = [...registry.snapshot(), ...mcpTools]` once per turn. |
+| `Service` ([src/agent/service.ts](../../apps/server/src/agent/service.ts)) | MCP handlers receive the same scoped `Service`. ACL boundary unchanged. |
 | `profiles.toolSet` ([src/agent/store/schema/profiles.ts](../../apps/server/src/agent/store/schema/profiles.ts)) | Extended to support globs (`mcp__github__*`). Backwards compatible. |
-| `secrets` ([src/secrets/store/schema.ts](../../src/secrets/store/schema.ts)) | Per-server credentials stored as rows; resolved at spawn / request. |
+| `secrets` ([src/secrets/store/schema.ts](../../apps/server/src/secrets/store/schema.ts)) | Per-server credentials stored as rows; resolved at spawn / request. |
 | Sandbox ([sandbox.md](../sandbox.md)) | Reused for untrusted stdio servers. No new runtime. |
-| LLM tool format ([src/llm/types.ts](../../src/llm/types.ts)) | JSON Schema is already the lingua franca. MCP tool schemas pass through unchanged. |
-| Inngest durability | MCP tool calls set `durable: true`, wrapped in `step.run()` for retry safety. |
+| LLM tool format ([src/llm/types.ts](../../apps/server/src/llm/types.ts)) | JSON Schema is already the lingua franca. MCP tool schemas pass through unchanged. |
+| Durability | Each MCP call is an activity that settles its `turn_tool_results` row, under the adapted spec's `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)). |
 
 ## Data model
 
@@ -156,9 +156,9 @@ export interface McpRegistry {
   stop(): Promise<void>;                     // process shutdown
 
   // per conversation turn — returns ToolSpecs to merge with native registry
-  resolveTools(opts: {
-    profile: Profile;
-    budget: number;                          // max MCP tools (default 25)
+  resolveTools(params: {
+    toolGlobs: readonly string[];            // from profile.toolSet; empty = no MCP tools
+    budget?: number;                         // overrides the registry's cap for this call
   }): Promise<readonly ToolSpec[]>;
 
   // admin operations (used by /settings UI, setup wizard, evolution)
@@ -180,11 +180,11 @@ type McpApproveServerError =
 
 Expected failures are values. A database failure in the registry's own reads throws; one in the pool's server lookup surfaces as `connection_failed`.
 
-Agent loop integration is one line in `handle-message`:
+The turn's tool list merges them (`src/agent/handle-message/live-tool-catalog.ts`):
 
 ```ts
-const mcpTools = await mcpRegistry.resolveTools({ profile, budget: MCP_TOOL_BUDGET });
-const tools = [...registry.snapshot(), ...mcpTools];
+const mcpTools = await mcpRegistry.resolveTools({ toolGlobs: toolSetGlobs });
+return composeTurnTools({ builtIns, skillTools, mcpTools, toolSetGlobs });
 ```
 
 `ToolRegistry` stays static; MCP merge is per-conversation. Stateless per invocation, per [architecture.md](../architecture.md).
@@ -224,7 +224,7 @@ On first call to a server's tool:
 - On timeout: the SDK sends `notifications/cancelled` and stops waiting, as the MCP spec directs; the connection stays open and the handler rejects the call, so the model gets an `is_error` tool_result.
 - A JSON-RPC error answering the call with `InvalidParams` or `MethodNotFound` is the server refusing it, and rejects the same way. Any other `McpError` (a closed connection, a server-internal error) throws.
 - On transport close, the in-flight call fails with a tool error and the next call reconnects; two failed connects in a row mark the server unhealthy.
-- All MCP tool calls set `durable: true` on the adapted `ToolSpec` → wrapped in Inngest `step.run()`. Step memoization is correct because the MCP server is non-deterministic; retry of `handle-message` reuses the recorded tool result.
+- A settled MCP call is never run again: the server is non-deterministic, and the turn reads the stored result back. One whose result was lost follows its `retry` class ([turn-workflow.md](../turn-workflow.md#tools-under-activities)).
 
 ### Hot reload
 
@@ -365,7 +365,7 @@ Phase A only needs server-level approval. Per-call is deferred until a concrete 
 |-|-|
 | `mcp__<server>__<tool>` naming | Claude Code convention. Glob-friendly. Escape-safe through existing Telegram plain-text path. |
 | Per-request tool merge, not registry mutation | Stateless per invocation. Profile filtering composes naturally. |
-| Process-singleton lazy-connect pool | Per-Inngest-step factory pays full cold-start every call (~100-500ms stdio). Singleton matches Claude Code, Cursor, Cline. |
+| Process-singleton lazy-connect pool | A factory per activity pays full cold-start every call (~100-500ms stdio). Singleton matches Claude Code, Cursor, Cline. |
 | Trust as code-level allowlist, not DB column | Auditable in PR; can't be flipped at runtime. |
 | Schema-hash pinning per tool | Defends against rug-pull. CyberArk MCPTox: Claude 3.7-Sonnet refused <3% of attacks ([practical-devsecops.com](https://www.practical-devsecops.com/mcp-security-vulnerabilities/)). |
 | Tools-only in v1 | 80% of real servers are tools-only. Resources / prompts deferred until concrete use case. |

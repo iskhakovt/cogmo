@@ -66,7 +66,6 @@ function validators(overrides?: Partial<Validators>): Validators {
     githubPat: vi
       .fn()
       .mockResolvedValue({ valid: true, meta: { login: "cogmo-bot", id: "12345" } }),
-    daytonaApiKey: vi.fn().mockResolvedValue(okResult),
     ...overrides,
   };
 }
@@ -149,7 +148,7 @@ describe("non-interactive setup", () => {
     expect(providers[0]?.type).toBe("anthropic");
 
     const secretNames = (await tx((trx) => secretsStore.listSecrets(trx))).map((s) => s.name);
-    expect(secretNames).toContain("anthropic_api_key");
+    expect(secretNames).toContain("llm_provider:anthropic");
 
     const mpRows = await db.select().from(modelProviders);
     expect(mpRows).toHaveLength(1);
@@ -170,7 +169,7 @@ describe("non-interactive setup", () => {
     );
 
     expect(v.llmAnthropic).toHaveBeenCalledWith("sk-from-secret-file-xxxxx", undefined);
-    const stored = await tx((trx) => secretsStore.getSecret(trx, "anthropic_api_key"));
+    const stored = await tx((trx) => secretsStore.getSecret(trx, "llm_provider:anthropic"));
     expect(stored).toBe("sk-from-secret-file-xxxxx");
   });
 
@@ -290,7 +289,7 @@ describe("non-interactive setup", () => {
     const rows = await db.select().from(llmProviders);
     expect(rows.map((r) => r.attrs)).toEqual([attrs]);
     const secret = await tx((trx) =>
-      secretsStore.getSecretMeta(trx, `${env.COGMO_LLM_PROVIDER_TYPE}_api_key`),
+      secretsStore.getSecretMeta(trx, `llm_provider:${env.COGMO_LLM_PROVIDER_TYPE}`),
     );
     expect(secret?.validatedAt).toBeInstanceOf(Date);
   });
@@ -320,40 +319,6 @@ describe("non-interactive setup", () => {
 
     const stored = await tx((trx) => secretsStore.getSecret(trx, "claude_code_oauth_token"));
     expect(stored).toBe("sk-test-claude-oauth-token-1234");
-  });
-
-  it("persists COGMO_DAYTONA_API_KEY as the daytona_api_key secret", async () => {
-    const v = validators();
-    await persist(baseEnv({ COGMO_DAYTONA_API_KEY: "dtn_test_api_key_abcdef0123456789" }), v);
-
-    const stored = await tx((trx) => secretsStore.getSecret(trx, "daytona_api_key"));
-    expect(stored).toBe("dtn_test_api_key_abcdef0123456789");
-    expect(v.daytonaApiKey).toHaveBeenCalledWith("dtn_test_api_key_abcdef0123456789", {});
-  });
-
-  it("forwards DAYTONA_API_URL / DAYTONA_ORGANIZATION_ID to the validator", async () => {
-    vi.stubEnv("DAYTONA_API_URL", "https://daytona.example.com/api");
-    vi.stubEnv("DAYTONA_ORGANIZATION_ID", "org-7");
-
-    const v = validators();
-    await persist(baseEnv({ COGMO_DAYTONA_API_KEY: "dtn_test_api_key_abcdef0123456789" }), v);
-
-    expect(v.daytonaApiKey).toHaveBeenCalledWith("dtn_test_api_key_abcdef0123456789", {
-      apiUrl: "https://daytona.example.com/api",
-      organizationId: "org-7",
-    });
-  });
-
-  it("fails validation when the Daytona key is rejected", async () => {
-    const v = validators({
-      daytonaApiKey: vi
-        .fn()
-        .mockResolvedValue({ valid: false, error: "API key rejected (401 Unauthorized)" }),
-    });
-
-    expect(
-      await rejection(baseEnv({ COGMO_DAYTONA_API_KEY: "dtn_test_api_key_abcdef0123456789" }), v),
-    ).toBeInstanceOf(NonInteractiveValidationError);
   });
 
   it("persists the Tavily key when supplied and validated", async () => {

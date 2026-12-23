@@ -3,7 +3,7 @@ import type { SandboxSession } from "../sandbox/index.js";
 /**
  * A session's network as its own namespace sees it: its interfaces, and
  * whether it has a default route. Read from `/proc/net`, which is per network
- * namespace; under sysbox `/sys/class/net` lists the host's interfaces.
+ * namespace; `/sys/class/net` follows the namespace that mounted sysfs.
  */
 export async function sessionNetwork(
   session: Pick<SandboxSession, "exec">,

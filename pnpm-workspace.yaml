@@ -8,6 +8,9 @@ allowBuilds:
   # Its install script only re-checks the platform binary its optional
   # dependency already ships.
   "@bufbuild/buf": false
+  # Temporal's worker bundles workflow code with swc's prebuilt native binary,
+  # which its optional dependency ships.
+  "@swc/core": false
   cpu-features: false
   esbuild: false
   protobufjs: false
@@ -23,10 +26,10 @@ allowBuilds:
 # `minimumReleaseAgeExclude` entry.
 #
 # Both bounds are load-bearing: unbounded, `fast-uri >=3.1.6` resolves to 4.1.4
-# against ajv's `^3.0.1`, and a bare `<4.13.16` selector would drag a hono 3.x
+# against ajv's `^3.0.1`, and a bare `<4.13.26` selector would drag a hono 3.x
 # across a major. One major per entry — which does leave a sub-6 qs unpatched
 # against GHSA-4mjr-xmp4-gh2g (spans >=2.2.5); none is in the tree, and one
-# arriving wants investigating rather than a silent major bump. Two
+# arriving wants investigating rather than a silent major bump. Three
 # investigated exceptions are each scoped to their parent, since no earlier
 # major is patched:
 #   - Stryker's minimatch: every call @stryker-mutator/core makes (`Minimatch`
@@ -36,10 +39,8 @@ allowBuilds:
 #   - archiver-utils' glob, which also brings minimatch 9: only its `file`
 #     helpers call glob (`glob.sync`, which glob 14's CommonJS build
 #     exports), and testcontainers' archiver calls none of them.
-# One floor crosses its parent's range within a major: engine.io-client
-# (socket.io-client, via @daytona/sdk) pins ws `~8.21.0`, and only 8.23.0 is
-# patched. 8.22 and 8.23 add options and fix bugs; the client API it uses is
-# unchanged.
+#   - get-uri's basic-ftp: reached only by an `ftp:` PAC file, and mockttp is
+#     given no PAC proxy.
 overrides:
   "@hono/node-server@>=2 <2.1.3": ">=2.1.3 <3" # GHSA-rmxm-3fg6-px4f (moderate) via @modelcontextprotocol/sdk
   "@stryker-mutator/core>minimatch@<11.0.10": ">=11.0.10 <12" # GHSA-cf2h-pxjq-68xw (high), -g3hv-75wg-m249, -hqmv-qgp3-jx75, -c859-jr93-m5j4 (moderate), -3924-r96c-gp9w (low) via @stryker-mutator/core
@@ -47,24 +48,21 @@ overrides:
   "body-parser@>=2 <2.4.0": ">=2.4.0 <3" # GHSA-27r3-jxmh-p828 (high) via express
   "cross-spawn@>=7 <7.1.1": ">=7.1.1 <8" # GHSA-ghv9-86vm-4v8m (critical), GHSA-w3gc-668g-rf8f (high), both Windows only, via @modelcontextprotocol/sdk, execa
   "fast-uri@>=3 <3.1.6": ">=3.1.6 <4" # GHSA-5jgf-p345-68v8, -f65p-4m7j-42xc, -fph4-wmhf-6fwf, -jqff-g426-hqxp (high) via ajv
-  "hono@>=4 <4.13.16": ">=4.13.16 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx, -46wx-v44x-9hh2, -4m76-xfj5-7975, -h7mg-cq63-vhpq, -4h7h-rv7c-7m2v (moderate), -3gg2-335m-rxc6 (low) via @modelcontextprotocol/sdk, inngest
+  "hono@>=4 <4.13.26": ">=4.13.26 <5" # GHSA-gqvv-2mrq-wpjv, -g6gw-c38x-mqfc, -crvj-82cr-hjcx, -46wx-v44x-9hh2, -4m76-xfj5-7975, -h7mg-cq63-vhpq, -4h7h-rv7c-7m2v (moderate), -3gg2-335m-rxc6, -fchq-xxfc-3c5m (low) via @modelcontextprotocol/sdk
+  "get-uri>basic-ftp@<6.2.4": ">=6.2.4 <7" # GHSA-c475-qrg2-pj4r (high), -r4jh-29pc-gfqr, -5pm8-86m8-9m6r (moderate) via mockttp
   "minimatch@>=11 <11.0.10": ">=11.0.10 <12" # GHSA-cf2h-pxjq-68xw (high), -hqmv-qgp3-jx75, -c859-jr93-m5j4 (moderate), -3924-r96c-gp9w (low) via glob
   "qs@>=6 <6.16.0": ">=6.16.0 <7" # GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g (moderate) via express, body-parser
   "seroval@>=1 <1.6.11": ">=1.6.11 <2" # GHSA-97r2-qh9m-474h, -wp97-x4hv-qvhp, -7rv5-mrxv-xcr9 (high), -f86p-h4j2-7qgj, -9wx9-5pv9-3349 (moderate) via @tanstack/router-core
-  "systeminformation@>=5 <5.33.16": ">=5.33.16 <6" # GHSA-3f7j-7jwc-fxfj (high), -7648-jmwf-vw7j (moderate), -4vjg-vx72-qq4g (low) via inngest, @opentelemetry/instrumentation-host-metrics
-  "tar@>=7 <7.5.24": ">=7.5.24 <8" # GHSA-ph3c-p786-j4rp (high) via @daytona/sdk
-  "ws@>=8 <8.23.0": ">=8.23.0 <9" # GHSA-37g9-w4hg-h9qr (high) via socket.io-client
+  "ws@>=8 <8.23.0": ">=8.23.0 <9" # GHSA-37g9-w4hg-h9qr (high) via openai, @orpc/server, @vitest/browser
   # Not a floor: @types/ssh2 alone asks for @types/node ^18. With that second
   # copy in the tree, a package taking any @types/node (`*`) binds to whichever
   # copy the resolver reuses, and Dependabot's re-resolution picks 18. One copy
   # leaves `*` one candidate. Move it with apps/server's @types/node.
   "@types/ssh2>@types/node": "^26.6.6"
-  # Not a floor: gcp-metadata pins gaxios 7.1.3, whose unused rimraf
-  # dependency brings glob 10 and minimatch 9 (GHSA-3g3m-2fjr-6pw4,
-  # GHSA-g3hv-75wg-m249) into the runtime tree, via inngest's OpenTelemetry
-  # GCP detector. 7.1.4 ships the same build without it. Drop it once
-  # gcp-metadata's gaxios range excludes 7.1.3.
-  "gcp-metadata>gaxios@7.1.3": "7.1.4"
+  # Not a floor: mockttp's optional native module for mirroring a client's TLS
+  # fingerprint upstream, which the egress proxy leaves off. Dropped, so the
+  # image ships no native code for it.
+  "mockttp>tls-impersonate": "-"
 
 # Every pnpm install, local and in CI, resolves to releases at least 7 days old,
 # the soak Dependabot's `cooldown` waits out, and re-checks each lockfile entry

@@ -8,5 +8,5 @@
 @.agents/rules/subagent-briefs.md
 @.agents/rules/architecture-rules.md
 @.agents/rules/state-machines.md
-@.agents/rules/inngest.md
+@.agents/rules/temporal.md
 @.agents/rules/protobuf.md

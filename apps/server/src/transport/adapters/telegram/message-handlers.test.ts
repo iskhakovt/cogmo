@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_INBOUND_FILE_BYTES } from "../../../agent/conversation/inbound-content.js";
 import { logger } from "../../../logger.js";
 import { expectDefined } from "../../../test/assertions.js";
-import { mockAttachmentStore, mockInngest, mockTransport } from "../../../test/factories.js";
+import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
 import { handlers, resetGrammyMock } from "../../../test/telegram/grammy-mock.js";
 import {
   createAdapter,
@@ -74,7 +74,6 @@ describe("registerMessageHandlers", () => {
       credentials: { token: "fake" },
       transport,
       attachments: mockAttachmentStore(),
-      inngest: mockInngest(),
       boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
     });
 
@@ -118,7 +117,6 @@ describe("registerMessageHandlers", () => {
         credentials: { token: "fake", apiRoot: "http://bot-api.local:8081" },
         transport: mockTransport(),
         attachments: mockAttachmentStore(),
-        inngest: mockInngest(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
       });
       await handlers.get("on:message:photo")!(makePhotoCtx(111));
@@ -134,7 +132,6 @@ describe("registerMessageHandlers", () => {
         credentials: { token: "fake", apiRoot: "" },
         transport: mockTransport(),
         attachments: mockAttachmentStore(),
-        inngest: mockInngest(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
       });
       await handlers.get("on:message:photo")!(makePhotoCtx(111));

@@ -3,12 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PLAN_CALLBACK_REGEX } from "../../../agent/coding/plan-keyboard.js";
 import { logger } from "../../../logger.js";
 import { expectDefined } from "../../../test/assertions.js";
-import {
-  mockAttachmentStore,
-  mockInngest,
-  mockTransport,
-  mockTransportDeep,
-} from "../../../test/factories.js";
+import { mockAttachmentStore, mockTransport, mockTransportDeep } from "../../../test/factories.js";
 import {
   botApiError,
   botLifecycle,
@@ -41,7 +36,6 @@ function setupOn(transport: Transport, credentials: Credentials) {
     credentials,
     transport,
     attachments: mockAttachmentStore(),
-    inngest: mockInngest(),
     boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
   });
 }
@@ -115,23 +109,20 @@ describe("setup", () => {
     expect(mockBotApi.getUpdates).toHaveBeenCalledWith({ offset: 6, limit: 1, timeout: 0 });
   });
 
-  it("masks the bot token, raw and percent-encoded, in a handler error's line", async () => {
+  it("masks the bot token, raw and percent-encoded, in an error's line", async () => {
     const token = "123456:AAsecret-tok_en";
     const lines = captureLogLines();
     try {
-      await setupWith({ token });
-      const onError = expectDefined(botLifecycle.errorHandler, "bot.catch handler");
-
-      onError({
-        error: botApiError(
-          "sendMessage",
+      mockBotApi.setMyCommands.mockRejectedValueOnce(
+        botApiError(
+          "setMyCommands",
           400,
           `Bad Request: ${token} ${encodeURIComponent(token)} https://bot-api.local/bot${token}/x`,
         ),
-        ctx: { update: { update_id: 1 } },
-      });
+      );
+      await setupWith({ token });
 
-      const line = lines.filter((l) => l.includes("telegram bot error"));
+      const line = lines.filter((l) => l.includes("failed to register telegram bot commands"));
       expect(line).toHaveLength(1);
       expect(line[0]).not.toContain(token);
       expect(line[0]).not.toContain(encodeURIComponent(token));
@@ -141,26 +132,37 @@ describe("setup", () => {
     }
   });
 
-  it("logs a handler's DOMException, token masked, without throwing", async () => {
-    const token = "123456:AAsecret-tok_en";
+  it.each([
+    [
+      "a refused Bot API call",
+      botApiError("sendMessage", 400, "Bad Request: PLANTED-TEXT"),
+      { name: "GrammyError", code: 400 },
+    ],
+    [
+      "a DOMException",
+      new Error("PLANTED-TEXT", { cause: new DOMException("PLANTED-TEXT", "TimeoutError") }),
+      { name: "Error" },
+    ],
+  ])("logs a handler's error, %s, and its update by id and kind", async (_case, error, err) => {
     const lines = captureLogLines();
     try {
-      await setupWith({ token });
+      await setupWith({ token: "fake" });
       const onError = expectDefined(botLifecycle.errorHandler, "bot.catch handler");
 
-      expect(() =>
-        onError({
-          error: new Error("handler failed", {
-            cause: new DOMException(`aborted ${token}`, "TimeoutError"),
-          }),
-          ctx: { update: { update_id: 1 } },
-        }),
-      ).not.toThrow();
+      onError({
+        error,
+        ctx: { update: { update_id: 7, message: { text: "PLANTED-TEXT", chat: { id: 5551234 } } } },
+      });
 
-      const line = lines.filter((l) => l.includes("telegram bot error"));
-      expect(line).toHaveLength(1);
-      expect(line[0]).not.toContain(token);
-      expect(line[0]).toContain("aborted <redacted>");
+      const [line, ...rest] = lines.filter((l) => l.includes("telegram bot error"));
+      expect(rest).toEqual([]);
+      expect(JSON.parse(expectDefined(line, "line"))).toMatchObject({
+        err,
+        updateId: 7,
+        updateKind: "message",
+      });
+      expect(line).not.toContain("PLANTED-TEXT");
+      expect(line).not.toContain("5551234");
     } finally {
       vi.restoreAllMocks();
     }

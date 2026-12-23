@@ -39,6 +39,11 @@ export interface FileEntry {
   lastModified: Date;
 }
 
+/** How a file call runs: `signal` aborts its requests to object storage. */
+export interface FileCallOptions {
+  signal?: AbortSignal;
+}
+
 /**
  * An expected file-workspace failure: a missing file, an edit that doesn't
  * apply, or a write the read-before-write guard refuses. `op` names the
@@ -102,15 +107,15 @@ export interface Service {
     stageRetain: StageRetainFn;
   };
   files: {
-    read(path: string): Promise<Result<string, FileError>>;
-    write(path: string, content: string): Promise<Result<void, FileError>>;
+    read(path: string, opts?: FileCallOptions): Promise<Result<string, FileError>>;
+    write(path: string, content: string, opts?: FileCallOptions): Promise<Result<void, FileError>>;
     edit(
       path: string,
       oldString: string,
       newString: string,
-      opts?: { replaceAll?: boolean },
+      opts?: FileCallOptions & { replaceAll?: boolean },
     ): Promise<Result<void, FileError>>;
-    list(prefix?: string): Promise<FileEntry[]>;
+    list(prefix?: string, opts?: FileCallOptions): Promise<FileEntry[]>;
   };
   /** The conversation user's core memory, confined to the turn's scope. */
   coreMemory: {

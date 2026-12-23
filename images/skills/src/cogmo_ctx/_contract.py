@@ -16,6 +16,7 @@ type CtxErrorKind = Literal[
     "blocked_destination",
     "timeout",
     "network_error",
+    "request_too_large",
     "response_too_large",
     "internal",
 ]

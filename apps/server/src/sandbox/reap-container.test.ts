@@ -91,11 +91,22 @@ describe("reapContainer", () => {
     });
   });
 
+  it("leaves the row as it is while another removal of the container is in progress", async () => {
+    const { deps: d, store } = deps();
+    killAndRemove.mockResolvedValue(ok({ kind: "removal_in_progress" }));
+    const result = await reapContainer(d, ARGS);
+    expect(result.isOk() && result.value).toEqual({ kind: "removal_in_progress" });
+    expect(store.transitionContainerStatus).not.toHaveBeenCalled();
+  });
+
   it("returns stale when another path reaped the row", async () => {
     const { deps: d, store } = deps();
     store.transitionContainerStatus.mockResolvedValue({ kind: "stale", status: "reaped" });
     const result = await reapContainer(d, { ...ARGS, reason: "cascade" });
-    expect(result.isOk() && result.value).toEqual({ kind: "stale", status: "reaped" });
+    expect(result.isOk() && result.value).toEqual({
+      kind: "stale",
+      status: "reaped",
+    });
   });
 
   it("returns the daemon error and leaves the row untouched when the daemon refuses", async () => {

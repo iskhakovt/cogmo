@@ -44,7 +44,8 @@ import {
   steeringRules,
   turnObservations,
 } from "../store/schema.js";
-import { type ObserverStepHarness, runObserver } from "./observer.js";
+import { type ObserverRun, observerSteps, runObserver } from "./observer.js";
+import { createObserverCalls, type ObserverDeps, observerLog } from "./observer-function.js";
 
 let db: Database;
 let pgClient: postgres.Sql;
@@ -122,15 +123,17 @@ async function cleanupTestState(): Promise<void> {
 
 // --- Test helpers ---
 
-const fakeStep: ObserverStepHarness = {
-  // Inngest's step.run wraps the closure with retry / memoization /
-  // serialization. For integration testing we just invoke it; the
-  // payload shapes are JSON-safe (Observer was designed for Inngest
-  // step.run, so the values round-trip cleanly anyway).
-  async run<T>(_name: string, fn: () => Promise<T>): Promise<T> {
-    return fn();
-  },
-};
+/** One fire over the steps as direct calls, a failure reaching the caller. */
+function fire(
+  event: { data: { conversationId: string } },
+  deps: ObserverDeps,
+  run: Omit<ObserverRun, "conversationId">,
+): ReturnType<typeof runObserver> {
+  const steps = observerSteps(createObserverCalls(deps), (_step, err) => {
+    throw err;
+  });
+  return runObserver({ conversationId: event.data.conversationId, ...run }, steps, observerLog);
+}
 
 // Mirrors `migrate-untagged-memories.integration.test.ts` — pass through
 // to `db.transaction`, which yields the Drizzle Transaction type the
@@ -316,9 +319,8 @@ describe("runObserver — real PG + recording memory mock", () => {
   it("skips with conversation_not_found when the conversation row doesn't exist", async () => {
     const stub = buildStubProvider({});
     const recorder = buildRecordingMemory();
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId: "00000000-0000-0000-0000-000000000000" } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -349,9 +351,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     const { conversationId } = await seedConversation({ messageCount: 1 });
     const stub = buildStubProvider({});
     const recorder = buildRecordingMemory();
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -379,9 +380,8 @@ describe("runObserver — real PG + recording memory mock", () => {
       ],
     });
     const recorder = buildRecordingMemory();
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -413,9 +413,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     });
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -521,9 +520,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     });
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -561,9 +559,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     });
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -581,7 +578,7 @@ describe("runObserver — real PG + recording memory mock", () => {
     if (result.status !== "processed") throw new Error("expected processed");
     // Prompt threading: the extraction system prompt should contain
     // both the custom name and its description, lifted verbatim from
-    // the registry — the load-custom-compartments step plus the
+    // the registry — the memories step's compartment read plus the
     // `buildCompartmentDefinitions` builder must be wired together
     // for the LLM to ever see the custom bucket.
     const extractionCall = stub.calls.find((c) => c.system.includes("memory extraction engine"));
@@ -612,9 +609,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     });
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -652,9 +648,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     });
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -703,9 +698,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     const stub = buildStubProvider({ extractionMemories: [] });
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -763,9 +757,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     });
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -831,9 +824,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     };
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,
@@ -872,7 +864,7 @@ describe("runObserver — real PG + recording memory mock", () => {
         const sys = params.system ?? "";
         if (sys.includes("behavioral correction extractor")) {
           // Assert the prompt actually saw the channel context — the
-          // load-active-channel-types step must run before the
+          // fire's channel read must run before the
           // extractor.
           expect(sys).toContain("`telegram`");
           return {
@@ -920,9 +912,8 @@ describe("runObserver — real PG + recording memory mock", () => {
     };
     const recorder = buildRecordingMemory();
 
-    const result = await runObserver(
+    const result = await fire(
       { data: { conversationId } },
-      fakeStep,
       {
         runInTx: fakeRunInTx,
         agentStore: store,

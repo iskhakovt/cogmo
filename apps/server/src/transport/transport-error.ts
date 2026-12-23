@@ -66,6 +66,10 @@ export type TransportError =
    * user gets a clean error rather than a raw PG 22P02.
    */
   | { code: "schedule_id_malformed"; id: string }
+  /** `enable` on a one-off that has fired: a second run is a new task. */
+  | { code: "schedule_already_fired"; id: string }
+  /** `enable` on a recurring task whose schedule has no occurrence left. */
+  | { code: "schedule_exhausted"; id: string }
   /**
    * `evolution.triggerReflection` was called on a deployment that didn't
    * wire a reflection trigger (test setups, future deployments that
@@ -81,7 +85,7 @@ export type TransportError =
   | { code: "compaction_unavailable" }
   /**
    * The compaction driver threw — a misrouted summarization model, a provider
-   * error, a DB failure. The driver runs inline with no Inngest retry budget
+   * error, a DB failure. The driver runs inline with no retry budget
    * behind it, so the throw has to become a value here or it escapes the
    * `Result` contract and leaves the caller's pre-ack as the last thing the
    * user sees.

@@ -1,7 +1,8 @@
 import { ok } from "neverthrow";
 import { z } from "zod";
 import { describeFileError } from "./files.js";
-import { defineTool, reject } from "./tools.js";
+import type { FileCallOptions } from "./service.js";
+import { defineTool, reject, type ToolCallContext } from "./tools.js";
 
 export const readFile = defineTool({
   name: "read_file",
@@ -9,10 +10,9 @@ export const readFile = defineTool({
     "Read a file from the workspace. " +
     "Use to review notes, drafts, or any previously saved content. " +
     "Reading a file is also the prerequisite for editing or overwriting it.",
-  // Durable: re-executed on a later step boundary after a same-turn
-  // `write_file` or `edit_file`, a non-durable handler would record content
-  // the model never saw.
-  durable: true,
+  // Retry safe: a read.
+  retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate exploration of a workspace touches many files.
@@ -20,8 +20,10 @@ export const readFile = defineTool({
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
   }),
-  handler: async (input, service) =>
-    (await service.files.read(input.path)).orElse((e) => reject(describeFileError(e))),
+  handler: async (input, service, ctx) =>
+    (await service.files.read(input.path, signalOf(ctx))).orElse((e) =>
+      reject(describeFileError(e)),
+    ),
 });
 
 export const writeFile = defineTool({
@@ -31,17 +33,15 @@ export const writeFile = defineTool({
     "otherwise overwrites it. To overwrite, read the file in this conversation first so the " +
     "new content reflects the current state. Prefer `edit_file` for changes that only touch " +
     "part of an existing file — overwriting is for fresh files or full rewrites.",
-  // Durable: a workspace mutation. Exactly-once matters less for an
-  // idempotent overwrite than for edit_file, but caching keeps the
-  // persisted tool_result identical to what the model saw instead of
-  // whatever a later boundary's re-execution returned.
-  durable: true,
+  // Retry safe: a write of the same content converges.
+  retry: "safe",
+  requires: "any_turn",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     content: z.string().describe("Content to write"),
   }),
-  handler: async (input, service) => {
-    const written = await service.files.write(input.path, input.content);
+  handler: async (input, service, ctx) => {
+    const written = await service.files.write(input.path, input.content, signalOf(ctx));
     if (written.isErr()) return reject(describeFileError(written.error));
     const bytes = new TextEncoder().encode(input.content).length;
     return ok(`Written ${bytes} bytes to ${input.path}`);
@@ -55,10 +55,9 @@ export const editFile = defineTool({
     "conversation first. By default `old_string` must occur exactly once — extend it with " +
     "surrounding context to disambiguate, or set `replace_all` to replace every occurrence. " +
     "Fails if the file has been modified since you read it.",
-  // Durable: a re-executed edit finds `old_string` already replaced and
-  // errors, so on any step boundary after the call a non-durable handler
-  // would flip the recorded tool_result from success to error.
-  durable: true,
+  // Retry once: a second edit applies to the first's result, so it does not converge.
+  retry: "once",
+  requires: "any_turn",
   schema: z.object({
     path: z.string().describe("File path (e.g. 'notes/meeting.md')"),
     old_string: z
@@ -71,9 +70,10 @@ export const editFile = defineTool({
       .optional()
       .describe("Replace every occurrence instead of requiring uniqueness."),
   }),
-  handler: async (input, service) => {
+  handler: async (input, service, ctx) => {
     const edited = await service.files.edit(input.path, input.old_string, input.new_string, {
       replaceAll: input.replace_all ?? false,
+      ...signalOf(ctx),
     });
     return edited
       .map(() => `Edited ${input.path}`)
@@ -86,9 +86,9 @@ export const listFiles = defineTool({
   description:
     "List files in the workspace, optionally filtered by path prefix. " +
     "Use to see what files exist before reading or to find a specific file.",
-  // Durable: re-executed on a later step boundary after a same-turn write, a
-  // non-durable handler would record files and sizes the model never saw.
-  durable: true,
+  // Retry safe: a read.
+  retry: "safe",
+  requires: "any_turn",
   parallelSafe: true,
   sideEffectful: false,
   // Legitimate codebase exploration touches many prefixes.
@@ -99,8 +99,8 @@ export const listFiles = defineTool({
       .optional()
       .describe("Path prefix to filter (e.g. 'notes/' to list only notes)"),
   }),
-  handler: async (input, service) => {
-    const entries = await service.files.list(input.prefix);
+  handler: async (input, service, ctx) => {
+    const entries = await service.files.list(input.prefix, signalOf(ctx));
     if (entries.length === 0) {
       return ok(
         input.prefix ? `No files found with prefix "${input.prefix}".` : "No files in workspace.",
@@ -118,3 +118,8 @@ export const listFiles = defineTool({
 });
 
 export const fileTools = [readFile, writeFile, editFile, listFiles];
+
+/** The call's signal, as the file service's options. */
+function signalOf(ctx: ToolCallContext | undefined): FileCallOptions {
+  return ctx !== undefined ? { signal: ctx.signal } : {};
+}

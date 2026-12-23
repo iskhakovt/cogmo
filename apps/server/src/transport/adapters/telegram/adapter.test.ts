@@ -4,8 +4,14 @@ import { err, ok } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { logger } from "../../../logger.js";
+import { buildSkillsApprovalKeyboard } from "../../../skills/skills-keyboard.js";
 import { assertKind, expectDefined, resolvesWithin } from "../../../test/assertions.js";
-import { mockAttachmentStore, mockInngest, mockTransport } from "../../../test/factories.js";
+import { mockAttachmentStore, mockTransport } from "../../../test/factories.js";
+import {
+  deployFactsFixture,
+  FIXTURE_DEPLOY_ID,
+  FIXTURE_SKILL_ID,
+} from "../../../test/skills-fixtures.js";
 import {
   botApiError,
   botLifecycle,
@@ -161,7 +167,7 @@ describe("TelegramAdapter", () => {
 
     /** An adapter on the mocked bot that hasn't started polling. */
     function bareAdapter(): TelegramAdapter {
-      return new TelegramAdapter(new MockBot("fake"), mockAttachmentStore());
+      return new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), null);
     }
 
     /** The adapter's projection, which a Telegram adapter always has. */
@@ -468,7 +474,7 @@ describe("TelegramAdapter", () => {
         const { Bot: GrammyBot } = await vi.importActual<typeof import("grammy")>("grammy");
         const api = fakeBotApi(polls, hold);
         const bot = new GrammyBot("123:fake", { botInfo: BOT_INFO, client: { fetch: api.fetch } });
-        const adapter = new TelegramAdapter(bot, mockAttachmentStore());
+        const adapter = new TelegramAdapter(bot, mockAttachmentStore(), null);
         adapter.startPolling();
         return { adapter, calls: api.calls };
       }
@@ -599,7 +605,7 @@ describe("TelegramAdapter", () => {
           { ok: true, result: [{ update_id: 41 }, { update_id: 42 }, { update_id: 43 }] },
         ]);
         const bot = new GrammyBot("123:fake", { botInfo: BOT_INFO, client: { fetch: api.fetch } });
-        const adapter = new TelegramAdapter(bot, mockAttachmentStore());
+        const adapter = new TelegramAdapter(bot, mockAttachmentStore(), null);
         bot.use(async (ctx) => {
           if (ctx.update.update_id === 42) {
             handling.resolve();
@@ -713,7 +719,7 @@ describe("TelegramAdapter", () => {
           { ok: true, result: [{ update_id: 41, message: { text: "hi" } }] },
         ]);
         const bot = new GrammyBot("123:fake", { botInfo: BOT_INFO, client: { fetch: api.fetch } });
-        const adapter = new TelegramAdapter(bot, mockAttachmentStore());
+        const adapter = new TelegramAdapter(bot, mockAttachmentStore(), null);
         bot.use((ctx) => handled(ctx.update));
         adapter.startPolling();
         await vi.advanceTimersByTimeAsync(0);
@@ -1153,6 +1159,17 @@ describe("TelegramAdapter", () => {
     expect(mockBotApi.sendMessage).toHaveBeenCalledWith(12345, "response");
   });
 
+  it("deliver sends a media-only reply's photo with no empty text message before it", async () => {
+    const { adapter } = await createAdapter();
+    await adapter.deliver("12345", {
+      text: "",
+      images: [{ data: Buffer.from("png"), mediaType: "image/png", path: "generated/a.png" }],
+    });
+
+    expect(mockBotApi.sendMessage).not.toHaveBeenCalled();
+    expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(1);
+  });
+
   describe("streaming", () => {
     async function createStreamingAdapter() {
       const { adapter } = await createAdapter();
@@ -1169,11 +1186,9 @@ describe("TelegramAdapter", () => {
     });
 
     it("reuses the open handle when the same runId opens the stream again", async () => {
-      // Inngest re-invokes handle-message at every step boundary, and each
-      // re-invocation calls `deliveryRouter.prepare()` → `openStream()`
-      // again with the same runId. The #activeStreams map must hand back
-      // the SAME handle so replay pushes land in the one live Telegram
-      // message instead of opening a second bubble.
+      // A turn's activities open its stream under one key. The #activeStreams
+      // map must hand back the SAME handle, so their pushes land in the one
+      // live Telegram message instead of opening a second bubble.
       const adapter = await createStreamingAdapter();
       const first = await adapter.openStream("42", "run-1");
       await first.push({ type: "text_delta", text: "Hello" });
@@ -1993,6 +2008,27 @@ describe("TelegramAdapter", () => {
         output: JSON.stringify({ path: "generated/a.jpg", mediaType: "image/jpeg" }),
       } as const;
 
+      it("opens a handle per chat of a run, each with its own text and media", async () => {
+        const adapter = await createStreamingAdapter();
+        const first = await adapter.openStream("42", "run-1");
+        const second = await adapter.openStream("43", "run-1");
+        expect(second).not.toBe(first);
+
+        await first.push(text("to 42"));
+        await second.push(text("to 43"));
+        await first.push(image);
+        await second.push(image);
+        await first.finish();
+
+        expect(mockBotApi.sendMessage).toHaveBeenCalledWith(42, "to 42");
+        expect(mockBotApi.sendMessage).toHaveBeenCalledWith(43, "to 43");
+        expect(mockBotApi.sendPhoto.mock.calls.map(([chatId]) => chatId)).toEqual([42, 43]);
+        expect(first.sentMedia()).toEqual(["generated/a.jpg"]);
+        expect(second.sentMedia()).toEqual(["generated/a.jpg"]);
+        // The first chat's clean finish leaves the second's record and handle in place.
+        expect(await adapter.openStream("43", "run-1")).toBe(second);
+      });
+
       it("does not resend a photo from the handle that replaces a failed one", async () => {
         const adapter = await createStreamingAdapter();
         const first = await adapter.openStream("42", "run-1");
@@ -2021,6 +2057,44 @@ describe("TelegramAdapter", () => {
         await (await adapter.openStream("42", "run-1")).push(image);
 
         expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(2);
+      });
+
+      it("reports a photo it sent, past a clean finish", async () => {
+        const adapter = await createStreamingAdapter();
+        const handle = await adapter.openStream("42", "run-1");
+        await handle.push(image);
+        await handle.finish();
+
+        expect(handle.sentMedia()).toEqual(["generated/a.jpg"]);
+      });
+
+      it("does not report a photo whose send failed", async () => {
+        const adapter = await createStreamingAdapter();
+        const handle = await adapter.openStream("42", "run-1");
+        mockBotApi.sendPhoto.mockRejectedValueOnce(new Error("network blip"));
+
+        expect(await handle.push(image)).toEqual(ok(undefined));
+        await handle.finish();
+
+        expect(handle.sentMedia()).toEqual([]);
+      });
+
+      it("reports from the replacing handle a photo the failed one sent", async () => {
+        const adapter = await createStreamingAdapter();
+        const first = await adapter.openStream("42", "run-1");
+        await first.push(text("Drawing"));
+        await first.push(image);
+        mockBotApi.editMessageText.mockRejectedValueOnce(
+          new Error("Call to 'editMessageText' failed! (400: Bad Request: chat not found)"),
+        );
+        await vi.advanceTimersByTimeAsync(600);
+        await first.push(text("…"));
+
+        const retry = await adapter.openStream("42", "run-1");
+        await retry.push(text("Drawing"));
+        await retry.finish();
+
+        expect(retry.sentMedia()).toEqual(["generated/a.jpg"]);
       });
     });
 
@@ -2073,7 +2147,6 @@ describe("TelegramAdapter", () => {
         credentials: { token: "fake" },
         transport,
         attachments,
-        inngest: mockInngest(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
       });
       return { adapter: result.adapter as unknown as StreamingAdapter, attachments };
@@ -2129,7 +2202,7 @@ describe("TelegramAdapter", () => {
       // First attempt: sendPhoto throws — dedup must not block the retry
       mockBotApi.sendPhoto.mockRejectedValueOnce(new Error("network blip"));
       await handle.push(event);
-      // Second attempt (e.g., Inngest retry): should succeed
+      // Second attempt: should succeed
       await handle.push(event);
 
       expect(mockBotApi.sendPhoto).toHaveBeenCalledTimes(2);
@@ -2224,8 +2297,8 @@ describe("TelegramAdapter", () => {
         text: "here it is",
         parseMode: "HTML",
         images: [
-          { data: Buffer.from([1, 2, 3]), mediaType: "image/png" },
-          { data: Buffer.from([4, 5, 6]), mediaType: "image/jpeg" },
+          { data: Buffer.from([1, 2, 3]), mediaType: "image/png", path: "generated/a.png" },
+          { data: Buffer.from([4, 5, 6]), mediaType: "image/jpeg", path: "generated/b.jpg" },
         ],
       });
 
@@ -2237,6 +2310,149 @@ describe("TelegramAdapter", () => {
       const call1 = expectDefined(mockBotApi.sendPhoto.mock.calls[1], "sendPhoto call 1");
       expect((call0[1] as { filename: string }).filename).toBe("image.png");
       expect((call1[1] as { filename: string }).filename).toBe("image.jpg");
+    });
+  });
+
+  describe("act", () => {
+    it("edits a resolved boundary prompt to its outcome through the bot", async () => {
+      // The edit itself is covered in boundary-prompt-editor.test.ts; this
+      // pins the dispatch and the (chatId, messageId, text) order.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "edit_boundary_prompt",
+        boundaryId: "b-1",
+        platformAddress: "42",
+        promptMessageId: "9001",
+        reason: "user_fresh",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "edit_boundary_prompt",
+        outcome: "edited",
+      });
+      expect(mockBotApi.editMessageText).toHaveBeenCalledWith(
+        "42",
+        9001,
+        "✦ Started a fresh chat.",
+        { reply_markup: { inline_keyboard: [] } },
+      );
+    });
+
+    it("posts a parked pipeline gate's keyboard to the session's chat through the bot", async () => {
+      // The message and keyboard are covered in pipeline-gate-poster.test.ts;
+      // this pins the dispatch and the numeric chat id.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_pipeline_gate",
+        platformAddress: "42",
+        runId: "run-1",
+        gateKey: "run-1:1:0",
+        pipelineName: "issue-to-pr",
+        stageId: "approve",
+        prompt: "Approve the plan?",
+        timeoutMs: 3_600_000,
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_pipeline_gate",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
+        42,
+        expect.stringContaining("Approve the plan?"),
+        { reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }) },
+      );
+    });
+
+    it("posts a coding task's failure to the session's chat through the bot", async () => {
+      // The text is covered in coding-failure-notice-poster.test.ts.
+      const { adapter } = await createAdapter();
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_coding_failure",
+        platformAddress: "42",
+        taskId: "task-1",
+        reason: "presubmit_refused",
+        detail: "ruff: E501",
+        branch: "cogmo/abc12345",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_coding_failure",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
+        42,
+        "❌ The pre-submit refused the skill: ruff: E501\nBranch: cogmo/abc12345",
+      );
+    });
+
+    it("posts a skill deploy outcome with its buttons", async () => {
+      const adapter = new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), null);
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "post_skill_deploy_outcome",
+        platformAddress: "42",
+        outcome: {
+          status: "pending_approval",
+          skillId: FIXTURE_SKILL_ID,
+          deployId: FIXTURE_DEPLOY_ID,
+          skillName: "echo",
+          riskTier: "approve",
+          gitSha: "abc1234",
+          facts: deployFactsFixture(),
+        },
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "post_skill_deploy_outcome",
+        outcome: "posted",
+      });
+      expect(mockBotApi.sendMessage).toHaveBeenCalledWith(
+        42,
+        expect.stringContaining("Skill deploy awaiting approval: echo"),
+        { reply_markup: buildSkillsApprovalKeyboard(FIXTURE_DEPLOY_ID) },
+      );
+    });
+
+    it("follows a coding task through its follower", async () => {
+      const follow = vi.fn(() => "following" as const);
+      const adapter = new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), { follow });
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      const verdict = await act({
+        kind: "follow_coding_task",
+        platformAddress: "42",
+        taskId: "task-1",
+      });
+
+      expect(verdict).toEqual({
+        kind: "performed",
+        action: "follow_coding_task",
+        outcome: "following",
+      });
+      expect(follow).toHaveBeenCalledWith(
+        expect.objectContaining({ platformAddress: "42", taskId: "task-1" }),
+      );
+    });
+
+    it("answers unsupported to a coding follow when coding isn't wired", async () => {
+      const adapter = new TelegramAdapter(new MockBot("fake"), mockAttachmentStore(), null);
+      const act = expectDefined(adapter.act, "act").bind(adapter);
+
+      expect(
+        await act({ kind: "follow_coding_task", platformAddress: "42", taskId: "task-1" }),
+      ).toEqual({ kind: "unsupported" });
     });
   });
 
@@ -2387,7 +2603,6 @@ describe("TelegramAdapter", () => {
         credentials: { token: "fake" },
         transport,
         attachments,
-        inngest: mockInngest(),
         boundary: { promptTimeoutMs: 30000, minUserTurns: 3 },
       });
       return { adapter: result.adapter as unknown as StreamingAdapter, attachments };

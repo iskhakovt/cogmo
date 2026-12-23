@@ -1,4 +1,4 @@
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { describe, expect, it } from "vitest";
 import { WebUiAdapter } from "./index.js";
 import type { SseFrame } from "./stream-registry.js";
@@ -41,6 +41,17 @@ describe("WebUiAdapter", () => {
     ]);
   });
 
+  it("sends the tab nothing when quieted and streams on over the same handle", async () => {
+    const { adapter, connect } = setup();
+    const frames = connect("tab-1");
+    const handle = await adapter.openStream("tab-1", "run-1");
+    handle.setQuiet(true);
+    expect(frames).toEqual([]);
+    expect(await adapter.openStream("tab-1", "run-1")).toBe(handle);
+    await handle.push({ type: "text_delta", text: "hi" });
+    expect(frames).toEqual([{ data: JSON.stringify({ type: "text_delta", text: "hi" }) }]);
+  });
+
   it("emits named lifecycle frames on finish and abort", async () => {
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
@@ -55,15 +66,12 @@ describe("WebUiAdapter", () => {
     ]);
   });
 
-  it("emits turn-end exactly once per run per tab across boundary re-finishes", async () => {
-    // Inngest re-invokes handle-message at every step boundary and each
-    // invocation calls delivery.finish(). After the first real finish
-    // releases the dedup slot, every later boundary opens a fresh handle
-    // and finishes it again — a turn-end frame from those phantom
-    // finishes would reset the tab's running indicator for the NEXT
-    // queued turn. The first finish per (runId, tab) closes the turn;
-    // the rest are silent. Abort stays unconditional (a failure must
-    // always reset the tab's UI).
+  it("emits turn-end exactly once per run per tab across repeated finishes", async () => {
+    // A retried close opens a fresh handle under the finished run's key and
+    // finishes it again; a second turn-end frame would reset the tab's
+    // running indicator for the NEXT queued turn. The first finish per
+    // (runId, tab) closes the turn; the rest are silent. Abort stays
+    // unconditional (a failure must always reset the tab's UI).
     const { adapter, connect } = setup();
     const frames = connect("tab-1");
 
@@ -71,7 +79,7 @@ describe("WebUiAdapter", () => {
     await live.push({ type: "text_delta", text: "hello" });
     await live.finish();
 
-    // Post-finish boundary re-invocations: fresh handles, no pushes.
+    // Repeated finishes: fresh handles, no pushes.
     await (await adapter.openStream("tab-1", "run-1")).finish();
     await (await adapter.openStream("tab-1", "run-1")).finish();
 
@@ -89,9 +97,8 @@ describe("WebUiAdapter", () => {
   it("retries turn-end on later finishes when the tab was disconnected for the first", async () => {
     // The dedup key is recorded only after a DELIVERED send. A tab that is
     // away when the real finish fires must not lose its lifecycle frame
-    // forever — the boundary re-invocations' phantom finishes serve as the
-    // retry budget until a live connection takes the frame, after which
-    // further finishes are suppressed as usual.
+    // forever: each later finish retries it until a live connection takes the
+    // frame, after which further finishes are suppressed as usual.
     const { adapter, connect } = setup();
 
     // First finish: nobody connected — nothing delivered, nothing recorded.
@@ -165,6 +172,51 @@ describe("WebUiAdapter", () => {
     await first.finish();
     const reopened = await adapter.openStream("tab-1", "run-1");
     expect(reopened).not.toBe(first);
+  });
+
+  it("fails its finish when a content frame reached no connection, after the turn-end frame", async () => {
+    // The push stays ok (SSE is best effort); the finish tells the router the
+    // tab didn't see the reply as it streamed.
+    const { adapter, connect } = setup();
+    const handle = await adapter.openStream("tab-1", "run-1");
+    expect(await handle.push({ type: "text_delta", text: "missed" })).toEqual(ok(undefined));
+    const frames = connect("tab-1");
+    await handle.push({ type: "text_delta", text: " seen" });
+
+    expect(await handle.finish()).toEqual(err(expect.stringContaining("no connection")));
+    expect(frames.at(-1)).toEqual({ event: "turn-end", data: "{}" });
+  });
+
+  it("finishes ok when only frames that aren't content went unreceived", async () => {
+    const { adapter, connect } = setup();
+    const handle = await adapter.openStream("tab-1", "run-1");
+    await handle.push({ type: "status", message: "thinking" });
+    await handle.push({ type: "text_delta", text: "" });
+    connect("tab-1");
+    await handle.push({ type: "text_delta", text: "hi" });
+
+    expect(await handle.finish()).toEqual(ok(undefined));
+  });
+
+  it("fails its finish for a tool result whose tool start the tab never received", async () => {
+    // A tab that joins mid-call can't pair the result with a tool, so it shows nothing of it.
+    const { adapter, connect } = setup();
+    const handle = await adapter.openStream("tab-1", "run-1");
+    await handle.push({ type: "tool_start", id: "t1", name: "generate_image", input: {} });
+    connect("tab-1");
+    await handle.push({ type: "tool_result", name: "generate_image", output: "{}" });
+
+    expect(await handle.finish()).toEqual(err(expect.stringContaining("no connection")));
+  });
+
+  it("finishes ok for a tool result whose tool start the tab received", async () => {
+    const { adapter, connect } = setup();
+    connect("tab-1");
+    const handle = await adapter.openStream("tab-1", "run-1");
+    await handle.push({ type: "tool_start", id: "t1", name: "generate_image", input: {} });
+    await handle.push({ type: "tool_result", name: "generate_image", output: "{}" });
+
+    expect(await handle.finish()).toEqual(ok(undefined));
   });
 
   it("drops frames when the tab has no live connection", async () => {

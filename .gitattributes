@@ -2,7 +2,6 @@ apps/server/test/fixtures/recorded/* linguist-generated=true
 apps/server/test/fixtures/fal/* linguist-generated=true
 apps/server/test/fixtures/venice/* linguist-generated=true
 apps/server/test/fixtures/voice/* linguist-generated=true
-apps/server/test/fixtures/daytona/* linguist-generated=true
 apps/server/migrations/meta/*.json linguist-generated=true
 pnpm-lock.yaml linguist-generated=true
 
@@ -25,5 +24,3 @@ design/web-ui/mockups/** linguist-generated=true
 *.png  binary
 *.webp binary
 *.gif  binary
-# Recorded git history (`git bundle`): a pack behind a text header.
-*.bundle binary

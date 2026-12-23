@@ -16,14 +16,19 @@
  * its teardown stops the command as far as the backend can (see
  * `ExecStreamingHandle.dispose`); the runner returns `{ ok: false,
  * exitCode: TIMEOUT_EXIT_CODE, timedOut: true }`.
+ *
+ * Abort: the caller's `signal` disposes the exec the same way, and the runner
+ * returns `aborted` in place of a verdict.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import {
   type ExecStreamingHandle,
   execFailureError,
   type SandboxSession,
 } from "../../sandbox/index.js";
 import { redactSecretsInText, truncationSafeLength } from "../../util/redact-secrets.js";
+import { ABORTED, type Aborted, disposedBy, startDisposedBy } from "./aborted.js";
 
 /** Cap for the captured verify output (8 KiB). */
 export const OUTPUT_CAP_BYTES = 8 * 1024;
@@ -45,6 +50,8 @@ export interface VerifyParams {
   verifyCommand: string;
   /** `coding_repos.verify_timeout_seconds` — wall-clock cap. */
   timeoutSeconds: number;
+  /** Aborting it stops the suite. Omitted = it runs to its exit or its cap. */
+  signal?: AbortSignal;
 }
 
 export interface VerifyResult {
@@ -54,28 +61,32 @@ export interface VerifyResult {
   exitCode: number;
   /** Combined stdout+stderr, secrets masked, truncated at `OUTPUT_CAP_BYTES`. */
   output: string;
-  /** Wall-clock duration in milliseconds. */
-  durationMs: number;
   /** True iff the timeout fired before the process exited. */
   timedOut: boolean;
 }
 
 /**
- * Run the verify command until it exits or times out. Any other failure
- * (the transport broke, the exec was disposed) throws, once both output
- * streams have been drained.
+ * Run the verify command until it exits or times out: the verdict. A suite
+ * `signal`'s abort disposed, before or after its command started, is
+ * `aborted`. Any other failure (the transport broke, the exec was disposed
+ * otherwise) throws, once both output streams have been drained.
  */
-export async function runVerifyStreaming(params: VerifyParams): Promise<VerifyResult> {
-  const { container, verifyCommand, timeoutSeconds } = params;
-  // Monotonic: a wall-clock step during the run cannot make the duration
-  // negative, which the `coding/task/verify-complete` schema rejects.
-  const start = performance.now();
-
-  const handle = await container.execStreaming(["bash", "-lc", verifyCommand], {
-    timeoutMs: Math.max(1, timeoutSeconds * 1000),
-  });
+export async function runVerifyStreaming(
+  params: VerifyParams,
+): Promise<Result<VerifyResult, Aborted>> {
+  const { container, verifyCommand, timeoutSeconds, signal } = params;
+  let handle: ExecStreamingHandle;
   try {
-    return await captureVerify(handle, { timeoutSeconds, start });
+    handle = await container.execStreaming(["bash", "-lc", verifyCommand], {
+      timeoutMs: Math.max(1, timeoutSeconds * 1000),
+      ...(signal !== undefined && { signal }),
+    });
+  } catch (e) {
+    if (startDisposedBy(signal, e)) return err(ABORTED);
+    throw e;
+  }
+  try {
+    return await captureVerify(handle, { timeoutSeconds, signal });
   } finally {
     await handle.dispose();
   }
@@ -83,9 +94,9 @@ export async function runVerifyStreaming(params: VerifyParams): Promise<VerifyRe
 
 async function captureVerify(
   handle: ExecStreamingHandle,
-  opts: { timeoutSeconds: number; start: number },
-): Promise<VerifyResult> {
-  const { timeoutSeconds, start } = opts;
+  opts: { timeoutSeconds: number; signal: AbortSignal | undefined },
+): Promise<Result<VerifyResult, Aborted>> {
+  const { timeoutSeconds, signal } = opts;
 
   // One decoder per stream — TextDecoder carries streaming state for
   // multi-byte UTF-8 sequences split across chunk boundaries. Sharing one
@@ -119,32 +130,34 @@ async function captureVerify(
   const exited = await handle.exited;
   await pumped;
 
-  const durationMs = Math.round(performance.now() - start);
   const { kept, truncated } = maskCapture(captured, dropped);
   if (exited.isErr()) {
+    if (disposedBy(signal, exited.error)) return err(ABORTED);
     if (exited.error.kind !== "timed_out") throw execFailureError(exited.error);
     const note = `\n\n[verify timed out after ${timeoutSeconds}s]`;
     const output = appendNote(kept, note, truncated);
-    return { ok: false, exitCode: TIMEOUT_EXIT_CODE, output, durationMs, timedOut: true };
+    return ok({ ok: false, exitCode: TIMEOUT_EXIT_CODE, output, timedOut: true });
   }
 
   const exitCode = exited.value.exitCode;
-  return {
+  return ok({
     ok: exitCode === 0,
     exitCode,
     output: truncated ? `${kept}\n\n[output truncated at ${OUTPUT_CAP_BYTES} bytes]` : kept,
-    durationMs,
     timedOut: false,
-  };
+  });
 }
 
 /**
- * The capture masked, then cut to the cap. A capture that dropped output may
- * stop inside a secret, of any length, that masking can't recognise there;
+ * The capture masked, then cut to the cap. NUL bytes go first, since Postgres
+ * `text`, where the output is stored, refuses them, and a NUL inside a secret
+ * would hide it from the masker. A capture that dropped output may stop
+ * inside a secret, of any length, that masking can't recognise there;
  * `truncationSafeLength` drops it whole before masking.
  */
 function maskCapture(captured: string, dropped: boolean): { kept: string; truncated: boolean } {
-  const complete = dropped ? captured.slice(0, truncationSafeLength(captured)) : captured;
+  const text = captured.replaceAll("\u0000", "");
+  const complete = dropped ? text.slice(0, truncationSafeLength(text)) : text;
   const masked = redactSecretsInText(complete);
   return {
     kept: masked.slice(0, OUTPUT_CAP_BYTES),

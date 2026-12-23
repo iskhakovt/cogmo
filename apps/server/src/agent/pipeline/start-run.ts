@@ -1,22 +1,25 @@
 /**
  * Start a run of a user's active pipeline: pin the active definition version,
  * give the run its own conversation, route the user's reachable sessions onto
- * it, open the run on its first stage, and schedule that stage.
+ * it, and open the run on its first stage, whose `pipeline/stage.due` the same
+ * transaction owes.
  *
- * Runs inside `start_pipeline`'s durable step. The run is looked up by the
- * call's idempotency key first, since the active version may have changed
- * since the attempt that committed. A recovered run resumes on its pinned
- * definition and re-sends its first `pipeline/stage.due`, bus-deduped on the
- * run cursor.
+ * `start_pipeline`'s tool call runs it. The run is looked up by the call's
+ * idempotency key first, since the active version may have changed
+ * since the attempt that committed; that attempt owed the first stage's event
+ * with the run, so a recovery only reads the run back. A call with no key opens
+ * a run each time.
  */
 
 import { err, ok, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { buildPipelineStageDueEvent } from "../../inngest/events.js";
+import { buildPipelineStageDueEvent } from "../../temporal/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
+import { oweFreshEvent } from "./owe-event.js";
 import { findUnsupportedFeatures } from "./run-support.js";
 import type { PipelineRunStore, PipelineStore } from "./store/index.js";
 import type { PipelineDefinition } from "./types.js";
@@ -26,11 +29,12 @@ export interface StartPipelineRunDeps {
   pipelineStore: Pick<PipelineStore, "getActiveDefinition">;
   runStore: Pick<
     PipelineRunStore,
-    "getRunByIdempotencyKey" | "getRunWithDefinition" | "insertOrRecoverRun"
+    "createRun" | "getRunByIdempotencyKey" | "getRunWithDefinition" | "insertOrRecoverRun"
   >;
   agentStore: Pick<AgentStore, "createConversation">;
   transportStore: Pick<TransportStore, "findReachableChannelsForUserProfile" | "swapSession">;
-  inngest: EventPublisher;
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
   /** Channel types whose adapter posts gate keyboards (`AdapterModule.pipelineGates`). */
   gateChannelTypes: ReadonlySet<string>;
 }
@@ -39,9 +43,10 @@ export interface StartPipelineRunArgs {
   userId: string;
   profileId: string;
   name: string;
-  idempotencyKey: string;
-  /** The chat conversation whose turn is starting the run. */
-  originConversationId?: string;
+  /** The tool call's key; absent outside a retrying context. */
+  idempotencyKey?: string;
+  /** The turn whose tool call is starting the run; null outside a turn. */
+  originTurnId: string | null;
 }
 
 export type StartPipelineRunError =
@@ -73,7 +78,9 @@ export async function startPipelineRun(
 ): Promise<Result<StartedPipelineRun, StartPipelineRunError>> {
   const started = await deps.runInTx(
     async (tx): Promise<Result<StartedPipelineRun, StartPipelineRunError>> => {
-      const existing = await deps.runStore.getRunByIdempotencyKey(tx, args.idempotencyKey);
+      const key = args.idempotencyKey;
+      const existing =
+        key !== undefined ? await deps.runStore.getRunByIdempotencyKey(tx, key) : undefined;
       if (existing) {
         const pinned = await deps.runStore.getRunWithDefinition(tx, existing.id);
         if (!pinned) throw new Error(`pipeline run ${existing.id} lost its definition`);
@@ -113,12 +120,28 @@ export async function startPipelineRun(
       });
       await rotateSessions(deps, tx, { conversationId: conversation.id, channels });
 
-      const { kind, row } = await deps.runStore.insertOrRecoverRun(tx, {
+      const run = {
         definitionId: definition.id,
         conversationId: conversation.id,
-        currentStage: firstStageOf(definition.id, definition.compiled),
-        idempotencyKey: args.idempotencyKey,
-      });
+        stage: { id: firstStageOf(definition.id, definition.compiled), index: 0 },
+        originTurnId: args.originTurnId,
+      };
+      const { kind, row } =
+        key !== undefined
+          ? await deps.runStore.insertOrRecoverRun(tx, { ...run, idempotencyKey: key })
+          : { kind: "new" as const, row: await deps.runStore.createRun(tx, run) };
+      if (kind === "new") {
+        await oweFreshEvent(
+          deps.owedEvents,
+          tx,
+          buildPipelineStageDueEvent({
+            runId: row.id,
+            conversationId: row.conversationId,
+            stageIndex: row.stageIndex,
+            iteration: row.iteration,
+          }),
+        );
+      }
       return ok({
         runId: row.id,
         conversationId: row.conversationId,
@@ -129,18 +152,6 @@ export async function startPipelineRun(
       });
     },
   );
-  if (started.isErr()) return started;
-
-  await deps.inngest.send(
-    buildPipelineStageDueEvent({
-      runId: started.value.runId,
-      conversationId: started.value.conversationId,
-      stageId: started.value.firstStage,
-      iteration: 0,
-      ...(args.originConversationId !== undefined && {
-        originConversationId: args.originConversationId,
-      }),
-    }),
-  );
+  if (started.isOk()) void deps.relay.wake();
   return started;
 }

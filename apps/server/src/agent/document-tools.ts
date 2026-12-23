@@ -1,6 +1,7 @@
 import { ok } from "neverthrow";
 import { z } from "zod";
 import type { AttachmentStore } from "../transport/attachment-store.js";
+import { writeGeneratedObject } from "./generated-objects.js";
 import { defineTool, type ToolSpec } from "./tools.js";
 
 /**
@@ -65,9 +66,9 @@ export function createDocumentTools(attachments: AttachmentStore): ToolSpec[] {
     defineTool({
       name: "send_document",
       description: TOOL_DESCRIPTION,
-      // Durable: uploads to AttachmentStore. On Inngest retry the cached JSON
-      // result (path + mediaType + name) replays, so we don't re-upload.
-      durable: true,
+      // Retry safe: a second upload of the same bytes is a stray object; the row names the one the transcript uses.
+      retry: "safe",
+      requires: "any_turn",
       parallelSafe: true,
       schema: z.object({
         filename: z
@@ -80,10 +81,10 @@ export function createDocumentTools(attachments: AttachmentStore): ToolSpec[] {
           .optional()
           .describe("Optional MIME type override. Inferred from filename extension if omitted."),
       }),
-      handler: async (input) => {
+      handler: async (input, _service, ctx) => {
         const mediaType = input.mediaType ?? inferMediaType(input.filename);
         const buffer = Buffer.from(input.content, "utf-8");
-        const path = await attachments.upload(buffer, mediaType, "generated");
+        const path = await writeGeneratedObject(attachments, buffer, mediaType, ctx);
         return ok(JSON.stringify({ path, mediaType, name: input.filename }));
       },
     }),

@@ -378,10 +378,9 @@ describe("createDbProviderResolver — happy path", () => {
 });
 
 describe("createDbProviderResolver — error matrix", () => {
-  // Every config error must be a `ProviderConfigError` so handle-message /
-  // observer can rewrap it as `NonRetriableError`. Plain `Error` shape would
-  // hit the default retry path and burn Inngest attempts on a permanent
-  // misconfiguration — exactly what the typed-error contract prevents.
+  // Every config error must be a `ProviderConfigError` so its
+  // callers can tell it from a transient failure. A plain `Error` would be
+  // retried, burning attempts on a permanent misconfiguration.
 
   it("throws ProviderConfigError when no provider is configured for the model", async () => {
     const { agentStore, secretsStore } = makeDeps({ rows: [] });

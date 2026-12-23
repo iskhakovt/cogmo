@@ -7,6 +7,7 @@ import type { WebStreamRegistry } from "../transport/adapters/web/stream-registr
 import type { Transport } from "../transport/transport.js";
 import { abortable } from "../util/abortable.js";
 import { finishesWithin } from "../util/finishes-within.js";
+import { loggableError } from "../util/loggable-error.js";
 import {
   buildClearCookie,
   buildSessionCookie,
@@ -16,6 +17,13 @@ import {
 import { type AuthStrategy, authenticate, cookieStrategy, csrfReject } from "./auth/gate.js";
 import { readJsonBody, sendBodyError } from "./body.js";
 import { handleChat, SessionCloses } from "./chat.js";
+import {
+  DIRECT_FEED_WRITE_DEADLINE_MS,
+  DIRECT_MAX_OPEN_POLLS,
+  DirectPollSlots,
+  handleDirect,
+} from "./direct.js";
+import { loggableDirectUrl } from "./direct-url.js";
 import { writeHealth } from "./health-route.js";
 import { OWNER_HANDLE } from "./rpc/context.js";
 import { handleRpc } from "./rpc/handler.js";
@@ -33,6 +41,11 @@ export interface CreateWebServerDeps {
    * backstop, not a runtime state to chase down.
    */
   webTransport: Transport | null;
+  /**
+   * The Direct channel's Transport, behind `/api/direct/`. `null` when no
+   * Direct channel is provisioned: those routes then answer `503`.
+   */
+  directTransport: Transport | null;
   webSessionStore: WebSessionStore;
   /** SSE bridge the chat routes register tab connections on; the WebUiAdapter writes through it. */
   webStreamRegistry: WebStreamRegistry;
@@ -97,6 +110,7 @@ const LoginBody = z.object({ token: z.string() });
  *
  * Routes: `GET|HEAD /health` (public; `checks` with a valid session) · `POST /api/session` (public login) ·
  * `DELETE /api/session` (gated logout) · `ALL /rpc/*` (gated oRPC) ·
+ * `ALL /api/direct/*` (a Direct client's bearer token, no cookie) ·
  * `GET /*` (sirv SPA fallback). Fail-closed: anything gated without a valid
  * session is 401.
  */
@@ -104,6 +118,7 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
   // Aborted by `close()`: ends the chat streams, which never end on their own.
   const shutdown = new AbortController();
   const sessionCloses = new SessionCloses();
+  const directPolls = new DirectPollSlots(DIRECT_MAX_OPEN_POLLS);
   const cookieName = sessionCookieName(deps.cookieSecure);
   const serveStatic = createStaticHandler(deps.staticRoot);
 
@@ -169,7 +184,10 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
       );
       return identity !== null;
     } catch (err) {
-      logger.warn({ err }, "health: the session lookup failed; answering the public body");
+      logger.warn(
+        { err: loggableError(err) },
+        "health: the session lookup failed; answering the public body",
+      );
       return false;
     }
   }
@@ -227,6 +245,23 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
     }
     if (method === "HEAD" && path === "/health") {
       writeHealth(res, deps.liveness, false);
+      return;
+    }
+
+    // A Direct client's routes: bearer-token auth only, never a cookie, so a
+    // browser has no ambient credential to send and the CSRF gate below does
+    // not apply.
+    if (path === "/api/direct" || path.startsWith("/api/direct/")) {
+      if (!deps.directTransport) {
+        send(res, 503, "Direct channel not provisioned — run `cogmo setup`");
+        return;
+      }
+      await handleDirect(req, res, path, {
+        transport: deps.directTransport,
+        shutdownSignal: shutdown.signal,
+        polls: directPolls,
+        feedWriteDeadlineMs: DIRECT_FEED_WRITE_DEADLINE_MS,
+      });
       return;
     }
 
@@ -289,7 +324,8 @@ export function createWebServer(deps: CreateWebServerDeps): WebServer {
 
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
-      logger.error({ err, url: req.url }, "web request handler failed");
+      const url = req.url === undefined ? undefined : loggableDirectUrl(req.url);
+      logger.error({ err: loggableError(err), url }, "web request handler failed");
       if (!res.headersSent) send(res, 500, "Internal Server Error");
       else res.end();
     });

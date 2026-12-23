@@ -6,6 +6,7 @@ import {
   type SandboxClient,
   type SandboxSession,
 } from "../sandbox/index.js";
+import { loggableErrorText } from "../util/loggable-error.js";
 import { DEPENDENCY_EXEC_OPTIONS, PYTHON_ABI_TAG_COMMAND } from "./deps.js";
 
 const log = logger.child({ component: "skills.deps-reaper" });
@@ -37,17 +38,18 @@ const REAP_TIMEOUT_MS = 60_000;
  */
 const REAP_SCRIPT = `set -eu
 GRACE_DAYS="$1"
-# Reachability under the current runtime: a dir \`<hash>-py<X.Y>/\` is
-# reachable iff \`<hash>\` is in the skills table AND \`<X.Y>\` matches
-# THIS image's Python ABI. Stale ABI variants of a reachable hash
-# (e.g. \`<hash>-py3.14/\` left behind after an image bump to py3.15)
+# Reachability under the current runtime: a dir \`<hash>-<tag>/\` is
+# reachable iff \`<hash>\` is in the skills table AND \`<tag>\` is THIS
+# image's ABI tag, its Python minor and architecture. Stale ABI variants
+# of a reachable hash (e.g. \`<hash>-py3.14/\` left behind after an image
+# bump to py3.15, or on a volume moved from x86_64 to aarch64)
 # are unreachable from the current runtime and should sweep on the
 # next tick once they age past the grace window. Same for legacy
 # bare \`<hash>/\` dirs (from before the ABI suffix shipped) -- they
 # look "reachable" by the bare hash but the supervisor will populate
-# \`<hash>-py<X.Y>/\` on the next invoke, so the bare dir is dead
+# \`<hash>-<tag>/\` on the next invoke, so the bare dir is dead
 # weight. Solution: build the EXPECTED reachable dir-name set
-# (\`<hash>-py<CURRENT_ABI>\` for every hash in REACHABLE) and compare
+# (\`<hash>-<current tag>\` for every hash in REACHABLE) and compare
 # candidate dirs against that set, not against the bare-hash set.
 PY_ABI=$(${PYTHON_ABI_TAG_COMMAND})
 REACHABLE=$(mktemp)
@@ -65,12 +67,12 @@ cd "${DEPS_CACHE_VOLUME_TARGET}"
 # -maxdepth/mindepth 1 -type d catches direct subdirs only -- the
 # top-level mount point itself is excluded by mindepth.
 # Regex matches lockfile-hash dirs in two shapes: bare \`<hash>/\` (legacy,
-# pre-ABI-suffix) and \`<hash>-py<major>.<minor>/\` (current). Dot-prefixed
+# pre-ABI-suffix) and \`<hash>-py<major>.<minor>[-<machine>]/\` (current). Dot-prefixed
 # sentinels (.uv-cache, .tmp.*) are excluded by the leading hex class.
 # GNU find / grep semantics expected (cogmo-skills image is Debian-based);
 # posix-extended regex + grep's empty-pattern-passes-everything behaviour
 # are GNU-specific.
-find . -maxdepth 1 -mindepth 1 -type d -regextype posix-extended -regex '\\./[0-9a-f]{64}(-py[0-9]+\\.[0-9]+)?' -mtime "+\${GRACE_DAYS}" | sed 's|^\\./||' | grep -vxFf "$EXPECTED" | while read dir; do
+find . -maxdepth 1 -mindepth 1 -type d -regextype posix-extended -regex '\\./[0-9a-f]{64}(-py[0-9]+\\.[0-9]+(-[a-z0-9_]+)?)?' -mtime "+\${GRACE_DAYS}" | sed 's|^\\./||' | grep -vxFf "$EXPECTED" | while read dir; do
   rm -rf "${DEPS_CACHE_VOLUME_TARGET}/$dir"
   echo "reaped:$dir"
 done
@@ -99,14 +101,12 @@ export type ReapSkillVenvsError =
   { kind: "transport_failed"; message: string } | { kind: "reap_failed"; message: string };
 
 /**
- * Sweep unreachable per-lockfile-hash venvs under `/skill-venvs/`. Works
- * for any backend whose `SessionSpec.depsCacheVolume` mounts the same
- * volume the populator writes to -- so LocalDocker and Daytona share
- * one implementation.
+ * Sweep unreachable per-lockfile-hash venvs under `/skill-venvs/`, the
+ * volume the populator writes to.
  *
  * Safety invariants:
- *   - Only directories matching `^[0-9a-f]{64}$` (sha256 hex) are
- *     candidates. `.uv-cache/`, `.tmp.<workerId>/`, and any future
+ *   - Only directories named by a sha256 hex, alone or with an ABI tag,
+ *     are candidates. `.uv-cache/`, `.tmp.<workerId>/`, and any future
  *     dot-prefixed sentinel can't be reaped.
  *   - Reachable hashes pass through stdin (not argv) so the script
  *     scales past argv length limits when the library grows.
@@ -130,7 +130,7 @@ export async function reapSkillVenvs(
       image: opts.image,
       resourceLimits: { cpus: 1, memory_bytes: 256 * 1024 * 1024, pids: 64 },
       expiresAt,
-      depsCacheVolume: { volumeName: opts.depsCacheVolumeName },
+      dependencyCache: { volume: opts.depsCacheVolumeName, readOnly: false },
       // The sweep only lists and removes directories on the volume.
       network: "none",
       dockerSocket: false,
@@ -138,7 +138,7 @@ export async function reapSkillVenvs(
   } catch (e) {
     return err({
       kind: "transport_failed",
-      message: e instanceof Error ? e.message : String(e),
+      message: loggableErrorText(e),
     });
   }
 

@@ -12,6 +12,7 @@ import { db, type Transactor, transactor } from "../db/index.js";
 import { env } from "../env.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
+import { resolveToolKeys } from "../secrets/tool-keys.js";
 import { findSkillsImageDir, loadReleaseToolchain } from "../skills/toolchain.js";
 import { deriveWebLoginToken } from "../web/auth/login-token.js";
 import { createProviderResolver } from "./llm.js";
@@ -22,7 +23,7 @@ import { createObjectStorage } from "./storage.js";
 import { createStores } from "./stores.js";
 
 /**
- * Constructs no sandbox, registers no Inngest functions, starts no background
+ * Constructs no sandbox, registers no functions, starts no background
  * work — concurrent invocations with `cogmo serve` can't reap each other's
  * sandboxes, which is the specific race this stage was carved out to prevent.
  * Migrations and the skills-repo bootstrap run under the bootstrap lock
@@ -59,6 +60,7 @@ export async function bootstrapCore(opts: BootstrapOptions = {}): Promise<CoreDe
   const secretsStore = new DrizzleSecretsStore(
     deriveMasterKey(masterKey, "cogmo/secrets-at-rest/v1"),
   );
+  const skillEgressKey = deriveMasterKey(masterKey, "cogmo/skill-egress/v1");
   // Derived bootstrap login token for the web UI — nothing persisted; the gate
   // recomputes + constant-time-compares the presented value.
   const webLoginToken = deriveWebLoginToken(env.COGMO_MASTER_KEY);
@@ -73,11 +75,10 @@ export async function bootstrapCore(opts: BootstrapOptions = {}): Promise<CoreDe
   const storage = createObjectStorage(masterKey);
 
   // Tool credentials: DB first (wizard-configured), env fallback (dev convenience).
-  const tavilyKey =
-    (await tx((trx) => secretsStore.getSecret(trx, "tavily_api_key"))) ?? env.TAVILY_API_KEY;
-  const openrouterKey =
-    (await tx((trx) => secretsStore.getSecret(trx, "openrouter_api_key"))) ??
-    env.OPENROUTER_API_KEY;
+  const { tavilyKey, openrouterKey } = await resolveToolKeys(
+    { runInTx: tx, secretsStore },
+    { tavilyKey: env.TAVILY_API_KEY, openrouterKey: env.OPENROUTER_API_KEY },
+  );
   const { memory, hindsightCompat } = createMemory();
 
   return {
@@ -86,6 +87,7 @@ export async function bootstrapCore(opts: BootstrapOptions = {}): Promise<CoreDe
     bootstrapLock: lock,
     ...stores,
     secretsStore,
+    skillEgressKey,
     webLoginToken,
     ...storage,
     tavilyKey,

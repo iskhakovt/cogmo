@@ -52,30 +52,34 @@ export function wrapAttachmentStoreWithEncryption(
   key: Uint8Array,
 ): AttachmentStore {
   return {
-    async upload(data: Buffer, _mediaType: string, prefix: string): Promise<string> {
+    async upload(data, _mediaType, prefix, opts) {
       const encrypted = encryptBuffer(data, key);
-      return inner.upload(encrypted, "application/octet-stream", prefix);
+      return inner.upload(encrypted, "application/octet-stream", prefix, opts);
     },
 
-    async put(stem: string, data: Buffer, _mediaType: string): Promise<string> {
-      return inner.put(stem, encryptBuffer(data, key), "application/octet-stream");
+    async put(stem, data, _mediaType, opts): Promise<string> {
+      return inner.put(stem, encryptBuffer(data, key), "application/octet-stream", opts);
     },
 
-    async download(path: string): Promise<Buffer> {
-      const blob = await inner.download(path);
+    async download(path, opts) {
+      const blob = await inner.download(path, opts);
       return isEncrypted(blob) ? decryptBuffer(blob, key) : blob;
     },
 
-    async read(path: string): Promise<Result<Buffer, AttachmentUnreadable>> {
-      const blob = await inner.read(path);
+    async read(path, opts): Promise<Result<Buffer, AttachmentUnreadable>> {
+      const blob = await inner.read(path, opts);
       if (blob.isErr() || !isEncrypted(blob.value)) return blob;
       // Every failure here is a property of the bytes: a truncated header, an
       // unknown version, a tag that doesn't verify under this key.
       try {
         return ok(decryptBuffer(blob.value, key));
       } catch {
-        return err({ kind: "undecryptable" });
+        return err({ kind: "undecryptable", bytes: blob.value.length });
       }
     },
+
+    delete: (path, opts) => inner.delete(path, opts),
+
+    list: (prefix, opts) => inner.list(prefix, opts),
   };
 }

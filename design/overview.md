@@ -10,10 +10,10 @@ Personal life-management agent runtime. Long-running Node.js process that orches
 | **Agent** | An autonomous loop with its own system prompt, tool set, and model. Heavier than a simple tool — makes multiple LLM calls. Exposed to the orchestrator as a Tool (agents-as-tools pattern). The orchestrator doesn't distinguish agents from simple tools — both are `ToolSpec` entries. |
 | **Service** | Scoped runtime dependencies injected into tool handlers by the orchestrator. The ACL boundary — tools access memory, http, etc. through this interface, never via direct service references. Scoped per conversation turn (userId, profile rules baked in). See `Service` in `src/agent/service.ts`. |
 | **Channel** | A platform connection (Telegram, Direct, Web UI). DB row with credentials and identity mode. Each channel type has an `AdapterModule` in `src/transport/adapters/`. |
-| **Channel Session** | Maps a platform address to an active conversation (a Telegram DM, a Direct event address, a Web UI tab). Invisible to the agent — only the transport layer manages sessions. |
+| **Channel Session** | Maps a platform address to an active conversation (a Telegram DM, a Direct client's address, a Web UI tab). Invisible to the agent — only the transport layer manages sessions. |
 | **Conversation** | A dialogue thread with shared LLM context. No explicit lifecycle — just goes idle. |
 | **Profile** | A named agent configuration: base prompt, model, enabled tools. Conversations use a profile. |
-| **Orchestrator** | The `handle-message` Inngest function. Thin controller — resolves session, constructs scoped service, calls the agent loop, emits response events. Zero business logic. |
+| **Orchestrator** | `handle-message`, the turn workflow ([turn-workflow.md](turn-workflow.md)). Thin controller — its activities admit the turn, construct the scoped service, run the loop's iterations and tool calls, persist and deliver the reply. Zero business logic. |
 | **Control Command** | A channel command that doesn't go through the orchestrator (`/new`, `/profile`, `/model`, `/voice`). Intercepted by the channel adapter, executed via domain services directly. Instant response, no LLM call. Distinct from regular messages which flow through the full pipeline. |
 | **Steering Rules** | Dynamic behavioral rules stored as DB rows, injected into system prompts at invocation time. Can be global or scoped to a profile. Managed by evolution stages. |
 | **Observer** | Post-conversation extraction. Runs after a conversation goes idle, extracts facts into Hindsight memory. |

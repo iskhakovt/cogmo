@@ -15,7 +15,6 @@ import type {
   TurnObservation,
 } from "../../store/index.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
-import { ExtractionUnavailableError } from "./failure.js";
 import { observeTurnMemories } from "./observe-turn-memories.js";
 import type { TurnExtraction } from "./turn-extraction.js";
 
@@ -167,13 +166,19 @@ function setup(opts: {
     store,
     memory,
   };
-  const run = () =>
-    observeTurnMemories(deps, {
-      turn: TURN,
-      fire: opts.fire ?? FIRE,
-      runId: "run-1",
-      profileClass: "assistant",
-    });
+  /** The outcome, or the failure that isn't the turn's. */
+  const run = async () =>
+    (
+      await observeTurnMemories(deps, {
+        turn: TURN,
+        fire: opts.fire ?? FIRE,
+        runId: "run-1",
+        profileClass: "assistant",
+      })
+    ).match(
+      (outcome) => outcome,
+      (failure) => failure,
+    );
   return { store, memory, provider: opts.provider, run };
 }
 
@@ -376,14 +381,11 @@ describe("observeTurnMemories", () => {
     },
   );
 
-  it("rethrows a failure the turn didn't cause as unavailable, and records nothing", async () => {
+  it("returns a failure the turn didn't cause as unavailable, and records nothing", async () => {
     const outage = Object.assign(new Error("overloaded"), { status: 529 });
     const { store, run } = setup({ provider: throwing(outage) });
 
-    const thrown = await run().catch((err: unknown) => err);
-
-    expect(thrown).toBeInstanceOf(ExtractionUnavailableError);
-    expect(thrown).toMatchObject({ cause: outage });
+    expect(await run()).toEqual({ kind: "extraction_unavailable" });
     expect(store.recordTurnAttempt).not.toHaveBeenCalled();
     expect(store.transitionPendingTurn).not.toHaveBeenCalled();
   });

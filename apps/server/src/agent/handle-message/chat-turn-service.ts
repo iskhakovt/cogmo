@@ -1,27 +1,35 @@
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
-import { inngest } from "../../inngest/client.js";
 import type { LlmProviderResolver } from "../../llm/resolver.js";
-import type { ToolDefinition } from "../../llm/types.js";
 import type { MemoryProvider } from "../../memory/provider.js";
 import type { SkillRunner } from "../../skills/runner.js";
 import { createSkillsService } from "../../skills/skills-service.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { CodingService } from "../coding/service.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
+import type { FileWorkspace } from "../files.js";
 import { createPipelinesService } from "../pipeline/pipelines-service.js";
 import type { PipelineRunStore, PipelineStore } from "../pipeline/store/index.js";
-import { PIPELINE_TOOL_NAMES } from "../pipeline/tools.js";
 import { createSchedulingService } from "../scheduling/scheduling-service.js";
 import type { Service } from "../service.js";
 import type { AgentStore, Profile } from "../store/index.js";
-import { buildTurnService } from "../turn-service.js";
+import type { TurnBatchSource } from "../store/turns.js";
+import { buildTurnService, type RetainWriter } from "../turn-service.js";
 
 export interface ChatTurnServiceDeps {
   runInTx: Transactor;
+  /** What the turn's skills service emits through. */
+  publisher: EventPublisher;
+  /** Where a run `start_pipeline` opens owes its first stage. */
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
   agentStore: AgentStore;
   transportStore: TransportStore;
   memory: MemoryProvider;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   resolveProvider: LlmProviderResolver;
   userTimezone: string;
   codingServiceFactory?: (conversationId: string) => CodingService;
@@ -32,6 +40,8 @@ export interface ChatTurnServiceDeps {
 }
 
 export interface ChatTurnServiceArgs {
+  /** The turn's source: a `pipeline` turn gets no `pipelines` namespace. */
+  batchSource: TurnBatchSource;
   conversationId: string;
   userId: string;
   profileId: string;
@@ -39,14 +49,17 @@ export interface ChatTurnServiceArgs {
   coreMemoryScope: CoreMemoryScope;
   /** The turn snapshot's model, which the pipeline compiler runs on. */
   model: string;
-  /** The turn's offered tools, which a pipeline stage's tool-globs are validated against. */
-  toolDefs: ReadonlyArray<ToolDefinition>;
+  /** The turn's tools a pipeline stage may use, which a stage's tool-globs are validated against. */
+  stageTools: ReadonlyArray<string>;
+  /** Where `memory.stageRetain` writes its row (`RetainWriter`). */
+  retainWriter: RetainWriter;
 }
 
 /**
- * The scoped `Service` a chat turn's tools run against, with every namespace a
- * chat turn exposes. Bare body, on every invocation: services hold handlers,
- * not state.
+ * The scoped `Service` a turn's tools run against, with every namespace a chat
+ * turn exposes; a pipeline stage's turn defines, activates and starts no
+ * pipeline (design/pipelines.md → Safety). Each activity builds its own:
+ * services hold handlers, not state.
  */
 export async function buildChatTurnService(
   deps: ChatTurnServiceDeps,
@@ -57,7 +70,7 @@ export async function buildChatTurnService(
   const skillsService = deps.skillRunner
     ? createSkillsService({
         runner: deps.skillRunner,
-        inngest,
+        publisher: deps.publisher,
         conversationId,
         origin: { userId, profileId },
       })
@@ -74,37 +87,37 @@ export async function buildChatTurnService(
     defaultTimezone: deps.userTimezone,
   });
   // Pipelines service compiles on the conversation's current model and
-  // validates stage tool-globs against this turn's composed tool list,
-  // so a definition can't allowlist a tool the profile can't see. The
-  // pipeline tools themselves are excluded — a run defining/activating
-  // pipelines mid-run is a self-modification surface the
-  // preview/confirm gate exists to prevent.
-  const pipelinesService = deps.pipelineStore
+  // validates stage tool-globs against the tools of this turn a stage may
+  // use, so a definition can't allowlist a tool the profile can't see or a
+  // stage would be refused.
+  const pipelineStore = match(args.batchSource)
+    .with("user", "scheduled", () => deps.pipelineStore)
+    .with("pipeline", () => undefined)
+    .exhaustive();
+  const pipelinesService = pipelineStore
     ? createPipelinesService({
         runInTx: deps.runInTx,
-        store: deps.pipelineStore,
+        store: pipelineStore,
         userId,
         resolveProvider: deps.resolveProvider,
         model: args.model,
         validation: {
-          availableTools: args.toolDefs
-            .map((d) => d.name)
-            .filter((name) => !PIPELINE_TOOL_NAMES.includes(name)),
+          availableTools: args.stageTools,
           knownEventSources: [],
         },
         ...(deps.pipelineRunStore !== undefined && {
           run: {
             deps: {
               runInTx: deps.runInTx,
-              pipelineStore: deps.pipelineStore,
+              pipelineStore,
               runStore: deps.pipelineRunStore,
               agentStore: deps.agentStore,
               transportStore: deps.transportStore,
-              inngest,
+              owedEvents: deps.owedEvents,
+              relay: deps.relay,
               gateChannelTypes: deps.pipelineGateChannelTypes ?? new Set<string>(),
             },
             profileId,
-            originConversationId: conversationId,
           },
         }),
       })
@@ -117,9 +130,10 @@ export async function buildChatTurnService(
       runInTx: deps.runInTx,
       agentStore: deps.agentStore,
       memory: deps.memory,
-      fileService: deps.fileService,
+      fileWorkspace: deps.fileWorkspace,
     },
     {
+      conversationId,
       userId,
       profile: args.profile,
       coreMemoryScope: args.coreMemoryScope,
@@ -127,6 +141,7 @@ export async function buildChatTurnService(
       skills: skillsService,
       scheduling: schedulingService,
       pipelines: pipelinesService,
+      retainWriter: args.retainWriter,
     },
   );
 }

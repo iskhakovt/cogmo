@@ -19,9 +19,9 @@ import {
   checkHindsightAuth,
   checkHindsightClientVersion,
   checkHindsightVersion,
-  checkInngestAuth,
   checkS3Bucket,
   checkS3KeyPair,
+  checkTemporal,
   checkUuidv7,
   HindsightCompatSchema,
   loadHindsightCompat,
@@ -30,6 +30,7 @@ import {
   runHindsightChecks,
   type S3BucketTarget,
   systemBootClock,
+  type TemporalProbe,
 } from "./checks.js";
 
 interface FakeClock extends BootClock {
@@ -456,10 +457,10 @@ describe("runBootChecks", () => {
       runBootChecks(parent(), [
         sibling,
         async () => {
-          throw new BootCheckError("inngest not keyed");
+          throw new BootCheckError("hindsight not keyed");
         },
       ]),
-    ).rejects.toThrow("inngest not keyed");
+    ).rejects.toThrow("hindsight not keyed");
     expect(siblingStopped).toBe(true);
   });
 
@@ -666,7 +667,7 @@ describe("boot check cancellation", () => {
 
   it("does not probe at all when already cancelled", async () => {
     const siblings = new AbortController();
-    siblings.abort(new Error("inngest check failed"));
+    siblings.abort(new Error("hindsight check failed"));
     const fetchFn = probeFetch(() => 200);
 
     await expect(
@@ -682,171 +683,11 @@ describe("boot check cancellation", () => {
 
     await expect(waiting).rejects.toThrow();
   });
-});
 
-describe("checkInngestAuth", () => {
-  const keyed = {
-    baseUrl: "http://inngest:8288",
-    dev: false,
-    eventKey: "evt",
-    signingKey: "abcd",
-  };
+  it("accepts a fractional timeout, as time left on its own clock is", async () => {
+    const signal = systemBootClock.timeout(0.5);
 
-  /** A keyed server: API needs the signing key, `/e/<key>` needs the event key. */
-  function keyedServer(signingKey: string, eventKey: string) {
-    return probeFetch((u, init) => {
-      if (u.includes("/e/")) return u.endsWith(`/e/${eventKey}`) ? 200 : 401;
-      return bearer(init) === `Bearer ${signingKey}` ? 200 : 401;
-    });
-  }
-
-  it("passes against a server enforcing the keys we hold, probing with an empty batch", async () => {
-    const fetchFn = keyedServer("abcd", "evt");
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).resolves.toBeUndefined();
-
-    const eventCall = expectDefined(
-      fetchFn.mock.calls.find(([u]) => u.includes("/e/")),
-      "event probe",
-    );
-    expect(eventCall[0]).toBe("http://inngest:8288/e/evt");
-    // An empty batch is accepted without creating an event.
-    expect(eventCall[1]).toMatchObject({ method: "POST", body: "[]" });
-  });
-
-  it("skips every probe under INNGEST_DEV", async () => {
-    const fetchFn = probeFetch(() => 200);
-
-    await checkInngestAuth(deps(fetchFn), { ...keyed, dev: true, eventKey: undefined });
-
-    expect(fetchFn).not.toHaveBeenCalled();
-  });
-
-  it("hard-fails before any request when a key is missing outside dev mode", async () => {
-    const fetchFn = probeFetch(() => 200);
-
-    await expect(
-      checkInngestAuth(deps(fetchFn), { ...keyed, signingKey: undefined }),
-    ).rejects.toThrow(/INNGEST_EVENT_KEY and INNGEST_SIGNING_KEY are required/);
-    expect(fetchFn).not.toHaveBeenCalled();
-  });
-
-  it("hard-fails at once against a server that answers without a signing key", async () => {
-    const clock = fakeClock();
-    const fetchFn = probeFetch(() => 200);
-
-    await expect(checkInngestAuth(deps(fetchFn, clock), keyed)).rejects.toThrow(
-      /not enforcing keys/,
-    );
-    expect(clock.sleeps).toEqual([]);
-  });
-
-  it("hard-fails when the signing key is wrong", async () => {
-    const fetchFn = keyedServer("other", "evt");
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-      /rejected INNGEST_SIGNING_KEY/,
-    );
-  });
-
-  it("hard-fails when the event key is wrong", async () => {
-    const fetchFn = keyedServer("abcd", "other");
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-      /rejected INNGEST_EVENT_KEY/,
-    );
-  });
-
-  it("keeps a path prefix on the base URL for both the API and event probes", async () => {
-    const fetchFn = keyedServer("abcd", "evt");
-
-    await checkInngestAuth(deps(fetchFn), {
-      ...keyed,
-      baseUrl: "https://gateway.internal/inngest",
-    });
-
-    expect(fetchFn.mock.calls.map(([u]) => u)).toEqual([
-      "https://gateway.internal/inngest/v1/events",
-      "https://gateway.internal/inngest/v1/events",
-      "https://gateway.internal/inngest/e/evt",
-    ]);
-  });
-
-  it("retries an unreachable server and passes once it comes up keyed", async () => {
-    const clock = fakeClock();
-    let up = false;
-    const server = keyedServer("abcd", "evt");
-    const fetchFn = vi.fn<ProbeFetch>(async (u, init) => {
-      if (!up) {
-        up = true;
-        throw new Error("ECONNREFUSED");
-      }
-      return server(u, init);
-    });
-
-    await expect(checkInngestAuth(deps(fetchFn, clock), keyed)).resolves.toBeUndefined();
-    expect(clock.sleeps).toEqual([1_000]);
-  });
-
-  it("fails closed when the server stays unreachable", async () => {
-    const fetchFn = probeFetch(() => new Error("ECONNREFUSED"));
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-      /inngest auth check could not reach a conclusive answer within 60s/,
-    );
-  });
-
-  it("times out a request that never answers and fails closed exactly at the deadline", async () => {
-    const clock = fakeClock();
-
-    await expect(checkInngestAuth(deps(hangingFetch(clock), clock), keyed)).rejects.toThrow(
-      /within 60s.*timeout/,
-    );
-    expect(clock.now()).toBe(BOOT_PROBE_DEADLINE_MS);
-  });
-
-  it.each([404, 502, 503])(
-    "retries, then fails closed, when the anonymous request keeps getting HTTP %i",
-    async (status) => {
-      const fetchFn = probeFetch(() => status);
-
-      await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(
-        new RegExp(`HTTP ${status}`),
-      );
-      expect(
-        fetchFn.mock.calls.every(([u, init]) => !u.includes("/e/") && bearer(init) === null),
-      ).toBe(true);
-    },
-  );
-
-  it("never sends the event probe while the signed probe is unreachable", async () => {
-    const fetchFn = probeFetch((_, init) =>
-      bearer(init) === null ? 401 : new Error("socket hang up"),
-    );
-
-    await expect(checkInngestAuth(deps(fetchFn), keyed)).rejects.toThrow(/socket hang up/);
-    expect(fetchFn.mock.calls.some(([u]) => u.includes("/e/"))).toBe(false);
-  });
-
-  it("keeps the event key out of logs and the failure when the event probe is inconclusive", async () => {
-    const secretKey = "event-key-secret-7f3a";
-    const warn = spyOnWarn();
-    const fetchFn = probeFetch((u, init) => {
-      if (u.includes("/e/")) return 404;
-      return bearer(init) === "Bearer abcd" ? 200 : 401;
-    });
-
-    const err = await checkInngestAuth(deps(fetchFn), { ...keyed, eventKey: secretKey }).catch(
-      (e: unknown) => e,
-    );
-
-    expect(err).toBeInstanceOf(BootCheckError);
-    expect(String(err)).toMatch(/\/e\/REDACTED → HTTP 404/);
-    expect(String(err)).not.toContain(secretKey);
-    expect(warn).toHaveBeenCalled();
-    expect(JSON.stringify(warn.mock.calls)).not.toContain(secretKey);
-    // The request itself still goes to the real key.
-    expect(fetchFn.mock.calls.some(([u]) => u.endsWith(`/e/${secretKey}`))).toBe(true);
+    await vi.waitFor(() => expect(signal.aborted).toBe(true));
   });
 });
 
@@ -1243,5 +1084,187 @@ describe("checkHindsightVersion", () => {
 
   it("hard-fails when the server reports a version semver can't parse or coerce", async () => {
     await expect(check(memoryReporting("not-a-version"))).rejects.toThrow(BootCheckError);
+  });
+});
+
+describe("checkTemporal", () => {
+  const temporalTarget = { address: "temporal:7233", namespace: "cogmo" };
+  const CHECKED = { connection: "connection", namespaceId: "namespace-1" };
+
+  /** A gRPC status error, as the native client raises it. */
+  function grpcError(code: number, message: string): Error {
+    return Object.assign(new Error(message), { code, details: message, metadata: {} });
+  }
+
+  function probe(overrides: Partial<TemporalProbe<string>> = {}) {
+    return {
+      connect: vi.fn<TemporalProbe<string>["connect"]>().mockResolvedValue("connection"),
+      describeNamespace: vi
+        .fn<TemporalProbe<string>["describeNamespace"]>()
+        .mockResolvedValue("namespace-1"),
+      close: vi.fn<TemporalProbe<string>["close"]>().mockResolvedValue(undefined),
+      ...overrides,
+    };
+  }
+
+  it("returns the connection and the namespace's id once it is described", async () => {
+    const temporal = probe();
+
+    await expect(checkTemporal(temporal, temporalTarget, context())).resolves.toEqual(CHECKED);
+    expect(temporal.describeNamespace).toHaveBeenCalledWith(
+      "connection",
+      "cogmo",
+      expect.any(AbortSignal),
+    );
+    expect(temporal.close).not.toHaveBeenCalled();
+  });
+
+  it("fails at once on a missing namespace, naming the fix, and closes the connection", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      describeNamespace: vi.fn().mockRejectedValue(grpcError(5, "Namespace cogmo is not found.")),
+    });
+
+    const err = await checkTemporal(temporal, temporalTarget, context(clock)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBeInstanceOf(BootCheckError);
+    expect(String(err)).toMatch(/no namespace "cogmo".*temporal operator namespace create/);
+    expect(clock.sleeps).toEqual([]);
+    expect(temporal.close).toHaveBeenCalledWith("connection");
+  });
+
+  it.each([7, 16])("fails at once when the server refuses the call (gRPC %i)", async (code) => {
+    const clock = fakeClock();
+    const temporal = probe({
+      describeNamespace: vi.fn().mockRejectedValue(grpcError(code, "denied")),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).rejects.toThrow(
+      /refused DescribeNamespace/,
+    );
+    expect(clock.sleeps).toEqual([]);
+    expect(temporal.close).toHaveBeenCalledWith("connection");
+  });
+
+  it("retries a server it can't reach, and passes once it connects", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      connect: vi
+        .fn<TemporalProbe<string>["connect"]>()
+        .mockRejectedValueOnce(new Error("Connection refused"))
+        .mockResolvedValue("connection"),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toEqual(CHECKED);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it("keeps a connection across attempts while the namespace call is unavailable", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      describeNamespace: vi
+        .fn<TemporalProbe<string>["describeNamespace"]>()
+        .mockRejectedValueOnce(grpcError(14, "unavailable"))
+        .mockResolvedValue("namespace-1"),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toEqual(CHECKED);
+    expect(temporal.connect).toHaveBeenCalledTimes(1);
+    expect(temporal.describeNamespace).toHaveBeenCalledTimes(2);
+  });
+
+  // The native client's message for each refusal, as the SDK's core reports it.
+  it.each([
+    [
+      "no client certificate",
+      'Failed to call GetSystemInfo: code: \'Unknown error\', message: "transport error", source: tonic::transport::Error(Transport, hyper::Error(Io, Custom { kind: InvalidData, error: "received fatal alert: CertificateRequired" }))',
+    ],
+    [
+      "a client certificate from another CA",
+      'Failed to call GetSystemInfo: code: \'Unknown error\', message: "transport error", source: tonic::transport::Error(Transport, hyper::Error(Io, Custom { kind: InvalidData, error: "received fatal alert: UnknownCA" }))',
+    ],
+    [
+      "an untrusted server certificate",
+      "tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidCertificate(UnknownIssuer) }))",
+    ],
+    [
+      "a server name the certificate doesn't carry",
+      'tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidCertificate(NotValidForNameContext { expected: DnsName("temporal"), presented: ["DnsName(\\"temporal-frontend\\")"] }) }))',
+    ],
+    [
+      "a plaintext server",
+      "tonic::transport::Error(Transport, ConnectError(Custom { kind: InvalidData, error: InvalidMessage(InvalidContentType) }))",
+    ],
+    ["a key the client can't parse", "tonic::transport::Error(Transport, PrivateKeyParseError)"],
+    [
+      "a key that doesn't match the client certificate",
+      "tonic::transport::Error(Transport, InconsistentKeys(KeyMismatch))",
+    ],
+    ["a server name that is no DNS name", "invalid server name: InvalidDnsNameError"],
+  ])("fails at once when the TLS handshake fails: %s", async (_case, message) => {
+    const clock = fakeClock();
+    const temporal = probe({ connect: vi.fn().mockRejectedValue(new Error(message)) });
+
+    const err = await checkTemporal(temporal, temporalTarget, context(clock)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBeInstanceOf(BootCheckError);
+    expect(String(err)).toMatch(/temporal:7233 failed the TLS handshake.*TEMPORAL_TLS/);
+    expect(clock.sleeps).toEqual([]);
+    expect(temporal.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a connection the server resets, which a restarting server also does", async () => {
+    const clock = fakeClock();
+    const temporal = probe({
+      connect: vi
+        .fn<TemporalProbe<string>["connect"]>()
+        .mockRejectedValueOnce(
+          new Error(
+            "Failed to call GetSystemInfo: code: 'Unknown error', message: \"transport error\", source: tonic::transport::Error(Transport, hyper::Error(Io, Kind(ConnectionReset)))",
+          ),
+        )
+        .mockResolvedValue("connection"),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context(clock))).resolves.toEqual(CHECKED);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it("fails closed at the deadline, naming the address, when it never connects", async () => {
+    const temporal = probe({
+      connect: vi.fn().mockRejectedValue(new Error("Connection refused")),
+    });
+
+    await expect(checkTemporal(temporal, temporalTarget, context())).rejects.toThrow(
+      /within 60s.*temporal:7233 → .*Connection refused/,
+    );
+    expect(temporal.close).not.toHaveBeenCalled();
+  });
+
+  it("closes a connection that arrives after its attempt timed out", async () => {
+    const clock = fakeClock();
+    let connectLate: (connection: string) => void = () => {};
+    const temporal = probe({
+      connect: vi
+        .fn<TemporalProbe<string>["connect"]>()
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            connectLate = resolve;
+          }),
+        )
+        .mockResolvedValue("second"),
+    });
+
+    const checked = checkTemporal(temporal, temporalTarget, context(clock));
+    await vi.waitFor(() => expect(temporal.connect).toHaveBeenCalledTimes(1));
+    clock.expire();
+    await expect(checked).resolves.toEqual({ connection: "second", namespaceId: "namespace-1" });
+    connectLate("first");
+    await vi.waitFor(() => expect(temporal.close).toHaveBeenCalledWith("first"));
+    expect(temporal.close).not.toHaveBeenCalledWith("second");
   });
 });

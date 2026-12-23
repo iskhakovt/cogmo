@@ -16,10 +16,11 @@ function registryOf(...specs: ToolSpec[]): ToolRegistry {
 }
 
 const generateImage = defineTool({
+  retry: "safe",
+  requires: "any_turn",
   name: "generate_image",
   description: "Generate an image",
   schema: z.object({ prompt: z.string(), model: z.string().optional() }),
-  durable: true,
   parallelSafe: true,
   sideEffectful: true,
   invocationBudget: 2,
@@ -28,9 +29,10 @@ const generateImage = defineTool({
 
 const echo: ToolSpec = {
   name: "echo",
+  retry: "once",
+  requires: "any_turn",
   description: "echo a number",
   inputSchema: { type: "object", properties: { n: { type: "number" } } },
-  durable: true,
   handler: async (input) => ok(`echoed ${JSON.stringify(input)}`),
 };
 
@@ -43,16 +45,16 @@ describe("freezeToolTable", () => {
         name: "generate_image",
         description: "Generate an image",
         inputSchema: generateImage.inputSchema,
-        durable: true,
         parallelSafe: true,
         sideEffectful: true,
         invocationBudget: 2,
+        retry: "safe",
       },
       {
         name: "echo",
         description: "echo a number",
         inputSchema: echo.inputSchema,
-        durable: true,
+        retry: "once",
       },
     ]);
   });
@@ -65,6 +67,32 @@ describe("bindFrozenTools", () => {
     const bound = bindFrozenTools(freezeToolTable(live), live);
 
     expect(JSON.stringify(bound.definitions())).toBe(JSON.stringify(live.definitions()));
+  });
+
+  it("binds each frozen retry class, and a spec frozen without one as once", () => {
+    const frozen = freezeToolTable(registryOf(generateImage));
+    // A table frozen before the class existed.
+    const withoutRetry = frozen.replace(',"retry":"safe"', "");
+    expect(withoutRetry).not.toContain("retry");
+
+    const bound = bindFrozenTools(withoutRetry, registryOf(generateImage));
+
+    expect(bound.get("generate_image")?.retry).toBe("once");
+    expect(bindFrozenTools(frozen, registryOf(generateImage)).get("generate_image")?.retry).toBe(
+      "safe",
+    );
+    expect(JSON.stringify(bound.definitions())).toBe(
+      JSON.stringify(registryOf(generateImage).definitions()),
+    );
+  });
+
+  it("takes whose turn may call a tool from the live spec, any turn's when there is none", () => {
+    const frozen = freezeToolTable(registryOf(generateImage, echo));
+
+    const bound = bindFrozenTools(frozen, registryOf({ ...generateImage, requires: "user_turn" }));
+
+    expect(bound.get("generate_image")?.requires).toBe("user_turn");
+    expect(bound.get("echo")?.requires).toBe("any_turn");
   });
 
   it("rejects a table that isn't a list of frozen specs", () => {
@@ -85,6 +113,19 @@ describe("bindFrozenTools", () => {
 
     expect(bound.definitions()).toEqual(registryOf(generateImage, echo).definitions());
     expect(bound.get("extra")).toBeUndefined();
+  });
+
+  it("binds a table that carries a key this build has none for", () => {
+    const rows = z.array(z.looseObject({})).parse(JSON.parse(freezeToolTable(registryOf(echo))));
+    const frozen = JSON.stringify(rows.map((row) => ({ ...row, durable: true })));
+
+    const bound = expectDefined(
+      bindFrozenTools(frozen, registryOf(echo)).get("echo"),
+      "bound echo",
+    );
+
+    expect(bound.retry).toBe("once");
+    expect(bound).not.toHaveProperty("durable");
   });
 
   it("dispatches to the live handler and its input normalizer", async () => {
@@ -108,10 +149,8 @@ describe("bindFrozenTools", () => {
     const bound = bindFrozenTools(frozen, registryOf({ ...generateImage, handler: liveHandler }));
 
     const missing = expectDefined(bound.get("echo"), "bound echo");
-    // Still offered, and still durable, so a call whose step already ran
-    // replays its result instead of reaching the handler.
+    // Still offered, so the request's tool list stays the frozen one.
     expect(bound.definitions().map((d) => d.name)).toEqual(["generate_image", "echo"]);
-    expect(missing.durable).toBe(true);
     expect((await missing.handler({ n: 1 }, service))._unsafeUnwrapErr().message).toBe(
       "the echo tool could not be loaded, so it did not run",
     );

@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
-import type { DockerFacade } from "./docker-facade.js";
 import { boundedDaemonCall } from "./reap-sandbox-object.js";
+import type { ReapDocker } from "./teardown-fence.js";
 
 /**
  * The daemon refused a kill or remove with something other than "already
@@ -31,7 +31,7 @@ export type ContainerRemoval = { kind: "gone" } | { kind: "removal_in_progress" 
  * rollbacks.
  */
 export async function killAndRemoveContainer(
-  docker: DockerFacade,
+  docker: Pick<ReapDocker, "getContainer">,
   dockerId: string,
 ): Promise<Result<ContainerRemoval, DaemonError>> {
   const c = docker.getContainer(dockerId);

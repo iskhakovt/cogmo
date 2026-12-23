@@ -290,3 +290,75 @@ describe("biome plugin: no-inline-test-container", () => {
     expect(output).not.toMatch(INLINE);
   });
 });
+
+describe("biome plugin: no-raw-logged-error", () => {
+  const RAW = /Log `err: loggableError\(error\)`/;
+  const SHORTHAND = 'export const f = (err: unknown) => log.warn({ err, id: 1 }, "failed");\n';
+
+  it.each([
+    ["the shorthand", "src/temporal/a.ts", SHORTHAND],
+    [
+      "a renamed error",
+      "src/agent/handle-message/b.ts",
+      'export const f = (error: unknown) => log.warn({ err: error }, "failed");\n',
+    ],
+    [
+      "fields built apart from the call",
+      "src/agent/evolution/c.ts",
+      "export const f = (error: unknown) => ({ err: error, id: 1 });\n",
+    ],
+    [
+      "the error's message",
+      "src/agent/turn/d.ts",
+      "export const f = (error: Error) => ({ err: error.message });\n",
+    ],
+    ["the MCP client's directory", "src/mcp/client/o.ts", SHORTHAND],
+    ["the memory provider's directory", "src/memory/m.ts", SHORTHAND],
+    ["the voice providers' directory", "src/voice/n.ts", SHORTHAND],
+    [
+      "an `error` field of a log call",
+      "src/temporal/i.ts",
+      'export const f = (error: unknown) => logger.warn({ error, id: 1 }, "failed");\n',
+    ],
+    [
+      "an `error` field of a call on a passed logger",
+      "src/agent/turn/l.ts",
+      'export const f = (args: Args, error: unknown) => args.turnLogger.warn({ error }, "failed");\n',
+    ],
+    [
+      "a renamed `error` field of a log call",
+      "src/temporal/j.ts",
+      'export const f = (e: unknown) => log.error("failed", { error: e });\n',
+    ],
+  ])("fires on %s", async (_label, relPath, source) => {
+    const { exitCode, output } = await lintSource(relPath, source);
+
+    expect(exitCode, `biome should exit non-zero; output:\n${output}`).not.toBe(0);
+    expect(output).toMatch(RAW);
+  });
+
+  it.each([
+    [
+      "`loggableError(...)`",
+      "src/temporal/e.ts",
+      'export const f = (err: unknown) => log.warn({ err: loggableError(err) }, "failed");\n',
+    ],
+    [
+      "neverthrow's `err(...)`",
+      "src/temporal/f.ts",
+      'export const f = () => err({ kind: "x" });\n',
+    ],
+    [
+      "an `error` member of a result",
+      "src/temporal/k.ts",
+      "export const f = (error: string) => ({ ok: false, error });\n",
+    ],
+    ["a file outside the scoped directories", "src/skills/g.ts", SHORTHAND],
+    ["a test", "src/temporal/h.test.ts", SHORTHAND],
+  ])("does NOT fire on %s", async (_label, relPath, source) => {
+    const { exitCode, output } = await lintSource(relPath, source);
+
+    expect(exitCode, `biome should exit zero; output:\n${output}`).toBe(0);
+    expect(output).not.toMatch(RAW);
+  });
+});

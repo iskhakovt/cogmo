@@ -2,29 +2,32 @@
  * Stage 3: the skill runner, and the skill crons `cogmo serve` registers.
  */
 
+import { setTimeout as sleepFor } from "node:timers/promises";
 import { ResultAsync } from "neverthrow";
 import { env } from "../env.js";
-import { inngest } from "../inngest/index.js";
 import { logger } from "../logger.js";
-import { createSkillCronFireHandler } from "../skills/cron-fire-handler.js";
-import { createSkillCronTicker } from "../skills/cron-ticker.js";
-import { createSkillDepsReaper } from "../skills/deps-reaper-function.js";
+import { createSkillCronFireActivities } from "../skills/cron-fire.js";
+import { createSkillCronTickerActivities } from "../skills/cron-ticker.js";
+import { createSkillDepsReaperActivities } from "../skills/deps-reaper-function.js";
 import {
-  createSkillsMirrorReconcile,
-  reconcileMirrorAtBoot,
+  createSkillsMirrorReconcileActivities,
   type SkillsMirrorReconcileDeps,
 } from "../skills/mirror-reconcile.js";
 import { loadBundledPackages } from "../skills/pyodide-compat.js";
 import { loadPythonParser } from "../skills/python-parser.js";
 import { resolveSkillRunAs } from "../skills/run-as.js";
 import { SkillRunnerImpl } from "../skills/runner.js";
-import { createSkillRunsSweeper } from "../skills/runs-sweeper.js";
+import { createSkillRunsSweeperActivities } from "../skills/runs-sweeper.js";
+import { recordedSkillsRepo } from "../skills/skill-files.js";
 import {
   readBootId,
   readStartTime,
   reapOrphanedChildGroups,
 } from "../skills/worker-wasm/process-groups.js";
+import { activityGroups } from "../temporal/activity-groups.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { describeError } from "../util/describe-error.js";
+import { assertEgressSocketsFit, createSkillEgress } from "./egress.js";
 import type {
   BootstrapOptions,
   CoreDeps,
@@ -51,7 +54,7 @@ interface SkillRunnerOwnership {
  * Used by both `cogmo serve` (where the runner is shared between
  * handle-message's `register_skill` tool and the channel adapters' `/skill`
  * admin commands) and `cogmo skills` (where the CLI drives it directly).
- * Container (sysbox/Daytona) skill execution requires a non-null `invoke`
+ * Container skill execution requires a non-null `invoke`
  * sandbox; the CLI passes none and accepts that container invocations throw
  * at call time, while its register still runs its sessions.
  */
@@ -71,6 +74,17 @@ export async function bootstrapSkillRunner(
       wasmChildrenDir,
       opts.wasmReapHostOverride ?? { platform: process.platform, readBootId },
     );
+  }
+  const egress = await createSkillEgress(
+    core,
+    recordedSkillsRepo(env.COGMO_SKILLS_PATH, () =>
+      core.runInTx((tx) => core.skillStore.getLayoutCommitSha(tx)),
+    ),
+    env.COGMO_SKILLS_EGRESS_DIR,
+    env.SANDBOX_PROXY_SOCKET_DIR,
+  );
+  if (egress !== null && (sandboxes.invoke !== null || sandboxes.register !== null)) {
+    assertEgressSocketsFit(env.SANDBOX_PROXY_SOCKET_DIR);
   }
   const skillRunner = await SkillRunnerImpl.create({
     store: core.skillStore,
@@ -96,19 +110,11 @@ export async function bootstrapSkillRunner(
       idleShutdownMs: env.COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS,
     },
     ...(opts.skillCtxHttpOverride && { ctxHttp: opts.skillCtxHttpOverride }),
+    ...(egress && { egress: egress.run }),
+    isEgressListening: async () =>
+      (await core.runInTx((tx) => core.serveStore.getLiveListener(tx))) !== null,
   });
-  return { skillRunner };
-}
-
-/**
- * Reconcile the skills remote once, for `cogmo serve`, before the runtime
- * starts. A coding task on a git-remote backend (Daytona) branches from the
- * remote's `main`, so a commit this boot made, which only local `main` holds,
- * would fail the draft's register as `non_fast_forward` (design/skills.md →
- * Repo location → Mirror state). Never rejects.
- */
-export function reconcileSkillsMirrorAtBoot(core: CoreDeps): Promise<void> {
-  return reconcileMirrorAtBoot(skillsMirrorDeps(core));
+  return { skillRunner, egress };
 }
 
 function skillsMirrorDeps(core: CoreDeps): SkillsMirrorReconcileDeps {
@@ -124,65 +130,63 @@ export function createSkillFunctions(
   core: CoreDeps,
   sandbox: SandboxDeps,
   skillRunner: SkillRunnerImpl,
+  owedRelay: Pick<OwedEventRelay, "wake">,
 ) {
   // Skill cron ticker — parallel 1-min cron that locks due rows from
-  // `skills` (where `schedule IS NOT NULL`) and fans out
-  // `skills/cron.fire`. Separate from `scheduled-task-ticker` because
+  // `skills` (where `schedule IS NOT NULL`) and owes their
+  // `skills/cron.fire` events. Separate from `scheduled-task-ticker` because
   // skills are host-scoped and dispatch via `runner.invoke` rather than
   // the inbound pipeline. See `src/skills/cron-ticker.ts`.
-  const skillCronTicker = createSkillCronTicker(
-    {
-      runInTx: core.runInTx,
-      store: core.skillStore,
-      userTimezone: env.USER_TIMEZONE,
-    },
-    inngest,
-  );
+  const skillCronTicker = createSkillCronTickerActivities({
+    runInTx: core.runInTx,
+    store: core.skillStore,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
+    userTimezone: env.USER_TIMEZONE,
+  });
 
-  // Skill cron fire handler — receives `skills/cron.fire` and invokes
-  // the skill with empty inputs, as the identity stored on its row. See
-  // `src/skills/cron-fire-handler.ts`.
-  const skillCronFire = createSkillCronFireHandler(
-    {
-      runner: skillRunner,
-      runInTx: core.runInTx,
-      store: core.skillStore,
-      resolveRunAs: (identity) => resolveSkillRunAs(core, identity),
-    },
-    inngest,
-  );
+  // Skill cron fire — runs each `skills/cron.fire` with empty inputs, as the
+  // identity stored on its row. See `src/skills/cron-fire.ts`.
+  const skillCronFire = createSkillCronFireActivities({
+    runner: skillRunner,
+    runInTx: core.runInTx,
+    store: core.skillStore,
+    resolveRunAs: (identity) => resolveSkillRunAs(core, identity),
+    sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
+  });
 
-  // Daily reaper that sweeps unreachable `/skill-venvs/<hash>/` dirs after
-  // the grace window. See `src/skills/deps-reaper-function.ts`.
-  const skillDepsReaper = createSkillDepsReaper(
-    {
-      runInTx: core.runInTx,
-      store: core.skillStore,
-      sandbox: sandbox.sandbox ?? undefined,
-      image: env.COGMO_SKILLS_IMAGE,
-      depsCacheVolumeName: env.COGMO_SKILLS_DEPS_VOLUME,
-      wheelsRoot: wasmWheelsRoot(),
-      loadBundled: loadBundledPackages,
-    },
-    inngest,
-  );
+  // Daily clean-up: sweeps unreachable `/skill-venvs/<hash>/` dirs after the
+  // grace window, and deletes egress log rows past retention. See
+  // `src/skills/deps-reaper-function.ts`.
+  const skillDepsReaper = createSkillDepsReaperActivities({
+    runInTx: core.runInTx,
+    store: core.skillStore,
+    egressStore: core.skillEgressStore,
+    sandbox: sandbox.sandbox ?? undefined,
+    image: env.COGMO_SKILLS_IMAGE,
+    depsCacheVolumeName: env.COGMO_SKILLS_DEPS_VOLUME,
+    wheelsRoot: wasmWheelsRoot(),
+    loadBundled: loadBundledPackages,
+  });
 
   // Finishes runs stuck in flight every 5 min. See `src/skills/runs-sweeper.ts`.
-  const skillRunsSweeper = createSkillRunsSweeper(
-    { runInTx: core.runInTx, store: core.skillStore },
-    inngest,
-  );
+  const skillRunsSweeper = createSkillRunsSweeperActivities({
+    runInTx: core.runInTx,
+    store: core.skillStore,
+  });
 
   // Pushes skills `main` to its remote while it is behind, every 10 min.
   // See `src/skills/mirror-reconcile.ts`.
-  const skillsMirrorReconcile = createSkillsMirrorReconcile(skillsMirrorDeps(core), inngest);
+  const skillsMirrorReconcile = createSkillsMirrorReconcileActivities(skillsMirrorDeps(core));
 
   return {
-    skillCronTicker,
-    skillCronFire,
-    skillDepsReaper,
-    skillRunsSweeper,
-    skillsMirrorReconcile,
+    activities: activityGroups(
+      skillCronTicker,
+      skillCronFire,
+      skillDepsReaper,
+      skillRunsSweeper,
+      skillsMirrorReconcile,
+    ),
   };
 }
 

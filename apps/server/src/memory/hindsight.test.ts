@@ -3,6 +3,7 @@ import { HindsightError } from "@vectorize-io/hindsight-client";
 import { getEncoding } from "js-tiktoken";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { expectDefined } from "../test/assertions.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { HindsightMemoryProvider } from "./hindsight.js";
 
@@ -256,6 +257,23 @@ describe("HindsightMemoryProvider", () => {
     });
   });
 
+  it("recall and reflect send the caller's signal with the request, not in its body", async () => {
+    const provider = createProvider();
+    mockRecallMemories.mockResolvedValueOnce(okRecall([]));
+    mockReflect.mockResolvedValueOnce(okReflect("answer"));
+    const signal = new AbortController().signal;
+
+    await provider.recall("bank-1", "query", { signal });
+    await provider.reflect("bank-1", "query", { signal });
+
+    expect(mockRecallMemories).toHaveBeenCalledWith(
+      expect.objectContaining({ signal, body: expect.not.objectContaining({ signal }) }),
+    );
+    expect(mockReflect).toHaveBeenCalledWith(
+      expect.objectContaining({ signal, body: { query: "query" } }),
+    );
+  });
+
   it("recall passes tagGroups through unchanged", async () => {
     const provider = createProvider();
     mockRecallMemories.mockResolvedValueOnce(okRecall([]));
@@ -485,7 +503,7 @@ describe("HindsightMemoryProvider", () => {
   });
 });
 
-describe("HindsightMemoryProvider retain spans", () => {
+describe("HindsightMemoryProvider spans and failure logs", () => {
   let harness: OtelHarness;
   beforeAll(() => {
     harness = setupOtelHarness({ activeContext: true });
@@ -574,5 +592,82 @@ describe("HindsightMemoryProvider retain spans", () => {
     expect(span.status.code).toBe(SpanStatusCode.ERROR);
     expect(span.attributes["error.type"]).toBe("422");
     expect(JSON.stringify([span.attributes, span.events, span.status])).not.toContain(marker);
+  });
+
+  const MARKER = "synthetic-quoted-query-51c0";
+  const REFUSED = {
+    data: undefined,
+    error: new TypeError(MARKER, {
+      cause: Object.assign(new Error(MARKER), { code: "ECONNREFUSED" }),
+    }),
+    response: undefined,
+  };
+
+  it("logs each retried request by status or network code and leaves its text to the caller", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const warned = captureLogLines("warn");
+    const provider = createProvider();
+    mockRecallMemories
+      .mockResolvedValueOnce(REFUSED)
+      .mockResolvedValueOnce(errResp(503, MARKER))
+      .mockResolvedValueOnce(errResp(422, MARKER));
+    mockReflect
+      .mockResolvedValueOnce(errResp(500, MARKER))
+      .mockResolvedValueOnce(errResp(422, MARKER));
+    mockRetain
+      .mockRejectedValueOnce(new HindsightError(MARKER, 502, MARKER))
+      .mockResolvedValueOnce({});
+
+    const recalled = expect(provider.recall("bank-1", "q")).rejects.toThrow(
+      `recall 422: {"detail":"${MARKER}"}`,
+    );
+    await vi.runAllTimersAsync();
+    await recalled;
+    const reflected = expect(provider.reflect("bank-1", "q")).rejects.toThrow(
+      `reflect 422: {"detail":"${MARKER}"}`,
+    );
+    await vi.runAllTimersAsync();
+    await reflected;
+    const retained = provider.retain("bank-1", MARKER);
+    await vi.runAllTimersAsync();
+    await retained;
+
+    expect(JSON.stringify(warned())).not.toContain(MARKER);
+    expect(warned()).toMatchObject([
+      {
+        context: "hindsight.recall[bank-1]",
+        attempt: 1,
+        err: { name: "UpstreamError", code: "ECONNREFUSED" },
+      },
+      {
+        context: "hindsight.recall[bank-1]",
+        attempt: 2,
+        err: { name: "UpstreamError", status: 503 },
+      },
+      { context: "hindsight.reflect[bank-1]", err: { name: "UpstreamError", status: 500 } },
+      { context: "hindsight.retain[bank-1]", err: { name: "HindsightError", status: 502 } },
+    ]);
+  });
+
+  it("records a failed recall's status and frames on its span, not the reply", async () => {
+    const provider = createProvider();
+    mockRecallMemories.mockResolvedValueOnce(errResp(422, MARKER));
+
+    await expect(provider.recall("bank-1", "q")).rejects.toThrow(MARKER);
+
+    const span = expectDefined(
+      harness.getSpans().find((s) => s.name === "memory.recall"),
+      "memory.recall span",
+    );
+    expect(JSON.stringify([span.attributes, span.events, span.status])).not.toContain(MARKER);
+    expect(span.attributes).toEqual({ "memory.provider": "hindsight", "error.type": "422" });
+    expect(span.status).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: "UpstreamError (HTTP 422)",
+    });
+    expect(span.events[0]?.attributes).toMatchObject({ "exception.type": "UpstreamError" });
   });
 });

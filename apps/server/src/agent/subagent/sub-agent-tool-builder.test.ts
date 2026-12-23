@@ -3,7 +3,7 @@ import { mock } from "vitest-mock-extended";
 import { type LlmProviderResolver, ProviderConfigError } from "../../llm/resolver.js";
 import { composeTurnTools } from "../../skills/skill-tool-builder.js";
 import { expectDefined } from "../../test/assertions.js";
-import { mockProvider, mockResolver } from "../../test/factories.js";
+import { mockProvider, mockResolver, toolCallContext } from "../../test/factories.js";
 import type { Service } from "../service.js";
 import type { SubAgent } from "../store/index.js";
 import { buildSubAgentTools } from "./sub-agent-tool-builder.js";
@@ -41,7 +41,7 @@ describe("buildSubAgentTools", () => {
     expect(spec.parallelSafe).toBe(true);
     expect(spec.sideEffectful).toBe(false);
     expect(spec.invocationBudget).toBe(3);
-    expect(spec.durable).toBe(true);
+    expect(spec.retry).toBe("safe");
   });
 
   it("delegates to the row's model with NO tools and returns the joined text", async () => {
@@ -68,6 +68,16 @@ describe("buildSubAgentTools", () => {
     expect(params.system).toBe("Be terse.");
     expect(params.model).toBe("claude-test");
     expect(params.messages).toEqual([{ role: "user", content: "Write a haiku" }]);
+  });
+
+  it("passes the call's signal to the specialist's request", async () => {
+    const chat = chatReturning("ok");
+    const tools = buildSubAgentTools([row()], mockResolver(mockProvider({ chat })));
+    const ctx = toolCallContext("k");
+
+    await expectDefined(tools[0], "spec").handler({ task: "t" }, mock<Service>(), ctx);
+
+    expect(expectDefined(chat.mock.calls[0], "chat call")[1]).toEqual({ signal: ctx.signal });
   });
 
   it("sends an empty system prompt for a null persona (pure model-as-tool)", async () => {
@@ -146,7 +156,7 @@ describe("buildSubAgentTools", () => {
     expect(out._unsafeUnwrapErr().message).toBe('No provider configured for model "ghost".');
   });
 
-  it("rethrows a transient resolve error so the durable step can retry", async () => {
+  it("rethrows a transient resolve error", async () => {
     const resolveProvider: LlmProviderResolver = () => Promise.reject(new Error("network blip"));
     const tools = buildSubAgentTools([row()], resolveProvider);
     await expect(

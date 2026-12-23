@@ -3,7 +3,7 @@ import type { Result } from "neverthrow";
 import { match } from "ts-pattern";
 
 /**
- * The exec contract every sandbox backend implements. See design/sandbox.md
+ * The sandbox exec contract. See design/sandbox.md
  * → Exec lifecycle.
  */
 
@@ -87,10 +87,9 @@ export function unwrapExit(result: Result<ExecExit, ExecFailure>): ExecExit {
 
 /**
  * Buffered exec result. `stdout` / `stderr` are read fully into memory —
- * intended for short, bounded commands. Backends cap buffered output at
- * `SANDBOX_EXEC_BUFFER_LIMIT` (default 1 MiB per stream); when a command
- * exceeds the cap, `truncated` is set and the stream contents are clipped
- * to the cap. Consumers expecting larger output use `execStreaming`.
+ * intended for short, bounded commands. Each is capped at 1 MiB; when a
+ * command exceeds the cap, `truncated` is set and the stream contents are
+ * clipped to the cap. Consumers expecting larger output use `execStreaming`.
  */
 export interface ExecResult {
   stdout: string;
@@ -112,12 +111,10 @@ export interface ExecResult {
  * effect that runs after, and never delays it. `wait()` is its throwing form
  * (see `unwrapExit`).
  *
- * `dispose()` tears the exec down. Local-Docker stops the command's process
- * group (TERM, then KILL) from a second exec and closes the attach socket;
- * the Daytona PTY kills its process; a Daytona session command has its
- * session deleted, which the SDK does not document as stopping the
- * command's processes. Idempotent. Resolves once every teardown it caused
- * has finished or given up.
+ * `dispose()` tears the exec down: it stops the command's process group
+ * (TERM, then KILL) from a second exec and closes the attach socket.
+ * Idempotent. Resolves once every teardown it caused has finished or given
+ * up.
  *
  * The caller either consumes `stdout`/`stderr` to EOF or calls `dispose()`;
  * otherwise the backend may hold the connection open.

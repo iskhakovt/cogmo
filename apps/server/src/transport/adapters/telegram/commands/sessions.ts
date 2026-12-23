@@ -193,7 +193,7 @@ export async function handleNew(transport: Transport, ctx: TelegramCommandContex
 
   // Boundary hold open? The user just resolved their own ambivalence: drain
   // the buffered inbounds into a fresh conversation under the requested
-  // profile and let `resolveBoundary` emit `boundary/resolved` (which
+  // profile and let `resolveBoundary` owe `boundary/resolved` (which
   // cancels the waiter). Skip the regular createConversation path.
   const pending = await transport.boundary.findActive(addr);
   if (pending) {

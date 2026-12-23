@@ -7,36 +7,19 @@ import { createProfiles } from "./profiles.js";
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
-// Every `inngest.send` call whose payload carries `eventName`. Returning all
-// matches lets a test assert the event fired exactly once.
-function inngestSendCallsForEvent(calls: unknown[][], eventName: string): unknown[][] {
-  return calls.filter((c) => {
-    const payload = c[0];
-    return (
-      typeof payload === "object" &&
-      payload !== null &&
-      "name" in payload &&
-      payload.name === eventName
-    );
-  });
-}
-
 function setup(overrides?: {
   transportStore?: ReturnType<typeof mockTransportStore>;
   agentStore?: ReturnType<typeof mockAgentStore>;
 }) {
   const transportStore = overrides?.transportStore ?? mockTransportStore();
   const agentStore = overrides?.agentStore ?? mockAgentStore();
-  const inngestSend = vi.fn().mockResolvedValue(undefined);
-  const inngest = { send: inngestSend } as any;
   const profiles = createProfiles({
     channelId: "ch-1",
     runInTx: fakeRunInTx,
     transportStore,
     agentStore,
-    inngest,
   });
-  return { profiles, transportStore, agentStore, inngestSend };
+  return { profiles, transportStore, agentStore };
 }
 
 describe("profiles.update", () => {
@@ -308,83 +291,6 @@ describe("profiles.update", () => {
     );
     expect(res.isOk()).toBe(true);
     expect(clearCooldown).not.toHaveBeenCalled();
-  });
-
-  it("emits cleared with clearedBy=model_switch when a clear happens", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-19T11:00:00.000Z"));
-    try {
-      const agentStore = mockAgentStore({
-        getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
-        getConversation: vi.fn().mockResolvedValue({
-          id: "c1",
-          userId: "user-1",
-          profileId: "p-mine",
-          isPrivate: true,
-          cooldownState: {
-            lastErroredAt: "2026-05-19T11:00:00.000Z",
-            cooldownSeconds: 60,
-            consecutiveFailures: 1,
-          },
-        }),
-      });
-      const { profiles, inngestSend } = setup({ agentStore });
-      await profiles.update(
-        "handle",
-        "p-mine",
-        { model: "gpt-4o" },
-        { clearCooldownForConversation: "c1" },
-      );
-      const clearedCalls = inngestSendCallsForEvent(
-        inngestSend.mock.calls,
-        "conversation/cooldown/cleared",
-      );
-      expect(clearedCalls).toHaveLength(1);
-      expect(clearedCalls[0]?.[0]).toMatchObject({
-        name: "conversation/cooldown/cleared",
-        id: "cooldown-cleared-c1-2026-05-19T11:00:00.000Z",
-        // now === lastErroredAt → elapsed is exactly 0
-        data: {
-          conversationId: "c1",
-          clearedBy: "model_switch",
-          elapsedCooldownSeconds: 0,
-        },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  // Name-taken path: no clear happened. The post-tx emit must NOT fire
-  // even though priorCooldownStateForEmit was captured inside the cb.
-  it("does NOT emit cleared when updateProfile fails", async () => {
-    const updateProfile = vi.fn().mockResolvedValue(err({ kind: "profile_name_taken" }));
-    const agentStore = mockAgentStore({
-      getProfileOwner: vi.fn().mockResolvedValue({ userId: "user-1" }),
-      getConversation: vi.fn().mockResolvedValue({
-        id: "c1",
-        userId: "user-1",
-        profileId: "p-mine",
-        isPrivate: true,
-        cooldownState: {
-          lastErroredAt: "2026-05-19T11:00:00.000Z",
-          cooldownSeconds: 60,
-          consecutiveFailures: 1,
-        },
-      }),
-      updateProfile,
-    });
-    const { profiles, inngestSend } = setup({ agentStore });
-    const res = await profiles.update(
-      "handle",
-      "p-mine",
-      { name: "taken" },
-      { clearCooldownForConversation: "c1" },
-    );
-    expect(res._unsafeUnwrapErr()).toEqual({ code: "profile_name_taken" });
-    expect(
-      inngestSendCallsForEvent(inngestSend.mock.calls, "conversation/cooldown/cleared"),
-    ).toHaveLength(0);
   });
 });
 

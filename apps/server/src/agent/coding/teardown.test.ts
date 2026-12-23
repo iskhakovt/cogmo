@@ -18,6 +18,8 @@ import { type GitHubIdentity, serializeGitHubIdentity } from "../../secrets/gith
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { codingRepoRow, type FakeExecScript, fakeExecHandle } from "../../test/coding-fixtures.js";
+import { failedStatement } from "../../test/database-error.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { safeTeardownWorktree, teardownWorktree } from "./teardown.js";
 import { allocateWorktree } from "./worktree.js";
 
@@ -99,7 +101,7 @@ function uniqueTaskId(): string {
   return `019d0000-0000-7000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
 }
 
-/** A standalone clone at a fresh path, as `allocate-worktree` leaves it. */
+/** A standalone clone at a fresh path, as `allocateTaskWorktree` leaves it. */
 async function allocatedWorktree(
   taskId: string,
 ): Promise<{ worktreePath: string; branch: string }> {
@@ -160,7 +162,7 @@ function salvageSandbox(script: Record<string, ScriptEntry>, opts: { createFails
   const askpassFiles: Array<ReadonlyArray<string> | undefined> = [];
   const execs: RecordedExec[] = [];
   const sessionFor = (container: number): SandboxSession => ({
-    state: { type: "local-docker", taskId: "t", containerRowId: "row", dockerId: "docker" },
+    state: { taskId: "t", containerRowId: "row", dockerId: "docker" },
     execStreaming: vi.fn(
       async (cmd: ReadonlyArray<string>, o?: ExecOptions): Promise<ExecStreamingHandle> => {
         const sub = subcommandOf(cmd);
@@ -271,11 +273,11 @@ describe("teardownWorktree", () => {
       taskId,
       image: IMAGE,
       resourceLimits: LIMITS,
-      worktree: { type: "host-path", hostPath: worktreePath },
+      worktree: { hostPath: worktreePath },
     });
     expect(expectDefined(commitSpec, "commit spec").askpass).toBeUndefined();
     expect(expectDefined(pushSpec, "push spec")).toMatchObject({
-      worktree: { type: "host-path", hostPath: worktreePath },
+      worktree: { hostPath: worktreePath },
       askpass: { hostDir: join(askpassBaseDir, taskId), containerDir: CONTAINER_ASKPASS_DIR },
     });
     // No Claude token, no home volume and no Docker socket in either.
@@ -503,6 +505,35 @@ describe("teardownWorktree", () => {
     });
     expect(calls).not.toContain("create:askpass");
     expect(existsSync(join(worktreePath, "in-progress.ts"))).toBe(true);
+  });
+
+  it("logs a reap that failed in the database without the statement's text", async () => {
+    const warnings = captureLogLines("warn");
+    const infos = captureLogLines("info");
+    const taskId = uniqueTaskId();
+    const { worktreePath } = await allocatedWorktree(taskId);
+    writeFileSync(join(worktreePath, "in-progress.ts"), "// claude was here\n");
+    const { sandbox } = salvageSandbox(DIRTY_SCRIPT);
+    vi.mocked(sandbox.deleteByTaskId)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(failedStatement(["PLANTED-PARAM"], "57014"));
+
+    await teardown(sandbox, { taskId, worktreePath, identity: IDENTITY });
+
+    expect(warnings()).toContainEqual(
+      expect.objectContaining({
+        msg: "teardown: reaping the task's containers failed",
+        taskId,
+        err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+      }),
+    );
+    expect(infos()).toContainEqual(
+      expect.objectContaining({
+        msg: "teardown: done",
+        result: { kind: "salvage_reap_failed_kept", reason: "DrizzleQueryError (57014)" },
+      }),
+    );
+    expect(JSON.stringify([warnings(), infos()])).not.toContain("PLANTED");
   });
 
   it("keeps the worktree when the push container cannot be reaped", async () => {

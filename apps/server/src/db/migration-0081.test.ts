@@ -9,8 +9,9 @@
  * to that conversation's newest backfilled turn, and the conversation column
  * is cleared. Runs the file's SQL against PGlite over rows in the
  * pre-migration shape (the table, the enums and the new column dropped, the
- * lifecycle CHECK as it stood before this migration, without the turn
- * marker's term, restored) and asserts where each turn and record lands.
+ * conversation marker put back, the lifecycle CHECK as it stood before this
+ * migration, without the turn marker's term, restored) and asserts where each
+ * turn and record lands.
  */
 
 import { randomUUID } from "node:crypto";
@@ -72,6 +73,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await truncateAll(db);
+  await db.execute(sql`
+    ALTER TABLE steering_rules ADD COLUMN IF NOT EXISTS contradicted_in_conversation_id uuid
+      REFERENCES conversations(id) ON DELETE SET NULL
+  `);
   await db.execute(
     sql`ALTER TABLE steering_rules DROP CONSTRAINT IF EXISTS chk_steering_rules_lifecycle`,
   );
@@ -298,6 +303,7 @@ describe("migration turn_observations", () => {
       .insert(inboundMessages)
       .values({
         source: "scheduled",
+        batchStatus: "pending",
         idempotencyKey: `task:${randomUUID()}`,
         conversationId: conv.id,
         content: "briefing",

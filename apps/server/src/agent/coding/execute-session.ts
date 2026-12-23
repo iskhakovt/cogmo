@@ -1,142 +1,228 @@
 /**
- * The execute phase's `execute-cli` stage: resume the plan's CLI session
- * with edits allowed, or start a fix pass's fresh one, streamed to the user,
- * and record what it cost.
+ * The `runExecuteSession` activity: the plan's CLI session resumed with edits
+ * allowed, or a fix pass's fresh one, in the run's container, streamed to the
+ * task's execute stream, and what it cost written under the run's token. The
+ * session runs under the task watch, so a Cancel stops it within a poll. It
+ * runs only in the container the run holds, and only while this process
+ * started it: a container another instance started may still run that
+ * instance's execs.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
-import type { SandboxSession } from "../../sandbox/index.js";
+import { logger } from "../../logger.js";
+import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
 import type { BackendUsage, CodingBackend, CodingEvent } from "./backend.js";
-import type { CodingRun, TaskStoreDeps } from "./coding-run.js";
+import type { ExecuteSessionKind } from "./check-executable.js";
+import { loadTaskAndRepo } from "./coding-run.js";
+import {
+  exitOfFailure,
+  failOwnedTask,
+  type OwnedWriteDeps,
+  ownedWrite,
+  type RunOwner,
+} from "./fail-owned-task.js";
 import { loadFixContext } from "./fix-pass.js";
 import type { ExecuteStreamHandle } from "./progress-stream.js";
-import { cliExitFailure, fromSessionResult, type SessionResult } from "./session-result.js";
+import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
+import { cliExitFailure } from "./task-failure.js";
+import { CONTAINER_NOT_LIVE, liveRunContainer } from "./task-sandbox.js";
+import { watchedWork } from "./task-watch.js";
 import type { SessionUsage, TaskFailure } from "./types.js";
 
-/**
- * What an execute run's session is: the plan's, resumed once the plan gate
- * cleared, or a fresh one for the skills repo's fix pass `fixPass`.
- */
-export type ExecuteSession =
-  { kind: "resume"; sessionId: string } | { kind: "fix"; fixPass: number };
+const log = logger.child({ component: "coding.execute-session" });
 
-/** The pass an execute run hands to verify: 0 for the approved plan's run. */
-export function fixPassOf(session: ExecuteSession): number {
-  return match(session)
-    .with({ kind: "resume" }, () => 0)
-    .with({ kind: "fix" }, ({ fixPass }) => fixPass)
+export interface ExecuteSessionDeps extends OwnedWriteDeps {
+  sandbox: Pick<SandboxClient, "tryResumeByTaskId">;
+  backend: CodingBackend;
+  /** The task's execute progress, from the streaming registry. */
+  executeStream(taskId: string): ExecuteStreamHandle;
+}
+
+/** A session's own token counts, for the completion banner. */
+export interface SessionTokens {
+  input: number;
+  output: number;
+}
+
+/** A completed session. */
+export interface ExecuteSessionCompleted {
+  /** The session's own counts; null unless the backend reported both. */
+  tokens: SessionTokens | null;
+}
+
+export interface RunExecuteSessionArgs extends RunOwner {
+  /** The container the run holds: the plan's, resumed, or one this run created. */
+  state: SandboxSessionState;
+  session: ExecuteSessionKind;
+  /** The run's pass, from its trigger: 0 for the approved plan's run. */
+  fixPass: number;
+}
+
+/** What the session left, once its stream ends without an abort. */
+type Streamed =
+  | { kind: "completed"; usage: BackendUsage | undefined }
+  | { kind: "errored"; failure: TaskFailure }
+  | { kind: "not_live" }
+  | { kind: "aborted" };
+
+export async function runExecuteSession(
+  deps: ExecuteSessionDeps,
+  args: RunExecuteSessionArgs,
+  bounds: { cancellation: AbortSignal; intervalMs: number },
+): Promise<Result<ExecuteSessionCompleted, RunExit>> {
+  const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  const stream = deps.executeStream(args.taskId);
+  const watched = await watchedWork(
+    deps,
+    { ...args, live: ["executing"] },
+    bounds,
+    async (signal): Promise<Streamed> => {
+      const container = await liveRunContainer(deps.sandbox, args.taskId, args.state);
+      if (container === null) return { kind: "not_live" };
+      await stream.started();
+      const events = await sessionEvents(deps, { args, task, repo, container, signal });
+      return streamExecute(events, stream);
+    },
+  );
+  if (watched.isErr()) return err(watched.error);
+  return match(watched.value)
+    .returnType<Promise<Result<ExecuteSessionCompleted, RunExit>>>()
+    .with({ kind: "completed" }, async ({ usage }) =>
+      (await recordUsage(deps, args, usage)).map(() => ({ tokens: completionTokens(usage) })),
+    )
+    .with({ kind: "errored" }, ({ failure }) => fail(deps, args, failure))
+    .with({ kind: "not_live" }, () => fail(deps, args, CONTAINER_NOT_LIVE))
+    .with({ kind: "aborted" }, () => {
+      // `watchedWork` returns the watch's exit or throws Temporal's
+      // cancellation for any abort; an abort with neither is a bug.
+      throw new Error("execute session aborted with no abort signalled");
+    })
     .exhaustive();
 }
 
-/**
- * Durable: a billable session, and its `kind` selects disjoint step sets
- * downstream. The `started` banner and the token/tool pushes fire live from
- * inside the body and are suppressed on replay — one run's worth of
- * progress, which is what the UI wants. A fix session's prompt is built
- * from the row here, inside the body.
- */
-export async function runExecuteSession(
-  run: CodingRun,
-  deps: TaskStoreDeps & { backend: CodingBackend },
-  args: {
+/** The session's events: the plan's session resumed, or a fix pass's prompt built from the row. */
+async function sessionEvents(
+  deps: ExecuteSessionDeps,
+  ctx: {
+    args: RunExecuteSessionArgs;
     task: CodingTaskRow;
     repo: CodingRepoRow;
-    session: ExecuteSession;
-    container: () => Promise<SandboxSession>;
-    stream: ExecuteStreamHandle;
+    container: SandboxSession;
+    signal: AbortSignal;
   },
-): Promise<SessionResult> {
-  const { repo, stream } = args;
-  const memo = await run.stepRun("execute-cli", async () => {
-    await stream.started();
-    const container = await args.container();
-    const events = await match(args.session)
-      .with({ kind: "resume" }, async ({ sessionId }) =>
-        deps.backend.execute({ task: args.task, repo, container }, sessionId),
-      )
-      .with({ kind: "fix" }, async () => {
-        const { task, fix } = await loadFixContext(deps, run.taskId, repo);
-        return deps.backend.fix({ task, repo, container }, fix);
-      })
-      .exhaustive();
-    return streamExecute(events, stream);
-  });
-  return fromSessionResult(memo);
+): Promise<AsyncIterable<CodingEvent>> {
+  const { args, task, repo, container, signal } = ctx;
+  return match(args.session)
+    .returnType<Promise<AsyncIterable<CodingEvent>>>()
+    .with("resume", async () => {
+      // `checkExecutable` read it before the session started.
+      if (task.sessionId === null) throw new Error(`coding task ${task.id} has no session_id`);
+      return deps.backend.execute({ task, repo, container, signal }, task.sessionId);
+    })
+    .with("fix", async () => {
+      const { task: row, fix } = await loadFixContext(deps, args.taskId, repo);
+      return deps.backend.fix({ task: row, repo, container, signal }, fix);
+    })
+    .exhaustive();
+}
+
+async function fail(
+  deps: OwnedWriteDeps,
+  owner: RunOwner,
+  failure: TaskFailure,
+): Promise<Result<never, RunExit>> {
+  return err(exitOfFailure(await failOwnedTask(deps, owner, failure), failure));
 }
 
 /**
- * The `persist-usage` step: the backend's camelCase usage translated into
- * the snake_case `resource_usage` schema. A fix pass adds its usage to the
- * task's; the approved plan's run sets it. Skipped when nothing was reported.
+ * The session's usage, under the run's token: the approved plan's run sets
+ * it, a fix pass adds its own to the task's, once per pass. Nothing reported
+ * writes nothing.
  */
-export async function persistSessionUsage(
-  run: CodingRun,
-  deps: TaskStoreDeps,
+async function recordUsage(
+  deps: OwnedWriteDeps,
+  args: RunExecuteSessionArgs,
   usage: BackendUsage | undefined,
-  session: ExecuteSession,
-): Promise<void> {
-  if (!usage) return;
+): Promise<Result<void, RunExit>> {
   const row: SessionUsage = {
-    ...(usage.inputTokens != null && { tokens_input: usage.inputTokens }),
-    ...(usage.outputTokens != null && { tokens_output: usage.outputTokens }),
-    ...(usage.costUsd != null && { cost_usd: usage.costUsd }),
+    ...(usage?.inputTokens != null && { tokens_input: usage.inputTokens }),
+    ...(usage?.outputTokens != null && { tokens_output: usage.outputTokens }),
+    ...(usage?.costUsd != null && { cost_usd: usage.costUsd }),
   };
-  if (Object.keys(row).length === 0) return;
-  await run.stepRun("persist-usage", () =>
-    deps.runInTx((tx) =>
-      match(session)
-        .with({ kind: "resume" }, () => deps.store.setTaskResourceUsage(tx, run.taskId, row))
-        .with({ kind: "fix" }, async ({ fixPass }) => {
-          // A re-run after a lost result finds the pass counted and adds nothing.
-          const added = await deps.store.addTaskResourceUsage(tx, run.taskId, row, fixPass);
-          match(added)
-            .with({ kind: "added" }, () => undefined)
-            .with({ kind: "already_counted" }, () =>
-              run.log.info({ fixPass }, "persist-usage: the fix pass's usage is already counted"),
-            )
-            .exhaustive();
-        })
-        .exhaustive(),
-    ),
+  if (Object.keys(row).length === 0) return ok(undefined);
+  const written = await deps.runInTx((tx) =>
+    match(args.session)
+      .with("resume", () => deps.store.setTaskResourceUsage(tx, args.taskId, args.token, row))
+      .with("fix", async () => {
+        const added = await deps.store.addTaskResourceUsage(
+          tx,
+          args.taskId,
+          args.token,
+          row,
+          args.fixPass,
+        );
+        return match(added)
+          .with({ kind: "added" }, () => ({ kind: "written" }) as const)
+          .with({ kind: "already_counted" }, () => {
+            log.info({ taskId: args.taskId, fixPass: args.fixPass }, "fix pass usage counted");
+            return { kind: "written" } as const;
+          })
+          .with({ kind: "left" }, { kind: "not_found" }, (left) => left)
+          .exhaustive();
+      })
+      .exhaustive(),
   );
+  return ownedWrite(written);
 }
 
-/** Token counts for the completion banner, when the backend reported both. */
-export function completionTokens(
-  usage: BackendUsage | undefined,
-): { input: number; output: number } | undefined {
+/** The session's token counts for the completion banner, when the backend reported both. */
+function completionTokens(usage: BackendUsage | undefined): SessionTokens | null {
   return usage?.inputTokens != null && usage?.outputTokens != null
     ? { input: usage.inputTokens, output: usage.outputTokens }
-    : undefined;
+    : null;
 }
 
 async function streamExecute(
   events: AsyncIterable<CodingEvent>,
   stream: ExecuteStreamHandle,
-): Promise<SessionResult> {
-  let failure: TaskFailure | undefined;
-  let usage: BackendUsage | undefined;
-
+): Promise<Streamed> {
+  const seen: { failure: TaskFailure | null; usage: BackendUsage | undefined } = {
+    failure: null,
+    usage: undefined,
+  };
   for await (const event of events) {
-    await match(event)
+    const stop = await match(event)
+      .returnType<Promise<Streamed | null>>()
       // The plan phase's persisted id stays authoritative, so neither a
       // resumed nor a fix session's id is written.
-      .with({ kind: "session_started" }, () => undefined)
-      .with({ kind: "text_delta" }, (e) => stream.appendText(e.text))
-      .with({ kind: "tool_call" }, (e) => stream.toolCall(e.tool))
-      .with({ kind: "tool_result" }, (e) => stream.toolResult(e.tool, e.ok, e.summary))
-      .with({ kind: "complete" }, (e) => {
-        if (e.usage) usage = e.usage;
+      .with({ kind: "session_started" }, async () => null)
+      .with({ kind: "text_delta" }, async ({ text }) => {
+        await stream.appendText(text);
+        return null;
+      })
+      .with({ kind: "tool_call" }, async ({ tool }) => {
+        await stream.toolCall(tool);
+        return null;
+      })
+      .with({ kind: "tool_result" }, async ({ tool, ok, summary }) => {
+        await stream.toolResult(tool, ok, summary);
+        return null;
+      })
+      .with({ kind: "complete" }, async (e) => {
+        if (e.usage) seen.usage = e.usage;
         if (e.isError) {
-          failure = cliExitFailure(e);
+          seen.failure = cliExitFailure(e);
         }
+        return null;
       })
       // Execute mode never presents a plan; a stray `plan_ready` carries nothing to stream.
-      .with({ kind: "plan_ready" }, () => undefined)
+      .with({ kind: "plan_ready" }, async () => null)
+      .with({ kind: "aborted" }, async (): Promise<Streamed> => ({ kind: "aborted" }))
       .exhaustive();
+    if (stop !== null) return stop;
   }
-
-  if (failure) return { kind: "errored", failure };
-  return { kind: "completed", ...(usage && { usage }) };
+  if (seen.failure !== null) return { kind: "errored", failure: seen.failure };
+  return { kind: "completed", usage: seen.usage };
 }

@@ -6,7 +6,6 @@ import { expectDefined } from "../../../test/assertions.js";
 import { mockAgentStore } from "../../../test/factories.js";
 import type { AgentStore, MemoryRule, OpenTurn, TurnObservation } from "../../store/index.js";
 import type { ObserverFire } from "../drain-pending-memories.js";
-import { RetainUnavailableError } from "./failure.js";
 import { retainTurnMemories } from "./retain-turn-memories.js";
 import type { StoredMemory, TurnExtraction } from "./turn-extraction.js";
 
@@ -80,10 +79,16 @@ function setup(opts: {
     ...opts.store,
   });
   const memory = mock<Pick<MemoryProvider, "retainBatch">>();
-  const run = () =>
-    retainTurnMemories(
-      { runInTx: fakeRunInTx, store, memory },
-      { turn: TURN, fire: opts.fire ?? FIRE },
+  /** The outcome, or the failure that isn't the turn's. */
+  const run = async () =>
+    (
+      await retainTurnMemories(
+        { runInTx: fakeRunInTx, store, memory },
+        { turn: TURN, fire: opts.fire ?? FIRE },
+      )
+    ).match(
+      (outcome) => outcome,
+      (failure) => failure,
     );
   return { store, memory, run };
 }
@@ -229,15 +234,27 @@ describe("retainTurnMemories", () => {
     });
   });
 
-  it("rethrows a failed retain as unavailable and leaves the row `extracted`", async () => {
+  it("returns a retain that never answers as unavailable once its deadline passes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store, memory, run } = setup({});
+      memory.retainBatch.mockReturnValue(new Promise<void>(() => {}));
+
+      const outcome = run();
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect(await outcome).toEqual({ kind: "retain_unavailable" });
+      expect(store.transitionExtractedTurn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns a failed retain as unavailable and leaves the row `extracted`", async () => {
     const { store, memory, run } = setup({});
-    const refused = new Error("hindsight: 503 Service Unavailable");
-    memory.retainBatch.mockRejectedValue(refused);
+    memory.retainBatch.mockRejectedValue(new Error("hindsight: 503 Service Unavailable"));
 
-    const thrown = await run().catch((err: unknown) => err);
-
-    expect(thrown).toBeInstanceOf(RetainUnavailableError);
-    expect(thrown).toMatchObject({ name: "RetainUnavailableError", cause: refused });
+    expect(await run()).toEqual({ kind: "retain_unavailable" });
     expect(store.transitionExtractedTurn).not.toHaveBeenCalled();
   });
 

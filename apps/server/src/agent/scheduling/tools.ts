@@ -16,6 +16,7 @@
 import { ok } from "neverthrow";
 import { match } from "ts-pattern";
 import { z } from "zod";
+import { MAX_GRACE_SECONDS, MIN_GRACE_SECONDS } from "../store/index.js";
 import { defineTool, reject, type ToolRejection } from "../tools.js";
 import type { CronValidationError } from "./cron.js";
 import { MIN_CRON_INTERVAL_SECONDS } from "./cron.js";
@@ -25,12 +26,38 @@ import {
   type SchedulingError,
 } from "./scheduling-service.js";
 
-// `.strict()` on both branches so an LLM hallucination (e.g.
-// `catchupMissed` on a `one_off`, or any typo'd field) produces a
-// Zod parse error rather than silently dropping the field. The
-// error propagates back as a `tool_result` so the LLM self-corrects.
-const recurringSchema = z
+// Strict at every level so an LLM hallucination (e.g. a `next_occurrence`
+// lateness on a `one_off`, or any typo'd field) produces a Zod parse error
+// rather than silently dropping the field. The error propagates back as a
+// `tool_result` so the LLM self-corrects.
+
+/** The refusal of an unknown key: `catchupMissed`, wherever it is, names `lateness`. */
+const unknownKeys = {
+  error: (issue: { code?: string; keys?: ReadonlyArray<string> }) =>
+    issue.code === "unrecognized_keys" && issue.keys?.includes("catchupMissed") === true
+      ? "catchupMissed is not supported: set schedule.lateness instead " +
+        "({ kind: 'next_occurrence' } | { kind: 'grace', seconds } | { kind: 'none' })"
+      : undefined,
+};
+
+const graceSchema = z
   .object({
+    kind: z.literal("grace"),
+    seconds: z
+      .number()
+      .int()
+      .min(MIN_GRACE_SECONDS)
+      .max(MAX_GRACE_SECONDS)
+      .describe(
+        `Seconds after the scheduled time the fire may still run, ${MIN_GRACE_SECONDS} to ${MAX_GRACE_SECONDS}.`,
+      ),
+  })
+  .strict();
+const noneSchema = z.object({ kind: z.literal("none") }).strict();
+const nextOccurrenceSchema = z.object({ kind: z.literal("next_occurrence") }).strict();
+
+const recurringSchema = z.strictObject(
+  {
     kind: z.literal("recurring"),
     cron: z
       .string()
@@ -40,26 +67,21 @@ const recurringSchema = z
           "'0 17 * * 5' (every Friday at 17:00). 6-field crons with seconds are not " +
           "supported — the minimum interval is one minute.",
       ),
-    // catchupMissed lives inside `recurring` rather than top-level so
-    // the schema makes `kind: "one_off"` + `catchupMissed` unrepresentable.
-    // Combined with `.strict()`, the LLM gets a clear Zod error instead
-    // of silently dropping a flag it thought it had set.
-    catchupMissed: z
-      .boolean()
+    lateness: z
+      .discriminatedUnion("kind", [nextOccurrenceSchema, graceSchema, noneSchema])
       .optional()
       .describe(
-        "Recurring only. When false (default), an outage causes one fire with the " +
-          "missed timestamp and then skip ahead to the next future occurrence. When " +
-          "true, every missed occurrence fires one-at-a-time on subsequent ticker " +
-          "ticks. Set true for tasks where backfill matters (e.g. daily report " +
-          "generation); leave false for reminders and briefings where 'one fire is " +
-          "enough'.",
+        "How late a fire may still run after an outage. Missed occurrences always " +
+          "coalesce into one fire, for the latest, which states how many it replaced. " +
+          "'next_occurrence' (default): until the next occurrence, at least five minutes. " +
+          "'grace': until the scheduled time plus `seconds`. 'none': however late.",
       ),
-  })
-  .strict();
+  },
+  unknownKeys,
+);
 
-const oneOffSchema = z
-  .object({
+const oneOffSchema = z.strictObject(
+  {
     kind: z.literal("one_off"),
     runAt: z
       .string()
@@ -69,31 +91,42 @@ const oneOffSchema = z
           "(with offset). A bare local string like '2026-06-01T15:00:00' is rejected " +
           "because the timezone would be ambiguous.",
       ),
-  })
-  .strict();
+    lateness: z
+      .discriminatedUnion("kind", [graceSchema, noneSchema])
+      .optional()
+      .describe(
+        "How late the fire may still run. 'none' (default): however late. " +
+          "'grace': until runAt plus `seconds`, for a reminder worthless once late.",
+      ),
+  },
+  unknownKeys,
+);
 
-const scheduleTaskSchema = z.object({
-  schedule: z.discriminatedUnion("kind", [recurringSchema, oneOffSchema]),
-  prompt: z
-    .string()
-    .min(1)
-    .max(MAX_PROMPT_LENGTH)
-    .describe(
-      "The prompt to run when the task fires. Treated as a user-role message into " +
-        "the agent loop with the scheduled-for timestamp embedded, so the model " +
-        "knows it's running on a schedule and what it was supposed to do. " +
-        `Max ${MAX_PROMPT_LENGTH} characters.`,
-    ),
-  timezone: z
-    .string()
-    .optional()
-    .describe(
-      "IANA timezone for cron interpretation (e.g. 'Europe/London', 'America/New_York'). " +
-        "Optional — defaults to the user's configured timezone. For one-off tasks, " +
-        "this is only used for display in `list_tasks`; the runAt instant itself " +
-        "carries the timezone via its offset marker.",
-    ),
-});
+const scheduleTaskSchema = z.strictObject(
+  {
+    schedule: z.discriminatedUnion("kind", [recurringSchema, oneOffSchema]),
+    prompt: z
+      .string()
+      .min(1)
+      .max(MAX_PROMPT_LENGTH)
+      .describe(
+        "The prompt to run when the task fires. Treated as a user-role message into " +
+          "the agent loop with the scheduled-for timestamp embedded, so the model " +
+          "knows it's running on a schedule and what it was supposed to do. " +
+          `Max ${MAX_PROMPT_LENGTH} characters.`,
+      ),
+    timezone: z
+      .string()
+      .optional()
+      .describe(
+        "IANA timezone for cron interpretation (e.g. 'Europe/London', 'America/New_York'). " +
+          "Optional — defaults to the user's configured timezone. For one-off tasks, " +
+          "this is only used for display in `list_tasks`; the runAt instant itself " +
+          "carries the timezone via its offset marker.",
+      ),
+  },
+  unknownKeys,
+);
 
 export const scheduleTask = defineTool({
   name: "schedule_task",
@@ -110,10 +143,9 @@ export const scheduleTask = defineTool({
     "for this profile. If the user is offline at fire time, the fire is logged " +
     "but NOT delivered — there's no retry and no catch-up on next sign-in. " +
     "Tell the user this if a reminder time is at risk of being offline.",
-  // Durable: INSERTs a scheduled_tasks row. Non-durable it re-inserts a
-  // duplicate task on every step boundary after the call — the user would
-  // get N reminders for one request.
-  durable: true,
+  // Retry safe: a retry dedups on `scheduled_tasks.idempotency_key`.
+  retry: "safe",
+  requires: "user_turn",
   schema: scheduleTaskSchema,
   handler: async (input, service, ctx) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);
@@ -124,19 +156,19 @@ export const scheduleTask = defineTool({
             cron: input.schedule.cron,
             prompt: input.prompt,
             ...(input.timezone !== undefined && { timezone: input.timezone }),
-            ...(input.schedule.catchupMissed !== undefined && {
-              catchupMissed: input.schedule.catchupMissed,
-            }),
+            ...(input.schedule.lateness !== undefined && { lateness: input.schedule.lateness }),
           } as const)
         : ({
             kind: "one_off" as const,
             runAt: input.schedule.runAt,
             prompt: input.prompt,
             ...(input.timezone !== undefined && { timezone: input.timezone }),
+            ...(input.schedule.lateness !== undefined && { lateness: input.schedule.lateness }),
           } as const);
 
-    // Durability covers replay; the key covers the crash between the row
-    // committing and Inngest recording the step result. A duplicate schedule
+    ctx?.signal.throwIfAborted();
+    // The key covers the crash between the row committing and the call's result
+    // being stored. A duplicate schedule
     // is the worst kind of duplicate side effect — it fires on every tick
     // from then on, and only an explicit `remove_task` stops it.
     const result = await service.scheduling.create(
@@ -158,10 +190,9 @@ export const listTasks = defineTool({
     "task ids for `remove_task`, or to answer the user's 'what's scheduled?' " +
     "question. Returns a numbered list with id, schedule, prompt, next fire, " +
     "and enabled state.",
-  // Durable: re-executed on a later step boundary after a same-turn
-  // `schedule_task` or `remove_task`, or after a tick advanced a next fire, a
-  // non-durable handler would record tasks the model never saw.
-  durable: true,
+  // Retry safe: a read.
+  retry: "safe",
+  requires: "any_turn",
   sideEffectful: false,
   schema: listTasksSchema,
   handler: async (_input, service) => {
@@ -189,10 +220,9 @@ export const removeTask = defineTool({
     "Cancel a scheduled task by id. Permanent — there's no undo. Get the id from " +
     "`list_tasks`. Returns success or a clear error if the task didn't exist or " +
     "belongs to another user.",
-  // Durable: a destructive DB write; exactly-once keeps the recorded
-  // tool_result stable ("removed" on the boundary where it ran, instead of
-  // "not found" from a later boundary's re-execution).
-  durable: true,
+  // Retry safe: removing the same task converges.
+  retry: "safe",
+  requires: "user_turn",
   schema: removeTaskSchema,
   handler: async (input, service) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);
@@ -210,6 +240,11 @@ function schedulingRejection(error: SchedulingError): ToolRejection {
   const message = match(error)
     .with({ kind: "validation" }, (e) => `invalid schedule: ${formatCronValidationError(e.cause)}`)
     .with({ kind: "invalid_run_at" }, (e) => `invalid runAt '${e.runAt}'. ${e.message}`)
+    .with(
+      { kind: "invalid_grace" },
+      (e) =>
+        `grace of ${e.seconds}s is out of range: use a whole number of seconds from ${e.minSeconds} to ${e.maxSeconds}.`,
+    )
     .with(
       { kind: "prompt_too_long" },
       (e) =>

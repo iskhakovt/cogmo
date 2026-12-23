@@ -1,16 +1,9 @@
-import { InngestTestEngine } from "@inngest/test";
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { inngest } from "../../inngest/client.js";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { codingTaskFailed } from "../../inngest/events.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
 import { codingRepoRow, codingTaskRow, FIXTURE_TASK_ID } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
-import {
-  type AnnounceTaskFailureDeps,
-  announceTaskFailure,
-  createTaskFailureAnnouncer,
-} from "./announce-task-failure.js";
+import { type AnnounceTaskFailureDeps, announceTaskFailure } from "./announce-task-failure.js";
 import type { CodingStore, CodingTaskRow } from "./store/index.js";
 import type { CodingTaskFailureReason } from "./types.js";
 
@@ -39,19 +32,15 @@ function harness(opts: { repoName?: string; task?: Partial<CodingTaskRow> | null
   return { deps, publisher, store };
 }
 
-const failed = (reason: CodingTaskFailureReason, detail: string) => ({
-  taskId: FIXTURE_TASK_ID,
-  reason,
-  detail,
-});
+const failed = (reason: CodingTaskFailureReason) => ({ taskId: FIXTURE_TASK_ID, reason });
 
 describe("announceTaskFailure", () => {
   it.each(["presubmit_refused", "presubmit_stale_base"] as const)(
     "emits a skills-repo task's %s as a failure notice under its task's id",
     async (reason) => {
-      const h = harness();
+      const h = harness({ task: { failureDetail: "the detail" } });
 
-      const outcome = await announceTaskFailure(h.deps, failed(reason, "the detail"));
+      const outcome = await announceTaskFailure(h.deps, failed(reason));
 
       expect(outcome).toEqual({ kind: "announced" });
       expect(h.publisher.send).toHaveBeenCalledWith(
@@ -61,8 +50,6 @@ describe("announceTaskFailure", () => {
             conversationId: CONV_ID,
             taskId: FIXTURE_TASK_ID,
             reason,
-            detail: "the detail",
-            branch: "cogmo/abc12345",
           },
           id: `failure-notice-${FIXTURE_TASK_ID}`,
         }),
@@ -75,7 +62,7 @@ describe("announceTaskFailure", () => {
     async (reason) => {
       const h = harness();
 
-      expect(await announceTaskFailure(h.deps, failed(reason, "ruff: E501"))).toEqual({
+      expect(await announceTaskFailure(h.deps, failed(reason))).toEqual({
         kind: "skipped",
         reason: "reason_not_announced",
       });
@@ -86,15 +73,15 @@ describe("announceTaskFailure", () => {
   it.each(["cli_exit_error", "verify_failed", "unexpected_error"] as const)(
     "announces a %s after a fix pass, which no run renders either",
     async (reason) => {
-      const h = harness({ task: { presubmitFixPasses: 1 } });
+      const h = harness({ task: { presubmitFixPasses: 1, failureDetail: "the detail" } });
 
-      expect(await announceTaskFailure(h.deps, failed(reason, "the detail"))).toEqual({
+      expect(await announceTaskFailure(h.deps, failed(reason))).toEqual({
         kind: "announced",
       });
       expect(h.publisher.send).toHaveBeenCalledWith(
         expect.objectContaining({
           name: "coding/task/failure-notice",
-          data: expect.objectContaining({ reason, detail: "the detail" }),
+          data: { conversationId: CONV_ID, taskId: FIXTURE_TASK_ID, reason },
         }),
       );
     },
@@ -103,7 +90,7 @@ describe("announceTaskFailure", () => {
   it("announces nothing after a fix pass on another repo", async () => {
     const h = harness({ repoName: "cogmo", task: { presubmitFixPasses: 1 } });
 
-    expect(await announceTaskFailure(h.deps, failed("verify_failed", "x"))).toEqual({
+    expect(await announceTaskFailure(h.deps, failed("verify_failed"))).toEqual({
       kind: "skipped",
       reason: "not_skills_repo",
     });
@@ -112,7 +99,7 @@ describe("announceTaskFailure", () => {
   it("announces nothing on another repo", async () => {
     const h = harness({ repoName: "cogmo" });
 
-    expect(await announceTaskFailure(h.deps, failed("presubmit_refused", "ruff: E501"))).toEqual({
+    expect(await announceTaskFailure(h.deps, failed("presubmit_refused"))).toEqual({
       kind: "skipped",
       reason: "not_skills_repo",
     });
@@ -122,21 +109,19 @@ describe("announceTaskFailure", () => {
   it("announces nothing for a task with no conversation", async () => {
     const h = harness({ task: { conversationId: null, triggerSource: "evolution" } });
 
-    expect(await announceTaskFailure(h.deps, failed("presubmit_stale_base", "main moved"))).toEqual(
-      {
-        kind: "skipped",
-        reason: "no_conversation",
-      },
-    );
+    expect(await announceTaskFailure(h.deps, failed("presubmit_stale_base"))).toEqual({
+      kind: "skipped",
+      reason: "no_conversation",
+    });
     expect(h.publisher.send).not.toHaveBeenCalled();
   });
 
   it("throws on a task row that is gone, which no writer deletes", async () => {
     const h = harness({ task: null });
 
-    await expect(
-      announceTaskFailure(h.deps, failed("presubmit_refused", "ruff: E501")),
-    ).rejects.toThrow(/is missing after it failed/);
+    await expect(announceTaskFailure(h.deps, failed("presubmit_refused"))).rejects.toThrow(
+      /is missing after it failed/,
+    );
     expect(h.publisher.send).not.toHaveBeenCalled();
   });
 
@@ -144,53 +129,18 @@ describe("announceTaskFailure", () => {
     const h = harness({});
     h.store.getRepoById.mockResolvedValue(undefined);
 
-    await expect(
-      announceTaskFailure(h.deps, failed("presubmit_refused", "ruff: E501")),
-    ).rejects.toThrow(/coding repo .* is missing/);
+    await expect(announceTaskFailure(h.deps, failed("presubmit_refused"))).rejects.toThrow(
+      /coding repo .* is missing/,
+    );
     expect(h.publisher.send).not.toHaveBeenCalled();
   });
 
   it("throws on a pre-submit failure with no branch, which the verify run guarantees", async () => {
     const h = harness({ task: { worktreeAssignment: null } });
 
-    await expect(
-      announceTaskFailure(h.deps, failed("presubmit_refused", "ruff: E501")),
-    ).rejects.toThrow(/no worktree_assignment/);
+    await expect(announceTaskFailure(h.deps, failed("presubmit_refused"))).rejects.toThrow(
+      /no worktree_assignment/,
+    );
     expect(h.publisher.send).not.toHaveBeenCalled();
-  });
-});
-
-describe("createTaskFailureAnnouncer", () => {
-  const failedEvent = {
-    name: "coding/task/failed",
-    data: failed("presubmit_refused", "ruff: E501"),
-  } as const;
-
-  it("runs once per task on coding/task/failed", () => {
-    const fn = createTaskFailureAnnouncer(harness().deps, inngest);
-
-    expect(fn.opts.id).toBe("coding-announce-task-failure");
-    expect(fn.opts.triggers).toEqual([codingTaskFailed]);
-    expect(fn.opts.idempotency).toBe("event.data.taskId");
-  });
-
-  it("emits from its step `emit-failure-notice`, which a replay serves from its memo", async () => {
-    const fresh = harness();
-    const ran = await new InngestTestEngine({
-      function: createTaskFailureAnnouncer(fresh.deps, inngest),
-      events: [failedEvent],
-    }).execute();
-    expect(ran.error).toBeUndefined();
-    expect(ran.result).toEqual({ kind: "announced" });
-    expect(fresh.publisher.send).toHaveBeenCalledTimes(1);
-
-    const replayed = harness();
-    const memoized = await new InngestTestEngine({
-      function: createTaskFailureAnnouncer(replayed.deps, inngest),
-      events: [failedEvent],
-      steps: [{ id: "emit-failure-notice", handler: () => ({ kind: "announced" }) }],
-    }).execute();
-    expect(memoized.result).toEqual({ kind: "announced" });
-    expect(replayed.publisher.send).not.toHaveBeenCalled();
   });
 });

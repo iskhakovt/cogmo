@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { EventPublisher } from "../inngest/durable.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
 import { liveRegisterResult, pendingRegisterResult } from "../test/skills-fixtures.js";
 import type { RegisterResult, SkillRunner } from "./runner.js";
 import { createSkillsService } from "./skills-service.js";
@@ -15,14 +15,14 @@ const ORIGIN = {
 function serviceFor(result: RegisterResult) {
   const runner = mock<SkillRunner>();
   runner.register.mockResolvedValue(result);
-  const inngest = mock<EventPublisher>();
+  const publisher = mock<EventPublisher>();
   const service = createSkillsService({
     runner,
-    inngest,
+    publisher,
     conversationId: CONV_ID,
     origin: ORIGIN,
   });
-  return { service, runner, send: inngest.send };
+  return { service, runner, send: publisher.send };
 }
 
 describe("createSkillsService.register", () => {
@@ -34,26 +34,41 @@ describe("createSkillsService.register", () => {
 
     expect(result).toEqual(runnerResult);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith({
-      name: "skills/deploy/outcome",
-      data: expect.objectContaining({
-        outcome: "live",
-        conversationId: CONV_ID,
-        deployId: runnerResult.deployId,
-        skillName: "echo",
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "skills/deploy/outcome",
+        id: `skill-deploy-outcome-${runnerResult.deployId}`,
+        data: { conversationId: CONV_ID, deployId: runnerResult.deployId },
       }),
+    );
+  });
+
+  it("hands the caller's signal to the runner's register", async () => {
+    const { service, runner } = serviceFor(liveRegisterResult());
+    const signal = new AbortController().signal;
+
+    await service.register({ branch: "skill/echo", signal });
+
+    expect(runner.register).toHaveBeenCalledWith({
+      branch: "skill/echo",
+      signal,
+      origin: { kind: "conversation", ...ORIGIN },
     });
   });
 
   it("announces a pending deploy", async () => {
-    const { service, send } = serviceFor(pendingRegisterResult());
+    const runnerResult = pendingRegisterResult();
+    const { service, send } = serviceFor(runnerResult);
 
     await service.register({ branch: "skill/notifier" });
 
-    expect(send).toHaveBeenCalledWith({
-      name: "skills/deploy/outcome",
-      data: expect.objectContaining({ outcome: "pending_approval", conversationId: CONV_ID }),
-    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "skills/deploy/outcome",
+        id: `skill-deploy-outcome-${runnerResult.deployId}`,
+        data: { conversationId: CONV_ID, deployId: runnerResult.deployId },
+      }),
+    );
   });
 
   it("keeps a rejection silent: the model relays it to the user", async () => {
@@ -73,7 +88,7 @@ describe("createSkillsService.register", () => {
   it("returns the runner result when the emit fails", async () => {
     const runnerResult = pendingRegisterResult();
     const { service, send } = serviceFor(runnerResult);
-    send.mockRejectedValue(new Error("inngest unreachable"));
+    send.mockRejectedValue(new Error("publisher unreachable"));
 
     const result = await service.register({ branch: "skill/notifier" });
 

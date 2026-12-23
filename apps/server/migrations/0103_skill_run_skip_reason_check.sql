@@ -1,0 +1,1 @@
+ALTER TABLE "skill_runs" ADD CONSTRAINT "chk_skill_runs_skip_reason" CHECK ((("skill_runs"."error_kind" = 'fire_skipped') IS TRUE) = ("skill_runs"."skip_reason" IS NOT NULL));

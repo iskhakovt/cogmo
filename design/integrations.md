@@ -4,9 +4,9 @@
 
 Each adapter implements the `AdapterModule` contract (`channelType` + `setup()`) and receives a scoped `Transport`. The channel registry discovers adapters from the DB and starts them at boot. See [transport/adapters.md](transport/adapters.md) for the interface contract. Per-channel:
 
-- **Direct** — event-driven via Inngest (`adapter/direct/inbound`, `adapter/direct/outbound`). Console script (`scripts/console.ts`) for dev interaction.
+- **Direct** — registered clients over HTTP: `/api/direct/` on the web server, a reply feed per client ([transport/direct-ingress.md](transport/direct-ingress.md)). The console script (`scripts/console.ts`) is one such client, for dev interaction.
 - [transport/telegram.md](transport/telegram.md) — Telegram (primary): grammY, long polling, DMs only
-- [web-ui.md](web-ui.md) — Web UI: single-user browser cockpit (chat channel + admin surface over `Transport`), designed, not yet implemented
+- [web-ui.md](web-ui.md) — Web UI: single-user browser cockpit (chat channel + admin surface over `Transport`)
 - Discord, Slack — future
 
 ## MCP Integrations `[proposed]`
@@ -40,7 +40,7 @@ This enables the Skill Library (evolution stage 2) — agent writes a skill, reg
 
 ## Skill Library `[research]`
 
-From Voyager.
+From Voyager. The library cogmo has is Python, one directory per skill ([skills.md](skills.md)); the layout below is the research it started from.
 
 ```
 skills/
@@ -74,7 +74,7 @@ Phase transition at ~50-100 skills: selection accuracy degrades, need hierarchic
 | Read-write (auto) | Create, modify low-risk items | Create calendar event, draft email (not send) |
 | Read-write (approval) | Destructive or irreversible | Send email, transfer money, delete data |
 
-Approval tier uses Inngest `waitForEvent()` + Telegram callback buttons.
+Approval tier parks a row, with a workflow that waits out its deadline and Telegram callback buttons that resolve it, as pipeline gates do ([pipelines.md](pipelines.md)).
 
 ## Plugin Extensibility `[research]`
 

@@ -9,11 +9,18 @@ Owns the supervisor + runner for container-tier skills — see `design/skills.md
   task it forks a relay, which forks the task process behind private
   stdin/stdout pipes, relays that task's frames to and from the host
   and enforces the wall clock. Once the relay exits, the supervisor
-  kills and reaps every process the task left and sends `task_exited`.
-  EOF on stdin = clean shutdown.
+  kills and reaps every process the task left, empties what it could
+  write and sends `task_exited`. EOF on stdin = clean shutdown. It runs
+  as container root and drops each task process to `cogmo`, uid 1000,
+  and serves only in the session the host creates for it: a read-only
+  root with a tmpfs at each writable path.
 - `src/cogmo_skills_runtime/runner.py` — per-task runner. Compiles the
   skill body, runs `async def run(inputs, ctx)`, services `ctx.*`
   RPCs over its stdin/stdout, emits one `task_result`.
+- `src/cogmo_skills_runtime/bridge.py` — the egress bridge: a loopback
+  port piped to the session's egress socket, `/run/cogmo/egress.sock`.
+  The supervisor forks it where that socket is mounted; a session with
+  no supervisor runs it with `python3 -I -m cogmo_skills_runtime.bridge`.
 - `src/cogmo_skills_runtime/__main__.py` — entry point. The TS worker
   spawns this via `python3 -I -u -m cogmo_skills_runtime`.
 - `src/cogmo_skills_runtime/abi.py` — the `py<major>.<minor>` tag that

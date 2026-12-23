@@ -4,6 +4,7 @@ import type { SecretsStore } from "../../secrets/store/index.js";
 import type { SkillsCapabilities } from "../capabilities.js";
 import type { CpythonChecks } from "../cpython-checks.js";
 import type { LockfileCompiler, LockfileSnapshot } from "../deps.js";
+import type { RegisterEgressDeps } from "../egress/register-egress-down.js";
 import type { ImportedSchemas, SchemaImportError } from "../schema-import.js";
 import type { SkillsRepo } from "../skill-files.js";
 import type { SkillTests } from "../skill-tests.js";
@@ -11,6 +12,7 @@ import type { SkillSourceCache } from "../source-cache.js";
 import type { SkillRunIdentity, SkillStore } from "../store/index.js";
 import type { SkillManifest } from "../types.js";
 import type { FillBuiltins, SkillSchemaImportError, WasmProbe } from "../worker-wasm/wasm.js";
+import type { RegisterGrant } from "./with-register-egress.js";
 
 /** What the deploy use cases (register, approve, rollback, enable) share. */
 export interface DeployDeps {
@@ -30,8 +32,13 @@ export interface DeployDeps {
    * null when there is none — the all-or-none pair `(schedule, nextRunAt)`.
    */
   scheduleNextRunAt(schedule: string | null): Date | null;
-  /** What this deployment enforces; the classifier reads it for the tier. */
-  capabilities: SkillsCapabilities;
+  /** What this deployment enforces now; the classifier reads it for the tier. */
+  readCapabilities(): Promise<SkillsCapabilities>;
+  /**
+   * The egress proxy the deploys' sessions go through, or undefined where the
+   * deployment has none or no sandbox (design/skills.md → Egress proxy).
+   */
+  egress: RegisterEgressDeps | undefined;
   /**
    * Register's CPython checks, or undefined when no sandbox backend is
    * configured: register then skips them (design/skills.md → Register-time
@@ -50,9 +57,9 @@ export interface DeployDeps {
    */
   skillTests: SkillTests | undefined;
   /**
-   * The container tier's schema import at register, or undefined when the
-   * backend creates no session with no network: every container skill then
-   * takes the legacy schema path, its frontmatter. Without the shared venv
+   * The container tier's schema import at register, or undefined when no
+   * register sandbox is configured: every container skill then takes the
+   * legacy schema path, its frontmatter. Without the shared venv
    * volume (`installsDependencies` false), so does one with dependencies
    * (design/skills.md → Contracts).
    */
@@ -64,6 +71,7 @@ export interface DeployDeps {
             body: string;
             lockfile: LockfileSnapshot | null;
             resources: SkillManifest["resources"];
+            grant: RegisterGrant;
           },
           signal?: AbortSignal,
         ): Promise<Result<ImportedSchemas, SchemaImportError>>;

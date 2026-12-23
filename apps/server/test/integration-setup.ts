@@ -40,14 +40,15 @@ export async function setup({ provide, config }: GlobalSetupContext) {
   console.log(`llmock at ${mock.url}, reachable from containers at ${llmockBase}`);
 
   console.log("Starting containers...");
-  // One Inngest per worker slot — see `integration-setup-per-file.ts`.
-  const [pg, _rd, rfs, ...inngestServers] = await Promise.all([
+  // One Temporal, with a namespace per worker slot — see
+  // `integration-setup-per-file.ts`.
+  const temporalNamespaces = Array.from({ length: config.maxWorkers }, (_, i) => `slot-${i + 1}`);
+  const [pg, rfs, temporalServer] = await Promise.all([
     c.postgres(network).start(),
-    c.redis(network).start(),
     c.rustfs(network).start(),
-    ...Array.from({ length: config.maxWorkers }, () => c.inngest(network).start()),
+    c.temporal(temporalNamespaces).start(),
   ]);
-  containers.push(pg, _rd, rfs, ...inngestServers);
+  containers.push(pg, rfs, temporalServer);
 
   // Slim Hindsight — external LLM + embeddings via llmock (replays recorded fixtures)
   const llmockUrl = `${llmockBase}/v1`;
@@ -63,16 +64,8 @@ export async function setup({ provide, config }: GlobalSetupContext) {
     .start();
   containers.push(hindsightContainer);
 
-  const [firstInngest] = inngestServers;
-  if (!firstInngest) throw new Error("integration tests need at least one worker");
-  const {
-    hindsightUrl,
-    s3Endpoint,
-    inngestBaseUrl: _firstWorkerInngest,
-    ...urls
-  } = c.getUrls({
+  const { hindsightUrl, s3Endpoint, ...urls } = c.getUrls({
     postgres: pg,
-    inngest: firstInngest,
     hindsight: hindsightContainer,
     rustfs: rfs,
   });
@@ -91,7 +84,6 @@ export async function setup({ provide, config }: GlobalSetupContext) {
   process.env.COGMO_MASTER_KEY = "bSK9MVRqsqWnRcp4oNTQLQ+LmKJT+BvUvzytD5LH4AE="; // 32 bytes base64 (test-only)
   process.env.HINDSIGHT_URL = hindsightUrl;
   process.env.HINDSIGHT_API_KEY = c.HINDSIGHT_TEST_API_KEY;
-  process.env.INNGEST_DEV = "true";
   process.env.DEBOUNCE_IDLE_SECONDS = "0";
   process.env.DEBOUNCE_MAXWAIT_SECONDS = "0";
   process.env.S3_ENDPOINT = s3Endpoint;
@@ -126,11 +118,6 @@ export async function setup({ provide, config }: GlobalSetupContext) {
   // its own repo under this root: see `integration-setup-per-file.ts`.
   skillsPath = await mkdtemp(join(tmpdir(), "cogmo-skills-it-"));
 
-  const inngestWorkers = inngestServers.map((server) => ({
-    baseUrl: `http://${server.getHost()}:${server.getMappedPort(8288)}`,
-    gatewayUrl: `ws://${server.getHost()}:${server.getMappedPort(8289)}/v0/connect`,
-  }));
-
   // Telegram Bot API mock — listens on 127.0.0.1:<random>. Each file's seed
   // writes it into the `channels` row's `apiRoot` credential, so every grammY
   // API call from the in-process bot AND any subprocess that boots
@@ -140,16 +127,13 @@ export async function setup({ provide, config }: GlobalSetupContext) {
   telegramMock = await startTelegramMockServer();
   console.log(`telegram-mock at ${telegramMock.url}`);
 
-  // MCP echo server reachable over Streamable HTTP. Shared across workers
-  // so the production `HostRunner` can connect from whichever worker
-  // Inngest routes an `inbound/arrived` event to — no per-worker injection
-  // required.
+  // MCP echo server reachable over Streamable HTTP, one for every worker.
   mcpEchoServer = await startMcpEchoHttpServer();
   console.log(`mcp-echo at ${mcpEchoServer.url}`);
 
   provide("postgresAdminUrl", postgresAdminUrl);
-  provide("inngestWorkers", inngestWorkers);
-  provide("inngestEventKey", "test");
+  provide("temporalAddress", `${temporalServer.getHost()}:${temporalServer.getMappedPort(7233)}`);
+  provide("temporalNamespaces", temporalNamespaces);
   provide("hindsightUrl", hindsightUrl);
   provide("hindsightApiKey", c.HINDSIGHT_TEST_API_KEY);
   provide("telegramMockUrl", telegramMock.url);

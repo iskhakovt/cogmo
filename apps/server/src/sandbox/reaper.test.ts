@@ -1,3 +1,6 @@
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type Docker from "dockerode";
 import { sql } from "drizzle-orm";
 import { err } from "neverthrow";
@@ -5,17 +8,25 @@ import { match } from "ts-pattern";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
+import { expectDefined } from "../test/assertions.js";
 import {
   fakeAbortSignalTimeout,
   type HungDaemonCall,
   hungDaemonCall,
 } from "../test/hung-daemon-call.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerFacade } from "./docker-facade.js";
-import { runReap } from "./reaper.js";
+import { egressInstanceDir, listEgressSocketInstances } from "./egress-sockets.js";
+import { createSandboxReaperActivities, runReap, sandboxReaperFunction } from "./reaper.js";
 import { type ContainerTransition, DrizzleSandboxStore } from "./store/index.js";
 import type { ContainerLabels, ResourceLimits } from "./types.js";
 import { InMemoryVolumeNameLock, type VolumeNameLock } from "./volume-name-lock.js";
+
+vi.mock("../temporal/heartbeat.js", () => ({
+  heartbeating: <T>(work: (signal: AbortSignal) => Promise<T>) =>
+    work(new AbortController().signal),
+}));
 
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
@@ -28,14 +39,16 @@ let tx: Transactor;
 let close: () => Promise<void>;
 let store: DrizzleSandboxStore;
 let instanceId: string;
+let socketDir: string;
 
 beforeAll(async () => {
   ({ db, tx, close } = await createTestDatabase());
   store = new DrizzleSandboxStore();
+  socketDir = await mkdtemp(join(tmpdir(), "cogmo-reaper-"));
 });
 
 beforeEach(async () => {
-  const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   instanceId = inst.id;
 });
 
@@ -45,6 +58,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   await close();
+  await rm(socketDir, { recursive: true, force: true });
 });
 
 const TASK_ID = "019d0000-0000-7000-8000-000000000001";
@@ -210,7 +224,7 @@ const LONG_AGO = createdAgo(60 * 60_000);
 /** One tick with this file's store, instance and clock. */
 function reap(docker: DockerFacade, opts: { volumeNameLock?: VolumeNameLock } = {}) {
   const volumeNameLock = opts.volumeNameLock ?? new InMemoryVolumeNameLock();
-  return runReap({ docker, store, runInTx: tx, instanceId, volumeNameLock, now: NOW });
+  return runReap({ docker, store, runInTx: tx, instanceId, volumeNameLock, socketDir, now: NOW });
 }
 
 /** A daemon whose container listing fails and whose every other call succeeds empty. */
@@ -305,15 +319,10 @@ describe("runReap — TTL pass", () => {
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
   });
 
-  it.each([
-    { code: 404, label: "404 ('no such container')" },
-    { code: 409, label: "409 ('removal already in progress')" },
-  ])("swallows remove rejection with statusCode $label", async ({ code }) => {
-    // 409 is moby's `SetRemovalInProgress` race-protection (daemon/delete.go);
-    // fires when reaper + `deleteByTaskId` hit the same container.
+  it("swallows remove rejection with statusCode 404 ('no such container')", async () => {
     const { docker, killCalls } = fakeDocker({
       containers: [{ Id: "c-rm-race", Created: LONG_AGO, Labels: labels() }],
-      failRemove: new Map([["c-rm-race", code]]),
+      failRemove: new Map([["c-rm-race", 404]]),
     });
     const cogmoId = await insertContainer({
       dockerId: "c-rm-race",
@@ -324,6 +333,24 @@ describe("runReap — TTL pass", () => {
     expect(result.ttlReaped).toBe(1);
     expect(killCalls).toEqual(["c-rm-race"]);
     expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("reaped");
+  });
+
+  it("leaves a row whose removal is in progress (409) live for the next tick", async () => {
+    // 409 is moby's `SetRemovalInProgress` race-protection (daemon/delete.go);
+    // fires when reaper + `deleteByTaskId` hit the same container.
+    const { docker, killCalls } = fakeDocker({
+      containers: [{ Id: "c-rm-race", Created: LONG_AGO, Labels: labels() }],
+      failRemove: new Map([["c-rm-race", 409]]),
+    });
+    const cogmoId = await insertContainer({
+      dockerId: "c-rm-race",
+      ttlMs: -1000,
+      status: "running",
+    });
+    const result = await reap(docker);
+    expect(result.ttlReaped).toBe(0);
+    expect(killCalls).toEqual(["c-rm-race"]);
+    expect((await tx((trx) => store.getContainer(trx, cogmoId)))?.status).toBe("running");
   });
 
   it("does not reap containers with future TTL", async () => {
@@ -398,7 +425,7 @@ describe("runReap — TTL pass", () => {
 
 describe("runReap — orphan pass", () => {
   it("reaps a container labelled with a dead instance id", async () => {
-    const deadInstance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const deadInstance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, deadInstance.id));
     const { docker, killCalls, removeCalls } = fakeDocker({
       containers: [
@@ -460,7 +487,7 @@ describe("runReap — orphan pass", () => {
   });
 
   it("reaps a fresh container labelled with a dead instance at once", async () => {
-    const deadInstance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const deadInstance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, deadInstance.id));
     const { docker, killCalls } = fakeDocker({
       containers: [
@@ -479,7 +506,7 @@ describe("runReap — orphan pass", () => {
   it("leaves a fresh rowless container labelled with a prior instance whose row is still open", async () => {
     // A crash between the daemon's 201 and the insert leaves the instance row
     // open, which counts as live until boot reconcile closes it.
-    const crashed = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 98 }));
+    const crashed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 98 }));
     const { docker, killCalls } = fakeDocker({
       containers: [
         {
@@ -505,7 +532,7 @@ describe("runReap — orphan pass", () => {
   });
 
   it("marks the DB row reaped when an orphan with a stale-instance row is killed", async () => {
-    const deadInstance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const deadInstance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, deadInstance.id));
     const cogmoId = await insertContainer({
       dockerId: "c-stale-row",
@@ -969,7 +996,7 @@ describe("runReap — the next tick after a failure", () => {
   it("reaps at once a row and container whose instance reconcile closed after failing to remove it", async () => {
     // Reconcile closes the instance row even when its kill failed, so the
     // next tick sees the instance dead, whatever the container's age.
-    const prior = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 97 }));
+    const prior = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 97 }));
     const id = await insertContainer({
       dockerId: "c-reconcile-failed",
       ttlMs: 60_000,
@@ -1000,7 +1027,7 @@ describe("runReap — the next tick after a failure", () => {
   it("removes at once a fresh rowless child whose instance reconcile closed after failing to remove it", async () => {
     // Reconcile closes the prior instance however its removals went, so the
     // child's grace window, which covers only a live instance, does not apply.
-    const prior = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 95 }));
+    const prior = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 95 }));
     await tx((trx) => store.closeInstances(trx, [prior.id]));
     const { docker, killCalls } = fakeDocker({
       containers: [
@@ -1019,7 +1046,7 @@ describe("runReap — the next tick after a failure", () => {
   });
 
   it("makes one transition when two orphan passes remove one dead-instance object, each counting it", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 96 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 96 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const id = await insertContainer({
       dockerId: "c-twice",
@@ -1059,9 +1086,8 @@ describe("runReap — the next tick after a failure", () => {
 });
 
 describe("runReap — concurrent invocation", () => {
-  // Production guarantee: Inngest's singleton-by-name semantics on the
-  // cron function id `sandbox-reaper` (see reaper.ts:223) prevent two
-  // ticks from overlapping. The reaper itself takes no DB advisory lock
+  // Production guarantee: the `sandbox-reaper` Schedule's overlap policy
+  // prevents two ticks from overlapping. The reaper itself takes no DB advisory lock
   // — its concurrency safety relies on that scheduler property.
   //
   // These tests pin the *post-interleave* contract: if two `runReap`
@@ -1112,7 +1138,7 @@ describe("runReap — concurrent invocation", () => {
     // Sequential, not interleaved: the second call starts cleanly after
     // the first has committed its terminal `reaped` row. This is the
     // "next cron tick" scenario — the production-realistic flow given
-    // Inngest's singleton-by-name. Must be a complete no-op.
+    // the Schedule's overlap policy. Must be a complete no-op.
     const { docker, killCalls } = fakeDocker({
       containers: [{ Id: "c-seq", Created: LONG_AGO, Labels: labels() }],
     });
@@ -1230,7 +1256,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: removes a network labelled with a dead instance and moves its row to dead_instance", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 90 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 90 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const id = await insertNetwork({ dockerId: "net-dead", ttlMs: 60_000, instanceId: dead.id });
     const { docker, networkRemoveCalls } = fakeDocker({
@@ -1356,7 +1382,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("TTL pass: an expired volume of another instance is not this pass's", async () => {
-    const other = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 91 }));
+    const other = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 91 }));
     const id = await insertVolume({ dockerId: "vol-other", ttlMs: -1000, instanceId: other.id });
     const { docker, volumeRemoveCalls } = fakeDocker({
       volumes: [
@@ -1413,7 +1439,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: removes a volume of a dead instance at once and reaps its row", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 92 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 92 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const id = await insertVolume({ dockerId: "vol-dead", ttlMs: 60_000, instanceId: dead.id });
     const { docker, volumeRemoveCalls } = fakeDocker({
@@ -1453,7 +1479,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: leaves a dead instance's listed volume that the re-inspect finds replaced by an unmanaged one", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 93 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 93 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const { docker, volumeRemoveCalls } = fakeDocker({
       volumes: [
@@ -1477,7 +1503,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a network row lookup the store fails is logged, and later networks are still reaped", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 94 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 94 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const { docker, networkRemoveCalls } = fakeDocker({
@@ -1511,7 +1537,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a listed network no longer there by its id counts 0, is not removed, and its row moves to gone", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 99 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 99 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const id = await insertNetwork({
@@ -1538,7 +1564,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a failed network listing is logged, and the volumes are still reaped", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 95 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 95 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const { docker, volumeRemoveCalls } = fakeDocker({
@@ -1553,7 +1579,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("orphan pass: a failed volume listing is logged, and the networks are still reaped", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 96 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 96 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const deadLabels = { ...labels(), "cogmo.instance": dead.id };
     const { docker, networkRemoveCalls } = fakeDocker({
@@ -1587,7 +1613,7 @@ describe("runReap — network and volume transitions", () => {
   });
 
   it("TTL pass: a failed read of the instance's volume rows is logged, and the orphan pass still runs", async () => {
-    const dead = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 97 }));
+    const dead = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 97 }));
     await tx((trx) => store.closeInstance(trx, dead.id));
     const { docker, volumeRemoveCalls } = fakeDocker({
       volumes: [
@@ -1620,7 +1646,7 @@ describe("runReap — network and volume transitions", () => {
     const { docker, networkRemoveCalls, volumeRemoveCalls } = fakeDocker({ networks, volumes });
     const listNetworks = vi.mocked(docker.listNetworks);
     listNetworks.mockImplementation(async () => {
-      const booted = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 98 }));
+      const booted = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 98 }));
       const bootedLabels = { ...labels(), "cogmo.instance": booted.id };
       networks.push({ Id: "net-booted", Created: rfc3339Ago(1_000), Labels: bootedLabels });
       volumes.push({ Name: "vol-booted", CreatedAt: rfc3339Ago(1_000), Labels: bootedLabels });
@@ -1640,5 +1666,92 @@ describe("runReap — network and volume transitions", () => {
     const result = await reap(docker);
 
     expect(result.orphansReaped).toBe(0);
+  });
+});
+
+describe("runReap — egress sockets", () => {
+  afterEach(async () => {
+    await rm(join(socketDir, "egress"), { recursive: true, force: true });
+  });
+
+  it("removes a closed instance's directory and leaves a live one's and an unknown one's", async () => {
+    const closed = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
+    await tx((trx) => store.closeInstance(trx, closed.id));
+    const unknown = "019d0000-0000-7000-8000-00000000dead";
+    for (const id of [closed.id, instanceId, unknown]) {
+      await mkdir(egressInstanceDir(socketDir, id), { recursive: true });
+      await writeFile(join(egressInstanceDir(socketDir, id), "task"), "");
+    }
+
+    await reap(fakeDocker().docker);
+
+    expect((await listEgressSocketInstances(socketDir)).sort()).toEqual(
+      [instanceId, unknown].sort(),
+    );
+  });
+
+  // Root passes the mode that keeps the file from being removed.
+  it.skipIf(process.getuid?.() === 0)(
+    "goes on to the next instance when one's directory cannot be removed",
+    async () => {
+      const [stuck, removable] = await Promise.all(
+        [2, 3].map((pid) => tx((trx) => insertSandboxInstance(trx, { host: "h", pid }))),
+      ).then((rows) => rows.map(({ id }) => id).sort());
+      for (const id of [stuck, removable].map((id) => expectDefined(id, "an instance"))) {
+        await tx((trx) => store.closeInstance(trx, id));
+        await mkdir(egressInstanceDir(socketDir, id), { recursive: true });
+        await writeFile(join(egressInstanceDir(socketDir, id), "task"), "");
+      }
+      const kept = egressInstanceDir(socketDir, expectDefined(stuck, "an instance"));
+      await chmod(kept, 0o500);
+      try {
+        await reap(fakeDocker().docker);
+
+        expect(await listEgressSocketInstances(socketDir)).toEqual([stuck]);
+      } finally {
+        await chmod(kept, 0o700);
+      }
+    },
+  );
+
+  it("finishes the tick when the directory cannot be read", async () => {
+    await writeFile(join(socketDir, "egress"), "not a directory");
+
+    expect(await reap(fakeDocker().docker)).toMatchObject({ orphansReaped: 0 });
+  });
+});
+
+describe("sandbox-reaper", () => {
+  it("is a cron alone, every minute", () => {
+    expect(sandboxReaperFunction).toMatchObject({
+      id: "sandbox-reaper",
+      workflowType: "sandboxReaperWorkflow",
+      trigger: null,
+      lane: null,
+      cron: { schedule: "* * * * *", paused: false },
+    });
+  });
+
+  it("does nothing where no sandbox daemon is configured", async () => {
+    expect(await createSandboxReaperActivities(null).reapSandbox()).toEqual({ kind: "no_sandbox" });
+  });
+
+  it("runs one reap as its activity", async () => {
+    const { docker, killCalls } = fakeDocker({
+      containers: [{ Id: "c1", Created: LONG_AGO, Labels: labels() }],
+    });
+    await insertContainer({ dockerId: "c1", ttlMs: -1000, status: "running" });
+    const { reapSandbox } = createSandboxReaperActivities({
+      docker,
+      store,
+      runInTx: tx,
+      instanceId,
+      volumeNameLock: new InMemoryVolumeNameLock(),
+      socketDir,
+      now: NOW,
+    });
+
+    expect(await reapSandbox()).toMatchObject({ kind: "reaped", ttlReaped: 1 });
+    expect(killCalls).toEqual(["c1"]);
   });
 });

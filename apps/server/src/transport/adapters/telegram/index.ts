@@ -1,13 +1,15 @@
-import { Bot } from "grammy";
+import { Bot, type Context } from "grammy";
 import { z } from "zod";
+import { loadCodingProgressSnapshot } from "../../../agent/coding/progress-snapshot.js";
 import { logger, maskInLogs } from "../../../logger.js";
+import { loggableError } from "../../../util/loggable-error.js";
 import type { AdapterDeps, AdapterModule, AdapterSetupResult } from "../../adapter-module.js";
 import { TelegramAdapter } from "./adapter.js";
 import { registerCallbackQueries } from "./callback-routes.js";
+import { createCodingProgressFollower } from "./coding-progress-follower.js";
 import { publishCommandMenu, registerCommands } from "./command-routes.js";
 import { commandComposer } from "./forwarded.js";
 import { createInboundDispatch } from "./inbound-dispatch.js";
-import { telegramFunctions } from "./inngest-functions.js";
 import { registerMessageHandlers } from "./message-handlers.js";
 import { privateChatGate } from "./private-chat-gate.js";
 import { ProfileDialogs } from "./profile-dialog.js";
@@ -27,6 +29,12 @@ const TelegramCredentialsSchema = z.object({
   apiRoot: z.string().optional(),
 });
 
+/** An update's id and kind, the field Telegram names its content by. The content stays out of the log. */
+function updateFields(update: Context["update"]): { updateId: number; updateKind?: string } {
+  const kind = Object.keys(update).find((key) => key !== "update_id");
+  return { updateId: update.update_id, ...(kind !== undefined && { updateKind: kind }) };
+}
+
 export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   const { credentials, transport, attachments, boundary } = deps;
   const parsed = TelegramCredentialsSchema.safeParse(credentials);
@@ -39,7 +47,25 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   // An empty apiRoot means Telegram's own server, for the bot and its file downloads alike.
   const apiRoot = parsed.data.apiRoot || TELEGRAM_API_ROOT;
   const bot = new Bot(token, { client: { apiRoot } });
-  const adapter = new TelegramAdapter(bot, attachments);
+  const coding = deps.codingProgress;
+  const codingProgress = coding
+    ? createCodingProgressFollower(
+        {
+          registry: coding.streamingRegistry,
+          snapshot: (taskId) =>
+            loadCodingProgressSnapshot(
+              { runInTx: coding.runInTx, store: coding.codingStore },
+              taskId,
+            ),
+        },
+        {
+          sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
+          editMessageText: (chatId, messageId, text, opts) =>
+            bot.api.editMessageText(chatId, messageId, text, opts),
+        },
+      )
+    : null;
+  const adapter = new TelegramAdapter(bot, attachments, codingProgress);
   const profileDialogs = new ProfileDialogs();
   const repoDialogs = new RepoDialogs();
   // Ahead of every handler, so nothing runs outside a private chat or for a
@@ -59,14 +85,17 @@ export async function setup(deps: AdapterDeps): Promise<AdapterSetupResult> {
   });
 
   bot.catch((err) => {
-    logger.error({ err: err.error, ctx: err.ctx?.update }, "telegram bot error");
+    logger.error(
+      { err: loggableError(err.error), ...updateFields(err.ctx.update) },
+      "telegram bot error",
+    );
   });
 
   await publishCommandMenu(bot.api);
 
   adapter.startPolling();
 
-  return { adapter, functions: telegramFunctions(deps, bot) };
+  return { adapter };
 }
 
 export const telegramModule = {

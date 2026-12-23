@@ -3,22 +3,24 @@ import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
-import { inboundArrived } from "../inngest/events.js";
 import { logger } from "../logger.js";
-import type { SkillStore } from "../skills/store/index.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import { expectDefined } from "../test/assertions.js";
 import {
   fakeRunInTx,
   mockAdapter,
   mockAgentStore,
   mockAttachmentStore,
-  mockInngest,
   mockSecretsStore,
   mockStreamingAdapter,
   mockTransportStore,
 } from "../test/factories.js";
 import type { AdapterModule, AdapterSetupResult } from "./adapter-module.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
+import { DirectAppendQueue } from "./direct/append-queue.js";
+import { DirectReplySignal } from "./direct/reply-signal.js";
 import { type RegistryDeps, resolveCredentialSecrets, startChannels } from "./registry.js";
 import type { ChannelRow } from "./store/index.js";
 import { createTransport, type Transport } from "./transport.js";
@@ -57,9 +59,12 @@ function registryDeps(
       getAllChannels: vi.fn().mockResolvedValue(channels),
     }),
     agentStore: mockAgentStore(),
-    inngest: mockInngest(),
-    inboundArrived,
+    publisher: mock<EventPublisher>(),
+    owedEvents: mock<OwedEventStore>(),
+    owedRelay: mock<OwedEventRelay>(),
     attachments: mockAttachmentStore(),
+    directReplySignal: new DirectReplySignal(),
+    directAppendQueue: new DirectAppendQueue(),
     idleTimeoutMs: 60_000,
     boundary: { promptTimeoutMs: 60_000, minUserTurns: 1 },
     secretsStore: mockSecretsStore(),
@@ -82,14 +87,14 @@ describe("startChannels", () => {
   it("returns empty results when there are no channel rows", async () => {
     const result = await startChannels(registryDeps([]));
 
-    expect(result).toEqual({ functions: [], adapters: [], unsupported: [], adapterMap: new Map() });
+    expect(result).toEqual({ adapters: [], unsupported: [], adapterMap: new Map() });
     expect(createTransport).not.toHaveBeenCalled();
   });
 
   it("sets up one adapter per row, in row order, and collects what each returns", async () => {
-    const alphaOne: AdapterSetupResult = { adapter: mockAdapter(), functions: ["a1", "a2"] };
-    const alphaTwo: AdapterSetupResult = { adapter: mockAdapter(), functions: [] };
-    const betaOne: AdapterSetupResult = { adapter: mockStreamingAdapter(), functions: ["b1"] };
+    const alphaOne: AdapterSetupResult = { adapter: mockAdapter() };
+    const alphaTwo: AdapterSetupResult = { adapter: mockAdapter() };
+    const betaOne: AdapterSetupResult = { adapter: mockStreamingAdapter() };
     modules.alpha.setup.mockResolvedValueOnce(alphaOne).mockResolvedValueOnce(alphaTwo);
     modules.beta.setup.mockResolvedValueOnce(betaOne);
 
@@ -112,7 +117,6 @@ describe("startChannels", () => {
       "ch-2",
       "ch-3",
     ]);
-    expect(result.functions).toEqual(["a1", "a2", "b1"]);
     expect(result.adapters).toEqual([
       { channelType: "alpha", channelId: "ch-1", adapter: alphaOne.adapter },
       { channelType: "beta", channelId: "ch-2", adapter: betaOne.adapter },
@@ -132,7 +136,7 @@ describe("startChannels", () => {
   });
 
   it("hands each adapter a Transport built for its own channel", async () => {
-    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
 
     await startChannels(registryDeps([channel("ch-1", "alpha", {}), channel("ch-2", "alpha", {})]));
 
@@ -151,7 +155,7 @@ describe("startChannels", () => {
   it("reports a row whose type this build has no adapter for, and still starts the rest", async () => {
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
     try {
-      const started: AdapterSetupResult = { adapter: mockAdapter(), functions: ["a1"] };
+      const started: AdapterSetupResult = { adapter: mockAdapter() };
       modules.alpha.setup.mockResolvedValue(started);
 
       const result = await startChannels(
@@ -163,7 +167,6 @@ describe("startChannels", () => {
         { channelType: "alpha", channelId: "ch-1", adapter: started.adapter },
       ]);
       expect([...result.adapterMap.keys()]).toEqual(["ch-1"]);
-      expect(result.functions).toEqual(["a1"]);
       expect(createTransport).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(
         { type: "discord", channelId: "dc-1" },
@@ -175,7 +178,7 @@ describe("startChannels", () => {
   });
 
   it("resolves secret references in the credentials before the adapter sees them", async () => {
-    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
     const secretsStore = mockSecretsStore({
       getSecret: vi.fn().mockResolvedValue("plain-token"),
     });
@@ -195,7 +198,7 @@ describe("startChannels", () => {
   });
 
   it("rejects on a missing secret without setting up that channel or any after it", async () => {
-    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
 
     await expect(
       startChannels(
@@ -212,7 +215,7 @@ describe("startChannels", () => {
   });
 
   it("rejects when an adapter's setup fails, without setting up the channels after it", async () => {
-    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
     modules.beta.setup.mockRejectedValue(new Error("bad token"));
 
     await expect(
@@ -228,8 +231,8 @@ describe("startChannels", () => {
     expect(modules.alpha.setup).toHaveBeenCalledTimes(1);
   });
 
-  it("always wires the pipeline gate and leaves optional wiring out when its deps are absent", async () => {
-    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+  it("leaves optional wiring out when its deps are absent", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
     const deps = registryDeps([channel("ch-1", "alpha", {})], {
       codingStore: mock<CodingStore>(),
     });
@@ -237,24 +240,18 @@ describe("startChannels", () => {
     await startChannels(deps);
 
     const adapterDeps = setupDeps(modules.alpha.setup, 0);
-    expect(adapterDeps.pipelineGate).toEqual({
-      runInTx: deps.runInTx,
-      transportStore: deps.transportStore,
-    });
     expect(adapterDeps).not.toHaveProperty("codingProgress");
-    expect(adapterDeps).not.toHaveProperty("skillsDeploy");
     expect(adapterDeps).not.toHaveProperty("webStream");
   });
 
-  it("passes coding progress, skills deploy and the web stream when their deps are present", async () => {
-    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter(), functions: [] });
+  it("passes coding progress and the web stream when their deps are present", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
     const codingStore = mock<CodingStore>();
     const streamingRegistry = mock<Pick<CodingStreamingRegistry, "subscribe">>();
     const webStream = mock<WebStreamRegistry>();
     const deps = registryDeps([channel("ch-1", "alpha", {})], {
       codingStore,
       codingStreamingRegistry: streamingRegistry,
-      skillStore: mock<SkillStore>(),
       webStream,
     });
 
@@ -264,12 +261,7 @@ describe("startChannels", () => {
     expect(adapterDeps.codingProgress).toEqual({
       runInTx: deps.runInTx,
       codingStore,
-      transportStore: deps.transportStore,
       streamingRegistry,
-    });
-    expect(adapterDeps.skillsDeploy).toEqual({
-      runInTx: deps.runInTx,
-      transportStore: deps.transportStore,
     });
     expect(adapterDeps.webStream).toBe(webStream);
   });

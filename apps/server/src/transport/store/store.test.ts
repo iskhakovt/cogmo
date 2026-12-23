@@ -7,6 +7,7 @@ import {
 } from "../../agent/conversation/inbound-content.js";
 import { DrizzleAgentStore } from "../../agent/store/index.js";
 import type { Database, Transactor } from "../../db/index.js";
+import { seedConversation as seedStampedConversation } from "../../test/agent-store-fixtures.js";
 import { expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import type { NormalizedImageResult } from "../attachment-original.js";
@@ -14,8 +15,12 @@ import { DrizzleTransportStore } from "./index.js";
 import {
   type AttachmentRejection,
   attachmentOriginals,
+  boundaryPending,
   channelSessions,
+  channels,
   inboundMessages as inboundMessagesTable,
+  replyDeliveries,
+  userIdentities,
 } from "./schema.js";
 
 let db: Database;
@@ -414,9 +419,45 @@ describe("DrizzleTransportStore", () => {
         }),
       );
 
-      const unbatched = await tx((trx) => store.getUnbatchedInbound(trx, conversationId, null));
-      expect(unbatched).toHaveLength(1);
-      expect(unbatched[0]).toEqual({ id, content: "Hello", source: "user" });
+      const rows = await db
+        .select({
+          id: inboundMessagesTable.id,
+          content: inboundMessagesTable.content,
+          source: inboundMessagesTable.source,
+        })
+        .from(inboundMessagesTable)
+        .where(eq(inboundMessagesTable.conversationId, conversationId));
+      expect(rows).toEqual([{ id, content: "Hello", source: "user" }]);
+    });
+
+    it("writes a stage's prompt once per key, and keeps its first content", async () => {
+      const { conversationId } = await seedConversation();
+      const insert = (content: string) =>
+        tx((trx) =>
+          store.insertKeyedPipelineInbound(trx, {
+            conversationId,
+            content,
+            platformTs: new Date("2026-01-01T12:00:00Z"),
+            idempotencyKey: "pipeline:run-1:draft:0",
+          }),
+        );
+
+      const first = await insert("the prompt");
+      const again = await insert("another prompt");
+
+      expect([first.inserted, again.inserted]).toEqual([true, false]);
+      expect(again.id).toBe(first.id);
+      const rows = await db
+        .select({
+          id: inboundMessagesTable.id,
+          content: inboundMessagesTable.content,
+          source: inboundMessagesTable.source,
+          batchStatus: inboundMessagesTable.batchStatus,
+        })
+        .from(inboundMessagesTable);
+      expect(rows).toEqual([
+        { id: first.id, content: "the prompt", source: "pipeline", batchStatus: "exempt" },
+      ]);
     });
 
     it("rejects a malformed block at the content column", async () => {
@@ -439,43 +480,6 @@ describe("DrizzleTransportStore", () => {
           }),
         ),
       ).rejects.toThrow(ZodError);
-    });
-
-    it("getUnbatchedInbound respects afterId cursor", async () => {
-      const channelId = await seedChannel();
-      const { conversationId } = await seedConversation();
-      const sessionId = await seedSession(channelId, conversationId);
-      const now = new Date();
-
-      const { id: first } = await tx((trx) =>
-        store.persistInbound(trx, {
-          channelSessionId: sessionId,
-          conversationId,
-          content: "first",
-          platformTs: now,
-          source: "user",
-        }),
-      );
-      // UUIDv7 is time-ordered per millisecond — ensure distinct timestamps
-      await new Promise((r) => setTimeout(r, 2));
-      await tx((trx) =>
-        store.persistInbound(trx, {
-          channelSessionId: sessionId,
-          conversationId,
-          content: "second",
-          platformTs: now,
-          source: "user",
-        }),
-      );
-
-      const after = await tx((trx) => store.getUnbatchedInbound(trx, conversationId, first));
-      expect(after).toHaveLength(1);
-      expect(after[0]?.content).toBe("second");
-    });
-
-    it("returns empty for no inbound messages", async () => {
-      const { conversationId } = await seedConversation();
-      expect(await tx((trx) => store.getUnbatchedInbound(trx, conversationId, null))).toEqual([]);
     });
 
     it("persists a scheduled inbound and finds it by idempotencyKey", async () => {
@@ -530,6 +534,7 @@ describe("DrizzleTransportStore", () => {
         tx(async (trx) => {
           await trx.insert(inboundMessagesTable).values({
             source: "scheduled",
+            batchStatus: "pending",
             conversationId,
             content: "ping",
             platformTs: new Date(),
@@ -558,9 +563,7 @@ describe("DrizzleTransportStore", () => {
       });
     });
 
-    it("leaves pipeline-stage inbounds out of the chat turn's unbatched read", async () => {
-      // A stage prompt is consumed by the stage runner, never by
-      // handle-message — batching it would replay the stage as chat input.
+    it("writes a chat inbound pending with no turn, and a pipeline-stage inbound exempt", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();
       const sessionId = await seedSession(channelId, conversationId, "addr-1");
@@ -573,6 +576,64 @@ describe("DrizzleTransportStore", () => {
           platformTs: new Date(),
         }),
       );
+      const fire = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "scheduled",
+          idempotencyKey: "task-1:2026-09-12T09:00:00.000Z",
+          conversationId,
+          content: "briefing",
+          platformTs: new Date(),
+        }),
+      );
+      const stage = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "pipeline",
+          idempotencyKey: "pipeline:run-1:draft:0",
+          conversationId,
+          content: "stage prompt",
+          platformTs: new Date(),
+        }),
+      );
+
+      const rows = await db
+        .select({
+          id: inboundMessagesTable.id,
+          batchStatus: inboundMessagesTable.batchStatus,
+          turnId: inboundMessagesTable.turnId,
+        })
+        .from(inboundMessagesTable)
+        .where(eq(inboundMessagesTable.conversationId, conversationId))
+        .orderBy(inboundMessagesTable.id);
+      expect(rows).toEqual([
+        { id: user.id, batchStatus: "pending", turnId: null },
+        { id: fire.id, batchStatus: "pending", turnId: null },
+        { id: stage.id, batchStatus: "exempt", turnId: null },
+      ]);
+    });
+
+    it("getNewestInboundId returns the conversation's newest chat inbound", async () => {
+      const channelId = await seedChannel();
+      const { conversationId } = await seedConversation();
+      const { conversationId: otherConversationId } = await seedConversation();
+      const sessionId = await seedSession(channelId, conversationId, "addr-1");
+      expect(await tx((trx) => store.getNewestInboundId(trx, conversationId))).toBeNull();
+
+      const persistUser = (conversation: string, content: string) =>
+        tx((trx) =>
+          store.persistInbound(trx, {
+            source: "user",
+            channelSessionId: sessionId,
+            conversationId: conversation,
+            content,
+            platformTs: new Date(),
+          }),
+        );
+      await persistUser(conversationId, "first");
+      // UUIDv7 is time-ordered per millisecond — ensure distinct timestamps
+      await new Promise((r) => setTimeout(r, 2));
+      const newest = await persistUser(conversationId, "second");
+      await new Promise((r) => setTimeout(r, 2));
+      await persistUser(otherConversationId, "elsewhere");
       await tx((trx) =>
         store.persistInbound(trx, {
           source: "pipeline",
@@ -583,8 +644,7 @@ describe("DrizzleTransportStore", () => {
         }),
       );
 
-      const unbatched = await tx((trx) => store.getUnbatchedInbound(trx, conversationId, null));
-      expect(unbatched.map((r) => r.id)).toEqual([user.id]);
+      expect(await tx((trx) => store.getNewestInboundId(trx, conversationId))).toBe(newest.id);
     });
 
     it("rejects a pipeline inbound without a key at the DB constraint", async () => {
@@ -593,6 +653,7 @@ describe("DrizzleTransportStore", () => {
         tx(async (trx) => {
           await trx.insert(inboundMessagesTable).values({
             source: "pipeline",
+            batchStatus: "exempt",
             conversationId,
             content: "stage prompt",
             platformTs: new Date(),
@@ -603,7 +664,7 @@ describe("DrizzleTransportStore", () => {
   });
 
   describe("getSourceSessions", () => {
-    it("returns sessions that sent inbound messages in the range", async () => {
+    it("returns the sessions that sent the named inbound rows", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();
       const sessionId = await seedSession(channelId, conversationId, "addr-1");
@@ -619,11 +680,7 @@ describe("DrizzleTransportStore", () => {
       );
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: inboundId,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [inboundId] }),
       );
       expect(result).toHaveLength(1);
       expect(result[0]?.id).toBe(sessionId);
@@ -656,11 +713,7 @@ describe("DrizzleTransportStore", () => {
       );
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: inboundId,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [inboundId] }),
       );
       expect(result).toHaveLength(0);
     });
@@ -683,16 +736,12 @@ describe("DrizzleTransportStore", () => {
       await tx((trx) => store.closeSession(trx, sessionId));
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: inboundId,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [inboundId] }),
       );
       expect(result).toHaveLength(0);
     });
 
-    it("respects prevCursor lower bound", async () => {
+    it("reads only the named rows, whatever their order", async () => {
       const channelId = await seedChannel();
       const { conversationId } = await seedConversation();
       const s1 = await seedSession(channelId, conversationId, "addr-1");
@@ -718,14 +767,11 @@ describe("DrizzleTransportStore", () => {
         }),
       );
 
-      // With prevCursor = firstInbound, only s2's message is in range
+      // Only the named rows' sessions: s2's message, not s1's below it.
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: firstInbound,
-          maxInboundId: secondInbound,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [secondInbound] }),
       );
+      expect(firstInbound < secondInbound).toBe(true);
       expect(result).toHaveLength(1);
       expect(result[0]?.platformAddress).toBe("addr-2");
     });
@@ -756,11 +802,7 @@ describe("DrizzleTransportStore", () => {
       );
 
       const result = await tx((trx) =>
-        store.getSourceSessions(trx, {
-          conversationId,
-          prevCursor: null,
-          maxInboundId: lastInbound,
-        }),
+        store.getSourceSessions(trx, { conversationId, inboundIds: [lastInbound] }),
       );
       expect(result).toHaveLength(1);
     });
@@ -1061,6 +1103,64 @@ describe("DrizzleTransportStore", () => {
       expect(
         await tx((trx) => store.getChatDefaultProfile(trx, channelId, "addr-2")),
       ).toBeUndefined();
+    });
+
+    it("removeChannel takes a channel's sessions, owed deliveries, holds and pending inbounds, and leaves the conversation", async () => {
+      const channelId = await seedChannel("telegram");
+      const { conversationId, userId, stamp } = await seedStampedConversation(tx);
+      const sessionId = await seedSession(channelId, conversationId);
+      await tx((trx) =>
+        store.createIdentity(trx, { userId, channelId, platformHandle: "handle-1" }),
+      );
+      const { id: inboundId } = await tx((trx) =>
+        store.persistInbound(trx, {
+          channelSessionId: sessionId,
+          conversationId,
+          content: "waiting",
+          platformTs: new Date(),
+          source: "user",
+        }),
+      );
+      const { id: replyMessageId } = await tx((trx) =>
+        agentStore.insertMessage(trx, {
+          conversationId,
+          role: "assistant",
+          content: "reply",
+          lastInboundMessageId: inboundId,
+          firstInboundMessageId: null,
+          ...stamp,
+        }),
+      );
+      await db.insert(replyDeliveries).values({
+        replyMessageId,
+        ownerWorkflowId: "handle-message:wake-1",
+        sessionId,
+        part: "text",
+        status: "owed",
+      });
+      await db.insert(boundaryPending).values({
+        channelId,
+        platformAddress: "addr-2",
+        platformUserHandle: "handle-1",
+        priorConversationId: conversationId,
+        promptMessageId: "2",
+        bufferedInbounds: [],
+        expiresAt: new Date(),
+      });
+
+      await tx((trx) => store.removeChannel(trx, channelId));
+
+      for (const table of [
+        channels,
+        channelSessions,
+        userIdentities,
+        inboundMessagesTable,
+        replyDeliveries,
+        boundaryPending,
+      ]) {
+        expect(await db.select().from(table)).toEqual([]);
+      }
+      expect(await tx((trx) => agentStore.getConversation(trx, conversationId))).toBeDefined();
     });
 
     it("agentStore.deleteProfile succeeds when a chat default references the profile", async () => {
@@ -1643,10 +1743,35 @@ describe("DrizzleTransportStore", () => {
       );
 
       const cutoff = new Date("2026-05-19T12:00:00Z");
-      const expired = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff));
+      const expired = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff, 10));
       expect(expired).toHaveLength(1);
       expect(expired[0]?.id).toBe(expiredId);
       expect(expired[0]?.platformAddress).toBe("chat-old");
+    });
+
+    it("listExpiredBoundaryPending returns at most `limit` rows, oldest expiry first", async () => {
+      const channelId = await seedChannel();
+      const { conversationId } = await seedConversation();
+      const create = (platformAddress: string, expiresAt: Date) =>
+        tx((trx) =>
+          store.createBoundaryPending(trx, {
+            channelId,
+            platformAddress,
+            platformUserHandle: "u-1",
+            priorConversationId: conversationId,
+            promptMessageId: "tg:1",
+            bufferedInbounds: [{ content: "x", platformTs: "2026-05-19T10:00:00.000Z" }],
+            expiresAt,
+          }),
+        );
+      await create("chat-c", new Date("2026-05-19T11:30:00Z"));
+      const oldest = await create("chat-a", new Date("2026-05-19T11:00:00Z"));
+      const middle = await create("chat-b", new Date("2026-05-19T11:15:00Z"));
+
+      const cutoff = new Date("2026-05-19T12:00:00Z");
+      const batch = await tx((trx) => store.listExpiredBoundaryPending(trx, cutoff, 2));
+
+      expect(batch.map((row) => row.id)).toEqual([oldest.id, middle.id]);
     });
 
     it("appendBoundaryBuffer is a no-op for a missing id", async () => {

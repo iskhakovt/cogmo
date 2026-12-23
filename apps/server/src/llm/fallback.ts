@@ -34,9 +34,11 @@
  */
 
 import { logger } from "../logger.js";
+import { loggableError } from "../util/loggable-error.js";
 import { type AttachmentLimits, strictestLimits } from "./attachment-limits.js";
 import { ProviderProtocolError } from "./errors.js";
 import type { LlmProvider } from "./provider.js";
+import { providerErrorCode } from "./provider-error-code.js";
 import type {
   ChatOptions,
   ChatParams,
@@ -159,7 +161,7 @@ export class FallbackLlmProvider implements LlmProvider {
   }
 
   async chat(params: ChatParams, options?: ChatOptions): Promise<LlmResponse> {
-    return this.#runWithFallback("chat", options?.signal, (p) => p.chat(params, options));
+    return this.#runWithFallback("chat", options, (p) => p.chat(params, options));
   }
 
   async countTokens(params: CountTokensParams): Promise<number> {
@@ -182,6 +184,7 @@ export class FallbackLlmProvider implements LlmProvider {
   async *chatStream(params: ChatParams, options?: ChatOptions): AsyncGenerator<ChatStreamFrame> {
     const attempts: FallbackAttempt[] = [];
     for (const [index, provider] of this.#providers.entries()) {
+      if (options?.beforeRequest !== undefined) await options.beforeRequest();
       let forwarded = false;
       try {
         for await (const frame of provider.chatStream(params, options)) {
@@ -200,15 +203,16 @@ export class FallbackLlmProvider implements LlmProvider {
 
   async #runWithFallback<T>(
     op: string,
-    signal: AbortSignal | undefined,
+    options: ChatOptions | undefined,
     run: (p: LlmProvider) => Promise<T>,
   ): Promise<T> {
     const attempts: FallbackAttempt[] = [];
     for (const [index, provider] of this.#providers.entries()) {
+      if (options?.beforeRequest !== undefined) await options.beforeRequest();
       try {
         return await run(provider);
       } catch (err) {
-        if (signal?.aborted) throw err;
+        if (options?.signal?.aborted) throw err;
         this.#fallBackOrThrow(op, index, err, attempts);
       }
     }
@@ -231,7 +235,11 @@ export class FallbackLlmProvider implements LlmProvider {
       logger.error(
         {
           op,
-          attempts: attempts.map((a) => ({ provider: a.provider, err: describeError(a.error) })),
+          attempts: attempts.map((a) => ({
+            provider: a.provider,
+            err: loggableError(a.error),
+            providerCode: providerErrorCode(a.error),
+          })),
         },
         "all llm providers failed",
       );
@@ -242,8 +250,8 @@ export class FallbackLlmProvider implements LlmProvider {
         op,
         fromProvider: provider.name,
         toProvider: next.name,
-        errClass: err instanceof Error ? err.name : typeof err,
-        errMessage: err instanceof Error ? err.message : String(err),
+        err: loggableError(err),
+        providerCode: providerErrorCode(err),
       },
       "llm provider failed, falling back",
     );

@@ -1,4 +1,4 @@
-import { finished, PassThrough, Writable } from "node:stream";
+import { PassThrough, type Writable } from "node:stream";
 import { ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { logger } from "../logger.js";
@@ -18,7 +18,7 @@ import {
 
 const log = logger.child({ component: "sandbox.exec" });
 
-/** How long a teardown, or a start `dispose()` waits out, may take before the run gives up on it. */
+/** How long a teardown may take before the run gives up on it. */
 export const TEARDOWN_TIMEOUT_MS = 10_000;
 
 /** Where a backend delivers what its transport carries. */
@@ -29,7 +29,7 @@ export interface ExecSink {
   failed(error: unknown): void;
 }
 
-/** A started command: its stdin, on a backend that streams one. */
+/** A started command, with its stdin when `ExecOptions.attachStdin` asked for one. */
 export interface ExecStarted {
   stdin?: Writable;
 }
@@ -40,22 +40,15 @@ export interface ExecStarted {
  * single-use and may keep state between the calls.
  */
 export interface ExecBackend {
-  /**
-   * Whether the backend needs the caller's whole stdin before it can start
-   * the command. The run then exposes a buffering `stdin` and starts once
-   * it ends.
-   */
-  readonly buffersStdin: boolean;
   /** Bound onto the run's log lines. */
   readonly logFields: Record<string, unknown>;
   /**
    * Start the command, delivering its output, and then the end or failure
    * of its output stream, to `sink`. Resolves once the command runs, with
-   * its stdin if the backend streams one. `stdin` is the buffered payload
-   * when `buffersStdin`. `signal` aborts once the run has settled: a start
-   * still in flight stops before its next remote step.
+   * its stdin if it has one. `signal` aborts once the run has settled: a
+   * start still in flight stops before its next remote step.
    */
-  start(sink: ExecSink, stdin: Buffer | undefined, signal: AbortSignal): Promise<ExecStarted>;
+  start(sink: ExecSink, signal: AbortSignal): Promise<ExecStarted>;
   /**
    * Once the output has ended: the exit code, or why there is none.
    * `signal` aborts once the run has settled without it (a deadline or
@@ -72,10 +65,9 @@ export interface ExecBackend {
 
 /**
  * Run one exec through its lifecycle (`exec-state.ts`) on `backend`.
- * Resolves with the handle once the command runs, or at once for a backend
- * that buffers stdin, whose start follows the caller's `stdin.end()`. A run
- * that settles before its handle is out rejects with what `wait()` would
- * throw.
+ * Resolves with the handle once the command has started, with its stdin when
+ * `attachStdin` asked for one. A run that settles before its handle is out
+ * rejects with what `wait()` would throw.
  */
 export function runExec(backend: ExecBackend, opts: ExecOptions): Promise<ExecStreamingHandle> {
   return new ExecRun(backend, opts).open();
@@ -90,17 +82,14 @@ class ExecRun {
   #log: typeof log;
   #stdout = new PassThrough();
   #stderr = new PassThrough();
-  /** The buffering stdin of a backend that `buffersStdin`, or the backend's own once started. */
+  /** The started command's, when it has one. */
   #stdin: Writable | undefined;
-  #stdinChunks: Buffer[] = [];
   #exited = Promise.withResolvers<ExecOutcome>();
   #launched = Promise.withResolvers<Result<void, ExecFailure>>();
   /** Aborted on settlement: stops a start or fetch in flight and drops the `signal` listener. */
   #settled = new AbortController();
   #totalTimer: NodeJS.Timeout | undefined;
   #idleTimer: NodeJS.Timeout | undefined;
-  /** Settles once the start in flight has and its outcome has been fed to the machine. */
-  #starting: Promise<void> = Promise.resolve();
   /** Every teardown so far. */
   #teardowns: Promise<void> = Promise.resolve();
   #queue: ExecEvent[] = [];
@@ -110,10 +99,7 @@ class ExecRun {
     this.#backend = backend;
     this.#opts = opts;
     this.#log = log.child(backend.logFields);
-    this.#begin = begin({
-      buffersStdin: backend.buffersStdin,
-      aborted: opts.signal?.aborted === true,
-    });
+    this.#begin = begin({ aborted: opts.signal?.aborted === true });
     this.#state = this.#begin.state;
     // A failed exec fails both streams; the failure is reported by `exited`
     // too, so an unread stream must not crash the process.
@@ -122,7 +108,6 @@ class ExecRun {
   }
 
   async open(): Promise<ExecStreamingHandle> {
-    if (this.#backend.buffersStdin) this.#stdin = this.#bufferStdin();
     const totalMs = this.#opts.timeoutMs;
     if (totalMs !== undefined) {
       this.#totalTimer = setTimeout(
@@ -135,10 +120,8 @@ class ExecRun {
       once: true,
       signal: this.#settled.signal,
     });
-    if (!this.#backend.buffersStdin) {
-      const launched = await this.#launched.promise;
-      if (launched.isErr()) throw execFailureError(launched.error);
-    }
+    const launched = await this.#launched.promise;
+    if (launched.isErr()) throw execFailureError(launched.error);
     return this.#handle();
   }
 
@@ -158,32 +141,15 @@ class ExecRun {
   }
 
   /**
-   * Once everything a dispose can have set off is done: a start in flight
-   * has settled (or `TEARDOWN_TIMEOUT_MS` passed waiting for it), and every
-   * teardown so far, retries included, has finished or given up. A dispose
-   * raised while effects run is only queued; `#teardowns` is read after the
-   * first `await`, once the queue has drained.
+   * Once every teardown so far, retries included, has finished or given up.
+   * A dispose raised while effects run is only queued; `#teardowns` is read
+   * again after each `await`, once the queue has drained.
    */
   async #quiesced(): Promise<void> {
-    await settledWithin(this.#starting, TEARDOWN_TIMEOUT_MS);
     for (let seen = this.#teardowns; ; seen = this.#teardowns) {
       await seen;
       if (seen === this.#teardowns) return;
     }
-  }
-
-  /** Stdin a backend needs whole before it starts: kept in memory until the caller ends it. */
-  #bufferStdin(): Writable {
-    const stdin = new Writable({
-      write: (chunk: Buffer, _encoding, callback) => {
-        this.#stdinChunks.push(chunk);
-        callback();
-      },
-    });
-    finished(stdin, (e) => {
-      this.#observe(e ? { type: "stdin_failed", error: toError(e) } : { type: "stdin_ended" });
-    });
-    return stdin;
   }
 
   /**
@@ -227,12 +193,10 @@ class ExecRun {
       .with({ type: "end_streams" }, () => {
         this.#stdout.end();
         this.#stderr.end();
-        this.#closeBufferedStdin();
       })
       .with({ type: "fail_streams" }, ({ error }) => {
         this.#stdout.destroy(error);
         this.#stderr.destroy(error);
-        this.#closeBufferedStdin();
       })
       .with({ type: "settle" }, ({ outcome }) => {
         clearTimeout(this.#totalTimer);
@@ -249,16 +213,14 @@ class ExecRun {
   }
 
   #start(): void {
-    const stdin = this.#backend.buffersStdin ? Buffer.concat(this.#stdinChunks) : undefined;
-    this.#stdinChunks = [];
     const sink: ExecSink = {
       output: (stream, chunk) => this.#observe({ type: "output", stream, chunk }),
       ended: () => this.#observe({ type: "stream_ended" }),
       failed: (e) => this.#observe({ type: "stream_failed", error: toError(e) }),
     };
-    this.#starting = this.#backend.start(sink, stdin, this.#settled.signal).then(
+    this.#backend.start(sink, this.#settled.signal).then(
       (started) => {
-        if (started.stdin !== undefined) this.#stdin ??= started.stdin;
+        this.#stdin = started.stdin;
         this.#observe({ type: "started" });
       },
       (e: unknown) => this.#observe({ type: "start_failed", error: toError(e) }),
@@ -288,13 +250,6 @@ class ExecRun {
     );
   }
 
-  /** A buffering stdin the run settled before: writes to it fail from now on. */
-  #closeBufferedStdin(): void {
-    if (this.#backend.buffersStdin && this.#stdin && !this.#stdin.writableFinished) {
-      this.#stdin.destroy();
-    }
-  }
-
   /** One best-effort teardown, abandoned after `TEARDOWN_TIMEOUT_MS`. Never rejects. */
   async #teardown(): Promise<void> {
     const deadline = new AbortController();
@@ -314,22 +269,6 @@ class ExecRun {
       clearTimeout(timer);
     }
   }
-}
-
-/** Resolves once `promise` settles or `ms` passes, whichever is first. Never rejects. */
-function settledWithin(promise: Promise<unknown>, ms: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms).unref();
-    promise
-      .then(
-        () => undefined,
-        () => undefined,
-      )
-      .finally(() => {
-        clearTimeout(timer);
-        resolve();
-      });
-  });
 }
 
 function toError(e: unknown): Error {

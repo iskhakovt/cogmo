@@ -14,10 +14,10 @@
  * An ended job's state is its outcome: the connector's `completed`, `failed`
  * or `cancelled`, or the hub's `lost`, `timed_out`, `unavailable` or
  * `invalid_result`. The job's durable state is the connector's (rule 4). This
- * view lives inside the step that awaits the job, so a process that loses it
- * also loses the run. The hub keeps its own copy of each job and hands out
- * plain, readonly outcomes and reports (`translate.ts`), so no caller can
- * change what it stores or what another caller receives.
+ * view lives inside the activity that awaits the job, so a process that loses
+ * it also loses that activity. The hub keeps its own copy of each job and
+ * hands out plain, readonly outcomes and reports (`translate.ts`), so no
+ * caller can change what it stores or what another caller receives.
  */
 
 import { clone, create } from "@bufbuild/protobuf";

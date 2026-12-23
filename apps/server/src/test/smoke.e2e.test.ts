@@ -1,8 +1,11 @@
 /// <reference path="../../test/vitest.d.ts" />
 import { execFileSync } from "node:child_process";
+import type { DirectReply } from "@cogmo/contracts";
+import { Client, Connection } from "@temporalio/client";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
+import { debounceRouterFunction } from "../agent/debounce.js";
 import {
   conversations,
   messages,
@@ -13,6 +16,10 @@ import {
 } from "../agent/store/schema.js";
 import * as schema from "../db/schemas.js";
 import { transactor } from "../db/transactor.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
+import { createRegistry } from "../temporal/flow/define.js";
+import { createDispatcher, FLOW_CAPS } from "../temporal/flow/dispatcher.js";
+import { DirectHttpClient } from "../transport/direct/http-client.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import {
   boundaryPending,
@@ -20,14 +27,13 @@ import {
   channels,
   inboundMessages,
 } from "../transport/store/schema.js";
+import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
 
 let db: ReturnType<typeof drizzle<typeof schema>>;
-let inngestBaseUrl: string;
 
 beforeAll(() => {
   const databaseUrl = inject("e2eDatabaseUrl");
-  inngestBaseUrl = inject("inngestBaseUrl");
   db = drizzle({ connection: databaseUrl, schema });
 });
 
@@ -48,9 +54,22 @@ describe("e2e smoke", () => {
     expect(await db.select().from(inboundMessages).limit(0)).toEqual([]);
   });
 
+  it("runs the Temporal worker, polling its task queue", async () => {
+    const { address, namespace, taskQueue } = inject("e2eTemporal");
+    const connection = await Connection.connect({ address });
+    try {
+      const described = await connection.workflowService.describeTaskQueue({
+        namespace,
+        taskQueue: { name: taskQueue },
+      });
+      expect(described.pollers.length).toBeGreaterThan(0);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("processes one message end-to-end", async () => {
     const defaultUserId = inject("e2eDefaultUserId");
-    const eventKey = inject("inngestEventKey");
 
     const profileRows = await db.select({ id: profiles.id }).from(profiles).limit(1);
     const channelRows = await db.select({ id: channels.id }).from(channels).limit(1);
@@ -81,19 +100,28 @@ describe("e2e smoke", () => {
         content: "Hello integration test",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
-    // Emit event via Inngest API
-    const res = await fetch(`${inngestBaseUrl}/e/${eventKey}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "inbound/arrived",
-        data: { conversationId: conv!.id, inboundMessageId: inbound!.id },
-      }),
-    });
-    expect(res.ok).toBe(true);
+    // Announce it to the app's debounce router, the event's one consumer
+    // a new conversation has, with the stack's debounce settings.
+    const { address, namespace, taskQueue } = inject("e2eTemporal");
+    const connection = await Connection.connect({ address });
+    try {
+      const dispatcher = createDispatcher({
+        client: new Client({ connection, namespace }).workflow,
+        taskQueue,
+        registry: createRegistry([debounceRouterFunction({ idleTimeoutMs: 0, maxWaitMs: 0 })]),
+        caps: FLOW_CAPS,
+      });
+      const emitted = await dispatcher.emit([
+        buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+      ]);
+      expect(emitted.isOk()).toBe(true);
+    } finally {
+      await connection.close();
+    }
 
     const assistantMsg = await vi.waitFor(
       async () => {
@@ -106,6 +134,51 @@ describe("e2e smoke", () => {
     );
 
     expect(assistantMsg.content).toBeDefined();
+  });
+
+  it("answers a Direct client's turn over HTTP on its feed", async () => {
+    // `cogmo direct-client add` prints the token alone on its first line.
+    const added = execFileSync(
+      "docker",
+      ["exec", inject("appContainerId"), "node", "dist/main.js", "direct-client", "add", "smoke"],
+      { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const token = added.split("\n", 1)[0]?.trim() ?? "";
+    // Checked without an expect, which would print the token.
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("direct-client add printed no token");
+    const api = new DirectHttpClient(inject("e2eWebUrl"), token, fetch);
+
+    const accepted = expectOk(
+      await api.accept(
+        {
+          address: "smoke",
+          text: "Hello integration test",
+          sentAt: new Date(),
+          idempotencyKey: "smoke-1",
+        },
+        AbortSignal.timeout(10_000),
+      ),
+    );
+
+    let after = 0;
+    let replyId: string | undefined;
+    const deadline = Date.now() + 30_000;
+    while (replyId === undefined && Date.now() < deadline) {
+      const page = expectOk(await api.replies(after, 5, AbortSignal.timeout(10_000)));
+      after = page.position;
+      replyId = page.replies.find(
+        (e): e is Extract<DirectReply, { kind: "reply" }> =>
+          e.kind === "reply" && e.address === "smoke",
+      )?.messageId;
+    }
+    const messageId = expectDefined(replyId, "a reply entry on the feed");
+
+    expect(
+      expectOk(await api.status(accepted.inboundMessageId, AbortSignal.timeout(10_000))),
+    ).toMatchObject({
+      state: "answered",
+      messageId,
+    });
   });
 
   it("bundled binary loads the LiteLLM snapshot — `cogmo model list` reports source=litellm", async () => {
@@ -178,7 +251,7 @@ describe("e2e smoke", () => {
     const tx = transactor(db);
     try {
       const expired = await tx((trx) =>
-        store.listExpiredBoundaryPending(trx, new Date(Date.now() - 60_000)),
+        store.listExpiredBoundaryPending(trx, new Date(Date.now() - 60_000), 100),
       );
       expect(expired).toContainEqual(
         expect.objectContaining({ id: pendingId, channelId, platformAddress }),

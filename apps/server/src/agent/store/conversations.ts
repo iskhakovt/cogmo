@@ -52,12 +52,21 @@ export interface ConversationStore {
   >;
 
   /**
-   * Write the auto-repair cooldown blob. Called by `recover-conversation`
-   * after `handle-message` exhausts retries — the caller computes the
-   * next blob from the prior one via `nextCooldownState` and passes it
+   * Write the auto-repair cooldown blob. Called by Fail
+   * (`agent/turn/fail-turn.ts`) when it fails a turn: the caller computes
+   * the next blob from the prior one via `nextCooldownState` and passes it
    * here. The store is unaware of the curve; it just persists the row.
    */
   writeCooldownState(tx: Transaction, conversationId: string, state: CooldownState): Promise<void>;
+
+  /**
+   * The cooldown blob and the database's `now()`, read in one statement;
+   * undefined when the conversation doesn't exist.
+   */
+  readCooldownAt(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<{ cooldownState: CooldownState | null; now: Date } | undefined>;
 
   /**
    * Clear the auto-repair cooldown blob to `NULL`. Called on the first
@@ -214,6 +223,20 @@ export class DrizzleConversationStore implements ConversationStore {
       .update(conversations)
       .set({ cooldownState: state })
       .where(eq(conversations.id, conversationId));
+  }
+
+  async readCooldownAt(
+    tx: Transaction,
+    conversationId: string,
+  ): Promise<{ cooldownState: CooldownState | null; now: Date } | undefined> {
+    const rows = await tx
+      .select({
+        cooldownState: conversations.cooldownState,
+        now: sql<Date>`now()`.mapWith(conversations.createdAt),
+      })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId));
+    return rows[0];
   }
 
   async clearCooldown(tx: Transaction, conversationId: string): Promise<void> {

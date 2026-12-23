@@ -1,8 +1,9 @@
 #!/usr/bin/env tsx
 /**
- * Apply pending migrations the way boot does: `migratePerFile`, one
- * transaction per file, under the bootstrap advisory lock. A file that adds
- * an enum value commits before the file that uses it opens.
+ * Apply pending migrations the way boot does: under the bootstrap advisory
+ * lock, refuse unfinished `git-remote` coding tasks, then `migratePerFile`,
+ * one transaction per file. A file that adds an enum value commits before the
+ * file that uses it opens.
  *
  * Usage:
  *   pnpm db:migrate
@@ -12,6 +13,7 @@
  */
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { checkNoUnfinishedGitRemoteTasks } from "../src/agent/coding/check-git-remote-tasks.js";
 import { bootstrapLock } from "../src/db/bootstrap-lock.js";
 import { pinoNoticeHandler } from "../src/db/helpers.js";
 import { migratePerFile } from "../src/db/migrate-per-file.js";
@@ -22,7 +24,10 @@ const client = postgres(databaseUrl, { onnotice: pinoNoticeHandler });
 const db = drizzle({ client, schema });
 
 try {
-  await bootstrapLock(client)(() => migratePerFile(db, { migrationsFolder: "./migrations" }));
+  await bootstrapLock(client)(async () => {
+    await checkNoUnfinishedGitRemoteTasks(db);
+    await migratePerFile(db, { migrationsFolder: "./migrations" });
+  });
   console.log("Migrations applied.");
 } finally {
   await client.end();

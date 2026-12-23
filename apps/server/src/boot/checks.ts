@@ -3,7 +3,8 @@
  *
  * `checkUuidv7`, `checkS3KeyPair` and `checkHindsightClientVersion` run from
  * `bootstrapCore`, `checkDirWritable` from `bootstrapSandbox`, and the network
- * probes from `bootstrap()` — Hindsight's also from the memory CLIs.
+ * probes from `bootstrap()` — Hindsight's also from the memory CLIs, and
+ * Temporal's also from the one-shot commands that connect to it.
  *
  * Policy: a deterministic, deployment-shaped problem throws `BootCheckError`
  * at once. A dependency that can't be reached or answers inconclusively is
@@ -17,6 +18,7 @@ import { access, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as sleepFor } from "node:timers/promises";
 import { HeadBucketCommand, type S3Client } from "@aws-sdk/client-s3";
+import { isGrpcServiceError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import semver from "semver";
 import { z } from "zod";
@@ -59,7 +61,8 @@ export const systemBootClock: BootClock = {
   // Monotonic, so a clock step at boot doesn't move the deadline.
   now: () => performance.now(),
   sleep: (ms, signal) => sleepFor(ms, undefined, { signal }),
-  timeout: (ms) => AbortSignal.timeout(ms),
+  // `now` is fractional, and `AbortSignal.timeout` throws on a fraction.
+  timeout: (ms) => AbortSignal.timeout(Math.ceil(ms)),
 };
 
 /** The clock, and a signal that aborts once a check run alongside has failed boot. */
@@ -487,16 +490,13 @@ function serviceUrl(baseUrl: string, path: string): string {
   return url.toString();
 }
 
-/** `url` for logs: no userinfo, query or fragment; `redactLastSegment` hides the Inngest event key. */
-function displayUrl(url: string, options: { redactLastSegment: boolean }): string {
+/** `url` for logs: no userinfo, query or fragment. */
+function displayUrl(url: string): string {
   const shown = new URL(url);
   shown.username = "";
   shown.password = "";
   shown.search = "";
   shown.hash = "";
-  if (options.redactLastSegment) {
-    shown.pathname = shown.pathname.replace(/[^/]+$/, "REDACTED");
-  }
   return shown.toString();
 }
 
@@ -505,7 +505,7 @@ function assertNoEmbeddedCredentials(envVarName: string, baseUrl: string): void 
   const url = new URL(baseUrl);
   if (url.username !== "" || url.password !== "") {
     throw new BootCheckError(
-      `${envVarName} must not embed credentials (${displayUrl(baseUrl, { redactLastSegment: false })}). ` +
+      `${envVarName} must not embed credentials (${displayUrl(baseUrl)}). ` +
         "Remove the user:password part of the URL.",
     );
   }
@@ -559,9 +559,9 @@ export async function checkHindsightAuth(
   apiKey: string,
 ): Promise<void> {
   assertNoEmbeddedCredentials("HINDSIGHT_URL", baseUrl);
-  const shownBase = displayUrl(baseUrl, { redactLastSegment: false });
+  const shownBase = displayUrl(baseUrl);
   const url = serviceUrl(baseUrl, "/v1/default/banks");
-  const shownUrl = displayUrl(url, { redactLastSegment: false });
+  const shownUrl = displayUrl(url);
   await retryUntilConclusive("hindsight auth check", deps, async (signal) => {
     const anonymous = await probe(deps.fetch, url, {}, signal);
     if (isSuccess(anonymous)) {
@@ -590,80 +590,119 @@ export async function checkHindsightAuth(
   logger.info("hindsight auth check passed");
 }
 
-export interface InngestAuthConfig {
-  baseUrl: string;
-  /** `INNGEST_DEV`: the dev server has no keys. */
-  dev: boolean;
-  eventKey: string | undefined;
-  signingKey: string | undefined;
+/** How `checkTemporal` reaches the server; `C` is the connection it hands back. */
+export interface TemporalProbe<C> {
+  /** Connect to the frontend; rejects when it can't. */
+  connect(): Promise<C>;
+  /** `DescribeNamespace`, abandoned once `signal` aborts; resolves to the namespace's id. */
+  describeNamespace(connection: C, namespace: string, signal: AbortSignal): Promise<string>;
+  close(connection: C): Promise<void>;
+}
+
+export interface TemporalTarget {
+  address: string;
+  namespace: string;
+}
+
+/** A connection the check passed, and the id the server minted when the namespace was registered. */
+export interface CheckedNamespace<C> {
+  connection: C;
+  namespaceId: string;
+}
+
+const GRPC_NOT_FOUND = 5;
+const GRPC_PERMISSION_DENIED = 7;
+const GRPC_UNAUTHENTICATED = 16;
+
+function grpcCode(err: unknown): number | undefined {
+  return isGrpcServiceError(err) ? err.code : undefined;
 }
 
 /**
- * Verify self-hosted Inngest enforces its keys and holds ours: `GET /v1/events`
- * must refuse an anonymous request and accept the signing key, and an empty
- * event batch — which creates no event — must be accepted under the event key.
- * Skipped under `INNGEST_DEV`, which also disables SDK signature verification;
- * never set it in production. Keys don't cover the dashboard or GraphQL API —
- * see deploy.md → Securing internal services.
+ * A connect error the TLS handshake decided, by the native client's message:
+ * a certificate it refused (`InvalidCertificate(…)`), an alert the server sent
+ * (`received fatal alert: CertificateRequired`, `UnknownCA`, …), a plaintext
+ * answer (`InvalidMessage(InvalidContentType)`), or a client key it couldn't
+ * parse or that doesn't match its certificate.
+ * A reset connection is not among them: a restarting server resets too.
  */
-export async function checkInngestAuth(
-  deps: BootProbeDeps,
-  config: InngestAuthConfig,
-): Promise<void> {
-  if (config.dev) {
-    logger.info("INNGEST_DEV set — skipping inngest key check");
-    return;
+const TLS_REJECTION =
+  /InvalidCertificate\(|received fatal alert|InvalidMessage\(|PrivateKeyParseError|InconsistentKeys\(|InvalidDnsNameError/;
+
+/**
+ * Connect to Temporal and confirm the namespace exists, returning the
+ * connection and the namespace's id. A server that can't be reached is retried to the deadline; a
+ * missing namespace or a refused call fails at once. A failed check closes
+ * what it opened.
+ */
+export async function checkTemporal<C>(
+  probe: TemporalProbe<C>,
+  target: TemporalTarget,
+  context: BootProbeContext,
+): Promise<CheckedNamespace<C>> {
+  const { address, namespace } = target;
+  // Across attempts: one that connects and then times out keeps its connection.
+  const opened: { connection: C | null } = { connection: null };
+  try {
+    const checked = await retryUntilConclusive("temporal check", context, async (signal) => {
+      if (opened.connection === null) {
+        const pending = probe.connect();
+        try {
+          opened.connection = await abortable(pending, signal);
+        } catch (err) {
+          // An abandoned attempt may still connect; close what it opens.
+          pending.then(
+            (late) =>
+              probe.close(late).catch((closeErr: unknown) => {
+                logger.warn({ err: closeErr }, "closing an abandoned temporal connection failed");
+              }),
+            () => undefined,
+          );
+          if (TLS_REJECTION.test(describeError(err))) {
+            throw new BootCheckError(
+              `Temporal at ${address} failed the TLS handshake (${describeError(err)}). Check ` +
+                "TEMPORAL_TLS, TEMPORAL_TLS_CA_FILE, TEMPORAL_TLS_SERVER_NAME and the client " +
+                "certificate against the frontend's TLS settings " +
+                "(deploy.md → Securing internal services → Temporal).",
+            );
+          }
+          return { conclusive: false, reason: `${address} → ${describeError(err)}` };
+        }
+      }
+      const current = opened.connection;
+      try {
+        const namespaceId = await abortable(
+          probe.describeNamespace(current, namespace, signal),
+          signal,
+        );
+        return conclusive({ connection: current, namespaceId });
+      } catch (err) {
+        const code = grpcCode(err);
+        if (code === GRPC_NOT_FOUND) {
+          throw new BootCheckError(
+            `Temporal at ${address} has no namespace "${namespace}". Create it with ` +
+              `\`temporal operator namespace create --namespace ${namespace} --retention 720h\` ` +
+              "(deploy.md → Securing internal services → Temporal), or set TEMPORAL_NAMESPACE.",
+          );
+        }
+        if (code === GRPC_PERMISSION_DENIED || code === GRPC_UNAUTHENTICATED) {
+          throw new BootCheckError(
+            `Temporal at ${address} refused DescribeNamespace (${describeError(err)}). ` +
+              "Cogmo's only credential is its TLS client certificate (TEMPORAL_TLS_CERT_FILE): " +
+              "the server's authorizer must admit it on the namespace.",
+          );
+        }
+        return { conclusive: false, reason: `${address} → ${describeError(err)}` };
+      }
+    });
+    logger.info({ address, namespace, namespaceId: checked.namespaceId }, "temporal check passed");
+    return checked;
+  } catch (err) {
+    if (opened.connection !== null) {
+      await probe.close(opened.connection).catch((closeErr: unknown) => {
+        logger.warn({ err: closeErr }, "closing the temporal connection of a failed check failed");
+      });
+    }
+    throw err;
   }
-  const { baseUrl, eventKey, signingKey } = config;
-  if (eventKey === undefined || signingKey === undefined) {
-    throw new BootCheckError(
-      "INNGEST_EVENT_KEY and INNGEST_SIGNING_KEY are required unless INNGEST_DEV is set. " +
-        "Use the values the server was started with (`inngest start --event-key … --signing-key …`).",
-    );
-  }
-  assertNoEmbeddedCredentials("INNGEST_BASE_URL", baseUrl);
-  const shownBase = displayUrl(baseUrl, { redactLastSegment: false });
-  const eventsUrl = serviceUrl(baseUrl, "/v1/events");
-  const shownEventsUrl = displayUrl(eventsUrl, { redactLastSegment: false });
-  const eventUrl = serviceUrl(baseUrl, `/e/${encodeURIComponent(eventKey)}`);
-  const shownEventUrl = displayUrl(eventUrl, { redactLastSegment: true });
-  await retryUntilConclusive("inngest auth check", deps, async (signal) => {
-    const anonymous = await probe(deps.fetch, eventsUrl, {}, signal);
-    if (isSuccess(anonymous)) {
-      throw new BootCheckError(
-        `Inngest at ${shownBase} answered an unauthenticated API request (${statusText(anonymous)}), ` +
-          "so it is not enforcing keys — likely `inngest dev`. Run `inngest start` with " +
-          "--event-key and --signing-key, or set INNGEST_DEV for local development.",
-      );
-    }
-    if (!isAuthRejection(anonymous)) return inconclusive(shownEventsUrl, anonymous);
-    const signed = await probe(
-      deps.fetch,
-      eventsUrl,
-      { headers: { Authorization: `Bearer ${signingKey}` } },
-      signal,
-    );
-    if (isAuthRejection(signed)) {
-      throw new BootCheckError(
-        `Inngest at ${shownBase} rejected INNGEST_SIGNING_KEY (${statusText(signed)}). ` +
-          "It must equal the server's --signing-key.",
-      );
-    }
-    if (!isSuccess(signed)) return inconclusive(shownEventsUrl, signed);
-    const event = await probe(
-      deps.fetch,
-      eventUrl,
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: "[]" },
-      signal,
-    );
-    if (isAuthRejection(event)) {
-      throw new BootCheckError(
-        `Inngest at ${shownBase} rejected INNGEST_EVENT_KEY (${statusText(event)}). ` +
-          "It must be one of the server's --event-key values.",
-      );
-    }
-    if (!isSuccess(event)) return inconclusive(shownEventUrl, event);
-    return conclusive(undefined);
-  });
-  logger.info("inngest auth check passed");
 }

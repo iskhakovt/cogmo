@@ -3,23 +3,23 @@
  * Every store interface method is mocked — tests override what they need.
  */
 
-import { type Inngest, StepError } from "inngest";
 import { ok } from "neverthrow";
 import type { Logger } from "pino";
+import * as R from "remeda";
+import { match, P } from "ts-pattern";
 import { vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import { z } from "zod";
 import type { NormalizeArrivalDeps } from "../agent/attachments/normalize-arrival.js";
-import type { HandleMessageDeps } from "../agent/handle-message.js";
-import type { AgentLoopResult, StreamingLoopOutcome } from "../agent/loop.js";
+import type { FileWorkspace } from "../agent/files.js";
 import type { Service } from "../agent/service.js";
 import type { AgentStore } from "../agent/store/index.js";
-import type { ToolRegistry } from "../agent/tools.js";
+import type { Turn, TurnInboundRow, TurnStore } from "../agent/store/turns.js";
+import type { ToolCallContext, ToolRegistry } from "../agent/tools.js";
 import { openTranscript, type Transcript } from "../agent/transcript.js";
-import { baseDigest, type PrefixViolationPolicy } from "../agent/transcript-head.js";
+import type { PrefixViolationPolicy } from "../agent/transcript-head.js";
+import { type DeadlineTimer, deadlineTimer } from "../agent/turn/send-turn-control.js";
 import type { CliIo } from "../cli/run.js";
 import type { Transactor } from "../db/transactor.js";
-import type { Durable, EventPublisher } from "../inngest/durable.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { constantResolver, type LlmProviderResolver } from "../llm/resolver.js";
 import type {
@@ -34,8 +34,12 @@ import type { MemoryProvider } from "../memory/provider.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { DispatchGate } from "../skills/protocol.js";
 import { type AttachmentStore, mediaTypeToExt } from "../transport/attachment-store.js";
-import type { DeliveryHandle, DeliveryRouter } from "../transport/delivery-router.js";
-import type { TransportStore } from "../transport/store/index.js";
+import type { DeliveryRouter } from "../transport/delivery-router.js";
+import type {
+  ReplyDeliveryRow,
+  ReplyDeliveryStore,
+  TransportStore,
+} from "../transport/store/index.js";
 import type { ChannelSessionReceive } from "../transport/store/schema.js";
 import type { Transport } from "../transport/transport.js";
 import type { Adapter, StreamHandle, StreamingAdapter } from "../transport/types.js";
@@ -61,6 +65,33 @@ export const FAKE_TX = { __mockTx: true } as never;
  */
 export const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
 
+/**
+ * `deadlineTimer` on a clock the test moves: `advance(ms)` moves it, and
+ * `expire()` fires every deadline started so far without moving it, as a
+ * timer does. `start` records each deadline's length.
+ */
+export function manualTimer() {
+  let at = 0;
+  const fires: Array<() => void> = [];
+  const timer = deadlineTimer({
+    now: () => at,
+    schedule: (fire) => {
+      fires.push(fire);
+    },
+  });
+  const start = vi.fn((ms: number) => timer.start(ms));
+  return {
+    timer: { start } satisfies DeadlineTimer,
+    start,
+    advance: (ms: number) => {
+      at += ms;
+    },
+    expire: () => {
+      for (const fire of fires.splice(0)) fire();
+    },
+  };
+}
+
 /** `created_at` of the turn row `mockAgentStore` finds: 08:14 UTC on a Friday. */
 export const MOCK_MESSAGE_CREATED_AT = new Date("2026-09-25T08:14:00.000Z");
 
@@ -69,6 +100,165 @@ export const MOCK_SNAPSHOT_CREATED_AT = new Date("2026-09-25T08:14:01.000Z");
 
 /** The head checks' policy in unit tests: an unexplained divergence fails the test. */
 export const TEST_PREFIX_VIOLATION = "throw" satisfies PrefixViolationPolicy;
+
+/** A turn in the state `status` names, for stubbing the turn store's reads. */
+export function turnFixture(
+  status: Turn["status"],
+  over: { id?: string; executionKey?: string; userMessageId?: string | null } = {},
+): Turn {
+  const fields = {
+    id: over.id ?? "turn-1",
+    executionKey: over.executionKey ?? "handle-message:turn-wake-1",
+    conversationId: "conv-1",
+    batchSource: "user" as const,
+    inboundIds: ["inbound-1"],
+    deferredIds: [],
+    settlementWake: "none" as const,
+    probedCooldownEpoch: null,
+    userMessageId: over.userMessageId === undefined ? "msg-user-1" : over.userMessageId,
+    pauses: 0,
+    interruptWakeId: null,
+    createdAt: new Date("2026-06-01T09:00:00.000Z"),
+  };
+  return match(status)
+    .returnType<Turn>()
+    .with("open", () => ({ ...fields, status: "open" }))
+    .with("paused", () => ({ ...fields, status: "paused", pauses: 1, pauseReason: "auth" }))
+    .with("completed", () => ({
+      ...fields,
+      status: "completed",
+      userMessageId: fields.userMessageId ?? "msg-user-1",
+      replyMessageId: "msg-reply-1",
+    }))
+    .with("interrupted", () => ({
+      ...fields,
+      status: "interrupted",
+      userMessageId: fields.userMessageId ?? "msg-user-1",
+      replyMessageId: "msg-reply-1",
+      interruptWakeId: "inbound-ready-2",
+    }))
+    .with("failed", () => ({ ...fields, status: "failed", failureKind: "internal" }))
+    .exhaustive();
+}
+
+type TurnStoreDouble = Pick<
+  TurnStore,
+  | "getInboundBatching"
+  | "findTurnByExecutionKey"
+  | "getTurn"
+  | "findHeldTurn"
+  | "listPendingInbound"
+  | "listInboundRows"
+  | "admitTurn"
+  | "setTurnUserMessage"
+  | "completeTurn"
+  | "failTurn"
+>;
+
+/**
+ * A turn store over `rows`, the conversation's pending chat inbounds: Admit
+ * claims them into one turn (`turn-1`), whose later reads and transitions
+ * see it, so a turn admits, records and completes as it would against the
+ * database. Every execution key finds that turn while it is open, so a
+ * second admission under another key replays the first; once the turn is
+ * terminal, a second admission claims the rows afresh. A read of `turn-1`
+ * before any admission finds a turn already admitted over every row, with
+ * `msg-1` as its user row.
+ */
+export function pendingInbound(rows: ReadonlyArray<TurnInboundRow>): TurnStoreDouble {
+  let turn: Turn | undefined;
+  const settle = (next: Turn) => {
+    turn = next;
+    return { kind: "transitioned" as const, turn: next };
+  };
+  const admitted = (fields: {
+    executionKey: string;
+    conversationId: string;
+    batchSource: Turn["batchSource"];
+    inboundIds: ReadonlyArray<string>;
+    deferredIds: ReadonlyArray<string>;
+    probedCooldownEpoch: string | null;
+    userMessageId: string | null;
+  }): Turn => ({
+    ...fields,
+    id: "turn-1",
+    inboundIds: [...fields.inboundIds],
+    deferredIds: [...fields.deferredIds],
+    settlementWake: "none",
+    pauses: 0,
+    interruptWakeId: null,
+    createdAt: MOCK_MESSAGE_CREATED_AT,
+    status: "open",
+  });
+  return {
+    findTurnByExecutionKey: vi.fn(async () => (turn?.status === "open" ? turn : undefined)),
+    getTurn: vi.fn(async (_tx, id: string) => {
+      if (turn === undefined && id === "turn-1" && rows[0] !== undefined) {
+        turn = admitted({
+          executionKey: "handle-message:turn-wake-earlier",
+          conversationId: "conv-1",
+          batchSource: rows[0].source,
+          inboundIds: rows.map((row) => row.id),
+          deferredIds: [],
+          probedCooldownEpoch: null,
+          userMessageId: "msg-1",
+        });
+      }
+      return turn?.id === id ? turn : undefined;
+    }),
+    getInboundBatching: vi.fn(async (_tx, id: string) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (row === undefined) return undefined;
+      const claimed = turn?.inboundIds.includes(id) === true;
+      return {
+        batchStatus: claimed ? ("claimed" as const) : ("pending" as const),
+        source: row.source,
+      };
+    }),
+    findHeldTurn: vi.fn(async () =>
+      turn?.status === "open" || turn?.status === "paused" ? turn : undefined,
+    ),
+    listPendingInbound: vi.fn(async () =>
+      turn?.status === "open" ? [] : rows.map((row) => ({ id: row.id, source: row.source })),
+    ),
+    listInboundRows: vi.fn(async (_tx, ids: ReadonlyArray<string>) =>
+      rows.filter((row) => ids.includes(row.id)),
+    ),
+    admitTurn: vi.fn(async (_tx, locked, next) => {
+      turn = admitted({
+        ...next,
+        conversationId: locked.conversationId,
+        userMessageId: null,
+      });
+      return turn;
+    }),
+    setTurnUserMessage: vi.fn(
+      async (_tx, id: string, generation: number, userMessageId: string) => {
+        if (turn?.id !== id) return { kind: "not_found" as const };
+        if (turn.status !== "open" || turn.pauses !== generation || turn.userMessageId !== null) {
+          return { kind: "stale" as const, turn };
+        }
+        return settle({ ...turn, userMessageId });
+      },
+    ),
+    completeTurn: vi.fn(async (_tx, _locked, id: string, replyMessageId: string) => {
+      if (turn?.id !== id) return { kind: "not_found" as const };
+      if (turn.status !== "open") return { kind: "stale" as const, turn };
+      return settle({
+        ...turn,
+        status: "completed",
+        userMessageId: turn.userMessageId ?? "msg-1",
+        replyMessageId,
+        settlementWake: turn.deferredIds.length > 0 ? "owed" : "none",
+      });
+    }),
+    failTurn: vi.fn(async (_tx, _locked, key: string, failureKind) => {
+      if (turn?.executionKey !== key) return { kind: "not_found" as const };
+      if (turn.status !== "open") return { kind: "stale" as const, turn };
+      return settle({ ...turn, status: "failed", failureKind });
+    }),
+  };
+}
 
 export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
   return {
@@ -84,6 +274,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       voiceMode: null,
     }),
     writeCooldownState: vi.fn().mockResolvedValue(undefined),
+    readCooldownAt: vi.fn().mockResolvedValue(undefined),
     clearCooldown: vi.fn().mockResolvedValue(undefined),
     setConversationVoiceMode: vi.fn().mockResolvedValue(undefined),
     getVoiceConfig: vi.fn().mockResolvedValue(undefined),
@@ -95,19 +286,25 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     findUserMessageByInbound: vi
       .fn()
       .mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
+    findUserMessage: vi.fn().mockResolvedValue({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT }),
+    getMessageStamp: vi.fn().mockResolvedValue(undefined),
+    getMessage: vi.fn().mockResolvedValue(undefined),
+    insertOrRecoverPipelineTurn: vi.fn(),
     insertMessages: vi.fn().mockResolvedValue({ id: "msg-1" }),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
-    findLastAssistantMessageByInbound: vi.fn().mockResolvedValue(undefined),
-    isCursorAnswered: vi.fn().mockResolvedValue(false),
-    isCursorRebatched: vi.fn().mockResolvedValue(false),
+    listConversationsAnsweredSince: vi.fn().mockResolvedValue([]),
     listMessages: vi
       .fn()
       .mockResolvedValue([{ id: "msg-1", role: "user", content: "hello", transcriptHead: null }]),
     getLatestSummary: vi.fn().mockResolvedValue(undefined),
+    getSummaryThrough: vi.fn().mockResolvedValue(undefined),
+    getTurnContext: vi.fn().mockResolvedValue(undefined),
     // Echoes the insert, as a first attempt does.
     insertOrRecoverTurnContext: vi.fn().mockImplementation(async (_tx, params) => params),
     listTurnContexts: vi.fn().mockResolvedValue([]),
     getLatestSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
+    findSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
+    getSystemPromptSnapshot: vi.fn().mockResolvedValue(undefined),
     // Echoes the insert as a first attempt stores it.
     insertOrRecoverSystemPromptSnapshot: vi.fn().mockImplementation(async (_tx, params) => ({
       kind: "new",
@@ -262,7 +459,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       nextRunAt: new Date(0),
       lastRunAt: null,
       enabled: true,
-      catchupMissed: false,
+      lateness: { kind: "next_occurrence" },
       source: "agent",
       createdAt: new Date(0),
     }),
@@ -279,8 +476,31 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     countScheduledTasks: vi.fn().mockResolvedValue(0),
     lockDueScheduledTasks: vi.fn().mockResolvedValue([]),
     advanceScheduledTask: vi.fn().mockResolvedValue(undefined),
-    setScheduledTaskEnabled: vi.fn().mockResolvedValue(undefined),
+    lockScheduledTask: vi.fn().mockResolvedValue(undefined),
+    setLastDispatchedFor: vi.fn().mockResolvedValue(undefined),
+    disableScheduledTask: vi.fn().mockResolvedValue(undefined),
+    enableScheduledTask: vi.fn().mockResolvedValue({ kind: "enabled" }),
     deleteScheduledTask: vi.fn().mockResolvedValue(undefined),
+    insertOrRecoverFire: vi.fn().mockResolvedValue({
+      kind: "inserted",
+      fire: {
+        id: "fire-1",
+        taskId: "sched-1",
+        scheduledFor: new Date("2099-01-01T00:00:00Z"),
+        missedSlots: 0,
+        expiresAt: null,
+        createdAt: new Date("2099-01-01T00:00:00Z"),
+        status: "owed",
+      },
+    }),
+    findFire: vi.fn().mockResolvedValue(undefined),
+    getFire: vi.fn().mockResolvedValue(undefined),
+    claimFire: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    skipFire: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    expireOwedFires: vi.fn().mockResolvedValue(0),
+    pruneResolvedFires: vi.fn().mockResolvedValue(0),
+    oldestOwedFireAt: vi.fn().mockResolvedValue(null),
+    inspectFires: vi.fn().mockResolvedValue({ owed: [], skipped: [] }),
     recordEvolutionEvent: vi.fn().mockResolvedValue({ id: "evo-1" }),
     listEvolutionEvents: vi.fn().mockResolvedValue([]),
     getEvolutionEvent: vi.fn().mockResolvedValue(undefined),
@@ -294,6 +514,71 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     releaseHeldTurns: vi.fn().mockResolvedValue(0),
     listHeldExtractedTurns: vi.fn().mockResolvedValue([]),
     releaseHeldExtractedTurns: vi.fn().mockResolvedValue(0),
+    insertOrReadCutover: vi.fn().mockResolvedValue({
+      id: "cutover-1",
+      kind: "inngest_to_temporal",
+      status: "done",
+      namespaceId: "namespace-1",
+      createdAt: new Date("2026-04-16T12:00:00Z"),
+    }),
+    findCurrentCutover: vi.fn().mockResolvedValue(undefined),
+    findCutoverTo: vi.fn().mockResolvedValue(undefined),
+    supersedeCutover: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    insertRebuild: vi.fn().mockResolvedValue(undefined),
+    completeCutover: vi.fn().mockResolvedValue({ kind: "transitioned" }),
+    findCutoverStop: vi.fn().mockResolvedValue(null),
+    shareCutoverStatus: vi.fn().mockResolvedValue("rearming"),
+    listHeldChatTurns: vi.fn().mockResolvedValue([]),
+    listUnconsumedSettlements: vi.fn().mockResolvedValue([]),
+    listWaitingCooldowns: vi.fn().mockResolvedValue([]),
+    listOwedFires: vi.fn().mockResolvedValue([]),
+    lockConversationForTurn: vi.fn(async (_tx: unknown, conversationId: string) => ({
+      conversationId,
+      cooldownState: null,
+      now: new Date("2026-09-25T08:14:00.000Z"),
+    })),
+    // One pending user row, which a wake admits into `turn-1`.
+    ...pendingInbound([{ id: "inbound-1", content: "hello", source: "user" }]),
+    hasWaitingInbound: vi.fn().mockResolvedValue(false),
+    listNewestWaitingInbound: vi.fn().mockResolvedValue([]),
+    deferToTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    pauseTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    resumeTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    findTurnByInterruptWake: vi.fn().mockResolvedValue(undefined),
+    lockTurnForExit: vi.fn().mockResolvedValue(undefined),
+    requestInterrupt: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    interruptTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    releaseTurn: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    consumeSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    clearCooldownEpoch: vi.fn().mockResolvedValue(false),
+    boundExitWrite: vi.fn().mockResolvedValue(undefined),
+    readTurnLiveness: vi
+      .fn()
+      .mockResolvedValue({ openTurn: null, pausedTurn: null, waiting: null }),
+    insertOrRecoverTurnInputs: vi.fn(async (_tx, _turnId, inputs) => inputs),
+    getTurnInputs: vi.fn().mockResolvedValue(undefined),
+    getTurnIteration: vi.fn().mockResolvedValue(undefined),
+    listTurnIterations: vi.fn().mockResolvedValue([]),
+    claimIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    holdIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    recordIterationOutcome: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    completeIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    insertCapIteration: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    setIterationApology: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    startToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    settleToolCall: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    closeFailedTurnRows: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    recordInterruptedFragment: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    closeInterruptedTurnRows: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    listHeldTurns: vi.fn().mockResolvedValue([]),
+    listOwedSettlementTurns: vi.fn().mockResolvedValue([]),
+    listOwedTurnDeliveries: vi.fn().mockResolvedValue([]),
+    redriveSettlementWake: vi.fn().mockResolvedValue({ kind: "not_found" }),
+    listSweepableTurns: vi.fn().mockResolvedValue([]),
+    readSettledToolCalls: vi.fn().mockResolvedValue({ kind: "gone" }),
+    sweepTerminalTurns: vi.fn().mockResolvedValue({ turns: 0, deliveries: 0 }),
+    listAgedDeliveries: vi.fn().mockResolvedValue([]),
+    deleteAgedDeliveries: vi.fn().mockResolvedValue({ deleted: 0, owed: 0 }),
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
@@ -335,8 +620,66 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
   };
 }
 
+/**
+ * An in-memory `reply_deliveries` table behind the store's methods: inserts
+ * number their rows `delivery-<n>`, owed rows list `text` first, and settles
+ * honour `WHERE status = 'owed'`.
+ */
+export function fakeReplyDeliveries(): {
+  store: ReplyDeliveryStore;
+  rows: ReplyDeliveryRow[];
+} {
+  const rows: ReplyDeliveryRow[] = [];
+  const store: ReplyDeliveryStore = {
+    insertReplyDeliveries: vi.fn(async (_tx, { replyMessageId, ownerWorkflowId, deliveries }) => {
+      for (const delivery of deliveries) {
+        rows.push({
+          id: `delivery-${rows.length + 1}`,
+          replyMessageId,
+          ownerWorkflowId,
+          sessionId: delivery.sessionId,
+          part: delivery.part,
+          status: delivery.status,
+          reason: "reason" in delivery ? delivery.reason : null,
+        });
+      }
+    }),
+    listOwedReplyDeliveries: vi.fn(async (_tx, replyMessageId) =>
+      R.sortBy(
+        rows.filter((row) => row.replyMessageId === replyMessageId && row.status === "owed"),
+        (row) =>
+          match(row.part)
+            .with("text", () => 0)
+            .with("voice", () => 1)
+            .exhaustive(),
+      ).map((row) => ({ ...row })),
+    ),
+    getReplyDelivery: vi.fn(async (_tx, id) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      return row === undefined ? undefined : { ...row };
+    }),
+    settleReplyDelivery: vi.fn(async (_tx, id, to) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (row === undefined) return { kind: "not_found" as const };
+      return match(row.status)
+        .with("owed", () => {
+          row.status = to.status;
+          row.reason = "reason" in to ? to.reason : null;
+          return { kind: "transitioned" as const };
+        })
+        .with(P.union("streamed", "delivered", "skipped", "failed"), (status) => ({
+          kind: "stale" as const,
+          status,
+        }))
+        .exhaustive();
+    }),
+  };
+  return { store, rows };
+}
+
 export function mockTransportStore(overrides?: Partial<TransportStore>): TransportStore {
   return {
+    ...fakeReplyDeliveries().store,
     getAllChannels: vi.fn().mockResolvedValue([]),
     getChannelByType: vi.fn().mockResolvedValue(null),
     getChannelIdentityMode: vi.fn().mockResolvedValue("fixed"),
@@ -366,9 +709,7 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     getSession: vi.fn().mockResolvedValue(null),
     lockSession: vi.fn().mockResolvedValue(null),
     persistInbound: vi.fn().mockResolvedValue({ id: "inbound-1" }),
-    getUnbatchedInbound: vi
-      .fn()
-      .mockResolvedValue([{ id: "inbound-1", content: "hello", source: "user" }]),
+    getNewestInboundId: vi.fn().mockResolvedValue(null),
     getActiveSessionsForConversation: vi.fn().mockResolvedValue([]),
     getActiveChannelTypes: vi.fn().mockResolvedValue([]),
     getVoiceMaxReplyChars: vi.fn().mockResolvedValue(null),
@@ -385,6 +726,23 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     clearChatDefaultProfile: vi.fn().mockResolvedValue(undefined),
     findReachableChannelsForUserProfile: vi.fn().mockResolvedValue([]),
     findInboundByIdempotencyKey: vi.fn().mockResolvedValue(undefined),
+    findKeyedUserInbound: vi.fn().mockResolvedValue(undefined),
+    insertKeyedUserInbound: vi.fn().mockResolvedValue({ id: "inbound-1", inserted: true }),
+    insertKeyedPipelineInbound: vi.fn().mockResolvedValue({ id: "inbound-1", inserted: true }),
+    insertDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
+    rotateDirectClientToken: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
+    revokeDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
+    listDirectClients: vi.fn().mockResolvedValue([]),
+    lockActiveDirectClient: vi.fn().mockResolvedValue(undefined),
+    findActiveDirectClient: vi.fn().mockResolvedValue(undefined),
+    appendDirectReply: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+    probeDirectReply: vi.fn().mockResolvedValue({ kind: "absent" }),
+    listDirectReplies: vi.fn().mockResolvedValue([]),
+    listExpiredDirectReplies: vi.fn().mockResolvedValue([]),
+    deleteDirectReply: vi.fn().mockResolvedValue(true),
+    findClientInbound: vi.fn().mockResolvedValue(undefined),
+    findNewestTurnHolding: vi.fn().mockResolvedValue(undefined),
+    findTurnReply: vi.fn().mockResolvedValue(undefined),
     peekPriorClosedConversation: vi.fn().mockResolvedValue(undefined),
     createBoundaryPending: vi.fn().mockResolvedValue({ id: "boundary-1" }),
     getBoundaryPendingByAddress: vi.fn().mockResolvedValue(undefined),
@@ -436,6 +794,7 @@ export function mockTransportDeep(overrides: DeepPartial<Transport> = {}): Trans
     scheduling: { ...base.scheduling, ...(overrides.scheduling ?? {}) },
     mcp: { ...base.mcp, ...(overrides.mcp ?? {}) },
     evolution: { ...base.evolution, ...(overrides.evolution ?? {}) },
+    directReplies: { ...base.directReplies, ...(overrides.directReplies ?? {}) },
   };
 }
 
@@ -470,6 +829,13 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
     ),
     closeSession: vi.fn().mockResolvedValue({ kind: "closed" }),
     closeActiveSession: vi.fn().mockResolvedValue({ kind: "closed", sessionId: "session-1" }),
+    acceptKeyed: vi
+      .fn()
+      .mockResolvedValue(
+        ok({ inboundMessageId: "inbound-1", conversationId: "conv-1", replayed: false }),
+      ),
+    directStatus: vi.fn().mockResolvedValue(ok({ state: "pending" })),
+    closeDirectSession: vi.fn().mockResolvedValue(ok({ closedSessionId: "session-1" })),
     resumeConversation: vi.fn().mockResolvedValue(
       ok({
         id: "session-resumed",
@@ -490,7 +856,7 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       summary: vi.fn().mockResolvedValue(ok(null)),
       setAlias: vi.fn().mockResolvedValue(ok(undefined)),
       setProfile: vi.fn().mockResolvedValue(ok(undefined)),
-      repair: vi.fn().mockResolvedValue(ok({ wasCoolingDown: false })),
+      repair: vi.fn().mockResolvedValue(ok({ wasCoolingDown: false, resumeRequested: false })),
       compact: vi.fn().mockResolvedValue(
         ok({
           status: "compacted",
@@ -658,6 +1024,11 @@ export function mockTransport(overrides?: Partial<Transport>): Transport {
       getEvent: vi.fn().mockResolvedValue(ok(null)),
       triggerReflection: vi.fn().mockResolvedValue(ok({ status: "no_session" })),
     },
+    directReplies: {
+      write: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+      writeVoice: vi.fn().mockResolvedValue({ kind: "appended", position: 1 }),
+      poll: vi.fn().mockResolvedValue(ok({ position: 0, replies: [] })),
+    },
     ...overrides,
   };
 }
@@ -695,6 +1066,26 @@ export function mockFilesService(overrides?: Partial<Service["files"]>): Service
   return files;
 }
 
+/** A workspace whose every namespace, per conversation or per run, is one mock files service. */
+export function mockFileWorkspace(): FileWorkspace {
+  const files = mockFilesService();
+  return { forConversation: () => files, forRun: () => files };
+}
+
+/** The context of a turn's first call: `idempotencyKey` and a signal nothing aborts. */
+export function toolCallContext(
+  idempotencyKey: string,
+  overrides?: Partial<ToolCallContext>,
+): ToolCallContext {
+  return {
+    idempotencyKey,
+    signal: new AbortController().signal,
+    turnId: "turn-1",
+    attempt: { iteration: 1, position: 0, lease: 1 },
+    ...overrides,
+  };
+}
+
 export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryProvider {
   return {
     name: "mock",
@@ -704,126 +1095,6 @@ export function mockMemoryProvider(overrides?: Partial<MemoryProvider>): MemoryP
     reflect: vi.fn().mockResolvedValue({ answer: "" }),
     ...overrides,
   };
-}
-
-export function mockToolRegistry(): ToolRegistry {
-  return {
-    register: vi.fn(),
-    get: vi.fn().mockReturnValue(undefined),
-    definitions: vi.fn().mockReturnValue([]),
-    snapshot: vi.fn().mockReturnValue([]),
-  } as unknown as ToolRegistry;
-}
-
-/**
- * A `step` stand-in for driving an Inngest handler directly with
- * `invokeInngestFn`: every primitive the `Durable` port maps is a `vi.fn()`,
- * and `run` invokes its body inline. A handler passes it to `fromStepTools`
- * like the real `step`, so it also satisfies `Durable` for a use case under
- * test.
- */
-export interface MockStep {
-  run: ReturnType<typeof vi.fn>;
-  sendEvent: ReturnType<typeof vi.fn>;
-  sleep: ReturnType<typeof vi.fn>;
-  waitForEvent: ReturnType<typeof vi.fn>;
-}
-
-export function mockStep(): MockStep {
-  return {
-    run: vi.fn((_id: string, fn: () => unknown) => fn()),
-    sendEvent: vi.fn(),
-    sleep: vi.fn(),
-    waitForEvent: vi.fn().mockResolvedValue(null),
-  };
-}
-
-/** Passthrough `Durable.run`: invokes the body inline and returns its result. */
-export function makeStepRun(): Durable["run"] {
-  return (_id, fn) => fn();
-}
-
-/** `makeStepRun`, recording each step id it runs, so a test can assert which steps a path took. */
-export function recordingStepRun(): { ids: string[]; stepRun: Durable["run"] } {
-  const ids: string[] = [];
-  const stepRun: Durable["run"] = (id, fn) => {
-    ids.push(id);
-    return fn();
-  };
-  return { ids, stepRun };
-}
-
-/**
- * `Durable.sendEvent` that forwards each emission to `inngest.send` on the
- * supplied publisher, so an orchestrator test asserts on `send` calls.
- */
-export function makeStepSendEvent(inngest: EventPublisher): Durable["sendEvent"] {
-  return async (_id, events) => {
-    await inngest.send(events);
-  };
-}
-
-/** Discard-only `Durable.sendEvent`, for a test that doesn't assert on emits. */
-export function nullStepSendEvent(): Durable["sendEvent"] {
-  return async () => {};
-}
-
-/**
- * A hand-built `step` for driving a handler directly with `invokeInngestFn` /
- * `invokeInngestOnFailure`. `run` throws a `StepError` for `failingStep` —
- * what the SDK throws in the body for a step that exhausted its retries —
- * returns a memoized result by id, and otherwise runs the body inline and
- * memoizes its result, so a later invocation sharing this `step` replays it.
- *
- * `InngestTestEngine` can't stand in here: a memoized step that throws
- * doesn't reject in the body the way a permanently failed step does.
- */
-export function directStep(memo: Record<string, unknown>, failingStep: string | null) {
-  return {
-    run: vi.fn(async (id: string, body: () => Promise<unknown>) => {
-      if (id === failingStep) {
-        throw new StepError(id, new Error(`step "${id}" failed after retries`));
-      }
-      if (id in memo) return memo[id];
-      const result = await body();
-      memo[id] = result;
-      return result;
-    }),
-    sendEvent: vi.fn().mockResolvedValue({ ids: [] }),
-    sleep: vi.fn().mockResolvedValue(undefined),
-    waitForEvent: vi.fn().mockResolvedValue(null),
-  };
-}
-
-/**
- * Invoke the handler body of an Inngest function for unit testing.
- *
- * `inngest.createFunction(...)` returns an `InngestFunction` whose handler
- * is a `private readonly fn` field — the SDK exposes no public hook for
- * driving a handler in isolation. The single cast lives here so test call
- * sites stay free of `as any`; callers pick the context shape they need
- * via the `TCtx` generic.
- *
- * Pair with `invokeInngestOnFailure` for the `opts.onFailure` handler;
- * `opts` is public on `InngestFunction` so that one doesn't need a cast,
- * but the helper centralises the calling pattern symmetrically.
- */
-export async function invokeInngestFn<TCtx>(inngestFn: object, ctx: TCtx): Promise<unknown> {
-  const handle = inngestFn as { fn: (ctx: TCtx) => Promise<unknown> };
-  return handle.fn(ctx);
-}
-
-/**
- * Invoke an Inngest function's `onFailure` handler directly. Mirrors the
- * shape Inngest itself passes — `{ event, error, step }` — but lets the
- * test author pick the context type so the assertion that follows can
- * narrow `event.data` to the real failure payload shape.
- */
-export async function invokeInngestOnFailure<TCtx>(inngestFn: object, ctx: TCtx): Promise<unknown> {
-  const handle = inngestFn as { opts: { onFailure?: (ctx: TCtx) => unknown } };
-  const onFailure = handle.opts.onFailure;
-  if (!onFailure) throw new Error("invokeInngestOnFailure: no onFailure handler defined");
-  return onFailure(ctx);
 }
 
 export function mockProvider(overrides?: Partial<LlmProvider>): LlmProvider {
@@ -845,30 +1116,6 @@ export function mockProvider(overrides?: Partial<LlmProvider>): LlmProvider {
 }
 
 /**
- * An agent-loop result: an empty one-iteration turn that streamed nothing and
- * recorded no request heads, unless overridden.
- */
-export function loopResult(overrides?: Partial<AgentLoopResult>): AgentLoopResult {
-  return {
-    text: "",
-    messages: [],
-    newMessages: [],
-    usage: { inputTokens: 10, outputTokens: 5 },
-    model: "mock-model",
-    iterations: 1,
-    streamed: { text: "", toolUseIds: [] },
-    requests: {
-      base: baseDigest("", []),
-      historyLength: 0,
-      sent: [],
-      diverged: false,
-      violatedAt: null,
-    },
-    ...overrides,
-  };
-}
-
-/**
  * A transcript a loop test sends: `messages` under `system` and the
  * definitions of `tools`, the registry the loop dispatches on, opened on a
  * prefix of its own.
@@ -884,11 +1131,6 @@ export function testTranscript(args: {
     { kind: "unchanged", messages: args.messages },
     args.log,
   );
-}
-
-/** A streaming loop that ran to {@link loopResult}'s result. */
-export function finishedLoop(overrides?: Partial<AgentLoopResult>): StreamingLoopOutcome {
-  return { kind: "finished", result: loopResult(overrides) };
 }
 
 /** The `done` frame a scripted provider stream ends with. */
@@ -966,6 +1208,8 @@ export function mockStreamHandle(overrides?: Partial<StreamHandle>): StreamHandl
     push: vi.fn().mockResolvedValue(ok(undefined)),
     finish: vi.fn().mockResolvedValue(ok(undefined)),
     abort: vi.fn().mockResolvedValue(ok(undefined)),
+    setQuiet: vi.fn(),
+    sentMedia: vi.fn().mockReturnValue([]),
     ...overrides,
   };
 }
@@ -979,24 +1223,22 @@ export function mockStreamingAdapter(overrides?: Partial<StreamingAdapter>): Str
   };
 }
 
-export function mockDeliveryHandle(overrides?: Partial<DeliveryHandle>): DeliveryHandle {
-  return {
-    push: vi.fn().mockResolvedValue(ok(undefined)),
-    finish: vi.fn().mockResolvedValue(ok(undefined)),
-    abort: vi.fn().mockResolvedValue(ok(undefined)),
-    hasBatchTargets: vi.fn().mockReturnValue(true),
-    deliverBatch: vi.fn().mockResolvedValue(undefined),
-    deliverUnstreamed: vi.fn().mockResolvedValue(undefined),
-    canDeliverVoice: vi.fn().mockReturnValue(false),
-    deliverVoice: vi.fn().mockResolvedValue(undefined),
-    ...overrides,
-  };
-}
-
 export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): DeliveryRouter {
   return {
-    prepare: vi.fn().mockResolvedValue(mockDeliveryHandle()),
+    prepareIteration: vi.fn().mockResolvedValue(
+      ok({
+        push: vi.fn().mockResolvedValue(ok(undefined)),
+        seal: vi.fn().mockResolvedValue({ kind: "sealed" }),
+      }),
+    ),
+    prepareAppend: vi
+      .fn()
+      .mockResolvedValue(ok({ push: vi.fn().mockResolvedValue(ok(undefined)) })),
+    quietStream: vi.fn(),
+    closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
+    resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
+    sendToSession: vi.fn().mockResolvedValue(ok(undefined)),
     ...overrides,
   };
 }
@@ -1010,6 +1252,8 @@ export function mockAttachmentStore(overrides?: Partial<AttachmentStore>): Attac
     ),
     download: vi.fn().mockResolvedValue(Buffer.from([1, 2, 3])),
     read: vi.fn().mockResolvedValue(ok(Buffer.from([1, 2, 3]))),
+    delete: vi.fn().mockResolvedValue(undefined),
+    list: vi.fn().mockResolvedValue(ok([])),
     ...overrides,
   };
 }
@@ -1071,6 +1315,7 @@ export function mockVoiceResolver(bundle?: VoiceBundle): VoiceProviderResolver {
 export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStore {
   return {
     putSecret: vi.fn().mockResolvedValue({ id: "secret-1" }),
+    replaceSecretValue: vi.fn().mockResolvedValue(true),
     getSecret: vi.fn().mockResolvedValue(null),
     getSecretById: vi.fn().mockResolvedValue(null),
     getSecretMeta: vi.fn().mockResolvedValue(null),
@@ -1080,98 +1325,6 @@ export function mockSecretsStore(overrides?: Partial<SecretsStore>): SecretsStor
     deleteAllSecrets: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
-}
-
-/**
- * Spy on Inngest's private `_send` method so `step.sendEvent` inside a
- * function under test doesn't reach a real Inngest dev server (which
- * would burn ~2s per test on ECONNREFUSED retry).
- *
- * The cast is the minimum-overhead workaround:
- *   - `declare module "inngest"` augmentation fails — the SDK declares
- *     `_send` internally as private, TS rejects with "Duplicate
- *     identifier";
- *   - `vi.mock("../../inngest/client.js")` is heavy and brittle to
- *     SDK internals;
- *   - skipping the spy entirely hangs the function under test.
- *
- * Returns the MockInstance so callers can chain `.mockResolvedValue` /
- * `.toHaveBeenCalledWith` etc. The cast is contained here — call-sites
- * have no `as` of any kind.
- */
-export function spyOnInngestSend(client: Inngest) {
-  type InngestSendShape = { _send(args: unknown): Promise<{ ids: string[] }> };
-  return vi.spyOn(client as unknown as InngestSendShape, "_send");
-}
-
-/** `_send` takes `{ payload, fn, … }`; `fn` carries the client, so only the payload is read. */
-const InngestSendArgsSchema = z.object({
-  payload: z.union([z.array(z.object({ name: z.string() })), z.object({ name: z.string() })]),
-});
-
-/** The names of every event a `spyOnInngestSend` spy saw, in order. */
-export function emittedEventNames(spy: ReturnType<typeof spyOnInngestSend>): string[] {
-  return spy.mock.calls.flatMap(([arg]) => {
-    const { payload } = InngestSendArgsSchema.parse(arg);
-    return (Array.isArray(payload) ? payload : [payload]).map((event) => event.name);
-  });
-}
-
-/**
- * Inngest client stub for adapter-setup tests. Adapters touch two methods:
- * `createFunction` to collect their event listeners into `AdapterSetupResult.
- * functions` (tests exercise those handlers directly, not through the returned
- * function objects), and `send` for outbound delivery (the Direct adapter's
- * `deliver`/`sendVoice`). Both land as `vi.fn()`s on the proxy, so `send`
- * calls are assertable and `createFunction` records its `(opts, handler)` args.
- */
-export function mockInngest(): Inngest {
-  return mock<Inngest>();
-}
-
-/**
- * Stub a lazily-paging async-iterator API — `Daytona.list()` is the current
- * one: it returns an `AsyncIterableIterator` rather than a resolved page, so
- * the request only fires when the consumer advances the iterator.
- *
- * Pair with `mockImplementation` rather than `mockReturnValue`; a generator
- * instance is consumed once, so a re-invoked mock would otherwise hand back an
- * already-exhausted iterator.
- */
-export function asyncIterableOf<T>(items: ReadonlyArray<T>): AsyncIterableIterator<T> {
-  return (async function* () {
-    yield* items;
-  })();
-}
-
-/**
- * Counterpart to {@link asyncIterableOf} for the failure path. The rejection
- * surfaces from the first `next()`, matching where a paging API's request
- * actually fails — throwing from the call itself would test the wrong thing.
- * Hand-rolled rather than an empty generator, which `useYield` rejects.
- */
-export function asyncIterableThrowing<T>(err: unknown): AsyncIterableIterator<T> {
-  return {
-    [Symbol.asyncIterator]() {
-      return this;
-    },
-    next: () => Promise.reject(err),
-  };
-}
-
-/**
- * The turn context leading the turn's message in the `call`th agent-loop call
- * (negative counts from the end).
- */
-export function turnContextSent(deps: HandleMessageDeps, call = 0): string {
-  const params = expectDefined(
-    vi.mocked(deps.runStreamingAgentLoop).mock.calls.at(call),
-    `agent loop call ${call}`,
-  )[0];
-  const content = expectDefined(params.transcript.messages.at(-1), "turn message").content;
-  const [first] = typeof content === "string" ? [] : content;
-  if (first?.type !== "text") throw new Error("the turn's message has no leading text block");
-  return first.text;
 }
 
 /** A `CliIo` that records every line, for asserting on a CLI's output. */

@@ -10,13 +10,19 @@
  * subprocess that imports the bootstrap module — same boundary the CLI uses.
  */
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import postgres from "postgres";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { deriveMasterKey, encrypt, parseMasterKey, toBase64 } from "../secrets/encryption.js";
+import { expectDefined } from "../test/assertions.js";
 import { fileDatabaseUrl } from "../test/integration-file.js";
-import { workerInngestBaseUrl } from "../test/worker-inngest.js";
+
+const execFileP = promisify(execFile);
 
 const SUITE = randomBytes(4).toString("hex");
 const skillName = (tag: string) => `it-${SUITE}-${tag}`;
@@ -93,10 +99,8 @@ function runCli(
         DATABASE_URL: fileDatabaseUrl(),
         HINDSIGHT_URL: inject("hindsightUrl"),
         HINDSIGHT_API_KEY: inject("hindsightApiKey"),
-        INNGEST_BASE_URL: workerInngestBaseUrl(),
         COGMO_MASTER_KEY: process.env.COGMO_MASTER_KEY,
         COGMO_SKILLS_PATH: process.env.COGMO_SKILLS_PATH,
-        INNGEST_DEV: "true",
         LOG_LEVEL: "error",
         ...extraEnv,
       },
@@ -132,12 +136,38 @@ inputs:
 ---
 `;
 
+/** Put a commit holding skill `name` on top of the skills repo's main, on no branch; returns its sha. */
+async function commitSkill(name: string, manifestSource: string, body: string): Promise<string> {
+  const bare = expectDefined(process.env.COGMO_SKILLS_PATH, "COGMO_SKILLS_PATH");
+  const work = await mkdtemp(join(tmpdir(), "skills-cli-"));
+  const git = async (...args: string[]) => (await execFileP("git", args)).stdout.trim();
+  try {
+    await git("clone", "-q", bare, work);
+    const dir = join(work, "skills", name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "SKILL.md"), manifestSource);
+    await writeFile(join(dir, "skill.py"), body);
+    await git("-C", work, "add", "-A");
+    const author = ["-c", "user.email=test@cogmo.dev", "-c", "user.name=test"];
+    await git("-C", work, ...author, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c");
+    await git("-C", bare, "fetch", "-q", work, "HEAD");
+    return await git("-C", work, "rev-parse", "HEAD");
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
 /**
  * Seeds a skill by running a tiny inline TS program that bootstraps and calls
  * `__registerForTests`. Same code path as the production runner — proves the
  * end-to-end path before the CLI subprocess exercises it.
  */
-async function seedSkill(name: string, manifestSource: string, body: string): Promise<void> {
+async function seedSkill(
+  name: string,
+  manifestSource: string,
+  body: string,
+  gitSha?: string,
+): Promise<void> {
   // Plain JS — `node -e` with --input-type=module rejects TS syntax.
   const seedScript = `
     import { bootstrap } from "./src/index.js";
@@ -146,6 +176,7 @@ async function seedSkill(name: string, manifestSource: string, body: string): Pr
       name: ${JSON.stringify(name)},
       manifestSource: ${JSON.stringify(manifestSource)},
       body: ${JSON.stringify(body)},
+      gitSha: ${JSON.stringify(gitSha)},
     });
     process.exit(0);
   `;
@@ -156,10 +187,8 @@ async function seedSkill(name: string, manifestSource: string, body: string): Pr
         DATABASE_URL: fileDatabaseUrl(),
         HINDSIGHT_URL: inject("hindsightUrl"),
         HINDSIGHT_API_KEY: inject("hindsightApiKey"),
-        INNGEST_BASE_URL: workerInngestBaseUrl(),
         COGMO_MASTER_KEY: process.env.COGMO_MASTER_KEY,
         COGMO_SKILLS_PATH: process.env.COGMO_SKILLS_PATH,
-        INNGEST_DEV: "true",
         LOG_LEVEL: "error",
       },
     });
@@ -192,6 +221,24 @@ describe("cogmo skills CLI (integration)", { timeout: 60_000 }, () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("name\ttier\trisk\tdisabled\tgit_sha");
     expect(r.stdout).toContain(name);
+  });
+
+  it("`skills egress-check` reads the live skills with no owner's key or runner", async () => {
+    const container = (skill: string) =>
+      echoManifest(skill).replace("tier: wasm", "tier: container");
+    const name = skillName("unread");
+    await seedSkill(name, container(name), ECHO_BODY);
+    const mail = skillName("mail");
+    const body = `import smtplib\n${ECHO_BODY}`;
+    const sha = await commitSkill(mail, container(mail), body);
+    await seedSkill(mail, container(mail), body, sha);
+    const r = await runCli(["egress-check"], { COGMO_MASTER_KEY: "" });
+    expect(r.stdout).toMatch(
+      new RegExp(`^${mail}\\n(?: .*\\n)*  skill\\.py:1: smtplib has no`, "m"),
+    );
+    // `__registerForTests` commits nothing, so this one has no deployed commit.
+    expect(r.stderr).toContain(`${name}: not checked: its deployed commit is not in`);
+    expect(r.code).toBe(1);
   });
 
   it("`skills run` against a registered skill fails with 'no source' across processes", async () => {

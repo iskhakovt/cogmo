@@ -35,6 +35,20 @@
     },
     "./biome-plugins/no-discriminant-switch.grit",
     {
+      "path": "./biome-plugins/no-raw-logged-error.grit",
+      "includes": [
+        "**/src/temporal/**",
+        "**/src/agent/handle-message/**",
+        "**/src/agent/turn/**",
+        "**/src/agent/evolution/**",
+        "**/src/mcp/**",
+        "**/src/memory/**",
+        "**/src/voice/**",
+        "!**/*.test.ts",
+        "!**/test/**"
+      ]
+    },
+    {
       "path": "./biome-plugins/no-inline-test-container.grit",
       "includes": ["**", "!**/apps/server/dev/containers.ts", "!**/apps/server/test/e2e-setup.ts"]
     }

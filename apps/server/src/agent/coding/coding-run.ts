@@ -1,48 +1,18 @@
 /**
- * One orchestrator run over one coding task: the handles every stage
- * takes, and the task/repo load each run opens with.
+ * The store handles a coding run's use cases take, and the task/repo load
+ * each one opens with.
  */
 
-import type { Logger } from "pino";
 import type { Transactor } from "../../db/index.js";
-import type { Durable } from "../../inngest/durable.js";
 import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
 
-export interface CodingRun {
-  taskId: string;
-  /**
-   * Inngest run id, stamped on the ownership claim so a re-executed claim can
-   * tell its own committed write from a duplicate delivery's. Tests pass any
-   * stable string.
-   */
-  runId: string;
-  stepRun: Durable["run"];
-  /**
-   * Durable bus emit. The failure channel uses it so a transient send blip
-   * surfaces as a function failure (caught by the `coding-task-reconcile`
-   * system-event subscriber) rather than a silently-swallowed
-   * `coding/task/failed` event.
-   */
-  stepSendEvent: Durable["sendEvent"];
-  log: Logger;
-}
-
-/** A run from an orchestrator's params, logging under its component logger. */
-export function codingRun(
-  params: Pick<CodingRun, "taskId" | "runId" | "stepRun" | "stepSendEvent">,
-  componentLog: Logger,
-): CodingRun {
-  const { taskId, runId, stepRun, stepSendEvent } = params;
-  return { taskId, runId, stepRun, stepSendEvent, log: componentLog.child({ taskId, runId }) };
-}
-
-/** The store handles a stage needs to read or write the task row. */
+/** The store handles a use case needs to read or write the task row. */
 export interface TaskStoreDeps {
   runInTx: Transactor;
   store: CodingStore;
 }
 
-/** Reads the task and its repo. Outside any step: cheap point reads, re-run on every invocation. */
+/** Reads the task and its repo: cheap point reads. */
 export async function loadTaskAndRepo(
   deps: TaskStoreDeps,
   taskId: string,

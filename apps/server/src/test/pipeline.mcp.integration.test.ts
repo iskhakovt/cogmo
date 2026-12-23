@@ -1,18 +1,18 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 import { and, desc, eq } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { conversations, messages } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
 import { bootstrap } from "../index.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { pinOrgProfileToCassetteModel } from "./cassette-model.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
-import { workerInngestBaseUrl } from "./worker-inngest.js";
 
 /**
- * LLM-driven MCP pipeline integration test. Drives `handle-message`
+ * LLM-driven MCP pipeline integration test. Drives the chat turn
  * end-to-end through the production registry / pool / dispatcher
  * pipeline and the production `HostRunner` — the test's MCP server runs
  * in `globalSetup` over Streamable HTTP, so every worker reaches the same
@@ -29,11 +29,8 @@ import { workerInngestBaseUrl } from "./worker-inngest.js";
  *    echoed payload.
  *
  * Assertion strategy: poll the persisted `messages` table for the final
- * assistant turn rather than registering an Inngest function to capture
- * `directOutbound`. The persisted turn is the most direct record of what
- * this test is about; the outbound event itself is covered by
- * `pipeline.integration.test.ts`'s `processes inbound/arrived end-to-end`
- * case.
+ * assistant turn, the most direct record of what this test is about.
+ * Delivery to a client's feed is covered by `pipeline.integration.test.ts`.
  *
  * Fixture stability: the test's tool schema lives inside
  * `src/test/mcp-http-echo-server.ts` (frozen with the test, not with
@@ -41,16 +38,13 @@ import { workerInngestBaseUrl } from "./worker-inngest.js";
  * structure, the model, or the test's MCP tool surface.
  */
 
-let inngestBaseUrl: string;
-let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: FileWorker | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let mcpServerId: string | undefined;
 
 const MCP_SERVER_NAME = "echotest";
 
 beforeAll(async () => {
-  inngestBaseUrl = workerInngestBaseUrl();
-
   const { AnthropicProvider } = await import("../llm/anthropic.js");
   const anthropicKey =
     process.env.RECORD === "1" ? (process.env.ANTHROPIC_API_KEY ?? "test-key") : "test-key";
@@ -58,23 +52,20 @@ beforeAll(async () => {
 
   await transactor(db)(pinOrgProfileToCassetteModel);
   bootstrapped = await bootstrap({ providerOverride: provider });
-  const { inngest, functions } = bootstrapped;
 
-  // Connect this worker so production functions (handle-message, the
-  // direct-channel adapter, etc.) are reachable from the gateway.
-  // No test capture function: the assertion polls `messages` directly (see
-  // the file header).
-  connection = await connect({ apps: [{ client: inngest, functions }] });
+  // The turn runs on the file's Temporal worker; the assertion polls
+  // `messages` directly (see the file header).
+  temporalWorker = await startFileWorker(bootstrapped);
 });
 
 afterAll(async () => {
-  if (connection) await connection.close();
+  await temporalWorker?.stop();
   // Stop the registry before the test orchestrator tears down the shared
-  // MCP HTTP server so the client-side pool closes its connections cleanly
-  // (matches the pattern in bootstrap-daytona.integration.test.ts).
+  // MCP HTTP server so the client-side pool closes its connections cleanly.
   if (bootstrapped) {
     if (mcpServerId) await bootstrapped.mcpRegistry.removeServer(mcpServerId);
     await bootstrapped.mcpRegistry.stop();
+    await bootstrapped.orchestration.temporal.close();
   }
 });
 
@@ -102,19 +93,6 @@ async function seedEchoServer(): Promise<string> {
   (await mcpRegistry.approveServer(server.id))._unsafeUnwrap();
   await mcpRegistry.approveTool(server.id, "echo");
   return server.id;
-}
-
-async function sendEvent(name: string, data: Record<string, unknown>) {
-  const eventKey = inject("inngestEventKey");
-  const res = await fetch(`${inngestBaseUrl}/e/${eventKey}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to send event: ${res.status} ${await res.text()}`);
-  }
-  return res.json();
 }
 
 interface PersistedMessage {
@@ -197,14 +175,14 @@ describe("MCP pipeline", () => {
           "Please call the echotest echo tool with the message 'PIPELINE_OK' and reply with the result.",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
     if (!inbound) throw new Error("inbound insert returned no row");
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv.id,
-      inboundMessageId: inbound.id,
-    });
+    await bootstrapped.orchestration.publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv.id, inboundMessageId: inbound.id }),
+    );
 
     const timeoutMs = process.env.RECORD === "1" ? 60_000 : 30_000;
     const finalMsg = await waitForFinalAssistantMessage(

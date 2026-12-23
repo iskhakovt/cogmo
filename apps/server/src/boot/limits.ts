@@ -1,9 +1,7 @@
 /**
  * Coding-delegation sandboxes (devbase image). 2 cpu / 2 GiB fits
- * `claude` CLI + a TS compile + pnpm install. `disk_bytes` omitted —
- * Daytona's 3 GiB default has headroom over the ~1.5 GiB devbase image.
- * Read by the coding orchestrators and by the boot-time image warm, which
- * bakes them into the snapshot.
+ * `claude` CLI + a TS compile + pnpm install. Read by the coding
+ * orchestrators.
  */
 export const DEFAULT_CODING_RESOURCE_LIMITS = {
   cpus: 2,

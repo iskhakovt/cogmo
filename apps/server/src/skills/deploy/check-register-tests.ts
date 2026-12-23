@@ -9,12 +9,15 @@ import type { SkillFinding } from "../skill-gates.js";
 import { SKILL_TEST_FILE } from "../skill-source.js";
 import type { SkillTests } from "../skill-tests.js";
 import type { SkillManifest, SkillTestsNotRun, SkillTestsRecord } from "../types.js";
+import type { RegisterGrant } from "./with-register-egress.js";
 
 const log = logger.child({ component: "skills.register" });
 
 /** The skill register's tests read. */
 interface TestedSkill {
   name: string;
+  /** The tip, which the log names in place of the skill. */
+  gitSha: string;
   manifest: SkillManifest;
   lockfile: LockfileSnapshot | null;
   /** The skill's files at the tip; null without a `test_skill.py`. */
@@ -49,7 +52,6 @@ function planTests(
   if (skill.files === null) return notRun("no_test_file");
   if (skill.atMain) return notRun("tip_is_main");
   if (skill.manifest.tier === "wasm") return notRun("wasm_tier_held");
-  if (!tests.offline) return notRun("no_offline_session");
   if (skill.lockfile !== null && !tests.sharedVenv) return notRun("no_shared_venv");
   if (!testRunner) return notRun("image_lacks_runner");
   return { kind: "run", tests, files: skill.files };
@@ -59,12 +61,12 @@ function planTests(
  * Register's run of a container-tier skill's tests, after its schemas and
  * last in step 5. Resolves to what the deploy's classifier log records: the
  * count that passed, or why the suite did not run. A suite that cannot run is
- * logged at error.
+ * logged at error without its detail, which the rejection carries.
  */
 export async function checkRegisterTests(
   tests: SkillTests | undefined,
   skill: TestedSkill,
-  opts: { testRunner: boolean; signal: AbortSignal | undefined },
+  opts: { testRunner: boolean; grant?: RegisterGrant; signal: AbortSignal | undefined },
 ): Promise<Result<SkillTestsRecord, RegisterTestsRejection>> {
   return match(planTests(tests, skill, opts.testRunner))
     .returnType<Promise<Result<SkillTestsRecord, RegisterTestsRejection>>>()
@@ -74,6 +76,7 @@ export async function checkRegisterTests(
         files: plan.files,
         lockfile: skill.lockfile,
         resourceLimits: mapManifestResourceLimits(skill.manifest.resources),
+        grant: opts.grant,
         signal: opts.signal,
       });
       const path = `${skillDir(skill.name)}${SKILL_TEST_FILE}`;
@@ -88,7 +91,7 @@ export async function checkRegisterTests(
             }))
             .with({ kind: "unavailable" }, ({ detail }) => {
               log.error(
-                { skillName: skill.name, detail },
+                { gitSha: skill.gitSha },
                 "the skill's tests could not run; the register pauses",
               );
               return { kind: "registrar_unavailable", cause: "sandbox", detail };

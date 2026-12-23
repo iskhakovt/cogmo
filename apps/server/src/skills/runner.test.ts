@@ -13,11 +13,13 @@ import { assertStatus, expectDefined } from "../test/assertions.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
+import type { ContainerEgress } from "./egress/container-egress.js";
+import type { RunEgress, RunEgressSession } from "./egress/run-egress.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
 import { SkillRunnerImpl, type SkillRunnerOptions } from "./runner.js";
 import { DrizzleSkillStore, type SkillRunIdentity } from "./store/index.js";
-import { SysboxWorkerPool } from "./worker-sysbox/pool.js";
-import type { InvokeParams, InvokeResult } from "./worker-sysbox/worker.js";
+import { ContainerWorkerPool } from "./worker-container/pool.js";
+import type { InvokeParams, InvokeResult } from "./worker-container/worker.js";
 
 type SkillRunnerCtxHttp = NonNullable<SkillRunnerOptions["ctxHttp"]>;
 
@@ -1033,6 +1035,30 @@ inputs:
       ).rejects.toThrow(/idempotencyKey must be non-empty/);
     });
 
+    it("writes no row for an attempt whose signal aborted before its run starts", async () => {
+      const runner = await makeRunner();
+      await runner.__registerForTests({
+        name: "echo",
+        manifestSource: ECHO_MANIFEST,
+        body: ECHO_BODY,
+      });
+      const cancel = new AbortController();
+      cancel.abort(new Error("activity cancelled"));
+
+      await expect(
+        runner.invoke({
+          name: "echo",
+          inputs: { x: 1 },
+          idempotencyKey: "skill-cron:echo:aborted",
+          runAs: runAs(),
+          signal: cancel.signal,
+        }),
+      ).rejects.toThrow(/activity cancelled/);
+      expect(
+        await tx((trx) => store.getRunByIdempotencyKey(trx, "skill-cron:echo:aborted")),
+      ).toBeUndefined();
+    });
+
     it("recovered row with recovery_point='started' is rejected as inflight", async () => {
       // Row in `recovery_point='started'` can mean either (a) a prior
       // attempt crashed mid-execute, or (b) another worker is currently
@@ -1213,10 +1239,10 @@ async def run(inputs, ctx):
 });
 
 // Race + lifecycle invariants for the lazy container pool. Spies on
-// `SysboxWorkerPool.create` (named import is bound to the module's
+// `ContainerWorkerPool.create` (named import is bound to the module's
 // class object, so the spy propagates to warm-pool.ts's call site
 // without further plumbing) so we can control timing without
-// spinning up real sysbox containers.
+// spinning up real containers.
 const CONTAINER_MANIFEST = `---
 name: container-test
 description: container test skill
@@ -1231,11 +1257,90 @@ def main(inputs, ctx):
     return {"ok": True}
 `;
 
+describe("SkillRunnerImpl with the egress proxy", () => {
+  /** A runner behind the proxy, with a container skill `container-test` registered. */
+  async function containerRunner(
+    sandbox: SandboxClient,
+    containers: ContainerEgress,
+    resources: string,
+  ) {
+    const egress = mock<RunEgress>({ containers });
+    egress.open.mockReturnValue(mock<RunEgressSession>());
+    const runner = await SkillRunnerImpl.create({
+      releaseVersion: "dev",
+      store,
+      runInTx: tx,
+      secretsStore: makeMockSecrets(),
+      userTimezone: "UTC",
+      defaultRunAs: DEFAULT_RUN_AS,
+      ...offlineWasm(wasmRoot),
+      sandbox,
+      egress,
+    });
+    await runner.__registerForTests({
+      name: "container-test",
+      manifestSource: CONTAINER_MANIFEST.replace("inputs:", `${resources}inputs:`),
+      body: CONTAINER_BODY,
+    });
+    return runner;
+  }
+
+  const CONTAINERS = [
+    ["the pool", ""],
+    ["a one-shot worker", "resources:\n  memory_mb: 1024\n"],
+  ] as const;
+
+  it.each(CONTAINERS)(
+    "ends a run for %s before dispatch while there is no CA",
+    async (_name, resources) => {
+      const sandbox = mock<SandboxClient>();
+      const containers = mock<ContainerEgress>();
+      containers.activeCaGeneration.mockResolvedValue(null);
+      containers.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+      const runner = await containerRunner(sandbox, containers, resources);
+
+      const result = (
+        await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() })
+      )._unsafeUnwrap();
+
+      const run = expectDefined(await tx((trx) => store.getRun(trx, result.runId)), "run");
+      expect(run).toMatchObject({ status: "error", errorKind: "egress_unavailable" });
+      expect(run.error).toMatch(/no CA yet.*\(no skill code ran\)/);
+      expect(sandbox.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(CONTAINERS)("gives %s's container no network", async (_name, resources) => {
+    const sandbox = mock<SandboxClient>();
+    sandbox.create.mockRejectedValue(new Error("no containers here"));
+    const containers = mock<ContainerEgress>();
+    containers.activeCaGeneration.mockResolvedValue(1);
+    containers.session.mockResolvedValue(
+      ok({
+        egressSocket: { targetPath: "/egress/proxy.sock", caBundlePath: "/ca.pem" },
+        env: {},
+        caGeneration: 1,
+      }),
+    );
+    const runner = await containerRunner(sandbox, containers, resources);
+
+    await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }).catch(() => {});
+
+    expect(sandbox.create).toHaveBeenCalled();
+    for (const [spec] of sandbox.create.mock.calls) {
+      expect(spec).toMatchObject({
+        network: "none",
+        egressSocket: { targetPath: "/egress/proxy.sock" },
+      });
+    }
+  });
+});
+
 describe("SkillRunnerImpl container pool lifecycle", () => {
   let createSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    createSpy = vi.spyOn(SysboxWorkerPool, "create");
+    createSpy = vi.spyOn(ContainerWorkerPool, "create");
   });
   afterEach(() => {
     createSpy.mockRestore();
@@ -1249,7 +1354,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
         return { ok: true, output: { x: 7 }, workerReusable: true };
       }),
       dispose: vi.fn(async () => undefined),
-    } as unknown as SysboxWorkerPool;
+    } as unknown as ContainerWorkerPool;
   }
 
   async function makeContainerRunner() {
@@ -1271,10 +1376,12 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
     return runner;
   }
 
-  it("dedupes concurrent first-callers — one SysboxWorkerPool.create across N parallel invokes", async () => {
+  it("dedupes concurrent first-callers — one ContainerWorkerPool.create across N parallel invokes", async () => {
     const fakePool = makeFakePool();
-    let resolveCreate: (p: SysboxWorkerPool) => void = () => {};
-    createSpy.mockImplementation(() => new Promise<SysboxWorkerPool>((r) => (resolveCreate = r)));
+    let resolveCreate: (p: ContainerWorkerPool) => void = () => {};
+    createSpy.mockImplementation(
+      () => new Promise<ContainerWorkerPool>((r) => (resolveCreate = r)),
+    );
     const runner = await makeContainerRunner();
 
     // Three invokes fire before the pool finishes constructing — all
@@ -1302,14 +1409,14 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   it("clears a failed pool start — next invoke retries with a fresh create", async () => {
     const fakePool = makeFakePool();
     createSpy
-      .mockRejectedValueOnce(new Error("daytona unreachable"))
+      .mockRejectedValueOnce(new Error("sandbox unreachable"))
       .mockResolvedValueOnce(fakePool);
     const runner = await makeContainerRunner();
 
     // First invoke throws because pool create rejects.
     await expect(
       runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }),
-    ).rejects.toThrow(/daytona unreachable/);
+    ).rejects.toThrow(/sandbox unreachable/);
 
     // Second invoke triggers a fresh create — pool resolves and the
     // skill runs through normally. Pins the "no permanent poisoning"
@@ -1325,7 +1432,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   it("a pool that fails to start writes no run row, so a keyed retry runs the skill", async () => {
     const fakePool = makeFakePool();
     createSpy
-      .mockRejectedValueOnce(new Error("daytona unreachable"))
+      .mockRejectedValueOnce(new Error("sandbox unreachable"))
       .mockResolvedValueOnce(fakePool);
     const runner = await makeContainerRunner();
     const keyed = {
@@ -1335,7 +1442,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       runAs: runAs(),
     };
 
-    await expect(runner.invoke(keyed)).rejects.toThrow(/daytona unreachable/);
+    await expect(runner.invoke(keyed)).rejects.toThrow(/sandbox unreachable/);
     expect(await db.query.skillRuns.findFirst()).toBeUndefined();
 
     const retried = (await runner.invoke(keyed))._unsafeUnwrap();
@@ -1344,7 +1451,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   });
 
   it("a finished keyed run replays its cached result without starting a pool", async () => {
-    createSpy.mockRejectedValue(new Error("daytona unreachable"));
+    createSpy.mockRejectedValue(new Error("sandbox unreachable"));
     const runner = await makeContainerRunner();
     const keyed = {
       name: "container-test",
@@ -1438,7 +1545,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
     expect(run).toMatchObject({ recoveryPoint: "finished", deadlineAt: null });
   });
 
-  it("invoke after shutdown throws and never calls SysboxWorkerPool.create", async () => {
+  it("invoke after shutdown throws and never calls ContainerWorkerPool.create", async () => {
     const runner = await makeContainerRunner();
     // No pool was ever created. Shutdown still flips `#disposed` so a
     // post-shutdown container invoke can't lazy-spawn one.
@@ -1450,22 +1557,9 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
     expect(createSpy).not.toHaveBeenCalled();
   });
 
-  it("drops depsCacheVolumeName when sandbox advertises depsCacheSharing: 'per-sandbox'", async () => {
+  it("forwards depsCacheVolumeName to the warm pool", async () => {
     const fakePool = makeFakePool();
     createSpy.mockResolvedValue(fakePool);
-    const perSandbox = mock<SandboxClient>({
-      backendId: "daytona",
-      capabilities: {
-        siblingContainers: "sandbox-internal",
-        hostBindMount: false,
-        customImage: true,
-        volumes: "managed",
-        workingTreeTransport: "git-remote",
-        depsCacheSharing: "per-sandbox",
-        noNetworkSessions: false,
-      },
-    });
-
     const runner = await SkillRunnerImpl.create({
       releaseVersion: "dev",
       store,
@@ -1474,49 +1568,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
       userTimezone: "UTC",
       defaultRunAs: DEFAULT_RUN_AS,
       ...offlineWasm(wasmRoot),
-      sandbox: perSandbox,
-      // Operator-configured value flowing in from env — the runner must
-      // ignore it because the backend can't honour POSIX semantics.
-      depsCacheVolumeName: "cogmo-skills-deps-cache",
-    });
-    await runner.__registerForTests({
-      name: "container-test",
-      manifestSource: CONTAINER_MANIFEST,
-      body: CONTAINER_BODY,
-    });
-
-    (await runner.invoke({ name: "container-test", inputs: {}, runAs: runAs() }))._unsafeUnwrap();
-
-    expect(createSpy).toHaveBeenCalledTimes(1);
-    const poolArgs = createSpy.mock.calls[0]?.[0] as { depsCacheVolumeName?: string };
-    expect(poolArgs.depsCacheVolumeName).toBeUndefined();
-  });
-
-  it("forwards depsCacheVolumeName when sandbox advertises depsCacheSharing: 'shared-volume'", async () => {
-    const fakePool = makeFakePool();
-    createSpy.mockResolvedValue(fakePool);
-    const sharedVolume = mock<SandboxClient>({
-      backendId: "local-docker",
-      capabilities: {
-        siblingContainers: "host-proxy",
-        hostBindMount: true,
-        customImage: true,
-        volumes: "docker",
-        workingTreeTransport: "bind-mount",
-        depsCacheSharing: "shared-volume",
-        noNetworkSessions: true,
-      },
-    });
-
-    const runner = await SkillRunnerImpl.create({
-      releaseVersion: "dev",
-      store,
-      runInTx: tx,
-      secretsStore: makeMockSecrets(),
-      userTimezone: "UTC",
-      defaultRunAs: DEFAULT_RUN_AS,
-      ...offlineWasm(wasmRoot),
-      sandbox: sharedVolume,
+      sandbox: mock<SandboxClient>(),
       depsCacheVolumeName: "cogmo-skills-deps-cache",
     });
     await runner.__registerForTests({
@@ -1534,8 +1586,10 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
 
   it("shutdown awaits in-flight pool init and disposes the late-arriving pool", async () => {
     const fakePool = makeFakePool();
-    let resolveCreate: (p: SysboxWorkerPool) => void = () => {};
-    createSpy.mockImplementation(() => new Promise<SysboxWorkerPool>((r) => (resolveCreate = r)));
+    let resolveCreate: (p: ContainerWorkerPool) => void = () => {};
+    createSpy.mockImplementation(
+      () => new Promise<ContainerWorkerPool>((r) => (resolveCreate = r)),
+    );
     const runner = await makeContainerRunner();
 
     // Kick off pool init via an invoke — it will hang on the
@@ -1565,7 +1619,7 @@ describe("SkillRunnerImpl container pool lifecycle", () => {
   });
 
   it("shutdown during a pool start that fails resolves, and no pool starts after it", async () => {
-    const start = Promise.withResolvers<SysboxWorkerPool>();
+    const start = Promise.withResolvers<ContainerWorkerPool>();
     createSpy.mockImplementation(() => start.promise);
     const runner = await makeContainerRunner();
 

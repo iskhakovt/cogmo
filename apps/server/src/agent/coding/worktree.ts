@@ -25,6 +25,8 @@ export interface AllocateWorktreeParams {
   remoteUrl: string;
   /** The assignment's `baseSha` to cut `branch` at; null cuts at the parent's HEAD. */
   baseSha: string | null;
+  /** Kills the clone and checkout in flight. */
+  signal?: AbortSignal;
 }
 
 export interface AllocateWorktreeResult {
@@ -39,8 +41,7 @@ export interface AllocateWorktreeResult {
  * at `/workspace` in the task container (where the parent repo doesn't
  * exist) every git command dies with "not a git repository". A standalone
  * clone carries its whole `.git` directory inside the tree, so it works at
- * any mount path — the same shape the Daytona backend gets from cloning
- * inside the sandbox.
+ * any mount path.
  *
  * Mounting the parent repo's `.git` into the container instead would fix
  * the path but hand the sandboxed task write access to the config and hooks
@@ -54,11 +55,11 @@ export interface AllocateWorktreeResult {
  * an in-container write through a shared inode would corrupt the host's
  * objects.
  *
- * Idempotent reconcile per design/coding-delegation.md → "Inngest step
- * boundaries → allocate-worktree". Three cases:
+ * Idempotent, so a repeated allocation adopts the clone
+ * (design/coding-delegation.md → Worktree teardown, the adopt check). Three cases:
  *
  *   1. A standalone clone already exists at the path with HEAD = `branch`
- *      (see {@link headBranch}) → adopt and return. (Inngest crash between materialization and the
+ *      (see {@link headBranch}) → adopt and return. (A crash between materialization and the
  *      DB update; the clone is already there.)
  *   2. A legacy linked worktree exists at the path (its `.git` is a file)
  *      → remove it and re-materialize as a clone. Linked worktrees never
@@ -72,7 +73,7 @@ export interface AllocateWorktreeResult {
 export async function allocateWorktree(
   params: AllocateWorktreeParams,
 ): Promise<AllocateWorktreeResult> {
-  const { repoPath, branch, worktreePath, remoteUrl, baseSha } = params;
+  const { repoPath, branch, worktreePath, remoteUrl, baseSha, signal } = params;
   await mkdir(dirname(worktreePath), { recursive: true });
 
   const existing = await classifyPath(worktreePath);
@@ -101,12 +102,12 @@ export async function allocateWorktree(
   const staging = stagingPathFor(worktreePath);
   await rm(staging, { recursive: true, force: true });
   log.info({ worktreePath, branch }, "materializing standalone clone");
-  await execFileP("git", ["clone", "--no-hardlinks", repoPath, staging]);
+  await execFileP("git", ["clone", "--no-hardlinks", repoPath, staging], { signal });
   // `-B` rather than `-b`: the parent repo may carry this branch from a
   // crashed prior attempt (it gets copied into the clone's refs), and the
   // task always starts from its base, or the parent's HEAD tip without one.
-  await git(staging, ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])]);
-  await git(staging, ["remote", "set-url", "origin", remoteUrl]);
+  await git(staging, ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])], signal);
+  await git(staging, ["remote", "set-url", "origin", remoteUrl], signal);
   await rename(staging, worktreePath);
   return { adopted: false };
 }
@@ -235,6 +236,6 @@ async function headBranch(path: string): Promise<string | null> {
   }
 }
 
-async function git(cwd: string, args: readonly string[]): Promise<void> {
-  await execFileP("git", ["-C", cwd, ...args]);
+async function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
+  await execFileP("git", ["-C", cwd, ...args], { signal });
 }

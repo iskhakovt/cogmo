@@ -2,10 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { anthropicAttachmentLimits } from "../../llm/attachment-limits.js";
 import type { LlmProvider } from "../../llm/provider.js";
-import type { LlmResponse } from "../../llm/types.js";
+import type { ContentFrame, LlmResponse } from "../../llm/types.js";
 import { logger } from "../../logger.js";
-import { mockFilesService, mockResolver, testTranscript } from "../../test/factories.js";
-import { runAgentLoop, type StepRunner } from "../loop.js";
+import {
+  doneFrame,
+  mockFilesService,
+  mockResolver,
+  scriptedStream,
+  testTranscript,
+} from "../../test/factories.js";
+import { runTurnLoop } from "../../test/run-turn-loop.js";
 import type { Service } from "../service.js";
 import type { SubAgent } from "../store/index.js";
 import { ToolRegistry } from "../tools.js";
@@ -13,11 +19,11 @@ import { buildSubAgentTools } from "./sub-agent-tool-builder.js";
 
 /**
  * Component-integration test for the headline "two models work together" path:
- * the real `runAgentLoop` drives a turn on model A that calls a `subagent__`
+ * the loop (`runTurnLoop`) drives a turn on model A that calls a `subagent__`
  * tool, whose handler resolves a *different* model B via the shared resolver,
  * and the loop feeds B's text back and lets A finish. Only the two LLM
- * endpoints are mocked — the loop, tool dispatch (incl. the durable `step.run`
- * wrap), `buildSubAgentTools`, and per-model resolver dispatch are all real.
+ * endpoints are mocked — the loop's decisions, `buildSubAgentTools`, and
+ * per-model resolver dispatch are all real.
  *
  * The full llmock-fixture integration tier would also pin the wire shapes, but
  * needs recorded fixtures (real upstream calls); this proves the wiring with no
@@ -51,14 +57,21 @@ function textResponse(text: string): LlmResponse {
 
 /** A provider scripted to return the given responses in order (model A turn). */
 function scriptedProvider(responses: LlmResponse[]): LlmProvider {
-  const chat = vi.fn();
-  for (const r of responses) chat.mockResolvedValueOnce(r);
+  const chatStream = vi.fn<LlmProvider["chatStream"]>();
+  for (const { content, stopReason, usage } of responses) {
+    const frames = content.map((block): ContentFrame => {
+      if (block.type === "text") return { type: "text_delta", text: block.text };
+      if (block.type === "tool_use") {
+        return { type: "tool_start", id: block.id, name: block.name, input: block.input };
+      }
+      throw new Error(`the script streams no ${block.type} block`);
+    });
+    chatStream.mockImplementationOnce(() => scriptedStream(frames, doneFrame(stopReason, usage)));
+  }
   return {
     name: "model-a",
-    chat,
-    chatStream() {
-      throw new Error("chatStream not used");
-    },
+    chat: vi.fn(),
+    chatStream,
     countTokens: vi.fn(),
     attachmentLimits: anthropicAttachmentLimits,
   };
@@ -100,10 +113,7 @@ describe("sub-agent delegation (two models)", () => {
       textResponse("Done: SUBAGENT DRAFT"),
     ]);
 
-    // Passthrough step runner — exercises the durable-tool `step.run` wrap.
-    const stepRun: StepRunner = (_id, fn) => fn();
-
-    const result = await runAgentLoop({
+    const result = await runTurnLoop({
       provider: providerA,
       model: "model-a",
       transcript: testTranscript({
@@ -114,7 +124,6 @@ describe("sub-agent delegation (two models)", () => {
       }),
       tools: registry,
       service: stubService(),
-      stepRun,
       turnLogger: logger,
     });
 
@@ -128,8 +137,8 @@ describe("sub-agent delegation (two models)", () => {
     expect(bParams?.tools).toBeUndefined(); // specialist gets no tools
 
     // Model B's text flowed back as a tool_result and into A's final answer.
-    expect(vi.mocked(providerA.chat)).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(vi.mocked(providerA.chat).mock.calls[1]?.[0]?.messages)).toContain(
+    expect(vi.mocked(providerA.chatStream)).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(providerA.chatStream).mock.calls[1]?.[0]?.messages)).toContain(
       "SUBAGENT DRAFT",
     );
     expect(result.text).toBe("Done: SUBAGENT DRAFT");

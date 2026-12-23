@@ -34,7 +34,6 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: { rowId: "019d0000-0000-7000-8000-00000000bbbb", dockerId: `ab${"0".repeat(62)}` },
   parentDepth: 0,
-  runtime: "sysbox-runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 2, memory_bytes: 1024 ** 3, pids: 256 },
@@ -169,10 +168,53 @@ describe("exec policy", () => {
       ConsoleSize: [24, 80],
       Detach: true,
     };
-    const r = await exec(body, "/containers/abc/exec");
+    const r = await exec(body, "/containers/c1/exec");
 
     expect(r.status, r.body).toBe(201);
-    expect(forwardedExec()).toEqual({ url: `/containers/${TASK_CONTAINER.id}/exec`, body });
+    expect(forwardedExec()).toEqual({ url: `/containers/${CLI_CHILD.id}/exec`, body });
+  });
+
+  function userDenied(user: string): string {
+    return `User ${JSON.stringify(user)} on an exec into the task's own container is not allowed by the Cogmo proxy`;
+  }
+
+  it.each(["root", "0", "0:0", "root:root", "1000", "vscode", " "])(
+    "denies User %j on an exec into the task's own container",
+    async (user) => {
+      const r = await exec({ Cmd: ["id"], User: user }, "/containers/abc/exec");
+
+      expect(r.status, r.body).toBe(403);
+      expect(message(r)).toBe(userDenied(user));
+      // Only the lookup that resolved the container reached the daemon.
+      expect(daemon.requests().map((req) => req.url)).toEqual(["/containers/abc/json"]);
+    },
+  );
+
+  it("reads the case variant user on the task's own container", async () => {
+    const r = await exec({ Cmd: ["id"], user: "root" }, "/containers/abc/exec");
+
+    expect(r.status, r.body).toBe(403);
+    expect(message(r)).toBe(userDenied("root"));
+  });
+
+  it.each([
+    ["an empty User", { User: "" }],
+    ["a null User", { User: null }],
+  ])("forwards %s on an exec into the task's own container", async (_label, user) => {
+    const r = await exec({ Cmd: ["id"], ...user }, "/containers/abc/exec");
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwardedExec()).toEqual({
+      url: `/containers/${TASK_CONTAINER.id}/exec`,
+      body: { Cmd: ["id"], ...user },
+    });
+  });
+
+  it("forwards User root on an exec into a child", async () => {
+    const r = await exec({ Cmd: ["id"], User: "root" }, "/containers/parent/alias/exec");
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwardedBody()).toEqual({ Cmd: ["id"], User: "root" });
   });
 
   it.each([
@@ -221,14 +263,6 @@ describe("exec policy", () => {
     await expectRejected(r, 400);
   });
 
-  it("names a refused SYSBOX_ variable without its value", async () => {
-    const r = await exec({ Cmd: ["id"], Env: ["SYSBOX_FOO=s3cret-value"] }, "/containers/abc/exec");
-
-    await expectRejected(r, 403);
-    expect(message(r)).toContain("SYSBOX_FOO");
-    expect(r.body).not.toContain("s3cret-value");
-  });
-
   it("logs a rejected request's path without its query", async () => {
     const r = await exec(
       { Cmd: ["id"], Privileged: true },
@@ -273,11 +307,12 @@ describe("exec policy", () => {
     expect(forwardedBody()).toEqual({ Cmd: ["id"], WorkingDir: "/" });
   });
 
-  it.each(["SYSBOX_IGNORE_SYSFS=1", "sysbox_x=1"])("denies the env entry %s", async (entry) => {
-    const r = await exec({ Cmd: ["id"], Env: [entry] }, "/containers/abc/exec");
+  it("forwards Env as sent, whatever its names", async () => {
+    const env = ["A=1", "SYSBOX_IGNORE_SYSFS=1", "sysbox_x=1"];
+    const r = await exec({ Cmd: ["id"], Env: env }, "/containers/abc/exec");
 
-    await expectRejected(r, 403);
-    expect(message(r)).toContain("SYSBOX_");
+    expect(r.status, r.body).toBe(201);
+    expect(forwardedBody()).toEqual({ Cmd: ["id"], Env: env });
   });
 
   it.each([

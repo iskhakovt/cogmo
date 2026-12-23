@@ -1,0 +1,1 @@
+ALTER TYPE "public"."turn_failure_kind" ADD VALUE 'operator';

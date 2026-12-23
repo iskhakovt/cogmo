@@ -22,6 +22,7 @@ import type {
   Profile,
   ProfileClass,
   ScheduleKind,
+  TurnFailureKind,
   VoiceMode,
 } from "../agent/store/index.js";
 import type {
@@ -71,6 +72,13 @@ assertParity<Mutual<EvolutionTriggerValue, C.EvolutionTriggerValue>>();
 assertParity<Mutual<ObserverPhase, C.ObserverPhase>>();
 assertParity<Mutual<McpServerApprovalStatus, C.McpServerApprovalStatus>>();
 assertParity<Mutual<McpTransportKind, C.McpTransportKind>>();
+// `released` hands the rows back to the next turn, so a Direct status never reads it.
+assertParity<
+  Mutual<
+    Exclude<TurnFailureKind, "released">,
+    Extract<C.DirectStatus, { state: "failed" }>["failureKind"]
+  >
+>();
 
 // --- value shapes (z.infer-derived) ---
 assertParity<Mutual<CooldownState, C.CooldownState>>();

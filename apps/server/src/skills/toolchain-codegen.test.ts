@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { repoRoot } from "../test/repo-root.js";
 import { RUNTIME_PACKAGES } from "./runtime-packages.js";
 import {
@@ -218,7 +219,7 @@ describe("renderToolchainClaudeMd", () => {
     expect(cap).toBeDefined();
 
     expect(rendered).toContain(
-      `## test_skill.py\n\nRegister checks \`test_skill.py\` as it checks \`skill.py\`: at most 1000 lines and 120000 characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${runtime.join(", ")} and the modules a declared dependency installs, it may import ${tests.slice(0, -1).join(", ")} and ${tests.at(-1)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. For a container-tier skill, register also runs the suite with no network and within ${cap} s: a test that reaches a real host, or a suite that runs longer, passes \`.cogmo/verify\` and is refused.\n`,
+      `## test_skill.py\n\nRegister checks \`test_skill.py\` as it checks \`skill.py\`: at most 1000 lines and 120000 characters, and the checks below. Besides what \`skill.py\` may import, the standard library, ${runtime.join(", ")} and the modules a declared dependency installs, it may import ${tests.slice(0, -1).join(", ")} and ${tests.at(-1)}. The frontmatter declares no test-only dependency, so a test mocks \`ctx\`. For a container-tier skill, register also runs the suite out of reach of any real host and within ${cap} s: a test that needs a real answer, or a suite that runs longer, passes \`.cogmo/verify\` and is refused.\n`,
     );
   });
 
@@ -267,5 +268,26 @@ describe("renderSkillManifestSchema", () => {
       required: ["name", "description", "tier"],
       properties: { effects: { items: { enum: [...SKILL_EFFECTS] } } },
     });
+  });
+
+  it("says which ports a network entry stands for", () => {
+    expect(renderSkillManifestSchema()).toContain("An entry stands for ports 80 and 443");
+  });
+
+  it("takes a network entry in either case, as the manifest does", () => {
+    const { pattern } = z
+      .object({
+        properties: z.object({
+          network: z.object({
+            properties: z.object({ allow: z.object({ items: z.object({ pattern: z.string() }) }) }),
+          }),
+        }),
+      })
+      .parse(JSON.parse(renderSkillManifestSchema())).properties.network.properties.allow.items;
+
+    expect("*.API.example.com:8443").toMatch(new RegExp(pattern));
+    expect("localhost").not.toMatch(new RegExp(pattern));
+    // Python's `\d`, unlike JavaScript's, takes the digits of every script.
+    expect(pattern).not.toContain("\\d");
   });
 });

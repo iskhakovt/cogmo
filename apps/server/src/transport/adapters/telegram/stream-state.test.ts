@@ -645,6 +645,178 @@ describe("telegram stream state", () => {
 
       expect(writes(effects)).toHaveLength(1);
     });
+
+    it("keeps the kept text when a retraction follows the retracted iteration's tool result card", () => {
+      const { effects } = drive(EDITS, [
+        text("Hello"),
+        landed(T0, 100),
+        text(" abc", T0 + 1),
+        {
+          type: "push",
+          event: { type: "tool_start", id: "t1", name: "web_search", input: {} },
+          now: T0 + 2,
+        },
+        // The card an append carries after the iteration's text: unrendered.
+        {
+          type: "push",
+          event: { type: "tool_result", name: "web_search", output: "found" },
+          now: T0 + 3,
+        },
+        { type: "retract", text: " abc", toolUseIds: ["t1"] },
+        { type: "finish", now: T0 + 4 },
+      ]);
+
+      expect(writes(effects).at(-1)).toMatchObject({ messageId: 100, text: "Hello" });
+    });
+
+    it("cuts from the first banner with a retracted call's id, kept iterations' included, when a provider repeats ids", () => {
+      const banner = (now: number): StreamInput => ({
+        type: "push",
+        event: { type: "tool_start", id: "call_0", name: "search", input: {} },
+        now,
+      });
+      const { effects } = drive(EDITS, [
+        text("Searching 1."),
+        landed(T0, 100),
+        banner(T0 + 1),
+        text("Searching 2.", T0 + 2),
+        banner(T0 + 3),
+        text("Searching 3.", T0 + 4),
+        banner(T0 + 5),
+        { type: "retract", text: "Searching 3.", toolUseIds: ["call_0"] },
+        { type: "finish", now: T0 + 6 },
+      ]);
+
+      // Today's behaviour: the kept second iteration's text and banners go too.
+      expect(writes(effects).at(-1)).toMatchObject({ messageId: 100, text: "Searching 1." });
+    });
+  });
+
+  describe("a take-back that empties the buffer", () => {
+    const takeBack: StreamInput = { type: "retract", text: "fragment", toolUseIds: [] };
+
+    it("deletes the live message at finish, then settles", () => {
+      const { state, effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        finish,
+        landed(T0 + 1),
+      ]);
+
+      expect(writes(effects).at(-1)).toEqual({ role: "delete", messageId: 100 });
+      expect(state).toEqual({ kind: "done" });
+      expect(effects.at(-1)).toEqual({ type: "settled", outcome: ok(undefined) });
+    });
+
+    it("deletes the message a preview in flight at the take-back lands as", () => {
+      const { effects } = drive(EDITS, [text("fragment"), takeBack, landed(T0, 100), finish]);
+
+      expect(writes(effects)).toEqual([
+        { role: "preview", messageId: undefined, text: "fragment", html: false },
+        { role: "delete", messageId: 100 },
+      ]);
+    });
+
+    it("leaves the message and finishes cleanly when the delete fails, logging why", () => {
+      const { state, effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        finish,
+        {
+          type: "api_failed",
+          failure: { kind: "rejected", reason: "Bad Request: message can't be deleted" },
+          now: T0 + 1,
+        },
+      ]);
+
+      expect(writes(effects)).toHaveLength(2);
+      expect(state).toEqual({ kind: "done" });
+      expect(effects.at(-1)).toEqual({ type: "settled", outcome: ok(undefined) });
+      expect(effects).toContainEqual({
+        type: "log",
+        level: "warn",
+        message: "telegram: deleting the taken-back preview failed, leaving it",
+        fields: { failure: "rejected", reason: "Bad Request: message can't be deleted" },
+      });
+    });
+
+    it("leaves the message when a tool banner's removal empties the buffer", () => {
+      const { state, effects } = drive(EDITS, [
+        {
+          type: "push",
+          event: { type: "tool_start", id: "t1", name: "generate_image", input: {} },
+          now: T0,
+        },
+        landed(T0, 100),
+        { type: "media_sent", toolName: "generate_image" },
+        finish,
+      ]);
+
+      expect(writes(effects)).toEqual([
+        { role: "preview", messageId: undefined, text: "\n🔍 generate_image...\n", html: false },
+      ]);
+      expect(state).toEqual({ kind: "done" });
+    });
+
+    it("leaves the message when a retraction finds the buffer a banner's removal emptied", () => {
+      const { state, effects } = drive(EDITS, [
+        {
+          type: "push",
+          event: { type: "tool_start", id: "t1", name: "generate_image", input: {} },
+          now: T0,
+        },
+        landed(T0, 100),
+        { type: "media_sent", toolName: "generate_image" },
+        { type: "retract", text: "", toolUseIds: ["t2"] },
+        finish,
+      ]);
+
+      expect(writes(effects)).toEqual([
+        { role: "preview", messageId: undefined, text: "\n🔍 generate_image...\n", html: false },
+      ]);
+      expect(state).toEqual({ kind: "done" });
+    });
+
+    it("still deletes the message when a second retraction finds the buffer its first emptied", () => {
+      const { effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        { type: "retract", text: "", toolUseIds: ["t2"] },
+        finish,
+      ]);
+
+      expect(writes(effects).at(-1)).toEqual({ role: "delete", messageId: 100 });
+    });
+
+    it("writes what follows the take-back over the message instead of deleting it", () => {
+      const { effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        text("Sorry, that failed.", T0 + 1),
+        finish,
+        landed(T0 + 2),
+      ]);
+
+      expect(writes(effects).slice(1)).toMatchObject([{ role: "chunk", messageId: 100 }]);
+    });
+
+    it("writes an abort's error over the message instead of deleting it", () => {
+      const { effects } = drive(EDITS, [
+        text("fragment"),
+        landed(T0, 100),
+        takeBack,
+        { type: "abort", error: "LLM failed", now: T0 + 1 },
+        landed(T0 + 2),
+      ]);
+
+      expect(writes(effects).slice(1)).toEqual([
+        { role: "tail", messageId: 100, text: "⚠️ LLM failed", html: false },
+      ]);
+    });
   });
 
   describe("crashed", () => {

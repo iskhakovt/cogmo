@@ -1,15 +1,15 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 /**
- * The pipeline run engine against a real Inngest dev server and real
- * Postgres: `startPipelineRun` → `pipeline-stage-runner` → a parked gate →
- * `pipeline-gate-resolver` → completion, through the functions `bootstrap()`
- * registers.
+ * The pipeline run engine against the Temporal dev server and real Postgres:
+ * `startPipelineRun` → `pipeline-stage-runner` → a parked gate →
+ * `pipeline-gate-resolver` → completion, through the functions and activities
+ * `bootstrap()` registers and the owed events the relay delivers.
  *
- * What this proves over the unit tier: the stage runner and resolver under
- * real step replays, the first stage's wait for the starting chat turn, the
- * event wiring (stage.due dedup ids, `pipeline/gate.settled`, the waiter's
- * timeout), and the gate claim against Postgres rather than PGlite.
+ * What this proves over the unit tier: a stage's turn through the turn's own
+ * activities, the first stage's wait for the starting chat turn, the event
+ * wiring from one stage to the next, a stage and a chat turn on one lane, and
+ * the gate claim against Postgres rather than PGlite.
  *
  * The model is a canned stub: stage turns reply with fixed text, so the
  * assertions are about the engine, not model output.
@@ -17,29 +17,34 @@
 
 import { randomUUID } from "node:crypto";
 import { and, eq, like } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { stageStateQuery } from "../agent/pipeline/stage-runner.workflow.js";
 import { startPipelineRun } from "../agent/pipeline/start-run.js";
 import { pipelineRuns } from "../agent/pipeline/store/schema.js";
 import type { PipelineDefinition, Stage } from "../agent/pipeline/types.js";
-import { profiles } from "../agent/store/schema.js";
+import { profiles, turns } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import {
-  directInbound,
-  directOutbound,
-  inboundReady,
-  pipelineGateKey,
-  pipelineGateResolved,
-  pipelineGateSettled,
-  pipelineStageDue,
-  responseReady,
-} from "../inngest/events.js";
 import { anthropicAttachmentLimits } from "../llm/attachment-limits.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ChatParams, LlmResponse } from "../llm/types.js";
+import {
+  buildPipelineGateTapEvent,
+  pipelineGateKey,
+  pipelineGateWaiterKey,
+} from "../temporal/events.js";
+import { flowWorkflowId } from "../temporal/flow/dispatcher.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import { expectDefined, expectOk } from "./assertions.js";
+import {
+  addTestDirectClient,
+  entryText,
+  FeedReader,
+  type ReplyFeed,
+  type TestDirectClient,
+} from "./direct-client.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { createIsolatedUser } from "./isolated-user.js";
 
 const DRAFT_REPLY = "Draft: add a retry around the flaky call.";
@@ -103,48 +108,17 @@ const stubProvider: LlmProvider = {
 };
 
 let app: Awaited<ReturnType<typeof bootstrap>>;
-let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: FileWorker | undefined;
 let userId: string;
 let directChannelId: string;
 let telegramChannelId: string;
-
-const outbound: Array<{ platformAddress: string; content: string }> = [];
-const settled: Array<{ gateKey: string }> = [];
-const stagesDue: Array<{ id: string | undefined; runId: string; stageId: string }> = [];
-const readyConversations: string[] = [];
+/** The Direct client whose addresses the runs reach, and its reply feed. */
+let client: TestDirectClient;
+let feed: ReplyFeed;
 
 beforeAll(async () => {
   app = await bootstrap({ providerOverride: stubProvider });
-
-  const captures = [
-    app.inngest.createFunction(
-      { id: "test-capture-run-outbound", triggers: [directOutbound] },
-      async ({ event }) => {
-        outbound.push({ platformAddress: event.data.platformAddress, content: event.data.content });
-      },
-    ),
-    app.inngest.createFunction(
-      { id: "test-capture-gate-settled", triggers: [pipelineGateSettled] },
-      async ({ event }) => {
-        settled.push({ gateKey: event.data.gateKey });
-      },
-    ),
-    app.inngest.createFunction(
-      { id: "test-capture-stage-due", triggers: [pipelineStageDue] },
-      async ({ event }) => {
-        stagesDue.push({ id: event.id, runId: event.data.runId, stageId: event.data.stageId });
-      },
-    ),
-    app.inngest.createFunction(
-      { id: "test-capture-inbound-ready", triggers: [inboundReady] },
-      async ({ event }) => {
-        readyConversations.push(event.data.conversationId);
-      },
-    ),
-  ];
-  connection = await connect({
-    apps: [{ client: app.inngest, functions: [...app.functions, ...captures] }],
-  });
+  temporalWorker = await startFileWorker(app);
 
   // Private user: every row this file asserts on hangs off this user.
   userId = await createIsolatedUser(db);
@@ -157,17 +131,20 @@ beforeAll(async () => {
     ).id;
   directChannelId = await channelIdOf("direct");
   telegramChannelId = await channelIdOf("telegram");
+  client = await addTestDirectClient(app, "pipeline-run");
+  feed = new FeedReader(expectDefined(app.directTransport, "the Direct transport"), client);
 });
 
 afterAll(async () => {
-  if (connection) await connection.close();
+  await temporalWorker?.stop();
+  await app?.orchestration.temporal.close();
 });
 
 type Gate = NonNullable<Stage["gate"]>;
 
 /**
- * A user profile with a chat conversation reachable on the direct channel
- * (whose deliveries the test captures) and on Telegram (a gate-capable
+ * A user profile with a chat conversation reachable at an address of the
+ * file's Direct client (whose feed the test reads) and on Telegram (a gate-capable
  * channel, which a pipeline with gates requires), plus an active
  * draft → gate → build definition.
  */
@@ -196,7 +173,7 @@ async function seedRunnable(gate: Gate) {
   await db.insert(channelSessions).values([
     {
       channelId: directChannelId,
-      platformAddress: directAddress,
+      platformAddress: client.sessionAddress(directAddress),
       conversationId: origin.id,
       status: "active",
       receive: "routed",
@@ -232,7 +209,43 @@ async function seedRunnable(gate: Gate) {
   return { name, profileId: profile.id, originConversationId: origin.id, directAddress };
 }
 
-function startRun(args: { name: string; profileId: string; originConversationId?: string }) {
+/** The chat turn that started a run, still open. */
+async function insertOriginTurn(conversationId: string): Promise<string> {
+  const rows = await db
+    .insert(turns)
+    .values({
+      conversationId,
+      executionKey: `it-run-origin:${randomUUID()}`,
+      batchSource: "user",
+      status: "open",
+      inboundIds: [randomUUID()],
+      deferredIds: [],
+      probedCooldownEpoch: null,
+      userMessageId: null,
+      settlementWake: "none",
+      pauses: 0,
+    })
+    .returning({ id: turns.id });
+  return expectDefined(rows[0], "origin turn").id;
+}
+
+async function endOriginTurn(turnId: string): Promise<void> {
+  await db
+    .update(turns)
+    .set({ status: "failed", failureKind: "abandoned", settlementWake: "owed" })
+    .where(eq(turns.id, turnId));
+}
+
+/** Where the job of the run's stage at `stageIndex` is. */
+function stageState(runId: string, stageIndex: number) {
+  return app.orchestration.temporal.client.workflow
+    .getHandle(
+      flowWorkflowId("pipeline-stage-runner", `pipeline-stage-due-${runId}-${stageIndex}-0`),
+    )
+    .query(stageStateQuery);
+}
+
+function startRun(args: { name: string; profileId: string; originTurnId: string | null }) {
   return startPipelineRun(
     {
       runInTx: app.runInTx,
@@ -240,7 +253,8 @@ function startRun(args: { name: string; profileId: string; originConversationId?
       runStore: app.pipelineRunStore,
       agentStore: app.agentStore,
       transportStore: app.transportStore,
-      inngest: app.inngest,
+      owedEvents: app.owedEventStore,
+      relay: app.owedRelay,
       gateChannelTypes: new Set(["telegram"]),
     },
     { userId, idempotencyKey: `it-run:${randomUUID()}`, ...args },
@@ -271,60 +285,52 @@ async function waitForRun(
   );
 }
 
+/** The client's feed entry at `address` whose text contains `text`. */
 function waitForOutbound(address: string, text: string) {
-  return vi.waitFor(
-    () => {
-      const match = outbound.find((o) => o.platformAddress === address && o.content.includes(text));
-      if (!match)
-        throw new Error(`no delivery to ${address} containing ${JSON.stringify(text)} yet`);
-      return match;
-    },
-    { timeout: 45_000, interval: 250 },
-  );
+  return feed.waitFor((e) => e.address === address && entryText(e).includes(text), {
+    timeoutMs: 45_000,
+    from: 0,
+    label: `at ${address} containing ${JSON.stringify(text)}`,
+  });
 }
 
 describe("pipeline run engine", () => {
   it("runs a chat-started pipeline through an approved gate to completion", async () => {
     const seeded = await seedRunnable({ timeout: "1d", onTimeout: { kind: "abort" } });
+    const originTurnId = await insertOriginTurn(seeded.originConversationId);
     const started = await startRun({
       name: seeded.name,
       profileId: seeded.profileId,
-      originConversationId: seeded.originConversationId,
+      originTurnId,
     });
-    const { runId, conversationId } = started._unsafeUnwrap();
+    const { runId } = started._unsafeUnwrap();
 
-    // The first stage waits for the starting chat turn's `response/ready`.
-    // An event only matches a wait registered before it arrives, so keep
-    // sending until the stage has run instead of racing the registration.
-    const turnFinished = setInterval(() => {
-      app.inngest
-        .send(
-          responseReady.create({
-            conversationId: seeded.originConversationId,
-            messageId: randomUUID(),
-          }),
-        )
-        .catch(() => {
-          // A lost resend is retried on the next tick; the parked wait below
-          // bounds a real outage.
-        });
-    }, 500);
+    // The first stage waits for the turn that started the run to end.
+    await vi.waitFor(
+      async () => expect(await stageState(runId, 0)).toEqual({ kind: "origin_wait" }),
+      {
+        timeout: 20_000,
+        interval: 100,
+      },
+    );
+    await endOriginTurn(originTurnId);
     const parked = await waitForRun(
       runId,
       (run) => run.status === "waiting_gate",
       "parked on its gate",
-      // Under the stage runner's 30s origin-turn timeout: parking in time
-      // proves the wait was satisfied by a `response/ready`, not timed out.
+      // Under the 30 s the stage waits at most: parking in time proves the
+      // origin turn's end was read, not timed out.
       20_000,
-    ).finally(() => clearInterval(turnFinished));
+    );
 
     expect(parked.currentStage).toBe("approve");
     expect(parked.stageOutputs).toEqual({ draft: { kind: "text", text: DRAFT_REPLY } });
     await waitForOutbound(seeded.directAddress, DRAFT_REPLY);
 
-    const gateKey = pipelineGateKey(runId, "approve", 0);
-    await app.inngest.send(
-      pipelineGateResolved.create({ runId, gateKey, conversationId, decision: "approved" }),
+    const gateKey = pipelineGateKey(runId, 1, 0);
+    // A tap emits through the publisher, which routes it to the resolver on Temporal.
+    await app.orchestration.publisher.send(
+      buildPipelineGateTapEvent({ runId, gateKey, decision: "approved" }),
     );
 
     const completed = await waitForRun(
@@ -337,22 +343,18 @@ describe("pipeline run engine", () => {
       draft: { kind: "text", text: DRAFT_REPLY },
       build: { kind: "text", text: BUILD_REPLY },
     });
-    expect(completed.gateResolution).toEqual({ gateKey, resolverRunId: expect.any(String) });
+    expect(completed.gateResolution).toEqual({
+      gateKey,
+      resolverRunId: expect.stringMatching(/^pipeline-gate-resolver:/),
+    });
     await waitForOutbound(seeded.directAddress, `✅ Pipeline "${seeded.name}" completed.`);
 
-    // The waiter's cancel went out once for this gate, and each stage was
-    // scheduled once, under its run-cursor dedup id. The capture functions run
-    // independently of the delivery above, so poll for their records. A
-    // duplicate can't land after the match: stage.due is deduped on its id, and
-    // this file's server runs no other app that could settle the gate again.
-    const dueFor = (stageId: string) =>
-      stagesDue.filter((d) => d.runId === runId && d.stageId === stageId).map((d) => d.id);
+    // The approval cancelled the gate's waiter.
+    const waiter = app.orchestration.temporal.client.workflow.getHandle(
+      flowWorkflowId("pipeline-gate-waiter", pipelineGateWaiterKey(gateKey, 0)),
+    );
     await vi.waitFor(
-      () => {
-        expect(settled.filter((s) => s.gateKey === gateKey)).toHaveLength(1);
-        expect(dueFor("draft")).toEqual([`pipeline-stage-due-${runId}-draft-0`]);
-        expect(dueFor("build")).toEqual([`pipeline-stage-due-${runId}-build-0`]);
-      },
+      async () => expect((await waiter.describe()).status.name).not.toBe("RUNNING"),
       { timeout: 10_000, interval: 250 },
     );
 
@@ -376,7 +378,7 @@ describe("pipeline run engine", () => {
     // 0.05m = 3s: the waiter's real sleep, kept short.
     const seeded = await seedRunnable({ timeout: "0.05m", onTimeout: { kind: "proceed" } });
     const { runId } = (
-      await startRun({ name: seeded.name, profileId: seeded.profileId })
+      await startRun({ name: seeded.name, profileId: seeded.profileId, originTurnId: null })
     )._unsafeUnwrap();
 
     const completed = await waitForRun(
@@ -391,8 +393,8 @@ describe("pipeline run engine", () => {
       build: { kind: "text", text: BUILD_REPLY },
     });
     expect(completed.gateResolution).toEqual({
-      gateKey: pipelineGateKey(runId, "approve", 0),
-      resolverRunId: expect.any(String),
+      gateKey: pipelineGateKey(runId, 1, 0),
+      resolverRunId: expect.stringMatching(/^pipeline-gate-resolver:/),
     });
     await waitForOutbound(
       seeded.directAddress,
@@ -400,7 +402,7 @@ describe("pipeline run engine", () => {
     );
   });
 
-  it("holds a chat turn on the run conversation until the stage turn finishes", async () => {
+  it("answers a chat turn on the run conversation while a stage turn runs", async () => {
     let release = () => {};
     draftHold = new Promise<void>((resolve) => {
       release = resolve;
@@ -409,7 +411,7 @@ describe("pipeline run engine", () => {
     try {
       const seeded = await seedRunnable({ timeout: "1d", onTimeout: { kind: "abort" } });
       const { runId, conversationId } = (
-        await startRun({ name: seeded.name, profileId: seeded.profileId })
+        await startRun({ name: seeded.name, profileId: seeded.profileId, originTurnId: null })
       )._unsafeUnwrap();
 
       await vi.waitFor(
@@ -421,22 +423,29 @@ describe("pipeline run engine", () => {
       );
 
       // The user's session is routed onto the run conversation.
-      await app.inngest.send(
-        directInbound.create({
-          platformAddress: seeded.directAddress,
-          text: `${CHAT_MARKER} ${randomUUID()}`,
-          platformTs: new Date().toISOString(),
-        }),
+      const accepted = expectOk(
+        await expectDefined(app.directTransport, "the Direct transport").acceptKeyed(
+          hashBearerToken(client.token),
+          seeded.directAddress,
+          `${CHAT_MARKER} ${randomUUID()}`,
+          new Date(),
+          randomUUID(),
+        ),
       );
+      expect(accepted.conversationId).toBe(conversationId);
+      // The message is deferred to the stage's turn, whose settlement wakes it.
       await vi.waitFor(
-        () => {
-          if (!readyConversations.includes(conversationId))
-            throw new Error("the chat turn has not been scheduled yet");
+        async () => {
+          const [held] = await db
+            .select({ deferredIds: turns.deferredIds })
+            .from(turns)
+            .where(
+              and(eq(turns.conversationId, conversationId), eq(turns.batchSource, "pipeline")),
+            );
+          expect(held?.deferredIds).toEqual([accepted.inboundMessageId]);
         },
         { timeout: 20_000, interval: 100 },
       );
-      // Room for a concurrent chat turn to reach the model while the stage holds.
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
       release();
 
       await waitForOutbound(seeded.directAddress, CHAT_REPLY);
@@ -445,6 +454,7 @@ describe("pipeline run engine", () => {
         (c) => c.edge === "start" && c.prompt.includes(CHAT_MARKER),
       );
       expect(draftEnd).toBeGreaterThanOrEqual(0);
+      expect(chatStart).toBeGreaterThanOrEqual(0);
       expect(chatStart).toBeGreaterThan(draftEnd);
 
       const parked = await waitForRun(
@@ -454,11 +464,10 @@ describe("pipeline run engine", () => {
         20_000,
       );
       expect(parked.stageOutputs).toEqual({ draft: { kind: "text", text: DRAFT_REPLY } });
-      await app.inngest.send(
-        pipelineGateResolved.create({
+      await app.orchestration.publisher.send(
+        buildPipelineGateTapEvent({
           runId,
-          gateKey: pipelineGateKey(runId, "approve", 0),
-          conversationId,
+          gateKey: pipelineGateKey(runId, 1, 0),
           decision: "cancelled",
         }),
       );

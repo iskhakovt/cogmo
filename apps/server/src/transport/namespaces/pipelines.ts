@@ -1,8 +1,11 @@
 import { err, ok, type Result } from "neverthrow";
-import { gateToken } from "../../agent/pipeline/gate-keyboard.js";
+import {
+  namesCurrentGate,
+  type ParsedPipelineGateCallback,
+} from "../../agent/pipeline/gate-keyboard.js";
 import type { PipelineRunStore } from "../../agent/pipeline/store/index.js";
-import type { EventPublisher } from "../../inngest/durable.js";
-import { pipelineGateKey, pipelineGateResolved } from "../../inngest/events.js";
+import type { EventPublisher } from "../../temporal/event-publisher.js";
+import { buildPipelineGateTapEvent, pipelineGateKey } from "../../temporal/events.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
 
@@ -13,29 +16,29 @@ import type { TransportContext } from "./context.js";
  */
 export interface PipelinesNamespace {
   /**
-   * Emit `pipeline/gate.resolved` if `gateToken` names the gate the run is
-   * parked on, so a leftover button from an earlier gate is refused. The
-   * tapper is identified before the run is looked up, so an unknown tapper
-   * learns nothing about which runs exist. The status check is advisory;
-   * the resolver's conditional flip decides races.
+   * Emit `pipeline/gate.resolved`, keyed on the gate and the decision, if
+   * the button names the gate the run is parked on, so a leftover one from an
+   * earlier gate is refused. The tapper is identified before the run
+   * is looked up, so an unknown tapper learns nothing about which runs exist.
+   * The status check is advisory; the resolver's conditional flip decides
+   * races.
    */
   resolveGate(
-    runId: string,
-    gateToken: string,
-    action: "approve" | "cancel",
+    callback: ParsedPipelineGateCallback,
     tapperPlatformHandle: string,
   ): Promise<Result<{ runId: string; pipelineName: string; stageId: string }, TransportError>>;
 }
 
 export function createPipelines(
   deps: Omit<TransportContext, "agentStore"> & {
-    inngest: EventPublisher;
+    publisher: EventPublisher;
     pipelineRunStore: PipelineRunStore | undefined;
   },
 ): PipelinesNamespace {
-  const { channelId, runInTx, transportStore, inngest, pipelineRunStore } = deps;
+  const { channelId, runInTx, transportStore, publisher, pipelineRunStore } = deps;
   return {
-    async resolveGate(runId, token, action, tapperPlatformHandle) {
+    async resolveGate(callback, tapperPlatformHandle) {
+      const { runId, action } = callback;
       if (!pipelineRunStore) return err({ code: "pipelines_disabled" as const });
       const checked = await runInTx(async (tx) => {
         const tapper = await transportStore.resolveUser(tx, channelId, tapperPlatformHandle);
@@ -46,24 +49,21 @@ export function createPipelines(
         if (tapper.userId !== definition.userId) {
           return err({ code: "identity_rejected" as const });
         }
-        const gateKey = pipelineGateKey(run.id, run.currentStage, run.iteration);
-        if (run.status !== "waiting_gate" || gateToken(gateKey) !== token) {
+        if (run.status !== "waiting_gate" || !namesCurrentGate(callback, run)) {
           return err({ code: "pipeline_gate_not_pending" as const, runId, status: run.status });
         }
         return ok({
-          gateKey,
-          conversationId: run.conversationId,
+          gateKey: pipelineGateKey(run.id, run.stageIndex, run.iteration),
           pipelineName: definition.name,
           stageId: run.currentStage,
         });
       });
       if (checked.isErr()) return err(checked.error);
-      const { gateKey, conversationId, pipelineName, stageId } = checked.value;
-      await inngest.send(
-        pipelineGateResolved.create({
+      const { gateKey, pipelineName, stageId } = checked.value;
+      await publisher.send(
+        buildPipelineGateTapEvent({
           runId,
           gateKey,
-          conversationId,
           decision: action === "approve" ? "approved" : "cancelled",
         }),
       );

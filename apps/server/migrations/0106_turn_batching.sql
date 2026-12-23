@@ -1,0 +1,4 @@
+ALTER TABLE "inbound_messages" ALTER COLUMN "batch_status" SET NOT NULL;--> statement-breakpoint
+CREATE INDEX "idx_inbound_pending" ON "inbound_messages" USING btree ("conversation_id","id") WHERE batch_status = 'pending';--> statement-breakpoint
+ALTER TABLE "inbound_messages" ADD CONSTRAINT "chk_inbound_batch_exempt" CHECK (("inbound_messages"."source" = 'pipeline') = ("inbound_messages"."batch_status" = 'exempt'));--> statement-breakpoint
+ALTER TABLE "inbound_messages" ADD CONSTRAINT "chk_inbound_turn" CHECK (("inbound_messages"."batch_status" IN ('claimed', 'answered')) = ("inbound_messages"."turn_id" IS NOT NULL));

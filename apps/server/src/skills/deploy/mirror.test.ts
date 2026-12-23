@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
-import { ok } from "neverthrow";
+import { err, ok } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { failedStatement } from "../../test/database-error.js";
+import { captureLogLines } from "../../test/log-lines.js";
 import { type MirrorDeps, mirrorMain, readRemoteMain } from "./mirror.js";
 
 const execFileP = promisify(execFile);
@@ -320,6 +322,45 @@ describe("mirrorMain", () => {
 
     expect(outcome).toMatchObject({ kind: "failed", failure: "timeout" });
     expect(d.store.recordMirrorFailed).toHaveBeenCalledWith(FAKE_TX, "timeout");
+  });
+
+  it("logs a push it could not record without the statement's text", async () => {
+    const warnings = captureLogLines("warn");
+    const sha = await commitLocal("a");
+    const d = deps();
+    d.store.recordMirrorLanded.mockRejectedValue(failedStatement(["PLANTED-SHA"], "40001"));
+
+    expect(await mirrorMain(d, local, sha)).toEqual({ kind: "landed", sha });
+
+    expect(warnings()).toEqual([
+      expect.objectContaining({
+        msg: "skills mirror push not recorded",
+        err: expect.objectContaining({ name: "DrizzleQueryError", code: "40001" }),
+      }),
+    ]);
+    expect(JSON.stringify(warnings())).not.toContain("PLANTED");
+  });
+
+  it("logs a push whose identity lookup failed in the database by the error's class", async () => {
+    const warnings = captureLogLines("warn");
+    const sha = await commitLocal("a");
+    await git(local, "remote", "set-url", "origin", "https://skills.invalid/o/skills.git");
+    const d = deps();
+    d.secretsStore.getSecret.mockRejectedValue(failedStatement(["PLANTED-NAME"], "57014"));
+
+    const outcome = await mirrorMain(d, local, sha);
+
+    expect(outcome).toEqual({
+      kind: "failed",
+      failure: "unreachable",
+      detail: "DrizzleQueryError (57014)",
+    });
+    expect(warnings()).toEqual([
+      expect.objectContaining({ failure: "unreachable", detail: "DrizzleQueryError (57014)" }),
+    ]);
+    expect(await readRemoteMain(d, local)).toEqual(
+      err({ kind: "unreadable", detail: "DrizzleQueryError (57014)" }),
+    );
   });
 
   it("records nothing without an origin", async () => {

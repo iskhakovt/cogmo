@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
 import type { Service } from "../agent/service.js";
+import { toolCallContext } from "../test/factories.js";
 import {
   FIXTURE_DEPLOY_ID,
   gateGuidanceSignature,
@@ -52,6 +53,15 @@ describe("registerSkillTool", () => {
     expect(parsed.gitSha).toBe("abcdef0");
     expect(parsed.deployId).toBe(FIXTURE_DEPLOY_ID);
     expect(parsed.nextStep).toMatch(/appears as its own tool starting next turn/);
+  });
+
+  it("passes the call's signal to the register", async () => {
+    const register = vi.fn().mockResolvedValue(liveRegisterResult());
+    const ctx = toolCallContext("k");
+
+    await registerSkillTool.handler({ branch: "skill/echo" }, makeService({ register }), ctx);
+
+    expect(register).toHaveBeenCalledWith({ branch: "skill/echo", signal: ctx.signal });
   });
 
   it("reports a pending deploy with its deploy id", async () => {

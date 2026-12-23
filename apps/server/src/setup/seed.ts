@@ -8,6 +8,7 @@ import type { AgentStore } from "../agent/store/index.js";
 import type { ImageModelCapabilities } from "../agent/store/schema.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { FAL_SECRET } from "../secrets/names.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { TransportStore } from "../transport/store/index.js";
 
@@ -62,8 +63,8 @@ export async function ensureDefaultUser(
 /**
  * Create the default org profile if none exists. Returns the profile ID. Org profiles have `userId: null` — visible to all users, read-only via Transport.
  *
- * A miss writes through a keyed insert (`.agents/rules/inngest.md`), so
- * concurrent seeds converge on one profile.
+ * A miss writes through a keyed insert (`.agents/rules/store-pattern.md` → Keyed
+ * inserts), so concurrent seeds converge on one profile.
  */
 export async function ensureDefaultProfile(
   runInTx: Transactor,
@@ -90,9 +91,9 @@ export async function ensureDefaultProfile(
  * single-owner with the same fixed/wildcard wiring; a future single-owner
  * channel type reuses this directly.
  *
- * A miss writes through a keyed insert (`.agents/rules/inngest.md`), so
- * concurrent seeds converge on one channel; only the inserting seed creates
- * the wildcard identity.
+ * A miss writes through a keyed insert (`.agents/rules/store-pattern.md` → Keyed
+ * inserts), so concurrent seeds converge on one channel; only the inserting seed
+ * creates the wildcard identity.
  */
 async function ensureFixedChannel(
   runInTx: Transactor,
@@ -289,14 +290,14 @@ export async function ensureFalImageDefaults(deps: {
   | { seeded: true; providerCreated: boolean; modelsInserted: number }
 > {
   return deps.runInTx(async (tx) => {
-    let secretMeta = await deps.secretsStore.getSecretMeta(tx, "fal_api_key");
+    let secretMeta = await deps.secretsStore.getSecretMeta(tx, FAL_SECRET);
     if (!secretMeta && deps.envFalApiKey) {
       const { id } = await deps.secretsStore.putSecret(tx, {
-        name: "fal_api_key",
+        name: FAL_SECRET,
         plaintext: deps.envFalApiKey,
         description: "fal.ai API key (materialized from FAL_API_KEY env var)",
       });
-      secretMeta = { id, name: "fal_api_key", description: null, validatedAt: null };
+      secretMeta = { id, name: FAL_SECRET, description: null, validatedAt: null };
       logger.info({ secretId: id }, "materialized fal_api_key from FAL_API_KEY env var");
     }
     if (!secretMeta) return { skipped: true, reason: "no_fal_secret" };

@@ -1,14 +1,11 @@
 import { fork } from "node:child_process";
-import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { err, ok, okAsync, type Result, ResultAsync } from "neverthrow";
-import * as R from "remeda";
 import { match, P } from "ts-pattern";
 import type { z } from "zod";
 import { logger } from "../../logger.js";
@@ -27,6 +24,7 @@ import {
   withheldOutcome,
 } from "../protocol.js";
 import { type SchemaImportError, schemaImportResult } from "../schema-import.js";
+import { bundleFromSource } from "../source-bundle.js";
 import { timeoutSignal } from "../wall-clock.js";
 import type { StartFailure, WorkerFrame } from "../worker-state.js";
 import { type ChildInit, ProbeReplySchema } from "./child-protocol.js";
@@ -625,50 +623,19 @@ function wasmChildEntry(): Promise<Result<string, string>> {
   return building;
 }
 
-/** {@link bundleFromSource}, whose failures (esbuild, the filesystem, `assertOwnPrivateDir`) all leave the child unbuilt. */
+/** {@link buildFromSource}, whose failures (esbuild, the filesystem, `assertOwnPrivateDir`) all leave the child unbuilt. */
 async function buildSourceEntry(): Promise<Result<string, string>> {
   return ResultAsync.fromPromise(
-    bundleFromSource(),
+    buildFromSource(),
     (e) => `cannot build the wasm child: ${describeReason(e)}`,
   );
 }
 
-/**
- * Bundle the child from source into a temporary directory named by the
- * bundle's digest, so test files and dev restarts share one copy per version
- * of the sources rather than leave one behind each. The first process to
- * publish a digest wins; a later one drops its own build and uses the
- * winner's only if it is this user's private directory, since anyone can
- * create a name in the shared temporary directory first.
- */
-async function bundleFromSource(): Promise<string> {
-  const { buildWasmChild, assertOwnPrivateDir } = await import("./child-bundle.js");
-  const root = await realpath(tmpdir());
-  const buildDir = await mkdtemp(join(root, "cogmo-wasm-build-"));
-  try {
-    await buildWasmChild({
-      sourceDir: fileURLToPath(new URL(".", import.meta.url)),
-      outDir: buildDir,
-    });
-  } catch (e) {
-    await rm(buildDir, { recursive: true, force: true });
-    throw e;
-  }
-  const files = (await readdir(buildDir)).sort();
-  const contents = await Promise.all(files.map((f) => readFile(join(buildDir, f))));
-  const digest = R.reduce(
-    R.zip(files, contents),
-    (hash, [file, content]) => hash.update(file).update(content),
-    createHash("sha256"),
-  ).digest("hex");
-  const outDir = join(root, `cogmo-wasm-child-${digest.slice(0, 16)}`);
-  try {
-    await rename(buildDir, outDir);
-  } catch (e) {
-    const code = e instanceof Error && "code" in e ? e.code : undefined;
-    if (code !== "EEXIST" && code !== "ENOTEMPTY") throw e;
-    await rm(buildDir, { recursive: true, force: true });
-    await assertOwnPrivateDir(outDir);
-  }
+/** The bundle `child-bundle.ts` makes of the sources beside this file. */
+async function buildFromSource(): Promise<string> {
+  const { buildWasmChild } = await import("./child-bundle.js");
+  const outDir = await bundleFromSource("cogmo-wasm-child", (dir) =>
+    buildWasmChild({ sourceDir: fileURLToPath(new URL(".", import.meta.url)), outDir: dir }),
+  );
   return join(outDir, "wasm-child.mjs");
 }

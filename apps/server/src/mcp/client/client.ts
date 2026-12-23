@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { logger } from "../../logger.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { McpToolDescriptor } from "../config.js";
 
 /**
@@ -12,7 +13,12 @@ import type { McpToolDescriptor } from "../config.js";
  * fake `McpConnection` (no subprocess required).
  */
 export interface McpConnection {
-  callTool(name: string, input: unknown, opts: { timeoutMs: number }): Promise<unknown>;
+  /** `signal` cancels the request, as `timeoutMs` does. */
+  callTool(
+    name: string,
+    input: unknown,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<unknown>;
   listTools(): Promise<readonly McpToolDescriptor[]>;
   /** Subscribe to `tools/list_changed` notifications. Returns an unsubscribe fn. */
   onToolsChanged(cb: () => void): () => void;
@@ -30,16 +36,16 @@ export interface McpConnection {
 export class SdkMcpConnection implements McpConnection {
   #client: Client;
   #transport: Transport;
-  #serverName: string;
+  #serverId: string;
   #closed = false;
   #closing: Promise<void> | undefined;
   #closeListeners = new Set<() => void>();
   #toolsChangedListeners = new Set<() => void>();
 
-  constructor(client: Client, transport: Transport, serverName: string) {
+  constructor(client: Client, transport: Transport, serverId: string) {
     this.#client = client;
     this.#transport = transport;
-    this.#serverName = serverName;
+    this.#serverId = serverId;
   }
 
   /**
@@ -67,7 +73,7 @@ export class SdkMcpConnection implements McpConnection {
     // handler it finds rather than replacing it, so registering before
     // `connect()` keeps the SDK's own error routing intact.
     this.#transport.onerror = (err) => {
-      logger.warn({ err, mcpServer: this.#serverName }, "MCP transport error");
+      logger.warn({ err: loggableError(err), serverId: this.#serverId }, "MCP transport error");
     };
     await this.#client.connect(this.#transport);
 
@@ -84,18 +90,37 @@ export class SdkMcpConnection implements McpConnection {
       const rl = createInterface({ input: stderr, crlfDelay: Infinity });
       rl.on("line", (line) => {
         if (line.length > 0)
-          logger.warn({ mcpStderr: line, mcpServer: this.#serverName }, "MCP server stderr");
+          logger.warn({ mcpStderr: line, serverId: this.#serverId }, "MCP server stderr");
       });
     }
   }
 
-  async callTool(name: string, input: unknown, opts: { timeoutMs: number }): Promise<unknown> {
+  async callTool(
+    name: string,
+    input: unknown,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<unknown> {
     if (this.#closed) throw new Error("MCP connection is closed");
-    return this.#client.callTool(
-      { name, arguments: (input ?? {}) as Record<string, unknown> },
-      undefined,
-      { timeout: opts.timeoutMs },
-    );
+    const params = { name, arguments: (input ?? {}) as Record<string, unknown> };
+    const caller = opts.signal;
+    if (caller === undefined) {
+      return this.#client.callTool(params, undefined, { timeout: opts.timeoutMs });
+    }
+    // The SDK never removes the abort listener it adds, and on an abort after
+    // the request settled it cancels the settled request; it gets a signal of
+    // its own, which the caller's abort reaches only while the request runs.
+    const request = new AbortController();
+    const relay = () => request.abort(caller.reason);
+    caller.addEventListener("abort", relay, { once: true });
+    if (caller.aborted) relay();
+    try {
+      return await this.#client.callTool(params, undefined, {
+        timeout: opts.timeoutMs,
+        signal: request.signal,
+      });
+    } finally {
+      caller.removeEventListener("abort", relay);
+    }
   }
 
   async listTools(): Promise<readonly McpToolDescriptor[]> {
@@ -143,7 +168,10 @@ export class SdkMcpConnection implements McpConnection {
       try {
         await this.#transport.terminateSession();
       } catch (err) {
-        logger.debug({ err }, "MCP streamable-http terminateSession failed; continuing close");
+        logger.debug(
+          { err: loggableError(err), serverId: this.#serverId },
+          "MCP streamable-http terminateSession failed; continuing close",
+        );
       }
     }
     // Don't pre-set #closed — let `client.close()` propagate to the

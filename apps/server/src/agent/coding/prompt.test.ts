@@ -41,7 +41,6 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     },
     sessionId: null,
     containerId: null,
-    allowPrivilegedRunc: false,
     plan: null,
     planApprovedAt: null,
     prMetadata: null,
@@ -53,6 +52,7 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     claimedByRunId: null,
     presubmitVerdict: null,
     presubmitFixPasses: 0,
+    verifyOutput: null,
     createdAt: new Date(),
     ...overrides,
   };

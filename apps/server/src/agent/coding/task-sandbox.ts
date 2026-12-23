@@ -1,28 +1,25 @@
 /**
- * Task-container wiring shared by the plan, execute and verify
- * orchestrators: the spec a task sandbox is created from, re-attaching to
- * it across step boundaries, the in-sandbox feature-branch checkout on
- * git-remote backends, and reaping it.
+ * Task-container wiring shared by the coding runs: the spec a task sandbox
+ * is created from, re-attaching to it, and releasing it.
  */
 
-import { err, ok, type Result } from "neverthrow";
-import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
 import type {
   AskpassSpec,
-  SandboxCapabilities,
   SandboxClient,
   SandboxSession,
   SandboxSessionState,
   SessionSpec,
+  WorktreeSpec,
 } from "../../sandbox/index.js";
 import type { ResourceLimits } from "../../sandbox/types.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { loadCodingSandboxEnv } from "./auth.js";
-import type { CodingRun } from "./coding-run.js";
-import { findIdentity, runBranchFor } from "./git-as-transport.js";
-import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
-import type { TaskFailure, WorktreeAssignment } from "./types.js";
+import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
+import type { WorktreeAssignment } from "./types.js";
+
+const log = logger.child({ component: "coding.task-sandbox" });
 
 const HOME_VOLUME_PREFIX = "cogmo-task-home";
 export const WORKTREE_DIR_IN_CONTAINER = "/workspace";
@@ -32,49 +29,21 @@ const VERIFY_BASE_ENV = "COGMO_VERIFY_BASE";
 
 /**
  * testcontainers' Ryuk reaper needs a host-path bind of the Docker socket,
- * which the Docker API proxy denies, so a backend whose sibling containers go
- * through it (`siblingContainers: "host-proxy"`) turns Ryuk off. The sandbox
- * reaper removes the containers the task starts in its place.
+ * which the Docker API proxy denies, so every coding session turns Ryuk off.
+ * The sandbox reaper removes the containers the task starts in its place.
  */
 const RYUK_DISABLED_ENV = { TESTCONTAINERS_RYUK_DISABLED: "true" } as const;
 
 /**
- * Build the `WorktreeSpec` the sandbox backend wants. Bind-mount backends
- * get `host-path` pointing at the previously-allocated host worktree;
- * git-remote backends get `cogmo/run/<task-id>` (already pushed to origin
- * by the orchestrator's allocate-worktree step) and HTTPS basic-auth
- * carrying the bot's PAT.
+ * The task's host worktree, which the sandbox bind-mounts at `/workspace`. A
+ * `git-remote` assignment is an invariant violation: only a terminal row from
+ * an earlier release holds one.
  */
-export function buildWorktreeSpec(args: {
-  taskId: string;
-  capability: "bind-mount" | "git-remote";
-  assignment: WorktreeAssignment;
-  remoteUrl: string;
-  /** Required when `capability === "git-remote"`. */
-  identityPat: string | undefined;
-}):
-  | { type: "host-path"; hostPath: string }
-  | {
-      type: "git-remote";
-      url: string;
-      branch: string;
-      auth: { username: string; password: string };
-    } {
-  if (args.capability === "bind-mount") {
-    if (args.assignment.type !== "host-path") {
-      throw new Error("bind-mount sandbox got non-host-path assignment");
-    }
-    return { type: "host-path", hostPath: args.assignment.worktreePath };
+export function buildWorktreeSpec(assignment: WorktreeAssignment): WorktreeSpec {
+  if (assignment.type !== "host-path") {
+    throw new Error(`a task sandbox needs a host-path assignment, got ${assignment.type}`);
   }
-  if (args.identityPat === undefined) {
-    throw new Error("git-remote WorktreeSpec requires identity.pat");
-  }
-  return {
-    type: "git-remote",
-    url: args.remoteUrl,
-    branch: runBranchFor(args.taskId),
-    auth: { username: "x-access-token", password: args.identityPat },
-  };
+  return { hostPath: assignment.worktreePath };
 }
 
 export interface SandboxAuthDeps {
@@ -94,56 +63,6 @@ export function loadSandboxEnv(deps: SandboxAuthDeps): ReturnType<typeof loadCod
   return deps.runInTx((tx) => load(tx, deps.secretsStore));
 }
 
-/** The env, inside the `create-container` body; a token gone since `check-credentials` is a step error. */
-export async function loadSandboxEnvOrThrow(
-  deps: SandboxAuthDeps,
-): Promise<Readonly<Record<string, string>>> {
-  const auth = await loadSandboxEnv(deps);
-  if (auth.isErr()) throw new Error(auth.error.message);
-  return auth.value;
-}
-
-/** What `check-credentials` memoizes: the verdict, never a secret. */
-type CredentialsVerdict = { kind: "present" } | { kind: "missing"; message: string };
-
-/**
- * The run's credentials gate, ahead of anything that needs them: the Claude
- * OAuth token when the run will create a container, and the repo's GitHub
- * identity when it will clone or push (`identityName`). A miss is the task's
- * `credentials_unavailable` failure. Memoized, so a secret changed later in
- * the run does not change which steps it plans. With nothing to check (a
- * bind-mount resume) there is no step.
- */
-export async function checkTaskCredentials(
-  run: CodingRun,
-  deps: SandboxAuthDeps,
-  args: { token: boolean; identityName: string | null },
-): Promise<Result<void, TaskFailure>> {
-  const { token, identityName } = args;
-  if (!token && identityName === null) return ok(undefined);
-  const verdict = await run.stepRun("check-credentials", async (): Promise<CredentialsVerdict> => {
-    if (token) {
-      const auth = await loadSandboxEnv(deps);
-      if (auth.isErr()) return { kind: "missing", message: auth.error.message };
-    }
-    if (identityName !== null) {
-      const identity = await findIdentity({
-        runInTx: deps.runInTx,
-        secretsStore: deps.secretsStore,
-        identityName,
-      });
-      if (identity.isErr()) return { kind: "missing", message: identity.error };
-    }
-    return { kind: "present" };
-  });
-  return match(verdict)
-    .with({ kind: "present" }, () => ok<void, TaskFailure>(undefined))
-    .with({ kind: "missing" }, ({ message }) =>
-      err<void, TaskFailure>({ reason: "credentials_unavailable", detail: message }),
-    )
-    .exhaustive();
-}
-
 /** The repo's devcontainer image, else the default base image. */
 export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
   return repo.devcontainer?.image ?? devbaseImage;
@@ -151,52 +70,37 @@ export function taskImage(repo: CodingRepoRow, devbaseImage: string): string {
 
 /**
  * The `sandbox.create` spec for a task container. Call it inside the
- * `create-container` step body: `expiresAt` is stamped from the clock, and
- * the PAT inside the worktree spec must never reach a step's return value.
- * Its env adds `COGMO_VERIFY_BASE` when the assignment has a base, and
- * disables testcontainers' Ryuk on a `host-proxy` backend; every exec in the
- * session inherits both, as it does the Claude token.
+ * activity that creates the container: `expiresAt` is stamped from the clock,
+ * and the Claude token in `env` must never reach an activity's result. Its env
+ * disables testcontainers' Ryuk and adds `COGMO_VERIFY_BASE` when the
+ * assignment has a base; every exec in the session inherits both, as it does
+ * the Claude token.
  */
 export function taskSessionSpec(args: {
-  sandbox: Pick<SandboxClient, "capabilities">;
-  task: Pick<CodingTaskRow, "id" | "allowPrivilegedRunc">;
-  repo: CodingRepoRow;
+  task: Pick<CodingTaskRow, "id">;
   assignment: WorktreeAssignment;
-  identityPat: string | undefined;
   askpass: AskpassSpec | undefined;
   image: string;
   resourceLimits: ResourceLimits;
   taskTtlMs: number;
   env: Readonly<Record<string, string>>;
 }): SessionSpec {
-  const transport = args.sandbox.capabilities.workingTreeTransport;
   return {
     taskId: args.task.id,
-    worktree: buildWorktreeSpec({
-      taskId: args.task.id,
-      capability: transport,
-      assignment: args.assignment,
-      remoteUrl: args.repo.remoteUrl,
-      identityPat: args.identityPat,
-    }),
-    // Managed backends (Daytona) auto-persist sandbox FS across stop/start,
-    // so an explicit homeVolume is unnecessary — and they don't honor it.
-    ...(transport === "bind-mount" && {
-      homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
-    }),
+    worktree: buildWorktreeSpec(args.assignment),
+    homeVolume: { volumeName: `${HOME_VOLUME_PREFIX}-${args.task.id}` },
     ...(args.askpass && {
       askpass: { hostDir: args.askpass.hostDir, containerDir: args.askpass.containerDir },
     }),
     image: args.image,
     resourceLimits: args.resourceLimits,
     expiresAt: new Date(Date.now() + args.taskTtlMs),
-    allowPrivilegedRunc: args.task.allowPrivilegedRunc,
     env: {
       ...args.env,
       ...(args.assignment.baseSha !== undefined && {
         [VERIFY_BASE_ENV]: args.assignment.baseSha,
       }),
-      ...ryukEnv(args.sandbox.capabilities.siblingContainers),
+      ...RYUK_DISABLED_ENV,
     },
     // The coding CLI reaches its provider, the git remote and package indexes.
     network: "bridge",
@@ -206,84 +110,59 @@ export function taskSessionSpec(args: {
 }
 
 /**
- * Re-attaches to the task sandbox lazily, at most once per invocation:
- * handles can't cross a step boundary, and `sandbox.resume` is a live
- * provider call, so the round-trips scale with container work rather than
- * with replay count. Memoizes the promise, not the resolved handle — two
- * concurrent callers would otherwise both see null and both resume.
+ * The `tryResumeTaskSandbox` activity: the task's live root container, if
+ * this process started it. Another instance's is never attached to; the
+ * create path removes it.
  */
-export function lazySession(
-  sandbox: Pick<SandboxClient, "resume">,
+export async function tryResumeTaskSandbox(
+  deps: { sandbox: Pick<SandboxClient, "tryResumeByTaskId"> },
+  args: { taskId: string },
+): Promise<SandboxSessionState | null> {
+  return (await deps.sandbox.tryResumeByTaskId(args.taskId))?.state ?? null;
+}
+
+/**
+ * The run's container, iff it is the task's live root container and this
+ * process started it (`tryResumeByTaskId` skips another instance's): a
+ * container another instance started may still run that instance's execs.
+ */
+export async function liveRunContainer(
+  sandbox: Pick<SandboxClient, "tryResumeByTaskId">,
+  taskId: string,
   state: SandboxSessionState,
-): () => Promise<SandboxSession> {
-  let resumed: Promise<SandboxSession> | null = null;
-  return () => {
-    resumed ??= sandbox.resume(state);
-    return resumed;
-  };
+): Promise<SandboxSession | null> {
+  const live = await sandbox.tryResumeByTaskId(taskId);
+  if (live === null) return null;
+  return live.state.dockerId === state.dockerId ? live : null;
 }
+
+/** A run's container that is gone, or that another process instance started. */
+export const CONTAINER_NOT_LIVE = {
+  reason: "sandbox_not_released",
+  detail: "the run's container is gone, or another process instance started it",
+} as const;
 
 /**
- * The `checkout-feature-branch` step, git-remote only: the sandbox cloned
- * `cogmo/run/<task-id>`, and commit-and-push works on `branch`.
+ * The `releaseTaskSandbox` activity: remove every container labelled with the
+ * task, and report whether none is left. Once removal is confirmed it writes
+ * `resource_usage.sandbox.deleted_at` while `token` is the row's claimant (a
+ * no-op when the task has no sandbox block). A daemon that refuses is logged
+ * and leaves the containers to the reaper's passes.
  */
-export async function checkoutFeatureBranchStep(
-  run: CodingRun,
-  sandbox: Pick<SandboxClient, "resume">,
-  state: SandboxSessionState,
-  branch: string,
-): Promise<void> {
-  await run.stepRun("checkout-feature-branch", async () => {
-    const session = await sandbox.resume(state);
-    await checkoutFeatureBranchInSandbox(session, branch);
-  });
-}
-
-/**
- * Reaps every sandbox labelled with the task, as a step. Idempotent at the
- * label-index layer, and it sweeps provider-side state a thrown create left
- * behind on managed backends. Errors are swallowed: the sandbox reaper is
- * the backstop.
- */
-export async function reapTaskSandbox(
-  run: CodingRun,
-  sandbox: Pick<SandboxClient, "deleteByTaskId">,
-  stepId: string,
-): Promise<void> {
-  await run.stepRun(stepId, () => sandbox.deleteByTaskId(run.taskId).catch(() => {}));
-}
-
-/**
- * After cloning `cogmo/run/<task-id>`, move HEAD onto the task's feature
- * branch `cogmo/<idShort>` so `runCommitAndPush(branch)` operates on the
- * right name. Idempotent on retry: `checkout -B` resets the branch to
- * current HEAD if it already exists.
- */
-export async function checkoutFeatureBranchInSandbox(
-  session: SandboxSession,
-  branch: string,
-): Promise<void> {
-  // See design/coding-delegation.md → Per-callsite exec timeouts.
-  // `git checkout -B` is a fast op (~1s in steady state); the caps catch
-  // a wedged transport (Daytona WS half-close, hijacked socket stall) and
-  // surface as a timed_out `ExecError` on `wait()` so the orchestrator's outer
-  // `catch` can mark the task `failed` instead of blocking forever.
-  const handle = await session.execStreaming(["git", "checkout", "-B", branch], {
-    workingDir: WORKTREE_DIR_IN_CONTAINER,
-    timeoutMs: 60_000,
-    idleTimeoutMs: 30_000,
-  });
-  handle.stdout.resume();
-  handle.stderr.resume();
-  const { exitCode } = await handle.wait();
-  if (exitCode !== 0) {
-    throw new Error(`git checkout -B ${branch} failed inside sandbox (exit ${exitCode})`);
-  }
-}
-
-function ryukEnv(siblings: SandboxCapabilities["siblingContainers"]): Record<string, string> {
-  return match(siblings)
-    .with("host-proxy", () => ({ ...RYUK_DISABLED_ENV }))
-    .with(P.union("sandbox-internal", "unsupported"), () => ({}))
-    .exhaustive();
+export async function releaseTaskSandbox(
+  deps: { runInTx: Transactor; store: CodingStore; sandbox: Pick<SandboxClient, "deleteByTaskId"> },
+  args: { taskId: string; token: string },
+): Promise<"removed" | "unconfirmed"> {
+  const removed = await deps.sandbox.deleteByTaskId(args.taskId).then(
+    () => true,
+    (deleteErr: unknown) => {
+      log.warn({ err: deleteErr, taskId: args.taskId }, "task sandbox removal unconfirmed");
+      return false;
+    },
+  );
+  if (!removed) return "unconfirmed";
+  await deps.runInTx((tx) =>
+    deps.store.setTaskSandboxDeletedAt(tx, args.taskId, args.token, new Date().toISOString()),
+  );
+  return "removed";
 }

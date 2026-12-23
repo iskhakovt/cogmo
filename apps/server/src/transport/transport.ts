@@ -4,19 +4,23 @@ import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflect
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
-import type { EventPublisher } from "../inngest/durable.js";
-import type { inboundArrived as InboundArrivedEvent } from "../inngest/events.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import type { AttachmentStore } from "./attachment-store.js";
+import type { DirectAppendQueue } from "./direct/append-queue.js";
+import type { DirectReplySignal } from "./direct/reply-signal.js";
 import { type BoundaryNamespace, createBoundary } from "./namespaces/boundary.js";
 import { type ChatsNamespace, createChats } from "./namespaces/chats.js";
 import { type CodingNamespace, createCoding } from "./namespaces/coding.js";
 import { type CompartmentsNamespace, createCompartments } from "./namespaces/compartments.js";
 import type { TransportContext } from "./namespaces/context.js";
 import { type ConversationsNamespace, createConversations } from "./namespaces/conversations.js";
+import { createDirectReplies, type DirectRepliesNamespace } from "./namespaces/direct-replies.js";
 import { createEvolution, type EvolutionNamespace } from "./namespaces/evolution.js";
 import { createMcp, type McpNamespace } from "./namespaces/mcp.js";
 import { createModels, type ModelsNamespace } from "./namespaces/models.js";
@@ -68,6 +72,7 @@ export interface Transport extends TransportSessions {
   scheduling: SchedulingNamespace;
   mcp: McpNamespace;
   evolution: EvolutionNamespace;
+  directReplies: DirectRepliesNamespace;
 }
 
 export interface TransportDeps {
@@ -134,9 +139,15 @@ export interface TransportDeps {
    * `compaction_unavailable`.
    */
   compactConversation?: (conversationId: string) => Promise<CompactConversationResult>;
-  inngest: EventPublisher;
-  inboundArrived: typeof InboundArrivedEvent;
+  publisher: EventPublisher;
+  /** Where the namespaces record the events they owe (design/owed-events.md), and the relay they wake after the commit. */
+  owedEvents: OwedEventStore;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   attachments: AttachmentStore;
+  /** Wakes Direct reply polls; one per process, shared by every Transport. */
+  directReplySignal: DirectReplySignal;
+  /** Queues one Direct client's feed appends; one per process, shared by every Transport. */
+  directAppendQueue: DirectAppendQueue;
   idleTimeoutMs: number;
   /**
    * `receive` mode stamped on sessions this transport opens
@@ -159,28 +170,35 @@ export function createTransport(deps: TransportDeps): Transport {
     transportStore: deps.transportStore,
     agentStore: deps.agentStore,
   };
-  const { inngest } = deps;
+  const { publisher } = deps;
   return {
     ...createSessions({
       ...ctx,
       defaultProfileId: deps.defaultProfileId,
-      inngest,
-      inboundArrived: deps.inboundArrived,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
       attachments: deps.attachments,
       idleTimeoutMs: deps.idleTimeoutMs,
       sessionReceive: deps.sessionReceive ?? "routed",
     }),
     senders: createSenders(ctx),
-    boundary: createBoundary({ ...ctx, inngest, defaultProfileId: deps.defaultProfileId }),
+    boundary: createBoundary({
+      ...ctx,
+      publisher,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
+      defaultProfileId: deps.defaultProfileId,
+    }),
     conversations: createConversations({
       ...ctx,
       defaultProfileId: deps.defaultProfileId,
-      inngest,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
       mcpRegistry: deps.mcpRegistry,
       compactConversation: deps.compactConversation,
     }),
     chats: createChats(ctx),
-    profiles: createProfiles({ ...ctx, inngest }),
+    profiles: createProfiles(ctx),
     profileClasses: createProfileClasses(ctx),
     compartments: createCompartments(ctx),
     models: createModels(ctx),
@@ -190,11 +208,22 @@ export function createTransport(deps: TransportDeps): Transport {
       secretsStore: deps.secretsStore,
       reposDir: deps.reposDir,
     }),
-    coding: createCoding({ ...ctx, inngest, codingStore: deps.codingStore }),
-    pipelines: createPipelines({ ...ctx, inngest, pipelineRunStore: deps.pipelineRunStore }),
+    coding: createCoding({
+      ...ctx,
+      codingStore: deps.codingStore,
+      owedEvents: deps.owedEvents,
+      relay: deps.owedRelay,
+    }),
+    pipelines: createPipelines({ ...ctx, publisher, pipelineRunStore: deps.pipelineRunStore }),
     skills: createSkills({ ...ctx, skillRunner: deps.skillRunner, skillStore: deps.skillStore }),
     scheduling: createScheduling(ctx),
     mcp: createMcp({ ...ctx, mcpRegistry: deps.mcpRegistry }),
     evolution: createEvolution({ ...ctx, triggerReflection: deps.triggerReflection }),
+    directReplies: createDirectReplies({
+      ...ctx,
+      attachments: deps.attachments,
+      signal: deps.directReplySignal,
+      appendQueue: deps.directAppendQueue,
+    }),
   };
 }

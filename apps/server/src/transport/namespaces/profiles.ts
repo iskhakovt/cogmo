@@ -1,11 +1,9 @@
 import { err, ok, type Result } from "neverthrow";
 import { findUnknownCompartment } from "../../agent/evolution/find-unknown-compartment.js";
 import type { CodingAutoapproveMode, Profile } from "../../agent/store/index.js";
-import type { CooldownState, ProfileMemoryScope, ToolSet } from "../../agent/store/schema.js";
-import type { EventPublisher } from "../../inngest/durable.js";
+import type { ProfileMemoryScope, ToolSet } from "../../agent/store/schema.js";
 import type { TransportError } from "../transport-error.js";
 import type { TransportContext } from "./context.js";
-import { emitCooldownClearedIfAny } from "./cooldown-cleared.js";
 
 export interface ProfileInput {
   name: string;
@@ -71,10 +69,8 @@ export interface ProfilesNamespace {
   ): Promise<Result<void, TransportError>>;
 }
 
-export function createProfiles(
-  deps: TransportContext & { inngest: EventPublisher },
-): ProfilesNamespace {
-  const { channelId, runInTx, transportStore, agentStore, inngest } = deps;
+export function createProfiles(deps: TransportContext): ProfilesNamespace {
+  const { channelId, runInTx, transportStore, agentStore } = deps;
   return {
     async list(platformUserHandle) {
       return runInTx(async (tx) => {
@@ -116,13 +112,8 @@ export function createProfiles(
     },
 
     async update(platformUserHandle, profileId, changes, opts) {
-      // Closure-captured so the post-tx telemetry emit knows the
-      // prior cooldown state. Stays `null` when no clear happened
-      // (either `clearTarget` was absent or validation rejected
-      // before the capture). Only read when the update succeeded.
-      let priorCooldownStateForEmit: CooldownState | null = null;
       const clearTarget = opts?.clearCooldownForConversation;
-      const result = await runInTx(async (tx) => {
+      return runInTx(async (tx) => {
         const identity = await transportStore.resolveUser(tx, channelId, platformUserHandle);
         if (!identity) return err({ code: "identity_rejected" as const });
         const owner = await agentStore.getProfileOwner(tx, profileId);
@@ -187,10 +178,6 @@ export function createProfiles(
           // Match setProfile's optimization — skip the UPDATE when
           // there's nothing to clear, avoiding a no-op row write.
           shouldClearCooldown = conv.cooldownState !== null;
-          // Capture the prior state for the post-tx telemetry emit.
-          // Stays null when there's nothing to clear, which makes
-          // `emitCooldownClearedIfAny` skip below.
-          priorCooldownStateForEmit = conv.cooldownState;
         }
         const updated = await agentStore.updateProfile(tx, profileId, changes);
         if (updated.isErr()) return err({ code: "profile_name_taken" as const });
@@ -204,17 +191,6 @@ export function createProfiles(
         }
         return ok(updated.value);
       });
-      // Emit AFTER the tx commits — an err means the clear didn't
-      // happen, so don't fire telemetry.
-      if (result.isOk() && clearTarget !== undefined) {
-        await emitCooldownClearedIfAny(
-          inngest,
-          priorCooldownStateForEmit,
-          clearTarget,
-          "model_switch",
-        );
-      }
-      return result;
     },
 
     async delete(platformUserHandle, profileId) {

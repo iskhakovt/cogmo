@@ -20,8 +20,7 @@ const log = logger.child({ component: "skills.tool-builder" });
  * than re-firing the skill's side effects. Naming it lets the model surface an
  * honest verdict instead of an opaque failure. The `started` marker is written
  * *before* execution, so how far the earlier attempt got is genuinely unknown
- * — the message says so rather than claiming partial completion. Reason
- * string matches `skill-cron-fire`'s `"inflight"`.
+ * — the message says so rather than claiming partial completion.
  */
 function inflightRejection(name: string, runId: string): ToolRejection {
   log.warn({ skillName: name, runId }, "skill tool invocation refused — prior run still in flight");
@@ -82,6 +81,7 @@ function runFailureMessage(
           () =>
             `skill ${name} hit a temporary failure (run ${runId}, ${errorKind}): ${error}. A later attempt may succeed.`,
         )
+        .with("skipped", () => `skill ${name} did not run (run ${runId}, ${errorKind}): ${error}`)
         .with(
           P.union("defect", "expected", "legacy"),
           () => `skill ${name} failed (run ${runId}, ${errorKind}): ${error}`,
@@ -125,14 +125,11 @@ export function buildSkillToolSpec(
   return {
     name: def.name,
     description: def.description,
-    // Durable: a skill run executes arbitrary Python with side effects
-    // (network writes via ctx, Hindsight retains) and, for a container skill, spins up a
-    // sandbox. Non-durable it would re-invoke once per remaining step
-    // boundary of the turn. The step caches the outcome the model saw,
-    // output or rejection, so the persisted tool_result stays stable. When
-    // the tool-call context supplies a key, the runner executes the skill
+    // When the tool-call context supplies a key, the runner executes the skill
     // body at most once per key; without one, each call is a fresh run.
-    durable: true,
+    // Retry safe: a retry resumes from the `skill_runs` recovery point under the same key.
+    retry: "safe",
+    requires: "any_turn",
     // `SkillInputs` is structurally `JsonSchema` — both pin `type: "object"`
     // (literal) + optional `properties`/`required` + a permissive index
     // signature. SkillManifestSchema enforces this at register time, so the
@@ -140,17 +137,20 @@ export function buildSkillToolSpec(
     inputSchema: def.inputs,
     handler: async (input, service, ctx) => {
       // A run refused as in flight reaches the model as a rejection naming
-      // the run, the verdict `skill-cron-fire` gives it.
+      // the run.
       const invoked = await runner.invoke({
         name: def.name,
         inputs: input,
         trigger: "manual",
         runAs: { userId: turn.userId, profileId: turn.profileId, service },
-        // Durability covers replay; the key covers the crash between the
-        // skill's side effects committing and Inngest recording the step
-        // result. `runner.invoke` routes it to the `recovery_point` state
-        // machine, which replays or finalizes instead of re-executing.
-        ...(ctx !== undefined && { idempotencyKey: `skill-tool:${ctx.idempotencyKey}` }),
+        // The key covers the crash between the skill's side effects committing
+        // and the call's result being stored. `runner.invoke` routes it to the
+        // `recovery_point` state machine, which replays or finalizes instead of
+        // re-executing.
+        ...(ctx !== undefined && {
+          idempotencyKey: `skill-tool:${ctx.idempotencyKey}`,
+          signal: ctx.signal,
+        }),
       });
       return invoked
         .mapErr((rejection) => toolRejection(def.name, rejection))

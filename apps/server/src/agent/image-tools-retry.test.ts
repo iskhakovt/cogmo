@@ -17,6 +17,7 @@
  * formatted tool result.
  */
 
+import { APICallError, RetryError } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { ImageModelWithProvider } from "../agent/store/index.js";
@@ -110,6 +111,35 @@ describe("generate_image retry boundary", () => {
       "Venice rejected the prompt as a content policy violation.",
     );
     expect(generateFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs each attempt's status when the AI SDK's own retries ran out", async () => {
+    vi.useFakeTimers();
+    const { handler } = buildTool(
+      new RetryError({
+        message: "Failed after 3 attempts. Last error: SENTINEL",
+        reason: "maxRetriesExceeded",
+        errors: [
+          new APICallError({
+            message: "SENTINEL",
+            url: "https://provider.test/images",
+            requestBodyValues: { prompt: "SENTINEL" },
+            statusCode: 503,
+          }),
+        ],
+      }),
+    );
+
+    const rejection = expect(handler({ prompt: "x", model: "sd35" })).rejects.toThrow(
+      "Failed after 3 attempts. Last error: SENTINEL",
+    );
+    await vi.runAllTimersAsync();
+    await rejection;
+
+    const attempts = vi.mocked(logger.warn).mock.calls.map(([fields]) => fields);
+    expect(attempts).toHaveLength(3);
+    expect(attempts[0]).toMatchObject({ err: { name: "RetryError", status: 503 } });
+    expect(JSON.stringify(attempts)).not.toContain("SENTINEL");
   });
 
   it("spends the full budget on a transport-shaped failure", async () => {

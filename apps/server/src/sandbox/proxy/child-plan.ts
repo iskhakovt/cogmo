@@ -190,7 +190,6 @@ async function planCreate(
     parentId: owned.value.task.id,
     rootTaskId: scope.taskId,
     depth: scope.parentDepth + 1,
-    runtime: scope.runtime,
     ttlExpiresAt: scope.ttlExpiresAt,
     instanceId: scope.instanceId,
   };

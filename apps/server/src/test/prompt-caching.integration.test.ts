@@ -12,7 +12,6 @@
 import { readFile } from "node:fs/promises";
 import { createClient, createConfig, HindsightClient, sdk } from "@vectorize-io/hindsight-client";
 import { asc, desc, eq, inArray } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 import { compactionPolicy } from "../agent/context.js";
@@ -32,15 +31,16 @@ import { BINDING_CONTROLS_BETA } from "../llm/anthropic.js";
 import { computeBudget, resolveLimits } from "../llm/models.js";
 import { HindsightMemoryProvider } from "../memory/hindsight.js";
 import { DEFAULT_BASE_PROMPT } from "../setup/seed.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { assertAppendOnly } from "./append-only.js";
 import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
 import { createFalFetch } from "./fal-mock.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileLlmockUrl } from "./integration-file.js";
 import { createIsolatedUser } from "./isolated-user.js";
 import { createWireRecorder, type WireRecorder } from "./wire-recorder.js";
-import { workerInngestBaseUrl } from "./worker-inngest.js";
 
 const RECORDING = process.env.RECORD === "1";
 const TURN_TIMEOUT_MS = RECORDING ? 120_000 : 30_000;
@@ -58,7 +58,7 @@ const PICTURE_PATH = "./test/fixtures/images/cat-in-a-hat.jpg";
 
 const ONE_HOUR = { type: "ephemeral", ttl: "1h" };
 
-let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: FileWorker | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let recorder: WireRecorder;
 let userId: string;
@@ -83,8 +83,8 @@ beforeAll(async () => {
       fixturePath: "./test/fixtures/fal",
     }),
   });
-  const { inngest, functions, runInTx, agentStore, transportStore } = bootstrapped;
-  connection = await connect({ apps: [{ client: inngest, functions }] });
+  const { runInTx, agentStore, transportStore } = bootstrapped;
+  temporalWorker = await startFileWorker(bootstrapped);
 
   userId = await createIsolatedUser(db);
   profile = await runInTx((tx) =>
@@ -112,17 +112,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (connection) await connection.close();
+  await temporalWorker?.stop();
+  await bootstrapped?.orchestration.temporal.close();
 });
-
-async function sendEvent(name: string, data: Record<string, unknown>): Promise<void> {
-  const res = await fetch(`${workerInngestBaseUrl()}/e/${inject("inngestEventKey")}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!res.ok) throw new Error(`failed to send ${name}: ${res.status} ${await res.text()}`);
-}
 
 interface Conversation {
   id: string;
@@ -157,13 +149,13 @@ async function turn(conversation: Conversation, content: InboundContent): Promis
       content,
       platformTs: new Date(),
       source: "user",
+      batchStatus: "pending",
     })
     .returning({ id: inboundMessages.id });
   const inboundId = expectDefined(inbound, "inbound row").id;
-  await sendEvent("inbound/arrived", {
-    conversationId: conversation.id,
-    inboundMessageId: inboundId,
-  });
+  await bootstrapped.orchestration.publisher.send(
+    buildInboundArrivedEvent({ conversationId: conversation.id, inboundMessageId: inboundId }),
+  );
 
   await vi.waitFor(
     async () => {

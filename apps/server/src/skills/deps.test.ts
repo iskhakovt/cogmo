@@ -10,7 +10,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type MockProxy, mock } from "vitest-mock-extended";
 import type { ExecStreamingHandle, SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { EGRESS_SESSION, grantOf, stubContainerEgress } from "../test/container-egress.js";
+import { failedStatement } from "../test/database-error.js";
+import { captureLogLines } from "../test/log-lines.js";
 import { repoRoot } from "../test/repo-root.js";
+import {
+  BRIDGE_LISTENS,
+  fakeExec,
+  type SessionHarness,
+  sessionHarness,
+} from "../test/session-harness.js";
 import { skillsRepoAt } from "../test/skills-repo.js";
 import {
   ensureVenvPopulated,
@@ -19,9 +28,10 @@ import {
   parseLockfileEntries,
   parseLockfilePackageSpecs,
   REQUIREMENTS_LOCK_FILE,
-  RUNTIME_PYTHON,
   readLockfileAtSha,
 } from "./deps.js";
+import { egressMask } from "./egress/credential.js";
+import { RUNTIME_PYTHON } from "./protocol.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 
 import type { SkillsRepo } from "./skill-files.js";
@@ -195,7 +205,7 @@ function makeFakeExec(): FakeExec {
 interface CompilerHarness {
   sandbox: MockProxy<SandboxClient>;
   session: MockProxy<SandboxSession>;
-  ensureCalls: Array<[string, unknown]>;
+  ensureCalls: string[];
   createCalls: Array<unknown>;
   deleteCalls: number;
 }
@@ -206,11 +216,11 @@ function buildCompilerHarness(execFactory: () => FakeExec): CompilerHarness & { 
   session.execStreaming.mockResolvedValue(exec.handle);
 
   const sandbox = mock<SandboxClient>();
-  const ensureCalls: Array<[string, unknown]> = [];
+  const ensureCalls: string[] = [];
   const createCalls: Array<unknown> = [];
   let deleteCalls = 0;
-  sandbox.ensureImagePresent.mockImplementation(async (image, limits) => {
-    ensureCalls.push([image, limits]);
+  sandbox.ensureImagePresent.mockImplementation(async (image) => {
+    ensureCalls.push(image);
   });
   sandbox.create.mockImplementation(async (spec) => {
     createCalls.push(spec);
@@ -266,7 +276,7 @@ describe("makeSandboxLockfileCompiler", () => {
     expect(h.exec.stdinSink.read()?.toString("utf-8")).toBe("httpx==0.27.0\npydantic==2.5.3\n");
 
     // Session lifecycle — created with the requested image, deleted in finally.
-    expect(h.ensureCalls[0]?.[0]).toBe("cogmo-skills:test");
+    expect(h.ensureCalls).toEqual(["cogmo-skills:test"]);
     expect(h.createCalls[0]).toMatchObject({
       image: "cogmo-skills:test",
       network: "bridge",
@@ -448,7 +458,7 @@ describe("makeSandboxLockfileCompiler", () => {
 
   it("stops waiting for the image once its signal aborts", async () => {
     const h = buildCompilerHarness(makeFakeExec);
-    // A pull or snapshot build that never finishes.
+    // An image pull that never finishes.
     h.sandbox.ensureImagePresent.mockReturnValue(new Promise(() => {}));
     const compiler = makeSandboxLockfileCompiler({
       sandbox: h.sandbox,
@@ -489,6 +499,29 @@ describe("makeSandboxLockfileCompiler", () => {
     await promise;
 
     expect(order).toEqual(["exec torn down", "session deleted"]);
+  });
+
+  it("logs a session delete that failed in the database without the statement's text", async () => {
+    const warnings = captureLogLines("warn");
+    const h = buildCompilerHarness(makeFakeExec);
+    h.sandbox.delete.mockRejectedValue(failedStatement(["PLANTED-PARAM"], "57014"));
+    const compiler = makeSandboxLockfileCompiler({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+    });
+
+    const promise = compiler.compile(["httpx==0.27.0"]);
+    await new Promise((r) => setImmediate(r));
+    h.exec.waitReject(new Error("exec was disposed"));
+    await promise;
+
+    expect(warnings()).toEqual([
+      expect.objectContaining({
+        msg: "lockfile compile: sandbox.delete failed",
+        err: expect.objectContaining({ name: "DrizzleQueryError", code: "57014" }),
+      }),
+    ]);
+    expect(JSON.stringify(warnings())).not.toContain("PLANTED");
   });
 
   it("captures a stream 'error' event as transport_failed (no unhandled exception)", async () => {
@@ -534,9 +567,111 @@ describe("makeSandboxLockfileCompiler", () => {
   });
 });
 
+describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
+  const grant = grantOf({
+    class: "verify_install",
+    registerSessionId: "0190a5f0-0000-7000-8000-000000000001",
+  });
+  const compile = (h: SessionHarness) =>
+    makeSandboxLockfileCompiler({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      egress: stubContainerEgress(),
+    }).compile(["idna==3.10"], { grant });
+
+  it("compiles in a session with no network, the credential in uv's environment alone", async () => {
+    const h = sessionHarness(BRIDGE_LISTENS, { stdout: "idna==3.10\n", exitCode: 0 });
+
+    expect((await compile(h))._unsafeUnwrap()).toBe("idna==3.10\n");
+    expect(h.specs).toEqual([expect.objectContaining(EGRESS_SESSION)]);
+    expect(h.execs[0]?.cmd).toEqual([RUNTIME_PYTHON, "-I", "-m", "cogmo_skills_runtime.bridge"]);
+    expect(h.envs).toEqual([
+      undefined,
+      { UV_NO_CONFIG: "1", UV_CONCURRENT_DOWNLOADS: "8", ...grant.proxyEnv },
+    ]);
+    expect(h.deleted).toBe(1);
+  });
+
+  it("masks the credential in what uv wrote", async () => {
+    const h = sessionHarness(BRIDGE_LISTENS, {
+      stderr: `error: proxy ${grant.proxyEnv.HTTPS_PROXY} refused\n`,
+      exitCode: 2,
+    });
+
+    expect((await compile(h))._unsafeUnwrapErr()).toEqual({
+      kind: "resolver_failed",
+      message: "error: proxy http://metadata:[egress credential]@127.0.0.1:3128 refused",
+    });
+  });
+
+  it.each<[string, (exec: FakeExec, failure: Error) => void]>([
+    [
+      "the exec does not start",
+      (_exec, failure) => {
+        throw failure;
+      },
+    ],
+    [
+      "wait() rejects, as on a timeout",
+      (exec, failure) => setImmediate(() => exec.waitReject(failure)),
+    ],
+    [
+      "a stream fails",
+      (exec, failure) =>
+        setImmediate(() => {
+          exec.stderrSource.emit("error", failure);
+          exec.waitResolve(0);
+        }),
+    ],
+  ])("masks the credential in the message when %s", async (_name, fail) => {
+    const h = sessionHarness();
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockImplementationOnce(async (_cmd, opts) =>
+      fakeExec(BRIDGE_LISTENS, opts?.signal, () => {}),
+    );
+    session.execStreaming.mockImplementationOnce(async () => {
+      const exec = makeFakeExec();
+      fail(exec, new Error(`exec failed: ${grant.proxyEnv.HTTPS_PROXY}`));
+      return exec.handle;
+    });
+    vi.mocked(h.sandbox.create).mockResolvedValue(session);
+
+    const { kind, message } = (await compile(h))._unsafeUnwrapErr();
+
+    expect(kind).toBe("transport_failed");
+    expect(message).toContain("exec failed: http://metadata:[egress credential]@127.0.0.1:3128");
+  });
+
+  it("creates no session while the proxy has no CA", async () => {
+    const h = sessionHarness();
+    const egress = stubContainerEgress();
+    egress.session.mockResolvedValue(err({ kind: "no_active_ca" }));
+
+    const compiled = await makeSandboxLockfileCompiler({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+      egress,
+    }).compile(["idna==3.10"], { grant });
+
+    expect(compiled._unsafeUnwrapErr()).toEqual({
+      kind: "transport_failed",
+      message: expect.stringContaining("no CA yet"),
+    });
+    expect(h.specs).toEqual([]);
+  });
+
+  it("reads a bridge that does not listen as a compile that could not run", async () => {
+    const h = sessionHarness({ bridge: { says: "", dies: Promise.resolve() } });
+
+    expect((await compile(h))._unsafeUnwrapErr()).toMatchObject({ kind: "transport_failed" });
+    expect(h.execs).toHaveLength(1);
+    expect(h.deleted).toBe(1);
+  });
+});
+
 describe("isLockfileContentRefusal", () => {
   // Each as uv 0.13.6 writes it from `uv pip sync --require-hashes --only-binary=:all:`;
-  // deps.sysbox.integration.test.ts reproduces them with the image's uv.
+  // deps.container.integration.test.ts reproduces them with the image's uv.
   it.each([
     "error: No solution found when resolving dependencies\n  cause: Because docopt==0.6.2 has no usable wheels and you require docopt==0.6.2, we can conclude that your requirements are unsatisfiable.",
     "error: No solution found when resolving dependencies\n  cause: Because pywin32==306 has no wheels with a matching Python ABI tag (e.g., `cp314`) and you require pywin32==306, we can conclude that your requirements are unsatisfiable.",
@@ -551,7 +686,7 @@ describe("isLockfileContentRefusal", () => {
     "error: Request failed after 3 retries in 26.6s",
     "populate_failed: rename /skill-venvs/x.tmp.1 → /skill-venvs/x failed and /skill-venvs/x is not ready: No space left on device",
     "error: No solution found when resolving dependencies\n  cause: Because there is no version of idna==99.99 and you require idna==99.99, we can conclude that your requirements are unsatisfiable.",
-    "uv pip sync exited 1",
+    "the populate script exited 1",
   ])("leaves any other failure to a retry: %s", (message) => {
     expect(isLockfileContentRefusal(message)).toBe(false);
   });
@@ -668,7 +803,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
       signal,
     });
     await new Promise((r) => setImmediate(r));
@@ -681,6 +816,33 @@ describe("ensureVenvPopulated", () => {
     );
   });
 
+  it("stops the exec before it returns, though its wait was given up", async () => {
+    const exec = makeFakeExec();
+    const stopped = Promise.withResolvers<void>();
+    const dispose = vi.spyOn(exec.handle, "dispose").mockReturnValue(stopped.promise);
+    const session = mock<SandboxSession>();
+    session.execStreaming.mockResolvedValue(exec.handle);
+    const settled = vi.fn();
+
+    const promise = ensureVenvPopulated({
+      session,
+      lockfileHash: "abc123",
+      lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
+      sessionId: "session-1",
+    }).then((result) => {
+      settled();
+      return result;
+    });
+    await new Promise((r) => setImmediate(r));
+    exec.waitReject(new Error("aborted"));
+    await new Promise((r) => setImmediate(r));
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+
+    stopped.resolve();
+    expect((await promise)._unsafeUnwrapErr()).toMatchObject({ kind: "transport_failed" });
+  });
+
   it("succeeds when uv pip sync exits 0 (path computed by supervisor; host returns void)", async () => {
     const exec = makeFakeExec();
     const session = mock<SandboxSession>();
@@ -690,7 +852,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0 --hash=sha256:0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -702,7 +864,7 @@ describe("ensureVenvPopulated", () => {
     // Lockfile body was written to stdin.
     expect(exec.stdinSink.read()?.toString("utf-8")).toBe("httpx==0.27.0 --hash=sha256:0\n");
 
-    // Argv shape: `sh -c <SCRIPT> populate <hash> <workerId>`. The
+    // Argv shape: `sh -c <SCRIPT> populate <hash> <sessionId>`. The
     // script's POPULATE_SCRIPT body is the third argv; we don't pin
     // its full contents here (lives in the module), but the
     // positional args matter for the populate behaviour.
@@ -714,7 +876,7 @@ describe("ensureVenvPopulated", () => {
     expect(argv[1]).toBe("-c");
     expect(argv[3]).toBe("populate");
     expect(argv[4]).toBe("abc123");
-    expect(argv[5]).toBe("worker-1");
+    expect(argv[5]).toBe("session-1");
     expect(call[1]?.attachStdin).toBe(true);
   });
 
@@ -732,7 +894,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
     await new Promise((r) => setImmediate(r));
     exec.waitResolve(0);
@@ -746,9 +908,9 @@ describe("ensureVenvPopulated", () => {
   });
 
   it("runs from / with uv's config discovery off, so uv ignores config a task planted in $HOME", async () => {
-    // Why: see `DEPENDENCY_EXEC_OPTIONS`. The sysbox tier plants a
+    // Why: see `DEPENDENCY_EXEC_OPTIONS`. The container suite plants a
     // `.python-version` and a user `uv.toml` and populates
-    // (`runner.sysbox.integration.test.ts`).
+    // (`runner.container.integration.test.ts`).
     const exec = makeFakeExec();
     const session = mock<SandboxSession>();
     session.execStreaming.mockResolvedValue(exec.handle);
@@ -757,7 +919,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
     await new Promise((r) => setImmediate(r));
     exec.waitResolve(0);
@@ -776,7 +938,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -790,6 +952,48 @@ describe("ensureVenvPopulated", () => {
     expect(result.error.message).toMatch(/hash mismatch/);
   });
 
+  describe("with a way out", () => {
+    const credential = "populate.the-credential";
+    const failure = new Error(`exec failed: HTTPS_PROXY=${credential}`);
+
+    it.each<[string, (exec: FakeExec) => void]>([
+      [
+        "the exec does not start",
+        () => {
+          throw failure;
+        },
+      ],
+      ["wait() rejects", (exec) => setImmediate(() => exec.waitReject(failure))],
+      [
+        "a stream fails",
+        (exec) =>
+          setImmediate(() => {
+            exec.stderrSource.emit("error", failure);
+            exec.waitResolve(0);
+          }),
+      ],
+    ])("masks its credential in the message when %s", async (_name, fail) => {
+      const exec = makeFakeExec();
+      const session = mock<SandboxSession>();
+      session.execStreaming.mockImplementation(async () => {
+        fail(exec);
+        return exec.handle;
+      });
+
+      const result = await ensureVenvPopulated({
+        session,
+        lockfileHash: "abc123",
+        lockfileContents: "httpx==0.27.0\n",
+        sessionId: "session-1",
+        egress: { proxyEnv: {}, mask: egressMask(credential) },
+      });
+
+      const { kind, message } = result._unsafeUnwrapErr();
+      expect(kind).toBe("transport_failed");
+      expect(message).toContain("exec failed: HTTPS_PROXY=[egress credential]");
+    });
+  });
+
   it("returns transport_failed when wait() rejects", async () => {
     const exec = makeFakeExec();
     const session = mock<SandboxSession>();
@@ -799,7 +1003,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -824,7 +1028,7 @@ describe("ensureVenvPopulated", () => {
         session,
         lockfileHash: "abc123",
         lockfileContents: "httpx==0.27.0\n",
-        workerId: "worker-1",
+        sessionId: "session-1",
       });
 
       await new Promise((r) => setImmediate(r));
@@ -855,7 +1059,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     await new Promise((r) => setImmediate(r));
@@ -877,7 +1081,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     expect(result.isErr()).toBe(true);
@@ -900,7 +1104,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     });
 
     expect(result.isErr()).toBe(true);
@@ -924,7 +1128,7 @@ describe("ensureVenvPopulated", () => {
       session,
       lockfileHash: "abc123",
       lockfileContents: "httpx==0.27.0\n",
-      workerId: "worker-1",
+      sessionId: "session-1",
     };
     const r1 = await ensureVenvPopulated(opts);
     const r2 = await ensureVenvPopulated(opts);

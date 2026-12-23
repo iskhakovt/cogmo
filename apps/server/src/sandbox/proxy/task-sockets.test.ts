@@ -11,7 +11,6 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: null,
   parentDepth: 0,
-  runtime: "runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 1, memory_bytes: 1024 ** 3, pids: 64 },

@@ -1,45 +1,22 @@
-import type { Inngest } from "inngest";
 import type { JsonValue } from "type-fest";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { Transactor } from "../db/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
 import type { AttachmentStore } from "./attachment-store.js";
-import type { TransportStore } from "./store/index.js";
 import type { Transport } from "./transport.js";
 import type { Adapter, StreamingAdapter } from "./types.js";
 
 /**
- * Coding-progress wiring — optional adapter dependency. Adapters that
- * surface coding tasks to the user (today: Telegram) use this to
- * register an Inngest function that subscribes to the streaming
- * registry and edits a per-task progress message in place. Adapters
- * that don't show coding output (Direct CLI) ignore the field.
+ * Coding-progress wiring — optional adapter dependency. An adapter that
+ * follows coding tasks (today: Telegram's `follow_coding_task`) subscribes
+ * to the streaming registry and renders the task's row, which it loads
+ * through these. Adapters that don't show coding output ignore the field.
  */
 export interface CodingProgressDeps {
   runInTx: Transactor;
   codingStore: CodingStore;
-  transportStore: TransportStore;
   streamingRegistry: Pick<CodingStreamingRegistry, "subscribe">;
-}
-
-/**
- * Skill deploy-outcome wiring — adapters that render deploy outcomes
- * (today: Telegram) use this to register Inngest functions listening on
- * `skills/deploy/outcome`, which posts the outcome and its buttons into the
- * originating conversation's active session, and on
- * `coding/task/failure-notice`, a skills-repo coding task's failure that no
- * run renders. Adapters without skills UX leave it undefined.
- */
-export interface SkillsDeployDeps {
-  runInTx: Transactor;
-  transportStore: TransportStore;
-}
-
-/** Deps for posting a pipeline gate's keyboard onto the run conversation's session. */
-export interface PipelineGateDeps {
-  runInTx: Transactor;
-  transportStore: TransportStore;
 }
 
 /**
@@ -62,21 +39,11 @@ export interface AdapterDeps {
   channelId: string;
   credentials: JsonValue;
   transport: Transport;
-  /**
-   * Inngest client — adapters register event-driven listeners with it (e.g.
-   * Telegram's boundary-prompt cleanup, coding-progress, skill deploy outcomes).
-   * Returned in `AdapterSetupResult.functions` for the runtime to serve.
-   */
-  inngest: Inngest;
   /** Binary storage — adapters may download generated attachments for outbound delivery. */
   attachments: AttachmentStore;
   boundary: BoundaryConfig;
   /** Optional — present only when the sandbox module is initialized. */
   codingProgress?: CodingProgressDeps;
-  /** Optional — present only when the skills module is wired. */
-  skillsDeploy?: SkillsDeployDeps;
-  /** Always supplied by the registry — every Telegram channel can host a gate. */
-  pipelineGate?: PipelineGateDeps;
   /**
    * SSE stream registry — present only for the web channel. The bridge the
    * `WebUiAdapter` writes streamed turns through to a tab's open connection;
@@ -94,9 +61,6 @@ export interface AdapterSetupResult {
    * adapter (openStream + stop), or both — the web channel is streaming-only.
    */
   adapter: Adapter | StreamingAdapter;
-  /** Inngest functions the adapter needs registered (e.g., event-driven inbound). */
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  functions: any[];
 }
 
 /**
@@ -109,6 +73,8 @@ export interface AdapterSetupResult {
 export interface OutboundImage {
   data: Buffer;
   mediaType: string;
+  /** The object the bytes were read from, which the Direct feed names instead of copying them. */
+  path: string;
 }
 
 /**
@@ -174,8 +140,8 @@ export interface AdapterModule {
   /** Convert canonical markdown to channel-specific format. Undefined = identity (raw markdown). */
   renderOutput?: (markdown: string) => RenderedMessage;
   /**
-   * The adapter posts pipeline gate keyboards (`pipeline/gate.pending`), so a
-   * run with checkpoints can reach the user through a channel of this type.
+   * The adapter performs the `post_pipeline_gate` channel action, so a run
+   * with checkpoints can reach the user through a channel of this type.
    */
   pipelineGates?: true;
 }

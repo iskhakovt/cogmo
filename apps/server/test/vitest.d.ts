@@ -10,14 +10,15 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** The e2e stack's database. Integration files each get their own: see `fileDatabaseUrl()`. */
     e2eDatabaseUrl: string;
-    /** The e2e stack's Inngest. Integration workers each get their own: see `inngestWorkers`. */
-    inngestBaseUrl: string;
+    /** Integration setup: the one Temporal dev server's frontend, `host:port`. */
+    temporalAddress: string;
     /**
-     * One Inngest dev server per integration worker slot, indexed by
-     * `VITEST_POOL_ID - 1`. Read through `workerInngestBaseUrl()`.
+     * One Temporal namespace per integration worker slot, indexed by
+     * `VITEST_POOL_ID - 1`. Read through `fileTemporal()`.
      */
-    inngestWorkers: ReadonlyArray<{ baseUrl: string; gatewayUrl: string }>;
-    inngestEventKey: string;
+    temporalNamespaces: ReadonlyArray<string>;
+    /** The e2e stack's Temporal, and the namespace and task queue the app container's worker polls. */
+    e2eTemporal: { address: string; namespace: string; taskQueue: string };
     hindsightUrl: string;
     /** Bearer token the integration/e2e Hindsight container enforces. */
     hindsightApiKey: string;
@@ -53,6 +54,8 @@ declare module "vitest" {
      * for a one-shot CLI assertion can `docker exec` against this id.
      */
     appContainerId: string;
+    /** The e2e app container's web port, as the host reaches it: the Direct routes. */
+    e2eWebUrl: string;
     /**
      * Path of the PGlite data-dir dump every `createTestDatabase()` restores.
      * Provided by `src/test/pglite-setup.ts` to each project that lists it.

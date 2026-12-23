@@ -19,7 +19,7 @@
  *   GIT_ASKPASS=/tmp/cogmo-askpass/helper
  *   GIT_TERMINAL_PROMPT=0
  *
- * Commit signing is configured per-invocation by the commit-and-push step
+ * Commit signing is configured per-invocation by `commitAndPush`
  * (slice 4.0f) via `git -c gpg.format=ssh -c user.signingkey=/tmp/cogmo-askpass/signing-key`,
  * not via env — git's signing path doesn't read env, only config.
  *
@@ -36,8 +36,7 @@ import type { GitHubIdentity } from "../secrets/github.js";
 
 const log = logger.child({ component: "sandbox.askpass" });
 
-/** Mount target inside the container. `/tmp` because the Daytona toolbox
- * uploads as the sandbox's non-root user and can't `mkdir /<anything>`. */
+/** Mount target inside the container. */
 export const CONTAINER_ASKPASS_DIR = "/tmp/cogmo-askpass";
 
 export interface AskpassMaterials {
@@ -69,7 +68,7 @@ export function provisionAskpass(opts: {
   const hostDir = join(opts.baseDir, opts.rootTaskId);
 
   // Idempotent re-provision — orchestrator retries that re-enter
-  // `create-container` step shouldn't fail on an existing dir.
+  // `createTaskSandbox` shouldn't fail on an existing dir.
   rmSync(hostDir, { recursive: true, force: true });
 
   mkdirSync(hostDir, { recursive: true, mode: 0o700 });
@@ -120,18 +119,26 @@ export function provisionAskpass(opts: {
   const helperBody = `#!/bin/sh\nexec cat ${shellQuote(containerPatPath)}\n`;
   writeFileSync(helperPath, helperBody, { mode: 0o755 });
 
+  return askpassMaterialsFor(opts.baseDir, opts.rootTaskId);
+}
+
+/**
+ * The paths and env of the task's askpass material, derived from the base dir
+ * and the task id alone: what an activity that did not provision it mounts or
+ * passes to git. Holds no secret.
+ */
+export function askpassMaterialsFor(baseDir: string, rootTaskId: string): AskpassMaterials {
   const env: Readonly<Record<string, string>> = Object.freeze({
     GIT_ASKPASS: `${CONTAINER_ASKPASS_DIR}/helper`,
     GIT_TERMINAL_PROMPT: "0",
   });
-
   return {
-    hostDir,
+    hostDir: join(baseDir, rootTaskId),
     containerDir: CONTAINER_ASKPASS_DIR,
     env,
     signingKeyPath: `${CONTAINER_ASKPASS_DIR}/signing-key`,
     helperPath: `${CONTAINER_ASKPASS_DIR}/helper`,
-    patPath: containerPatPath,
+    patPath: `${CONTAINER_ASKPASS_DIR}/pat`,
   };
 }
 

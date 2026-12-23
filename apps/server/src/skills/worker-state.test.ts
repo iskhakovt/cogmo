@@ -1,7 +1,7 @@
 import { err, ok } from "neverthrow";
 import * as R from "remeda";
 import { describe, expect, it } from "vitest";
-import type { CtxResult, TaskInvoke, TaskResult } from "./protocol.js";
+import type { CtxCall, CtxResult, TaskInvoke, TaskResult } from "./protocol.js";
 import {
   admits,
   type Command,
@@ -583,7 +583,7 @@ describe("the worker machine", () => {
     });
 
     it("running: a result naming another task fails the task and dies", () => {
-      const reason = "task_result id mismatch (expected t1, got t2)";
+      const reason = "task_result id mismatch (expected t1)";
       const died = observe<TaskRef>(STATES.running, FACTS.result_other);
       expect(died.state).toEqual({ kind: "dead", reason, held: true });
       expect(died.effects).toContainEqual({
@@ -594,6 +594,31 @@ describe("the worker machine", () => {
           exit: { kind: "unconfirmed", reason },
         },
       });
+    });
+
+    it.each(R.keys(STATES))("%s: logs and reasons hold no text a task chose", (name) => {
+      const chosen = "run.chosen-by-the-task";
+      const call: CtxCall = {
+        type: "ctx_call",
+        taskId: "t1",
+        id: chosen,
+        method: chosen,
+        args: chosen,
+      };
+      const facts: ReadonlyArray<Fact<TaskRef>> = [
+        call,
+        { ...call, taskId: chosen },
+        { type: "task_result", id: chosen, ok: true, output: chosen },
+        { type: "task_exited", id: chosen },
+        { type: "ctx_replied", task: TASK, reply: { ...REPLY, id: chosen, value: chosen } },
+        { type: "ctx_replied", task: OTHER, reply: { ...REPLY, id: chosen, value: chosen } },
+      ];
+      for (const fact of facts) {
+        const { state, effects } = observe<TaskRef>(STATES[name], fact);
+        // The call goes to its handler and the reply to the worker.
+        const told = effects.filter(({ type }) => type !== "serve" && type !== "send");
+        expect(JSON.stringify([state, told])).not.toContain(chosen);
+      }
     });
 
     it("dead: invoke fails the new task without sending it", () => {

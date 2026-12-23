@@ -1,0 +1,1 @@
+The Direct channel has no Inngest path: `adapter/direct/inbound` and `adapter/direct/outbound` are gone. Clients use `/api/direct/` and the reply feed, and a delivery to a session with no client prefix is dropped with a debug line. An external client is stopped before the upgrade, registered with `cogmo direct-client add` after it, and pointed at the routes.

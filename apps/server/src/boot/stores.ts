@@ -7,11 +7,15 @@
 import { DrizzleCodingStore } from "../agent/coding/store/index.js";
 import { DrizzleModelCatalogStore } from "../agent/model-catalog/store/index.js";
 import { DrizzlePipelineRunStore, DrizzlePipelineStore } from "../agent/pipeline/store/index.js";
+import { DrizzleStageRunStore } from "../agent/pipeline/store/stage-runs.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import { DrizzleConnectorStore } from "../connector/store/index.js";
 import { DrizzleMcpStore } from "../mcp/store/index.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
+import { DrizzleServeStore } from "../serve/store/index.js";
+import { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import { DrizzleSkillStore } from "../skills/store/index.js";
+import { DrizzleOwedEventStore } from "../temporal/store/index.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { DrizzleWebSessionStore } from "../web/store/index.js";
 
@@ -23,10 +27,14 @@ export interface Stores {
   modelCatalogStore: DrizzleModelCatalogStore;
   pipelineStore: DrizzlePipelineStore;
   pipelineRunStore: DrizzlePipelineRunStore;
+  stageRunStore: DrizzleStageRunStore;
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
+  skillEgressStore: DrizzleSkillEgressStore;
+  serveStore: DrizzleServeStore;
   webSessionStore: DrizzleWebSessionStore;
   connectorStore: DrizzleConnectorStore;
+  owedEventStore: DrizzleOwedEventStore;
 }
 
 export function createStores(): Stores {
@@ -38,9 +46,13 @@ export function createStores(): Stores {
     modelCatalogStore: new DrizzleModelCatalogStore(),
     pipelineStore: new DrizzlePipelineStore(),
     pipelineRunStore: new DrizzlePipelineRunStore(),
+    stageRunStore: new DrizzleStageRunStore(),
     mcpStore: new DrizzleMcpStore(),
     skillStore: new DrizzleSkillStore(),
+    skillEgressStore: new DrizzleSkillEgressStore(),
+    serveStore: new DrizzleServeStore(),
     webSessionStore: new DrizzleWebSessionStore(),
     connectorStore: new DrizzleConnectorStore(),
+    owedEventStore: new DrizzleOwedEventStore(),
   };
 }

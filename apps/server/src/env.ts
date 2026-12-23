@@ -1,7 +1,11 @@
 import { createEnv } from "@t3-oss/env-core";
+import { match } from "ts-pattern";
 import { z } from "zod";
 import { LITELLM_REGISTRY_URL, OPENROUTER_MODELS_URL } from "./llm/catalog-urls.js";
+import { SandboxBackendSchema, SandboxRuntimeSchema } from "./sandbox/backend-config.js";
 import { resolveEnvFile } from "./secrets/env-file.js";
+import { EgressDirSchema } from "./skills/egress/listen.js";
+import { refineTemporalTlsEnv, temporalTlsEnvFields } from "./temporal/tls.js";
 
 /**
  * Default Cogmo-baked image references. Two cases:
@@ -31,13 +35,7 @@ export function defaultSkillsImage(): string {
 // Apply _FILE convention for Docker secrets before Zod validation.
 // Only specific vars support this — not a global wrapper.
 const resolved: Record<string, string | undefined> = { ...process.env };
-for (const name of [
-  "COGMO_MASTER_KEY",
-  "DATABASE_URL",
-  "HINDSIGHT_API_KEY",
-  "INNGEST_EVENT_KEY",
-  "INNGEST_SIGNING_KEY",
-]) {
+for (const name of ["COGMO_MASTER_KEY", "DATABASE_URL", "HINDSIGHT_API_KEY"]) {
   const val = resolveEnvFile(process.env, name);
   if (val !== undefined) resolved[name] = val;
 }
@@ -47,6 +45,56 @@ for (const name of [
  * `setTimeout` honours is 2^31 - 1 ms, and a longer one fires at once.
  */
 export const ConnectorLeaseSecondsSchema = z.coerce.number().int().positive().max(2_147_483);
+
+/**
+ * `DEBOUNCE_RESUME_POLICY`: any set value refuses boot with what replaces it.
+ * `debounce` and `flush` need nothing set, since a message whose window fired
+ * during a turn is answered right after it; `await_input` has no replacement.
+ */
+export const ResumePolicySchema = z
+  .string()
+  .optional()
+  .superRefine((value, ctx) => {
+    if (value === undefined) return;
+    ctx.addIssue({
+      code: "custom",
+      message: match(value)
+        .with(
+          "debounce",
+          "flush",
+          () =>
+            `DEBOUNCE_RESUME_POLICY is removed; ${value} needs nothing set, since messages sent during a turn are answered right after it. Unset it.`,
+        )
+        .with(
+          "await_input",
+          () =>
+            "DEBOUNCE_RESUME_POLICY=await_input is no longer supported: messages sent during a turn are answered right after it. Unset it.",
+        )
+        .otherwise(
+          () =>
+            "DEBOUNCE_RESUME_POLICY is removed; TURN_BUSY_POLICY sets what happens to messages sent during a turn. Unset it.",
+        ),
+    });
+  });
+
+/**
+ * `TURN_BUSY_POLICY`, what a user message sent during a turn does
+ * (design/turn-batching.md → Busy policy): `queue` waits for the next turn;
+ * `interrupt` also stops the running turn at its next safe point. It defaults
+ * to `queue`, so a deployment that sets nothing never has a turn stopped.
+ */
+export const TurnBusyPolicySchema = z.enum(["queue", "interrupt"]).default("queue");
+
+export type TurnBusyPolicy = z.output<typeof TurnBusyPolicySchema>;
+
+/**
+ * A flag, on for `true` or `1`. Not `z.coerce.boolean()`, which takes any
+ * non-empty string, `false` and `0` included, as true.
+ */
+const EnvFlagSchema = z
+  .string()
+  .optional()
+  .transform((v) => v === "true" || v === "1");
 
 /**
  * A service base URL without `user:password@` — credentials go in the
@@ -64,6 +112,27 @@ export const ServiceUrlSchema = z
     },
     { message: "must not embed credentials (user:password@) — use the service's key variable" },
   );
+
+/**
+ * A gRPC service address, `host:port`: no scheme, path or credentials. The
+ * issue message never echoes the value.
+ */
+export const ServiceAddressSchema = z.string().refine(
+  (value) => {
+    const asUrl = `grpc://${value}`;
+    if (!URL.canParse(asUrl)) return false;
+    const url = new URL(asUrl);
+    return (
+      url.port !== "" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.pathname === "" &&
+      url.search === "" &&
+      url.hash === ""
+    );
+  },
+  { message: "must be host:port, with no scheme, path or credentials (e.g. temporal:7233)" },
+);
 
 /**
  * Full runtime env, validated at module load. Server entrypoints (`cogmo
@@ -116,8 +185,6 @@ export const env = createEnv({
      * ~1500 tokens regardless of the cap.
      */
     HINDSIGHT_RECALL_MAX_QUERY_TOKENS: z.coerce.number().int().positive().default(500),
-    INNGEST_MODE: z.enum(["connect", "serve"]).default("connect"),
-    INNGEST_SERVE_PORT: z.coerce.number().default(3000),
     /**
      * Web UI bind host. Default `0.0.0.0` (container convention — required for
      * published ports / orchestrator probes). The security boundary is the
@@ -143,6 +210,8 @@ export const env = createEnv({
     CONNECTOR_LEASE_SECONDS: ConnectorLeaseSecondsSchema.default(120),
     /** Absolute web-session TTL (days). */
     WEB_SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
+    /** How long a Direct client's reply feed keeps an entry before `direct-reply-sweep` deletes it (days). */
+    DIRECT_REPLY_RETENTION_DAYS: z.coerce.number().int().positive().default(7),
     /**
      * Filesystem root of the built SPA (`apps/web/dist`) served by sirv. sirv
      * 404s gracefully when absent (PR1 ships no dist; PR2 adds it).
@@ -152,13 +221,9 @@ export const env = createEnv({
      * Dev escape hatch: drop the `__Host-` prefix + `Secure` so the session
      * cookie works on plain `http://localhost` (Chrome/Safari reject
      * `__Host-`+`Secure` there). Local dev only — prod leaves this unset for the
-     * hardened cookie. Same `"true" | "1"` semantics as `INNGEST_DEV` (no
-     * `z.coerce`).
+     * hardened cookie.
      */
-    WEB_INSECURE_COOKIES: z
-      .string()
-      .optional()
-      .transform((v) => v === "true" || v === "1"),
+    WEB_INSECURE_COOKIES: EnvFlagSchema,
     /**
      * Dev escape hatch for the SSE chat stream. When the SPA is served by the
      * Vite dev server on a different origin than the API, its EventSource hits
@@ -170,23 +235,19 @@ export const env = createEnv({
      * the SPA same-origin and leaves this unset (no CORS, locked down).
      */
     WEB_DEV_ALLOW_ORIGIN: z.string().url().optional(),
-    // `z.coerce.boolean()` is JS-truthy on any non-empty string —
-    // `INNGEST_DEV=false` or `INNGEST_DEV=0` would both come out `true`,
-    // which would force Dev mode in production and disable the SDK's
-    // Cloud-mode signature verification. Match the explicit "true" / "1"
-    // semantics the original raw-`process.env` check used.
-    INNGEST_DEV: z
-      .string()
-      .optional()
-      .transform((v) => v === "true" || v === "1"),
+    /** The Temporal frontend's gRPC address (design/orchestration-temporal.md → Deployment). */
+    TEMPORAL_ADDRESS: ServiceAddressSchema,
     /**
-     * Keys the self-hosted server was started with. Optional only for
-     * `INNGEST_DEV`; `cogmo serve` refuses to start without both
-     * (`checkInngestAuth`).
+     * The namespace cogmo's workflows run in. It must exist before boot
+     * (`checkTemporal`); its retention is the idempotency window of event
+     * fan-out.
      */
-    INNGEST_EVENT_KEY: z.string().optional(),
-    INNGEST_SIGNING_KEY: z.string().optional(),
-    INNGEST_BASE_URL: ServiceUrlSchema,
+    TEMPORAL_NAMESPACE: z.string().min(1).default("cogmo"),
+    /**
+     * TLS and mutual TLS to the frontend (src/temporal/tls.ts). Unset, the
+     * connection is plaintext; the TLS files need `TEMPORAL_TLS=true`.
+     */
+    ...temporalTlsEnvFields,
     TAVILY_API_KEY: z.string().optional(),
     OPENROUTER_API_KEY: z.string().optional(),
     FAL_API_KEY: z.string().optional(),
@@ -224,18 +285,21 @@ export const env = createEnv({
      * the AWS S3 Encryption Client convention. If you need to keep
      * file names secret, choose non-revealing names. Cost: master-key
      * rotation still requires re-encrypting every existing object, and
-     * the bucket loses direct-browser-serve. Off by default. Same
-     * `"true" | "1"` semantics as `INNGEST_DEV` — see that comment for
-     * why we don't `z.coerce`.
+     * the bucket loses direct-browser-serve. Off by default.
      */
-    S3_CLIENT_ENCRYPT: z
-      .string()
-      .optional()
-      .transform((v) => v === "true" || v === "1"),
+    S3_CLIENT_ENCRYPT: EnvFlagSchema,
     SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().default(60),
     DEBOUNCE_IDLE_SECONDS: z.coerce.number().default(3),
     DEBOUNCE_MAXWAIT_SECONDS: z.coerce.number().default(30),
-    DEBOUNCE_RESUME_POLICY: z.enum(["debounce", "flush", "await_input"]).default("debounce"),
+    /** Boot refuses any value, naming what replaces it ({@link ResumePolicySchema}). */
+    DEBOUNCE_RESUME_POLICY: ResumePolicySchema,
+    /**
+     * What happens to a chat message that arrives while a turn holds its
+     * conversation (design/turn-batching.md → Busy policy). `queue`: the next
+     * turn answers it once the open one settles. `interrupt`: it also stops
+     * the running turn at its next safe point.
+     */
+    TURN_BUSY_POLICY: TurnBusyPolicySchema,
     /**
      * Wait (seconds) for a user response on the "Resume previous / Start
      * fresh" boundary prompt before defaulting to fresh. Long enough for a
@@ -254,40 +318,22 @@ export const env = createEnv({
     VERSION: z.string().default("dev"),
     /** Short git SHA that `/health` reports as `releaseId`. No build step sets it; the deployment can. */
     GIT_SHA: z.string().optional(),
+    /** The sandbox backend; `SandboxBackendSchema` refuses any but `local-docker`. */
+    SANDBOX_BACKEND: SandboxBackendSchema,
     /**
-     * Selects which sandbox backend the factory wires up. `local-docker`
-     * needs `SANDBOX_RUNTIME` set; `daytona` needs `daytona_api_key`
-     * in the encrypted `secrets` table. Default `local-docker` matches
-     * the historical opt-in-via-`SANDBOX_RUNTIME` behaviour: leaving
-     * `SANDBOX_RUNTIME` unset still disables the sandbox module.
-     */
-    SANDBOX_BACKEND: z.enum(["local-docker", "daytona"]).default("local-docker"),
-    /**
-     * OCI runtime for sandbox containers. Optional — when unset, the sandbox
+     * OCI runtime for sandbox containers: `runc`, on a rootless Docker daemon
+     * (design/sandbox.md → Runtime). Optional — when unset, the sandbox
      * module does not initialize (coding-delegation features fail with a
-     * clear error on first use). No silent fallback to `runc` — explicit
-     * configuration only. Prod = `sysbox`; dev/CI integration = `runc`.
-     * Only consulted when `SANDBOX_BACKEND=local-docker`.
+     * clear error on first use).
      */
-    SANDBOX_RUNTIME: z.enum(["sysbox", "runc"]).optional(),
-    /**
-     * Daytona Cloud / self-hosted API base URL. Default = Daytona Cloud
-     * (`https://app.daytona.io/api`). Only consulted when
-     * `SANDBOX_BACKEND=daytona`.
-     */
-    DAYTONA_API_URL: z.string().url().optional(),
-    /**
-     * Daytona organization id. Only needed when the API key is scoped
-     * to multiple orgs and the default isn't the right one.
-     */
-    DAYTONA_ORGANIZATION_ID: z.string().optional(),
+    SANDBOX_RUNTIME: SandboxRuntimeSchema.optional(),
     /**
      * Default base image for task containers when a repo has no `.devcontainer/`.
      * Computed from `process.env.VERSION` — see `defaultDevbaseImage`.
      * Override with the env var at deploy time to roll back to a specific build.
      */
     COGMO_DEVBASE_IMAGE: z.string().min(1).default(defaultDevbaseImage()),
-    /** Base image for container (sysbox) skill workers. Same model as devbase. */
+    /** Base image for container-tier skill workers. Same model as devbase. */
     COGMO_SKILLS_IMAGE: z.string().min(1).default(defaultSkillsImage()),
     /**
      * Always-warm container worker count. Default `0` — workers exist iff
@@ -296,17 +342,15 @@ export const env = createEnv({
      * `min=0` no workers spawn until needed and the pool drops back to
      * zero after `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS`. Trade-off:
      * first container invocation per idle period pays a cold start
-     * (~1-2 s on Local-Docker, ~30 s warm-snapshot or 60-120 s
-     * first-build on Daytona). Set `1` for steady-state ~300 ms
+     * (~1-2 s). Set `1` for steady-state ~300 ms
      * interactive latency at the cost of one always-running worker.
      */
     COGMO_SKILLS_POOL_MIN: z.coerce.number().int().nonnegative().default(0),
     /**
      * Idle threshold before warm container workers above `COGMO_SKILLS_POOL_MIN`
-     * are torn down. Default 30 minutes matches local-docker's free-worker
-     * economics. Daytona deployments should set lower (e.g. `300000` =
-     * 5 min) to release the billable sandbox sooner. Sweep cadence is
-     * fixed at 60 s — the threshold is the only consumer-tunable knob.
+     * are torn down. Default 30 minutes: an idle local worker costs only its
+     * memory. Sweep cadence is fixed at 60 s — the threshold is the only
+     * consumer-tunable knob.
      */
     COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS: z.coerce
       .number()
@@ -314,21 +358,28 @@ export const env = createEnv({
       .positive()
       .default(30 * 60 * 1000),
     /**
-     * Docker named volume (LocalDocker backend) / Daytona Volume
-     * (Daytona backend) that holds per-lockfile-hash skill virtualenvs.
-     * Mounted at `/skill-venvs` on every container worker — a venv
-     * populated by one worker is reused by every other worker and
-     * survives recycle.
+     * Docker named volume that holds per-lockfile-hash skill virtualenvs.
+     * Mounted at `/skill-venvs`, read-only in every session that runs skill
+     * code. Cogmo creates a missing one, labelled as mounted so; an existing
+     * one without the label is used with a warning at boot.
      *
      * Default suits single-tenant single-host deployments. Multi-
-     * instance deployments (staging + prod on one host, multiple
-     * Cogmos on the same Daytona org) should override per-deployment
-     * (`...-staging`, `...-prod`) — otherwise the cache cross-mounts
-     * and a compromised skill on either side could pre-stage malicious
-     * `<hash>/.ready` entries the other consumes. See
+     * instance deployments (staging + prod on one host) should override
+     * per-deployment (`...-staging`, `...-prod`) — otherwise the cache
+     * is shared, and each instance's reaper removes venvs only the other
+     * uses. See
      * `design/skills.md` -> Security posture.
      */
-    COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-deps-cache"),
+    COGMO_SKILLS_DEPS_VOLUME: z.string().min(1).default("cogmo-skills-venvs"),
+    /**
+     * Directory of the skills egress proxy's Unix socket, which only Cogmo's
+     * user may enter. Unset, there is no proxy: `ctx.http` sends its requests
+     * itself, and container-tier workers have the bridge network. Set, the
+     * proxy is the one way out of both.
+     * The same for `cogmo serve` and any `cogmo skills` command beside it
+     * (design/skills.md → Egress proxy).
+     */
+    COGMO_SKILLS_EGRESS_DIR: EgressDirSchema.optional(),
     /** Host root for git clones registered via `/repo add`. */
     COGMO_REPOS_DIR: z.string().default("/var/lib/cogmo/repos"),
     /** Host root for per-task git worktrees. */
@@ -337,8 +388,6 @@ export const env = createEnv({
     CODING_CLAUDE_MODEL: CodingClaudeModelSchema.default("opus"),
     /** Idle TTL after which a task container is reaped. */
     CODING_TASK_IDLE_TTL_MINUTES: z.coerce.number().default(20),
-    /** Grace period after a task reaches a terminal status before container teardown. */
-    CODING_TASK_GRACE_SECONDS: z.coerce.number().default(120),
     /**
      * Directory holding per-task Docker proxy sockets. Created at boot if
      * missing. Each session created with `dockerSocket` gets
@@ -354,10 +403,17 @@ export const env = createEnv({
      */
     SANDBOX_PROXY_SOCKET_DIR: z.string().default("/var/lib/cogmo/sockets"),
     /**
-     * Host Docker socket the proxy forwards to. Override only for unusual
-     * deployments (rootless docker, snap, etc.).
+     * Host Docker socket the proxy forwards to. Point it at the rootless
+     * daemon's socket when that isn't at the default path.
      */
     SANDBOX_HOST_DOCKER_SOCKET: z.string().default("/var/run/docker.sock"),
+    /**
+     * Lets the Local-Docker sandbox start on a Docker daemon running as root
+     * (the task containers' or the proxy's), which it otherwise refuses: a
+     * container that escapes such a daemon reaches host root
+     * (design/sandbox.md → Runtime).
+     */
+    SANDBOX_ALLOW_ROOTFUL_DAEMON: EnvFlagSchema,
     /**
      * Host root for per-task git-askpass material. Each task gets
      * `${SANDBOX_ASKPASS_DIR}/<task-id>/` provisioned with a helper script,
@@ -390,6 +446,7 @@ export const env = createEnv({
       .positive()
       .default(10 * 60_000),
   },
+  createFinalSchema: (shape) => z.object(shape).superRefine(refineTemporalTlsEnv),
   runtimeEnv: resolved,
   emptyStringAsUndefined: true,
 });

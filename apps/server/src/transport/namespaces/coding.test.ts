@@ -2,11 +2,25 @@ import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../../agent/coding/store/index.js";
 import type { Transactor } from "../../db/index.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { createCoding } from "./coding.js";
 
 const FAKE_TX = { __mockTx: true } as never;
 const fakeRunInTx: Transactor = (cb) => cb(FAKE_TX);
+
+/** A transactor handing each transaction its own token, so a test can tell them apart. */
+function distinctTransactions(): { runInTx: Transactor; opened: unknown[] } {
+  const opened: unknown[] = [];
+  return {
+    opened,
+    runInTx: (cb) => {
+      const trx = { __mockTx: opened.length };
+      opened.push(trx);
+      return cb(trx as never);
+    },
+  };
+}
 
 describe("coding (plan-callback surface)", () => {
   const taskId = "019d0000-0000-7000-8000-000000000001";
@@ -19,12 +33,11 @@ describe("coding (plan-callback surface)", () => {
     tapperUserId: string | null;
     approvePlanIfPending?: CodingStore["approvePlanIfPending"];
     cancelTaskIfActive?: CodingStore["cancelTaskIfActive"];
-    inngestSend?: ReturnType<typeof vi.fn>;
+    runInTx?: Transactor;
   }) {
-    const inngestSend = args.inngestSend ?? vi.fn().mockResolvedValue(undefined);
-    const inngest = { send: inngestSend } as unknown as Parameters<
-      typeof createCoding
-    >[0]["inngest"];
+    const owedEvents = mock<Pick<OwedEventStore, "record">>();
+    owedEvents.record.mockResolvedValue([]);
+    const relay = { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) };
     const transportStore = mockTransportStore({
       resolveUser: vi
         .fn()
@@ -53,20 +66,28 @@ describe("coding (plan-callback surface)", () => {
     };
     const coding = createCoding({
       channelId: "ch-1",
-      runInTx: fakeRunInTx,
+      runInTx: args.runInTx ?? fakeRunInTx,
       transportStore,
       agentStore,
       codingStore,
-      inngest,
+      owedEvents,
+      relay,
     });
-    return { coding, codingStore, inngestSend };
+    return { coding, codingStore, owedEvents, relay };
   }
 
-  it("approvePlan: success path stamps approval, emits coding/task/plan-approved", async () => {
-    const { coding, codingStore, inngestSend } = buildTransport({
+  /** The events the tap owed, in the order it recorded them. */
+  function owed(owedEvents: ReturnType<typeof buildTransport>["owedEvents"]) {
+    return owedEvents.record.mock.calls.flatMap(([, events]) => events);
+  }
+
+  it("approvePlan: success path stamps approval with coding/task/plan-approved owed in its transaction", async () => {
+    const { runInTx, opened } = distinctTransactions();
+    const { coding, codingStore, owedEvents, relay } = buildTransport({
       task: { conversationId },
       conversation: { userId: ownerUserId },
       tapperUserId: ownerUserId,
+      runInTx,
     });
 
     const res = await coding.approvePlan(taskId, "owner-tg-id");
@@ -77,19 +98,24 @@ describe("coding (plan-callback surface)", () => {
       taskId,
       expect.any(Date),
     );
-    expect(inngestSend).toHaveBeenCalledWith(
+    expect(owed(owedEvents)).toEqual([
       expect.objectContaining({
         name: "coding/task/plan-approved",
-        data: expect.objectContaining({ taskId, approvedAt: expect.any(String) }),
+        data: { taskId, approvedAt: expect.any(String) },
+        id: `plan-approved-${taskId}`,
       }),
-    );
+    ]);
+    const stampTx = vi.mocked(codingStore.approvePlanIfPending).mock.calls[0]?.[0];
+    expect(owedEvents.record.mock.calls[0]?.[0]).toBe(stampTx);
+    expect(opened).toContain(stampTx);
+    expect(relay.wake).toHaveBeenCalledTimes(1);
   });
 
   it("approvePlan: DB row and event payload carry the same approvedAt timestamp", async () => {
     // Regression for the duplicate `new Date()` calls — the event
     // claims to carry "the same timestamp downstream without a second
     // clock read", so prove the two are equal.
-    const { coding, codingStore, inngestSend } = buildTransport({
+    const { coding, codingStore, owedEvents } = buildTransport({
       task: { conversationId },
       conversation: { userId: ownerUserId },
       tapperUserId: ownerUserId,
@@ -97,22 +123,18 @@ describe("coding (plan-callback surface)", () => {
 
     await coding.approvePlan(taskId, "owner-tg-id");
 
-    const storeCallDate = (codingStore.approvePlanIfPending as ReturnType<typeof vi.fn>).mock
-      .calls[0]?.[2] as Date;
-    const eventArg = inngestSend.mock.calls[0]?.[0] as {
-      data: { approvedAt: string };
-    };
-    expect(storeCallDate.toISOString()).toBe(eventArg.data.approvedAt);
+    const storeCallDate = vi.mocked(codingStore.approvePlanIfPending).mock.calls[0]?.[2];
+    expect(owed(owedEvents)).toEqual([
+      expect.objectContaining({ data: { taskId, approvedAt: storeCallDate?.toISOString() } }),
+    ]);
   });
 
-  it("approvePlan: a second tap recovers an emit lost after the stamp committed", async () => {
-    // `coding/task/plan-approved` is the only trigger of the execute
-    // orchestrator, and this method commits the stamp before sending. A
-    // `send` that throws there leaves a task stamped with no event and no
-    // way back — every later tap reads `already_approved`. So that arm
-    // emits too, carrying the timestamp the row actually holds.
+  it("approvePlan: a second tap records the event again at the row's stamp", async () => {
+    // `coding/task/plan-approved` is the only trigger of the execute run, so
+    // the `already_approved` arm owes it too, carrying the timestamp the row
+    // holds; the lane, the server or the execute claim drops a duplicate.
     const storedAt = new Date("2026-09-23T09:00:00.000Z");
-    const { coding, inngestSend } = buildTransport({
+    const { coding, owedEvents } = buildTransport({
       task: { conversationId },
       conversation: { userId: ownerUserId },
       tapperUserId: ownerUserId,
@@ -124,20 +146,19 @@ describe("coding (plan-callback surface)", () => {
     const res = await coding.approvePlan(taskId, "owner-tg-id");
 
     // The toast is unchanged — the user is told it was already approved —
-    // but the event goes out, which is what a double-tap relies on too.
+    // but the event is owed again.
     expect(res.isErr()).toBe(true);
-    expect(inngestSend).toHaveBeenCalledTimes(1);
-    expect(inngestSend).toHaveBeenCalledWith(
+    expect(owed(owedEvents)).toEqual([
       expect.objectContaining({
         name: "coding/task/plan-approved",
         data: { taskId, approvedAt: storedAt.toISOString() },
         id: `plan-approved-${taskId}`,
       }),
-    );
+    ]);
   });
 
-  it("approvePlan: not_pending emits nothing — the task left awaiting_approval", async () => {
-    const { coding, inngestSend } = buildTransport({
+  it("approvePlan: not_pending owes nothing — the task left awaiting_approval", async () => {
+    const { coding, owedEvents } = buildTransport({
       task: { conversationId },
       conversation: { userId: ownerUserId },
       tapperUserId: ownerUserId,
@@ -147,12 +168,12 @@ describe("coding (plan-callback surface)", () => {
     const res = await coding.approvePlan(taskId, "owner-tg-id");
 
     expect(res.isErr()).toBe(true);
-    expect(inngestSend).not.toHaveBeenCalled();
+    expect(owedEvents.record).not.toHaveBeenCalled();
   });
 
   it("approvePlan: identity_rejected when tapper isn't the conversation owner — no store write, no event", async () => {
     const approve = vi.fn();
-    const { coding, inngestSend } = buildTransport({
+    const { coding, owedEvents } = buildTransport({
       task: { conversationId },
       conversation: { userId: ownerUserId },
       tapperUserId: "different-user",
@@ -162,7 +183,7 @@ describe("coding (plan-callback surface)", () => {
     const res = await coding.approvePlan(taskId, "stranger-tg-id");
     expect(res._unsafeUnwrapErr()).toEqual({ code: "identity_rejected" });
     expect(approve).not.toHaveBeenCalled();
-    expect(inngestSend).not.toHaveBeenCalled();
+    expect(owedEvents.record).not.toHaveBeenCalled();
   });
 
   it("approvePlan: identity_rejected when resolveUser returns null", async () => {
@@ -270,8 +291,9 @@ describe("coding (plan-callback surface)", () => {
       runInTx: fakeRunInTx,
       transportStore: mockTransportStore(),
       agentStore: mockAgentStore(),
-      inngest: { send: vi.fn() } as never,
       codingStore: undefined,
+      owedEvents: mock<Pick<OwedEventStore, "record">>(),
+      relay: { wake: vi.fn<() => Promise<void>>() },
     });
     const a = await coding.approvePlan(taskId, "x");
     expect(a._unsafeUnwrapErr()).toEqual({ code: "sandbox_disabled" });

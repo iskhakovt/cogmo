@@ -414,7 +414,7 @@ describe("the child bundle built from source", () => {
   it("fails the fork as a value when a directory open to others holds the bundle's name", async () => {
     // A build whose digest names a directory already present and open to
     // others. The suite has no second user, so the planted directory is this
-    // uid's; `child-bundle.test.ts` covers another owner.
+    // uid's; `private-dir.test.ts` covers another owner.
     const content = `// ${randomUUID()}`;
     vi.mocked(buildWasmChild).mockImplementationOnce(async ({ outDir }) => {
       await writeFile(join(outDir, "wasm-child.mjs"), content);
@@ -426,7 +426,7 @@ describe("the child bundle built from source", () => {
     await writeFile(join(planted, "wasm-child.mjs"), "planted");
     try {
       expect((await forkRunChild(workerParams()))._unsafeUnwrapErr()).toBe(
-        `cannot build the wasm child: refusing the wasm child bundle at ${planted}: ${planted} has mode 755, not 700`,
+        `cannot build the wasm child: refusing the directory ${planted}: it has mode 755, not 700`,
       );
     } finally {
       await rm(planted, { recursive: true, force: true });

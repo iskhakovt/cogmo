@@ -2,9 +2,10 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
-import type { SandboxClient } from "../../sandbox/index.js";
+import type { SessionSandbox } from "../../sandbox/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import type { DefaultCtxHandlerOptions } from "../ctx-handler.js";
+import type { DirectCtxHttpOptions } from "../ctx-http.js";
+import type { RunEgress } from "../egress/run-egress.js";
 import type { SkillInvokeRejection } from "../invoke-rejection.js";
 import type { SkillRunAs } from "../run-as.js";
 import {
@@ -32,11 +33,13 @@ export interface InvokeDeps {
   userTimezone: string;
   sourceCache: SkillSourceCache;
   /** Container sandbox; unset leaves container skills unavailable. */
-  sandbox: SandboxClient | undefined;
+  sandbox: SessionSandbox | undefined;
   warmPool: LazyWarmPool;
   runtime: RuntimeConfig;
-  /** The network `ctx.http` reaches; unset for real DNS and the global `fetch`. */
-  ctxHttp: Required<Pick<DefaultCtxHandlerOptions, "resolveHost" | "fetch">> | undefined;
+  /** The network `ctx.http` reaches without `egress`; unset for real DNS and the global `fetch`. */
+  ctxHttp: Required<Pick<DirectCtxHttpOptions, "resolveHost" | "fetch">> | undefined;
+  /** The egress proxy, then `ctx.http`'s only way out; unset where it is off. */
+  egress: RunEgress | undefined;
 }
 
 export interface InvokeArgs {
@@ -45,6 +48,11 @@ export interface InvokeArgs {
   trigger?: SkillRunTrigger;
   idempotencyKey?: string;
   runAs: SkillRunAs;
+  /**
+   * The caller's cancellation, checked immediately before the run row is
+   * written: an aborted attempt throws its reason and writes no row.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -97,6 +105,9 @@ export async function invokeSkill(
   if (prepared.isErr()) return err(prepared.error);
   const runtime = prepared.value;
 
+  // An attempt its caller abandoned while it prepared (a cron fire's attempt
+  // past its heartbeat timeout) starts no run.
+  opts.signal?.throwIfAborted();
   const start = await startRun(deps, {
     skillId: skill.id,
     trigger,
@@ -162,13 +173,20 @@ export async function invokeSkill(
  * The runtime a run executes on: the wasm packages the skill needs (its
  * lockfile's, and the runtime's pydantic when it imports it), resolved by
  * the host, or the started warm pool. A lockfile whose packages
- * are unavailable rejects the invocation; a pool that can't start throws.
+ * are unavailable rejects the invocation; a pool that can't start throws. A
+ * container run no worker could be created for, because the egress proxy has no
+ * CA, goes on to its run row and fails there.
  */
 async function prepareRuntime(
   deps: Pick<InvokeDeps, "runtime" | "warmPool">,
   args: { name: string; plan: RuntimePlan; cached: SkillSourceCacheEntry },
 ): Promise<Result<SkillRuntime, SkillInvokeRejection>> {
   const { name, plan, cached } = args;
+  const egress = plan.kind === "wasm" ? undefined : deps.runtime.containerEgress;
+  // A CA once minted stays, so a worker created after this has one to trust.
+  if (egress !== undefined && (await egress.activeCaGeneration()) === null) {
+    return ok({ kind: "no_egress_ca" });
+  }
   return match(plan)
     .returnType<Promise<Result<SkillRuntime, SkillInvokeRejection>>>()
     .with({ kind: "wasm" }, async () =>

@@ -1,168 +1,111 @@
 #!/usr/bin/env tsx
 /**
- * Interactive console for cogmo.
- *
- * Sends messages via Inngest events (adapter/direct/inbound),
- * polls the database for assistant-role responses.
+ * Interactive console for cogmo, a Direct client over `/api/direct/`
+ * (design/transport/direct-ingress.md): each line is accepted under its own
+ * idempotency key, and replies are read from the client's feed.
  *
  * Usage:
  *   pnpm console
  *   echo "hello" | pnpm console   # replies to each piped line, then exits;
  *                                 # nonzero if a line went unanswered
+ *   /new                          # close the session: the next line opens a new conversation
  *
  * Requires:
- *   DATABASE_URL — PostgreSQL connection
- *   INNGEST_BASE_URL — Inngest server (default: http://localhost:8288)
- *   INNGEST_EVENT_KEY — event key (default: "test" for dev)
+ *   COGMO_DIRECT_TOKEN — a token from `cogmo direct-client add <name>`
+ *   COGMO_URL — cogmo's web port (default: http://localhost:9090)
  */
+import { randomUUID } from "node:crypto";
 import * as readline from "node:readline";
-import { and, desc, eq, gt } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/postgres-js";
-import { messages } from "../src/agent/store/schema.js";
-import { channelSessions, channels } from "../src/transport/store/schema.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import { match } from "ts-pattern";
+import {
+  CONSOLE_TURN_TIMEOUT_MS,
+  type ConsoleSession,
+  DirectConsole,
+  type LineOutcome,
+} from "../src/transport/direct/console-session.js";
+import { DirectHttpClient } from "../src/transport/direct/http-client.js";
 
-const DATABASE_URL = process.env.DATABASE_URL ?? "postgresql://cogmo@localhost/cogmo";
-const INNGEST_BASE_URL = process.env.INNGEST_BASE_URL ?? "http://localhost:8288";
-const INNGEST_EVENT_KEY = process.env.INNGEST_EVENT_KEY ?? "test";
-const PLATFORM_ADDRESS = `console-${process.pid}`;
+/** The console's address: one conversation, resumed across runs until `/new` or the idle timeout. */
+const ADDRESS = "console";
 
-const db = drizzle({ connection: DATABASE_URL });
+const COGMO_URL = process.env.COGMO_URL ?? "http://localhost:9090";
+const TOKEN = process.env.COGMO_DIRECT_TOKEN;
 
-async function sendEvent(name: string, data: Record<string, unknown>) {
-  const res = await fetch(`${INNGEST_BASE_URL}/e/${INNGEST_EVENT_KEY}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to send event: ${res.status} ${await res.text()}`);
-  }
-}
-
-async function getDirectChannelId(): Promise<string> {
-  const rows = await db
-    .select({ id: channels.id })
-    .from(channels)
-    .where(eq(channels.type, "direct"))
-    .limit(1);
-  if (!rows[0]) throw new Error("No 'direct' channel found. Is the app running?");
-  return rows[0].id;
-}
-
-async function getActiveConversationId(channelId: string): Promise<string | null> {
-  const rows = await db
-    .select({ conversationId: channelSessions.conversationId })
-    .from(channelSessions)
-    .where(
-      and(
-        eq(channelSessions.channelId, channelId),
-        eq(channelSessions.platformAddress, PLATFORM_ADDRESS),
-        eq(channelSessions.status, "active"),
-      ),
-    )
-    .orderBy(desc(channelSessions.id))
-    .limit(1);
-  return rows[0]?.conversationId ?? null;
-}
-
-/** The newest assistant reply after `afterMessageId`, or null if none lands within `timeoutMs`. */
-async function waitForResponse(
-  conversationId: string,
-  afterMessageId: string | null,
-  timeoutMs: number,
-): Promise<string | null> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const conditions = [
-      eq(messages.conversationId, conversationId),
-      eq(messages.role, "assistant"),
-    ];
-    if (afterMessageId) {
-      conditions.push(gt(messages.id, afterMessageId));
-    }
-
-    const rows = await db
-      .select({ id: messages.id, content: messages.content })
-      .from(messages)
-      .where(and(...conditions))
-      .orderBy(desc(messages.id))
-      .limit(1);
-
-    if (rows[0]) {
-      const content = rows[0].content;
-      return typeof content === "string" ? content : JSON.stringify(content);
-    }
-
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  return null;
-}
-
-async function getLastAssistantMessageId(conversationId: string): Promise<string | null> {
-  const rows = await db
-    .select({ id: messages.id })
-    .from(messages)
-    .where(and(eq(messages.conversationId, conversationId), eq(messages.role, "assistant")))
-    .orderBy(desc(messages.id))
-    .limit(1);
-  return rows[0]?.id ?? null;
+/** Why a line went unanswered, for the operator. */
+function describe(outcome: LineOutcome): string | null {
+  return match(outcome)
+    .with({ kind: "answered" }, () => null)
+    .with({ kind: "failed" }, { kind: "interrupted" }, () => null)
+    .with({ kind: "timed_out" }, () => "(timeout — no reply received)")
+    .with({ kind: "unauthorized" }, () => "(the token was refused: rotated, revoked or unknown)")
+    .with({ kind: "refused" }, ({ error }) => `(the server refused the message: ${error.kind})`)
+    .exhaustive();
 }
 
 async function main() {
-  const channelId = await getDirectChannelId();
-  let conversationId = await getActiveConversationId(channelId);
-  let lastAssistantId: string | null = null;
-
-  if (conversationId) {
-    lastAssistantId = await getLastAssistantMessageId(conversationId);
-    console.log(`Resuming conversation ${conversationId.slice(0, 8)}...`);
-  } else {
-    console.log("No active conversation. Send a message to start one.");
+  if (TOKEN === undefined || TOKEN === "") {
+    console.error("COGMO_DIRECT_TOKEN is unset: run `cogmo direct-client add <name>` for one.");
+    process.exit(2);
   }
+  const directConsole: ConsoleSession = new DirectConsole({
+    api: new DirectHttpClient(COGMO_URL, TOKEN, fetch),
+    address: ADDRESS,
+    print: (line) => console.log(line),
+    sleep: (ms) => sleep(ms),
+    now: () => Date.now(),
+    newKey: () => randomUUID(),
+    timeout: (ms) => AbortSignal.timeout(ms),
+  });
 
-  /** Resolves whether the line was delivered and, unless it is `/new`, answered. */
+  const caughtUp = await directConsole.catchUp(Date.now() + CONSOLE_TURN_TIMEOUT_MS);
+  if (caughtUp.isErr()) {
+    console.error(describe(caughtUp.error) ?? "(could not read the reply feed)");
+    process.exit(1);
+  }
+  if (caughtUp.value.skipped > 0) {
+    console.log(`(skipped ${caughtUp.value.skipped} earlier feed entries)`);
+  }
+  match(caughtUp.value)
+    .with({ kind: "complete" }, () => {})
+    .with({ kind: "incomplete", reason: "deadline" }, () =>
+      console.log("(the feed kept growing: entries after those print with your next line)"),
+    )
+    .with({ kind: "incomplete", reason: "unreachable" }, () =>
+      console.log(
+        "(the server stopped answering the catch-up read: entries after those print with your next line)",
+      ),
+    )
+    .exhaustive();
+
+  /** Resolves whether the line was answered; `/new` is answered once the session is closed. */
   async function send(text: string): Promise<boolean> {
     if (text === "/new") {
-      await sendEvent("adapter/direct/inbound", {
-        platformAddress: PLATFORM_ADDRESS,
-        text: "/new",
-        platformTs: new Date().toISOString(),
-      });
-      conversationId = null;
-      lastAssistantId = null;
+      const closed = await directConsole.newConversation();
+      if (closed.isErr()) {
+        console.log(`${describe(closed.error) ?? "(could not close the session)"}\n`);
+        return false;
+      }
       console.log("New conversation started.\n");
       return true;
     }
-
-    await sendEvent("adapter/direct/inbound", {
-      platformAddress: PLATFORM_ADDRESS,
-      text,
-      platformTs: new Date().toISOString(),
-    });
-
-    // Wait for session/conversation to be created if this is the first message
-    if (!conversationId) {
-      await new Promise((r) => setTimeout(r, 1000));
-      conversationId = await getActiveConversationId(channelId);
-      if (!conversationId) {
-        console.log("(waiting for conversation to be created...)\n");
-        await new Promise((r) => setTimeout(r, 2000));
-        conversationId = await getActiveConversationId(channelId);
-      }
-    }
-
-    if (!conversationId) {
-      console.log("(could not find conversation — is the app running?)\n");
-      return false;
-    }
-
     process.stdout.write("...");
-    const response = await waitForResponse(conversationId, lastAssistantId, 30_000);
+    const outcome = await directConsole.send(text);
     process.stdout.write("\r");
-    console.log(`\n${response ?? "(timeout — no response received)"}\n`);
-
-    lastAssistantId = await getLastAssistantMessageId(conversationId);
-    return response !== null;
+    const note = describe(outcome);
+    if (note !== null) console.log(note);
+    console.log("");
+    return match(outcome)
+      .with({ kind: "answered" }, () => true)
+      .with({ kind: "unauthorized" }, () => bye(1))
+      .with(
+        { kind: "failed" },
+        { kind: "interrupted" },
+        { kind: "timed_out" },
+        { kind: "refused" },
+        () => false,
+      )
+      .exhaustive();
   }
 
   const rl = readline.createInterface({
@@ -178,14 +121,8 @@ async function main() {
   let unanswered = false;
   // Ctrl+C leaves at once; the end of input (Ctrl+D, a drained pipe) waits
   // for the reply in flight. readline keeps the terminal raw while it listens,
-  // so Ctrl+C never kills the process: a second one quits without waiting for
-  // the database to close.
-  let interrupted = false;
-  rl.on("SIGINT", () => {
-    if (interrupted) process.exit(130);
-    interrupted = true;
-    bye(unanswered ? 1 : 0).catch(fatal);
-  });
+  // so Ctrl+C never kills the process.
+  rl.on("SIGINT", () => bye(unanswered ? 1 : 0));
 
   rl.prompt();
 
@@ -194,28 +131,20 @@ async function main() {
   for await (const line of rl) {
     const text = line.trim();
     if (text) {
-      try {
-        const answered = await send(text);
-        if (!answered) unanswered = true;
-      } catch (err) {
-        console.error("Error:", err instanceof Error ? err.message : err);
-        unanswered = true;
-      }
+      const answered = await send(text);
+      if (!answered) unanswered = true;
     }
     if (!inputEnded) rl.prompt();
   }
-  await bye(unanswered ? 1 : 0);
+  bye(unanswered ? 1 : 0);
 }
 
-async function bye(exitCode: number): Promise<never> {
-  await db.$client.end();
+function bye(exitCode: number): never {
   console.log("\nBye.");
   process.exit(exitCode);
 }
 
-function fatal(err: unknown): never {
-  console.error("Fatal:", err);
+main().catch((err: unknown) => {
+  console.error("Fatal:", err instanceof Error ? err.message : err);
   process.exit(1);
-}
-
-main().catch(fatal);
+});

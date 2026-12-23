@@ -6,34 +6,54 @@
 import { type CompartmentStore, DrizzleCompartmentStore } from "./compartments.js";
 import { type ConversationStore, DrizzleConversationStore } from "./conversations.js";
 import { type CoreMemoryStore, DrizzleCoreMemoryStore } from "./core-memory.js";
+import { type CutoverStore, DrizzleCutoverStore } from "./cutovers.js";
 import { DrizzleEvolutionEventStore, type EvolutionEventStore } from "./evolution-events.js";
+import { DrizzleHandoverWorkStore, type HandoverWorkStore } from "./handover-work.js";
 import { DrizzleImageProviderStore, type ImageProviderStore } from "./image-providers.js";
 import { DrizzleLlmProviderStore, type LlmProviderStore } from "./llm-providers.js";
 import { DrizzlePendingMemoryStore, type PendingMemoryStore } from "./pending-memories.js";
 import { DrizzleProfileClassStore, type ProfileClassStore } from "./profile-classes.js";
 import { DrizzleProfileStore, type ProfileStore } from "./profiles.js";
+import {
+  DrizzleScheduledTaskFireStore,
+  type ScheduledTaskFireStore,
+} from "./scheduled-task-fires.js";
 import { DrizzleScheduledTaskStore, type ScheduledTaskStore } from "./scheduled-tasks.js";
 import { DrizzleSteeringRuleStore, type SteeringRuleStore } from "./steering-rules.js";
 import { DrizzleSubAgentStore, type SubAgentStore } from "./sub-agents.js";
 import { DrizzleTranscriptStore, type TranscriptStore } from "./transcript.js";
+import { DrizzleTurnInputStore, type TurnInputStore } from "./turn-inputs.js";
+import { DrizzleTurnIterationStore, type TurnIterationStore } from "./turn-iterations.js";
+import { DrizzleTurnLivenessStore, type TurnLivenessStore } from "./turn-liveness.js";
 import { DrizzleTurnObservationStore, type TurnObservationStore } from "./turn-observations.js";
+import { DrizzleTurnReconcileStore, type TurnReconcileStore } from "./turn-reconcile.js";
+import { DrizzleTurnRetentionStore, type TurnRetentionStore } from "./turn-retention.js";
+import { DrizzleTurnStore, type TurnStore } from "./turns.js";
 import { DrizzleUserStore, type UserStore } from "./users.js";
 import { DrizzleVoiceConfigStore, type VoiceConfigStore } from "./voice-config.js";
 
 export * from "./compartments.js";
 export * from "./conversations.js";
 export * from "./core-memory.js";
+export * from "./cutovers.js";
 export * from "./evolution-events.js";
 export * from "./image-providers.js";
 export * from "./llm-providers.js";
 export * from "./pending-memories.js";
 export * from "./profile-classes.js";
 export * from "./profiles.js";
+export * from "./scheduled-task-fires.js";
 export * from "./scheduled-tasks.js";
 export * from "./steering-rules.js";
 export * from "./sub-agents.js";
 export * from "./transcript.js";
+export * from "./turn-inputs.js";
+export * from "./turn-iterations.js";
+export * from "./turn-liveness.js";
 export * from "./turn-observations.js";
+export * from "./turn-reconcile.js";
+export * from "./turn-retention.js";
+export * from "./turns.js";
 export * from "./users.js";
 export * from "./voice-config.js";
 
@@ -49,12 +69,21 @@ export interface AgentStore
     SteeringRuleStore,
     PendingMemoryStore,
     ScheduledTaskStore,
+    ScheduledTaskFireStore,
     EvolutionEventStore,
     LlmProviderStore,
     ImageProviderStore,
     SubAgentStore,
     VoiceConfigStore,
-    TurnObservationStore {}
+    TurnObservationStore,
+    TurnStore,
+    TurnInputStore,
+    TurnIterationStore,
+    CutoverStore,
+    HandoverWorkStore,
+    TurnLivenessStore,
+    TurnReconcileStore,
+    TurnRetentionStore {}
 
 /** `AgentStore` over the per-aggregate Drizzle stores, each method delegating to its own. */
 export class DrizzleAgentStore implements AgentStore {
@@ -68,12 +97,21 @@ export class DrizzleAgentStore implements AgentStore {
   readonly #steeringRules = new DrizzleSteeringRuleStore();
   readonly #pendingMemories = new DrizzlePendingMemoryStore();
   readonly #scheduledTasks = new DrizzleScheduledTaskStore();
+  readonly #scheduledTaskFires = new DrizzleScheduledTaskFireStore();
   readonly #evolutionEvents = new DrizzleEvolutionEventStore();
   readonly #llmProviders = new DrizzleLlmProviderStore();
   readonly #imageProviders = new DrizzleImageProviderStore();
   readonly #subAgents = new DrizzleSubAgentStore();
   readonly #voiceConfig = new DrizzleVoiceConfigStore();
   readonly #turnObservations = new DrizzleTurnObservationStore();
+  readonly #cutovers = new DrizzleCutoverStore();
+  readonly #handoverWork = new DrizzleHandoverWorkStore();
+  readonly #turns = new DrizzleTurnStore();
+  readonly #turnLiveness = new DrizzleTurnLivenessStore();
+  readonly #turnInputs = new DrizzleTurnInputStore();
+  readonly #turnIterations = new DrizzleTurnIterationStore();
+  readonly #turnReconcile = new DrizzleTurnReconcileStore();
+  readonly #turnRetention = new DrizzleTurnRetentionStore();
 
   readonly createUser = this.#users.createUser.bind(this.#users);
   readonly getFirstUser = this.#users.getFirstUser.bind(this.#users);
@@ -117,6 +155,7 @@ export class DrizzleAgentStore implements AgentStore {
   readonly createConversation = this.#conversations.createConversation.bind(this.#conversations);
   readonly getConversation = this.#conversations.getConversation.bind(this.#conversations);
   readonly writeCooldownState = this.#conversations.writeCooldownState.bind(this.#conversations);
+  readonly readCooldownAt = this.#conversations.readCooldownAt.bind(this.#conversations);
   readonly clearCooldown = this.#conversations.clearCooldown.bind(this.#conversations);
   readonly setConversationVoiceMode = this.#conversations.setConversationVoiceMode.bind(
     this.#conversations,
@@ -144,21 +183,31 @@ export class DrizzleAgentStore implements AgentStore {
   readonly findUserMessageByInbound = this.#transcript.findUserMessageByInbound.bind(
     this.#transcript,
   );
+  readonly findUserMessage = this.#transcript.findUserMessage.bind(this.#transcript);
+  readonly getMessageStamp = this.#transcript.getMessageStamp.bind(this.#transcript);
+  readonly getMessage = this.#transcript.getMessage.bind(this.#transcript);
   readonly insertMessages = this.#transcript.insertMessages.bind(this.#transcript);
-  readonly findLastAssistantMessageByInbound =
-    this.#transcript.findLastAssistantMessageByInbound.bind(this.#transcript);
-  readonly isCursorAnswered = this.#transcript.isCursorAnswered.bind(this.#transcript);
-  readonly isCursorRebatched = this.#transcript.isCursorRebatched.bind(this.#transcript);
   readonly getLastAssistantMessage = this.#transcript.getLastAssistantMessage.bind(
+    this.#transcript,
+  );
+  readonly listConversationsAnsweredSince = this.#transcript.listConversationsAnsweredSince.bind(
     this.#transcript,
   );
   readonly listMessages = this.#transcript.listMessages.bind(this.#transcript);
   readonly getLatestSummary = this.#transcript.getLatestSummary.bind(this.#transcript);
+  readonly getSummaryThrough = this.#transcript.getSummaryThrough.bind(this.#transcript);
   readonly insertOrRecoverTurnContext = this.#transcript.insertOrRecoverTurnContext.bind(
     this.#transcript,
   );
+  readonly getTurnContext = this.#transcript.getTurnContext.bind(this.#transcript);
   readonly listTurnContexts = this.#transcript.listTurnContexts.bind(this.#transcript);
   readonly getLatestSystemPromptSnapshot = this.#transcript.getLatestSystemPromptSnapshot.bind(
+    this.#transcript,
+  );
+  readonly findSystemPromptSnapshot = this.#transcript.findSystemPromptSnapshot.bind(
+    this.#transcript,
+  );
+  readonly getSystemPromptSnapshot = this.#transcript.getSystemPromptSnapshot.bind(
     this.#transcript,
   );
   readonly insertOrRecoverSystemPromptSnapshot =
@@ -227,12 +276,37 @@ export class DrizzleAgentStore implements AgentStore {
   readonly advanceScheduledTask = this.#scheduledTasks.advanceScheduledTask.bind(
     this.#scheduledTasks,
   );
-  readonly setScheduledTaskEnabled = this.#scheduledTasks.setScheduledTaskEnabled.bind(
+  readonly lockScheduledTask = this.#scheduledTasks.lockScheduledTask.bind(this.#scheduledTasks);
+  readonly setLastDispatchedFor = this.#scheduledTasks.setLastDispatchedFor.bind(
+    this.#scheduledTasks,
+  );
+  readonly disableScheduledTask = this.#scheduledTasks.disableScheduledTask.bind(
+    this.#scheduledTasks,
+  );
+  readonly enableScheduledTask = this.#scheduledTasks.enableScheduledTask.bind(
     this.#scheduledTasks,
   );
   readonly deleteScheduledTask = this.#scheduledTasks.deleteScheduledTask.bind(
     this.#scheduledTasks,
   );
+
+  readonly insertOrRecoverFire = this.#scheduledTaskFires.insertOrRecoverFire.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly findFire = this.#scheduledTaskFires.findFire.bind(this.#scheduledTaskFires);
+  readonly getFire = this.#scheduledTaskFires.getFire.bind(this.#scheduledTaskFires);
+  readonly claimFire = this.#scheduledTaskFires.claimFire.bind(this.#scheduledTaskFires);
+  readonly skipFire = this.#scheduledTaskFires.skipFire.bind(this.#scheduledTaskFires);
+  readonly expireOwedFires = this.#scheduledTaskFires.expireOwedFires.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly pruneResolvedFires = this.#scheduledTaskFires.pruneResolvedFires.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly oldestOwedFireAt = this.#scheduledTaskFires.oldestOwedFireAt.bind(
+    this.#scheduledTaskFires,
+  );
+  readonly inspectFires = this.#scheduledTaskFires.inspectFires.bind(this.#scheduledTaskFires);
 
   readonly recordEvolutionEvent = this.#evolutionEvents.recordEvolutionEvent.bind(
     this.#evolutionEvents,
@@ -324,6 +398,100 @@ export class DrizzleAgentStore implements AgentStore {
   readonly listSubAgents = this.#subAgents.listSubAgents.bind(this.#subAgents);
   readonly createSubAgent = this.#subAgents.createSubAgent.bind(this.#subAgents);
   readonly deleteSubAgent = this.#subAgents.deleteSubAgent.bind(this.#subAgents);
+
+  readonly insertOrReadCutover = this.#cutovers.insertOrReadCutover.bind(this.#cutovers);
+  readonly findCurrentCutover = this.#cutovers.findCurrentCutover.bind(this.#cutovers);
+  readonly findCutoverTo = this.#cutovers.findCutoverTo.bind(this.#cutovers);
+  readonly supersedeCutover = this.#cutovers.supersedeCutover.bind(this.#cutovers);
+  readonly insertRebuild = this.#cutovers.insertRebuild.bind(this.#cutovers);
+  readonly completeCutover = this.#cutovers.completeCutover.bind(this.#cutovers);
+  readonly shareCutoverStatus = this.#cutovers.shareCutoverStatus.bind(this.#cutovers);
+  readonly findCutoverStop = this.#cutovers.findCutoverStop.bind(this.#cutovers);
+
+  readonly listHeldChatTurns = this.#handoverWork.listHeldChatTurns.bind(this.#handoverWork);
+  readonly listUnconsumedSettlements = this.#handoverWork.listUnconsumedSettlements.bind(
+    this.#handoverWork,
+  );
+  readonly listWaitingCooldowns = this.#handoverWork.listWaitingCooldowns.bind(this.#handoverWork);
+  readonly listOwedFires = this.#handoverWork.listOwedFires.bind(this.#handoverWork);
+
+  readonly lockConversationForTurn = this.#turns.lockConversationForTurn.bind(this.#turns);
+  readonly findTurnByExecutionKey = this.#turns.findTurnByExecutionKey.bind(this.#turns);
+  readonly getTurn = this.#turns.getTurn.bind(this.#turns);
+  readonly findHeldTurn = this.#turns.findHeldTurn.bind(this.#turns);
+  readonly findTurnByInterruptWake = this.#turns.findTurnByInterruptWake.bind(this.#turns);
+  readonly lockTurnForExit = this.#turns.lockTurnForExit.bind(this.#turns);
+  readonly getInboundBatching = this.#turns.getInboundBatching.bind(this.#turns);
+  readonly listPendingInbound = this.#turns.listPendingInbound.bind(this.#turns);
+  readonly hasWaitingInbound = this.#turns.hasWaitingInbound.bind(this.#turns);
+  readonly listNewestWaitingInbound = this.#turns.listNewestWaitingInbound.bind(this.#turns);
+  readonly listInboundRows = this.#turns.listInboundRows.bind(this.#turns);
+  readonly admitTurn = this.#turns.admitTurn.bind(this.#turns);
+  readonly insertOrRecoverPipelineTurn = this.#turns.insertOrRecoverPipelineTurn.bind(this.#turns);
+  readonly deferToTurn = this.#turns.deferToTurn.bind(this.#turns);
+  readonly pauseTurn = this.#turns.pauseTurn.bind(this.#turns);
+  readonly resumeTurn = this.#turns.resumeTurn.bind(this.#turns);
+  readonly requestInterrupt = this.#turns.requestInterrupt.bind(this.#turns);
+  readonly setTurnUserMessage = this.#turns.setTurnUserMessage.bind(this.#turns);
+  readonly completeTurn = this.#turns.completeTurn.bind(this.#turns);
+  readonly failTurn = this.#turns.failTurn.bind(this.#turns);
+  readonly interruptTurn = this.#turns.interruptTurn.bind(this.#turns);
+  readonly releaseTurn = this.#turns.releaseTurn.bind(this.#turns);
+  readonly consumeSettlementWake = this.#turns.consumeSettlementWake.bind(this.#turns);
+  readonly clearCooldownEpoch = this.#turns.clearCooldownEpoch.bind(this.#turns);
+  readonly boundExitWrite = this.#turns.boundExitWrite.bind(this.#turns);
+
+  readonly insertOrRecoverTurnInputs = this.#turnInputs.insertOrRecoverTurnInputs.bind(
+    this.#turnInputs,
+  );
+  readonly getTurnInputs = this.#turnInputs.getTurnInputs.bind(this.#turnInputs);
+
+  readonly getTurnIteration = this.#turnIterations.getTurnIteration.bind(this.#turnIterations);
+  readonly listTurnIterations = this.#turnIterations.listTurnIterations.bind(this.#turnIterations);
+  readonly claimIteration = this.#turnIterations.claimIteration.bind(this.#turnIterations);
+  readonly holdIteration = this.#turnIterations.holdIteration.bind(this.#turnIterations);
+  readonly recordIterationOutcome = this.#turnIterations.recordIterationOutcome.bind(
+    this.#turnIterations,
+  );
+  readonly completeIteration = this.#turnIterations.completeIteration.bind(this.#turnIterations);
+  readonly insertCapIteration = this.#turnIterations.insertCapIteration.bind(this.#turnIterations);
+  readonly setIterationApology = this.#turnIterations.setIterationApology.bind(
+    this.#turnIterations,
+  );
+  readonly startToolCall = this.#turnIterations.startToolCall.bind(this.#turnIterations);
+  readonly settleToolCall = this.#turnIterations.settleToolCall.bind(this.#turnIterations);
+  readonly closeFailedTurnRows = this.#turnIterations.closeFailedTurnRows.bind(
+    this.#turnIterations,
+  );
+  readonly recordInterruptedFragment = this.#turnIterations.recordInterruptedFragment.bind(
+    this.#turnIterations,
+  );
+  readonly closeInterruptedTurnRows = this.#turnIterations.closeInterruptedTurnRows.bind(
+    this.#turnIterations,
+  );
+
+  readonly readTurnLiveness = this.#turnLiveness.readTurnLiveness.bind(this.#turnLiveness);
+
+  readonly listHeldTurns = this.#turnReconcile.listHeldTurns.bind(this.#turnReconcile);
+  readonly listOwedSettlementTurns = this.#turnReconcile.listOwedSettlementTurns.bind(
+    this.#turnReconcile,
+  );
+  readonly listOwedTurnDeliveries = this.#turnReconcile.listOwedTurnDeliveries.bind(
+    this.#turnReconcile,
+  );
+  readonly redriveSettlementWake = this.#turnReconcile.redriveSettlementWake.bind(
+    this.#turnReconcile,
+  );
+
+  readonly listSweepableTurns = this.#turnRetention.listSweepableTurns.bind(this.#turnRetention);
+  readonly readSettledToolCalls = this.#turnRetention.readSettledToolCalls.bind(
+    this.#turnRetention,
+  );
+  readonly sweepTerminalTurns = this.#turnRetention.sweepTerminalTurns.bind(this.#turnRetention);
+  readonly listAgedDeliveries = this.#turnRetention.listAgedDeliveries.bind(this.#turnRetention);
+  readonly deleteAgedDeliveries = this.#turnRetention.deleteAgedDeliveries.bind(
+    this.#turnRetention,
+  );
 
   readonly getVoiceConfig = this.#voiceConfig.getVoiceConfig.bind(this.#voiceConfig);
   readonly upsertVoiceConfig = this.#voiceConfig.upsertVoiceConfig.bind(this.#voiceConfig);

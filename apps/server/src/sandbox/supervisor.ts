@@ -10,30 +10,39 @@ import { logger } from "../logger.js";
 import { cleanupAskpass } from "./askpass.js";
 import { taskSliceName } from "./cgroup-parent.js";
 import {
+  type ContainerInspect,
   type DockerContainer,
   type DockerExec,
   type DockerFacade,
   statusCodeOf,
 } from "./docker-facade.js";
+import { type EgressSocket, EgressSockets, removeEgressSocketInstance } from "./egress-sockets.js";
 import type { ExecOptions, ExecResult, ExecStreamingHandle } from "./exec.js";
 import { type ExecBackend, type ExecSink, type ExecStarted, runExec } from "./exec-run.js";
 import type { ExecStreamName } from "./exec-state.js";
 import type {
-  LocalDockerSessionState,
-  SandboxCapabilities,
   SandboxClient,
   SandboxSession,
+  SandboxSessionState,
   SessionSpec,
+  TmpfsSpec,
 } from "./index.js";
-import { DEPS_CACHE_VOLUME_TARGET, LocalDockerSessionStateSchema } from "./index.js";
+import { DEPS_CACHE_VOLUME_TARGET, EGRESS_CA_BUNDLE_TARGET, EXEC_GROUPS_TARGET } from "./index.js";
 import { killAndRemoveContainer } from "./kill-and-remove-container.js";
-import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK, MANAGED_FILTER } from "./labels.js";
+import {
+  LABEL_INSTANCE,
+  LABEL_MANAGED,
+  LABEL_ROOT_TASK,
+  MANAGED_FILTER,
+  SKILLS_VENVS_VOLUME_LABEL,
+} from "./labels.js";
 import { markContainerRunning } from "./mark-container-running.js";
 import type { CogmoSocketProxy } from "./proxy/index.js";
 import {
   type ReapContainerDeps,
   reapContainer,
   reapDiscoveredContainer,
+  recordContainerReaped,
 } from "./reap-container.js";
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import {
@@ -44,8 +53,9 @@ import {
   storeCall,
 } from "./reap-sandbox-object.js";
 import { reapListedVolume, reapVolume } from "./reap-volume.js";
-import { assertRuntimeAvailable, dockerRuntimeName, type SandboxRuntime } from "./runtime.js";
+import { assertRuntimeAvailable, OCI_RUNTIME } from "./runtime.js";
 import { type ContainerRow, isCreatedObject, type SandboxStore } from "./store/index.js";
+import { fencedDocker, type TeardownFence } from "./teardown-fence.js";
 import { AdmittedResourceLimitsSchema, type ContainerLabels } from "./types.js";
 import type { VolumeNameLock } from "./volume-name-lock.js";
 
@@ -55,6 +65,60 @@ import type { VolumeNameLock } from "./volume-name-lock.js";
 type DockerodeMountSettings = Docker.MountSettings;
 
 const log = logger.child({ component: "sandbox" });
+
+/** How long a delete waits in all for other paths' removals to finish, and how often it looks. */
+const REMOVAL_CONFIRM_MS = 20_000;
+const REMOVAL_CONFIRM_INTERVAL_MS = 500;
+
+/** Whether the daemon answers 404 for the container within `ms`; any other answer, or none, is no. */
+async function inspectsGone(docker: DockerFacade, dockerId: string, ms: number): Promise<boolean> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unanswered = new Promise<false>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(false);
+    }, ms);
+  });
+  const answered = docker
+    .getContainer(dockerId)
+    .inspect({ abortSignal: controller.signal })
+    .then(
+      () => false,
+      (error: unknown) => statusCodeOf(error) === 404,
+    );
+  try {
+    return await Promise.race([answered, unanswered]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The containers in `dockerIds` not confirmed gone within one 20-second
+ * deadline, which caps every inspect and every wait between them.
+ */
+async function confirmContainersGone(
+  docker: DockerFacade,
+  dockerIds: ReadonlyArray<string>,
+): Promise<string[]> {
+  // The monotonic clock: a wall-clock adjustment must not move the deadline.
+  const deadline = performance.now() + REMOVAL_CONFIRM_MS;
+  let left = [...dockerIds];
+  while (left.length > 0 && deadline - performance.now() > 0) {
+    const remaining = deadline - performance.now();
+    const answers = await Promise.all(
+      left.map(async (dockerId) => ({
+        dockerId,
+        gone: await inspectsGone(docker, dockerId, remaining),
+      })),
+    );
+    left = answers.filter((a) => !a.gone).map((a) => a.dockerId);
+    const wait = Math.min(REMOVAL_CONFIRM_INTERVAL_MS, deadline - performance.now());
+    if (left.length > 0 && wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  return left;
+}
 
 const LABEL_PARENT = "cogmo.parent";
 const LABEL_DEPTH = "cogmo.depth";
@@ -71,7 +135,6 @@ interface CreateOptions {
   docker: DockerFacade;
   store: SandboxStore;
   runInTx: Transactor;
-  runtime: SandboxRuntime;
   /** The current Cogmo instance id. Stamped into every container's `cogmo.instance` label. */
   instanceId: string;
   /** The process's volume name lock, shared by the Local-Docker client and the reaper. */
@@ -91,61 +154,94 @@ interface CreateOptions {
    * get a no-op recursive remove on a non-existent directory.
    */
   askpassBaseDir?: string;
+  /**
+   * Host directory of the backend's sockets. Sessions with an `egressSocket`
+   * get theirs under it, in `egress/<instance>/`; without it, `create`
+   * refuses them.
+   */
+  socketDir?: string;
 }
-
-/** What the backend advertises, known before a client is built. */
-export const LOCAL_DOCKER_CAPABILITIES: Readonly<SandboxCapabilities> = Object.freeze({
-  siblingContainers: "host-proxy",
-  hostBindMount: true,
-  customImage: true,
-  volumes: "docker",
-  workingTreeTransport: "bind-mount",
-  depsCacheSharing: "shared-volume",
-  noNetworkSessions: true,
-});
 
 const HOME_VOLUME_TARGET = "/home/vscode";
 /** Where a task container sees its proxy socket, the path Docker clients dial by default. */
 const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
+/** Where a session sees its egress socket. */
+const EGRESS_SOCKET_TARGET = "/run/cogmo/egress.sock";
+/** Where exec wrappers record their groups in a session whose root is writable. */
+const DEFAULT_EXEC_GROUPS_DIR = "/tmp";
+
+/** Docker's `HostConfig.Tmpfs` options for one mount. */
+function tmpfsOptions(mount: TmpfsSpec, exec: "exec" | "noexec"): string {
+  return `rw,${exec},nosuid,nodev,size=${mount.sizeBytes},uid=${mount.uid},mode=${mount.mode.toString(8)}`;
+}
+
+/** The `HostConfig` of a session's read-only root. */
+function readOnlyRootConfig({
+  tmpfs,
+  execGroups,
+  shmSizeBytes,
+}: NonNullable<SessionSpec["readOnlyRoot"]>) {
+  return {
+    ReadonlyRootfs: true,
+    Tmpfs: {
+      ...Object.fromEntries(tmpfs.map((mount) => [mount.path, tmpfsOptions(mount, "exec")])),
+      [execGroups.path]: tmpfsOptions(execGroups, "noexec"),
+    },
+    ShmSize: shmSizeBytes,
+    IpcMode: "private",
+  };
+}
+
+/** Where a container found again records its exec groups. */
+function execGroupsDirOf({ HostConfig }: ContainerInspect): string {
+  return HostConfig?.Tmpfs?.[EXEC_GROUPS_TARGET] === undefined
+    ? DEFAULT_EXEC_GROUPS_DIR
+    : EXEC_GROUPS_TARGET;
+}
 
 /**
  * Local-Docker backend. Spawns task containers as siblings on the host
- * Docker daemon with `HostConfig.Runtime = "sysbox-runc"` by default.
- * Slice-3 features (proxy, cgroup parent, askpass) wired in optionally;
- * the reaper runs as a separate Inngest cron, not on this client.
+ * Docker daemon under {@link OCI_RUNTIME}, the daemon running
+ * rootless (design/sandbox.md → Runtime). Slice-3 features (proxy, cgroup
+ * parent, askpass) wired in optionally; the reaper runs as a scheduled
+ * function of its own, not on this client.
  */
-export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessionState> {
-  readonly backendId = "local-docker";
-  readonly capabilities = LOCAL_DOCKER_CAPABILITIES;
-
+export class LocalDockerSandboxClient implements SandboxClient {
   #docker: DockerFacade;
   #store: SandboxStore;
   #runInTx: Transactor;
-  #runtime: SandboxRuntime;
   #instanceId: string;
   #volumeNameLock: VolumeNameLock;
   #proxy?: CogmoSocketProxy;
   #askpassBaseDir?: string;
+  #socketDir?: string;
+  #egressSockets?: EgressSockets;
 
   private constructor(opts: CreateOptions) {
     this.#docker = opts.docker;
     this.#store = opts.store;
     this.#runInTx = opts.runInTx;
-    this.#runtime = opts.runtime;
     this.#instanceId = opts.instanceId;
     this.#volumeNameLock = opts.volumeNameLock;
     if (opts.proxy) this.#proxy = opts.proxy;
     if (opts.askpassBaseDir) this.#askpassBaseDir = opts.askpassBaseDir;
+    if (opts.socketDir) {
+      this.#socketDir = opts.socketDir;
+      this.#egressSockets = new EgressSockets({
+        socketDir: opts.socketDir,
+        instanceId: opts.instanceId,
+      });
+    }
   }
 
   static async create(opts: CreateOptions): Promise<LocalDockerSandboxClient> {
-    await assertRuntimeAvailable(opts.docker, opts.runtime);
+    await assertRuntimeAvailable(opts.docker);
     return new LocalDockerSandboxClient(opts);
   }
 
   async healthCheck(): Promise<{ ok: true; runtime: string }> {
-    await assertRuntimeAvailable(this.#docker, this.#runtime);
-    return { ok: true, runtime: dockerRuntimeName(this.#runtime) };
+    await assertRuntimeAvailable(this.#docker);
+    return { ok: true, runtime: OCI_RUNTIME };
   }
 
   /**
@@ -154,7 +250,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
    * Concurrent callers on the same image race harmlessly — the daemon
    * deduplicates pulls.
    */
-  async ensureImagePresent(image: string): Promise<void> {
+  async ensureImagePresent(image: string, signal?: AbortSignal): Promise<void> {
     try {
       await this.#docker.getImage(image).inspect();
       return;
@@ -163,7 +259,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       if (statusCode !== 404) throw err;
     }
     log.info({ image }, "image not present locally — pulling");
-    const stream = await this.#docker.pull(image);
+    const stream = await this.#docker.pull(image, signal ? { abortSignal: signal } : {});
     await new Promise<void>((resolve, reject) => {
       this.#docker.modem.followProgress(stream, (e: Error | null) => (e ? reject(e) : resolve()));
     });
@@ -207,8 +303,14 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         reason: "crash_reconcile",
         at: new Date(),
       });
+      // A removal still in progress leaves the row live: the reaper's TTL,
+      // orphan and stale passes retry it.
       reaped += outcome.match(
-        () => 1,
+        (removal) =>
+          match(removal)
+            .with("gone", () => 1)
+            .with("removal_in_progress", () => 0)
+            .exhaustive(),
         (e) => {
           log.warn({ err: e.error, op: e.op, dockerId: c.Id }, "reconcile: kill+remove failed");
           return 0;
@@ -226,19 +328,70 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     // database: a second live process's row is closed too, and the orphan
     // pass then kills every container it creates.
     await this.#runInTx((tx) => this.#store.closeInstances(tx, [...reapTargets]));
+    if (this.#socketDir !== undefined) {
+      for (const instanceId of reapTargets) {
+        await removeEgressSocketInstance(this.#socketDir, instanceId).catch((err: unknown) => {
+          log.warn(
+            { err, instanceId },
+            "reconcile: egress sockets not removed, leaving them to the orphan pass",
+          );
+        });
+      }
+    }
     return { orphansReaped: reaped };
   }
 
-  async create(spec: SessionSpec): Promise<SandboxSession<LocalDockerSessionState>> {
+  async create(spec: SessionSpec): Promise<SandboxSession> {
+    if (spec.egressSocket === undefined) return this.#createSession(spec, null);
+    const { taskId } = spec;
+    if (spec.network !== "none") {
+      throw new Error(`task ${taskId} asks for an egress socket beside a network`);
+    }
+    if (spec.dockerSocket) {
+      // A child container may have a network, which the session could use.
+      throw new Error(`task ${taskId} asks for an egress socket beside the Docker API`);
+    }
+    if (this.#egressSockets === undefined) {
+      throw new Error(`task ${taskId} asks for an egress socket and no socket directory is set`);
+    }
+    // Taken before the first await: what was checked is what is created.
+    const checked: SessionSpec = { ...spec, network: "none", dockerSocket: false };
+    const { targetPath, caBundlePath } = spec.egressSocket;
+    const opened = await this.#egressSockets.open(taskId, targetPath);
+    if (opened.isErr()) {
+      // `create`'s contract is a rejection.
+      throw match(opened.error)
+        .with(
+          { kind: "bind_failed" },
+          ({ error }) =>
+            new Error(`task ${taskId}'s egress socket could not be bound`, { cause: error }),
+        )
+        .with({ kind: "closed" }, () => new Error(`task ${taskId}'s egress socket was closed`))
+        .exhaustive();
+    }
+    const egress = opened.value;
+    try {
+      return await this.#createSession(checked, { socket: egress, caBundlePath });
+    } catch (err) {
+      // The container is gone by now, as far as the rollback could remove it.
+      await egress.close().catch((closeErr: unknown) => {
+        log.warn({ err: closeErr, taskId }, "egress socket close failed during create rollback");
+      });
+      throw err;
+    }
+  }
+
+  /** `create`, with the egress socket it opened for the session, if it asked for one. */
+  async #createSession(
+    spec: SessionSpec,
+    egress: { socket: EgressSocket; caBundlePath: string } | null,
+  ): Promise<SandboxSession> {
     const limits = AdmittedResourceLimitsSchema.safeParse(spec.resourceLimits);
     if (!limits.success) {
       throw new Error(
         `task ${spec.taskId} has invalid resource limits: ${z.prettifyError(limits.error)}`,
       );
     }
-    const runtime: "sysbox-runc" | "runc" = spec.allowPrivilegedRunc
-      ? "runc"
-      : (dockerRuntimeName(this.#runtime) as "sysbox-runc" | "runc");
     const labels: ContainerLabels = {
       [LABEL_MANAGED]: "true",
       [LABEL_INSTANCE]: this.#instanceId,
@@ -272,7 +425,6 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
             taskId: spec.taskId,
             anchor: null,
             parentDepth: 0,
-            runtime,
             cgroupParent,
             instanceId: this.#instanceId,
             resourceLimits: spec.resourceLimits,
@@ -282,16 +434,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       : null;
 
     const binds: string[] = [];
-    if (spec.worktree) {
-      if (spec.worktree.type !== "host-path") {
-        // Local-Docker advertises `workingTreeTransport: "bind-mount"`;
-        // an orchestrator passing `git-remote` here is a wiring bug.
-        throw new Error(
-          `LocalDockerSandbox: WorktreeSpec.type "${spec.worktree.type}" is not supported (capabilities advertise "bind-mount")`,
-        );
-      }
-      binds.push(`${spec.worktree.hostPath}:/workspace`);
-    }
+    if (spec.worktree) binds.push(`${spec.worktree.hostPath}:/workspace`);
     if (spec.askpass) {
       // Read-only — the in-container helper only `cat`s the secret file.
       binds.push(`${spec.askpass.hostDir}:${spec.askpass.containerDir}:ro`);
@@ -310,6 +453,24 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       // when the container starts (checked on Docker 29.9.3).
       mounts.push({ Type: "bind", Source: registration.socketPath, Target: DOCKER_SOCKET_TARGET });
     }
+    if (egress) {
+      // A mount for the same reason, which bars the container from replacing
+      // or unlinking the socket. Read-only bars a `chmod`, not a connection.
+      mounts.push(
+        {
+          Type: "bind",
+          Source: egress.socket.path,
+          Target: EGRESS_SOCKET_TARGET,
+          ReadOnly: true,
+        },
+        {
+          Type: "bind",
+          Source: egress.caBundlePath,
+          Target: EGRESS_CA_BUNDLE_TARGET,
+          ReadOnly: true,
+        },
+      );
+    }
     if (spec.homeVolume) {
       mounts.push({
         Type: "volume",
@@ -317,14 +478,20 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         Target: HOME_VOLUME_TARGET,
       });
     }
-    if (spec.depsCacheVolume) {
-      // Container-tier deps cache. Same volume on every worker in the
-      // pool, so a venv populated by worker A is visible to worker B.
-      // Coding-delegation sessions never set this field.
+    if (spec.dependencyCache) {
+      // The daemon creates a missing volume with these options, and leaves
+      // an existing one, its labels included, as it is. A new volume takes
+      // the mount point's owner from the image, on a read-only mount too.
       mounts.push({
         Type: "volume",
-        Source: spec.depsCacheVolume.volumeName,
+        Source: spec.dependencyCache.volume,
         Target: DEPS_CACHE_VOLUME_TARGET,
+        ReadOnly: spec.dependencyCache.readOnly,
+        VolumeOptions: {
+          NoCopy: false,
+          Labels: { [SKILLS_VENVS_VOLUME_LABEL.name]: SKILLS_VENVS_VOLUME_LABEL.value },
+          DriverConfig: { Name: "local", Options: {} },
+        },
       });
     }
 
@@ -355,9 +522,10 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         // falls back to the image's own default when omitted.
         ...(spec.worktree && { WorkingDir: "/workspace" }),
         ...(envList && { Env: envList }),
+        ...(spec.user && { User: `${spec.user.uid}:${spec.user.gid}` }),
         Labels: labels,
         HostConfig: {
-          Runtime: runtime,
+          Runtime: OCI_RUNTIME,
           CgroupParent: cgroupParent,
           Binds: binds,
           Mounts: mounts,
@@ -366,6 +534,14 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           PidsLimit: spec.resourceLimits.pids,
           NetworkMode: spec.network,
           AutoRemove: false,
+          // A session needs no capability but those its spec names. Under
+          // no-new-privileges neither sudo nor a setuid binary gains one, and
+          // the proxy refuses an exec into this container that names a
+          // non-empty `User` (design/sandbox.md → Runtime → Hardening).
+          SecurityOpt: ["no-new-privileges"],
+          CapDrop: ["ALL"],
+          ...(spec.user && { CapAdd: [...spec.user.capabilities] }),
+          ...(spec.readOnlyRoot && readOnlyRootConfig(spec.readOnlyRoot)),
         },
       });
     } catch (err) {
@@ -382,7 +558,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           rootTaskId: spec.taskId,
           depth: 0,
           image: spec.image,
-          runtime,
+          runtime: OCI_RUNTIME,
           labels,
           resourceLimits: spec.resourceLimits,
           ttlExpiresAt: spec.expiresAt,
@@ -467,8 +643,8 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         // container: a reaper pass or a cascade reaped it, or the stale pass
         // found it missing. The container this call started goes too — no
         // pass looks at a terminal row again — and there is no session to
-        // hand back. `create` is the `SandboxClient` boundary: callers run
-        // it inside an Inngest step, whose failure channel is a rejection.
+        // hand back. `create` is the `SandboxClient` boundary, whose failure
+        // channel is a rejection.
         const removed = await killAndRemoveContainer(this.#docker, container.id);
         removed.match(
           () => undefined,
@@ -483,27 +659,49 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       })
       .exhaustive();
 
-    return this.#wrapSession({
-      type: "local-docker",
-      taskId: spec.taskId,
-      containerRowId: containerRow.id,
-      dockerId: container.id,
-    });
+    if (egress) {
+      if (!egress.socket.isListening()) {
+        // The acceptor ended, or the task was torn down, while its container
+        // was created: a session without its socket is not handed back.
+        await this.#reapAbandoned(containerRow.id, container.id);
+        await releaseProxyScope(registration, spec.taskId);
+        throw new Error(
+          `task ${spec.taskId} lost its egress socket while its container was created`,
+        );
+      }
+      egress.socket.onLost(() => {
+        // The mount holds the socket the acceptor listened on, so a new one
+        // would not reach the container.
+        this.deleteByTaskId(spec.taskId).catch((err: unknown) => {
+          log.warn({ err, taskId: spec.taskId }, "tearing down a session without egress failed");
+        });
+      });
+    }
+
+    return this.#wrapSession(
+      { taskId: spec.taskId, containerRowId: containerRow.id, dockerId: container.id },
+      spec.readOnlyRoot?.execGroups.path ?? DEFAULT_EXEC_GROUPS_DIR,
+    );
   }
 
-  async resume(state: LocalDockerSessionState): Promise<SandboxSession<LocalDockerSessionState>> {
+  async resume(state: SandboxSessionState): Promise<SandboxSession> {
     // Verifies the container is still present on the daemon — bare
     // construction would silently produce a session whose exec calls
     // would 404.
-    await this.#docker.getContainer(state.dockerId).inspect();
+    const inspected = await this.#docker.getContainer(state.dockerId).inspect();
     const row = await this.#runInTx((tx) => this.#store.getContainerByDockerId(tx, state.dockerId));
     if (!row) {
       throw new Error(`resume: no DB row for docker id ${state.dockerId}`);
     }
-    return this.#wrapSession(state);
+    // As `tryResumeByTaskId`: another instance's container may still run its
+    // execs, and boot's crash reconcile may be about to kill it.
+    if (row.instanceId !== this.#instanceId) {
+      throw new Error(`resume: container ${state.dockerId} belongs to another instance`);
+    }
+    return this.#wrapSession(state, execGroupsDirOf(inspected));
   }
 
-  async tryResumeByTaskId(taskId: string): Promise<SandboxSession<LocalDockerSessionState> | null> {
+  async tryResumeByTaskId(taskId: string): Promise<SandboxSession | null> {
     const rows = await this.#runInTx((tx) => this.#store.listContainersForTask(tx, taskId));
     if (rows.length === 0) return null;
     // Filter to depth=0 — the contract is "root session", not "any
@@ -518,15 +716,16 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       // because rows are inserted in that state before Docker reports
       // running; a fast follow-up could find it mid-bring-up.
       if (row.status !== "running" && row.status !== "starting") continue;
+      // A container another process instance started may still run that
+      // instance's execs, so it is never attached to; the caller removes it.
+      if (row.instanceId !== this.#instanceId) continue;
       try {
         const inspected = await this.#docker.getContainer(row.dockerId).inspect();
         if (inspected.State.Status !== "running") continue;
-        return this.#wrapSession({
-          type: "local-docker",
-          taskId,
-          containerRowId: row.id,
-          dockerId: row.dockerId,
-        });
+        return this.#wrapSession(
+          { taskId, containerRowId: row.id, dockerId: row.dockerId },
+          execGroupsDirOf(inspected),
+        );
       } catch (err) {
         // 404 = container gone (reaper got it); skip to the next
         // candidate or fall through to "no live session".
@@ -537,11 +736,15 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     return null;
   }
 
-  async delete(session: SandboxSession<LocalDockerSessionState>): Promise<void> {
+  async delete(session: SandboxSession): Promise<void> {
     await this.deleteByTaskId(session.state.taskId);
   }
 
-  async deleteByTaskId(taskId: string): Promise<void> {
+  async deleteByTaskId(taskId: string, fence?: TeardownFence): Promise<void> {
+    const deps = this.#reapDeps(fence);
+    await fence?.check();
+    // The one these containers have: a later session of the task has its own.
+    const egress = this.#egressSockets?.current(taskId);
     // The proxy goes first: it stops taking requests, then waits for the
     // container creates in flight, so a child the daemon has created has
     // its row before the cascade below lists the task's rows. A failure is
@@ -552,16 +755,20 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
       });
     }
     try {
-      const rows = await this.#runInTx((tx) => this.#store.listContainersForTask(tx, taskId));
+      const rows = await deps.runInTx((tx) => this.#store.listContainersForTask(tx, taskId));
       // Cascade order: deepest first, so a parent isn't reaped while a
       // child still depends on it.
       const ordered = [...rows].sort((a, b) => b.depth - a.depth);
       // The first container the daemon refused stops the containers' cascade;
       // the networks and volumes are reaped all the same.
       let refused: { error: unknown } | undefined;
+      // Containers another path (the reaper, boot's crash reconcile) is still
+      // removing keep their rows: the delete waits for each to be confirmed
+      // gone, then reaps its row, and resolves only once none is left.
+      const removing: ContainerRow[] = [];
       for (const row of ordered) {
         if (row.status === "reaped") continue;
-        const reaped = await reapContainer(this.#reapDeps(), {
+        const reaped = await reapContainer(deps, {
           id: row.id,
           dockerId: row.dockerId,
           reason: "cascade",
@@ -571,30 +778,38 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
           refused = { error: reaped.error.error };
           break;
         }
+        match(reaped.value)
+          .with({ kind: "removal_in_progress" }, () => removing.push(row))
+          .with({ kind: "transitioned" }, { kind: "stale" }, () => undefined)
+          .exhaustive();
       }
-      const unread = await this.#cascadeNetworksAndVolumes(taskId);
+      const surviving = await this.#reapOnceGone(deps, removing);
+      const unread = await this.#cascadeNetworksAndVolumes(deps, taskId);
       // `deleteByTaskId` is the `SandboxClient` boundary, whose contract is
       // a rejection; the daemon's error is rethrown as it came, once, here.
       if (refused !== undefined) throw refused.error;
+      if (surviving.length > 0) {
+        throw new Error(
+          `cascade: task ${taskId}'s containers ${surviving.join(", ")} not confirmed gone`,
+        );
+      }
       if (unread.length > 0) {
         throw new Error(`cascade: task ${taskId}'s ${unread.join(" and ")} rows unread`);
       }
     } finally {
       // Wipe per-task askpass material. Idempotent — a missing directory
-      // is a no-op. Failure is logged inside `cleanupAskpass`; we never
-      // throw out of the finally.
+      // is a no-op. Failure is logged inside `cleanupAskpass`, so only the
+      // fence throws out of the finally: the material is another run's then.
+      await fence?.check();
       if (this.#askpassBaseDir) {
         cleanupAskpass({ baseDir: this.#askpassBaseDir, rootTaskId: taskId });
       }
+      // After the containers. One the cascade could not remove loses its
+      // egress all the same: nothing holds its session any longer.
+      await egress?.close().catch((err: unknown) => {
+        log.warn({ err, taskId }, "closing the egress socket failed during delete");
+      });
     }
-  }
-
-  serializeState(state: LocalDockerSessionState): Record<string, unknown> {
-    return LocalDockerSessionStateSchema.parse(state);
-  }
-
-  deserializeState(payload: Record<string, unknown>): LocalDockerSessionState {
-    return LocalDockerSessionStateSchema.parse(payload);
   }
 
   async shutdown(): Promise<void> {
@@ -606,6 +821,36 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         log.warn({ err }, "proxy close failed during shutdown");
       });
     }
+    await this.#egressSockets?.closeAll().catch((err: unknown) => {
+      log.warn({ err }, "closing the egress sockets failed during shutdown");
+    });
+  }
+
+  /**
+   * Waits for each row's container to be confirmed gone, then moves its row
+   * to `reaped`; returns the docker ids still left, whose rows stay live for a
+   * later pass.
+   */
+  async #reapOnceGone(
+    deps: ReapContainerDeps,
+    rows: ReadonlyArray<ContainerRow>,
+  ): Promise<string[]> {
+    const left = new Set(
+      await confirmContainersGone(
+        this.#docker,
+        rows.map((r) => r.dockerId),
+      ),
+    );
+    const gone = rows.filter((r) => !left.has(r.dockerId));
+    for (const row of gone) {
+      await recordContainerReaped(deps, {
+        id: row.id,
+        dockerId: row.dockerId,
+        reason: "cascade",
+        at: new Date(),
+      });
+    }
+    return [...left];
   }
 
   /** Reap a container whose task was torn down while `create` made it; a failure is logged. */
@@ -634,10 +879,12 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
    * A failed read of one kind's rows is logged, the other kind is still
    * reaped, and the kinds left unread are returned for the caller to reject.
    */
-  async #cascadeNetworksAndVolumes(taskId: string): Promise<Array<"network" | "volume">> {
+  async #cascadeNetworksAndVolumes(
+    deps: ReapContainerDeps,
+    taskId: string,
+  ): Promise<Array<"network" | "volume">> {
     const unread: Array<"network" | "volume"> = [];
-    const deps = this.#reapDeps();
-    const networks = await storeCall(this.#runInTx, (tx) =>
+    const networks = await storeCall(deps.runInTx, (tx) =>
       this.#store.listNetworksForTask(tx, taskId),
     );
     if (networks.isErr()) {
@@ -662,7 +909,7 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
         (e) => logReapError(e, row.dockerId, "cascade: network reap failed"),
       );
     }
-    const volumes = await storeCall(this.#runInTx, (tx) =>
+    const volumes = await storeCall(deps.runInTx, (tx) =>
       this.#store.listVolumesForTask(tx, taskId),
     );
     if (volumes.isErr()) {
@@ -783,18 +1030,30 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
     return removed;
   }
 
-  #reapDeps(): ReapContainerDeps {
-    return { docker: this.#docker, store: this.#store, runInTx: this.#runInTx };
-  }
-
-  #wrapSession(state: LocalDockerSessionState): SandboxSession<LocalDockerSessionState> {
-    const docker = this.#docker;
+  /** What a reap runs over, each of its effects behind `fence` when the caller has one. */
+  #reapDeps(fence?: TeardownFence): ReapContainerDeps {
     return {
-      state,
-      exec: (cmd, opts) => execBuffered(docker, state.dockerId, cmd, opts),
-      execStreaming: (cmd, opts) => execStreaming(docker, state.dockerId, cmd, opts),
+      docker: fence === undefined ? this.#docker : fencedDocker(this.#docker, fence),
+      store: this.#store,
+      runInTx: fence?.runInTx ?? this.#runInTx,
     };
   }
+
+  #wrapSession(state: SandboxSessionState, groupsDir: string): SandboxSession {
+    const container = { docker: this.#docker, dockerId: state.dockerId, groupsDir };
+    return {
+      state,
+      exec: (cmd, opts) => execBuffered(container, cmd, opts),
+      execStreaming: (cmd, opts) => execStreaming(container, cmd, opts),
+    };
+  }
+}
+
+/** The container an exec runs in, and where its wrapper records its process group. */
+interface ExecTarget {
+  docker: DockerFacade;
+  dockerId: string;
+  groupsDir: string;
 }
 
 /**
@@ -803,13 +1062,12 @@ export class LocalDockerSandboxClient implements SandboxClient<LocalDockerSessio
  * `execStreaming` instead.
  */
 async function execBuffered(
-  docker: DockerFacade,
-  dockerId: string,
+  target: ExecTarget,
   cmd: readonly string[],
   opts: ExecOptions = {},
 ): Promise<ExecResult> {
   const start = Date.now();
-  const handle = await execStreaming(docker, dockerId, cmd, opts);
+  const handle = await execStreaming(target, cmd, opts);
   const stdoutBuf = new BoundedBuffer(EXEC_BUFFER_LIMIT_BYTES);
   const stderrBuf = new BoundedBuffer(EXEC_BUFFER_LIMIT_BYTES);
   handle.stdout.on("data", (chunk: Buffer) => stdoutBuf.push(chunk));
@@ -867,12 +1125,11 @@ class BoundedBuffer {
 }
 
 function execStreaming(
-  docker: DockerFacade,
-  dockerId: string,
+  target: ExecTarget,
   cmd: readonly string[],
   opts: ExecOptions = {},
 ): Promise<ExecStreamingHandle> {
-  return runExec(new DockerExecBackend(docker, dockerId, cmd, opts), opts);
+  return runExec(new DockerExecBackend(target, cmd, opts), opts);
 }
 
 /**
@@ -909,31 +1166,28 @@ const KILL_GROUP = [
  * second exec, then closes the socket.
  */
 class DockerExecBackend implements ExecBackend {
-  readonly buffersStdin = false;
   readonly logFields: Record<string, unknown>;
   #docker: DockerFacade;
   #dockerId: string;
   #cmd: readonly string[];
   #opts: ExecOptions;
-  #groupFile = `/tmp/cogmo-exec-${randomUUID()}.pid`;
+  #groupFile: string;
   #exec: DockerExec | undefined;
   #stream: Duplex | undefined;
   /** Whether the daemon has reaped the command, so nothing is left to stop. */
   #reaped = false;
 
-  constructor(docker: DockerFacade, dockerId: string, cmd: readonly string[], opts: ExecOptions) {
+  constructor(target: ExecTarget, cmd: readonly string[], opts: ExecOptions) {
+    const { docker, dockerId, groupsDir } = target;
     this.#docker = docker;
     this.#dockerId = dockerId;
+    this.#groupFile = `${groupsDir}/cogmo-exec-${randomUUID()}.pid`;
     this.#cmd = cmd;
     this.#opts = opts;
     this.logFields = { dockerId, cmd: cmd[0] };
   }
 
-  async start(
-    sink: ExecSink,
-    _stdin: Buffer | undefined,
-    signal: AbortSignal,
-  ): Promise<ExecStarted> {
+  async start(sink: ExecSink, signal: AbortSignal): Promise<ExecStarted> {
     const attachStdin = this.#opts.attachStdin === true;
     const env = this.#opts.env
       ? Object.entries(this.#opts.env).map(([k, v]) => `${k}=${v}`)

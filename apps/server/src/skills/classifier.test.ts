@@ -18,6 +18,7 @@ const ALL_CAPABILITIES: SkillsCapabilities = {
   wasmHardened: true,
   reviewPanel: true,
   wasmMemoryBounded: false,
+  egressListener: false,
 };
 
 function makeManifest(overrides: Partial<SkillManifest> = {}): SkillManifest {

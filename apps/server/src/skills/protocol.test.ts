@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { repoRoot } from "../test/repo-root.js";
 import {
   CheckReplySchema,
   CtxCallSchema,
   CtxResultSchema,
+  EGRESS_BRIDGE_PORT,
   fromTaskResult,
   TaskInvokeSchema,
   TaskResultSchema,
@@ -10,6 +14,16 @@ import {
 } from "./protocol.js";
 
 const RUN = { id: "run-1", key: "skill-tool:call-1" };
+
+describe("EGRESS_BRIDGE_PORT", () => {
+  it("is the port the image's bridge listens on", () => {
+    const bridge = readFileSync(
+      join(repoRoot(), "images/skills/src/cogmo_skills_runtime/bridge.py"),
+      "utf8",
+    );
+    expect(bridge.match(/^EGRESS_BRIDGE_PORT = (\d+)$/m)?.[1]).toBe(String(EGRESS_BRIDGE_PORT));
+  });
+});
 
 describe("TaskInvokeSchema", () => {
   it("accepts a canonical task_invoke", () => {

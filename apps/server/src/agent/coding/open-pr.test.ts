@@ -1,13 +1,29 @@
 import { RequestError } from "@octokit/request-error";
 import type { Octokit } from "@octokit/rest";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Database, Transactor } from "../../db/index.js";
+import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
+import {
+  identitySecrets,
+  insertCodingTaskAt,
+  PARKED_PR_METADATA,
+} from "../../test/coding-fixtures.js";
+import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import {
   buildBody,
+  openPullRequest,
   parseRemoteUrl,
+  reconcileTaskPr,
   remoteUrlRefusal,
   runOpenPr,
   truncateTitle,
 } from "./open-pr.js";
+import { type CodingTaskStatus, DrizzleCodingStore } from "./store/index.js";
+
+/** An attempt whose activity is live: its cancellation never fires. */
+const LIVE = new AbortController().signal;
 
 function fakeOctokit(create: ReturnType<typeof vi.fn>): Octokit {
   return { pulls: { create } } as unknown as Octokit;
@@ -154,7 +170,6 @@ describe("buildBody", () => {
 });
 
 const BASE_PARAMS = {
-  pat: "ghp_test_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
   owner: "user",
   repo: "cogmo",
   head: "cogmo/abc12345",
@@ -162,7 +177,6 @@ const BASE_PARAMS = {
   goal: "test goal",
   plan: "1. step one",
   verifyOutput: "PASS",
-  branchSha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
 };
 
 describe("runOpenPr", () => {
@@ -188,13 +202,7 @@ describe("runOpenPr", () => {
       base: "main",
       body: expect.stringContaining("## Plan"),
     });
-    expect(result.kind).toBe("opened");
-    if (result.kind === "opened") {
-      expect(result.url).toBe("https://github.com/user/cogmo/pull/42");
-      expect(result.number).toBe(42);
-      expect(result.branchSha).toBe(BASE_PARAMS.branchSha);
-      expect(new Date(result.openedAt).toString()).not.toBe("Invalid Date");
-    }
+    expect(result).toEqual({ kind: "opened", number: 42 });
   });
 
   it("maps 401 to kind=auth_failed", async () => {
@@ -272,5 +280,301 @@ describe("runOpenPr", () => {
     const [callArg] = firstCall;
     expect(callArg.title.length).toBe(70);
     expect(callArg.title.endsWith("…")).toBe(true);
+  });
+});
+
+describe("with the task's row", () => {
+  let db: Database;
+  let tx: Transactor;
+  let close: () => Promise<void>;
+  const store = new DrizzleCodingStore();
+  const TOKEN = "coding-task-verify:cli-done-t@run-1";
+  const SHA = "b".repeat(40);
+  const BRANCH = "cogmo/t";
+  const ASSIGNMENT = { type: "host-path", branch: BRANCH, worktreePath: "/worktrees/t" } as const;
+
+  beforeAll(async () => {
+    ({ db, tx, close } = await createTestDatabase());
+  });
+  afterEach(async () => {
+    await truncateAll(db);
+  });
+  afterAll(async () => {
+    await close();
+  });
+
+  /** A task at `status`; at `pushed` the verify run `TOKEN` holds it. */
+  async function taskAt(status: CodingTaskStatus): Promise<string> {
+    if (status !== "pushed") return insertCodingTaskAt(tx, store, status, ASSIGNMENT);
+    const taskId = await insertCodingTaskAt(tx, store, "pending_verify", ASSIGNMENT);
+    await tx((trx) =>
+      store.transitionTaskStatus(trx, taskId, "pending_verify", "verifying", { claim: TOKEN }),
+    );
+    await tx((trx) =>
+      store.transitionTaskStatus(trx, taskId, "verifying", "pushed", { claimant: TOKEN }),
+    );
+    return taskId;
+  }
+
+  /** An open PR from the task's branch in `example/fixture`. */
+  function openPr(number: number, overrides: { sha?: string; fork?: boolean } = {}) {
+    return {
+      number,
+      html_url: `https://github.com/example/fixture/pull/${number}`,
+      created_at: "2026-12-21T10:00:00Z",
+      head: {
+        ref: BRANCH,
+        sha: overrides.sha ?? SHA,
+        repo: { full_name: overrides.fork ? "someone/fixture" : "Example/Fixture" },
+      },
+      base: { ref: "main" },
+    };
+  }
+
+  function client(pulls: { list?: ReturnType<typeof vi.fn>; create?: ReturnType<typeof vi.fn> }) {
+    const list = pulls.list ?? vi.fn().mockResolvedValue({ data: [] });
+    const create = pulls.create ?? vi.fn().mockResolvedValue({ data: { number: 42 } });
+    // A partial client: the PR calls these use cases make.
+    const octokit = { pulls: { list, create } } as unknown as Octokit;
+    return {
+      list,
+      create,
+      deps: {
+        runInTx: tx,
+        store,
+        owedEvents: new DrizzleOwedEventStore(),
+        relay: { wake: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) },
+        secretsStore: identitySecrets(),
+        octokitFactory: () => octokit,
+        githubRequestTimeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+      },
+    };
+  }
+
+  describe("openPullRequest", () => {
+    it("creates the PR from the task's branch with the suite's output in the body", async () => {
+      const taskId = await taskAt("pushed");
+      await tx((trx) =>
+        store.setOwnedTaskFields(trx, taskId, TOKEN, { verifyOutput: "12 passed" }),
+      );
+      const c = client({});
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 42 });
+      expect(c.list).toHaveBeenCalledWith(
+        expect.objectContaining({ owner: "example", repo: "fixture", head: `example:${BRANCH}` }),
+      );
+      expect(c.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          head: BRANCH,
+          base: "main",
+          body: expect.stringContaining("12 passed"),
+          request: { signal: expect.any(AbortSignal) },
+        }),
+      );
+    });
+
+    it("adopts an open PR at the published tip before creating", async () => {
+      const taskId = await taskAt("pushed");
+      const c = client({ list: vi.fn().mockResolvedValue({ data: [openPr(7)] }) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 7 });
+      expect(c.create).not.toHaveBeenCalled();
+    });
+
+    it("adopts neither a fork's branch nor a PR at another tip", async () => {
+      const taskId = await taskAt("pushed");
+      const c = client({
+        list: vi.fn().mockResolvedValue({
+          data: [openPr(5, { fork: true }), openPr(6, { sha: "c".repeat(40) })],
+        }),
+      });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 42 });
+    });
+
+    it("creates the PR after a lookup whose body did not arrive", async () => {
+      const taskId = await taskAt("pushed");
+      // Octokit's answer to a JSON body whose read failed.
+      const c = client({ list: vi.fn().mockResolvedValue({ status: 200, data: "" }) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 42 });
+      expect(c.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("creates the PR after a lookup listing a field the store would refuse", async () => {
+      const taskId = await taskAt("pushed");
+      const c = client({
+        list: vi.fn().mockResolvedValue({ data: [{ ...openPr(7), created_at: "" }] }),
+      });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 42 });
+      expect(c.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("adopts the PR a create answering PR number 0 opened", async () => {
+      const taskId = await taskAt("pushed");
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [] })
+        .mockResolvedValueOnce({ data: [openPr(8)] });
+      const c = client({ list, create: vi.fn().mockResolvedValue({ data: { number: 0 } }) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 8 });
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+
+    it("adopts the PR a create whose body did not arrive opened", async () => {
+      const taskId = await taskAt("pushed");
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [] })
+        .mockResolvedValueOnce({ data: [openPr(8)] });
+      const c = client({ list, create: vi.fn().mockResolvedValue({ status: 201, data: "" }) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 8 });
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { name: "a 422", error: () => requestError(422, "A pull request already exists") },
+      { name: "a 502", error: () => requestError(502, "Bad Gateway") },
+      { name: "a timeout", error: () => new DOMException("timed out", "TimeoutError") },
+    ])("adopts the PR a create that failed with $name opened", async ({ error }) => {
+      const taskId = await taskAt("pushed");
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [] })
+        .mockResolvedValueOnce({ data: [openPr(8)] });
+      const c = client({ list, create: vi.fn().mockRejectedValue(error()) });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 8 });
+      expect((await tx((trx) => store.getTask(trx, taskId)))?.status).toBe("pushed");
+    });
+
+    it.each([
+      { status: 422, reason: "pr_validation_failed" },
+      { status: 500, reason: "pr_open_failed" },
+      { status: 401, reason: "pr_auth_failed" },
+    ] as const)(
+      "fails the task $reason when a $status create left no PR",
+      async ({ status, reason }) => {
+        const taskId = await taskAt("pushed");
+        const c = client({ create: vi.fn().mockRejectedValue(requestError(status, "refused")) });
+
+        expect(
+          (
+            await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)
+          )._unsafeUnwrapErr(),
+        ).toEqual({ kind: "recorded", reason });
+        expect((await tx((trx) => store.getTask(trx, taskId)))?.failureReason).toBe(reason);
+      },
+    );
+
+    it("creates no PR when the task fails while the lookup is in flight", async () => {
+      const taskId = await taskAt("pushed");
+      const list = vi.fn().mockImplementation(async () => {
+        // The attempt outlived its timeout, and the run's exit failed the task.
+        await tx((trx) =>
+          store.failTaskIfOwned(trx, taskId, TOKEN, {
+            reason: "run_terminated",
+            detail: "openPullRequest timed out",
+          }),
+        );
+        return { data: [] };
+      });
+      const c = client({ list });
+
+      expect(
+        (
+          await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)
+        )._unsafeUnwrapErr(),
+      ).toEqual({ kind: "left", via: "ended", status: "failed" });
+      expect(c.create).not.toHaveBeenCalled();
+    });
+
+    it("ends the lookup with the activity's cancellation", async () => {
+      const taskId = await taskAt("pushed");
+      const cancellation = new AbortController();
+      let requestSignal: AbortSignal | undefined;
+      const list = vi
+        .fn()
+        .mockImplementation(async (params: { request?: { signal?: AbortSignal } }) => {
+          requestSignal = params.request?.signal;
+          cancellation.abort();
+          return { data: [] };
+        });
+      const c = client({ list });
+
+      await expect(
+        openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, cancellation.signal),
+      ).rejects.toThrow();
+      expect(requestSignal?.aborted).toBe(true);
+      expect(c.create).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing for a task the run no longer holds", async () => {
+      const taskId = await taskAt("pushed");
+      await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
+      const c = client({});
+
+      expect(
+        (
+          await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)
+        )._unsafeUnwrapErr(),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+      expect(c.list).not.toHaveBeenCalled();
+      expect(c.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reconcileTaskPr", () => {
+    it("attaches an open PR from the branch to a failed task, whatever its head", async () => {
+      const taskId = await taskAt("failed");
+      const c = client({
+        list: vi.fn().mockResolvedValue({ data: [openPr(4, { sha: "d".repeat(40) })] }),
+      });
+
+      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({ prNumber: 4 });
+      const task = expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
+      expect(task.status).toBe("failed");
+      expect(task.prMetadata).toMatchObject({ number: 4, branchSha: "d".repeat(40) });
+    });
+
+    it("keeps a PR the task already holds, looking nothing up", async () => {
+      const taskId = await taskAt("failed");
+      await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));
+      const c = client({});
+
+      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({
+        prNumber: PARKED_PR_METADATA.number,
+      });
+      expect(c.list).not.toHaveBeenCalled();
+    });
+
+    it("leaves a task that has not ended, and logs a failed lookup as no PR", async () => {
+      const live = await taskAt("pushed");
+      const ended = await taskAt("cancelled");
+      const c = client({ list: vi.fn().mockRejectedValue(new Error("503")) });
+
+      expect(await reconcileTaskPr(c.deps, { taskId: live }, LIVE)).toEqual({ prNumber: null });
+      expect(await reconcileTaskPr(c.deps, { taskId: ended }, LIVE)).toEqual({ prNumber: null });
+      expect(c.list).toHaveBeenCalledTimes(1);
+    });
   });
 });

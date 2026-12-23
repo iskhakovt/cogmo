@@ -15,7 +15,7 @@ import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { inboundMessages } from "../../transport/store/schema.js";
 import type { TurnExtraction } from "../evolution/observation/turn-extraction.js";
 import { DrizzleConversationStore } from "./conversations.js";
-import { messages, type ObservationPhaseValue, turnObservations } from "./schema.js";
+import { messages, type ObservationPhaseValue, turnObservations, turns } from "./schema.js";
 import {
   DrizzleTurnObservationStore,
   type NewTurnObservation,
@@ -78,6 +78,7 @@ async function inbound(conv: Conversation, source: "scheduled" | "pipeline"): Pr
     .insert(inboundMessages)
     .values({
       source,
+      batchStatus: source === "pipeline" ? "exempt" : "pending",
       idempotencyKey: `${source}:${randomUUID()}`,
       conversationId: conv.conversationId,
       content: "a task prompt",
@@ -340,6 +341,88 @@ describe("DrizzleTurnObservationStore", () => {
         .limit(1);
       expect(turns[0]?.firstMessageId).toBe(expectDefined(firstRow, "first row").id);
     });
+
+    it("starts a recorded turn at its answering attempt's user row, not a failed attempt's", async () => {
+      const conv = await seedConversation(tx);
+      // The user's inbound `asked`, and a scheduled one allocated before it
+      // that committed late, so the scheduled turn is answered between the
+      // user's failed attempt and its answer.
+      const fire = "01900000-0000-7000-8000-000000000001";
+      const asked = "01900000-0000-7000-8000-000000000002";
+      const userRow = async (cursor: string) => {
+        const [row] = await db
+          .insert(messages)
+          .values({
+            conversationId: conv.conversationId,
+            role: "user",
+            content: `user on ${cursor}`,
+            ...conv.stamp,
+            lastInboundMessageId: cursor,
+            firstInboundMessageId: null,
+            outputTokens: -1,
+          })
+          .returning({ id: messages.id });
+        return expectDefined(row, "user row").id;
+      };
+      const turnRow = (cursor: string, userMessageId: string, failed: boolean) =>
+        db.insert(turns).values({
+          executionKey: `inngest:${randomUUID()}`,
+          conversationId: conv.conversationId,
+          batchSource: "user",
+          inboundIds: [cursor],
+          deferredIds: [],
+          settlementWake: "none",
+          probedCooldownEpoch: null,
+          userMessageId,
+          pauses: 0,
+          ...(failed
+            ? { status: "failed" as const, failureKind: "internal" as const }
+            : { status: "open" as const }),
+        });
+      const failedAttempt = await userRow(asked);
+      await turnRow(asked, failedAttempt, true);
+      await seedTurn(conv, ["user", "assistant"], fire);
+      const answered = await userRow(asked);
+      await turnRow(asked, answered, false);
+      await seedTurn(conv, ["assistant"], asked);
+      await insert(conv, [pending(asked), pending(fire)]);
+
+      const planned_ = await planned(conv);
+
+      expect(planned_.map((t) => [t.cursor, t.firstMessageId === answered])).toEqual([
+        [fire, false],
+        [asked, true],
+      ]);
+    });
+
+    it.each([
+      { batchSource: "user", planned: 0 },
+      { batchSource: "scheduled", planned: 0 },
+      { batchSource: "pipeline", planned: 1 },
+    ] as const)(
+      "starts $planned turns at a failed $batchSource turn's user row",
+      async ({ batchSource, planned: starts }) => {
+        const conv = await seedConversation(tx);
+        const cursor = await seedTurn(conv, ["user"]);
+        const [userRow] = await db.select({ id: messages.id }).from(messages);
+        await db.insert(turns).values({
+          executionKey: `turn-${randomUUID()}`,
+          conversationId: conv.conversationId,
+          status: "failed",
+          failureKind: "internal",
+          batchSource,
+          inboundIds: [cursor],
+          deferredIds: [],
+          settlementWake: "none",
+          probedCooldownEpoch: null,
+          userMessageId: expectDefined(userRow, "user row").id,
+          pauses: 0,
+        });
+        await insert(conv, [pending(cursor)]);
+
+        expect(await planned(conv)).toHaveLength(starts);
+      },
+    );
 
     it("lists extracted turns between pending ones in turn order, each with its status, and no held ones", async () => {
       const conv = await seedConversation(tx);

@@ -46,6 +46,7 @@
 import * as R from "remeda";
 import { z } from "zod";
 import type { ImageGenerationDefaults } from "../agent/store/schema.js";
+import { UpstreamError } from "../util/upstream-error.js";
 import { ImageGenerationFailedError } from "./image-failure.js";
 
 /**
@@ -163,6 +164,8 @@ export interface VeniceGenerateOptions {
   aspectRatio?: string;
   /** Reproducibility seed; honored only when the model declares it. */
   seed?: number;
+  /** Aborts the request. */
+  signal?: AbortSignal;
 }
 
 /** Result shape matching the AI SDK's `{ image }` so the tool handler can re-use the upload path. */
@@ -254,6 +257,7 @@ export class VeniceImageProvider {
         Accept: "application/json",
       },
       body: JSON.stringify(body),
+      ...(opts.signal !== undefined && { signal: opts.signal }),
     });
 
     // Read the content-policy signals first so they survive a future Venice
@@ -299,10 +303,13 @@ export class VeniceImageProvider {
         kind: "provider_error",
         provider: "venice",
         reason: `Venice image generation failed: HTTP ${resp.status}${detail ? ` — ${detail.slice(0, 500)}` : ""}`,
+        httpStatus: resp.status,
       });
     }
     if (!resp.ok) {
-      throw new Error(`Venice image generation failed: HTTP ${resp.status}`);
+      throw new UpstreamError(`Venice image generation failed: HTTP ${resp.status}`, {
+        httpStatus: resp.status,
+      });
     }
 
     const parsed = VeniceResponseSchema.safeParse(await resp.json());
@@ -384,10 +391,13 @@ export class VeniceImageProvider {
         kind: "provider_error",
         provider: "venice",
         reason: `Venice model listing failed: HTTP ${resp.status}`,
+        httpStatus: resp.status,
       });
     }
     if (!resp.ok) {
-      throw new Error(`Venice model listing failed: HTTP ${resp.status}`);
+      throw new UpstreamError(`Venice model listing failed: HTTP ${resp.status}`, {
+        httpStatus: resp.status,
+      });
     }
     const listing = VeniceModelListingSchema.parse(await resp.json());
     return new Map(

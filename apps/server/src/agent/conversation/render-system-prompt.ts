@@ -24,11 +24,11 @@ export interface RenderSystemPromptArgs {
   userId: string;
   /** The profile row the turn loaded; `undefined` when it is gone, which renders no rules. */
   profile: Profile | undefined;
-  /** Which core memory the turn sees (`freeze-core-memory-scope`). */
+  /** Which core memory the turn sees, as frozen in `turn_inputs`. */
   coreMemoryScope: CoreMemoryScope;
   /** The definitions `# Tools` lists: the frozen tool table's. */
   toolDefinitions: ReadonlyArray<ToolDefinition>;
-  /** The frozen tool table (`freeze-turn-inputs`), whose `tools` the epoch sends. */
+  /** The frozen tool table, whose `tools` the epoch sends. */
   toolTable: string;
 }
 

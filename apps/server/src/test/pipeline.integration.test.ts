@@ -2,29 +2,43 @@
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { DirectReply } from "@cogmo/contracts";
 import type { ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import { asc, sql as drizzleSql, eq } from "drizzle-orm";
-import { connect } from "inngest/connect";
-import { afterAll, beforeAll, beforeEach, describe, expect, inject, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { conversations, messages, voiceConfig } from "../agent/store/schema.js";
 import { db, transactor } from "../db/index.js";
 import { bootstrap } from "../index.js";
-import { directOutbound } from "../inngest/events.js";
 import { deriveMasterKey, parseMasterKey } from "../secrets/encryption.js";
 import { DrizzleSecretsStore } from "../secrets/store/index.js";
+import type { TemporalConnection } from "../temporal/client.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { createAttachmentStore } from "../transport/attachment-store.js";
+import { DirectHttpClient } from "../transport/direct/http-client.js";
 import { channelSessions, channels, inboundMessages } from "../transport/store/schema.js";
 import { OpenAIVoiceProvider } from "../voice/openai.js";
-import { expectDefined } from "./assertions.js";
+import type { WebServer } from "../web/server.js";
+import { expectDefined, expectOk } from "./assertions.js";
 import { pinOrgProfileToCassetteModel } from "./cassette-model.js";
+import {
+  addTestDirectClient,
+  FeedReader,
+  type ReplyFeed,
+  startDirectWebServer,
+  type TestDirectClient,
+} from "./direct-client.js";
 import { createFalFetch } from "./fal-mock.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileDefaultUserId, fileLlmockUrl } from "./integration-file.js";
 import { createOpenAIVoiceFetch } from "./openai-voice-mock.js";
 import { type OtelHarness, setupOtelHarness } from "./otel-harness.js";
-import { workerInngestBaseUrl } from "./worker-inngest.js";
 
-let inngestBaseUrl: string;
-let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: FileWorker | undefined;
+/** What the app emits through, which routes `inbound/arrived` to its Temporal router. */
+let publisher: EventPublisher;
+/** Closed in `afterAll`: `bootstrap()` keeps the Temporal connection its boot check opened. */
+let temporal: TemporalConnection | undefined;
 let otel: OtelHarness;
 /** The org profile `bootstrap()` resolves as the default, whose `*` tool set offers the image tool the cassettes call. */
 let profileId: string;
@@ -33,27 +47,20 @@ const VOICE_FIXTURE_DIR = "./test/fixtures/voice";
 const INBOUND_OGG_PATH = join(VOICE_FIXTURE_DIR, "inbound.ogg");
 const INBOUND_PHRASE = "Hello, this is the voice integration test.";
 
-interface CapturedOutbound {
-  platformAddress: string;
-  content: string;
-  images?: Array<{ data: string; mediaType: string }> | undefined;
-  voice?: { data: string; mediaType: string } | undefined;
-}
-// File-scoped capture buffer for `adapter/direct/outbound` events. A dedicated
-// Inngest function (registered alongside the app's functions) pushes each
-// event here, letting tests assert on delivery without polling the dev server.
-const capturedOutbound: CapturedOutbound[] = [];
+/** The Direct client whose addresses the tests seed, and its reply feed. */
+let client: TestDirectClient;
+let feed: ReplyFeed;
+/** The Direct routes, which the HTTP turn drives. */
+let web: WebServer | undefined;
+let webUrl: string;
 
 beforeAll(async () => {
-  inngestBaseUrl = workerInngestBaseUrl();
-
   // Set up the OTel harness BEFORE bootstrap so the global tracer/meter
   // providers exist by the time domain modules first call startSpan/record.
   // ProxyTracer caches its delegate on first use, so this ordering matters.
-  otel = setupOtelHarness();
+  otel = setupOtelHarness({ activeContext: true });
 
-  // Wire app in-process and register Inngest functions via connect mode (WebSocket).
-  // Connect mode self-registers with the Inngest dev server — no discovery needed.
+  // Wire app in-process.
   // providerOverride: tests use llmock fixtures, not a real LLM provider from DB.
   // In RECORD=1, llmock proxies to real Anthropic and forwards the
   // Authorization header as-is — pass the real key when recording.
@@ -84,37 +91,33 @@ beforeAll(async () => {
   await seedVoiceConfig();
   await transactor(db)(pinOrgProfileToCassetteModel);
 
-  const { inngest, functions, profile } = await bootstrap({
+  const app = await bootstrap({
     providerOverride: provider,
     falFetchOverride,
     voiceFetchOverride,
   });
+  const { profile, orchestration } = app;
   profileId = profile.id;
+  temporal = orchestration.temporal;
+  publisher = orchestration.publisher;
 
-  // Capture directOutbound events for test assertions — same pattern the
-  // app uses, just consumed by the test harness instead of a console client.
-  const captureOutbound = inngest.createFunction(
-    { id: "test-capture-outbound", triggers: [directOutbound] },
-    async ({ event }) => {
-      capturedOutbound.push(event.data);
-      return { captured: true };
-    },
-  );
+  temporalWorker = await startFileWorker(app);
 
-  connection = await connect({
-    apps: [{ client: inngest, functions: [...functions, captureOutbound] }],
-  });
+  client = await addTestDirectClient(app, "pipeline");
+  feed = new FeedReader(expectDefined(app.directTransport, "the Direct transport"), client);
+  const started = await startDirectWebServer(app);
+  web = started.web;
+  webUrl = started.url;
 });
 
 afterAll(async () => {
-  if (connection) await connection.close();
+  await web?.close(0);
+  await temporalWorker?.stop();
+  await temporal?.close();
   if (otel) await otel.shutdown();
 });
 
-// Reset the outbound capture buffer between tests so events from a previous
-// test can't leak into a later test's `waitForOutbound` search.
 beforeEach(async () => {
-  capturedOutbound.length = 0;
   await otel.reset();
 });
 
@@ -190,19 +193,6 @@ async function loadInboundOgg(): Promise<Buffer> {
   }
 }
 
-async function sendEvent(name: string, data: Record<string, unknown>) {
-  const eventKey = inject("inngestEventKey");
-  const res = await fetch(`${inngestBaseUrl}/e/${eventKey}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to send event: ${res.status} ${await res.text()}`);
-  }
-  return res.json();
-}
-
 /**
  * Wait until every name in `requiredNames` has been seen, merging the data
  * points collected across polls, then return them.
@@ -224,8 +214,8 @@ async function sendEvent(name: string, data: Record<string, unknown>) {
  * collects.
  *
  * The retry covers the gap between the assistant row committing inside
- * `persist-new-messages` and the step returning, where the iteration count is
- * recorded.
+ * `persistTurn` and the activity recording the iteration count after the
+ * commit.
  */
 type CollectedMetric = ResourceMetrics["scopeMetrics"][number]["metrics"][number];
 
@@ -269,6 +259,25 @@ async function collectMetricsWhen(otel: OtelHarness, requiredNames: ReadonlyArra
   );
 }
 
+/** The finished spans, once one named `name` is among them. A span is exported when it ends. */
+async function collectSpansWhen(otel: OtelHarness, name: string) {
+  return vi.waitFor(
+    () => {
+      const spans = otel.getSpans();
+      if (!spans.some((s) => s.name === name)) {
+        const found = [...new Set(spans.map((s) => s.name))].sort();
+        throw new Error(
+          `span not yet finished: ${name} — seen so far: ${
+            found.length > 0 ? found.join(", ") : "(nothing)"
+          }`,
+        );
+      }
+      return spans;
+    },
+    { timeout: 5_000, interval: 100 },
+  );
+}
+
 async function waitForAssistantMessage(conversationId: string) {
   return vi.waitFor(
     async () => {
@@ -284,79 +293,69 @@ async function waitForAssistantMessage(conversationId: string) {
   );
 }
 
-/**
- * Poll the captured directOutbound buffer for an event matching `predicate`.
- *
- * `conversationId` is used only to label the timeout error message — correlation
- * against the actual event is done by the caller via `predicate` (typically
- * matching on the `platformAddress` we set per-test to disambiguate runs).
- */
-async function waitForOutbound(
-  conversationId: string,
-  predicate: (e: CapturedOutbound) => boolean,
-  timeoutMs = 30_000,
-): Promise<CapturedOutbound> {
-  return vi.waitFor(
-    () => {
-      const match = capturedOutbound.find(predicate);
-      if (!match) throw new Error(`no directOutbound for ${conversationId} yet`);
-      return match;
-    },
-    { timeout: timeoutMs, interval: 500 },
-  );
+/** The feed entry at the client's `address` that `predicate` accepts. */
+async function waitForEntry<K extends DirectReply["kind"]>(
+  address: string,
+  kind: K,
+  predicate: (e: Extract<DirectReply, { kind: K }>) => boolean,
+  timeoutMs: number,
+): Promise<Extract<DirectReply, { kind: K }>> {
+  const isKind = (e: DirectReply): e is Extract<DirectReply, { kind: K }> => e.kind === kind;
+  const found = await feed.waitFor((e) => e.address === address && isKind(e) && predicate(e), {
+    timeoutMs,
+    from: 0,
+    label: `of kind ${kind} at ${address}`,
+  });
+  if (!isKind(found)) throw new Error(`feed entry ${found.position} is not a ${kind}`);
+  return found;
 }
 
 describe("message pipeline", () => {
-  it("processes inbound/arrived end-to-end", async () => {
-    const defaultUserId = fileDefaultUserId();
+  it("drives one turn over HTTP: accepted, answered, and read from the feed", async () => {
+    const api = new DirectHttpClient(webUrl, client.token, fetch);
+    const address = `http-test-${Date.now()}`;
 
-    const channelRows = await db
-      .select({ id: channels.id })
-      .from(channels)
-      .where(eq(channels.type, "direct"))
-      .limit(1);
-    expect(channelRows.length).toBeGreaterThanOrEqual(1);
+    const accepted = expectOk(
+      await api.accept(
+        {
+          address,
+          text: "Hello integration test",
+          sentAt: new Date(),
+          idempotencyKey: `http-${address}`,
+        },
+        AbortSignal.timeout(10_000),
+      ),
+    );
+    expect(accepted.replayed).toBe(false);
 
-    const channelId = channelRows[0]!.id;
+    // The reply arrives on the feed, read by long poll from the start.
+    let after = 0;
+    let entry: Extract<DirectReply, { kind: "reply" }> | undefined;
+    const deadline = Date.now() + 30_000;
+    while (entry === undefined && Date.now() < deadline) {
+      const page = expectOk(await api.replies(after, 5, AbortSignal.timeout(10_000)));
+      after = page.position;
+      entry = page.replies.find(
+        (e): e is Extract<DirectReply, { kind: "reply" }> =>
+          e.kind === "reply" && e.address === address,
+      );
+    }
+    const reply = expectDefined(entry, `a reply entry at ${address}`);
 
-    const [conv] = await db
-      .insert(conversations)
-      .values({ userId: defaultUserId, profileId, isPrivate: true })
-      .returning({ id: conversations.id });
-
-    const [session] = await db
-      .insert(channelSessions)
-      .values({
-        channelId,
-        platformAddress: `test-${Date.now()}`,
-        conversationId: conv!.id,
-        status: "active",
-        receive: "routed",
-      })
-      .returning({ id: channelSessions.id });
-
-    const [inbound] = await db
-      .insert(inboundMessages)
-      .values({
-        channelSessionId: session!.id,
-        conversationId: conv!.id,
-        content: "Hello integration test",
-        platformTs: new Date(),
-        source: "user",
-      })
-      .returning({ id: inboundMessages.id });
-
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
+    // The status route names the same message, which the transcript holds.
+    expect(
+      expectOk(await api.status(accepted.inboundMessageId, AbortSignal.timeout(10_000))),
+    ).toMatchObject({
+      state: "answered",
+      messageId: reply.messageId,
     });
-
-    const assistantMsg = await waitForAssistantMessage(conv!.id);
-    expect(assistantMsg.content).toBeDefined();
-
-    const allMsgs = await db.select().from(messages).where(eq(messages.conversationId, conv!.id));
-    const userMsg = allMsgs.find((r) => r.role === "user");
-    expect(userMsg).toBeDefined();
+    const allMsgs = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.conversationId, accepted.conversationId))
+      .orderBy(asc(messages.id));
+    expect(allMsgs.find((r) => r.id === reply.messageId)?.role).toBe("assistant");
+    expect(allMsgs.find((r) => r.role === "user")?.content).toBe("Hello integration test");
   });
 
   it("generates and delivers image end-to-end", async () => {
@@ -371,7 +370,7 @@ describe("message pipeline", () => {
       .limit(1);
     if (!channel) throw new Error("seed incomplete");
 
-    const platformAddress = `img-test-${Date.now()}`;
+    const address = `img-test-${Date.now()}`;
     const [conv] = await db
       .insert(conversations)
       .values({ userId: defaultUserId, profileId, isPrivate: true })
@@ -381,7 +380,7 @@ describe("message pipeline", () => {
       .insert(channelSessions)
       .values({
         channelId: channel.id,
-        platformAddress,
+        platformAddress: client.sessionAddress(address),
         conversationId: conv!.id,
         status: "active",
         receive: "routed",
@@ -399,28 +398,25 @@ describe("message pipeline", () => {
         content: "draw me a cat in a hat",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
-    });
+    await publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+    );
 
-    // Response delivered via Direct adapter's batch path — directOutbound
-    // event carries base64 image bytes alongside text.
+    // The reply's feed entry carries the generated image's bytes, read back
+    // from object storage, beside its text.
     // Record mode needs more time than replay — real fal call (~3s) + image
     // download (~1s) + two Anthropic round trips. Replay is ~2s total.
     const timeoutMs = process.env.RECORD === "1" ? 60_000 : 30_000;
-    const outbound = await waitForOutbound(
-      conv!.id,
-      (e) => e.platformAddress === platformAddress && !!e.images?.length,
-      timeoutMs,
-    );
+    const outbound = await waitForEntry(address, "reply", (e) => e.images.length > 0, timeoutMs);
 
-    expect(outbound.content).toBeTruthy();
+    expect(outbound.text).toBeTruthy();
+    expect(outbound.expired).toBe(false);
     expect(outbound.images).toHaveLength(1);
-    const img = outbound.images![0]!;
+    const img = expectDefined(outbound.images[0], "the image");
     expect(img.mediaType).toMatch(/^image\//);
     const bytes = Buffer.from(img.data, "base64");
     expect(bytes.length).toBeGreaterThan(0);
@@ -436,7 +432,7 @@ describe("message pipeline", () => {
       .limit(1);
     if (!channel) throw new Error("seed incomplete");
 
-    const platformAddress = `voice-test-${Date.now()}`;
+    const address = `voice-test-${Date.now()}`;
     const [conv] = await db
       .insert(conversations)
       .values({
@@ -444,8 +440,8 @@ describe("message pipeline", () => {
         profileId,
         isPrivate: true,
         // Force voice on regardless of inbound modality detection — the
-        // integration test asserts the full TTS path lands a voice payload
-        // on directOutbound.
+        // integration test asserts the full TTS path lands a voice entry on
+        // the feed.
         voiceMode: "always",
       })
       .returning({ id: conversations.id });
@@ -454,16 +450,15 @@ describe("message pipeline", () => {
       .insert(channelSessions)
       .values({
         channelId: channel.id,
-        platformAddress,
+        platformAddress: client.sessionAddress(address),
         conversationId: conv!.id,
         status: "active",
         receive: "routed",
       })
       .returning({ id: channelSessions.id });
 
-    // Inbound OGG bytes — fed into AttachmentStore so the orchestrator's
-    // transcribe-voice step downloads + STT's them via the intercepted
-    // OpenAI client.
+    // Inbound OGG bytes — fed into AttachmentStore so the turn's
+    // `prepareTurn` downloads + STT's them via the intercepted OpenAI client.
     const inboundOgg = await loadInboundOgg();
     const { S3Client } = await import("@aws-sdk/client-s3");
     const s3 = new S3Client({
@@ -487,24 +482,20 @@ describe("message pipeline", () => {
         content: [{ type: "voice", path, mediaType: "audio/ogg" }],
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
-    });
-
-    const timeoutMs = process.env.RECORD === "1" ? 60_000 : 30_000;
-    const outbound = await waitForOutbound(
-      conv!.id,
-      (e) => e.platformAddress === platformAddress && !!e.voice,
-      timeoutMs,
+    await publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
     );
 
-    expect(outbound.voice).toBeDefined();
-    expect(outbound.voice!.mediaType).toBe("audio/ogg");
-    const audioBytes = Buffer.from(outbound.voice!.data, "base64");
+    const timeoutMs = process.env.RECORD === "1" ? 60_000 : 30_000;
+    const outbound = await waitForEntry(address, "voice", (e) => e.voice !== null, timeoutMs);
+
+    const voice = expectDefined(outbound.voice, "the clip");
+    expect(voice.mediaType).toBe("audio/ogg");
+    const audioBytes = Buffer.from(voice.data, "base64");
     expect(audioBytes.length).toBeGreaterThan(0);
     // OGG container magic bytes — confirms the interceptor returned the
     // recorded audio fixture rather than e.g. a non-empty error body.
@@ -543,7 +534,7 @@ describe("message pipeline", () => {
       .insert(channelSessions)
       .values({
         channelId: channel.id,
-        platformAddress: `otel-test-${Date.now()}`,
+        platformAddress: client.sessionAddress(`otel-test-${Date.now()}`),
         conversationId: conv!.id,
         status: "active",
         receive: "routed",
@@ -558,13 +549,13 @@ describe("message pipeline", () => {
         content: "Hello integration test",
         platformTs: new Date(),
         source: "user",
+        batchStatus: "pending",
       })
       .returning({ id: inboundMessages.id });
 
-    await sendEvent("inbound/arrived", {
-      conversationId: conv!.id,
-      inboundMessageId: inbound!.id,
-    });
+    await publisher.send(
+      buildInboundArrivedEvent({ conversationId: conv!.id, inboundMessageId: inbound!.id }),
+    );
 
     await waitForAssistantMessage(conv!.id);
 
@@ -573,11 +564,7 @@ describe("message pipeline", () => {
       "cogmo.llm.tokens",
     ]);
 
-    const spans = otel.getSpans();
-    // `inngest.execution` is opened by Inngest's engine unconditionally via
-    // the global tracer; it's the per-function-run span our domain spans
-    // parent under. Verifying it appears confirms the engine integration.
-    expect(spans.some((s) => s.name === "inngest.execution")).toBe(true);
+    const spans = await collectSpansWhen(otel, "chat");
     const chatSpans = spans.filter((s) => s.name === "chat");
     expect(chatSpans.length).toBeGreaterThanOrEqual(1);
     const first = chatSpans[0]!;
@@ -586,6 +573,20 @@ describe("message pipeline", () => {
     expect(typeof first.attributes["gen_ai.request.model"]).toBe("string");
     expect(typeof first.attributes["gen_ai.usage.input_tokens"]).toBe("number");
     expect(typeof first.attributes["gen_ai.usage.output_tokens"]).toBe("number");
+
+    // The turn's model call runs in its iteration activity's span, which holds ids only.
+    const iterations = await collectSpansWhen(otel, "RunActivity:llmIteration");
+    const iteration = expectDefined(
+      iterations.find((s) => s.spanContext().spanId === first.parentSpanContext?.spanId),
+      "the chat span's parent",
+    );
+    expect(iteration.name).toBe("RunActivity:llmIteration");
+    expect(iteration.events).toEqual([]);
+    expect(Object.keys(iteration.attributes).sort()).toEqual([
+      "run_id",
+      "temporalActivityId",
+      "temporalWorkflowId",
+    ]);
 
     // Token counter receives input/output data points labeled by model+provider.
     // We assert on shape rather than magnitude — llmock fixture replay returns

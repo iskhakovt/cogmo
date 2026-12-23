@@ -1,16 +1,23 @@
+import { ok } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { mockFilesService } from "../../test/factories.js";
+import type { CtxHttp } from "../ctx-http.js";
 import { frontmatterSchemas } from "../deploy/schemas.js";
 import { hashLockfileContents } from "../deps.js";
+import type { ContainerEgress } from "../egress/container-egress.js";
+import { egressMask, mintEgressCredential } from "../egress/credential.js";
+import type { RunEgress } from "../egress/run-egress.js";
 import { parseManifest } from "../manifest.js";
 import { type TaskOutcome, withheldOutcome } from "../protocol.js";
 import type { SkillRunServices } from "../run-as.js";
-import { SkillSourceCache } from "../source-cache.js";
+import { SkillSourceCache, type SkillSourceCacheEntry } from "../source-cache.js";
+import type { SkillEgressStore } from "../store/egress.js";
 import type { SkillRow, SkillRunRow, SkillStore } from "../store/index.js";
+import type { SkillManifest } from "../types.js";
 import { executeRun } from "./execute-run.js";
 import { dispatchToRuntime, type RuntimeConfig, type RuntimeTask } from "./runtime.js";
 
@@ -50,6 +57,7 @@ function runtimeConfig(resolve: RuntimeConfig["resolveWasmPackages"]): RuntimeCo
     resolveWasmPackages: resolve,
     containerImage: "image",
     depsCacheVolumeName: undefined,
+    containerEgress: undefined,
   };
 }
 
@@ -68,8 +76,39 @@ function failingRuntime(outcome: TaskOutcome) {
 
 const SWEPT_ROW = mock<SkillRunRow>({ id: "run-1", errorKind: "host_lost" });
 
+/** `entry` with `manifest`'s fields over its own. */
+function networked(
+  entry: SkillSourceCacheEntry,
+  manifest: Partial<SkillManifest>,
+): SkillSourceCacheEntry {
+  return { ...entry, manifest: { ...entry.manifest, ...manifest } };
+}
+
+const CREDENTIAL = mintEgressCredential(new Uint8Array(32).fill(1), {
+  class: "run",
+  runId: "0190a5f0-0000-7000-8000-000000000001",
+});
+
+function egressStub(healthy: boolean) {
+  const session = {
+    http: { send: vi.fn<CtxHttp["send"]>() },
+    mask: egressMask(CREDENTIAL),
+    secretIssued: vi.fn(),
+    close: vi.fn(),
+  };
+  return {
+    session,
+    open: vi.fn<RunEgress["open"]>(() => session),
+    healthy: vi.fn(async () => healthy),
+    containers: mock<ContainerEgress>(),
+    registerSessions: mock<SkillEgressStore>(),
+    listenerId: async () => null,
+  };
+}
+
 describe("executeRun", () => {
   const store = mock<SkillStore>();
+  const secretsStore = mock<SecretsStore>();
   const resolve = vi.fn<RuntimeConfig["resolveWasmPackages"]>();
   const packages = { builtins: ["pydantic"], wheelDir: "/wheels/abc" };
 
@@ -82,20 +121,21 @@ describe("executeRun", () => {
     store.failBeforeDispatch.mockResolvedValue({ kind: "transitioned" });
   });
 
-  async function execute() {
+  async function execute(egress?: RunEgress, manifest: Partial<SkillManifest> = {}) {
     return executeRun(
       {
         store,
         runInTx: fakeRunInTx,
-        secretsStore: mock<SecretsStore>(),
+        secretsStore,
         userTimezone: "UTC",
         runtime: runtimeConfig(resolve),
         ctxHttp: undefined,
+        egress,
       },
       {
         run: { id: "run-1", key: "skill-tool:call-1", createdAt: new Date() },
         skill: mock<SkillRow>({ name: "echo", tier: "wasm" }),
-        cached: cachedEntry(),
+        cached: networked(cachedEntry(), manifest),
         inputs: {},
         runAs: {
           userId: "user-1",
@@ -235,5 +275,116 @@ describe("executeRun", () => {
     );
     await expect(execute()).rejects.toThrow(/reported skill_raised for a task it never sent/);
     expect(store.failBeforeDispatch).not.toHaveBeenCalled();
+  });
+
+  describe("with the egress proxy on", () => {
+    const NETWORK = { network: { allow: ["api.test"] } };
+    const RAISED: TaskOutcome = { ok: false, errorKind: "skill_raised", error: "boom" };
+
+    it("sends the run's requests through it, and closes them when the task ends", async () => {
+      const egress = egressStub(true);
+      egress.session.http.send.mockResolvedValue({
+        result: ok({ status: 200, headers: {}, body: "" }),
+        target: "https://api.test/",
+        recorded: true,
+      });
+      vi.mocked(dispatchToRuntime).mockImplementation(async (config, runtime, task) => {
+        await task.ctxHandler.handle({
+          method: "http.request",
+          args: { method: "GET", url: "https://api.test/" },
+        });
+        expect(egress.session.close).not.toHaveBeenCalled();
+        return sendingRuntime({ ok: true, output: 1 })(config, runtime, task);
+      });
+
+      await execute(egress, NETWORK);
+
+      expect(egress.open).toHaveBeenCalledExactlyOnceWith("run-1");
+      expect(egress.session.http.send).toHaveBeenCalledTimes(1);
+      expect(egress.session.close).toHaveBeenCalledTimes(1);
+      expect(egress.healthy).not.toHaveBeenCalled();
+    });
+
+    it("tells it which raw secrets the run was given", async () => {
+      const egress = egressStub(true);
+      secretsStore.getSecret.mockResolvedValue("raw-value");
+      vi.mocked(dispatchToRuntime).mockImplementation(async (config, runtime, task) => {
+        await task.ctxHandler.handle({ method: "secrets.get", args: { name: "api_key" } });
+        return sendingRuntime({ ok: true, output: 1 })(config, runtime, task);
+      });
+
+      await execute(egress, { ...NETWORK, secrets: [{ name: "api_key" }] });
+
+      expect(egress.session.secretIssued).toHaveBeenCalledExactlyOnceWith("raw-value");
+    });
+
+    it.each([
+      ["masks the egress credential in the audit of the run's calls", true, "[egress credential]"],
+      ["audits the run's calls as they are with the proxy off", false, CREDENTIAL],
+    ])("%s", async (_name, on, target) => {
+      vi.mocked(dispatchToRuntime).mockImplementation(async (config, runtime, task) => {
+        await task.ctxHandler.handle({ method: "files.read", args: { path: CREDENTIAL } });
+        return sendingRuntime({ ok: true, output: 1 })(config, runtime, task);
+      });
+
+      await execute(on ? egressStub(true) : undefined, {});
+
+      expect(store.recordContextCall).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ method: "files.read", target }),
+      );
+    });
+
+    it("closes them when the runtime throws", async () => {
+      const egress = egressStub(true);
+      vi.mocked(dispatchToRuntime).mockRejectedValue(new Error("bug"));
+
+      await expect(execute(egress, NETWORK)).rejects.toThrow("bug");
+      expect(egress.session.close).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["skill_raised", "skill_failed", "skill_retryable", "wall_clock_exceeded"] as const)(
+      "records egress_unavailable for a run that ended %s with the proxy down",
+      async (errorKind) => {
+        vi.mocked(dispatchToRuntime).mockImplementation(
+          sendingRuntime({ ok: false, errorKind, error: "boom" }),
+        );
+
+        const error = {
+          kind: "egress_unavailable",
+          message: "the egress proxy is not answering; the skill ended with: boom",
+        };
+        expect(await execute(egressStub(false), NETWORK)).toEqual({
+          kind: "executed",
+          outcome: { kind: "error", error },
+        });
+        expect(store.transitionToExecuted).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ outcome: { kind: "error", error } }),
+        );
+      },
+    );
+
+    it.each([
+      ["the proxy is up", true, NETWORK, RAISED],
+      ["the skill has no network", false, {}, RAISED],
+      [
+        "the error is not the skill's",
+        false,
+        NETWORK,
+        { ok: false, errorKind: "memory_exceeded", error: "boom" } as const,
+      ],
+    ])("keeps the error when %s", async (_name, healthy, manifest, outcome) => {
+      vi.mocked(dispatchToRuntime).mockImplementation(sendingRuntime(outcome));
+
+      const executed = await execute(egressStub(healthy), manifest);
+
+      assertKind(executed, "executed");
+      assertKind(executed.outcome, "error");
+      expect(executed.outcome.error).toMatchObject({
+        kind: outcome.ok ? "" : outcome.errorKind,
+        message: "boom",
+      });
+    });
   });
 });

@@ -4,10 +4,13 @@ import { match, P } from "ts-pattern";
 import { z } from "zod";
 import type { ImageModelWithProvider } from "../agent/store/index.js";
 import { type ImageProvider, openAiCompatibleOptionsKey } from "../llm/image-providers.js";
+import { providerErrorCode } from "../llm/provider-error-code.js";
 import { logger } from "../logger.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
+import { loggableError } from "../util/loggable-error.js";
 import { withRetry } from "../util/with-retry.js";
 import { type ProbeFailure, probeImage } from "./attachments/normalize-image.js";
+import { writeGeneratedObject } from "./generated-objects.js";
 import {
   detectImageFailure,
   type ImageFailure,
@@ -249,6 +252,7 @@ async function generateViaAiSdk(args: {
   aspectRatio?: string;
   seed?: number;
   negativePrompt?: string;
+  signal?: AbortSignal;
 }): Promise<Result<ImageGenerationResult, ImageFailure>> {
   // Returns both the bytes and providerMetadata so the moderation hook
   // upstream can read fal's per-image NSFW signal without re-routing
@@ -291,6 +295,7 @@ async function generateViaAiSdk(args: {
       }),
       ...(args.seed !== undefined && { seed: args.seed }),
       ...(providerOptions !== undefined && { providerOptions }),
+      ...(args.signal !== undefined && { abortSignal: args.signal }),
     });
     return ok({ image, providerMetadata });
   } catch (e) {
@@ -302,13 +307,20 @@ async function generateViaAiSdk(args: {
     // safety-system text) are tagged `kind: "moderation_blocked"`
     // so the LLM sees the same shape it would from venice or fal.
     if (APICallError.isInstance(e) && e.isRetryable === false) {
-      // The failure keeps only the message; the request URL, status and
-      // response body an operator needs live on the SDK error.
-      logger.warn({ err: e, provider: args.provider.kind }, "image provider rejected the request");
+      // The SDK error also holds the prompt and the provider's reply.
+      logger.warn(
+        {
+          err: loggableError(e),
+          providerCode: providerErrorCode(e),
+          provider: args.provider.kind,
+        },
+        "image provider rejected the request",
+      );
       return err({
         kind: looksLikeModerationBlock(e) ? "moderation_blocked" : "provider_error",
         provider: args.provider.kind,
         reason: e.message,
+        ...(e.statusCode !== undefined && { httpStatus: e.statusCode }),
       });
     }
     throw e;
@@ -334,8 +346,8 @@ function looksLikeModerationBlock(err: APICallError): boolean {
 
 /**
  * Single-format point for both failure paths (generation, post-generation
- * via `detectImageFailure`). Logs the structured failure for operator
- * filtering and rejects the call with its reason.
+ * via `detectImageFailure`). Logs the failure's kind and status for operator
+ * filtering and rejects the call with its reason, which can quote the provider.
  */
 function surfaceFailure(
   failure: ImageFailure,
@@ -349,7 +361,7 @@ function surfaceFailure(
       rowName: row.name,
       providerId: row.providerId,
       slug,
-      reason: failure.reason,
+      httpStatus: failure.httpStatus,
     },
     "image generation failed",
   );
@@ -434,10 +446,9 @@ export function createImageTools(deps: {
     defineTool({
       name: "generate_image",
       description: buildToolDescription(deps.models, anyImageInput, anyNegativePrompt),
-      // Durable: each call bills $0.02-$0.04 and uploads to AttachmentStore.
-      // On Inngest retry the cached JSON result (path + mediaType) replays,
-      // so we neither re-bill the provider nor produce duplicate uploads.
-      durable: true,
+      // Retry safe: a second generation re-bills and leaves a stray object, never a second effect the model sees.
+      retry: "safe",
+      requires: "any_turn",
       parallelSafe: true,
       // Each call is paid and multi-second; legitimate multi-attempt is rare.
       invocationBudget: 2,
@@ -467,7 +478,8 @@ export function createImageTools(deps: {
               "for models that don't accept one.",
           ),
       }),
-      handler: async (input) => {
+      handler: async (input, _service, ctx) => {
+        const signal = ctx?.signal;
         const row = modelBySlug.get(input.model);
         if (!row) return reject(`unknown model ${input.model}`);
         const provider = deps.providers.get(row.providerId);
@@ -526,8 +538,12 @@ export function createImageTools(deps: {
         let referenceImageBytes: Buffer | undefined;
         if (input.referenceImage) {
           try {
-            referenceImageBytes = await deps.attachments.download(input.referenceImage);
+            referenceImageBytes = await deps.attachments.download(
+              input.referenceImage,
+              signal !== undefined ? { signal } : {},
+            );
           } catch (e) {
+            if (signal?.aborted === true) throw e;
             const reason = e instanceof Error ? e.message : String(e);
             return reject(`couldn't load referenceImage "${input.referenceImage}": ${reason}`);
           }
@@ -569,6 +585,7 @@ export function createImageTools(deps: {
                       input.negativePrompt !== undefined && {
                         negativePrompt: input.negativePrompt,
                       }),
+                    ...(signal !== undefined && { signal }),
                   }),
                 )
                 .with({ kind: "venice" }, async (veniceProvider) => {
@@ -582,6 +599,7 @@ export function createImageTools(deps: {
                       input.negativePrompt !== undefined && {
                         negativePrompt: input.negativePrompt,
                       }),
+                    ...(signal !== undefined && { signal }),
                   });
                   // Venice doesn't expose a providerMetadata surface — its
                   // content-policy signals are response headers handled inside
@@ -611,6 +629,7 @@ export function createImageTools(deps: {
           {
             retries: 2,
             context: `image.generate.${row.name}`,
+            ...(signal !== undefined && { signal }),
           },
         );
 
@@ -629,7 +648,7 @@ export function createImageTools(deps: {
         }
 
         const buffer = Buffer.from(image.uint8Array);
-        const path = await deps.attachments.upload(buffer, image.mediaType, "generated");
+        const path = await writeGeneratedObject(deps.attachments, buffer, image.mediaType, ctx);
         return ok(JSON.stringify({ path, mediaType: image.mediaType, model: row.name }));
       },
     }),

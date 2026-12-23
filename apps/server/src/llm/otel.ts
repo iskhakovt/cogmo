@@ -1,4 +1,4 @@
-import { type Span, SpanStatusCode, trace } from "@opentelemetry/api";
+import { type Span, trace } from "@opentelemetry/api";
 import {
   ATTR_GEN_AI_OPERATION_NAME,
   ATTR_GEN_AI_PROVIDER_NAME,
@@ -13,6 +13,8 @@ import {
   GEN_AI_OPERATION_NAME_VALUE_CHAT,
 } from "@opentelemetry/semantic-conventions/incubating";
 import { llmTokens } from "../metrics.js";
+import { failSpan } from "../util/fail-span.js";
+import { providerErrorCode } from "./provider-error-code.js";
 import type { StopReason, Usage } from "./types.js";
 
 const tracer = trace.getTracer("cogmo.llm");
@@ -97,7 +99,9 @@ export function recordReasoningChars(span: Span, chars: number): void {
   if (chars > 0) span.setAttribute(ATTR_COGMO_REASONING_CHARS, chars);
 }
 
+/** Mark a chat span failed, with the provider's own error code when it is a documented one. */
 export function failChatSpan(span: Span, err: unknown): void {
-  span.recordException(err instanceof Error ? err : new Error(String(err)));
-  span.setStatus({ code: SpanStatusCode.ERROR, message: String(err) });
+  failSpan(span, err);
+  const code = providerErrorCode(err);
+  if (code !== undefined) span.setAttribute("cogmo.llm.error_code", code);
 }

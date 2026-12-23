@@ -1,29 +1,41 @@
 """Black-box tests of the supervisor protocol and task isolation.
 
-Each test runs the real `python -m cogmo_skills_runtime` as a subprocess
+Each test runs the real supervisor as a subprocess, under one uid,
 and speaks the host protocol over its stdin/stdout, the way the TS
 worker does. `TestTaskIsolation` pins what one task must not be able to
 do to the next task on the same supervisor: get a frame past the relay
 after its result, leave a process running — a detached, re-sessioned
 grandchild included — that reads the next task's input or forges its
 result, or open the supervisor's host channel through `/proc`.
-`TestSupervisorProtocol` pins the frames, failure reporting and
+`TestEgressBridge` pins what the supervisor and a task can do with the
+bridge. `TestSupervisorProtocol` pins the frames, failure reporting and
 teardown around that.
 """
 
+import fcntl
+import io
 import json
 import math
 import os
 import queue
+import secrets
+import signal
+import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from cogmo_skills_runtime import supervisor
+
+from .egress_upstream import Upstream, free_port
 
 pytestmark = pytest.mark.skipif(
     not hasattr(os, "pidfd_open"),
@@ -36,27 +48,43 @@ RUN = {"id": "run-1", "key": "key-1"}
 type ProtocolCheck = Callable[[str, object], None]
 
 
+# The suite runs under one uid, outside a skills session. So here the task
+# keeps the supervisor's uid, the wiped directories are the test's own, and the
+# IPC objects found are none, since those of the machine are not a task's to
+# lose. The container suites run the supervisor in a real session.
+_OUTSIDE_A_SESSION = """
+supervisor._isolation_gap = lambda: None
+supervisor._become_task_user = lambda: None
+supervisor._ipc_objects = lambda: []
+supervisor.WIPED_DIRS = ({writable!r},)
+"""
+
+
 class _Supervisor:
     """A supervisor subprocess plus a reader thread queueing its stdout frames.
 
-    `patch` is Python run against the imported `supervisor` module before
+    `writable` is the one directory it wipes. `patch` is Python run against the imported `supervisor` module before
     `main()`, to stub one of its internals.
     """
 
-    def __init__(self, *, cwd: Path, protocol: ProtocolCheck, patch: str | None = None) -> None:
+    def __init__(
+        self, *, cwd: Path, protocol: ProtocolCheck, patch: str | None = None, stderr: int | None = None
+    ) -> None:
         self._protocol = protocol
-        argv = ["-m", "cogmo_skills_runtime"]
-        if patch is not None:
-            argv = ["-c", f"from cogmo_skills_runtime import supervisor\n{patch}\nsupervisor.main()\n"]
+        self.writable = cwd / "writable"
+        self.writable.mkdir(exist_ok=True)
+        setup = _OUTSIDE_A_SESSION.format(writable=str(self.writable)) + (patch or "")
+        argv = ["-c", f"from cogmo_skills_runtime import supervisor\n{setup}\nsupervisor.main()\n"]
         # The host's flags, `SUPERVISOR_CMD` in
-        # `apps/server/src/skills/worker-sysbox/worker.ts`; `worker.test.ts`
-        # pins them and the sysbox tier runs them. `-I` ignores `PYTHONPATH`,
+        # `apps/server/src/skills/worker-container/worker.ts`; `worker.test.ts`
+        # pins them and the container suites run them. `-I` ignores `PYTHONPATH`,
         # so the package resolves as in the image: installed in the
         # interpreter's environment.
         self.proc = subprocess.Popen(
             [sys.executable, "-I", "-u", *argv],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=stderr,
             cwd=cwd,
         )
         self._frames: queue.Queue[dict[str, Any] | None] = queue.Queue()
@@ -74,6 +102,11 @@ class _Supervisor:
                 self._frames.put(frame)
         self._frames.put(None)
 
+    def channel_closes(self, timeout: float) -> bool:
+        """Whether every holder of its stdout is gone within `timeout`."""
+        self._reader.join(timeout)
+        return not self._reader.is_alive()
+
     def send(self, frame: Mapping[str, object], *, conforming: bool = True) -> None:
         """Send a host frame, checked against the protocol unless the test means it not to conform."""
         if conforming:
@@ -89,9 +122,16 @@ class _Supervisor:
         except queue.Empty:
             return None
 
-    def run_task(self, task_id: str, body: str, inputs: object, wall_clock_s: float = 5) -> dict[str, Any]:
+    def run_task(
+        self,
+        task_id: str,
+        body: str,
+        inputs: object,
+        wall_clock_s: float = 5,
+        env: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Send a task and return its `task_result`, answering no ctx calls."""
-        self.send_task(task_id, body, inputs, wall_clock_s)
+        self.send_task(task_id, body, inputs, wall_clock_s, env)
         while True:
             frame = self.next_frame(wall_clock_s + 5)
             assert frame is not None, f"no task_result for {task_id}"
@@ -105,7 +145,14 @@ class _Supervisor:
                 return frame
         return None
 
-    def send_task(self, task_id: str, body: str, inputs: object, wall_clock_s: float = 5) -> None:
+    def send_task(
+        self,
+        task_id: str,
+        body: str,
+        inputs: object,
+        wall_clock_s: float = 5,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self.send(
             {
                 "type": "task_invoke",
@@ -115,6 +162,7 @@ class _Supervisor:
                 "inputs": inputs,
                 "body": body,
                 "wallClockS": wall_clock_s,
+                **({} if env is None else {"env": env}),
             }
         )
 
@@ -282,7 +330,42 @@ async def run(inputs, ctx):
 """
 
 
+# Its own proxy as the skill, its module body and a child of it see it, and
+# every process whose environment or arguments hold it.
+_READS_ITS_PROXY = """
+import os, subprocess
+AT_IMPORT = os.environ.get("HTTPS_PROXY")
+
+def _holders(needle):
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        for name in ("environ", "cmdline"):
+            try:
+                with open(f"/proc/{pid}/{name}", "rb") as f:
+                    if needle.encode() in f.read():
+                        found.append(name)
+            except OSError:
+                pass
+    return found
+
+async def run(inputs, ctx):
+    child = subprocess.run(["printenv", "HTTPS_PROXY"], capture_output=True, text=True).stdout.strip()
+    return [AT_IMPORT, os.environ.get("HTTPS_PROXY"), child, _holders(inputs["needle"])]
+"""
+
+
 class TestTaskIsolation:
+    def test_a_tasks_env_is_its_own(self, sup: _Supervisor) -> None:
+        password = secrets.token_hex(16)
+        url = f"http://metadata:{password}@127.0.0.1:3128"
+        task = {"needle": password}
+        first = sup.run_task("first", _READS_ITS_PROXY, task, env={"HTTPS_PROXY": url})
+        assert first["output"] == [url, url, url, []]
+        assert sup.await_exit("first") is not None
+
+        second = sup.run_task("second", _READS_ITS_PROXY, task)
+        assert second["output"] == [None, None, "", []]
+
     def test_the_relay_forwards_nothing_after_the_task_result(self, sup: _Supervisor) -> None:
         sup.send_task("t-late", _FRAME_AFTER_RESULT, {})
         frames = sup.frames_until_exit()
@@ -373,9 +456,371 @@ def _descendant_pids(root: int) -> list[int]:
     return found
 
 
+def _await_descendants(root: int, count: int) -> list[int]:
+    """The processes below `root`, once there are `count`: an idle supervisor's
+    relay and task process, and its bridge if it has one."""
+    deadline = time.monotonic() + 5
+    while len(pids := _descendant_pids(root)) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(pids) == count, pids
+    return pids
+
+
+# Connects to the bridge and says who it is. With `leave`, a detached process
+# holds the connection after the task's result.
+_CONNECT = """
+import os, socket, time
+
+async def run(inputs, ctx):
+    connection = socket.create_connection(("127.0.0.1", inputs["port"]), timeout=5)
+    connection.sendall(b"hello")
+    reply = connection.recv(5).decode()
+    pid = None
+    if inputs["leave"]:
+        pid = os.fork()
+        if pid == 0:
+            os.setsid()
+            time.sleep(300)
+    return {"reply": reply, "left": pid}
+"""
+
+_SIGNAL = """
+import os
+
+async def run(inputs, ctx):
+    os.kill(inputs["pid"], inputs["signal"])
+"""
+
+
+class _Bridged:
+    """A supervisor whose session has an egress socket, with `upstream` behind it."""
+
+    def __init__(self, *, cwd: Path, protocol: ProtocolCheck, upstream: Upstream) -> None:
+        self.upstream = upstream
+        self.port = free_port()
+        patch = (
+            f"supervisor.egress_bridge.EGRESS_SOCKET = {upstream.path!r}\n"
+            f"supervisor.egress_bridge.EGRESS_BRIDGE_PORT = {self.port}"
+        )
+        self.sup = _Supervisor(cwd=cwd, protocol=protocol, patch=patch)
+
+    def ready(self) -> int:
+        """Wait for the handshake; the bridge's pid, the supervisor's first child."""
+        frame = self.sup.next_frame(10)
+        assert frame is not None and frame["type"] == "supervisor_ready"
+        with open(f"/proc/{self.sup.proc.pid}/task/{self.sup.proc.pid}/children") as f:
+            return int(f.read().split()[0])
+
+    def connect_from_a_task(self, task_id: str, *, leave: bool) -> tuple[socket.socket, dict[str, Any]]:
+        """Run a task that talks through the bridge; the proxy's end, still open, and its result."""
+        self.sup.send_task(task_id, _CONNECT, {"port": self.port, "leave": leave})
+        proxy = self.upstream.accept()
+        assert proxy.recv(5) == b"hello"
+        proxy.sendall(b"world")
+        result = self.sup.next_frame(5)
+        assert result is not None and result.get("ok") is True, result
+        assert result["output"]["reply"] == "world"
+        return proxy, result["output"]
+
+
+@pytest.fixture
+def bridged(tmp_path: Path, protocol: ProtocolCheck) -> Generator[_Bridged]:
+    with Upstream() as upstream:
+        b = _Bridged(cwd=tmp_path, protocol=protocol, upstream=upstream)
+        yield b
+        b.sup.close()
+
+
+class TestEgressBridge:
+    def test_the_sweep_spares_the_bridge_and_kills_everything_else(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        proxy, output = bridged.connect_from_a_task("t-1", leave=True)
+        proxy.close()
+        assert bridged.sup.await_exit("t-1") is not None
+        assert not _alive(output["left"])
+        assert _alive(bridge)
+        proxy, _ = bridged.connect_from_a_task("t-2", leave=False)
+        proxy.close()
+        assert bridged.sup.await_exit("t-2") is not None
+
+    def test_a_connection_a_task_left_ends_before_task_exited(self, bridged: _Bridged) -> None:
+        bridged.ready()
+        proxy, _ = bridged.connect_from_a_task("t-leave", leave=True)
+        with proxy:
+            assert bridged.sup.await_exit("t-leave") is not None
+            # The task's death alone reads as a half-close, which would still take a response.
+            with pytest.raises(BrokenPipeError):
+                proxy.sendall(b"late")
+
+    @pytest.mark.parametrize("sent", [signal.SIGKILL, signal.SIGSTOP], ids=["killed", "stopped"])
+    def test_a_task_that_disables_the_bridge_is_the_workers_last(self, bridged: _Bridged, sent: signal.Signals) -> None:
+        bridge = bridged.ready()
+        assert bridged.sup.run_task("t-signal", _SIGNAL, {"pid": bridge, "signal": int(sent)})["ok"] is True
+        assert bridged.sup.frames_until_exit() == []
+        assert bridged.sup.proc.wait(timeout=5) == 1
+        assert not _alive(bridge)
+
+    def test_a_bridge_that_died_between_tasks_ends_the_worker_after_the_next(self, bridged: _Bridged) -> None:
+        os.kill(bridged.ready(), signal.SIGKILL)
+        assert bridged.sup.run_task("t-next", _ECHO, {})["ok"] is True
+        assert bridged.sup.frames_until_exit() == []
+        assert bridged.sup.proc.wait(timeout=5) == 1
+
+    def test_the_bridge_holds_no_end_of_the_host_channel(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        os.kill(bridge, signal.SIGSTOP)
+        try:
+            others = [pid for pid in _await_descendants(bridged.sup.proc.pid, 3) if pid != bridge]
+            bridged.sup.proc.kill()
+            for pid in others:
+                os.kill(pid, signal.SIGKILL)
+            assert bridged.sup.channel_closes(5)
+        finally:
+            os.kill(bridge, signal.SIGCONT)
+        # Its supervisor gone, the bridge ends too.
+        deadline = time.monotonic() + 5
+        while _alive(bridge) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not _alive(bridge)
+
+    def test_ends_when_its_supervisor_is_killed_and_a_relay_lives_on(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        others = [pid for pid in _await_descendants(bridged.sup.proc.pid, 3) if pid != bridge]
+        bridged.sup.proc.kill()
+        try:
+            deadline = time.monotonic() + 5
+            while _alive(bridge) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not _alive(bridge)
+            assert all(_alive(pid) for pid in others)
+        finally:
+            for pid in others:
+                os.kill(pid, signal.SIGKILL)
+
+    def test_ends_with_its_supervisor(self, bridged: _Bridged) -> None:
+        bridge = bridged.ready()
+        bridged.sup.close()
+        assert bridged.sup.proc.returncode == 0
+        assert not _alive(bridge)
+
+    def test_a_bridge_that_cannot_listen_fails_the_handshake(
+        self, bridged: _Bridged, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck
+    ) -> None:
+        bridged.ready()
+        patch = (
+            f"supervisor.egress_bridge.EGRESS_SOCKET = {bridged.upstream.path!r}\n"
+            f"supervisor.egress_bridge.EGRESS_BRIDGE_PORT = {bridged.port}"
+        )
+        second = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            assert second.next_frame(10) is None
+            assert second.proc.wait(timeout=5) == 1
+            assert "Address already in use" in capfd.readouterr().err
+        finally:
+            second.close()
+
+    def test_no_bridge_without_the_socket(self, sup: _Supervisor) -> None:
+        assert sup.run_task("t-1", _ECHO, {})["ok"] is True
+        assert sup.await_exit("t-1") is not None
+        # The next task's relay and task process, and nothing else.
+        _await_descendants(sup.proc.pid, 2)
+
+
+# Leaves one of everything the wipe has to cope with, and says what it found first.
+_LITTER = """
+import os
+
+async def run(inputs, ctx):
+    root = inputs["writable"]
+    found = sorted(os.listdir(root))
+    os.makedirs(f"{root}/tree/closed")
+    open(f"{root}/tree/closed/file", "w").close()
+    os.chmod(f"{root}/tree/closed", 0)
+    os.chmod(f"{root}/tree", 0o500)
+    open(f"{root}/.hidden", "w").close()
+    os.symlink(inputs["outside"], f"{root}/link")
+    os.symlink("nowhere", f"{root}/dangling")
+    os.mkfifo(f"{root}/fifo")
+    return found
+"""
+
+
+class TestWipe:
+    def test_the_next_task_finds_nothing_and_links_are_not_followed(self, sup: _Supervisor, tmp_path: Path) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "kept").touch()
+        for task_id in ("t-1", "t-2"):
+            result = sup.run_task(task_id, _LITTER, {"writable": str(sup.writable), "outside": str(outside)})
+            assert result.get("output") == [], result
+            assert sup.await_exit(task_id) is not None
+            assert os.listdir(sup.writable) == []
+        assert os.listdir(outside) == ["kept"]
+
+    @pytest.mark.parametrize(
+        ("patch", "said"),
+        [
+            ("supervisor._empty_dir = lambda directory: 1 / 0", "the wipe failed"),
+            ("supervisor._empty_dir = lambda directory: None", "the wipe left 5 entries behind"),
+            (
+                "supervisor._empty_dir = lambda directory: supervisor.time.sleep(60)\nsupervisor.WIPE_DEADLINE_S = 0.1",
+                "the wipe failed",
+            ),
+        ],
+        ids=["fails", "leaves an entry", "is too slow"],
+    )
+    def test_a_wipe_that_does_not_empty_everything_ends_the_worker(
+        self, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck, patch: str, said: str
+    ) -> None:
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            assert sup.run_task("t-1", _LITTER, {"writable": str(sup.writable), "outside": "/"})["ok"] is True
+            assert sup.frames_until_exit() == []
+            assert sup.proc.wait(timeout=5) == 1
+            assert said in capfd.readouterr().err
+        finally:
+            sup.close()
+
+
+_TAMPER_WITH_STDERR = """
+import fcntl, os
+async def run(inputs, ctx):
+    found = [os.get_blocking(2), fcntl.fcntl(2, fcntl.F_GETPIPE_SZ) == inputs["size"]]
+    fcntl.flock(2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.set_blocking(2, False)
+    fcntl.fcntl(2, fcntl.F_SETPIPE_SZ, 4096)
+    return found
+"""
+
+
+class TestStderr:
+    def test_the_next_task_finds_the_pipe_as_it_was(self, tmp_path: Path, protocol: ProtocolCheck) -> None:
+        read, write = os.pipe()
+        size = fcntl.fcntl(write, fcntl.F_GETPIPE_SZ)
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, stderr=write)
+        try:
+            for task_id in ("t-1", "t-2"):
+                result = sup.run_task(task_id, _TAMPER_WITH_STDERR, {"size": size})
+                assert result.get("output") == [True, True], result
+                assert sup.await_exit(task_id) is not None
+        finally:
+            sup.close()
+            os.close(read)
+            os.close(write)
+
+    def test_a_pipe_that_cannot_be_restored_ends_the_worker(self, tmp_path: Path, protocol: ProtocolCheck) -> None:
+        read, write = os.pipe()
+        patch = "supervisor._restore_stderr_pipe = lambda size: False"
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch, stderr=write)
+        try:
+            assert sup.run_task("t-1", "async def run(inputs, ctx):\n    return 1", {})["ok"] is True
+            assert sup.frames_until_exit() == []
+            assert sup.proc.wait(timeout=5) == 1
+        finally:
+            sup.close()
+            os.close(read)
+            os.close(write)
+
+
+class TestTaskUser:
+    def test_a_task_process_that_cannot_drop_gets_no_task(
+        self, tmp_path: Path, capfd: pytest.CaptureFixture[str], protocol: ProtocolCheck
+    ) -> None:
+        patch = "def refuse():\n    raise PermissionError('no drop')\nsupervisor._become_task_user = refuse"
+        sup = _Supervisor(cwd=tmp_path, protocol=protocol, patch=patch)
+        try:
+            # No task is sent: the supervisor ends by itself, while a run could still go elsewhere.
+            assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 10}
+            assert sup.next_frame(10) is None
+            sup.proc.wait(timeout=5)
+            assert "no drop" in capfd.readouterr().err
+        finally:
+            sup.close()
+
+    def test_refuses_to_serve_outside_a_skills_session(self) -> None:
+        # What keeps the wipe off a machine's own /tmp, whoever starts it there.
+        run = subprocess.run(
+            [sys.executable, "-I", "-u", "-m", "cogmo_skills_runtime"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert run.returncode == 1
+        assert run.stdout == ""
+        assert "refusing to serve tasks in this session" in run.stderr
+
+    @pytest.mark.parametrize(
+        ("change", "gap"),
+        [
+            ({}, None),
+            ({"uid": 1000}, "it does not run as container root"),
+            ({"root_flags": 0}, "its root filesystem is writable"),
+            ({"unmounted": "/var/tmp"}, "/var/tmp is not a mount of its own"),
+            ({"owner": 1000}, "/tmp is not container root's with mode 1777"),
+            ({"mode": 0o777}, "/tmp is not container root's with mode 1777"),
+            ({"drops": False}, "it cannot run a process as uid 1000"),
+        ],
+    )
+    def test_serves_only_in_a_session_laid_out_for_the_wipe(
+        self, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], gap: str | None
+    ) -> None:
+        session: dict[str, Any] = {
+            "uid": 0,
+            "root_flags": os.ST_RDONLY,
+            "unmounted": None,
+            "owner": 0,
+            "mode": 0o1777,
+            "drops": True,
+        } | change
+        status = SimpleNamespace(st_uid=session["owner"], st_mode=stat.S_IFDIR | session["mode"])
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "geteuid", lambda: session["uid"])
+            patch.setattr(os, "statvfs", lambda _path: SimpleNamespace(f_flag=session["root_flags"]))
+            patch.setattr(os.path, "ismount", lambda path: path != session["unmounted"])
+            patch.setattr(os, "stat", lambda _path: status)
+            patch.setattr(supervisor, "_run_as_task_user", lambda _body, _deadline_s: session["drops"])
+            found = supervisor._isolation_gap()
+        assert found == gap
+
+    @pytest.mark.parametrize(
+        ("left", "refused"),
+        [
+            ({}, False),
+            ({"CapInh": "20"}, True),
+            ({"CapPrm": "20"}, True),
+            ({"CapEff": "20"}, True),
+            ({"CapAmb": "20"}, True),
+            ({"groups": [0]}, True),
+            ({"uids": (1000, 1000, 0)}, True),
+            ({"gids": (1000, 1000, 0)}, True),
+        ],
+    )
+    def test_a_drop_that_leaves_a_privilege_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, left: dict[str, Any], refused: bool
+    ) -> None:
+        caps = {name: left.get(name, "0") for name in ("CapInh", "CapPrm", "CapEff", "CapAmb")}
+        status = "".join(f"{name}:\t{value}\n" for name, value in caps.items())
+        monkeypatch.setenv("HOME", "/before")
+        with monkeypatch.context() as patch:
+            for call in ("setgroups", "setresgid", "setresuid"):
+                patch.setattr(os, call, lambda *_ids: None)
+            patch.setattr(os, "getgroups", lambda: left.get("groups", []))
+            patch.setattr(os, "getresuid", lambda: left.get("uids", (1000,) * 3))
+            patch.setattr(os, "getresgid", lambda: left.get("gids", (1000,) * 3))
+            patch.setattr(supervisor, "open", lambda _path: io.StringIO(status), raising=False)
+            if refused:
+                with pytest.raises(RuntimeError, match="left privileges behind"):
+                    supervisor._become_task_user()
+            else:
+                supervisor._become_task_user()
+        assert os.environ["HOME"] == ("/before" if refused else "/home/cogmo")
+
+
 class TestSupervisorProtocol:
     def test_announces_its_protocol_version_first(self, sup: _Supervisor) -> None:
-        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 7}
+        assert sup.next_frame(10) == {"type": "supervisor_ready", "protocolVersion": 10}
 
     @pytest.mark.parametrize(
         ("body", "wall_clock_s", "outcome"),
@@ -703,10 +1148,7 @@ class TestSupervisorProtocol:
         assert sup.await_exit("t-1") is not None
         # The supervisor forks the next task's relay and task process right
         # after `task_exited`; wait for both.
-        deadline = time.monotonic() + 5
-        while len(idle := _descendant_pids(sup.proc.pid)) < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert len(idle) == 2, idle
+        idle = _await_descendants(sup.proc.pid, 2)
         sup.close()
         assert sup.proc.returncode == 0
         assert [pid for pid in idle if _alive(pid)] == []

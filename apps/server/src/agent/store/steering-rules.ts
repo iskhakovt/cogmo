@@ -277,9 +277,10 @@ function inScope(profileId: string | null, channelType: string | null): SQL | un
 }
 
 /**
- * Keyed insert on `uq_steering_rules_instruction`: see `.agents/rules/inngest.md`.
- * Raw SQL because `onConflictDoUpdate` takes column targets only, and the
- * index's key is expressions.
+ * Keyed insert on `uq_steering_rules_instruction`: see
+ * `.agents/rules/store-pattern.md` → Keyed inserts. Raw SQL because
+ * `onConflictDoUpdate` takes column targets only, and the index's key is
+ * expressions.
  */
 async function upsertInstructionRule(
   tx: Transaction,
@@ -310,15 +311,8 @@ function retirement(reason: SteeringRuleRetireReason) {
   return { status: "retired" as const, retractedAt: sql`now()`, retiredReason: reason };
 }
 
-/**
- * `contradicted_in_conversation_id`, cleared by every write of the turn
- * marker, so a value a rolled-back build wrote never outlives the next write
- * and never meets the CHECK on a rule that left learning.
- */
-const LEGACY_MARKER_CLEARED = { contradictedInConversationId: null } as const;
-
 /** No contradiction record, for a retirement that isn't one. */
-const NO_CONTRADICTION_MARKER = { contradictedInTurnId: null, ...LEGACY_MARKER_CLEARED } as const;
+const NO_CONTRADICTION_MARKER = { contradictedInTurnId: null } as const;
 
 const RULE_MATCH_COLUMNS = {
   id: steeringRules.id,
@@ -615,7 +609,7 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
       eq(steeringRules.status, "learning"),
       inArray(steeringRules.source, LEARNED_RULE_SOURCES),
     );
-    const marker = { contradictedInTurnId: params.turnObservationId, ...LEGACY_MARKER_CLEARED };
+    const marker = { contradictedInTurnId: params.turnObservationId };
     const retired = await tx
       .update(steeringRules)
       .set({ ...retirement("contradicted"), ...marker })
@@ -704,7 +698,6 @@ export class DrizzleSteeringRuleStore implements SteeringRuleStore {
           observationCount: sql`${steeringRules.observationCount} + 1`,
           status: sql`CASE WHEN ${graduates} THEN 'live' ELSE ${steeringRules.status} END`,
           contradictedInTurnId: sql`CASE WHEN ${graduates} THEN NULL ELSE ${steeringRules.contradictedInTurnId} END`,
-          ...LEGACY_MARKER_CLEARED,
         })
         .where(
           and(

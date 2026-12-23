@@ -1,0 +1,1 @@
+An adapter's inbound and its `inbound/arrived` event are committed in one transaction, and the owed-event relay publishes the event afterwards. A message the user sent is acknowledged whatever the event publisher does, and a copy published twice or late is skipped by the idle timer's order check and turn admission.

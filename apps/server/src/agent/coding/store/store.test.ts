@@ -12,6 +12,7 @@ import {
   REFUSED_PRESUBMIT_VERDICT,
 } from "../../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../../test/pglite.js";
+import { insertSandboxInstance } from "../../../test/sandbox-instance.js";
 import { DrizzleAgentStore } from "../../store/index.js";
 import { PRESUBMIT_FIX_PASSES, type PresubmitVerdict } from "../types.js";
 import { type CodingBackend, type CodingTaskStatus, DrizzleCodingStore } from "./index.js";
@@ -68,6 +69,17 @@ async function seedRepo(name = "cogmo"): Promise<string> {
   return row.id;
 }
 
+/** The token the usage tests' run claims its task under. */
+const USAGE_TOKEN = "coding-task-execute:plan-approved-t@run-1";
+
+/** Claims a queued task at `planning` under {@link USAGE_TOKEN}, for the owned usage writes. */
+async function claimForUsage(taskId: string): Promise<void> {
+  const claim = await tx((trx) =>
+    store.transitionTaskStatus(trx, taskId, "queued", "planning", { claim: USAGE_TOKEN }),
+  );
+  expect(claim).toEqual({ kind: "transitioned" });
+}
+
 /** Create a real conversation (user → profile → conversation) for the FK. */
 async function seedConversation(): Promise<string> {
   const user = await tx((trx) => agentStore.createUser(trx));
@@ -103,8 +115,13 @@ function labels(extra: Partial<ContainerLabels> = {}): ContainerLabels {
   };
 }
 
+/** Stamps `runId` as the task's claimant, as a run's claim does. */
+async function claimAs(id: string, runId: string): Promise<void> {
+  await db.execute(sql`UPDATE coding_tasks SET claimed_by_run_id = ${runId} WHERE id = ${id}`);
+}
+
 async function seedContainer(): Promise<string> {
-  const inst = await tx((trx) => sandboxStore.insertInstance(trx, { host: "h", pid: 1 }));
+  const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const c = await tx((trx) =>
     sandboxStore.insertContainer(trx, {
       dockerId: `d-${Math.random().toString(36).slice(2)}`,
@@ -131,7 +148,6 @@ describe("DrizzleCodingStore", () => {
         goal: "g",
         triggerSource: "user" as const,
         backend: "claude" as const,
-        allowPrivilegedRunc: false,
       };
 
       const first = await tx((trx) =>
@@ -166,7 +182,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
           idempotencyKey: "k3",
         }),
       );
@@ -408,7 +423,6 @@ describe("DrizzleCodingStore", () => {
           goal: "refactor steering rules",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(row.status).toBe("queued");
@@ -423,39 +437,7 @@ describe("DrizzleCodingStore", () => {
       expect(row.prMetadata).toBeNull();
       expect(row.failureReason).toBeNull();
       expect(row.resourceUsage).toBeNull();
-      expect(row.allowPrivilegedRunc).toBe(false);
       expect(row.prMetadata).toBeNull();
-    });
-
-    it("getTasksByIds batch-loads existing rows and silently drops unknown ids", async () => {
-      const repoId = await seedRepo();
-      const t1 = await tx((trx) =>
-        store.insertTask(trx, {
-          repoId,
-          goal: "a",
-          triggerSource: "user",
-          backend: "claude",
-          allowPrivilegedRunc: false,
-        }),
-      );
-      const t2 = await tx((trx) =>
-        store.insertTask(trx, {
-          repoId,
-          goal: "b",
-          triggerSource: "user",
-          backend: "claude",
-          allowPrivilegedRunc: false,
-        }),
-      );
-      const rows = await tx((trx) =>
-        store.getTasksByIds(trx, [t1.id, "019d0000-0000-7000-8000-000000000abc", t2.id]),
-      );
-      expect(rows.map((r) => r.id).sort()).toEqual([t1.id, t2.id].sort());
-    });
-
-    it("getTasksByIds with empty input returns empty array (no SQL roundtrip)", async () => {
-      const rows = await tx((trx) => store.getTasksByIds(trx, []));
-      expect(rows).toEqual([]);
     });
 
     it("getTaskStatuses reports each known task's status, a row with unparseable JSONB included", async () => {
@@ -467,7 +449,6 @@ describe("DrizzleCodingStore", () => {
             goal: "g",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         );
       const queued = await insert();
@@ -502,7 +483,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -522,7 +502,7 @@ describe("DrizzleCodingStore", () => {
     });
 
     it("setTaskWorktreeAssignment is idempotent — second call replaces with the second value", async () => {
-      // Models the orchestrator-retry path: if `allocate-worktree` runs
+      // Models the orchestrator-retry path: if `allocateTaskWorktree` runs
       // twice (first attempt persisted assignment then crashed before
       // returning), the second run derives the same branch/path from the
       // same task id and writes again. Last write wins; the task ends up
@@ -534,7 +514,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -568,7 +547,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await expect(
@@ -590,7 +568,6 @@ describe("DrizzleCodingStore", () => {
             goal: "x",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         ),
       ).rejects.toThrow();
@@ -604,7 +581,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
 
@@ -625,7 +601,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) =>
@@ -636,7 +611,7 @@ describe("DrizzleCodingStore", () => {
       expect(blank?.failureDetail).toBeNull();
     });
 
-    it("setTaskSessionId / setTaskContainerId / setTaskPlan / setTaskPrMetadata persist their fields", async () => {
+    it("setTaskSessionId / setTaskContainerId / setTaskPlan / attachTaskPr persist their fields", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -644,7 +619,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "pushed");
@@ -654,7 +628,7 @@ describe("DrizzleCodingStore", () => {
       await tx((trx) => store.setTaskContainerId(trx, t.id, containerId));
       await tx((trx) => store.setTaskPlan(trx, t.id, "## Plan\n1. ..."));
       await tx((trx) =>
-        store.setTaskPrMetadata(trx, t.id, {
+        store.attachTaskPr(trx, t.id, {
           url: "https://github.com/user/repo/pull/42",
           number: 42,
           branchSha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
@@ -674,7 +648,7 @@ describe("DrizzleCodingStore", () => {
       });
     });
 
-    it("setTaskPrMetadata rejects malformed input via Zod", async () => {
+    it("attachTaskPr rejects malformed input via Zod", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -682,12 +656,11 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await expect(
         tx((trx) =>
-          store.setTaskPrMetadata(trx, t.id, {
+          store.attachTaskPr(trx, t.id, {
             url: "not-a-url",
             number: 1,
             branchSha: "tooshort",
@@ -705,12 +678,11 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           memory_bytes: { managed: 1024, user: 2048, project: 512 },
           tokens_input: 5000,
           tokens_output: 1200,
@@ -729,13 +701,31 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await expect(
         // @ts-expect-error: intentionally invalid input — verifies runtime Zod rejection
-        tx((trx) => store.setTaskResourceUsage(trx, t.id, { unknown_field: 1 })),
+        tx((trx) => store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, { unknown_field: 1 })),
       ).rejects.toThrow();
+    });
+
+    it("setTaskResourceUsage refuses a token that does not own the task", async () => {
+      const repoId = await seedRepo();
+      const t = await tx((trx) =>
+        store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+      );
+      await claimForUsage(t.id);
+
+      expect(
+        await tx((trx) =>
+          store.setTaskResourceUsage(trx, t.id, "another@run", { tokens_input: 1 }),
+        ),
+      ).toEqual({ kind: "left", via: "moved", status: "planning" });
+      await tx((trx) => store.cancelTaskIfActive(trx, t.id, "user_cancelled"));
+      expect(
+        await tx((trx) => store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, { tokens_input: 1 })),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+      expect((await tx((trx) => store.getTask(trx, t.id)))?.resourceUsage).toBeNull();
     });
 
     it("setTaskResourceUsage shallow-merges across calls (prior fields preserved)", async () => {
@@ -750,13 +740,12 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
-      // First write: sandbox lifecycle at create-container time.
+      await claimForUsage(t.id);
+      // First write: sandbox lifecycle when the container is created.
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T10:00:00.000Z",
@@ -766,7 +755,7 @@ describe("DrizzleCodingStore", () => {
       );
       // Second write: CLI usage from result events. Must not clobber sandbox.
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           tokens_input: 5000,
           tokens_output: 1200,
           cost_usd: 0.42,
@@ -775,7 +764,7 @@ describe("DrizzleCodingStore", () => {
       // Third write: deleted_at appended. Caller is expected to pass
       // the full nested object (top-level merge replaces `sandbox`).
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T10:00:00.000Z",
@@ -807,12 +796,11 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T12:00:00.000Z",
@@ -821,7 +809,9 @@ describe("DrizzleCodingStore", () => {
           tokens_input: 1000,
         }),
       );
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T12:03:14.000Z"));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T12:03:14.000Z"),
+      );
 
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox?.deleted_at).toBe("2026-05-11T12:03:14.000Z");
@@ -832,6 +822,30 @@ describe("DrizzleCodingStore", () => {
       expect(row?.resourceUsage?.tokens_input).toBe(1000);
     });
 
+    it("setTaskSandboxDeletedAt stamps nothing for a run that is not the claimant", async () => {
+      const repoId = await seedRepo();
+      const t = await tx((trx) =>
+        store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+      );
+      await claimForUsage(t.id);
+      await tx((trx) =>
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
+          sandbox: {
+            backend: "fake",
+            created_at: "2026-05-11T12:00:00.000Z",
+            provisioned: { cpu: 1, memory_bytes: 1 },
+          },
+        }),
+      );
+
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, "another-run", "2026-05-11T12:03:14.000Z"),
+      );
+
+      const row = await tx((trx) => store.getTask(trx, t.id));
+      expect(row?.resourceUsage?.sandbox?.deleted_at).toBeUndefined();
+    });
+
     it("setTaskSandboxDeletedAt is a no-op when sandbox block is absent", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
@@ -840,13 +854,14 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       // No sandbox block was ever written — resume-path task or legacy row.
-      await tx((trx) => store.setTaskResourceUsage(trx, t.id, { tokens_input: 500 }));
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T13:00:00.000Z"));
+      await tx((trx) => store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, { tokens_input: 500 }));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T13:00:00.000Z"),
+      );
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox).toBeUndefined();
       expect(row?.resourceUsage?.tokens_input).toBe(500);
@@ -860,12 +875,11 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, t.id, {
+        store.setTaskResourceUsage(trx, t.id, USAGE_TOKEN, {
           sandbox: {
             backend: "daytona",
             created_at: "2026-05-11T14:00:00.000Z",
@@ -876,7 +890,9 @@ describe("DrizzleCodingStore", () => {
       );
       // Second call attempts to overwrite — WHERE clause gates on
       // deleted_at IS NULL, so this is a no-op.
-      await tx((trx) => store.setTaskSandboxDeletedAt(trx, t.id, "2026-05-11T14:30:00.000Z"));
+      await tx((trx) =>
+        store.setTaskSandboxDeletedAt(trx, t.id, USAGE_TOKEN, "2026-05-11T14:30:00.000Z"),
+      );
       const row = await tx((trx) => store.getTask(trx, t.id));
       expect(row?.resourceUsage?.sandbox?.deleted_at).toBe("2026-05-11T14:05:00.000Z");
     });
@@ -889,7 +905,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -914,7 +929,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "pushed");
@@ -924,7 +938,7 @@ describe("DrizzleCodingStore", () => {
       await expect(tx((trx) => store.getTask(trx, t.id))).rejects.toThrow();
     });
 
-    it("records a pre-submit verdict on a verifying task only, and refuses a malformed one", async () => {
+    it("records a pre-submit verdict on a verifying task its run claims only, and refuses a malformed one", async () => {
       const repoId = await seedRepo();
       const t = await tx((trx) =>
         store.insertTask(trx, {
@@ -932,7 +946,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       const { riskTier: _, ...key } = PASSED_PRESUBMIT_VERDICT;
@@ -950,9 +963,35 @@ describe("DrizzleCodingStore", () => {
 
       await parkCodingTaskAt(tx, store, t.id, "verifying");
       expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, refused))).toEqual({
+        kind: "left",
+        status: "verifying",
+      });
+      await claimAs(t.id, refused.runId);
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, refused))).toEqual({
         kind: "recorded",
       });
       expect((await tx((trx) => store.getTask(trx, t.id)))?.presubmitVerdict).toEqual(refused);
+      const overlapping = {
+        ...PASSED_PRESUBMIT_VERDICT,
+        runId: refused.runId,
+        fixPass: refused.fixPass,
+      };
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, overlapping))).toEqual({
+        kind: "kept",
+        verdict: refused,
+      });
+      expect((await tx((trx) => store.getTask(trx, t.id)))?.presubmitVerdict).toEqual(refused);
+      const nextPass = {
+        ...PASSED_PRESUBMIT_VERDICT,
+        runId: refused.runId,
+        fixPass: refused.fixPass + 1,
+      };
+      expect(await tx((trx) => store.setTaskPresubmitVerdict(trx, t.id, nextPass))).toEqual({
+        kind: "recorded",
+      });
+      await db.execute(
+        sql`UPDATE coding_tasks SET presubmit_verdict = ${JSON.stringify(refused)}::jsonb WHERE id = ${t.id}`,
+      );
 
       const shaless = { ...PASSED_PRESUBMIT_VERDICT, sha: null };
       await expect(
@@ -975,7 +1014,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "verifying");
@@ -993,7 +1031,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, t.id, "planning");
@@ -1012,7 +1049,6 @@ describe("DrizzleCodingStore", () => {
             goal: "g",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         );
         if (status !== "queued") await parkCodingTaskAt(tx, store, t.id, status);
@@ -1038,7 +1074,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(await tx((trx) => store.countActiveTasksForRepo(trx, a))).toBe(1);
@@ -1060,7 +1095,6 @@ describe("DrizzleCodingStore", () => {
           triggerSource: "evolution",
           triggerRef: "evo-proposal-123",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(t.triggerSource).toBe("evolution");
@@ -1075,7 +1109,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(noConv.conversationId).toBeNull();
@@ -1088,7 +1121,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       expect(withConv.conversationId).toBe(convId);
@@ -1105,7 +1137,6 @@ describe("DrizzleCodingStore", () => {
           goal: "first",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       // Separate the two inserts in wall-clock time. This asserts a
@@ -1122,7 +1153,6 @@ describe("DrizzleCodingStore", () => {
           goal: "second",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) =>
@@ -1132,7 +1162,6 @@ describe("DrizzleCodingStore", () => {
           goal: "other",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
 
@@ -1158,7 +1187,6 @@ describe("DrizzleCodingStore", () => {
               goal,
               triggerSource: "user",
               backend: "claude",
-              allowPrivilegedRunc: false,
             }),
           );
         const first = await insert(cogmo, "first");
@@ -1207,7 +1235,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1231,7 +1258,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1256,7 +1282,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "planning");
@@ -1281,7 +1306,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1303,7 +1327,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await parkCodingTaskAt(tx, store, task.id, "awaiting_approval");
@@ -1324,7 +1347,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       // Task is in `queued` — try to transition awaiting_approval → executing.
@@ -1363,7 +1385,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) => store.transitionTaskStatus(trx, task.id, "queued", "planning"));
@@ -1390,7 +1411,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       // Simulate the in-worker catch path winning the race.
@@ -1432,7 +1452,6 @@ describe("DrizzleCodingStore", () => {
             goal: "g",
             triggerSource: "user",
             backend: "claude",
-            allowPrivilegedRunc: false,
           }),
         );
         await parkCodingTaskAt(tx, store, task.id, terminal);
@@ -1442,80 +1461,6 @@ describe("DrizzleCodingStore", () => {
         expect(result.kind).toBe("already_terminal");
       },
     );
-
-    // The pre-submit's failure exit: `verifying → failed` and no other edge,
-    // so a task past `transition-pushed` or under a Cancel keeps its row.
-    it("failTaskFromStatus: fails a task at `from` with the reason and detail", async () => {
-      const repoId = await seedRepo();
-      const task = await tx((trx) =>
-        store.insertTask(trx, {
-          repoId,
-          goal: "g",
-          triggerSource: "user",
-          backend: "claude",
-          allowPrivilegedRunc: false,
-        }),
-      );
-      await parkCodingTaskAt(tx, store, task.id, "verifying");
-
-      const result = await tx((trx) =>
-        store.failTaskFromStatus(trx, task.id, "verifying", {
-          reason: "presubmit_refused",
-          detail: "ruff: E501",
-        }),
-      );
-
-      expect(result).toEqual({ kind: "failed" });
-      expect(await tx((trx) => store.getTask(trx, task.id))).toMatchObject({
-        status: "failed",
-        failureReason: "presubmit_refused",
-        failureDetail: "ruff: E501",
-      });
-    });
-
-    it.each<{ at: CodingTaskStatus; failureReason: string | null }>([
-      { at: "pushed", failureReason: null },
-      { at: "pr_open", failureReason: null },
-      { at: "pending_verify", failureReason: null },
-      { at: "failed", failureReason: "unexpected_error" },
-      { at: "cancelled", failureReason: "user_cancelled" },
-    ])(
-      "failTaskFromStatus: leaves a task at $at as it is, reading back its status and reason",
-      async ({ at, failureReason }) => {
-        const repoId = await seedRepo(`fail-from-${at}`);
-        const task = await tx((trx) =>
-          store.insertTask(trx, {
-            repoId,
-            goal: "g",
-            triggerSource: "user",
-            backend: "claude",
-            allowPrivilegedRunc: false,
-          }),
-        );
-        await parkCodingTaskAt(tx, store, task.id, at);
-        const before = await tx((trx) => store.getTask(trx, task.id));
-
-        const result = await tx((trx) =>
-          store.failTaskFromStatus(trx, task.id, "verifying", {
-            reason: "presubmit_stale_base",
-            detail: "main moved",
-          }),
-        );
-
-        expect(result).toEqual({ kind: "stale", status: at, failureReason });
-        expect(await tx((trx) => store.getTask(trx, task.id))).toEqual(before);
-      },
-    );
-
-    it("failTaskFromStatus: not_found for unknown id", async () => {
-      const result = await tx((trx) =>
-        store.failTaskFromStatus(trx, "019d0000-0000-7000-8000-000000000099", "verifying", {
-          reason: "presubmit_refused",
-          detail: "x",
-        }),
-      );
-      expect(result).toEqual({ kind: "not_found" });
-    });
 
     it("failTaskIfNonTerminal: not_found for unknown id", async () => {
       const result = await tx((trx) =>
@@ -1535,7 +1480,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       await tx((trx) =>
@@ -1592,7 +1536,6 @@ describe("DrizzleCodingStore", () => {
           goal: "x",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       return task.id;
@@ -1618,7 +1561,6 @@ describe("DrizzleCodingStore", () => {
           goal: "x",
           triggerSource: "evolution",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       const mode = await tx((trx) => store.getCodingAutoapproveModeForTask(trx, task.id));
@@ -1633,6 +1575,14 @@ describe("DrizzleCodingStore", () => {
     });
   });
   describe("per-state CHECKs", () => {
+    /** PR metadata written past the store's guard, so a CHECK alone decides. */
+    function writePrMetadata(id: string) {
+      const metadata = JSON.stringify(PARKED_PR_METADATA);
+      return db.execute(
+        sql`UPDATE coding_tasks SET pr_metadata = ${metadata}::jsonb WHERE id = ${id}`,
+      );
+    }
+
     /** The CHECK a rejected write names; the rejection itself when it is not a CHECK violation. */
     async function violatedCheck(promise: Promise<unknown>): Promise<string | undefined> {
       try {
@@ -1653,7 +1603,6 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
       return row.id;
@@ -1725,26 +1674,82 @@ describe("DrizzleCodingStore", () => {
     it("refuses pr_open without PR metadata, and PR metadata before the push", async () => {
       const id = await seedTask();
       await parkCodingTaskAt(tx, store, id, "planning");
-      expect(
-        await violatedCheck(tx((trx) => store.setTaskPrMetadata(trx, id, PARKED_PR_METADATA))),
-      ).toBe("chk_coding_tasks_pr_metadata_after_push");
+      expect(await violatedCheck(writePrMetadata(id))).toBe(
+        "chk_coding_tasks_pr_metadata_after_push",
+      );
       await parkCodingTaskAt(tx, store, id, "pushed");
       expect(
         await violatedCheck(tx((trx) => store.transitionTaskStatus(trx, id, "pushed", "pr_open"))),
       ).toBe("chk_coding_tasks_pr_metadata_after_push");
     });
 
-    it("failQueuedTask writes the reason and detail on a queued task only", async () => {
+    it("holds verify output only from verifying on", async () => {
       const id = await seedTask();
-      const failure = { reason: "start_emit_failed" as const, detail: "fetch failed" };
-      expect(await tx((trx) => store.failQueuedTask(trx, id, failure))).toBe(true);
-      const row = await tx((trx) => store.getTask(trx, id));
-      expect([row?.status, row?.failureReason, row?.failureDetail]).toEqual([
-        "failed",
-        "start_emit_failed",
-        "fetch failed",
-      ]);
-      expect(await tx((trx) => store.failQueuedTask(trx, id, failure))).toBe(false);
+      const setOutput = () =>
+        db.execute(sql`UPDATE coding_tasks SET verify_output = 'PASS' WHERE id = ${id}`);
+      await parkCodingTaskAt(tx, store, id, "pending_verify");
+      expect(await violatedCheck(setOutput())).toBe("chk_coding_tasks_verify_output_with_verify");
+      await parkCodingTaskAt(tx, store, id, "verifying");
+      await setOutput();
+      await parkCodingTaskAt(tx, store, id, "pr_open");
+      expect((await tx((trx) => store.getTask(trx, id)))?.verifyOutput).toBe("PASS");
+    });
+
+    it("setOwnedTaskFields writes verify output under the run's token only", async () => {
+      const id = await seedTask();
+      await parkCodingTaskAt(tx, store, id, "verifying");
+      await claimAs(id, "verify-run-1");
+      expect(
+        await tx((trx) => store.setOwnedTaskFields(trx, id, "verify-run-2", { verifyOutput: "x" })),
+      ).toEqual({ kind: "left", via: "moved", status: "verifying" });
+      expect(
+        await tx((trx) =>
+          store.setOwnedTaskFields(trx, id, "verify-run-1", { verifyOutput: "ok" }),
+        ),
+      ).toEqual({ kind: "written" });
+      expect((await tx((trx) => store.getTask(trx, id)))?.verifyOutput).toBe("ok");
+    });
+
+    describe("attachTaskPr", () => {
+      const other = {
+        ...PARKED_PR_METADATA,
+        number: 2,
+        url: "https://github.com/user/cogmo/pull/2",
+      };
+      const attach = (id: string, metadata = PARKED_PR_METADATA) =>
+        tx((trx) => store.attachTaskPr(trx, id, metadata));
+      const held = async (id: string) =>
+        (await tx((trx) => store.getTask(trx, id)))?.prMetadata ?? null;
+
+      it.each<CodingTaskStatus>(["pushed", "failed", "cancelled"])(
+        "attaches a PR to a %s task holding none, then reads the same PR as already",
+        async (status) => {
+          const id = await seedTask();
+          await parkCodingTaskAt(tx, store, id, "pushed");
+          if (status !== "pushed") await parkCodingTaskAt(tx, store, id, status);
+          expect(await attach(id)).toEqual({ kind: "attached" });
+          expect(await attach(id)).toEqual({ kind: "already" });
+          expect(await held(id)).toEqual(PARKED_PR_METADATA);
+        },
+      );
+
+      it("never overwrites another PR", async () => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "pr_open");
+        expect(await attach(id, other)).toEqual({ kind: "conflict", heldNumber: 1 });
+        expect(await held(id)).toEqual(PARKED_PR_METADATA);
+      });
+
+      it("refuses a task before the push, and a missing one", async () => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "verifying");
+        expect(await attach(id)).toEqual({ kind: "not_attachable", status: "verifying" });
+        expect(await held(id)).toBeNull();
+        expect(await attach("019d0000-0000-7000-8000-000000000099")).toEqual({
+          kind: "not_attachable",
+          status: null,
+        });
+      });
     });
 
     describe("the pre-submit's fix passes", () => {
@@ -1779,10 +1784,13 @@ describe("DrizzleCodingStore", () => {
       it("refuses pending_fix without a refused verdict or a granted pass", async () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
         const toPendingFix = sql`UPDATE coding_tasks SET status = 'pending_fix', presubmit_fix_passes = 1 WHERE id = ${id}`;
         expect(await violatedCheck(db.execute(toPendingFix))).toBe("chk_coding_tasks_fix_owed");
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, PASSED_PRESUBMIT_VERDICT));
         expect(await violatedCheck(db.execute(toPendingFix))).toBe("chk_coding_tasks_fix_owed");
+        // The first verdict for a run and pass stands; clear it to store the refusal.
+        await db.execute(sql`UPDATE coding_tasks SET presubmit_verdict = NULL WHERE id = ${id}`);
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
         expect(
           await violatedCheck(
@@ -1806,25 +1814,32 @@ describe("DrizzleCodingStore", () => {
             db.execute(sql`UPDATE coding_tasks SET plan_approved_at = NULL WHERE id = ${id}`),
           ),
         ).toBe("chk_coding_tasks_approval_after_gate");
-        expect(
-          await violatedCheck(tx((trx) => store.setTaskPrMetadata(trx, id, PARKED_PR_METADATA))),
-        ).toBe("chk_coding_tasks_pr_metadata_after_push");
+        expect(await violatedCheck(writePrMetadata(id))).toBe(
+          "chk_coding_tasks_pr_metadata_after_push",
+        );
       });
 
-      it("transitionTaskPendingFix grants the next pass on the run's own refusal at its pass", async () => {
+      it("transitionTaskPendingFix grants the next pass on the run's own refusal at its pass, clearing the verify output", async () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
+        await tx((trx) => store.setOwnedTaskFields(trx, id, KEY.runId, { verifyOutput: "PASS" }));
 
         expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toEqual({
           kind: "transitioned",
         });
-        expect(await row(id)).toMatchObject({ status: "pending_fix", presubmitFixPasses: 1 });
+        expect(await row(id)).toMatchObject({
+          status: "pending_fix",
+          presubmitFixPasses: 1,
+          verifyOutput: null,
+        });
         expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toEqual({
           kind: "stale",
           status: "pending_fix",
           fixPasses: 1,
           failureReason: null,
+          claimedByRunId: KEY.runId,
         });
       });
 
@@ -1839,6 +1854,7 @@ describe("DrizzleCodingStore", () => {
       ])("transitionTaskPendingFix refuses $name", async ({ key, verdict }) => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, key.runId);
         const stored = JSON.stringify({ ...REFUSED_PRESUBMIT_VERDICT, ...verdict });
         await db.execute(
           sql`UPDATE coding_tasks SET presubmit_verdict = ${stored}::jsonb WHERE id = ${id}`,
@@ -1849,13 +1865,31 @@ describe("DrizzleCodingStore", () => {
           status: "verifying",
           fixPasses: 0,
           failureReason: null,
+          claimedByRunId: key.runId,
         });
         expect((await row(id)).status).toBe("verifying");
+      });
+
+      it("transitionTaskPendingFix refuses another claimant's row", async () => {
+        const id = await seedTask();
+        await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
+        await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
+        await claimAs(id, "verify-run-2");
+
+        expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toEqual({
+          kind: "stale",
+          status: "verifying",
+          fixPasses: 0,
+          failureReason: null,
+          claimedByRunId: "verify-run-2",
+        });
       });
 
       it("transitionTaskPendingFix refuses a count other than the run's pass, and a task past verifying", async () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "verifying");
+        await claimAs(id, KEY.runId);
         await tx((trx) => store.setTaskPresubmitVerdict(trx, id, REFUSED_PRESUBMIT_VERDICT));
         await setPasses(id, 1);
         expect(await tx((trx) => store.transitionTaskPendingFix(trx, id, KEY))).toMatchObject({
@@ -1870,6 +1904,7 @@ describe("DrizzleCodingStore", () => {
           status: "cancelled",
           fixPasses: 0,
           failureReason: "user_cancelled",
+          claimedByRunId: KEY.runId,
         });
       });
 
@@ -1877,12 +1912,15 @@ describe("DrizzleCodingStore", () => {
         const id = await seedTask();
         await parkCodingTaskAt(tx, store, id, "pending_fix");
         const claim = (from: CodingTaskStatus, to: "executing" | "verifying", n: number) =>
-          tx((trx) => store.transitionTaskStatus(trx, id, from, to, "run-1", n));
+          tx((trx) =>
+            store.transitionTaskStatus(trx, id, from, to, { claim: "run-1", fixPasses: n }),
+          );
 
+        // The hand-back leaves the verify run's token on the row.
         expect(await claim("pending_fix", "executing", 0)).toEqual({
           kind: "stale",
           status: "pending_fix",
-          claimedByRunId: null,
+          claimedByRunId: REFUSED_PRESUBMIT_VERDICT.runId,
         });
         expect(await claim("pending_fix", "executing", 1)).toEqual({ kind: "transitioned" });
         await tx((trx) => store.transitionTaskStatus(trx, id, "executing", "pending_verify"));
@@ -1902,10 +1940,9 @@ describe("DrizzleCodingStore", () => {
           goal: "g",
           triggerSource: "user",
           backend: "claude",
-          allowPrivilegedRunc: false,
         }),
       );
-      await parkCodingTaskAt(tx, store, t.id, "planning");
+      await claimForUsage(t.id);
       return t.id;
     }
     const usageOf = async (id: string) =>
@@ -1914,7 +1951,7 @@ describe("DrizzleCodingStore", () => {
     it("sums each counter with the row's in one write, keeping the other keys", async () => {
       const id = await seedPlanning();
       await tx((trx) =>
-        store.setTaskResourceUsage(trx, id, {
+        store.setTaskResourceUsage(trx, id, USAGE_TOKEN, {
           tokens_input: 100,
           tokens_output: 20,
           cost_usd: 0.05,
@@ -1926,6 +1963,7 @@ describe("DrizzleCodingStore", () => {
         store.addTaskResourceUsage(
           trx,
           id,
+          USAGE_TOKEN,
           { tokens_input: 40, tokens_output: 7, cost_usd: 0.1 },
           1,
         ),
@@ -1942,9 +1980,9 @@ describe("DrizzleCodingStore", () => {
 
     it("reads a null column, or a missing counter, as 0", async () => {
       const id = await seedPlanning();
-      await tx((trx) => store.addTaskResourceUsage(trx, id, { tokens_output: 5 }, 1));
+      await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_output: 5 }, 1));
       await tx((trx) =>
-        store.addTaskResourceUsage(trx, id, { tokens_input: 3, tokens_output: 5 }, 2),
+        store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 3, tokens_output: 5 }, 2),
       );
 
       expect(await usageOf(id)).toEqual({
@@ -1956,25 +1994,29 @@ describe("DrizzleCodingStore", () => {
 
     it("leaves the counters as they are for an empty patch", async () => {
       const id = await seedPlanning();
-      await tx((trx) => store.setTaskResourceUsage(trx, id, { tokens_input: 3 }));
-      await tx((trx) => store.addTaskResourceUsage(trx, id, {}, 1));
+      await tx((trx) => store.setTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 3 }));
+      await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, {}, 1));
 
       expect(await usageOf(id)).toEqual({ tokens_input: 3, counted_fix_pass: 1 });
     });
 
     it("adds a pass's usage once: a second add for the same pass changes nothing, a later pass adds", async () => {
       const id = await seedPlanning();
-      await tx((trx) => store.setTaskResourceUsage(trx, id, { tokens_input: 100, cost_usd: 0.5 }));
+      await tx((trx) =>
+        store.setTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 100, cost_usd: 0.5 }),
+      );
       const pass1 = { tokens_input: 40, cost_usd: 0.25 };
 
-      await tx((trx) => store.addTaskResourceUsage(trx, id, pass1, 1));
-      expect(await tx((trx) => store.addTaskResourceUsage(trx, id, pass1, 1))).toEqual({
-        kind: "already_counted",
-      });
+      await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, pass1, 1));
+      expect(await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, pass1, 1))).toEqual(
+        {
+          kind: "already_counted",
+        },
+      );
       expect(await usageOf(id)).toMatchObject({ tokens_input: 140, cost_usd: 0.75 });
 
       expect(
-        await tx((trx) => store.addTaskResourceUsage(trx, id, { tokens_input: 2 }, 2)),
+        await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 2 }, 2)),
       ).toEqual({
         kind: "added",
       });
@@ -1985,12 +2027,225 @@ describe("DrizzleCodingStore", () => {
       });
     });
 
+    it("refuses a run that no longer owns the task, reporting where it went", async () => {
+      const id = await seedPlanning();
+      await tx((trx) => store.cancelTaskIfActive(trx, id, "user_cancelled"));
+
+      expect(
+        await tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { tokens_input: 2 }, 1)),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+      expect(
+        await tx((trx) =>
+          store.addTaskResourceUsage(trx, id, "another@run", { tokens_input: 2 }, 1),
+        ),
+      ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
+      expect(await usageOf(id)).toBeNull();
+    });
+
     it("rejects a counter outside the session's", async () => {
       const id = await seedPlanning();
       await expect(
         // @ts-expect-error: intentionally invalid input — verifies runtime Zod rejection
-        tx((trx) => store.addTaskResourceUsage(trx, id, { cpu_seconds: 1 }, 1)),
+        tx((trx) => store.addTaskResourceUsage(trx, id, USAGE_TOKEN, { cpu_seconds: 1 }, 1)),
       ).rejects.toThrow();
     });
+  });
+});
+
+describe("run-token ownership", () => {
+  const TOKEN = "coding-task-start-t@run-1";
+  const FAILURE = { reason: "unexpected_error", detail: "boom" } as const;
+
+  async function claimedTask(): Promise<string> {
+    const repoId = await seedRepo();
+    const t = await tx((trx) =>
+      store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+    );
+    const claim = await tx((trx) =>
+      store.transitionTaskStatus(trx, t.id, "queued", "planning", { claim: TOKEN }),
+    );
+    expect(claim).toEqual({ kind: "transitioned" });
+    return t.id;
+  }
+
+  /** A claimed task with the plan its gate requires. */
+  async function plannedTask(): Promise<string> {
+    const id = await claimedTask();
+    await tx((trx) => store.setOwnedTaskFields(trx, id, TOKEN, { plan: "1. step" }));
+    return id;
+  }
+
+  it("getTaskClaim reads the status and the token the claim stamped", async () => {
+    const id = await claimedTask();
+
+    expect(await tx((trx) => store.getTaskClaim(trx, id))).toEqual({
+      status: "planning",
+      claimedByRunId: TOKEN,
+    });
+    expect(
+      await tx((trx) => store.getTaskClaim(trx, "019d0000-0000-7000-8000-00000000dead")),
+    ).toBeUndefined();
+  });
+
+  it("transitionTaskStatus with a claimant moves only the claimant's row", async () => {
+    const id = await plannedTask();
+
+    const other = await tx((trx) =>
+      store.transitionTaskStatus(trx, id, "planning", "awaiting_approval", {
+        claimant: "other@run-2",
+      }),
+    );
+    expect(other).toEqual({ kind: "stale", status: "planning", claimedByRunId: TOKEN });
+
+    const own = await tx((trx) =>
+      store.transitionTaskStatus(trx, id, "planning", "awaiting_approval", { claimant: TOKEN }),
+    );
+    expect(own).toEqual({ kind: "transitioned" });
+  });
+
+  it("setOwnedTaskFields writes under the token and reports where the task went otherwise", async () => {
+    const id = await claimedTask();
+
+    expect(
+      await tx((trx) => store.setOwnedTaskFields(trx, id, TOKEN, { sessionId: "sess-1" })),
+    ).toEqual({ kind: "written" });
+    expect((await tx((trx) => store.getTask(trx, id)))?.sessionId).toBe("sess-1");
+
+    expect(
+      await tx((trx) => store.setOwnedTaskFields(trx, id, "other@run-2", { plan: "p" })),
+    ).toEqual({ kind: "left", via: "moved", status: "planning" });
+    await tx((trx) => store.cancelTaskIfActive(trx, id, "user_cancelled"));
+    expect(await tx((trx) => store.setOwnedTaskFields(trx, id, TOKEN, { plan: "p" }))).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "cancelled",
+    });
+    expect((await tx((trx) => store.getTask(trx, id)))?.plan).toBeNull();
+  });
+
+  it("failTaskIfOwned fails the owned row, then reads its own landed write as ours", async () => {
+    const id = await claimedTask();
+
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, TOKEN, FAILURE))).toEqual({
+      kind: "failed",
+    });
+    const failed = await tx((trx) => store.getTask(trx, id));
+    expect(failed?.status).toBe("failed");
+    expect(failed?.failureReason).toBe("unexpected_error");
+
+    // A retry whose first write committed.
+    expect(
+      await tx((trx) =>
+        store.failTaskIfOwned(trx, id, TOKEN, { reason: "cli_exit_error", detail: "x" }),
+      ),
+    ).toEqual({ kind: "ours", reason: "unexpected_error" });
+    // Another run's token sees a task that ended.
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, "other@run-2", FAILURE))).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "failed",
+    });
+  });
+
+  it("failTaskIfOwned leaves a parked or cancelled task alone", async () => {
+    const id = await plannedTask();
+    await tx((trx) =>
+      store.transitionTaskStatus(trx, id, "planning", "awaiting_approval", { claimant: TOKEN }),
+    );
+
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, TOKEN, FAILURE))).toEqual({
+      kind: "left",
+      via: "moved",
+      status: "awaiting_approval",
+    });
+    await tx((trx) => store.cancelTaskIfActive(trx, id, "user_cancelled"));
+    expect(await tx((trx) => store.failTaskIfOwned(trx, id, TOKEN, FAILURE))).toEqual({
+      kind: "left",
+      via: "ended",
+      status: "cancelled",
+    });
+    expect(
+      await tx((trx) =>
+        store.failTaskIfOwned(trx, "019d0000-0000-7000-8000-00000000dead", TOKEN, FAILURE),
+      ),
+    ).toEqual({ kind: "not_found" });
+  });
+
+  it("failTaskAtTrigger fails only the exact pending state the trigger names", async () => {
+    const repoId = await seedRepo();
+    const queued = await tx((trx) =>
+      store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+    );
+    expect(
+      await tx((trx) => store.failTaskAtTrigger(trx, queued.id, { status: "queued" }, FAILURE)),
+    ).toEqual({ kind: "failed" });
+
+    const parked = await tx((trx) =>
+      store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+    );
+    await parkCodingTaskAt(tx, store, parked.id, "awaiting_approval");
+    const approvedAt = new Date("2026-12-01T10:00:00.000Z");
+    await tx((trx) => store.approvePlanIfPending(trx, parked.id, approvedAt));
+    const earlier = new Date(approvedAt.getTime() - 1000);
+    expect(
+      await tx((trx) =>
+        store.failTaskAtTrigger(
+          trx,
+          parked.id,
+          { status: "awaiting_approval", approvedAt: earlier },
+          FAILURE,
+        ),
+      ),
+    ).toEqual({ kind: "not_at_trigger" });
+    expect(
+      await tx((trx) => store.failTaskAtTrigger(trx, parked.id, { status: "queued" }, FAILURE)),
+    ).toEqual({ kind: "not_at_trigger" });
+    expect((await tx((trx) => store.getTask(trx, parked.id)))?.status).toBe("awaiting_approval");
+    expect(
+      await tx((trx) =>
+        store.failTaskAtTrigger(
+          trx,
+          parked.id,
+          { status: "awaiting_approval", approvedAt },
+          FAILURE,
+        ),
+      ),
+    ).toEqual({ kind: "failed" });
+  });
+
+  it("listTasksForCutover lists non-terminal tasks created before the bound, oldest first", async () => {
+    const repoId = await seedRepo();
+    const insert = () =>
+      tx((trx) =>
+        store.insertTask(trx, { repoId, goal: "g", triggerSource: "user", backend: "claude" }),
+      );
+    const first = await insert();
+    const second = await insert();
+    const ended = await insert();
+    await tx((trx) => store.cancelTaskIfActive(trx, ended.id, "user_cancelled"));
+    await parkCodingTaskAt(tx, store, second.id, "awaiting_approval");
+    const bound = new Date(Date.now() + 60_000);
+
+    const listed = await tx((trx) => store.listTasksForCutover(trx, bound));
+
+    expect(listed).toEqual([
+      {
+        id: first.id,
+        status: "queued",
+        triggerSource: "user",
+        planApprovedAt: null,
+        presubmitFixPasses: 0,
+        claimedByRunId: null,
+      },
+      {
+        id: second.id,
+        status: "awaiting_approval",
+        triggerSource: "user",
+        planApprovedAt: null,
+        presubmitFixPasses: 0,
+        claimedByRunId: null,
+      },
+    ]);
+    expect(await tx((trx) => store.listTasksForCutover(trx, new Date(0)))).toEqual([]);
   });
 });

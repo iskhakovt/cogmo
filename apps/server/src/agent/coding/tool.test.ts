@@ -1,6 +1,7 @@
 import { describe, expect, it, type Mock, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { z } from "zod";
+import { toolCallContext } from "../../test/factories.js";
 import type { Service } from "../service.js";
 import { delegateCodingTool } from "./tool.js";
 
@@ -50,6 +51,21 @@ describe("delegate_coding tool", () => {
     expect(parsed.nextStep).toMatch(/don't speculate/);
   });
 
+  it("submits nothing once the call's signal has aborted", async () => {
+    const delegate = vi.fn(async () => ({ taskId: "t-1", status: "queued" as const }));
+    const controller = new AbortController();
+    controller.abort(new Error("cancelled"));
+
+    await expect(
+      delegateCodingTool.handler(
+        { goal: "refactor steering rules to support per-channel scoping", repo: "cogmo" },
+        service({ delegate }),
+        toolCallContext("k", { signal: controller.signal }),
+      ),
+    ).rejects.toThrow("cancelled");
+    expect(delegate).not.toHaveBeenCalled();
+  });
+
   it("rejects with a clear message when service.coding is unavailable", async () => {
     const result = await delegateCodingTool.handler(
       { goal: "refactor steering rules to support per-channel scoping", repo: "cogmo" },
@@ -57,7 +73,7 @@ describe("delegate_coding tool", () => {
     );
     expect(result._unsafeUnwrapErr().message).toBe(
       "Coding delegation is unavailable — the sandbox module is not initialized. " +
-        "Set SANDBOX_RUNTIME (sysbox in prod, runc for dev/CI) and restart Cogmo.",
+        "Set SANDBOX_RUNTIME=runc and restart Cogmo.",
     );
   });
 

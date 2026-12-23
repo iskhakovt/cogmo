@@ -14,9 +14,7 @@ export const ECHO_INPUT_SCHEMA = {
 /**
  * In-process MCP echo server reachable over Streamable HTTP. Boots in
  * vitest's `globalSetup` so every integration-test worker can reach it
- * through the production `HostRunner` — Inngest's connect-mode gateway
- * can route an `inbound/arrived` event to any connected worker, so the
- * MCP server has to be reachable from all of them.
+ * through the production `HostRunner`.
  *
  * Stateless mode: each POST creates a fresh transport + server pair,
  * processes the request, and tears down. Echo has no cross-request state

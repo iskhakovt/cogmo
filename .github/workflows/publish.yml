@@ -4,21 +4,20 @@ name: Publish
 # semver. Called from `release.yml` after semantic-release cuts a new git
 # tag, so `dunamai` resolves to a clean `MAJOR.MINOR.PATCH` here.
 #
-# Multi-arch strategy: cogmo runs on a per-platform matrix on native
-# runners (no QEMU emulation). Each matrix run pushes its image by digest
-# only — no tag yet. The `merge-cogmo` job then combines the per-platform
-# digests into a single multi-arch manifest under the release tag via
-# `docker buildx imagetools create`. devbase + skills are amd64-only
-# (sysbox amd64-only), so they build on a single runner with normal
-# bake + push.
+# Multi-arch strategy: every image is built once per platform on a native
+# runner (no QEMU emulation) and pushed by digest only, with no tag yet.
+# `container-suites` then runs the container suites on both architectures
+# against the devbase and skills digests just pushed, and `merge` combines
+# each image's digests into one manifest list under the release tags.
 #
-# `merge-cogmo` waits on BOTH `cogmo` and `base-images` so a partial
-# publish (cogmo tagged but devbase/skills missing) can't happen. The
-# runtime cogmo image references `cogmo-devbase:VERSION` and
-# `cogmo-skills:VERSION` for sandboxed work — atomicity matters more than
-# the few-second-on-the-critical-path tax of waiting for base-images.
+# `merge` waits on every build and on the suites, so a release can't tag an
+# image that failed them, whichever way this workflow was started, nor tag one
+# image and leave another missing (.github/scripts/tag-release-images.sh). A
+# failure before it leaves untagged digests, which GHCR Cleanup removes;
+# "Re-run failed jobs" picks the publish up where it stopped, while the digest
+# artifacts last (7 days).
 #
-# Cache scopes per platform (`cogmo-amd64`, `cogmo-arm64`) avoid
+# Cache scopes per platform (`cogmo-amd64`, `cogmo-arm64`, …) avoid
 # moby/buildkit#2758, where a single buildx invocation building two
 # platforms into one scope has the second platform's manifest overwrite
 # the first.
@@ -124,21 +123,29 @@ jobs:
 
       - name: Export digest
         run: |
-          mkdir -p /tmp/digests
+          mkdir -p /tmp/digests/cogmo
           digest="${{ fromJSON(steps.bake.outputs.metadata).cogmo['containerimage.digest'] }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/cogmo/${digest#sha256:}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cogmo-digest-${{ matrix.slug }}
-          path: /tmp/digests/*
+          name: digests-cogmo-${{ matrix.slug }}
+          path: /tmp/digests/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   base-images:
-    name: Build devbase + skills
+    name: Build devbase + skills (${{ matrix.slug }})
     needs: [setup]
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            slug: amd64
+          - runner: ubuntu-24.04-arm
+            slug: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -174,12 +181,12 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # VERSION env passed for symmetry with the cogmo job + defense-in-depth.
-      # metadata-action's bake-files override the in-file `*-meta` fallback
-      # tags at runtime, so this is belt-and-suspenders against a future
-      # path where metadata-action's output isn't wired.
-      # `no-cache`: see the cogmo job — release images build from scratch.
+      # The bake targets take the runner's platform and its cache scope
+      # (docker-bake.hcl → LOCAL_ARCH). The metadata bake-files add OCI labels
+      # only. `*.tags=` and the digest-only push: see the cogmo job, as for
+      # `no-cache`.
       - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        id: bake
         env:
           VERSION: ${{ needs.setup.outputs.version }}
         with:
@@ -187,21 +194,57 @@ jobs:
           source: .
           files: |
             ./docker-bake.hcl
-            cwd://${{ steps.meta-devbase.outputs.bake-file }}
-            cwd://${{ steps.meta-skills.outputs.bake-file }}
+            cwd://${{ steps.meta-devbase.outputs.bake-file-labels }}
+            cwd://${{ steps.meta-skills.outputs.bake-file-labels }}
           targets: devbase,skills
-          push: true
+          set: |
+            devbase.tags=
+            devbase.output=type=image,name=ghcr.io/${{ github.repository }}-devbase,push-by-digest=true,name-canonical=true,push=true
+            skills.tags=
+            skills.output=type=image,name=ghcr.io/${{ github.repository }}-skills,push-by-digest=true,name-canonical=true,push=true
 
-  merge-cogmo:
-    name: Merge cogmo multi-arch manifest
-    # Wait on base-images too — see workflow header for the atomicity rationale.
-    needs: [setup, cogmo, base-images]
+      - name: Export digests
+        env:
+          DEVBASE_DIGEST: ${{ fromJSON(steps.bake.outputs.metadata).devbase['containerimage.digest'] }}
+          SKILLS_DIGEST: ${{ fromJSON(steps.bake.outputs.metadata).skills['containerimage.digest'] }}
+        run: |
+          mkdir -p /tmp/digests/cogmo-devbase /tmp/digests/cogmo-skills
+          touch "/tmp/digests/cogmo-devbase/${DEVBASE_DIGEST#sha256:}"
+          touch "/tmp/digests/cogmo-skills/${SKILLS_DIGEST#sha256:}"
+
+      # container-e2e.yml reads `digests-base-<arch>` by name.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-base-${{ matrix.slug }}
+          path: /tmp/digests/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The release gate on CI can be overridden (`skip_ci_check`), and a dispatch
+  # of this workflow has none. This has no override. It takes no Docker Hub
+  # login: it builds nothing, and the suites' images come from other registries.
+  container-suites:
+    name: Container E2E
+    needs: [setup, base-images]
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/container-e2e.yml
+    with:
+      published-version: ${{ needs.setup.outputs.version }}
+
+  merge:
+    name: Tag multi-arch manifests
+    # Everything, before any tag — see the workflow header.
+    needs: [setup, cogmo, base-images, container-suites]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -211,44 +254,28 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
-          pattern: cogmo-digest-*
+          pattern: digests-*
           merge-multiple: true
-
-      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=${{ needs.setup.outputs.version }}
-            type=raw,value=latest
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Create multi-arch manifest
-        working-directory: /tmp/digests
+      - name: Tag the release
         env:
-          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
-        run: |
-          set -euo pipefail
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'ghcr.io/${{ github.repository }}@sha256:%s ' *)
-
-      - name: Inspect multi-arch image
-        run: |
-          docker buildx imagetools inspect ghcr.io/${{ github.repository }}:${{ needs.setup.outputs.version }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: ./.github/scripts/tag-release-images.sh "ghcr.io/$GITHUB_REPOSITORY_OWNER" "$VERSION" /tmp/digests
 
   # Vulnerability scan against the released images. SARIF → code-scanning
   # (Security tab); findings don't block the release — triage async, ship
   # a patch for anything acute.
   #
-  # amd64-only: most findings overlap with arm64, but arch-specific binaries
+  # amd64-only: Trivy reads the runner's platform from each manifest list.
+  # Most findings overlap with arm64, but arch-specific binaries
   # (Node native, libssl variants) can carry arm64-only CVEs we miss.
   # Acceptable gap at this scale; close by adding an arm64 row on
   # `ubuntu-24.04-arm` scanning the per-arch digest, not the manifest-list tag.
   scan:
     name: Trivy scan (${{ matrix.image }})
-    needs: [setup, merge-cogmo, base-images]
+    needs: [setup, merge]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

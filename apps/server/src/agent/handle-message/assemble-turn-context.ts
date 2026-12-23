@@ -1,9 +1,9 @@
 import type { Logger } from "pino";
 import type { ContentBlock, Message } from "../../llm/types.js";
 import { memoryRecallFailures } from "../../metrics.js";
+import { loggableError } from "../../util/loggable-error.js";
 import type { LoadedSystemPrompt } from "../conversation/load-system-prompt.js";
 import type { CoreMemoryScope } from "../core-memory/scope.js";
-import type { StepRunner } from "../loop.js";
 import { type AutoRecallMode, recallQueryText, shouldSkipRecall } from "../recall-gate.js";
 import type { Service } from "../service.js";
 import {
@@ -13,7 +13,7 @@ import {
   stripThinkingBefore,
 } from "../system-prompt-snapshot.js";
 import type { HeadVerdict } from "../transcript-head.js";
-import { renderTurnContext, withTurnContext } from "../turn-context.js";
+import { renderTurnContext, type TurnContextAuthority, withTurnContext } from "../turn-context.js";
 import type { SubstitutedInbound } from "./inbound-batch.js";
 import type { TurnTranscript } from "./load-turn-transcript.js";
 import type { TurnView } from "./render-turn-view.js";
@@ -30,6 +30,7 @@ export interface AssembleTurnContextArgs {
   /** The across-turn head check's verdict on the loaded history. */
   head: HeadVerdict;
   voiceMode: boolean;
+  authority: TurnContextAuthority;
   coreMemoryScope: CoreMemoryScope;
   timezone: string;
   turnLogger: Logger;
@@ -53,21 +54,18 @@ export interface AssembledTurnContext {
  * compaction: the turn's message carries its resolved attachments and a
  * provisional turn context, and the turns before the epoch's opening row lose
  * their thinking blocks.
- *
- * Step: `auto-recall` (unless the recall gate skips it).
  */
 export async function assembleTurnContext(
-  stepRun: StepRunner,
   service: Service,
   args: AssembleTurnContextArgs,
 ): Promise<AssembledTurnContext> {
   const { transcript, loadedSystemPrompt } = args;
   const { history: turnHistory, turn } = transcript;
-  const recalledMemories = await recallForTurn(stepRun, service, args);
+  const recalledMemories = await recallForTurn(service, args);
 
   // This turn's message, led by a provisional block carrying every
   // recalled memory: compaction counts that upper bound, and
-  // `render-turn-context` swaps in the stored, deduplicated block.
+  // `finalizeTurnContext` swaps in the stored, deduplicated block.
   const { messages: history, turnIndex } = args.view;
   const turnRow = history[turnIndex];
   if (turnRow === undefined) {
@@ -85,6 +83,7 @@ export async function assembleTurnContext(
       recalledMemories: [...recalledMemories],
       voiceMode: args.voiceMode,
       channelTypes,
+      authority: args.authority,
       announcedCoreMemoryBlocks: coreMemoryChanges.map(({ profileClass, key, updatedAt }) => ({
         profileClass,
         key,
@@ -125,25 +124,14 @@ export async function assembleTurnContext(
  * Auto-recall: search memory for context relevant to this message, via the
  * scoped service so the profile's `memoryScope` filter applies. Best-effort —
  * a Hindsight failure (server down, malformed query, 4xx from a server-side
- * change we haven't caught up with) must not abort the turn or trigger
- * Inngest re-enqueue. Degrade to "no memories" and let the conversation
- * proceed; the LLM-driven `memory_recall` tool path still surfaces hard
- * failures to the model.
+ * change we haven't caught up with) must not abort or retry the turn. Degrade
+ * to "no memories" and let the conversation proceed; the LLM-driven
+ * `memory_recall` tool path still surfaces hard failures to the model.
  *
- * Durable: recall costs an embedding round-trip plus a vector search per
- * call, and its result feeds the turn context — caching it keeps both the
- * spend and the context identical across the ~one re-invocation per step
- * boundary that a tool-calling turn produces. The `.catch` stays INSIDE the
- * body so a Hindsight failure degrades to "no memories" instead of failing
- * the step into Inngest retries, and so the failure counts once per failed
- * recall rather than once per replay. `bank_id` is the conversation user, who
- * owns the bank (`buildTurnService`). Known conditional-step caveat: the gate
- * reads `profile.autoRecall` from a non-durable read, so a concurrent settings
- * change mid-turn can flip the step's existence between invocations — same
- * accepted hazard as `summarize-prefix-outcome`, see design/crash-recovery.md.
+ * Each failed recall counts once. `bank_id` is the conversation user, who owns the bank
+ * (`buildTurnService`).
  */
 async function recallForTurn(
-  stepRun: StepRunner,
   service: Service,
   args: Pick<
     AssembleTurnContextArgs,
@@ -151,14 +139,16 @@ async function recallForTurn(
   >,
 ): Promise<ReadonlyArray<string>> {
   const recallQuery = recallQueryText(args.substitutedMessages);
-  const recallResult = shouldSkipRecall(args.autoRecallMode, recallQuery)
-    ? { memories: [] }
-    : await stepRun("auto-recall", async () =>
-        service.memory.recall(recallQuery, { maxTokens: 2000 }).catch((err: unknown) => {
-          args.turnLogger.warn({ err }, "auto-recall failed, proceeding without recalled context");
-          memoryRecallFailures.add(1, { bank_id: args.userId });
-          return { memories: [] };
-        }),
-      );
-  return recallResult.memories.map((m) => m.content);
+  if (shouldSkipRecall(args.autoRecallMode, recallQuery)) return [];
+  try {
+    const { memories } = await service.memory.recall(recallQuery, { maxTokens: 2000 });
+    return memories.map((m) => m.content);
+  } catch (err) {
+    args.turnLogger.warn(
+      { err: loggableError(err) },
+      "auto-recall failed, proceeding without recalled context",
+    );
+    memoryRecallFailures.add(1, { bank_id: args.userId });
+    return [];
+  }
 }

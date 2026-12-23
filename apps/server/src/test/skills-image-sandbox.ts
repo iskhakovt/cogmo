@@ -2,26 +2,29 @@ import { hostname } from "node:os";
 import Docker from "dockerode";
 import { LocalDockerSandboxClient } from "../sandbox/index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED } from "../sandbox/labels.js";
-import type { SandboxRuntime } from "../sandbox/runtime.js";
 import { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import { InMemoryVolumeNameLock } from "../sandbox/volume-name-lock.js";
 import { createTestDatabase } from "./pglite.js";
+import { insertSandboxInstance } from "./sandbox-instance.js";
 
 /**
  * The skills image this commit builds, as `VERSION=test docker buildx bake
- * --load skills` tags it: what the sysbox-e2e workflow loads before its tests.
+ * --load skills` tags it: what the Container E2E workflow loads before its
+ * tests. In a publish it is the image being released, under the same tag.
  */
 export const SKILLS_TEST_IMAGE = "ghcr.io/iskhakovt/cogmo-skills:test";
 
+/** The `VERSION` that image was built with, which Container E2E sets in a publish. */
+export const SKILLS_TEST_IMAGE_VERSION = process.env.COGMO_TEST_SKILLS_VERSION ?? "test";
+
 /**
- * The runtime `SANDBOX_RUNTIME` names, under which the skills image's
- * integration files run: `sysbox` in the sysbox-e2e workflow, `runc` on a
- * rootless dev host. Undefined when it is unset, as in the main integration
- * job, which builds no skills image, so those files skip.
+ * Whether the skills image's integration files run: when `SANDBOX_RUNTIME`
+ * turns the Local-Docker sandbox on, in the Container E2E workflow and on a
+ * rootless dev host. It is unset in the main integration job, which builds no
+ * skills image, so those files skip.
  */
-export function skillsImageRuntime(): SandboxRuntime | undefined {
-  const value = process.env.SANDBOX_RUNTIME;
-  return value === "sysbox" || value === "runc" ? value : undefined;
+export function skillsImageSuitesRun(): boolean {
+  return process.env.SANDBOX_RUNTIME === "runc";
 }
 
 /** A Local-Docker client on the skills image, and what stops it. */
@@ -37,9 +40,7 @@ export interface SkillsImageSandbox {
  * no session mounts a Docker socket; its instance row in a PGlite database of
  * its own. Throws when the skills image is not loaded.
  */
-export async function startSkillsImageSandbox(
-  runtime: SandboxRuntime,
-): Promise<SkillsImageSandbox> {
+export async function startSkillsImageSandbox(): Promise<SkillsImageSandbox> {
   const docker = new Docker();
   try {
     await docker.getImage(SKILLS_TEST_IMAGE).inspect();
@@ -51,14 +52,13 @@ export async function startSkillsImageSandbox(
   const { tx, close } = await createTestDatabase();
   const store = new DrizzleSandboxStore();
   const instance = await tx((trx) =>
-    store.insertInstance(trx, { host: hostname(), pid: process.pid }),
+    insertSandboxInstance(trx, { host: hostname(), pid: process.pid }),
   );
   const sandbox = await LocalDockerSandboxClient.create({
     volumeNameLock: new InMemoryVolumeNameLock(),
     docker,
     store,
     runInTx: tx,
-    runtime,
     instanceId: instance.id,
   });
   return {

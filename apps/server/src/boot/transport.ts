@@ -1,22 +1,27 @@
 /**
  * Transport: the session timing every channel shares, the channel adapters,
- * the delivery router, the web UI's Transport, and the session functions
- * (idle timer, debounce, conversation-boundary prompt).
+ * the delivery router, the web UI's Transport, and the boundary hold's
+ * activities.
  */
 
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import type { CompactConversationResult } from "../agent/conversation/compact-conversation.js";
-import { createDebounceFunctions, type DebounceConfig } from "../agent/debounce.js";
+import type { DebounceConfig } from "../agent/debounce.js";
 import type { TriggerReflectionResult } from "../agent/evolution/index.js";
-import { createIdleTimer } from "../agent/idle-timer.js";
 import { env } from "../env.js";
-import { inboundArrived, inngest } from "../inngest/index.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
-import { createBoundaryJanitor } from "../transport/boundary/janitor.js";
-import { createBoundaryWaiter } from "../transport/boundary/waiter.js";
+import {
+  type BoundaryActivities,
+  createBoundaryActivities,
+} from "../transport/boundary/activities.js";
+import { type ChannelActions, createChannelActions } from "../transport/channel-actions.js";
 import { createDeliveryRouter } from "../transport/delivery-router.js";
+import { DirectAppendQueue } from "../transport/direct/append-queue.js";
+import { DirectReplySignal } from "../transport/direct/reply-signal.js";
 import { startChannels } from "../transport/registry.js";
 import { createTransport, type Transport } from "../transport/transport.js";
 import type { CoreDeps } from "./stages.js";
@@ -32,13 +37,14 @@ export function sessionTiming(): SessionTiming {
     debounceConfig: {
       idleTimeoutMs: env.DEBOUNCE_IDLE_SECONDS * 1000,
       maxWaitMs: env.DEBOUNCE_MAXWAIT_SECONDS * 1000,
-      resumePolicy: env.DEBOUNCE_RESUME_POLICY,
     },
   };
 }
 
 /** What every Transport drives besides the stores. */
 export interface TransportWiring {
+  publisher: EventPublisher;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   idleTimeoutMs: number;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
@@ -52,6 +58,11 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
   // Bridge between the WebUiAdapter (streamed turns) and the UI server's SSE
   // routes (open tab connections) — one shared instance, both sides below.
   const webStreamRegistry = new WebStreamRegistry();
+  // Wakes the Direct reply polls when the Direct adapter writes an entry:
+  // the adapter's Transport and the ingress's share it.
+  const directReplySignal = new DirectReplySignal();
+  // Queues each Direct client's feed appends, whichever Transport writes them.
+  const directAppendQueue = new DirectAppendQueue();
 
   // What every channel's Transport and the web UI's share.
   const transportDeps = {
@@ -68,19 +79,22 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
     mcpRegistry: wiring.mcpRegistry,
     triggerReflection: wiring.triggerReflection,
     compactConversation: wiring.compactConversation,
-    inngest,
-    inboundArrived,
+    publisher: wiring.publisher,
+    owedEvents: core.owedEventStore,
+    owedRelay: wiring.owedRelay,
     attachments: core.attachmentStore,
+    directReplySignal,
+    directAppendQueue,
     idleTimeoutMs: wiring.idleTimeoutMs,
   };
 
   const {
-    functions: channelFunctions,
     adapters,
     unsupported: unsupportedChannels,
     adapterMap,
   } = await startChannels({
     ...transportDeps,
+    publisher: wiring.publisher,
     webStream: webStreamRegistry,
     codingStreamingRegistry: wiring.codingStreamingRegistry,
     pipelineRunStore: core.pipelineRunStore,
@@ -109,30 +123,41 @@ export async function startTransport(core: CoreDeps, wiring: TransportWiring) {
       })
     : null;
 
+  // The Direct channel's Transport behind the HTTP ingress; its sessions are
+  // private and source-routed, as the adapter's are.
+  const directChannel = await core.runInTx((tx) =>
+    core.transportStore.getChannelByType(tx, "direct"),
+  );
+  const directTransport: Transport | null = directChannel
+    ? createTransport({ ...transportDeps, channelId: directChannel.id })
+    : null;
+
   return {
     webStreamRegistry,
-    channelFunctions,
     adapters,
     unsupportedChannels,
     deliveryRouter,
     webTransport,
+    directTransport,
+    channelActions: createChannelActions(adapterMap),
   };
 }
 
-export function createSessionFunctions(core: CoreDeps, timing: SessionTiming) {
-  const idleTimer = createIdleTimer({ idleTimeoutMs: timing.idleTimeoutMs });
-  const debounceFunctions = createDebounceFunctions(timing.debounceConfig);
-  const boundaryDeps = {
+/** The boundary hold's activities, acting on the channels `startTransport` started. */
+export function boundaryActivities(
+  core: CoreDeps,
+  owedRelay: Pick<OwedEventRelay, "wake">,
+  channelActions: ChannelActions,
+): BoundaryActivities {
+  return createBoundaryActivities({
     runInTx: core.runInTx,
     transportStore: core.transportStore,
     agentStore: core.agentStore,
-    inngest,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
     defaultProfileId: core.profile.id,
-  };
-  const boundaryWaiter = createBoundaryWaiter(boundaryDeps);
-  const boundaryJanitor = createBoundaryJanitor({
-    ...boundaryDeps,
-    gracePeriodMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
+    // Past the waiter's own window, so the janitor doesn't race it on a normal timeout.
+    janitorGraceMs: env.BOUNDARY_PROMPT_TIMEOUT_SECONDS * 2 * 1000,
+    channelActions,
   });
-  return { idleTimer, debounceFunctions, boundaryWaiter, boundaryJanitor };
 }

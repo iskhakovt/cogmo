@@ -13,12 +13,10 @@ What the GitHub Actions setup must guarantee, how GitHub evaluates the merge gat
 | R5 | **Doc-only PRs pass in about a minute.** | Met: `changes` path filter |
 | R6 | **E2E** runs on every push to `main`. On a PR that changes code it runs on request, without a new commit, and a requested E2E that fails blocks the merge. | Met once the request's rerun starts: the `e2e` label, read live by every CI run (Target layout item 1 → Residuals) |
 | R7 | **Release only from a green `main` HEAD.** | Met: `release.yml` waits up to 5 min for every non-Codecov check on HEAD; `skip_ci_check` overrides |
-| R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met: record/replay fixtures ([testing.md](testing.md)) |
+| R8 | **Deterministic and secret-free.** PR CI makes no live provider calls and needs no secret beyond optional Docker Hub pull auth, so Dependabot and fork PRs pass. | Met except fork PRs that change code: record/replay fixtures ([testing.md](testing.md)), but a fork's read-only token fails each `dorny/test-reporter` step those PRs run |
 | R9 | **Supply chain.** Actions pinned to SHAs, `permissions: {}` by default, workflow linting, dependency review, CodeQL, the weekly audit, the 7-day release-age soak. | Met except workflow linting: no actionlint or zizmor |
 | R10 | **Flakes are explained, not retried** (`.agents/rules/testing.md`). A failure on code that also passed is surfaced and tracked. | Partly: nothing retries, but a flake is noticed only by whoever reruns it |
 | R11 | **Gate latency** under 10 min at p90. | Not met: median 8.7 min, p90 12.3 min |
-
-Open: Sysbox E2E runs on dispatch only, because sysbox-fs intermittently fails to initialise a container on the hosted runner, so its six suites (the sysbox supervisor, skills runner, skills deps, check-session and test-session suites, and the Claude CLI replay against a baked devbase) run only when someone dispatches it. It becomes Container E2E with sysbox's removal (todo.md), which either joins R1 or stays advisory by decision: its suites run under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) with `COGMO_TEST_HOST_ADDRESS` set, without which the Claude CLI suite skips.
 
 ## Gate semantics `[confirmed]`
 
@@ -40,15 +38,26 @@ Consequences:
 
 | Workflow | Runs on | In the gate | Does |
 |-|-|-|-|
-| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration; E2E on `main` and while a PR carries the `e2e` label |
+| CI (`ci.yml`) | PR opened, synchronize, reopened; push to `main` | Yes, as `Required Checks` | Change detection, PR title, schema ⇒ design doc, typecheck + lint + knip, connector contract, hadolint, skills runtime (Python), unit and unit (Pyodide), web, integration, Container E2E; E2E on `main` and while a PR carries the `e2e` label |
 | E2E Request (`e2e-request.yml`) | PR labeled | No | On the `e2e` label, waits for the newest CI run on the head and reruns it if it passed (Target layout item 1) |
-| Sysbox E2E | Dispatch | No | The supervisor's sysbox tests on a sysbox-installed runner |
+| Container E2E (`container-e2e.yml`) | Called by CI on a push to `main` or a PR that changes code; called by Publish; dispatch | Yes, through CI | On an amd64 and an arm64 runner, the suites that run task containers, against this commit's skills and devbase images or the ones being published, under `runc` on a rootless daemon ([sandbox.md → Runtime](sandbox.md#runtime-confirmed)) it starts beside the runner's own, with `COGMO_TEST_HOST_ADDRESS` set; a skipped test fails it |
 | CodeQL | PR to `main`, push to `main`, weekly | No | Static analysis |
 | Dependency Review | PR | No | Flags vulnerable new dependencies |
 | Dependency Audit | Weekly, dispatch | n/a | `pnpm audit --prod`, opening or updating an issue on findings |
 | Release | Dispatch | n/a | semantic-release from a green `main` HEAD, then Publish |
-| Publish | Called by Release, dispatch | n/a | The multi-arch app image and the devbase and skills images to GHCR, Trivy scan |
+| Publish | Called by Release, dispatch | n/a | The app, devbase and skills images for amd64 and arm64 to GHCR ([Publishing](#publishing-confirmed)), Trivy scan |
 | GHCR Cleanup | Weekly, dispatch | n/a | Prunes old image versions |
+
+### Publishing `[confirmed]`
+
+`publish.yml` builds the three images on a native runner per platform and pushes each by digest, untagged. It then runs Container E2E on both architectures against the devbase and skills digests it pushed, and only then tags.
+
+- **A release can't skip the suites.** `skip_ci_check` overrides the release gate, and a dispatch of Publish has none, so Publish runs the suites itself. CI's run also tests a different build: the release builds without a cache, so its OS packages can be newer.
+- **All images or none.** The tagging job waits on every build and both architectures' suites. `tag-release-images.sh` tags nothing until it has read that each image's digests cover both platforms, and tags `cogmo` last, since it pulls the other two by its own version. **Residual:** a registry failure between two tags can leave `cogmo-devbase` or `cogmo-skills` tagged without `cogmo`; re-running the job tags the rest.
+- **A failure after the version is cut.** semantic-release has created the git tag and the GitHub release before Publish starts, so a failed suite leaves a version with no images. "Re-run failed jobs" repeats a flake, for the 7 days the digest artifacts last; a real failure needs a fix and the next release.
+- **Trivy scans amd64 only,** so a CVE in a package only the arm64 images carry goes unreported.
+
+### Measurements
 
 Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'s last 100 commits:
 
@@ -57,7 +66,7 @@ Measured on the 150 PRs merged between 2026-10-21 and 2026-11-26, and on `main`'
 - **Latency.** The gate takes a median 8.7 min and 12.3 min at p90, from run start to `Required Checks`.
   - Unit Tests, then running both unit projects, is the critical path: median 8.4 min, p90 11.7.
   - Integration takes 3.5 min, web 0.8, and typecheck + lint + knip 0.7.
-- **Concurrency.** A code PR's CI run is 13 jobs (14 with E2E). CodeQL adds 3, Dependency Review 1 and, on matching paths, Sysbox 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with parallel agent PRs.
+- **Concurrency.** A code PR's CI run was 13 jobs (14 with E2E). CodeQL added 3, Dependency Review 1 and, on matching paths, Container E2E 1. They all draw on the account's 20 concurrent jobs on the Free plan, along with parallel agent PRs.
 - **E2E on request.** 6 merged PRs in 36 days.
 - **Flakes.** 2 of the 31 heads with several runs had runs that disagreed on identical code (#669 E2E, #779 Unit Tests). #823 and #826 (2026-11-24) did the same, and reruns hid it.
 - **`main`.** One failed push run in 100 commits (#748, Unit Tests).
@@ -104,24 +113,26 @@ Keep the shape: one `ci.yml`, path filtering inside it, one aggregator. It is th
    - **Residuals.**
      - A request isn't a gate: until its rerun starts, the earlier green `Required Checks` stands, so whoever requests E2E waits for it before merging.
      - A failed request (an API error, the per-run rerun limit, a fork PR's read-only token) shows red but can't block the merge. The owner sees the red request.
-2. **Shared setup.** `.github/actions/setup` (pnpm, Node, `pnpm install --frozen-lockfile`) replaces the steps CI's seven Node jobs, `sysbox-e2e.yml` and `dependency-audit.yml` repeat.
+2. **Shared setup.** `.github/actions/setup` (pnpm, Node, `pnpm install --frozen-lockfile`) replaces the steps CI's seven Node jobs, `container-e2e.yml` and `dependency-audit.yml` repeat.
 3. **Unit tests split by project (R11).** `[confirmed]` Verified on #921: both jobs ran side by side and `Required Checks` waited for both. On that run, Unit Tests (Pyodide) took 4.7 min, and Unit Tests 10.3 min, without #920's PGlite changes and on a slow runner.
    - **Jobs.** Unit Tests runs the `unit` project (`pnpm test:unit`) and Unit Tests (Pyodide) the `unit-pyodide` project (`pnpm test:unit-pyodide`), the three files that boot Pyodide. `pnpm test` runs the two one after the other (`sequence.groupOrder`); as two jobs, the gate waits for the longer. Both are in the aggregator's `needs:` and allowed skips. A project added to `pnpm test` needs a job of its own.
    - **Reports.** Each job reports its own JUnit file and, on `main`, uploads coverage under the `unit` flag, which Codecov merges across uploads.
    - **Why not shards.** `--shard` splits by file, so a shard takes at least as long as its longest file. `unit-pyodide`'s three files run on 2 workers, `runner.register.test.ts` on one and the other two on the other, and the two sides take 2.5–4.5 min each on CI. The job can't beat that without splitting both sides' files or raising the worker cap. Sharding `unit` (the `blob` reporter and a merge job, Best practice → Speed) pays only when `unit` is the longer job.
-   - **Job budget.** One job more: 14 per run (15 with E2E) for a code PR that touches neither `.github/` nor the Container E2E paths.
+   - **Job budget.** 16 jobs per run (17 with E2E) for a code PR that doesn't touch `.github/`.
 4. **Workflow linting (R9).** A `workflows` job, gated on `.github/**` changes, runs actionlint and zizmor. Checkouts zizmor flags set `persist-credentials: false`. `actions.lock` follows once `gh actions-lock` reaches 1.0.
 5. **Flake visibility (R10).** Every unit and integration JUnit report goes to Codecov Test Analytics, failed attempts included. A flagged test gets a todo entry and a root cause; nothing retries.
-6. **Container E2E in the gate (open).**
-   - Container E2E becomes a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it behind a `changes` output on PRs and on `main` alike. The paths are what its suites run on: the sources (`apps/server/src/sandbox/**`, `src/agent/coding/**`, `src/skills/**`), the images (`images/skills/**`, `images/devbase/**`, `docker-bake.hcl`), the `claude-cli` cassette (`apps/server/test/fixtures/recorded/suites/claude-cli/**`, replayed nowhere else because CI's integration job bakes no devbase), the integration setup (`apps/server/test/*.ts`, `apps/server/dev/containers.ts`, `apps/server/vitest.config.ts`), the test helpers (`apps/server/src/test/**`), the dependency files (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), and the workflow itself with `ci.yml`.
-   - The calling job is in the aggregator's `needs:` and an allowed skip.
+6. **Container E2E in the gate** `[confirmed]`.
+   - Container E2E is a reusable workflow (`workflow_call`, plus `workflow_dispatch` for manual runs, since CI takes none). CI calls it on every push to `main` and every PR that changes code; it has no push or PR trigger and no path filter of its own. The skill-authoring suite, which runs there ([testing.md](testing.md#skill-authoring-integration-confirmed) → Skill-Authoring Integration), boots the whole server, so a narrower path list would miss changes that break it.
+   - The calling job is in the aggregator's `needs:` and an allowed skip. It grants `contents: read` and `checks: write`, since a called workflow can't exceed its caller's permissions and CI's default is none. The called workflow sets no `concurrency`, so only CI's group cancels it. A called workflow gets no repository secrets unless its caller passes them, so the calling job passes the Docker Hub secrets by name, and Container E2E declares them under `workflow_call.secrets`.
+   - **Both architectures.** It runs on an amd64 and an arm64 runner, each building the images natively, on every PR that changes code. A path filter would miss what breaks only on ARM: a dependency bump, a test image, the server code the suites boot.
+   - **Cost.** Two jobs on every code PR, side by side and beside Unit Tests. On #1079 they took 4.3 min on amd64 and 5.4 min on arm64, the latter with an empty build cache, against a median 8.4 min for Unit Tests: neither is the gate's critical path.
 7. **Dependabot.** The `labels: []` entries go. `[confirmed]`
 
 ## Not adopted `[proposed]`
 
 - **Merge queue.** It needs an organization-owned repo. Moving cogmo to an organization changes the GHCR image path and the deploy pins. At 4.2 merges a day, with `main` green on 99 of 100 commits, the push run on `main` and the release gate cover post-merge breakage.
 - **Separate required workflows.** See Best practice → Path filters.
-- **CI split into reusable workflows.** Only Container E2E (layout item 6) has a second caller. Publish already is a reusable workflow, called by Release.
+- **CI split into reusable workflows.** Only Container E2E (layout item 6) has a second caller, Publish. Publish already is a reusable workflow, called by Release.
 - **Retries,** of jobs or tests (R10, Best practice → Flakes).
 - **ChatOps `/e2e`.** See Best practice → On-demand jobs; a label plus a rerun avoids the risk.
 - **Affected-only runs.** See Best practice → Speed.
@@ -141,7 +152,12 @@ One PR per slice, each verified on its own runs:
 3. **Unit tests split by project** (3). Measure gate latency over a week of PRs against R11.
 4. **Workflow linting** (4), after fixing what zizmor reports on today's workflows.
 5. **Flake visibility** (5), after confirming uploads work from Dependabot PRs, which get no repository secrets.
-6. **Container E2E in the gate** (6), if decided.
+6. **Container E2E in the gate** (6) `[confirmed]`. Verified on #931:
+   - a code change runs it as `Container E2E / Container suites (<arch>)`, and a green run passes `Required Checks`;
+   - a failing container job fails `Required Checks`;
+   - a newer push to the PR cancels the called run with CI's run.
+
+   A doc-only PR skips it, an allowed skip like every other job gated on `changes`.
 
 ## References
 

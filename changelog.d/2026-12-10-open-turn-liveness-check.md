@@ -1,0 +1,1 @@
+`/health` and `cogmo.check.status` gain `turns:open`. It warns `wedged` when a turn has been open 30 minutes, and `stale` when a message created after the cutover has waited 15 minutes with no open turn and no cooldown.

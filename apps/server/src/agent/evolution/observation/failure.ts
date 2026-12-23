@@ -5,11 +5,11 @@
  * the turn's row (design/observation.md → Slices 1a and 2a). Anything else
  * thrown by the extraction (the rules read, the prompt build or the provider
  * call: an outage, a rate limit, an expired key, an unknown model, a 4xx no
- * rule places, bugs included) is rethrown as `ExtractionUnavailableError`,
- * and anything the memories retain throws as `RetainUnavailableError`: the
- * step retries it, the fire gives up on the phase, and the row stays as it
- * was. What a turn's step throws elsewhere (loading the turn, a transition)
- * is counted.
+ * rule places, bugs included) is returned as `extraction_unavailable`, and a
+ * throw from the memories retain returns `retain_unavailable`: the step
+ * retries it, the fire gives up on the phase, and the row stays as it was.
+ * Which of a turn step's failures count against the turn is
+ * `countsAgainstTurn` (`walk-turns.ts`).
  */
 
 import { match } from "ts-pattern";
@@ -49,47 +49,6 @@ export function classifyTurnFailure(err: unknown): TurnFailure | null {
     return { kind: "context_overflow", message: err.message };
   }
   return null;
-}
-
-/** The unavailable errors' names, which a step's failure carries through Inngest. */
-const EXTRACTION_UNAVAILABLE = "ExtractionUnavailableError";
-const RETAIN_UNAVAILABLE = "RetainUnavailableError";
-
-/**
- * An extraction call that failed for a reason that isn't the turn's,
- * rethrown so the step retries it. A step that fails after its retries with
- * this error is not counted against the turn.
- */
-export class ExtractionUnavailableError extends Error {
-  constructor(cause: unknown) {
-    super(`extraction unavailable: ${cause instanceof Error ? cause.message : String(cause)}`, {
-      cause,
-    });
-    this.name = EXTRACTION_UNAVAILABLE;
-  }
-}
-
-/**
- * A memories retain that failed: Hindsight unreachable, or refusing the batch
- * after the adapter's retries. Rethrown so the step retries it; a step that
- * fails after its retries with this error is not counted, and the row stays
- * `extracted` for a later fire to re-send.
- */
-export class RetainUnavailableError extends Error {
-  constructor(cause: unknown) {
-    super(`retain unavailable: ${cause instanceof Error ? cause.message : String(cause)}`, {
-      cause,
-    });
-    this.name = RETAIN_UNAVAILABLE;
-  }
-}
-
-/**
- * Whether a step's failure is one not counted against the turn, read from the
- * name a `StepError` keeps of the error the step threw.
- */
-export function isUnavailable(err: { name: string }): boolean {
-  return err.name === EXTRACTION_UNAVAILABLE || err.name === RETAIN_UNAVAILABLE;
 }
 
 /**

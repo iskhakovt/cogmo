@@ -1,8 +1,8 @@
 /// <reference path="../../test/vitest.d.ts" />
 /**
  * The learning loop, end to end: what one conversation teaches changes what a
- * later conversation sends to the model. Real `handle-message` and the real
- * Observer run through Inngest against llmock fixtures and a real Hindsight.
+ * later conversation sends to the model. The real turn workflow and the real
+ * Observer run on Temporal against llmock fixtures and a real Hindsight.
  *
  * 1. Conversation 1 — the user states a core fact, which the agent writes to
  *    core memory in the turn; mentions a dinner, a Hindsight detail; and asks
@@ -27,9 +27,9 @@
  * containers go.
  */
 
+import { randomUUID } from "node:crypto";
 import { createClient, createConfig, HindsightClient, sdk } from "@vectorize-io/hindsight-client";
 import { and, asc, desc, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
-import { connect } from "inngest/connect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 import type { CoreMemoryScope } from "../agent/core-memory/scope.js";
@@ -45,12 +45,13 @@ import {
 import { db } from "../db/index.js";
 import { bootstrap } from "../index.js";
 import { DEFAULT_BASE_PROMPT } from "../setup/seed.js";
+import { buildInboundArrivedEvent } from "../temporal/events.js";
 import { channelSessions, inboundMessages } from "../transport/store/schema.js";
 import { expectDefined, expectOk } from "./assertions.js";
 import { CASSETTE_CHAT_MODEL } from "./cassette-model.js";
+import { type FileWorker, startFileWorker } from "./file-worker.js";
 import { fileLlmockUrl } from "./integration-file.js";
 import { createIsolatedUser } from "./isolated-user.js";
-import { workerInngestBaseUrl } from "./worker-inngest.js";
 
 const RECORDING = process.env.RECORD === "1";
 /** This file's profile has no class, so it renders the unclassed bucket. */
@@ -84,7 +85,7 @@ const HEALTH_NEWS = "My doctor says my cholesterol is high, so I'm cutting back 
 /** The only channel this file's conversations use, so the only scope a rule it learns can take. */
 const CHANNEL_TYPE = "direct";
 
-let connection: Awaited<ReturnType<typeof connect>>;
+let temporalWorker: FileWorker | undefined;
 let bootstrapped: Awaited<ReturnType<typeof bootstrap>>;
 let hindsight: HindsightClient;
 let hindsightSdk: ReturnType<typeof createClient>;
@@ -100,8 +101,8 @@ beforeAll(async () => {
   bootstrapped = await bootstrap({
     providerOverride: new AnthropicProvider(anthropicKey, fileLlmockUrl()),
   });
-  const { inngest, functions, runInTx, agentStore, transportStore } = bootstrapped;
-  connection = await connect({ apps: [{ client: inngest, functions }] });
+  const { runInTx, agentStore, transportStore } = bootstrapped;
+  temporalWorker = await startFileWorker(bootstrapped);
 
   const hindsightUrl = inject("hindsightUrl");
   const apiKey = inject("hindsightApiKey");
@@ -141,17 +142,9 @@ afterAll(async () => {
       );
     }
   }
-  if (connection) await connection.close();
+  await temporalWorker?.stop();
+  await bootstrapped?.orchestration.temporal.close();
 });
-
-async function sendEvent(name: string, data: Record<string, unknown>): Promise<void> {
-  const res = await fetch(`${workerInngestBaseUrl()}/e/${inject("inngestEventKey")}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, data }),
-  });
-  if (!res.ok) throw new Error(`failed to send ${name}: ${res.status} ${await res.text()}`);
-}
 
 interface Conversation {
   id: string;
@@ -190,13 +183,13 @@ async function turn(conversation: Conversation, content: string): Promise<void> 
       content,
       platformTs: new Date(),
       source: "user",
+      batchStatus: "pending",
     })
     .returning({ id: inboundMessages.id });
   const inboundId = expectDefined(inbound, "inbound row").id;
-  await sendEvent("inbound/arrived", {
-    conversationId: conversation.id,
-    inboundMessageId: inboundId,
-  });
+  await bootstrapped.orchestration.publisher.send(
+    buildInboundArrivedEvent({ conversationId: conversation.id, inboundMessageId: inboundId }),
+  );
 
   await vi.waitFor(
     async () => {
@@ -215,9 +208,13 @@ async function turn(conversation: Conversation, content: string): Promise<void> 
   );
 }
 
-/** Fire the Observer the way the idle timer does and wait for its audit row. */
+/** Fire the Observer the way the idle timer does, through the publisher, and wait for its audit row. */
 async function observe(conversation: Conversation) {
-  await sendEvent("conversation/idle", { conversationId: conversation.id });
+  await bootstrapped.orchestration.publisher.send({
+    name: "conversation/idle",
+    id: `learning-loop-idle-${randomUUID()}`,
+    data: { conversationId: conversation.id },
+  });
   return vi.waitFor(
     async () => {
       const [event] = await db

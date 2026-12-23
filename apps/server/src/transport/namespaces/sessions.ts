@@ -1,10 +1,22 @@
+import type { DirectStatus } from "@cogmo/contracts";
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { InboundContent } from "../../agent/conversation/inbound-content.js";
-import type { EventPublisher } from "../../inngest/durable.js";
-import type { inboundArrived as InboundArrivedEvent } from "../../inngest/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import type { OwedEventStore } from "../../temporal/store/index.js";
 import type { AttachmentStore } from "../attachment-store.js";
+import {
+  acceptKeyed,
+  type DirectAcceptError,
+  type DirectAccepted,
+} from "../direct/accept-keyed.js";
+import {
+  type CloseDirectSessionError,
+  closeDirectSession,
+} from "../direct/close-direct-session.js";
+import { type DirectStatusError, readDirectStatus } from "../direct/read-direct-status.js";
 import { createSession, type OpenedSession } from "../sessions/create-session.js";
+import { oweInboundArrived } from "../sessions/owe-inbound-arrived.js";
 import { resolveSession } from "../sessions/resolve-session.js";
 import { resumeSession } from "../sessions/resume-session.js";
 import { supersedeSession } from "../sessions/supersede-session.js";
@@ -49,7 +61,9 @@ export interface TransportSessions {
   /** Close the address's active session, if any, in one statement. */
   closeActiveSession(platformAddress: string): Promise<CloseActiveSessionOutcome>;
   /**
-   * Persist an inbound on an active session and emit `inbound/arrived`.
+   * Persist an inbound on an active session and owe its `inbound/arrived`
+   * in the same transaction (design/owed-events.md); the relay publishes it
+   * after the commit, so the call succeeds whatever the publisher does.
    * The session row is read under a share lock, so a close that commits
    * between the caller's `resolveSession` and this write is seen (or raises
    * `40001` and is seen on the retry): a closed session is refused as
@@ -62,6 +76,38 @@ export interface TransportSessions {
     content: InboundContent,
     platformTs: Date,
   ): Promise<Result<void, TransportError>>;
+  /**
+   * Accept a Direct client's message under its `Idempotency-Key` in one
+   * transaction: lock the client holding `tokenHash`, replay or refuse a
+   * seen key, else resolve or create the session at the client's `address`,
+   * write the keyed inbound and owe its `inbound/arrived`
+   * (design/transport/direct-ingress.md → Inbound).
+   */
+  acceptKeyed(
+    tokenHash: string,
+    address: string,
+    text: string,
+    platformTs: Date,
+    idempotencyKey: string,
+  ): Promise<Result<DirectAccepted, DirectAcceptError>>;
+  /**
+   * A Direct client's accepted message, read from its inbound row and the
+   * turns that held it, for the client holding `tokenHash` only
+   * (design/transport/direct-ingress.md → Status).
+   */
+  directStatus(
+    tokenHash: string,
+    inboundMessageId: string,
+  ): Promise<Result<DirectStatus, DirectStatusError>>;
+  /**
+   * Close the active session at the client's `address`, if any, in one
+   * transaction that first locks the client holding `tokenHash`.
+   */
+  closeDirectSession(
+    tokenHash: string,
+    address: string,
+  ): Promise<Result<{ closedSessionId: string | null }, CloseDirectSessionError>>;
+
   /** Upload an attachment (image, file) as raw bytes to storage. Returns the storage path. */
   uploadAttachment(data: Buffer, mediaType: string): Promise<string>;
 
@@ -76,8 +122,8 @@ export interface TransportSessions {
 export function createSessions(
   deps: TransportContext & {
     defaultProfileId: string;
-    inngest: EventPublisher;
-    inboundArrived: typeof InboundArrivedEvent;
+    owedEvents: OwedEventStore;
+    relay: Pick<OwedEventRelay, "wake">;
     attachments: AttachmentStore;
     idleTimeoutMs: number;
     sessionReceive: "routed" | "all";
@@ -89,8 +135,8 @@ export function createSessions(
     transportStore,
     agentStore,
     defaultProfileId,
-    inngest,
-    inboundArrived,
+    owedEvents,
+    relay,
     attachments,
     idleTimeoutMs,
     sessionReceive,
@@ -171,11 +217,11 @@ export function createSessions(
               platformTs,
               source: "user",
             });
-            return {
-              kind: "persisted",
+            await oweInboundArrived(owedEvents, tx, {
               conversationId: session.conversationId,
-              inboundId: inbound.id,
-            } as const;
+              inboundMessageId: inbound.id,
+            });
+            return { kind: "persisted" } as const;
           })
           .exhaustive();
       });
@@ -183,13 +229,39 @@ export function createSessions(
       return match(outcome)
         .with({ kind: "not_found" }, () => err({ code: "session_not_found" as const, sessionId }))
         .with({ kind: "closed" }, () => err({ code: "session_closed" as const, sessionId }))
-        .with({ kind: "persisted" }, async ({ conversationId, inboundId }) => {
-          await inngest.send(
-            inboundArrived.create({ conversationId, inboundMessageId: inboundId }),
-          );
+        .with({ kind: "persisted" }, () => {
+          void relay.wake();
           return ok(undefined);
         })
         .exhaustive();
+    },
+
+    async acceptKeyed(tokenHash, address, text, platformTs, idempotencyKey) {
+      const accepted = await runInTx((tx) =>
+        acceptKeyed({ ...stores, owedEvents }, tx, {
+          channelId,
+          tokenHash,
+          address,
+          text,
+          platformTs,
+          idempotencyKey,
+          idleTimeoutMs,
+          defaultProfileId,
+          receive: sessionReceive,
+        }),
+      );
+      if (accepted.isOk() && !accepted.value.replayed) void relay.wake();
+      return accepted;
+    },
+
+    async directStatus(tokenHash, inboundMessageId) {
+      return runInTx((tx) =>
+        readDirectStatus(stores, tx, { channelId, tokenHash, inboundMessageId }),
+      );
+    },
+
+    async closeDirectSession(tokenHash, address) {
+      return runInTx((tx) => closeDirectSession(stores, tx, { channelId, tokenHash, address }));
     },
 
     async uploadAttachment(data: Buffer, mediaType: string): Promise<string> {

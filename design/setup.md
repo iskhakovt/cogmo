@@ -47,7 +47,6 @@ The wizard is a linear sequence of steps. Each step:
 | Telegram channel | No | `getMe` → "Connected as @bot_username" |
 | Telegram allowlist | If Telegram added | Parse comma-separated user IDs |
 | GitHub identity (PAT + SSH signing key) | No (required for coding-delegation) | `GET /user`; SSH keypair generated locally |
-| Daytona API key | No (required for `SANDBOX_BACKEND=daytona`) | `daytona.list({}, 1, 1)` probe — returns typed errors for 401 / 403 (org-id missing) / connection |
 | Summary | — | Live ping each component |
 
 ### Inline help
@@ -79,7 +78,7 @@ The wizard is **not a one-shot first-run gate**. It's a settings flow that happe
 
 ### Non-interactive mode
 
-For CI, IaC, or Docker entrypoint scripts. Reads from env vars with the `COGMO_` prefix when the value is a **credential** (seeded into the encrypted `secrets` table on first boot and not read again — `COGMO_LLM_API_KEY`, `COGMO_GITHUB_PAT`, `COGMO_DAYTONA_API_KEY`, etc.). **Operator config** values that the runtime keeps reading from the environment (provider URLs, org pins) keep their upstream-tool name (`DAYTONA_API_URL`, `DAYTONA_ORGANIZATION_ID`) — these are not seeded, not encrypted, and consulted on every boot.
+For CI, IaC, or Docker entrypoint scripts. Reads from env vars with the `COGMO_` prefix when the value is a **credential** (seeded into the encrypted `secrets` table on first boot and not read again — `COGMO_LLM_API_KEY`, `COGMO_GITHUB_PAT`, etc.). **Operator config** values that the runtime keeps reading from the environment keep their upstream-tool name — these are not seeded, not encrypted, and consulted on every boot.
 
 | Env var | Maps to | Required |
 |-|-|-|
@@ -95,9 +94,6 @@ For CI, IaC, or Docker entrypoint scripts. Reads from env vars with the `COGMO_`
 | `COGMO_TAVILY_API_KEY` (+ `_FILE`) | Tavily API key | Optional |
 | `COGMO_FAL_API_KEY` (+ `_FILE`) | fal.ai image generation key | Optional |
 | `COGMO_GITHUB_PAT` (+ `_FILE`) | GitHub identity bundle PAT (validated against `GET /user`); SSH keypair generated locally | Optional (required for coding-delegation) |
-| `COGMO_DAYTONA_API_KEY` (+ `_FILE`) | Daytona API key — seeded into the encrypted `daytona_api_key` secret on first boot, never read again. | Optional (required for `SANDBOX_BACKEND=daytona`) |
-| `DAYTONA_API_URL` | Daytona base URL — `undefined` defaults to Daytona Cloud. Operator config, not a credential. | Optional |
-| `DAYTONA_ORGANIZATION_ID` | Pins the API key to a specific Daytona org. Required when the key has multi-org access (otherwise `daytona.list()` returns 403). | Optional |
 
 Every secret-bearing input supports the `_FILE` convention (Docker-style — point at a file, contents used as the value).
 
@@ -119,11 +115,12 @@ Provider and model management after first-run lives in dedicated subcommands so 
 | `cogmo provider list` | Show registered providers (name, type, base URL, cache dialect). |
 | `cogmo provider set <name> --cache-dialect <dialect>` | Change an OpenAI-compatible provider's cache dialect in place, keeping its `model_providers` rows. Rejected for `anthropic`. Takes effect on restart. |
 | `cogmo provider remove <name>` | Delete a provider; cascades to its `model_providers` rows. |
+| `cogmo secrets set <name>` | Replace a stored credential in place ([infrastructure.md → Replacing a secret](infrastructure.md#replacing-a-secret-confirmed)). |
 | `cogmo model add <id> --provider <name> [--context N --max-output N --position N]` | Insert a routing row. `--context` / `--max-output` override the bundled LiteLLM defaults; omit to let the resolver pick. A model already routed to the provider, a taken position, or a provider removed meanwhile exits 1, as does an add without `--position` when the position after the model's highest is past the `integer` range. |
 | `cogmo model list [--model <id>] [--provider <name>]` | Show routing rows with effective limits and source (`db`/`litellm`/`default`). |
 | `cogmo model remove <id> [--provider <name>]` | Remove one row or every row for the model. |
 
-Both CLIs share their domain functions with the wizard (`src/agent/provider/add-provider.ts`, `src/agent/provider/add-model-routing.ts`) — the wizard is a thin interactive front-end over the same code path.
+The `provider` and `model` CLIs share their domain functions with the wizard (`src/agent/provider/add-provider.ts`, `src/agent/provider/add-model-routing.ts`) — the wizard is a thin interactive front-end over the same code path.
 
 ### Library
 
@@ -133,7 +130,7 @@ Both CLIs share their domain functions with the wizard (`src/agent/provider/add-
 
 - **Write `.env` or any file.** All output goes to the encrypted DB via the secrets and transport stores.
 - **Collect user facts.** Name, timezone, preferences come from the agent-led `ONBOARDING` flow during the first conversation.
-- **Replace env for infrastructure.** `DATABASE_URL`, `COGMO_MASTER_KEY`, `INNGEST_*`, ports — these stay as env vars. The wizard reads them but doesn't set them.
+- **Replace env for infrastructure.** `DATABASE_URL`, `COGMO_MASTER_KEY`, `TEMPORAL_*`, ports — these stay as env vars. The wizard reads them but doesn't set them.
 - **Provide a web UI.** CLI only. A future web settings page would read/write the same stores.
 
 ## Persistence

@@ -1,11 +1,12 @@
 import { fitFindings, splitFindings } from "../../../agent/coding/presubmit-findings.js";
 import { describeTaskFailure } from "../../../agent/coding/task-failure.js";
 import type { CodingTaskFailureReason } from "../../../agent/coding/types.js";
-import type { Transactor } from "../../../db/index.js";
-import type { CodingTaskFailureNoticeData } from "../../../inngest/events.js";
 import { logger } from "../../../logger.js";
-import type { TransportStore } from "../../store/index.js";
+import { loggableError } from "../../../util/loggable-error.js";
+import type { ChannelAction, ChannelActionOutcomes } from "../../types.js";
 import { fitTelegramMessage, TELEGRAM_MAX_MESSAGE_LENGTH } from "./message-limit.js";
+
+type PostCodingFailure = Extract<ChannelAction, { kind: "post_coding_failure" }>;
 
 /** Whether a reason's detail is register's findings, cut at a finding boundary; any other is text. */
 const FINDINGS_DETAIL: Readonly<Record<CodingTaskFailureReason, boolean>> = {
@@ -24,6 +25,8 @@ const FINDINGS_DETAIL: Readonly<Record<CodingTaskFailureReason, boolean>> = {
   pr_open_failed: false,
   credentials_unavailable: false,
   run_terminated: false,
+  cutover_abandoned: false,
+  sandbox_not_released: false,
   start_emit_failed: false,
   unexpected_error: false,
   user_cancelled: false,
@@ -52,7 +55,10 @@ function fitTail(detail: string, room: number): string {
  * what to do with. Plain text: details quote author-controlled code, and a
  * Markdown parse failure would 400 the whole send.
  */
-function failureNoticeText(notice: CodingTaskFailureNoticeData): string {
+function failureNoticeText(
+  notice: Pick<PostCodingFailure, "reason" | "detail" | "branch">,
+): string {
+  const full = notice.detail ?? "";
   const text = (detail: string) =>
     [
       `❌ ${describeTaskFailure({ reason: notice.reason, detail })}`,
@@ -60,45 +66,35 @@ function failureNoticeText(notice: CodingTaskFailureNoticeData): string {
     ].join("\n");
   const detail = FINDINGS_DETAIL[notice.reason]
     ? fitFindings(
-        splitFindings(notice.detail),
+        splitFindings(full),
         (fitted) => text(fitted).length <= TELEGRAM_MAX_MESSAGE_LENGTH,
       )
     : // A one-character detail: an empty one drops the label's separator too.
-      fitTail(notice.detail, TELEGRAM_MAX_MESSAGE_LENGTH - (text("x").length - 1));
+      fitTail(full, TELEGRAM_MAX_MESSAGE_LENGTH - (text("x").length - 1));
   return fitTelegramMessage(text(detail));
 }
 
-export type CodingFailureNoticeSendMessage = (chatId: number, text: string) => Promise<unknown>;
-
-export type PostCodingFailureNoticeResult =
-  { posted: true } | { posted: false; reason: "no_telegram_session" | "send_failed" };
+type CodingFailureSendMessage = (chatId: number, text: string) => Promise<unknown>;
 
 /**
- * Per-channel handler for `coding/task/failure-notice`: posts the notice into
- * this channel's session on the event's conversation. A failed send is
- * logged, not retried; the task row keeps the reason and detail.
+ * The Telegram adapter's `post_coding_failure` action: the notice, posted to
+ * the session's chat. A failed send is logged and returns `post_failed`, never
+ * a throw; the task row keeps the reason and detail.
  */
-export async function postCodingFailureNotice(args: {
-  event: CodingTaskFailureNoticeData;
-  channelId: string;
-  runInTx: Transactor;
-  transportStore: TransportStore;
-  sendMessage: CodingFailureNoticeSendMessage;
-}): Promise<PostCodingFailureNoticeResult> {
-  const { event, channelId, runInTx, transportStore, sendMessage } = args;
-  const sessions = await runInTx((tx) =>
-    transportStore.getActiveSessionsForConversation(tx, event.conversationId),
-  );
-  const tgSession = sessions.find((s) => s.channelId === channelId);
-  if (!tgSession) return { posted: false, reason: "no_telegram_session" };
+export async function postCodingFailure(args: {
+  action: PostCodingFailure;
+  sendMessage: CodingFailureSendMessage;
+}): Promise<ChannelActionOutcomes["post_coding_failure"]> {
+  const { action, sendMessage } = args;
+  const text = failureNoticeText(action);
   try {
-    await sendMessage(Number(tgSession.platformAddress), failureNoticeText(event));
-    return { posted: true };
+    await sendMessage(Number(action.platformAddress), text);
+    return "posted";
   } catch (err) {
     logger.warn(
-      { err, taskId: event.taskId, reason: event.reason, conversationId: event.conversationId },
+      { err: loggableError(err), taskId: action.taskId, reason: action.reason },
       "telegram: failed to post a coding task's failure notice",
     );
-    return { posted: false, reason: "send_failed" };
+    return "post_failed";
   }
 }

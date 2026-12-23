@@ -28,10 +28,8 @@ import type { Duplex } from "node:stream";
 import type Docker from "dockerode";
 
 /**
- * Narrow shape capturing only what `assertRuntimeAvailable` reads from
- * `docker.info()` — the registered runtimes map. Dockerode's own
- * `info()` returns `Promise<any>`; declaring our slice here removes the
- * `info as { Runtimes?: ... }` cast at the call site.
+ * What `assertRuntimeAvailable` reads from `docker.info()`, which dockerode
+ * types as `Promise<any>`: the registered runtimes map.
  */
 export interface DockerInfo {
   Runtimes?: Record<string, unknown>;
@@ -40,13 +38,13 @@ export interface DockerInfo {
 /**
  * Narrow shape capturing only what the supervisor reads from
  * `container.inspect()` — `State.Status` (lifecycle state) and
- * `HostConfig` (echoed for the proxy / cgroup wiring). The real
+ * `HostConfig.Tmpfs` (where its exec wrappers keep their files). The real
  * dockerode `ContainerInspectInfo` has dozens of fields we don't touch,
  * which would bleed into test fixture authoring.
  */
 export interface ContainerInspect {
   State: { Status: string };
-  HostConfig?: unknown;
+  HostConfig?: { Tmpfs?: Record<string, string> | undefined };
 }
 
 /**
@@ -132,7 +130,7 @@ export interface DockerFacade {
   info(): Promise<DockerInfo>;
   getContainer(id: string): DockerContainer;
   getImage(image: string): DockerImage;
-  pull(image: string): Promise<NodeJS.ReadableStream>;
+  pull(image: string, opts: { abortSignal?: AbortSignal }): Promise<NodeJS.ReadableStream>;
   listContainers(opts?: Docker.ContainerListOptions): Promise<Docker.ContainerInfo[]>;
   createContainer(opts: Docker.ContainerCreateOptions): Promise<DockerContainer>;
   getNetwork(id: string): DockerNetwork;

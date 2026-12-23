@@ -364,6 +364,51 @@ describe("DrizzleSkillStore", () => {
       expect(await tx((trx) => store.hasDeployAt(trx, SHA_EDIT))).toBe(false);
     });
 
+    it("getCurrentDeployId names the deploy that last put the enabled skill's sha live", async () => {
+      const row = await seedSkill({ name: "echo", gitSha: SHA });
+      const other = await seedSkill({ name: "other", gitSha: SHA });
+      const current = () => tx((trx) => store.getCurrentDeployId(trx, row.id));
+      const insert = async (
+        skillId: string,
+        gitSha: string,
+        status: InsertDeployParams["status"],
+        resolvedAt: Date | null,
+      ) => {
+        const deploy = await tx((trx) =>
+          store.insertDeploy(trx, {
+            skillId,
+            gitSha,
+            priorGitSha: null,
+            riskTier: "notify",
+            status,
+            classifierLog: STUB_LOG,
+            schemas: { inputs: { type: "object" }, outputs: null },
+            resolvedAt,
+          }),
+        );
+        return deploy.id;
+      };
+
+      await insert(row.id, SHA, "denied", new Date(9_000));
+      await insert(row.id, SHA, "pending_approval", null);
+      await insert(row.id, SHA_EDIT, "live", new Date(9_000));
+      await insert(other.id, SHA, "live", new Date(9_000));
+      expect(await current()).toBeNull();
+
+      const last = await insert(row.id, SHA, "live", new Date(2_000));
+      // Inserted later, resolved earlier.
+      const earlier = await insert(row.id, SHA, "live", new Date(1_000));
+      expect(await current()).toBe(last);
+
+      await db.execute(
+        sql`UPDATE skill_deploys SET status = 'rolled_back', restores_git_sha = ${SHA_NEW}, resolved_at = now() WHERE id = ${earlier}`,
+      );
+      expect(await current()).toBe(earlier);
+
+      await tx((trx) => store.disableSkill(trx, row.id));
+      expect(await current()).toBeNull();
+    });
+
     it("restoredTargetAt names a rolled_back row's target, and hasDeployAt any row's sha", async () => {
       await seedSkill({ name: "echo", gitSha: SHA });
       await tx((trx) =>
@@ -1151,6 +1196,97 @@ describe("DrizzleSkillStore", () => {
       const after = await tx((trx) => store.getSkillById(trx, row.id));
       expect(after?.lastFiredAt?.toISOString()).toBe(lastFiredAt.toISOString());
       expect(after?.nextRunAt?.toISOString()).toBe(nextRunAt.toISOString());
+    });
+  });
+
+  describe("skipKeyedRun", () => {
+    const FINISHED_AT = new Date("2026-06-01T09:00:05Z");
+
+    function skip(skillId: string, key: string) {
+      return tx((trx) =>
+        store.skipKeyedRun(trx, {
+          skillId,
+          trigger: "cron",
+          inputs: {},
+          idempotencyKey: key,
+          skipReason: "skill_disabled",
+          message: "skill is disabled: echo",
+          finishedAt: FINISHED_AT,
+        }),
+      );
+    }
+
+    it("inserts a finished fire_skipped tombstone the CHECKs accept, then recovers it", async () => {
+      const skill = await seedSkill();
+      const key = "skill-cron:abc:skip";
+
+      expect(await skip(skill.id, key)).toEqual({ kind: "inserted" });
+      const tombstone = await tx((trx) => store.getRunByIdempotencyKey(trx, key));
+      expect(tombstone).toMatchObject({
+        skillId: skill.id,
+        recoveryPoint: "finished",
+        status: "error",
+        error: "skill is disabled: echo",
+        errorKind: "fire_skipped",
+        skipReason: "skill_disabled",
+        output: null,
+        resourceUsage: { wallClockMs: 0, peakMemoryBytes: null },
+        finishedAt: FINISHED_AT,
+        gitSha: null,
+        runAsUserId: null,
+        runAsProfileId: null,
+      });
+
+      const again = await skip(skill.id, key);
+      assertKind(again, "recovered");
+      expect(again.row.id).toBe(expectDefined(tombstone, "tombstone").id);
+    });
+
+    it("recovers a run the key already holds, untouched", async () => {
+      const skill = await seedSkill();
+      const key = "skill-cron:abc:started";
+      const { row } = await tx((trx) =>
+        store.startOrRecoverRun(trx, {
+          ...audit(),
+          skillId: skill.id,
+          trigger: "cron",
+          inputs: {},
+          idempotencyKey: key,
+        }),
+      );
+
+      const recovered = await skip(skill.id, key);
+
+      assertKind(recovered, "recovered");
+      expect(recovered.row).toEqual(row);
+    });
+
+    it("refuses a skip reason on any row but a skip tombstone", async () => {
+      const skill = await seedSkill();
+      const { row } = await tx((trx) =>
+        store.startOrRecoverRun(trx, {
+          ...audit(),
+          skillId: skill.id,
+          trigger: "cron",
+          inputs: {},
+          idempotencyKey: "skill-cron:abc:check",
+        }),
+      );
+
+      await expect(
+        db.update(skillRuns).set({ skipReason: "skill_disabled" }).where(eq(skillRuns.id, row.id)),
+      ).rejects.toMatchObject({
+        cause: { message: expect.stringMatching(/chk_skill_runs_skip_reason/) },
+      });
+    });
+
+    it("writes nothing for a skill row that is gone", async () => {
+      const key = "skill-cron:gone:skip";
+
+      expect(await skip("019d0000-0000-7000-8000-00000000dead", key)).toEqual({
+        kind: "no_skill",
+      });
+      expect(await tx((trx) => store.getRunByIdempotencyKey(trx, key))).toBeUndefined();
     });
   });
 

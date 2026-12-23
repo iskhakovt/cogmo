@@ -1,16 +1,10 @@
 import { GetObjectCommand, HeadObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { err, ok } from "neverthrow";
-import type { Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
-import { mock } from "vitest-mock-extended";
-import type { LlmProvider } from "../llm/provider.js";
-import type { LlmResponse } from "../llm/types.js";
-import { mockFilesService, testTranscript } from "../test/factories.js";
+import { mockFilesService, toolCallContext } from "../test/factories.js";
 import { editFile, listFiles, readFile, writeFile } from "./file-tools.js";
-import { createFileService } from "./files.js";
-import { runAgentLoop } from "./loop.js";
+import { createFileWorkspace } from "./files.js";
 import type { Service } from "./service.js";
-import { ToolRegistry } from "./tools.js";
 
 function mockService(filesOverrides?: Partial<Service["files"]>): Service {
   const files = mockFilesService({
@@ -38,7 +32,7 @@ describe("read_file", () => {
     const result = (await readFile.handler({ path: "notes/test.md" }, svc))._unsafeUnwrap();
 
     expect(result).toBe("hello world");
-    expect(svc.files.read).toHaveBeenCalledWith("notes/test.md");
+    expect(svc.files.read).toHaveBeenCalledWith("notes/test.md", {});
   });
 
   it("passes through truncation marker from service", async () => {
@@ -68,7 +62,7 @@ describe("write_file", () => {
       await writeFile.handler({ path: "notes/new.md", content: "hello" }, svc)
     )._unsafeUnwrap();
 
-    expect(svc.files.write).toHaveBeenCalledWith("notes/new.md", "hello");
+    expect(svc.files.write).toHaveBeenCalledWith("notes/new.md", "hello", {});
     expect(result).toContain("5 bytes");
     expect(result).toContain("notes/new.md");
   });
@@ -122,6 +116,24 @@ describe("edit_file", () => {
   });
 });
 
+describe("the call's signal", () => {
+  it("reaches the file service from every file tool", async () => {
+    const svc = mockService();
+    const ctx = toolCallContext("k");
+    const signal = ctx.signal;
+
+    await readFile.handler({ path: "a.md" }, svc, ctx);
+    await writeFile.handler({ path: "a.md", content: "x" }, svc, ctx);
+    await editFile.handler({ path: "a.md", old_string: "x", new_string: "y" }, svc, ctx);
+    await listFiles.handler({ prefix: "a" }, svc, ctx);
+
+    expect(svc.files.read).toHaveBeenCalledWith("a.md", { signal });
+    expect(svc.files.write).toHaveBeenCalledWith("a.md", "x", { signal });
+    expect(svc.files.edit).toHaveBeenCalledWith("a.md", "x", "y", { replaceAll: false, signal });
+    expect(svc.files.list).toHaveBeenCalledWith("a", { signal });
+  });
+});
+
 describe("list_files", () => {
   it("returns formatted file listing", async () => {
     const svc = mockService({
@@ -137,7 +149,7 @@ describe("list_files", () => {
     expect(result).toContain("512B");
     expect(result).toContain("notes/b.md");
     expect(result).toContain("2.0KB");
-    expect(svc.files.list).toHaveBeenCalledWith("notes/");
+    expect(svc.files.list).toHaveBeenCalledWith("notes/", {});
   });
 
   it("handles empty workspace", async () => {
@@ -163,7 +175,10 @@ describe("file tools in the loop", () => {
     const send = vi.fn(async (cmd: unknown) => {
       if (cmd instanceof HeadObjectCommand) return { LastModified: MODIFIED };
       if (cmd instanceof GetObjectCommand) {
-        return { Body: { transformToString: async () => "hello world" }, LastModified: MODIFIED };
+        return {
+          Body: { transformToByteArray: async () => Buffer.from("hello world", "utf-8") },
+          LastModified: MODIFIED,
+        };
       }
       throw new Error("unexpected S3 command");
     });
@@ -171,58 +186,16 @@ describe("file tools in the loop", () => {
     return { send } as unknown as S3Client;
   }
 
-  function toolUse(name: string, id: string, input: unknown): LlmResponse {
-    return {
-      content: [{ type: "tool_use", id, name, input }],
-      stopReason: "tool_use",
-      model: "mock-model",
-      usage: { inputTokens: 10, outputTokens: 5 },
-    };
-  }
-
-  it("answers an edit whose old_string is missing with an is_error result and logs no bug", async () => {
-    const chat = vi
-      .fn<LlmProvider["chat"]>()
-      .mockResolvedValueOnce(toolUse("read_file", "t1", { path: "notes/n.md" }))
-      .mockResolvedValueOnce(
-        toolUse("edit_file", "t2", { path: "notes/n.md", old_string: "absent", new_string: "x" }),
-      )
-      .mockResolvedValueOnce({
-        content: [{ type: "text", text: "done" }],
-        stopReason: "end_turn",
-        model: "mock-model",
-        usage: { inputTokens: 10, outputTokens: 5 },
-      });
-    const provider = mock<LlmProvider>({ name: "mock", chat });
-    const tools = new ToolRegistry();
-    tools.register(readFile);
-    tools.register(editFile);
+  it("rejects an edit whose old_string is missing from a file it read", async () => {
     const service = mockService();
-    service.files = createFileService(oneObjectClient(), "bucket");
-    const turnLogger = mock<Logger>();
+    service.files = createFileWorkspace(oneObjectClient(), "bucket").forConversation("conv-1");
+    expect(await readFile.handler({ path: "notes/n.md" }, service)).toEqual(ok("hello world"));
 
-    const result = await runAgentLoop({
-      provider,
-      model: "test",
+    const edited = await editFile.handler(
+      { path: "notes/n.md", old_string: "absent", new_string: "x" },
       service,
-      turnLogger,
-      tools,
-      transcript: testTranscript({
-        system: "sys",
-        tools,
-        messages: [{ role: "user", content: "edit it" }],
-        log: turnLogger,
-      }),
-    });
+    );
 
-    expect(result.messages[4]?.content).toEqual([
-      {
-        type: "tool_result",
-        toolUseId: "t2",
-        content: "Error: Cannot edit notes/n.md: old_string not found.",
-        isError: true,
-      },
-    ]);
-    expect(turnLogger.error).not.toHaveBeenCalled();
+    expect(edited).toEqual(err({ message: "Cannot edit notes/n.md: old_string not found." }));
   });
 });

@@ -1,0 +1,1 @@
+A database connection dropped for a moment doesn't discard a finished coding plan or verify. The writes that park a plan, hand a refused task back, mark it pushed and record its PR are tried up to five times, and a repeat whose earlier attempt committed carries on from it. The credentials check retries a failed read too.

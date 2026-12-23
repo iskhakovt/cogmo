@@ -14,6 +14,7 @@ import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import { describeError } from "../../util/describe-error.js";
+import { rootlessFromInfo } from "../runtime.js";
 import { boundedSignal } from "./http-io.js";
 import { malformed, notFound, type ProxyRejection, unavailable } from "./rejection.js";
 import { encodePath } from "./request-path.js";
@@ -30,13 +31,7 @@ import type {
 /** An image's config, labels included, is the task's own data: bound it. */
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
-const ImageInspectSchema = z.object({
-  Id: z.string().min(1),
-  Config: z
-    .object({ Env: z.array(z.string()).nullable().optional() })
-    .nullable()
-    .optional(),
-});
+const ImageInspectSchema = z.object({ Id: z.string().min(1) });
 
 /**
  * Where a rootless daemon publishes a port. RootlessKit listens in the
@@ -54,8 +49,6 @@ const ROOTLESS_PUBLISH_ADDRESS = "127.0.0.1";
 const NETWORK_RESOLVE_TIMEOUT_MS = 5_000;
 
 const VersionSchema = z.object({ Os: z.string().min(1), Arch: z.string().min(1) });
-
-const InfoSchema = z.object({ SecurityOptions: z.array(z.string()).nullable().optional() });
 
 const DaemonErrorSchema = z.object({ message: z.string() });
 
@@ -231,14 +224,16 @@ export async function fetchRootless(
   signal: AbortSignal,
 ): Promise<Result<boolean, LookupFailure>> {
   const reply = await getJson(socketPath, "/info", signal);
-  return reply.andThen((answer) => {
-    const { status } = answer;
-    const body = jsonOf(answer);
-    const parsed = InfoSchema.safeParse(body);
-    return status === 200 && parsed.success
-      ? ok((parsed.data.SecurityOptions ?? []).includes("name=rootless"))
-      : err(unavailable(`GET /info answered ${answered(answer)}`));
-  });
+  return reply.andThen((answer) =>
+    match(answer)
+      .returnType<Result<boolean, LookupFailure>>()
+      .with({ status: 200, body: { kind: "json" } }, ({ body }) =>
+        rootlessFromInfo(body.value).mapErr(({ message }) =>
+          unavailable(`GET /info answered 200 with ${message}`),
+        ),
+      )
+      .otherwise(() => err(unavailable(`GET /info answered ${answered(answer)}`))),
+  );
 }
 
 /** `ref` has passed the create schema's reference check, so it is a safe path segment run. */
@@ -255,7 +250,7 @@ async function inspectImage(
     if (status === 400) return err(malformed(`image ${ref}: ${daemonReason(body)}`));
     const parsed = ImageInspectSchema.safeParse(body);
     return status === 200 && parsed.success
-      ? ok({ id: parsed.data.Id, env: parsed.data.Config?.Env ?? [] })
+      ? ok({ id: parsed.data.Id })
       : err(unavailable(`the image inspect for ${ref} answered ${answered(answer)}`));
   });
 }

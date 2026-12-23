@@ -5,7 +5,7 @@
  * Create policy, Exec policy, Network and volume policy, Route table). A
  * field listed here is read and kept; `key-rules.ts` drops or denies any
  * other. Value rules beyond the shape live in `create-fields.ts`,
- * `create-sources.ts`, `resources.ts` and `sysbox-env.ts`.
+ * `create-sources.ts` and `resources.ts`.
  *
  * Every field is nullable, as Go's decoder reads `null` as "not set", and
  * every number an integer in the safe range, as the daemon's are `int64`.
@@ -222,6 +222,8 @@ export const ExecBodySchema = z.strictObject({
   /** Read only from the start body; CLIs before 29 also send it on the create. */
   Detach: Bool,
 });
+
+export type ExecBody = z.output<typeof ExecBodySchema>;
 
 /** `Container` is resolved and rewritten to its full id; `Aliases` is the only endpoint setting. */
 export const NetworkConnectBodySchema = z.strictObject({

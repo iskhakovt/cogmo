@@ -1,34 +1,48 @@
 /**
  * The agent: its tools and prompt source, the `/reflect` and `/compact`
- * drivers, and the Inngest functions that run turns, pipelines, the Observer
- * and scheduled tasks.
+ * drivers, and the activities of the functions that run the chat turn, a
+ * pipeline's stages and gates, the Observer and scheduled tasks.
  */
 
+import { setTimeout as sleepFor } from "node:timers/promises";
 import { createAttachmentReader } from "../agent/attachments/attachment-reader.js";
 import { normalizeImage, screenImage } from "../agent/attachments/normalize-image.js";
 import { BUILT_IN_SERVICE_GUIDANCE, builtInToolSpecs } from "../agent/built-ins.js";
 import type { CodingService } from "../agent/coding/service.js";
 import { compactConversation } from "../agent/conversation/compact-conversation.js";
+import { createCooldownLapseWakeActivities } from "../agent/cooldown-lapse-wake.js";
 import { createDocumentTools } from "../agent/document-tools.js";
-import { createObserver, triggerReflection } from "../agent/evolution/index.js";
-import { createHandleMessage } from "../agent/handle-message.js";
+import { createObserverActivities, triggerReflection } from "../agent/evolution/index.js";
+import { createTurnActivities } from "../agent/handle-message/create-turn-activities.js";
+import { createTurnReportActivities } from "../agent/handle-message/report-turn-failure.js";
+import type { FailTurnAndArmArgs } from "../agent/handle-message/turn-activities.js";
 import { ImageToolsLoader } from "../agent/image-tools-loader.js";
-import { runStreamingAgentLoop } from "../agent/loop.js";
-import { createPipelineGateResolver } from "../agent/pipeline/gate-resolver.js";
-import { createPipelineGateWaiter } from "../agent/pipeline/gate-waiter.js";
-import { type AgenticStageDeps, runAgenticStage } from "../agent/pipeline/run-agentic-stage.js";
-import { createPipelineStageRunner } from "../agent/pipeline/stage-runner.js";
+import { createStageActivities } from "../agent/pipeline/create-stage-activities.js";
+import { createPipelineGateActivities } from "../agent/pipeline/gate-functions.js";
 import { DefaultPromptSource } from "../agent/prompt.js";
-import { createHandleMessageReconcile } from "../agent/reconcile-on-failure.js";
-import { createRecoverConversation } from "../agent/recover-conversation.js";
-import { createScheduledTaskFireHandler } from "../agent/scheduling/fire-handler.js";
-import { createScheduledTaskTicker } from "../agent/scheduling/ticker.js";
+import { createScheduledTaskFireActivities } from "../agent/scheduling/scheduled-task-fire.js";
+import { createSchedulingTickerActivities } from "../agent/scheduling/ticker.js";
 import { createDefaultTools, type ToolSpec } from "../agent/tools.js";
+import { admitTurn } from "../agent/turn/admit-wake.js";
+import { failTurn } from "../agent/turn/fail-turn.js";
+import { createTurnReconcileActivities } from "../agent/turn/reconcile/create-turn-reconcile-activities.js";
+import { temporalOwnerWorkflows } from "../agent/turn/reconcile/owner-workflows.js";
+import { createResumePausedTurnActivities } from "../agent/turn/resume-paused-turn.js";
+import { createTurnRetentionActivities } from "../agent/turn/retention/create-turn-retention-activities.js";
+import { createRouteWakeActivities } from "../agent/turn/route-wake.js";
+import {
+  PHASE_RETRIES,
+  systemTimer,
+  temporalTurnControl,
+} from "../agent/turn/send-turn-control.js";
 import { env } from "../env.js";
-import { inngest } from "../inngest/index.js";
 import { LARGEST_ATTACHMENT_BUDGET_BYTES } from "../llm/attachment-limits.js";
 import type { McpRegistryImpl } from "../mcp/registry.js";
 import type { SkillRunnerImpl } from "../skills/runner.js";
+import { activityGroups } from "../temporal/activity-groups.js";
+import type { TemporalConnection } from "../temporal/client.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import { adapterModules } from "../transport/adapters/index.js";
 import type { DeliveryRouter } from "../transport/delivery-router.js";
 import { createDbVoiceResolver } from "../voice/resolver.js";
@@ -79,8 +93,7 @@ export function createConversationTriggers(
 ) {
   // Sync Observer driver injected into every Transport so `/reflect` can
   // run the Observer in-process and reply with the digest in the same turn.
-  // Shares deps with `createObserver` — the autonomous Inngest path and the
-  // manual path execute the same `runObserver` body.
+  // Shares deps and `runObserver` with the Observer's Temporal function.
   const reflectionTrigger = (conversationId: string) =>
     triggerReflection(conversationId, observerDeps(core));
 
@@ -101,12 +114,19 @@ export function createConversationTriggers(
 }
 
 export interface AgentFunctionWiring {
+  publisher: EventPublisher;
   agentTools: AgentTools;
   timing: SessionTiming;
   deliveryRouter: DeliveryRouter;
   codingServiceFactory: (conversationId: string) => CodingService;
   skillRunner: SkillRunnerImpl;
   mcpRegistry: McpRegistryImpl;
+  owedRelay: Pick<OwedEventRelay, "wake">;
+  /**
+   * What the turn reconciler and the retention sweep ask about a row's owner
+   * workflow, and what `resume-paused-turn` sends a turn's workflow its update through.
+   */
+  temporal: Pick<TemporalConnection, "client" | "namespace">;
 }
 
 export function createAgentFunctions(
@@ -114,26 +134,25 @@ export function createAgentFunctions(
   wiring: AgentFunctionWiring,
   opts: BootstrapOptions,
 ) {
-  const { agentTools, timing, deliveryRouter, codingServiceFactory, skillRunner, mcpRegistry } =
-    wiring;
+  const {
+    publisher,
+    agentTools,
+    timing,
+    deliveryRouter,
+    codingServiceFactory,
+    skillRunner,
+    mcpRegistry,
+    owedRelay,
+    temporal,
+  } = wiring;
   const { tools, imageToolsLoader, promptSource } = agentTools;
 
-  // Voice — lazy per-turn resolver. Reads `voice_config` + decrypts both
-  // secrets per call (sub-ms each), caches constructed providers by content
-  // hash so steady-state is one cache hit per turn. Config edits (swap
-  // voice id, change model, switch provider) and secret rotations take
-  // effect on the next message with no process restart. See
-  // `src/voice/resolver.ts` and design/voice.md.
-  const voiceResolver = createDbVoiceResolver({
+  // What a chat turn and an agentic pipeline stage both prepare and run with.
+  const turnDeps = {
     runInTx: core.runInTx,
-    agentStore: core.agentStore,
-    secretsStore: core.secretsStore,
-    ...(opts.voiceFetchOverride && { fetch: opts.voiceFetchOverride }),
-  });
-
-  // What a chat turn and an agentic pipeline stage both run the agent loop with.
-  const turnDeps: AgenticStageDeps = {
-    runInTx: core.runInTx,
+    publisher,
+    owedEvents: core.owedEventStore,
+    relay: owedRelay,
     agentStore: core.agentStore,
     transportStore: core.transportStore,
     resolveProvider: core.resolveProvider,
@@ -141,10 +160,9 @@ export function createAgentFunctions(
     imageToolsLoader,
     memory: core.memory,
     promptSource,
-    fileService: core.fileService,
+    fileWorkspace: core.fileWorkspace,
     attachmentReader: agentTools.attachmentReader,
     deliveryRouter,
-    runStreamingAgentLoop,
     codingServiceFactory,
     skillRunner,
     mcpRegistry,
@@ -152,90 +170,157 @@ export function createAgentFunctions(
     // An unexplained divergence opens an epoch and is counted; tests throw
     // (design/prompt-caching.md → Head check).
     prefixViolation: "reopen",
-  };
+  } as const;
 
-  const handleMessage = createHandleMessage({
-    ...turnDeps,
-    attachments: core.attachmentStore,
-    images: { screen: screenImage, normalize: normalizeImage },
-    debounceConfig: timing.debounceConfig,
-    voiceResolver,
-    pipelineStore: core.pipelineStore,
-    pipelineRunStore: core.pipelineRunStore,
-    pipelineGateChannelTypes: new Set(
-      adapterModules
-        .filter((module) => module.pipelineGates === true)
-        .map((module) => module.channelType),
-    ),
-  });
-
-  // User-defined pipeline runs (design/pipelines.md → Execution Model): one
-  // short function per stage, gates parked in the DB behind a timeout waiter,
-  // and a resolver that owns the `waiting_gate` transition for taps and
-  // timeouts alike.
-  const pipelineStageRunner = createPipelineStageRunner({
-    runInTx: core.runInTx,
-    runStore: core.pipelineRunStore,
-    deliveryRouter,
-    executeAgenticStage: (args, steps, log) => runAgenticStage(turnDeps, args, steps, log),
-  });
-  const pipelineGateWaiter = createPipelineGateWaiter({ deliveryRouter });
-  const pipelineGateResolver = createPipelineGateResolver({
-    runInTx: core.runInTx,
-    runStore: core.pipelineRunStore,
-    deliveryRouter,
-  });
-
-  const observer = createObserver(observerDeps(core));
-
-  const recoverConversation = createRecoverConversation({
+  // Voice: a lazy per-turn resolver over `voice_config` and its secrets,
+  // caching constructed providers by content hash, so a config edit or a
+  // secret rotation takes effect on the next turn (design/voice.md).
+  const voiceResolver = createDbVoiceResolver({
     runInTx: core.runInTx,
     agentStore: core.agentStore,
+    secretsStore: core.secretsStore,
+    ...(opts.voiceFetchOverride && { fetch: opts.voiceFetchOverride }),
   });
 
-  // Worker-death reconcile — subscribes to `inngest/function.failed` and
-  // re-emits `conversation/errored` with bus-level dedup
-  // (`id: errored-${runId}`) when `handle-message`'s `onFailure` couldn't
-  // fire (Inngest connect-mode worker-death class). Mirrors the coding
-  // reconciler shape. See design/agent-resilience.md → Triggers.
-  const handleMessageReconcile = createHandleMessageReconcile(inngest);
+  // Fail over the kind (design/turn-workflow.md → Failure exit): the turn's
+  // own exit, the lane report's and the reconciler's abandon all run it.
+  const failTurnEdge = (args: FailTurnAndArmArgs) =>
+    failTurn(
+      {
+        runInTx: core.runInTx,
+        turnStore: core.agentStore,
+        conversationStore: core.agentStore,
+        stageRuns: core.stageRunStore,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+      },
+      args,
+    );
+
+  // The chat turn on Temporal (design/turn-workflow.md): routing, the turn
+  // workflow's activities, its lane report, `/repair`'s resume, the reconciler
+  // and the retention sweep.
+  const turnActivities = activityGroups(
+    createRouteWakeActivities({
+      runInTx: core.runInTx,
+      turnStore: core.agentStore,
+      owedEvents: core.owedEventStore,
+      relay: owedRelay,
+      busyPolicy: env.TURN_BUSY_POLICY,
+      agentStore: core.agentStore,
+      deliveryRouter,
+    }),
+    createTurnActivities({
+      ...turnDeps,
+      attachments: core.attachmentStore,
+      images: { screen: screenImage, normalize: normalizeImage },
+      voiceResolver,
+      pipelineStore: core.pipelineStore,
+      pipelineRunStore: core.pipelineRunStore,
+      stageRuns: core.stageRunStore,
+      pipelineGateChannelTypes: new Set(
+        adapterModules
+          .filter((module) => module.pipelineGates === true)
+          .map((module) => module.channelType),
+      ),
+      admitTurn: (args) =>
+        admitTurn(
+          {
+            runInTx: core.runInTx,
+            turnStore: core.agentStore,
+            owedEvents: core.owedEventStore,
+            relay: owedRelay,
+          },
+          args,
+        ),
+      failTurn: failTurnEdge,
+    }),
+    createTurnReportActivities({ failTurnAndArm: failTurnEdge }),
+    // `/repair`'s resume request sent to the paused turn's workflow
+    // (design/turn-workflow.md → Controls).
+    createResumePausedTurnActivities({
+      runInTx: core.runInTx,
+      turnStore: core.agentStore,
+      turnControl: temporalTurnControl(temporal.client.workflow),
+      phaseRetry: { ...PHASE_RETRIES, wait: (ms) => sleepFor(ms) },
+      timer: systemTimer(),
+    }),
+    createTurnReconcileActivities({
+      runInTx: core.runInTx,
+      turnReconcileStore: core.agentStore,
+      cutoverStore: core.agentStore,
+      owners: temporalOwnerWorkflows(temporal),
+      now: () => new Date(),
+      owedEvents: core.owedEventStore,
+      relay: owedRelay,
+      failTurn: failTurnEdge,
+    }),
+    createTurnRetentionActivities({
+      runInTx: core.runInTx,
+      turnRetentionStore: core.agentStore,
+      attachments: core.attachmentStore,
+      random: Math.random,
+      owners: temporalOwnerWorkflows(temporal),
+      now: () => new Date(),
+    }),
+  );
 
   // Scheduled-task ticker — static 1-min cron that locks due rows from
-  // `scheduled_tasks` and fans out `agent/scheduled-task.fire` events.
+  // `scheduled_tasks` and owes their `agent/scheduled-task.fire` events.
   // See `src/agent/scheduling/ticker.ts`.
-  const scheduledTaskTicker = createScheduledTaskTicker(
-    { runInTx: core.runInTx, store: core.agentStore },
-    inngest,
-  );
+  const activities = [
+    ...turnActivities,
+    ...activityGroups(
+      createSchedulingTickerActivities({
+        runInTx: core.runInTx,
+        store: core.agentStore,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+      }),
+      // Scheduled-task fire — admits a fire: a synthetic inbound on the engaged
+      // conversation or a fresh one, with its `inbound/arrived` owed. See
+      // `src/agent/scheduling/scheduled-task-fire.ts`.
+      createScheduledTaskFireActivities({
+        runInTx: core.runInTx,
+        agentStore: core.agentStore,
+        transportStore: core.transportStore,
+        owedEvents: core.owedEventStore,
+        idleTimeoutMs: timing.idleTimeoutMs,
+        clock: () => new Date(),
+        relay: owedRelay,
+      }),
+      // User-defined pipeline runs (design/pipelines.md → Execution Model): one
+      // job per stage, gates parked in the DB behind a timeout waiter, and a
+      // resolver that owns the `waiting_gate` transition for taps and timeouts
+      // alike.
+      createStageActivities({
+        ...turnDeps,
+        runStore: core.pipelineRunStore,
+        stageRuns: core.stageRunStore,
+        turnStore: core.agentStore,
+        transcriptStore: core.agentStore,
+      }),
+      createPipelineGateActivities({
+        runInTx: core.runInTx,
+        runStore: core.pipelineRunStore,
+        deliveryRouter,
+        owedEvents: core.owedEventStore,
+        relay: owedRelay,
+      }),
+      createObserverActivities(observerDeps(core)),
+      // The wake at the lapse of a streak's first cooldown (design/turn-batching.md
+      // → After a failure).
+      createCooldownLapseWakeActivities({
+        runInTx: core.runInTx,
+        conversationStore: core.agentStore,
+      }),
+    ),
+  ];
 
-  // Scheduled-task fire handler — receives `agent/scheduled-task.fire`,
-  // reuses the user's engaged conversation or rotates onto a fresh one,
-  // persists a synthetic inbound, and re-enters the pipeline via
-  // `inbound/arrived`. See `src/agent/scheduling/fire-handler.ts`.
-  const scheduledTaskFire = createScheduledTaskFireHandler(
-    {
-      runInTx: core.runInTx,
-      agentStore: core.agentStore,
-      transportStore: core.transportStore,
-      idleTimeoutMs: timing.idleTimeoutMs,
-    },
-    inngest,
-  );
-
-  return {
-    handleMessage,
-    pipelineStageRunner,
-    pipelineGateWaiter,
-    pipelineGateResolver,
-    observer,
-    recoverConversation,
-    handleMessageReconcile,
-    scheduledTaskTicker,
-    scheduledTaskFire,
-  };
+  return { activities };
 }
 
-/** The Observer's deps, shared by its Inngest function and the `/reflect` driver. */
+/** The Observer's deps, shared by its activities and the `/reflect` driver. */
 function observerDeps(core: CoreDeps) {
   return {
     runInTx: core.runInTx,

@@ -612,7 +612,7 @@ describe("DrizzleProfileStore", () => {
           prompt: "brief me",
           nextRunAt: new Date("2026-06-01T09:00:00Z"),
           enabled: true,
-          catchupMissed: false,
+          lateness: { kind: "next_occurrence" },
           source: "agent",
         }),
       );

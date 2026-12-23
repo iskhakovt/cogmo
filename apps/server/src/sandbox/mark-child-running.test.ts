@@ -4,6 +4,7 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { expectOk } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
 import { markChildRunning } from "./mark-child-running.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -45,7 +46,7 @@ const REAPED_REASON = { running: null, exited: null, reaped: "ttl_expired" } as 
 
 /** A child row in `starting`. */
 async function childRow(): Promise<string> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const row = await tx((trx) =>
     store.insertContainer(trx, {
       dockerId: "child-container",

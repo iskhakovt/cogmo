@@ -12,16 +12,17 @@ import type { ApprovePlanResult } from "./store/index.js";
  * the two from drifting apart.
  *
  * `already_approved` emits. It means an earlier attempt committed the stamp
- * and lost its follow-through: a step result Inngest never recorded, or a
+ * and lost its follow-through: a result the engine never recorded, or a
  * `send` that threw after the transaction committed. The emit is the only
  * trigger of `coding-task-execute`, so treating a present stamp as proof the
  * handoff happened leaves a task holding a plan, a stamp and no execute run —
  * and neither caller fails, so nothing reconciles it. A duplicate costs
- * nothing: the bus dedups on `plan-approved-<taskId>`, and past that window
- * the execute claim is conditional on `awaiting_approval`, so a second run
- * finds the first one's `executing` and stands down. The event then carries
- * the row's stored timestamp rather than the caller's fresh one, so payload
- * and row agree.
+ * nothing: the run's workflow id comes from the event id
+ * `plan-approved-<taskId>`, which Temporal starts once within the namespace's
+ * retention, and past it the execute claim is conditional on
+ * `awaiting_approval`, so a second run finds the task moved on and stands
+ * down. The event then carries the row's stored timestamp rather than
+ * the caller's fresh one, so payload and row agree.
  *
  * `not_pending` and `not_found` owe nothing: the task was cancelled, moved on
  * under another run, or is gone.

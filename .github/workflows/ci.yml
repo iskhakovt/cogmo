@@ -323,7 +323,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       checks: write
@@ -455,6 +455,10 @@ jobs:
     permissions:
       contents: read
       checks: write
+    env:
+      # One more than the runner's 4 cores: the slow files mostly wait, on
+      # retry delays, timeouts and containers.
+      INTEGRATION_MAX_WORKERS: "5"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -471,6 +475,8 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start recording CPU
+        run: vmstat -n -t 5 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
       # Same coverage rationale as the unit job — main-push only.
       - name: Integration tests (with coverage)
         if: github.event_name == 'push'
@@ -482,6 +488,11 @@ jobs:
         run: pnpm test:integration
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
+      # `id` is the idle share: whether the runner has room for the workers.
+      # The first row is the average since boot.
+      - name: CPU during the tests
+        if: always()
+        run: cat "$RUNNER_TEMP/vmstat.log"
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: always() && github.event_name == 'push'
         with:
@@ -555,6 +566,21 @@ jobs:
           path: apps/server/test-results/junit.xml
           reporter: java-junit
 
+  # The suites that run task containers, on a rootless daemon. A called
+  # workflow gets no more permissions than this job grants and no repository
+  # secrets but those passed here.
+  container-e2e:
+    name: Container E2E
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/container-e2e.yml
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
   # Single required-status check fed into branch protection. Aggregates
   # every other job: success when all needs succeeded OR were legitimately
   # skipped (doc-only PR, push-not-PR for pr-title, no `e2e` label for
@@ -578,10 +604,11 @@ jobs:
       - web
       - integration
       - e2e
+      - container-e2e
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
-          allowed-skips: pr-title,schema-docs,check,connector-proto,hadolint,skills-runtime,unit,unit-pyodide,web,integration,e2e
+          allowed-skips: pr-title,schema-docs,check,connector-proto,hadolint,skills-runtime,unit,unit-pyodide,web,integration,e2e,container-e2e

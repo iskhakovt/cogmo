@@ -25,6 +25,16 @@ apps/server/*
 !apps/server/migrations/
 !apps/server/vendor/
 !apps/server/data/
+!apps/server/scripts/
+apps/server/scripts/*
+!apps/server/scripts/prune-deploy.ts
+!apps/server/scripts/check-deploy.mjs
+# Recorded workflow histories `check-deploy.mjs` replays.
+!apps/server/test/
+apps/server/test/*
+!apps/server/test/fixtures/
+apps/server/test/fixtures/*
+!apps/server/test/fixtures/temporal/
 !apps/web/
 apps/web/*
 !apps/web/package.json
@@ -49,6 +59,7 @@ images/skills/src/*
 
 # Trim what the build doesn't need from the allowed trees.
 apps/server/src/test/
+apps/server/src/temporal/test/
 apps/server/src/**/*.test.ts
 **/node_modules/
 **/dist/

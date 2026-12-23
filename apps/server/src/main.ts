@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { command, flag, subcommands } from "cmd-ts";
 import { choice, optionalOption } from "./cli/args.js";
@@ -7,7 +8,11 @@ import type { MigrationCliDeps } from "./cli/memory-migrations.js";
 import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js";
 import type { ModelCliDeps } from "./cli/model.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
-import type { SkillsCliDeps } from "./cli/skills.js";
+import type { SchedulesCliDeps } from "./cli/schedules.js";
+import type { SecretsCliDeps } from "./cli/secrets.js";
+import type { EgressCheckCliDeps, SkillsCliDeps } from "./cli/skills.js";
+import type { TemporalCliDeps } from "./cli/temporal.js";
+import type { TurnControlCliDeps } from "./cli/turn.js";
 import { sendLogsTo } from "./logger.js";
 import { RESET_SCOPES, type ResetScope } from "./setup/reset-scopes.js";
 
@@ -23,7 +28,7 @@ const FLUSH_BOUND_MS = 1_000;
 const BUILT_INS = {
   serve: command({
     name: "serve",
-    description: "Run the agent: Inngest worker, channel adapters and web UI.",
+    description: "Run the agent: Temporal worker, channel adapters and web UI.",
     args: {},
     handler: serve,
   }),
@@ -69,12 +74,24 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
   model: async () => (await import("./cli/model.js")).modelCli(CONSOLE_IO, loadModelDeps),
   subagent: async () => (await import("./cli/subagent.js")).subAgentCli(CONSOLE_IO, loadCore),
   connector: async () => (await import("./cli/connector.js")).connectorCli(CONSOLE_IO, loadCore),
+  "direct-client": async () =>
+    (await import("./cli/direct-client.js")).directClientCli(CONSOLE_IO, loadCore),
   "image-provider": async () =>
     (await import("./cli/image-provider.js")).imageProviderCli(CONSOLE_IO, loadCore),
   "image-model": async () =>
     (await import("./cli/image-model.js")).imageModelCli(CONSOLE_IO, loadCore),
-  skills: async () => (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps),
+  skills: async () =>
+    (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps, loadEgressCheckDeps),
+  secrets: async () => (await import("./cli/secrets.js")).secretsCli(CONSOLE_IO, loadSecretsDeps),
   coding: async () => (await import("./cli/coding.js")).codingCli(CONSOLE_IO, loadCore),
+  events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
+  turn: async () =>
+    (await import("./cli/turn.js")).turnCli(CONSOLE_IO, loadCore, loadTurnControlDeps),
+  pipeline: async () => (await import("./cli/pipeline.js")).pipelineCli(CONSOLE_IO, loadCore),
+  schedules: async () =>
+    (await import("./cli/schedules.js")).schedulesCli(CONSOLE_IO, loadSchedulesDeps),
+  temporal: async () =>
+    (await import("./cli/temporal.js")).temporalCli(CONSOLE_IO, loadRebuildDeps),
   "migrate-memories": async () =>
     (await import("./cli/memory-migrations.js")).migrateMemoriesCli(loadMigrationDeps),
   backfill: async () => (await import("./cli/memory-migrations.js")).backfillCli(loadMigrationDeps),
@@ -128,6 +145,78 @@ async function loadCore() {
   return bootstrapCore();
 }
 
+async function loadSecretsDeps(): Promise<SecretsCliDeps> {
+  const { readSecretValue } = await import("./cli/secret-input.js");
+  const { runInTx, secretsStore } = await loadCore();
+  return {
+    runInTx,
+    secretsStore,
+    readValue: () => readSecretValue(process.stdin),
+  };
+}
+
+async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {
+  const { sessionTiming } = await import("./boot/transport.js");
+  const { runInTx, agentStore, transportStore, owedEventStore } = await loadCore();
+  return {
+    runInTx,
+    agentStore,
+    transportStore,
+    owedEvents: owedEventStore,
+    idleTimeoutMs: sessionTiming().idleTimeoutMs,
+    clock: () => new Date(),
+  };
+}
+
+/**
+ * What `turn resume` and `turn abandon` reach the turn's workflow through.
+ * Loading connects to nothing: `withTurnControl` opens a connection per call,
+ * so a command that finds nothing to send never connects.
+ */
+async function loadTurnControlDeps(): Promise<TurnControlCliDeps> {
+  const { withTemporalClient } = await import("./boot/temporal.js");
+  const { PHASE_RETRIES, systemTimer, temporalTurnControl } = await import(
+    "./agent/turn/send-turn-control.js"
+  );
+  return {
+    withTurnControl: (use) =>
+      withTemporalClient((temporal) => use(temporalTurnControl(temporal.client.workflow))),
+    phaseRetry: { ...PHASE_RETRIES, wait: (ms) => setTimeout(ms) },
+    timer: systemTimer(),
+  };
+}
+
+async function loadRebuildDeps(): Promise<TemporalCliDeps> {
+  // Ahead of every import that opens the pool: `DATABASE_URL` may carry `serve`'s name.
+  const { nameConnections, REBUILD_CONNECTIONS } = await import("./db/connection-name.js");
+  nameConnections(REBUILD_CONNECTIONS);
+  const { hasHandover } = await import("./agent/cutover/has-handover.js");
+  const { db } = await import("./db/index.js");
+  return {
+    // Ahead of `loadCore`, which migrates: a database never handed over stays
+    // as its release left it.
+    hasHandover: () => hasHandover(db),
+    loadRebuild: async () => {
+      const { countHandoverWork } = await import("./agent/cutover/count-handover-work.js");
+      const { withRebuildNamespace } = await import("./boot/temporal.js");
+      const { sessionTiming } = await import("./boot/transport.js");
+      const { countServeConnections } = await import("./db/connection-name.js");
+      const { bootstrapLock, runInTx, agentStore, pipelineRunStore, codingStore } =
+        await loadCore();
+      const { idleTimeoutMs } = sessionTiming();
+      const work = { agentStore, runStore: pipelineRunStore, codingStore, idleTimeoutMs };
+      return {
+        bootstrapLock,
+        runInTx,
+        store: agentStore,
+        withNamespace: withRebuildNamespace,
+        countServeConnections: () => countServeConnections(db),
+        countWork: (tx, handover) => countHandoverWork(tx, work, handover),
+      };
+    },
+  };
+}
+
 async function loadModelDeps(): Promise<ModelCliDeps> {
   const { env } = await import("./env.js");
   const { runInTx, agentStore, modelCatalogStore } = await loadCore();
@@ -144,20 +233,26 @@ async function loadModelDeps(): Promise<ModelCliDeps> {
         catalogUrl: env.MODEL_CATALOG_URL,
       });
     },
-    // The only `model` command that needs Inngest keys, so the client loads here.
+    // The only `model` command that publishes, so Temporal loads here.
     requestCatalogRefresh:
       env.MODEL_CATALOG_URL === "off"
         ? null
         : async () => {
-            const { inngest } = await import("./inngest/client.js");
-            const { modelCatalogRefreshRequested } = await import("./inngest/events.js");
-            await inngest.send(modelCatalogRefreshRequested.create({}));
+            const { withPublisher } = await import("./boot/temporal.js");
+            const { temporalFunctions } = await import("./boot/runtime.js");
+            const { buildModelCatalogRefreshRequested } = await import("./temporal/events.js");
+            const event = buildModelCatalogRefreshRequested(randomUUID());
+            await withPublisher({ runInTx, store: agentStore }, temporalFunctions(), (publisher) =>
+              publisher.send(event),
+            );
           },
   };
 }
 
 async function loadSkillsDeps(): Promise<SkillsCliDeps> {
   const { resolveSkillRunAs } = await import("./skills/run-as.js");
+  const { rotateEgressCa } = await import("./skills/egress/rotate-egress-ca.js");
+  const { egressCaDeps } = await import("./boot/egress.js");
   const { bootstrapCliSandbox, bootstrapCore, bootstrapSkillRunner } = await import("./index.js");
   const { createSandboxBackend } = await import("./sandbox/factory.js");
   const { env } = await import("./env.js");
@@ -179,8 +274,24 @@ async function loadSkillsDeps(): Promise<SkillsCliDeps> {
   return {
     runner: skillRunner,
     ownerRunAs: () => resolveSkillRunAs(core, { userId: core.user.id, profileId: core.profile.id }),
+    rotateEgressCa: () => rotateEgressCa(egressCaDeps(core)),
     close: cliSandbox.close,
   };
+}
+
+/**
+ * The database and the skills repo as they are: `bootstrapCore` would migrate
+ * the one and initialise the other, and this command writes nothing.
+ */
+async function loadEgressCheckDeps(): Promise<EgressCheckCliDeps> {
+  const { db, transactor } = await import("./db/index.js");
+  const { env } = await import("./env.js");
+  const { checkSkillsEgress } = await import("./skills/egress/check-skills-egress.js");
+  const { DrizzleSkillStore } = await import("./skills/store/index.js");
+  const runInTx = transactor(db);
+  const store = new DrizzleSkillStore();
+  const repoPath = env.COGMO_SKILLS_PATH;
+  return { checkEgress: () => checkSkillsEgress({ runInTx, store, repoPath }) };
 }
 
 async function loadMigrationDeps(): Promise<MigrationCliDeps> {
@@ -252,7 +363,7 @@ async function genKey(): Promise<number> {
 async function webToken(): Promise<number> {
   // Read the master key directly (with the `_FILE` convention) rather than
   // the full env — like `gen-key`, this prints standalone without a
-  // configured runtime (no DB / Inngest / Hindsight URLs needed).
+  // configured runtime (no DB / Temporal / Hindsight URLs needed).
   const { resolveEnvFile } = await import("./secrets/env-file.js");
   const masterKey = resolveEnvFile(process.env, "COGMO_MASTER_KEY");
   if (!masterKey) {
@@ -270,49 +381,32 @@ async function webToken(): Promise<number> {
 }
 
 async function serve(): Promise<number> {
-  const { connect } = await import("inngest/connect");
-  const { createServer: createInngestServer } = await import("inngest/node");
+  // Ahead of every import that opens the pool.
+  const { nameConnections, SERVE_CONNECTIONS } = await import("./db/connection-name.js");
+  nameConnections(SERVE_CONNECTIONS);
   const { bootstrap } = await import("./index.js");
-  const { env } = await import("./env.js");
   const { startWebUi } = await import("./boot/web.js");
   const { startConnectors } = await import("./boot/connector.js");
+  const { startTemporalWorker } = await import("./boot/temporal.js");
+  const { listenForSignals, runServe } = await import("./boot/serve.js");
   const { logger } = await import("./logger.js");
   const { SERVE_SHUTDOWN_BOUNDS, logShutdownOutcomes, serveResources, shutdownServe } =
     await import("./boot/shutdown.js");
 
   const boot = await bootstrap();
-  const { inngest, functions } = boot;
-  const web = await startWebUi(boot);
-  const connectors = await startConnectors(boot);
-
-  try {
-    if (env.INNGEST_MODE === "serve") {
-      const server = createInngestServer({ client: inngest, functions });
-      await new Promise<void>((resolve) => server.listen(env.INNGEST_SERVE_PORT, resolve));
-      logger.info({ port: env.INNGEST_SERVE_PORT }, "inngest connected");
-
-      await new Promise<void>((resolve) => {
-        const shutdown = () => {
-          server.close();
-          resolve();
-        };
-        process.on("SIGTERM", shutdown);
-        process.on("SIGINT", shutdown);
-      });
-    } else {
-      const connection = await connect({
-        apps: [{ client: inngest, functions }],
-        handleShutdownSignals: ["SIGTERM", "SIGINT"],
-      });
-      logger.info({ connectionId: connection.connectionId }, "inngest connected");
-      logger.info("cogmo ready — use `pnpm console` to interact");
-      await connection.closed;
-    }
-  } finally {
-    logShutdownOutcomes(
-      await shutdownServe(serveResources(boot, web, connectors), SERVE_SHUTDOWN_BOUNDS),
-    );
-  }
+  await runServe<typeof boot>(boot, {
+    listenForShutdown: () => listenForSignals(process),
+    startWorker: (b) =>
+      startTemporalWorker(
+        b.orchestration,
+        b.temporalActivities,
+        SERVE_SHUTDOWN_BOUNDS.temporalGraceMs,
+      ),
+    startWebUi,
+    startConnectors,
+    teardown: async (b, started) =>
+      logShutdownOutcomes(await shutdownServe(serveResources(b, started), SERVE_SHUTDOWN_BOUNDS)),
+  });
 
   // Zero even when a step failed: the process did stop, and its log says what didn't.
   logger.info("cogmo stopped");

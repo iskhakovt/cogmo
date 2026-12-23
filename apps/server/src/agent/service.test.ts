@@ -30,6 +30,37 @@ function workScope(): ProfileMemoryScope {
   };
 }
 
+describe("createService — the caller's signal", () => {
+  it("survives the scope filter on recall and reflect", async () => {
+    const memory = mockMemory();
+    const svc = createService(
+      memory,
+      "user-123",
+      workScope(),
+      null,
+      [],
+      stubFiles,
+      stubCoreMemory,
+      stubStage,
+    );
+    const signal = new AbortController().signal;
+
+    await svc.memory.recall("query", { signal });
+    await svc.memory.reflect("query", { signal });
+
+    expect(memory.recall).toHaveBeenCalledWith(
+      "user-123",
+      "query",
+      expect.objectContaining({ signal }),
+    );
+    expect(memory.reflect).toHaveBeenCalledWith(
+      "user-123",
+      "query",
+      expect.objectContaining({ signal }),
+    );
+  });
+});
+
 describe("createService — no scope (memoryScope: null)", () => {
   it("delegates recall to the MemoryProvider with the right bankId, no filter applied, and returns its result", async () => {
     const memory = mockMemory();

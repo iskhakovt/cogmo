@@ -1,7 +1,13 @@
 import type { Result } from "neverthrow";
 import type { JsonValue } from "type-fest";
+import { z } from "zod";
+import { CodingTaskFailureReasonSchema } from "../agent/coding/types.js";
 import type { StreamEvent } from "../llm/types.js";
+import { SKILL_RISK_REASONS } from "../skills/risk-reasons.js";
+import { skillRiskTier } from "../skills/store/schema.js";
+import { SkillEffectsSchema } from "../skills/types.js";
 import type { OutboundVoice, RenderedMessage } from "./adapter-module.js";
+import { boundaryResolvedReason } from "./boundary/resolved-reason.js";
 import type { Transport } from "./transport.js";
 
 /** Why a receive loop is retrying: a 409 backoff (`conflict`), or an outcome the platform client retries itself. */
@@ -49,6 +55,129 @@ export interface ChannelLiveness {
   readonly thresholds: { readonly staleAfterMs: number; readonly wedgedAfterMs: number };
 }
 
+/** What a `live` or `pending_approval` message shows, as `DeployOutcome` (`skills/deploy/load-deploy-outcome.ts`). */
+const deployedOutcomeFields = {
+  skillId: z.string(),
+  /** The `skill_deploys` row; while pending, the id approve and deny name. */
+  deployId: z.string(),
+  skillName: z.string(),
+  riskTier: z.enum(skillRiskTier.enumValues),
+  gitSha: z.string(),
+  facts: z.object({
+    description: z.string(),
+    effects: z.object({
+      declared: SkillEffectsSchema.readonly(),
+      detected: SkillEffectsSchema.readonly(),
+    }),
+    hosts: z.array(z.string()).readonly(),
+    secrets: z.array(z.object({ name: z.string(), bound: z.boolean() })).readonly(),
+    dependencies: z.array(z.string()).readonly(),
+    schedule: z.string().nullable(),
+    reasons: z.array(z.enum(SKILL_RISK_REASONS)).readonly(),
+    priorGitSha: z.string().nullable(),
+  }),
+};
+
+/** How a register ended, as a channel posts it. */
+const SkillDeployOutcomeSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("live"), ...deployedOutcomeFields }),
+  z.object({ status: z.literal("pending_approval"), ...deployedOutcomeFields }),
+  z.object({
+    status: z.literal("rejected"),
+    /** The coding task whose register it was, for the adapter's log line. */
+    taskId: z.string(),
+    /** Empty when register refused before it read the manifest. */
+    skillName: z.string(),
+    /** The branch's tip; empty when the branch has none. */
+    gitSha: z.string(),
+    errors: z.array(z.string()).readonly(),
+  }),
+]);
+
+/**
+ * An outbound action a running adapter performs on its channel
+ * (design/transport/adapters.md → Channel actions). Plain data, so an
+ * adapter in another process can take it over RPC; each kind of action is
+ * one variant.
+ */
+export const ChannelActionSchema = z.discriminatedUnion("kind", [
+  /** Rewrite a resolved boundary hold's prompt to its outcome and clear its keyboard. */
+  z.object({
+    kind: z.literal("edit_boundary_prompt"),
+    boundaryId: z.string(),
+    platformAddress: z.string(),
+    promptMessageId: z.string(),
+    reason: z.enum(boundaryResolvedReason),
+  }),
+  /** Post a parked pipeline gate's Approve / Cancel keyboard to a session. */
+  z.object({
+    kind: z.literal("post_pipeline_gate"),
+    platformAddress: z.string(),
+    runId: z.string(),
+    gateKey: z.string(),
+    pipelineName: z.string(),
+    stageId: z.string(),
+    /** The gate's prose instructions, rendered above the keyboard. */
+    prompt: z.string(),
+    timeoutMs: z.number().int().positive(),
+  }),
+  /** Follow a coding task's progress in a session: one renderer per task and chat. */
+  z.object({
+    kind: z.literal("follow_coding_task"),
+    platformAddress: z.string(),
+    taskId: z.string(),
+  }),
+  /** Post a coding task's failure that no run renders to a session. */
+  z.object({
+    kind: z.literal("post_coding_failure"),
+    platformAddress: z.string(),
+    /** Which task failed, for the adapter's log line. */
+    taskId: z.string(),
+    reason: CodingTaskFailureReasonSchema,
+    /** What the task's row says went wrong beyond the reason; null when it says nothing. */
+    detail: z.string().nullable(),
+    /** The pushed branch. */
+    branch: z.string(),
+  }),
+  /** Post how a register ended to a session: a deploy with its buttons, or a rejection's errors. */
+  z.object({
+    kind: z.literal("post_skill_deploy_outcome"),
+    platformAddress: z.string(),
+    outcome: SkillDeployOutcomeSchema,
+  }),
+]);
+
+export type ChannelAction = z.infer<typeof ChannelActionSchema>;
+
+export type ChannelActionKind = ChannelAction["kind"];
+
+/** Each kind of action's own outcomes. A failed action is an outcome the adapter logs, never a throw. */
+export interface ChannelActionOutcomes {
+  edit_boundary_prompt: "edited" | "edit_failed";
+  post_pipeline_gate: "posted" | "post_failed";
+  follow_coding_task: "following" | "follow_failed";
+  post_coding_failure: "posted" | "post_failed";
+  post_skill_deploy_outcome: "posted" | "post_failed";
+}
+
+type Performed = {
+  [K in ChannelActionKind]: { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] };
+};
+
+/** What an adapter answers to an action of kind `K`: performed, with that kind's outcome, or `unsupported`. */
+export type ChannelActionVerdict<K extends ChannelActionKind> =
+  Performed[K] | { kind: "unsupported" };
+
+/**
+ * What a delivery is part of: the persisted reply message it carries. A
+ * delivery with none is a notice, such as a failure notice, with no message
+ * behind it. An adapter may ignore it; the Direct adapter keys its feed
+ * entries by it (design/transport/direct-ingress.md → Replies).
+ */
+export interface DeliveryContext {
+  messageId: string;
+}
+
 /**
  * Running adapter instance — handles platform-specific delivery.
  * Batch-only: receives the complete message after persist.
@@ -57,14 +186,24 @@ export interface Adapter {
   stop(): Promise<void>;
   /** The receive loop's projection; `null` for an adapter with no loop of its own. */
   liveness(): ChannelLiveness | null;
-  deliver(platformAddress: string, content: RenderedMessage | JsonValue): Promise<void>;
+  deliver(
+    platformAddress: string,
+    content: RenderedMessage | JsonValue,
+    context?: DeliveryContext,
+  ): Promise<void>;
   /**
    * Optional voice delivery — adapters that support voice messages
    * implement this; others omit it and the delivery router skips them
    * for voice fan-out. Called once per active session per turn after
    * the orchestrator has TTS'd the assistant text.
    */
-  sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  sendVoice?(
+    platformAddress: string,
+    audio: OutboundVoice,
+    context?: DeliveryContext,
+  ): Promise<void>;
+  /** Optional: perform an outbound action on this channel. An adapter without it supports none. */
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
 
 /**
@@ -75,9 +214,15 @@ export interface StreamingAdapter {
   stop(): Promise<void>;
   /** Same contract as `Adapter.liveness`. */
   liveness(): ChannelLiveness | null;
-  openStream(platformAddress: string, runId: string, opts?: StreamOpts): Promise<StreamHandle>;
+  openStream(platformAddress: string, streamKey: string, opts?: StreamOpts): Promise<StreamHandle>;
   /** Same shape as Adapter.sendVoice — optional capability flag. */
-  sendVoice?(platformAddress: string, audio: OutboundVoice): Promise<void>;
+  sendVoice?(
+    platformAddress: string,
+    audio: OutboundVoice,
+    context?: DeliveryContext,
+  ): Promise<void>;
+  /** Same contract as `Adapter.act`. */
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
 }
 
 /**
@@ -104,7 +249,7 @@ export interface StreamOpts {
  *
  * Delivery failures come back as values, never as rejections. A handle that
  * fails stops writing: every later call errs with the same reason, and the
- * adapter's next `openStream` for the run returns a fresh handle.
+ * adapter's next `openStream` for the stream key returns a fresh handle.
  */
 export interface StreamHandle {
   push(event: StreamEvent): Promise<Result<void, string>>;
@@ -112,6 +257,19 @@ export interface StreamHandle {
   finish(): Promise<Result<void, string>>;
   /** Close the stream showing `error`; resolves once the stream has settled. */
   abort(error: string): Promise<Result<void, string>>;
+  /**
+   * Whether the handle keeps its own progress hint, such as a typing
+   * indicator, off the chat. It changes nothing the handle shows of the
+   * stream, a push doesn't lift it, and a repeat does nothing. Local and
+   * synchronous: it waits for no platform call and never throws.
+   */
+  setQuiet(quiet: boolean): void;
+  /**
+   * The object paths of the generated media the stream key delivered to the
+   * chat, across the handles opened for it there, read after `finish`. Empty
+   * for a stream that shows no media.
+   */
+  sentMedia(): ReadonlyArray<string>;
 }
 
 export function isStreamingAdapter(

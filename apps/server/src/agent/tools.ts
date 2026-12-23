@@ -1,4 +1,5 @@
 import { type Err, err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { type ZodType, z } from "zod";
 import { toObjectJsonSchema } from "../llm/json-schema.js";
 import type { JsonSchema, ToolDefinition } from "../llm/types.js";
@@ -19,15 +20,38 @@ import { coerceToolInput } from "./tool-input-coercion.js";
 export interface ToolCallContext {
   /**
    * Deterministic token identifying this tool call, stable across every
-   * re-execution of it — step replays, and the retry that follows a crash
-   * between a side effect committing and the step result being recorded.
+   * re-execution of it: the retry that follows a crash between a side effect
+   * committing and the call's result being stored.
    * Derived from durable turn state, never from anything the model mints.
    *
    * Side-effectful tools pass it to whatever DB-level idempotency their
    * domain provides (`coding_tasks.idempotency_key`,
-   * `skill_runs.idempotency_key`). Absent outside a retrying context.
+   * `skill_runs.idempotency_key`).
    */
   idempotencyKey: string;
+  /**
+   * Cancels the call. A handler checks it before its effect or passes it to
+   * the I/O it waits on; an aborted call's outcome is never recorded.
+   */
+  signal: AbortSignal;
+  /**
+   * The `turns` row making the call, a chat turn's or a pipeline stage's. A run
+   * `start_pipeline` opens records it as its origin, whose reply the run's
+   * first stage waits for.
+   */
+  turnId: string;
+  /**
+   * Which attempt of which call of the turn this is, unique within the turn:
+   * a tool that writes an object keys it by attempt.
+   */
+  attempt: ToolCallAttempt;
+}
+
+/** A turn's tool call and the lease its running attempt holds (design/turn-workflow.md → Units). */
+export interface ToolCallAttempt {
+  iteration: number;
+  position: number;
+  lease: number;
 }
 
 /**
@@ -72,25 +96,22 @@ export interface ToolSpec {
   inputSchema: JsonSchema;
   handler: ToolHandler;
   /**
-   * Durability for this tool's handler execution.
-   *
-   * When `true` AND a `StepRunner` is provided to the agent loop, the handler
-   * runs inside `step.run()` so it executes exactly once per turn and the
-   * result replays from the Inngest step cache. Policy: **side-effectful,
-   * billable, or output that can change within the turn ⇒ `true`.** Inngest
-   * re-invokes the whole function at every step boundary on success, so a
-   * non-durable handler re-executes once per remaining boundary of the turn —
-   * a DB-writing tool inserts duplicates, a paid API re-bills, a clock or a
-   * read after a same-turn write returns output the model never saw. Leave
-   * unset only for a handler whose output is a pure function of its input.
-   * The flag is part of the frozen tool table, so changing it opens a
-   * `configuration` epoch in each conversation.
-   *
-   * No effect when `StepRunner` is not provided (e.g. unit tests, agent loops
-   * running outside Inngest). See `design/crash-recovery.md` → Tool
-   * durability policy.
+   * How often a turn may run this handler for one call
+   * (design/turn-workflow.md → Tools under activities): `safe` where a second
+   * run returns or converges on the first's effect (a downstream key, an
+   * idempotent write, a read), `in_settle` where the handler's only effect is
+   * rows `toolCall` writes in the call's settle transaction, `once` where
+   * neither holds. Part of the frozen tool table; a table frozen without it
+   * reads as `once`.
    */
-  durable?: boolean;
+  retry: ToolRetry;
+  /**
+   * Whose turn may call it (design/agents.md → Turn Authority): `user_turn`
+   * where a call extends the agent's own work, launches unattended work or
+   * writes a standing instruction, `any_turn` otherwise. Read from the live
+   * spec, never from the frozen tool table.
+   */
+  requires: ToolRequires;
   /**
    * Canonicalize raw provider arguments into the value the handler will
    * actually receive. The loop digests THIS into the call's idempotency
@@ -99,7 +120,7 @@ export interface ToolSpec {
    * yields one key rather than minting a second side effect.
    *
    * **Must be deterministic.** The key is recomputed from scratch in every
-   * Inngest invocation that runs the handler, and no in-process cache can
+   * attempt that runs the handler, and no in-process cache can
    * survive that — a schema with a dynamic `.default(() => …)` or a
    * `.transform()` reading the clock would mint a different key each time and
    * silently defeat the dedup. {@link defineTool}'s per-invocation memo keeps
@@ -155,6 +176,29 @@ export interface ToolSpec {
   invocationBudget?: number;
 }
 
+/** The retry classes of {@link ToolSpec.retry}. */
+export const TOOL_RETRY_CLASSES = ["safe", "in_settle", "once"] as const;
+
+export type ToolRetry = (typeof TOOL_RETRY_CLASSES)[number];
+
+/** The turns that may call a tool ({@link ToolSpec.requires}). */
+export type ToolRequires = "any_turn" | "user_turn";
+
+/**
+ * The tools whose handler calls only `Service` methods `toolCall` can scope
+ * to the settle transaction: `memory.stageRetain`. Only these may declare
+ * `retry: "in_settle"`.
+ */
+const IN_SETTLE_TOOLS: ReadonlySet<string> = new Set(["memory_retain"]);
+
+/** Whether a call of this class writes its rows in the settle transaction. */
+export function runsInSettle(retry: ToolRetry): boolean {
+  return match(retry)
+    .with("in_settle", () => true)
+    .with("safe", "once", () => false)
+    .exhaustive();
+}
+
 /**
  * Default per-tool invocation budget when `ToolSpec.invocationBudget` is
  * unset. Conservative fail-safe — see the section in
@@ -175,8 +219,10 @@ export function defineTool<T>(opts: {
   description: string;
   schema: ZodType<T>;
   handler: (input: T, service: Service, ctx?: ToolCallContext) => Promise<ToolOutcome>;
-  /** See `ToolSpec.durable`. */
-  durable?: boolean;
+  /** See `ToolSpec.retry`. */
+  retry: ToolRetry;
+  /** See `ToolSpec.requires`. */
+  requires: ToolRequires;
   /** See `ToolSpec.parallelSafe`. */
   parallelSafe?: boolean;
   /** See `ToolSpec.sideEffectful`. */
@@ -239,7 +285,8 @@ export function defineTool<T>(opts: {
     // The value the handler will receive, exposed so the loop keys a call on
     // its normalized arguments rather than the raw payload.
     normalizeInput: parseOnce,
-    ...(opts.durable !== undefined && { durable: opts.durable }),
+    retry: opts.retry,
+    requires: opts.requires,
     ...(opts.parallelSafe !== undefined && { parallelSafe: opts.parallelSafe }),
     ...(opts.sideEffectful !== undefined && { sideEffectful: opts.sideEffectful }),
     ...(opts.invocationBudget !== undefined && { invocationBudget: opts.invocationBudget }),
@@ -253,7 +300,13 @@ export function defineTool<T>(opts: {
 export class ToolRegistry {
   #tools = new Map<string, ToolSpec>();
 
+  /** Throws for an `in_settle` spec outside the tools whose `Service` calls the settle can scope. */
   register(spec: ToolSpec): void {
+    if (runsInSettle(spec.retry) && !IN_SETTLE_TOOLS.has(spec.name)) {
+      throw new Error(
+        `tool ${spec.name} declares retry "in_settle", but its Service calls can't be scoped to the settle transaction`,
+      );
+    }
     this.#tools.set(spec.name, spec);
   }
 
@@ -295,9 +348,9 @@ export function createDefaultTools(extraTools: ToolSpec[], defaultTimezone: stri
         "Use for scheduling, deadlines, or time questions. Each user message's turn context gives " +
         "the minute it was handled — call this tool for the exact time, later in a long turn, " +
         "or in another timezone.",
-      // Durable: a non-durable handler would return a new timestamp on every
-      // later step boundary, which the model never saw.
-      durable: true,
+      // Retry safe: a read.
+      retry: "safe",
+      requires: "any_turn",
       parallelSafe: true,
       sideEffectful: false,
       schema: z.object({

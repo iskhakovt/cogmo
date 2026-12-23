@@ -29,12 +29,17 @@ Read `design/` for the full picture. Key docs:
 | [memory.md](design/memory.md) | Hindsight, 4 networks, Observer extraction, retrieval |
 | [evolution.md](design/evolution.md) | 6-stage self-evolution ladder, safety patterns |
 | [observation.md](design/observation.md) | Observer by turn — turn unit, per-turn state machine, failure modes, backfill, rollout |
-| [scheduling.md](design/scheduling.md) | Inngest, event-driven orchestration, job types, agent self-scheduling |
-| [orchestration-temporal.md](design/orchestration-temporal.md) | Plan for moving orchestration from Inngest to Temporal (decided, when engineering time allows) — engine evaluation, declarative flow layer, activity step model, turn state per iteration, migration slices |
+| [scheduling.md](design/scheduling.md) | Functions, crons and fan-out on Temporal, agent self-scheduling — the task table, the ticker, fires and their lateness |
+| [orchestration-temporal.md](design/orchestration-temporal.md) | Orchestration on Temporal — engine evaluation, the declarative flow layer (lanes, debounce windows, event fan-out), the activity model, deployment, the major's migration record and cutover |
+| [temporal-rebuild.md](design/temporal-rebuild.md) | Rebuilding orchestration from an empty Temporal — after losing its databases or restoring cogmo's: the handover row, the re-arm steps, `cogmo temporal rebuild`, operator procedure |
+| [turn-workflow.md](design/turn-workflow.md) | The chat turn on Temporal — turn, iteration and tool-call tables, the turn workflow and its activities, pauses, per-session delivery, interrupt, failure modes |
+| [stage-workflow.md](design/stage-workflow.md) | The pipeline stage on Temporal — the stage turn as a `turns` row on the turn lane, the stage phase and checkpoint, run ownership, the origin wait, gates by index and waiter generations, the stage's activities, failure modes and PR series |
+| [owed-events.md](design/owed-events.md) | Owed events (transactional outbox) — recording an event in the committing transaction, the relay, and the rule for choosing it over the `emit` activity, a reconcile or catch-and-log |
 | [agents.md](design/agents.md) | Agentic loop, sub-agents, crash recovery |
-| [crash-recovery.md](design/crash-recovery.md) | Durability map of `handle-message`, what re-executes on retry, test contract |
+| [crash-recovery.md](design/crash-recovery.md) | Where a turn's durability is described, its frozen inputs, truncation fallback and per-tool idempotency |
 | [context-management.md](design/context-management.md) | Token counting, compaction pipeline, model registry |
 | [prompt-caching.md](design/prompt-caching.md) | Byte-stable prompt prefix, per-turn context on the user message, provider-neutral cache intent, usage accounting |
+| [turn-batching.md](design/turn-batching.md) | Which inbounds a chat turn consumes — per-inbound batching status, the `turns` execution record, admission, one open turn per conversation, the settlement wake |
 | [transport/](design/transport/) | Messaging architecture — adapters, sessions, debounce, routing, identity |
 | [voice.md](design/voice.md) | Voice messages — speech-to-text inbound, text-to-speech outbound, pluggable providers |
 | [operator-facade.md](design/operator-facade.md) | Plan to split `Transport` into the channel contract and an operator-command surface |
@@ -88,7 +93,7 @@ Other tracking docs:
 - **Language:** TypeScript on Node.js
 - **Framework:** None — raw Anthropic SDK + OpenAI SDK (for OpenAI-compatible providers); Vercel AI SDK for image generation only ([design/image-generation.md](design/image-generation.md))
 - **Memory:** Hindsight (self-hosted server + HTTP client) — PostgreSQL + pgvector managed by Hindsight
-- **Orchestration:** Inngest (self-hosted) — event-driven durable execution, scheduling, queues
+- **Orchestration:** Temporal (self-hosted) — durable workflows, per-key lanes, debounce windows, Schedules ([design/orchestration-temporal.md](design/orchestration-temporal.md))
 - **Interface:** Telegram (primary) and a browser web UI, adapter pattern for others
 - **Storage:** PostgreSQL via Drizzle; S3-compatible object storage for files and attachments
 - **Deployment:** one Docker image running a single Node.js process ([deploy.md](deploy.md))
@@ -102,27 +107,28 @@ Other tracking docs:
 | `src/agent/` | Agentic loop, tool registry, service interface, prompt assembly, tools (memory, web, file, core memory, image, sub-agents, scheduling), Observer/evolution, coding delegation, pipelines, model catalog | Domain logic — how the agent thinks and acts |
 | `src/transport/` | Channel adapters (Direct, Telegram, Web), delivery router, attachment store, session management, identity | Transport — how messages arrive and responses are delivered |
 | `src/db/` | Connection pool, transaction helper | Pure infrastructure — no schemas, no business logic |
-| `src/inngest/` | Inngest client, event definitions, the `Durable` step port and its `fromStepTools` adapter, `EventPublisher` | Orchestration infrastructure — client setup, event schemas and the port use cases plan steps through; no business logic. See [design/architecture.md](design/architecture.md) → Orchestration Coupling |
+| `src/temporal/` | Temporal client and worker, the event definitions (`events.ts`), the flow layer (`defineFunction`, dispatcher, lane and debounce-window workflows, Schedule reconcile), the `EventPublisher` port and its publisher, the `resultActivity` wrapper, the workflow bundle entry, the stalled-workflows and cron-runs reads behind the liveness checks; owed events: the `owed_events` store other modules record into inside their transactions, the event list and the relay loop (`owed/`) | Orchestration infrastructure — client setup, flow control, the activity error contract and the publisher's durability; no business logic. A domain workflow lives in its owning module as `<name>.workflow.ts`. See [design/architecture.md](design/architecture.md) → Orchestration Coupling, [design/orchestration-temporal.md](design/orchestration-temporal.md) and [design/owed-events.md](design/owed-events.md) |
 | `src/llm/` | LLM provider interface, SDK adapters (Anthropic, OpenAI-compatible), canonical types (ContentBlock, StreamEvent, ImageBlock) | Single LLM call — provider abstraction, request/response translation |
 | `src/memory/` | Memory provider interface, Hindsight adapter | Memory access — provider abstraction, HTTP client |
 | `src/cli/` | `cogmo` operator commands — one cmd-ts command tree per command group, the shared runner (`run.ts`) and argument parsers (`args.ts`) | Transport edge — parses the command line and calls use-cases; a handler loads its own dependencies and resolves to the exit code. Domain modules never import from here. |
 | `src/mcp/` | MCP client — server registry, connections, tool approval, `mcp_servers` store | Domain logic — MCP servers as a tool source |
 | `src/skills/` | Skill library — git-backed repo, dispatcher, Pyodide and container workers, `ctx` handler, cron, `skills` store | Domain logic — user skills and their runtime |
-| `src/sandbox/` | Container sandbox — supervisor, Docker API proxy, Daytona backend, reaper, lineage store | Domain logic — isolated execution for coding and skills |
+| `src/sandbox/` | Container sandbox — supervisor, Docker API proxy, reaper, lineage store | Domain logic — isolated execution for coding and skills |
 | `src/voice/` | TTS/STT providers, voice-mode resolution | Domain logic — voice input and output |
 | `src/liveness/` | Check registry and its tick, `channelCheck` over an adapter's `liveness()`, the `cogmo.check.status` gauge and verdict log lines | Domain logic — work that fails by not happening, as a signal (design/liveness.md); imports only the `ChannelLiveness` contract from `transport/` |
 | `src/secrets/` | Encrypted secrets store (AES-256-GCM, HKDF), GitHub/SSH credential helpers | Domain logic — credentials at rest |
 | `src/setup/` | `cogmo setup` wizard, non-interactive setup, seed, reset | Transport edge — operator setup over the domain use cases |
 | `src/boot/` | Staged `cogmo serve` bootstrap (core → sandbox → skills → runtime) and shutdown | Composition root — wires implementations to interfaces; no domain logic |
 | `src/connector/` | Connector server — gRPC over h2c, bearer auth (`connectors`), the session hub that dispatches jobs and tracks their leases and caps | Transport edge — serves the wire contract and implements the coding `ConnectorJobs` port; no domain logic |
+| `src/serve/` | What a Cogmo process publishes about itself (a `cogmo serve`, or a CLI that builds a sandbox client) to processes that share its database: `serve_instances`, `serve_heartbeats` | Domain logic — the serve process's own state; skills and sandbox reference its tables and own neither |
 | `src/web/` | Web UI server — promoted health router, oRPC admin API over `Transport`, fail-closed session auth (`web_sessions`), static SPA serving | Transport edge — a thin HTTP/RPC adapter that calls `Transport`/use-cases, no domain logic |
 | `src/util/` | Cross-cutting pure helpers (retry, etc.) | Stateless utilities only — no I/O ownership, no domain logic. If a helper needs DI, it belongs in a domain module instead. |
 
-**Infrastructure modules (`db/`, `inngest/`, `llm/`, `memory/`) contain only core setup and abstractions.** Business logic that uses them lives in domain modules (`agent/`, `transport/`, `skills/`, `sandbox/`, `mcp/`, …). Example: the Inngest event definitions live in `src/inngest/events.ts`, but the `handle-message` orchestrator function that uses them lives in `src/agent/`. Every Inngest function lives in the domain module that owns its work, never in `src/inngest/`.
+**Infrastructure modules (`db/`, `temporal/`, `llm/`, `memory/`) contain only core setup and abstractions.** Business logic that uses them lives in domain modules (`agent/`, `transport/`, `skills/`, `sandbox/`, `mcp/`, …). Example: the event definitions live in `src/temporal/events.ts`, but the `pipeline-stage-runner` function that uses them lives in `src/agent/pipeline/`. Every domain function and workflow lives in the module that owns its work; `src/temporal/flow/` holds only the generic lane, debounce-window and cron workflows.
 
 ## Store Pattern
 
-Per-domain store layout, the `tx`-first method shape, use-case files, and the REPEATABLE READ default. See [.agents/rules/store-pattern.md](.agents/rules/store-pattern.md).
+Per-domain store layout, the `tx`-first method shape, use-case files, the REPEATABLE READ default, and keyed inserts. See [.agents/rules/store-pattern.md](.agents/rules/store-pattern.md).
 
 ## Commits & PRs
 
@@ -147,7 +153,7 @@ Constraints every sub-agent brief must carry, and how to run several without the
 
 ## Working with Tools
 
-- **IMPORTANT: Research the documented approach first.** Before implementing anything that involves infrastructure, library integration, testing patterns, or deployment — search for the official docs and best practices. The documented approach is almost always better than a workaround. This has been validated repeatedly: Docker Compose profiles, Inngest connect mode for testing, testcontainers patterns. Don't debug symptoms when the root cause is "we're not using the tool the way it was designed." If you catch yourself iterating through trial-and-error, stop and google.
+- **IMPORTANT: Research the documented approach first.** Before implementing anything that involves infrastructure, library integration, testing patterns, or deployment — search for the official docs and best practices. The documented approach is almost always better than a workaround. This has been validated repeatedly: Docker Compose profiles, Temporal's own dev server for tests, testcontainers patterns. Don't debug symptoms when the root cause is "we're not using the tool the way it was designed." If you catch yourself iterating through trial-and-error, stop and google.
 - **Check versions** — before adding a dependency, check the latest version on the registry and read the official setup/migration guide. Don't assume versions or config from memory — they go stale and may not exist. Verify the specific version you pin actually exists upstream before committing. Check both the latest release and the latest LTS; if they differ, ask the user which to use.
 - **Verify runtime compatibility** — when a pinned tool has runtime requirements (engine fields, etc.), check that the execution environment provides what it needs. Don't assume CI runners, dev machines, or base images have a compatible runtime by default.
 - **Review existing tools** — before committing to a bespoke implementation, check if a maintained library or built-in feature covers the use case. Prefer battle-tested solutions.
@@ -163,7 +169,7 @@ Constraints every sub-agent brief must carry, and how to run several without the
 
 After making changes, run: `pnpm typecheck && pnpm lint && pnpm test`
 
-**Conformance review:** the `cogmo-review` skill checks a change against these rules (idioms, architecture, state machines, Inngest, data, tests, bookkeeping) with `cogmo-review code <PR | branch | range>`, and a design doc against [state-machines.md](.agents/rules/state-machines.md) with `cogmo-review design <path>`. Its checklist is [reviewer.md](.agents/skills/cogmo-review/reviewer.md); Claude Code runs it in the read-only `cogmo-reviewer` agent. Run it before opening a PR and before approving a design, alongside a bug review (`/code-review` in Claude Code).
+**Conformance review:** the `cogmo-review` skill checks a change against these rules (idioms, architecture, state machines, Temporal, data, tests, bookkeeping) with `cogmo-review code <PR | branch | range>`, and a design doc against [state-machines.md](.agents/rules/state-machines.md) with `cogmo-review design <path>`. Its checklist is [reviewer.md](.agents/skills/cogmo-review/reviewer.md); Claude Code runs it in the read-only `cogmo-reviewer` agent. Run it before opening a PR and before approving a design, alongside a bug review (`/code-review` in Claude Code).
 
 **Bug fixes: verify-then-act.** Prove the symptom (failing test or repro steps), identify root cause, propose fix, write a regression test. No shotgun debugging.
 
@@ -171,9 +177,9 @@ After making changes, run: `pnpm typecheck && pnpm lint && pnpm test`
 
 - **Build for the long term, not just the next feature.** This is not an MVP hack — it's a system designed to grow. Before implementing, think about how each piece interacts with the rest: how will this work with memory extraction? With multi-channel? With evolution? If a shortcut now creates a rewrite later, take the longer path. Stop and think about how pieces fit together before writing code.
 - **Early abstractions pay off** — define interfaces and typed contracts upfront. A clean LLM provider interface costs nothing now and saves a rewrite later.
-- **Event decoupling** — components communicate via Inngest events, not direct imports. The orchestrator emits `response/ready`; channel adapters listen independently. Adding a new channel never touches the orchestrator.
-- **Thin infrastructure layers** — Inngest functions are controllers: receive event, call domain services, emit events. Domain logic lives in the domain modules and is testable without Inngest.
-- **Domain owns logic, infra owns wiring** — use cases plan durable steps through the `Durable` port in `src/inngest/`, not Inngest's `step` (single-step handlers may call `step` directly; the multi-step exceptions are listed there); the functions themselves are Inngest's by design (design/architecture.md → Orchestration Coupling). If swapping Anthropic for OpenAI, only `src/llm/anthropic.ts` changes.
+- **Event decoupling** — components communicate via events sent through the publisher, not direct imports. The turn emits `response/ready`; the idle timer, whose firing starts the Observer, listens independently. A channel is an adapter behind the delivery router, so adding one never touches the turn.
+- **Thin infrastructure layers** — workflows are controllers: receive an event, call domain use cases as activities, emit events. Domain logic lives in the domain modules and is testable without Temporal.
+- **Domain owns logic, infra owns wiring** — use cases are plain functions over injected deps, bound to activities at boot, and emit through the `EventPublisher` port; the functions and workflows that run them are Temporal's by design (design/architecture.md → Orchestration Coupling). Swapping one LLM provider for another changes only `src/llm/`.
 - **Design for pluggability** — prompts, tools, LLM providers, and channels each have an explicit interface (`LlmProvider`, `Service`, `Adapter`, `Transport`, etc.) that defines the plugin contract. All code depends on these interfaces, never on concrete implementations. Today they're in-process; in the future they become the boundary for external plugins (WASM, MCP, containers). Every new extension point must define its interface first. See `design/integrations.md`.
 - **Service interface for tools** — tools access external systems exclusively through `Service`, never via direct service references. The orchestrator scopes the service per request (e.g., memory scoped to the current user's bank) and controls what each tool can access (ACL boundary). This is the same interface whether tools run in-process or in WASM. Tool inputs are validated at runtime — Zod for in-process TypeScript tools, JSON Schema validator for future plugins. See `design/agents.md` → Tool Architecture.
 
@@ -185,9 +191,9 @@ Transactions, UUIDv7 PKs, NOT NULL by default, JSONB+Zod, migrations from `pnpm 
 
 Anything with a lifecycle is an explicit state machine: a durable unit, a `pgEnum` status, a transition table and a failure-mode table in the design before code; conditional-UPDATE transitions, exhaustive matching and `Result` errors in the code. See [.agents/rules/state-machines.md](.agents/rules/state-machines.md).
 
-## Inngest
+## Temporal
 
-Replay model (per-boundary re-invocation on success), what belongs in a step, step-id determinism, tool durability policy. See [.agents/rules/inngest.md](.agents/rules/inngest.md).
+Workflow determinism and sandbox imports, activities as idempotent use cases with explicit timeouts and attempts, the `Result`-to-failure contract, signals and continue-as-new, versioning, ids from durable state, tool retry classes, and `defineFunction`. See [.agents/rules/temporal.md](.agents/rules/temporal.md).
 
 ## Protobuf
 

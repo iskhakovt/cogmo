@@ -4,6 +4,7 @@
 import type { Attributes, AttributeValue, SpanStatus } from "@opentelemetry/api";
 import type { ReadableSpan, SpanExporter, TimedEvent } from "@opentelemetry/sdk-trace-base";
 import { redactSecretsInText } from "./util/redact-secrets.js";
+import { DIRECT_SESSION_ROUTE, namesAddress } from "./web/direct-url.js";
 
 /**
  * Attributes that hold only a query or fragment, which can carry a signature
@@ -22,6 +23,16 @@ const URL_KEYS: ReadonlySet<string> = new Set([
   "http.url",
   "http.target",
 ]);
+
+/**
+ * The attributes a server span starts with in place of the instrumentation's:
+ * a Direct session close's path names the client's address, so its span
+ * carries the route template. `HttpInstrumentation`'s `startIncomingSpanHook`.
+ */
+export function incomingSpanAttributes(request: { url?: string | undefined }): Attributes {
+  if (request.url === undefined || !namesAddress(request.url)) return {};
+  return { "url.path": DIRECT_SESSION_ROUTE, "http.route": DIRECT_SESSION_ROUTE };
+}
 
 /** `url` cut at its query or fragment, with `redactSecretsInText` applied. */
 function redactUrl(url: string): string {

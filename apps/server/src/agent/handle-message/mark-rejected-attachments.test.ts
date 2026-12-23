@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { logger } from "../../logger.js";
-import { fakeRunInTx, mockAgentStore, mockTransportStore } from "../../test/factories.js";
-import { type FakeDurable, fakeDurable } from "../../test/fake-durable.js";
+import { mockAgentStore, mockTransportStore, turnFixture } from "../../test/factories.js";
 import type { StoredContent, StoredMessage } from "../stored-content.js";
-import type { ProviderRefusal } from "../turn-step-runner.js";
-import { markRejectedAttachments } from "./mark-rejected-attachments.js";
+import {
+  markTurnOriginals,
+  type ProviderRefusal,
+  rejectionOf,
+} from "./mark-rejected-attachments.js";
 
 const PDF_ROW: StoredContent = [
   { type: "text", text: "read this" },
@@ -32,10 +33,13 @@ const PHOTO_ROW: StoredContent = [
 
 type Row = StoredMessage & { id: string; cursor: string };
 
-function deps(rows: ReadonlyArray<Row>, lastReply: string | null) {
+/** The failed turn's user row is `userRow`; null for a turn that wrote none. */
+function deps(rows: ReadonlyArray<Row>, lastReply: string | null, userRow: string | null) {
   return {
-    runInTx: fakeRunInTx,
     agentStore: mockAgentStore({
+      findTurnByExecutionKey: vi
+        .fn()
+        .mockResolvedValue(turnFixture("failed", { userMessageId: userRow })),
       getLastAssistantMessage: vi
         .fn()
         .mockResolvedValue(
@@ -49,38 +53,49 @@ function deps(rows: ReadonlyArray<Row>, lastReply: string | null) {
   };
 }
 
-const FIRST_REQUEST: ProviderRefusal = { status: 400, step: "llm-iter1", cursor: "inbound-3" };
+const FAKE_TX = { __mockTx: true } as never;
 
-function mark(d: ReturnType<typeof deps>, refusal: ProviderRefusal | null, step: FakeDurable) {
-  return markRejectedAttachments(step, d, {
+function mark(d: ReturnType<typeof deps>, rejection: "bad_request" | "too_large") {
+  return markTurnOriginals(FAKE_TX, d, {
     conversationId: "conv-1",
-    refusal,
-    turnLogger: logger,
+    executionKey: "handle-message:run-1",
+    rejection,
   });
 }
 
-describe("markRejectedAttachments", () => {
+const FIRST_REQUEST: ProviderRefusal = { status: 400, first: true };
+
+describe("rejectionOf", () => {
   it.each([
     [400, "bad_request"],
     [413, "too_large"],
-  ] as const)(
-    "marks the originals the refused turn sent on a %i, as %s",
-    async (status, rejection) => {
-      // The turn re-sent an earlier failed turn's row, and its own insert
-      // re-ran: both of its rows name the PDF.
+  ] as const)("reads a %i on the turn's first request as %s", (status, rejection) => {
+    expect(rejectionOf({ ...FIRST_REQUEST, status })).toBe(rejection);
+  });
+
+  it.each<[string, ProviderRefusal]>([
+    ["a 401", { ...FIRST_REQUEST, status: 401 }],
+    ["a 429", { ...FIRST_REQUEST, status: 429 }],
+    ["a later request, after the provider accepted the rows", { ...FIRST_REQUEST, first: false }],
+  ])("reads nothing from %s", (_label, refusal) => {
+    expect(rejectionOf(refusal)).toBeNull();
+  });
+});
+
+describe("markTurnOriginals", () => {
+  it.each(["bad_request", "too_large"] as const)(
+    "marks the originals the refused turn sent as %s",
+    async (rejection) => {
+      // The turn re-sent an earlier failed turn's row; both name the PDF.
       const d = deps(
         [
           { id: "m3", role: "user", content: PDF_ROW, cursor: "inbound-2" },
           { id: "m4", role: "user", content: [...PDF_ROW, ...PHOTO_ROW], cursor: "inbound-3" },
-          { id: "m5", role: "user", content: "and a plain row", cursor: "inbound-3" },
         ],
         "m2",
+        "m4",
       );
-      const step = fakeDurable();
-
-      await mark(d, { ...FIRST_REQUEST, status }, step);
-
-      expect(step.stepIds()).toEqual(["mark-rejected-attachments"]);
+      expect(await mark(d, rejection)).toBe(2);
       expect(d.agentStore.listUserRowsAfter).toHaveBeenCalledWith(expect.anything(), {
         conversationId: "conv-1",
         afterMessageId: "m2",
@@ -102,9 +117,10 @@ describe("markRejectedAttachments", () => {
         { id: "m5", role: "user", content: PDF_ROW, cursor: "inbound-4" },
       ],
       "m2",
+      "m4",
     );
 
-    await mark(d, FIRST_REQUEST, fakeDurable());
+    await mark(d, "bad_request");
 
     expect(d.transportStore.rejectAttachmentOriginals).toHaveBeenCalledWith(
       expect.anything(),
@@ -113,10 +129,43 @@ describe("markRejectedAttachments", () => {
     );
   });
 
-  it("reads from the start of a conversation with no reply yet", async () => {
-    const d = deps([{ id: "m1", role: "user", content: PHOTO_ROW, cursor: "inbound-1" }], null);
+  it("reads up to the turn's own row by row id, whatever the rows' cursors", async () => {
+    // The turn answers a lower-id row that committed late: its own row's
+    // cursor is below the earlier failed batch's.
+    const d = deps(
+      [
+        { id: "m3", role: "user", content: PDF_ROW, cursor: "inbound-5" },
+        { id: "m4", role: "user", content: PHOTO_ROW, cursor: "inbound-1" },
+      ],
+      "m2",
+      "m4",
+    );
 
-    await mark(d, { ...FIRST_REQUEST, step: "count-tokens-1" }, fakeDurable());
+    await mark(d, "bad_request");
+
+    expect(d.transportStore.rejectAttachmentOriginals).toHaveBeenCalledWith(
+      expect.anything(),
+      ["inbound/r.pdf", "inbound/a.png"],
+      "bad_request",
+    );
+  });
+
+  it("marks nothing for a turn that wrote no user row", async () => {
+    const d = deps([{ id: "m3", role: "user", content: PDF_ROW, cursor: "inbound-3" }], "m2", null);
+
+    expect(await mark(d, "bad_request")).toBe(0);
+
+    expect(d.transportStore.rejectAttachmentOriginals).not.toHaveBeenCalled();
+  });
+
+  it("reads from the start of a conversation with no reply yet", async () => {
+    const d = deps(
+      [{ id: "m1", role: "user", content: PHOTO_ROW, cursor: "inbound-1" }],
+      null,
+      "m1",
+    );
+
+    await mark(d, "bad_request");
 
     expect(d.agentStore.listUserRowsAfter).toHaveBeenCalledWith(
       expect.anything(),
@@ -127,52 +176,5 @@ describe("markRejectedAttachments", () => {
       ["inbound/a.png"],
       "bad_request",
     );
-  });
-
-  it.each<[string, ProviderRefusal | null]>([
-    ["a 401", { ...FIRST_REQUEST, status: 401 }],
-    ["a 429", { ...FIRST_REQUEST, status: 429 }],
-    [
-      "a later iteration, after the provider accepted the rows",
-      { ...FIRST_REQUEST, step: "llm-iter2" },
-    ],
-    [
-      "a later count, after the provider counted the rows",
-      { ...FIRST_REQUEST, step: "count-tokens-2" },
-    ],
-    ["the degraded reply's fork", { ...FIRST_REQUEST, step: "degraded-reply" }],
-    ["a failure that wasn't a refusal", null],
-  ])("marks nothing on %s", async (_label, refusal) => {
-    const d = deps([{ id: "m3", role: "user", content: PDF_ROW, cursor: "inbound-3" }], "m2");
-    const step = fakeDurable();
-
-    await mark(d, refusal, step);
-
-    expect(step.stepIds()).toEqual([]);
-    expect(d.transportStore.rejectAttachmentOriginals).not.toHaveBeenCalled();
-  });
-
-  it("returns the memoized step without marking again", async () => {
-    const d = deps([{ id: "m3", role: "user", content: PDF_ROW, cursor: "inbound-3" }], "m2");
-    const step = fakeDurable({ memo: { "mark-rejected-attachments": 1 } });
-
-    await mark(d, FIRST_REQUEST, step);
-
-    expect(step.stepIds()).toEqual(["mark-rejected-attachments"]);
-    expect(d.transportStore.rejectAttachmentOriginals).not.toHaveBeenCalled();
-  });
-
-  it("logs a step that fails for good instead of failing the handler", async () => {
-    const d = deps([{ id: "m3", role: "user", content: PDF_ROW, cursor: "inbound-3" }], "m2");
-    vi.mocked(d.transportStore.rejectAttachmentOriginals).mockRejectedValue(new Error("db down"));
-    const error = vi.spyOn(logger, "error").mockImplementation(() => undefined);
-
-    await expect(mark(d, FIRST_REQUEST, fakeDurable())).resolves.toBeUndefined();
-
-    expect(error).toHaveBeenCalledWith(
-      { err: expect.objectContaining({ message: "db down" }) },
-      "could not mark the refused turn's attachments",
-    );
-    error.mockRestore();
   });
 });

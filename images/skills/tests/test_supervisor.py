@@ -7,6 +7,7 @@ and the task process entry point.
 """
 
 import builtins
+import ctypes
 import gc
 import json
 import os
@@ -18,12 +19,15 @@ from unittest.mock import mock_open
 import pytest
 
 from cogmo_skills_runtime import supervisor
+from cogmo_skills_runtime.abi import python_abi_tag
 from cogmo_skills_runtime.supervisor import (
     _activate_skill_venv,
+    _Bridge,
     _descendants,
     _kill_and_reap,
     _run_one_task_in_child,
     _skill_venv_path,
+    _sweep_descendants,
     _wait_with_timeout,
 )
 
@@ -33,7 +37,7 @@ RUN = {"id": "run-1", "key": "key-1"}
 # enabled HAVE_PIDFD_OPEN at configure time. The runtime image
 # (`python:3.14-slim`) has it; some uv-downloaded `python-build-standalone`
 # builds for Python 3.14 do not. Tests that depend on `pidfd_open` skip
-# when it's missing — the integration test (sysbox-e2e job) covers the
+# when it's missing — the integration test (Container E2E job) covers the
 # pidfd path against the actual runtime python.
 _pidfd_required = pytest.mark.skipif(
     not hasattr(os, "pidfd_open"),
@@ -101,6 +105,38 @@ class TestKillAndReap:
         time.sleep(0.05)
         _kill_and_reap(pid)
 
+    def test_gives_up_on_a_child_the_kernel_will_not_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pid = _fork_sleeper(60.0)
+        waitpid = os.waitpid
+        blocking: list[int] = []
+
+        def never_exits(target: int, options: int) -> tuple[int, int]:
+            if not options & os.WNOHANG:
+                blocking.append(target)
+            return 0, 0
+
+        with monkeypatch.context() as patched:
+            patched.setattr(supervisor, "SIGKILL_GRACE_S", 0.05)
+            patched.setattr(os, "waitpid", never_exits)
+            _kill_and_reap(pid)
+        waitpid(pid, 0)
+        assert blocking == []
+
+
+@_pidfd_required
+class TestSweepDescendants:
+    def test_kills_a_process_that_took_the_pid_of_an_exited_bridge(self) -> None:
+        exited = _fork_sleeper(0)
+        pidfd = os.pidfd_open(exited)
+        os.waitpid(exited, 0)
+        reused = _fork_sleeper(60)
+        try:
+            assert _sweep_descendants(2, _Bridge(pid=reused, pidfd=pidfd, control=-1)) is True
+            with pytest.raises(ProcessLookupError):
+                os.kill(reused, 0)
+        finally:
+            os.close(pidfd)
+
 
 def _stat_of_a_process_gone_at_open() -> Any:
     raise FileNotFoundError
@@ -110,6 +146,24 @@ def _stat_of_a_process_gone_at_read() -> Any:
     handle = mock_open()()
     handle.read.side_effect = ProcessLookupError
     return handle
+
+
+class TestIpcObjects:
+    @pytest.mark.parametrize(
+        ("kind", "create"),
+        [
+            ("shm", lambda libc: libc.shmget(0, 4096, 0o600)),
+            ("sem", lambda libc: libc.semget(0, 1, 0o600)),
+            ("msg", lambda libc: libc.msgget(0, 0o600)),
+        ],
+    )
+    def test_finds_an_object_by_its_id_and_removes_it(self, kind: str, create: Callable[[ctypes.CDLL], int]) -> None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        ipc_id = create(libc)
+        assert ipc_id >= 0
+        assert (kind, ipc_id) in supervisor._ipc_objects()
+        assert supervisor._IPC_REMOVERS[kind](libc, ipc_id) == 0
+        assert (kind, ipc_id) not in supervisor._ipc_objects()
 
 
 class TestDescendants:
@@ -298,15 +352,11 @@ class TestActivateSkillVenv:
         return venv
 
     def test_skill_venv_path_includes_python_abi(self) -> None:
-        """Image bumps that change Python minor must route to a fresh
-        venv. The path embeds `py<major>.<minor>` so the populate
-        script and supervisor (same image, same `sys.version_info`)
-        construct the same path."""
-        import sys
-
+        """An image on another Python minor or architecture must route to
+        a fresh venv. The path embeds the ABI tag, which the populate
+        script reads from the same module."""
         venv = _skill_venv_path(self._HASH)
-        expected_suffix = f"-py{sys.version_info.major}.{sys.version_info.minor}"
-        assert venv.endswith(self._HASH + expected_suffix)
+        assert venv.endswith(f"{self._HASH}-{python_abi_tag()}")
 
     @pytest.mark.parametrize(
         "bad",

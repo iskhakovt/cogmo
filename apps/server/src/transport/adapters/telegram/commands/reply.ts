@@ -165,6 +165,10 @@ export function errorMessage(err: TransportError): string {
       return `No scheduled task with id "${shortenId(err.id)}". Use /schedules to list.`;
     case "schedule_id_malformed":
       return `"${err.id}" doesn't look like a valid task id. Use /schedules to list and copy an id.`;
+    case "schedule_already_fired":
+      return `Task "${shortenId(err.id)}" ran once and can't be enabled again. Schedule a new one instead.`;
+    case "schedule_exhausted":
+      return `Task "${shortenId(err.id)}" has no run left in its schedule. Schedule a new one instead.`;
     case "evolution_unavailable":
       return "Evolution isn't wired in this deployment.";
     case "compaction_unavailable":

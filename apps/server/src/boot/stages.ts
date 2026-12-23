@@ -6,15 +6,16 @@
 import type { S3Client } from "@aws-sdk/client-s3";
 import type { Octokit } from "@octokit/rest";
 import type Docker from "dockerode";
-import type { CodingOrchestratorDeps } from "../agent/coding/orchestrator.js";
+import type { loadCodingSandboxEnv } from "../agent/coding/auth.js";
 import type { DrizzleCodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
+import type { FileWorkspace } from "../agent/files.js";
 import type { DrizzleModelCatalogStore } from "../agent/model-catalog/store/index.js";
 import type {
   DrizzlePipelineRunStore,
   DrizzlePipelineStore,
 } from "../agent/pipeline/store/index.js";
-import type { Service } from "../agent/service.js";
+import type { DrizzleStageRunStore } from "../agent/pipeline/store/stage-runs.js";
 import type { DrizzleAgentStore } from "../agent/store/index.js";
 import type { DrizzleConnectorStore } from "../connector/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
@@ -29,15 +30,21 @@ import type { SandboxClient, SessionSandbox } from "../sandbox/index.js";
 import type { DrizzleSandboxStore } from "../sandbox/store/index.js";
 import type { VolumeNameLock } from "../sandbox/volume-name-lock.js";
 import type { DrizzleSecretsStore } from "../secrets/store/index.js";
+import type { DrizzleServeStore } from "../serve/store/index.js";
 import type { SkillRunnerImpl, SkillRunnerOptions } from "../skills/runner.js";
+import type { DrizzleSkillEgressStore } from "../skills/store/egress.js";
 import type { DrizzleSkillStore } from "../skills/store/index.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { DrizzleOwedEventStore } from "../temporal/store/index.js";
+import type { TemporalWorkerOptions } from "../temporal/worker.js";
 import type { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js";
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import type { startChannels } from "../transport/registry.js";
 import type { DrizzleTransportStore } from "../transport/store/index.js";
 import type { Transport } from "../transport/transport.js";
 import type { DrizzleWebSessionStore } from "../web/store/index.js";
-import type { HindsightCompat } from "./checks.js";
+import type { BootClock, HindsightCompat } from "./checks.js";
+import type { SkillEgress } from "./egress.js";
 
 /** What the wasm child reap reads about the host it runs on. */
 export interface WasmReapHost {
@@ -55,8 +62,9 @@ export interface WasmReapHost {
  *   construction; all clients live next to the agent loop that consumes
  *   them).
  * - `sandboxClientOverride` → read by `bootstrapSandbox` (skips env-driven
- *   backend selection so tests can wire `FakeDaytonaSandboxClient`
- *   without hitting Daytona Cloud or a self-hosted compose).
+ *   backend selection so a test can wire its own sandbox client).
+ * - `bootClockOverride` → read by `bootstrapSandbox` (the deadline of its
+ *   Docker daemon reads).
  * - `skillCtxHttpOverride`, `wasmReapHostOverride` → read by
  *   `bootstrapSkillRunner` (the network skills reach through `ctx.http`, and
  *   the host `cogmo serve`'s wasm child reap reads).
@@ -97,16 +105,20 @@ export interface BootstrapOptions {
   voiceFetchOverride?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   /**
    * Inject a fully-constructed sandbox client — skips backend selection
-   * entirely (no env read, no secret read, no Docker handle). Used by
-   * the bootstrap-daytona integration test to wire
-   * `FakeDaytonaSandboxClient` so the daytona arm + cleanup-cron arm of
-   * `bootstrapRuntime` exercise without paying for Daytona Cloud or
-   * pulling a 10-service self-hosted compose. The override is treated
-   * as a coding-capable backend: `sandbox` AND `codingSandbox` both
-   * resolve to it (the orchestrator branches on `capabilities`, not
-   * backend identity).
+   * entirely (no env read, no Docker handle). The skill-authoring suite
+   * wires a `LocalDockerSandboxClient` it created against its own instance
+   * row through it. `sandbox` and `codingSandbox` both resolve to it.
+   * `instanceId` is the one the client was created with, which its crash
+   * reconcile checks.
    */
-  sandboxClientOverride?: SandboxClient;
+  sandboxClientOverride?: { client: SandboxClient; instanceId: string };
+  /**
+   * The clock the sandbox stage's Docker daemon reads time out on. Used by
+   * tests to end a read that never answers without waiting out
+   * `BOOT_PROBE_DEADLINE_MS`; production wiring leaves this undefined for
+   * `systemBootClock`.
+   */
+  bootClockOverride?: BootClock;
   /**
    * The host `cogmo serve`'s wasm child reap reads. Used by tests to stand
    * in a non-Linux platform or an unreadable boot id; production wiring
@@ -120,7 +132,7 @@ export interface BootstrapOptions {
    * fallback to metered API-key billing for users who forgot to run
    * `claude setup-token`).
    */
-  codingAuthOverride?: CodingOrchestratorDeps["loadCodingSandboxEnv"];
+  codingAuthOverride?: typeof loadCodingSandboxEnv;
   /** Test seam — stub injected by replay tests in lieu of real GitHub. */
   octokitFactory?: (pat: string) => Octokit;
   /**
@@ -134,7 +146,7 @@ export interface BootstrapOptions {
 }
 
 /**
- * Pure data layer — no Inngest registration, no long-lived background work.
+ * Pure data layer — no function registration, no long-lived background work.
  *
  * Returned by `bootstrapCore` and consumed by every other bootstrap stage.
  * One-shot CLIs (`cogmo migrate-memories`, `cogmo backfill`) call only
@@ -154,16 +166,22 @@ export interface CoreDeps {
   modelCatalogStore: DrizzleModelCatalogStore;
   pipelineStore: DrizzlePipelineStore;
   pipelineRunStore: DrizzlePipelineRunStore;
+  stageRunStore: DrizzleStageRunStore;
   mcpStore: DrizzleMcpStore;
   skillStore: DrizzleSkillStore;
+  skillEgressStore: DrizzleSkillEgressStore;
+  serveStore: DrizzleServeStore;
   secretsStore: DrizzleSecretsStore;
   webSessionStore: DrizzleWebSessionStore;
   connectorStore: DrizzleConnectorStore;
+  owedEventStore: DrizzleOwedEventStore;
+  /** Authenticates a run to the skills egress proxy; derived from the master key. */
+  skillEgressKey: Uint8Array;
   /** Bootstrap login token, derived from the master key. Stored nowhere. */
   webLoginToken: string;
   s3Client: S3Client;
   attachmentStore: AttachmentStore;
-  fileService: Service["files"];
+  fileWorkspace: FileWorkspace;
   /** Non-null when `S3_CLIENT_ENCRYPT=true`. Same key feeds files + attachments. */
   attachmentEncryptionKey: Uint8Array | null;
   /**
@@ -181,6 +199,12 @@ export interface CoreDeps {
   hindsightCompat: HindsightCompat;
 }
 
+/** The data layer of a `cogmo serve`, recorded as a process of its own. */
+export interface ServeCoreDeps extends CoreDeps {
+  /** The process's `serve_instances` row, which every record of this process keys on. */
+  serveInstanceId: string;
+}
+
 /**
  * Sandbox client + lifecycle handles. Returned by `bootstrapSandbox`.
  *
@@ -190,20 +214,14 @@ export interface CoreDeps {
  * does not block boot on the docker-daemon scan. Only `cogmo serve` calls
  * the stage at all — running it from a one-shot CLI would reap the live
  * `cogmo serve` instance's coding-task containers (no liveness check on
- * other instance rows). All fields are `null` when the configured backend
- * is unavailable (no `SANDBOX_RUNTIME`, missing `daytona_api_key`).
+ * other instance rows). All fields are `null` when `SANDBOX_RUNTIME` is
+ * unset.
  */
 export interface SandboxDeps {
   sandbox: SandboxClient | null;
   /**
-   * Same handle as `sandbox` whenever a sandbox is configured. Coding
-   * orchestrators take the wide `SandboxClient` type and branch on
-   * `capabilities.workingTreeTransport` (`bind-mount` for local-docker,
-   * `git-remote` for daytona) rather than backend identity. The split
-   * exists because the registration gate is `codingSandbox !== null` —
-   * keeping it as a separate field leaves room for a future backend
-   * that's sandbox-capable but not coding-capable without widening the
-   * `SandboxClient` interface.
+   * The client coding tasks run on: the same handle as `sandbox`. Null, the
+   * coding runs' sandbox activities aren't registered.
    */
   codingSandbox: SandboxClient | null;
   sandboxInstanceId: string | null;
@@ -240,7 +258,7 @@ export interface SkillRunnerSandboxes {
 /**
  * Skill runner + its construction inputs. Returned by `bootstrapSkillRunner`.
  *
- * Container (sysbox / Daytona) skills only run when its `invoke` sandbox is
+ * Container skills only run when its `invoke` sandbox is
  * non-null. `cogmo skills` gets a runner that supports wasm (Pyodide) skills +
  * every admin subcommand (list / register / approve / deny / rollback /
  * deregister); container invocations throw a clear "no sandbox configured"
@@ -248,17 +266,19 @@ export interface SkillRunnerSandboxes {
  */
 export interface SkillRunnerHandle {
   skillRunner: SkillRunnerImpl;
+  /** The egress proxy this deployment turned on, which only `cogmo serve` listens with; null while off. */
+  egress: SkillEgress | null;
 }
 
 /**
- * Inngest functions + transport adapters + per-runtime resources. Returned
+ * Temporal activities, transport adapters and per-runtime resources. Returned
  * by `bootstrapRuntime` for `cogmo serve`. Carries everything the orchestrator
  * needs to handle messages and the long-lived bookkeeping (MCP registry,
  * sandbox reaper) that must NOT run from a one-shot CLI.
  */
 export interface RuntimeDeps {
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  functions: any[];
+  /** The domain's Temporal activities, which `cogmo serve`'s worker registers. */
+  temporalActivities: TemporalWorkerOptions["activities"];
   adapters: Awaited<ReturnType<typeof startChannels>>["adapters"];
   /** Every check, read by `/health` and the gauge; `cogmo serve` stops its tick on shutdown. */
   liveness: Liveness;
@@ -270,6 +290,8 @@ export interface RuntimeDeps {
    * exercised by tests, not a runtime gap.
    */
   webTransport: Transport | null;
+  /** The Direct channel's Transport behind `/api/direct/`; `null` without a Direct channel. */
+  directTransport: Transport | null;
   /**
    * SSE bridge shared by the WebUiAdapter and the UI server's chat routes.
    * Always present (created unconditionally); empty until tabs connect.
@@ -277,4 +299,6 @@ export interface RuntimeDeps {
   webStreamRegistry: WebStreamRegistry;
   /** Coding progress streams; `cogmo serve` closes their sweep on shutdown. */
   codingStreams: Pick<CodingStreamingRegistry, "close">;
+  /** Relays owed events to the publisher; `cogmo serve` stops it first on shutdown. */
+  owedRelay: OwedEventRelay;
 }

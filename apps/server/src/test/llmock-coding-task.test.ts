@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import { normalizeCodingTask } from "./llmock-coding-task.js";
+
+/** The git status block the Claude CLI puts in its first prompt. */
+function gitStatus(branch: string, commits: ReadonlyArray<string>): string {
+  return [
+    "# gitStatus",
+    `Current branch: ${branch}`,
+    "",
+    "Main branch (you will usually use this for PRs): main",
+    "",
+    "Status:",
+    "(clean)",
+    "",
+    "Recent commits:",
+    ...commits,
+    "",
+    "Claude Code attached this context automatically.",
+  ].join("\n");
+}
+
+describe("normalizeCodingTask", () => {
+  it("keys two tasks' git status the same when only their ids and commit times differ", () => {
+    const a = gitStatus("cogmo/019e5000abcd", ["72bfa7a skills: toolchain", "e3a1f09 empty main"]);
+    const b = gitStatus("cogmo/019f12345678", ["0c4d2b1 skills: toolchain", "9910aa2 empty main"]);
+    expect(normalizeCodingTask(a)).toBe(normalizeCodingTask(b));
+    expect(normalizeCodingTask(a)).toContain("Current branch: cogmo/[BRANCH]");
+    expect(normalizeCodingTask(a)).toContain(
+      "Recent commits:\n[SHA] skills: toolchain\n[SHA] empty main\n",
+    );
+  });
+
+  it("keeps commit subjects, so a different history still misses", () => {
+    const a = gitStatus("cogmo/019e5000abcd", ["72bfa7a skills: toolchain"]);
+    const b = gitStatus("cogmo/019e5000abcd", ["72bfa7a skills: layout"]);
+    expect(normalizeCodingTask(a)).not.toBe(normalizeCodingTask(b));
+  });
+
+  it("names the branch in the plan prompt the same way", () => {
+    expect(normalizeCodingTask("- Current branch: cogmo/019e5000abcd. Already created")).toBe(
+      "- Current branch: cogmo/[BRANCH]. Already created",
+    );
+  });
+
+  it("leaves hex runs outside the commit list and non-task branches alone", () => {
+    const text = "sha 72bfa7a in prose; branch cogmo/cli-integration; cogmo/019e5000abcdef";
+    expect(normalizeCodingTask(text)).toBe(text);
+  });
+
+  it("keys the exit-plan reminder the same whether or not the plan file exists", () => {
+    const head = "You have exited plan mode. You can now make edits, run tools, and take actions.";
+    const withFile = `${head} The plan file is located at /home/vscode/.claude/plans/task-[SLUG].md if you need to reference it.\n</system-reminder>`;
+    const without = `${head}\n</system-reminder>`;
+    expect(normalizeCodingTask(withFile)).toBe(normalizeCodingTask(without));
+  });
+
+  it("covers a commit list that ends the text", () => {
+    expect(normalizeCodingTask("Recent commits:\n72bfa7a first")).toBe(
+      "Recent commits:\n[SHA] first",
+    );
+  });
+});

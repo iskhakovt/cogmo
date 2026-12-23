@@ -1,0 +1,1 @@
+**The model-catalog refresh runs on Temporal.** Schedule ticks (every six hours) and `cogmo model refresh` requests queue on one lane and run one at a time. An unavailable source is retried, up to four attempts; a rejected one fails once. With `MODEL_CATALOG_URL=off` the function is not registered and boot removes its Schedule. The Inngest function is gone.

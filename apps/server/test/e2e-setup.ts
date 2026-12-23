@@ -4,6 +4,7 @@ import type { StartedTestContainer } from "testcontainers";
 import { GenericContainer, Network, Wait } from "testcontainers";
 import type { GlobalSetupContext } from "vitest/node";
 import * as c from "../dev/containers.js";
+import { TASK_QUEUE } from "../src/temporal/task-queue.js";
 import { CASSETTE_CHAT_MODEL, pinOrgProfileToCassetteModel } from "../src/test/cassette-model.js";
 import { repoRoot } from "../src/test/repo-root.js";
 import { createMock, E2E_CASSETTE } from "./llmock-setup.js";
@@ -25,6 +26,11 @@ const BAKE_TIMEOUT_MS = 20 * 60_000;
 
 /** How long a timed-out bake gets to exit on SIGTERM before SIGKILL. */
 const BAKE_KILL_GRACE_MS = 10_000;
+
+/** The app container's Temporal namespace, which the dev server creates at start. */
+const TEMPORAL_NAMESPACE = "cogmo";
+/** The app container's web port: `WEB_PORT`'s default, which the container keeps. */
+const WEB_PORT = 9090;
 
 /**
  * Build the app image through the same bake file CI uses, so both tiers build
@@ -110,13 +116,12 @@ export async function setup({ provide }: GlobalSetupContext) {
   console.log(`llmock at ${mock.url}, reachable from containers at ${llmockBase}`);
 
   console.log("Starting containers...");
-  const [pg, _rd, inn, rfs] = await Promise.all([
+  const [pg, rfs, tmp] = await Promise.all([
     c.postgres(network).start(),
-    c.redis(network).start(),
-    c.inngest(network).start(),
     c.rustfs(network).start(),
+    c.temporal([TEMPORAL_NAMESPACE]).withNetwork(network).withNetworkAliases("temporal").start(),
   ]);
-  containers.push(pg, _rd, inn, rfs);
+  containers.push(pg, rfs, tmp);
 
   // Slim Hindsight
   const llmockUrl = `${llmockBase}/v1`;
@@ -134,7 +139,6 @@ export async function setup({ provide }: GlobalSetupContext) {
 
   const { hindsightUrl, s3Endpoint, ...urls } = c.getUrls({
     postgres: pg,
-    inngest: inn,
     hindsight: hindsightContainer,
     rustfs: rfs,
   });
@@ -162,7 +166,7 @@ export async function setup({ provide }: GlobalSetupContext) {
   const seedContainer = await appImage
     .withNetwork(network)
     .withCommand(["seed"])
-    .withEnvironment({ DATABASE_URL: inNetworkDatabaseUrl })
+    .withEnvironment({ DATABASE_URL: inNetworkDatabaseUrl, TEMPORAL_ADDRESS: "temporal:7233" })
     .withWaitStrategy(Wait.forLogMessage(/seed complete/i))
     .withStartupTimeout(60_000)
     .start();
@@ -201,7 +205,7 @@ export async function setup({ provide }: GlobalSetupContext) {
     const [secret] = await tx
       .insert(secrets)
       .values({
-        name: "anthropic_api_key",
+        name: "llm_provider:anthropic",
         ciphertext: toBase64(ciphertext),
         nonce: toBase64(nonce),
         description: "E2e test key",
@@ -234,22 +238,23 @@ export async function setup({ provide }: GlobalSetupContext) {
   });
   await sql.end();
 
-  console.log("Starting app container (connect mode)...");
+  console.log("Starting app container...");
   const appContainer = await appImage
     .withNetwork(network)
     .withCommand(["serve"])
+    // The web port, where the Direct routes answer.
+    .withExposedPorts(WEB_PORT)
     .withEnvironment({
       DATABASE_URL: inNetworkDatabaseUrl,
       COGMO_MASTER_KEY: masterKey,
-      INNGEST_BASE_URL: "http://inngest:8288",
-      INNGEST_CONNECT_GATEWAY_URL: "ws://inngest:8289/v0/connect",
       HINDSIGHT_URL: "http://hindsight:8888",
       HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
       S3_ENDPOINT: "http://rustfs:9000",
       S3_ACCESS_KEY: c.S3_TEST_ACCESS_KEY,
       S3_SECRET_KEY: c.S3_TEST_SECRET_KEY,
       S3_BUCKET: "cogmo-files",
-      INNGEST_DEV: "true",
+      TEMPORAL_ADDRESS: "temporal:7233",
+      TEMPORAL_NAMESPACE,
       DEBOUNCE_IDLE_SECONDS: "0",
       DEBOUNCE_MAXWAIT_SECONDS: "0",
       LOG_LEVEL: "info",
@@ -263,22 +268,27 @@ export async function setup({ provide }: GlobalSetupContext) {
       // No fetch from GitHub on the dev server's cron tick.
       MODEL_CATALOG_URL: "off",
     })
-    .withWaitStrategy(Wait.forLogMessage(/inngest connected/i))
+    // Logged once the worker polls and the web server listens.
+    .withWaitStrategy(Wait.forLogMessage(/cogmo ready/))
     .withStartupTimeout(60_000)
     .start();
   containers.push(appContainer);
   console.log("App container ready.");
 
   provide("e2eDatabaseUrl", urls.databaseUrl);
-  provide("inngestBaseUrl", urls.inngestBaseUrl);
-  provide("inngestEventKey", "test");
   provide("hindsightUrl", hindsightUrl);
   provide("hindsightApiKey", c.HINDSIGHT_TEST_API_KEY);
   provide("e2eDefaultUserId", defaultUserId);
+  provide("e2eTemporal", {
+    address: `${tmp.getHost()}:${tmp.getMappedPort(7233)}`,
+    namespace: TEMPORAL_NAMESPACE,
+    taskQueue: TASK_QUEUE,
+  });
   // Exposed so tests can `docker exec` into the app container. There's no
   // way to pass the testcontainers handle itself through `provide` (not
   // JSON), so we hand back the raw ID and tests use the host docker CLI.
   provide("appContainerId", appContainer.getId());
+  provide("e2eWebUrl", `http://${appContainer.getHost()}:${appContainer.getMappedPort(WEB_PORT)}`);
 
   console.log(`E2E environment ready — ${JSON.stringify({ ...urls, hindsightUrl })}`);
 }

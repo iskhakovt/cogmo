@@ -23,7 +23,7 @@ describe("mapManifestResourceLimits", () => {
     expect(mapManifestResourceLimits({})).toEqual({});
   });
 
-  it("ignores wall_clock_s — that's threaded as a separate runOnSysboxContainer arg", () => {
+  it("ignores wall_clock_s — that's threaded as a separate runOnContainer arg", () => {
     expect(mapManifestResourceLimits({ wall_clock_s: 60 })).toEqual({});
   });
 });

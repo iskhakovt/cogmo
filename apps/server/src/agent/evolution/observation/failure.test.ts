@@ -7,13 +7,7 @@ import {
   ToolArgsCutOffError,
 } from "../../../llm/errors.js";
 import { AllProvidersFailedError, RefusalError } from "../../../llm/fallback.js";
-import {
-  classifyTurnFailure,
-  ExtractionUnavailableError,
-  isTerminalTurnFailure,
-  isUnavailable,
-  RetainUnavailableError,
-} from "./failure.js";
+import { classifyTurnFailure, isTerminalTurnFailure } from "./failure.js";
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { status });
@@ -76,20 +70,6 @@ describe("classifyTurnFailure", () => {
     ["a non-error throw", "boom"],
   ])("leaves %s for the step to retry", (_label, err) => {
     expect(classifyTurnFailure(err)).toBeNull();
-  });
-});
-
-describe("isUnavailable", () => {
-  it.each([
-    ["an unavailable extraction", new ExtractionUnavailableError(httpError(503, "overloaded"))],
-    ["an unavailable retain", new RetainUnavailableError(new Error("overloaded"))],
-  ])("tells %s apart by the name a step's failure keeps, with the cause's message", (_l, err) => {
-    expect(isUnavailable({ name: err.name })).toBe(true);
-    expect(err.message).toContain("overloaded");
-  });
-
-  it("counts anything else", () => {
-    expect(isUnavailable(new Error("connection reset"))).toBe(false);
   });
 });
 

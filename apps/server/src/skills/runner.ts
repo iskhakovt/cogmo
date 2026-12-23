@@ -3,14 +3,13 @@ import { match, P } from "ts-pattern";
 import { computeNextRun } from "../agent/scheduling/cron.js";
 import type { Transactor } from "../db/index.js";
 import { defaultSkillsImage } from "../env.js";
-import { logger } from "../logger.js";
 import type { SandboxClient, SessionSandbox } from "../sandbox/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { describeError } from "../util/describe-error.js";
 import { importRoots } from "./ast-classifier.js";
 import { BUILD_CAPABILITIES } from "./capabilities.js";
 import type { CpythonChecks } from "./cpython-checks.js";
-import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
+import type { DirectCtxHttpOptions } from "./ctx-http.js";
 import {
   type DeregisterResult,
   deregisterSkill,
@@ -21,6 +20,7 @@ import { approveDeploy } from "./deploy/approve.js";
 import { checkRegisterDryRun } from "./deploy/check-register-dry-run.js";
 import { type DenyDeployError, denyDeploy } from "./deploy/deny.js";
 import type { DeployDeps } from "./deploy/deploy-deps.js";
+import { type DeployOutcome, loadDeployOutcome } from "./deploy/load-deploy-outcome.js";
 import type { SkillDeployOrigin } from "./deploy/origin.js";
 import { registerSkill } from "./deploy/register.js";
 import type { RegisterDryRun, RegisterResult } from "./deploy/register-result.js";
@@ -32,6 +32,8 @@ import {
 } from "./deploy/rollback-deploy.js";
 import type { LockfileSnapshot } from "./deps.js";
 import { type LockfileCompiler, makeSandboxLockfileCompiler } from "./deps.js";
+import { confinedSandbox } from "./egress/confined-sandbox.js";
+import type { RunEgress } from "./egress/run-egress.js";
 import { type InvokeDeps, invokeSkill } from "./invoke/invoke.js";
 import type { SkillRunResult } from "./invoke/run-result.js";
 import { mapManifestResourceLimits } from "./invoke/runtime.js";
@@ -59,12 +61,12 @@ import type {
   SkillsMirrorStatus,
 } from "./store/index.js";
 import { wallClockSOf } from "./wall-clock.js";
-import { makeSandboxCpythonChecks } from "./worker-sysbox/check-session.js";
+import { makeSandboxCpythonChecks } from "./worker-container/check-session.js";
 import {
   type ContainerSchemaImporter,
   makeSandboxSchemaImporter,
-} from "./worker-sysbox/schema-import.js";
-import { makeSandboxSkillTests } from "./worker-sysbox/test-session.js";
+} from "./worker-container/schema-import.js";
+import { makeSandboxSkillTests } from "./worker-container/test-session.js";
 import {
   createWasmProbe,
   createWasmSchemaImporter,
@@ -102,8 +104,6 @@ export type { RegisterForTestsParams } from "./seed-for-tests.js";
  * Shares the helper with `env.ts` so the two never drift.
  */
 const DEFAULT_CONTAINER_IMAGE = defaultSkillsImage();
-
-const log = logger.child({ component: "skills.runner" });
 
 /** How the skills remote stands to local `main`, and why the last push failed. */
 export interface SkillsMirrorView {
@@ -157,6 +157,8 @@ export interface SkillRunner {
     deployId: string;
     origin: SkillDeployOrigin;
   }): Promise<Result<RolledBack, RollbackDeployError>>;
+  /** What deploy `deployId`'s message shows, or null when it has none to post. */
+  loadDeployOutcome(deployId: string): Promise<DeployOutcome | null>;
   /**
    * How the skills remote stands to local `main`, or null when the skills
    * repo has no `origin` (design/skills.md → Repo location → Mirror state).
@@ -216,6 +218,8 @@ export interface SkillRunner {
     idempotencyKey?: string;
     /** Who the run acts for: `ctx.user()`, and the services `ctx.memory` / `ctx.files` reach. */
     runAs: SkillRunAs;
+    /** Aborted before the run row is written: the invocation throws its reason and writes no row. */
+    signal?: AbortSignal;
   }): Promise<Result<SkillRunResult, SkillInvokeRejection>>;
 }
 
@@ -262,8 +266,7 @@ export interface SkillRunnerOptions {
   };
   /**
    * Tests inject a container-tier schema importer that starts no session.
-   * Otherwise register imports container skills over `registerSandbox` when
-   * its backend creates sessions with no network.
+   * Otherwise register imports container skills over `registerSandbox`.
    */
   containerSchemaImporter?: ContainerSchemaImporter;
   /** Tests inject CPython checks that start no session; otherwise they run over `registerSandbox`. */
@@ -274,7 +277,7 @@ export interface SkillRunnerOptions {
    */
   releaseVersion: string;
   /**
-   * Sandbox handle for running container-tier (sysbox) skills. Optional —
+   * Sandbox handle for running container-tier skills. Optional —
    * deployments without `SANDBOX_RUNTIME` set leave it undefined; container
    * skills are then rejected with `sandbox_unavailable` at invoke time.
    * Wasm-tier (Pyodide) skills work either way.
@@ -296,8 +299,8 @@ export interface SkillRunnerOptions {
   containerImage?: string;
   /**
    * Named Docker volume that holds per-lockfile-hash skill virtualenvs.
-   * Threaded into every container worker the pool spawns so populated
-   * venvs persist across worker recycle + are shared across the pool.
+   * Every container worker and one-shot mounts it read-only; only a
+   * populate session writes it.
    * Production wiring sets this from
    * `env.COGMO_SKILLS_DEPS_VOLUME`. Omit for tests / wasm-only paths
    * that don't need the cache.
@@ -343,7 +346,17 @@ export interface SkillRunnerOptions {
    * on its own answer while the global `fetch` connects wherever the name
    * really points.
    */
-  ctxHttp?: Required<Pick<DefaultCtxHandlerOptions, "resolveHost" | "fetch">>;
+  ctxHttp?: Required<Pick<DirectCtxHttpOptions, "resolveHost" | "fetch">>;
+  /**
+   * The egress proxy as the only way out of `ctx.http`, in place of `ctxHttp`,
+   * and of container-tier workers; omitted where it is off.
+   */
+  egress?: RunEgress;
+  /**
+   * Whether some process's egress listener is up, which the classifier
+   * records; omitted, none is.
+   */
+  isEgressListening?: () => Promise<boolean>;
 }
 
 /**
@@ -358,25 +371,7 @@ export class SkillRunnerImpl implements SkillRunner {
 
   private constructor(opts: SkillRunnerOptions) {
     const containerImage = opts.containerImage ?? DEFAULT_CONTAINER_IMAGE;
-    // Both are the same backend's: `cogmo serve` passes one client as both,
-    // and `cogmo skills` only the register's.
-    const backend = opts.sandbox ?? opts.registerSandbox;
-    // A shared deps-cache volume only makes sense when the sandbox
-    // backend can honour uv's POSIX assumptions (hardlinks, atomic
-    // rename, O_RDWR). Backends that advertise `per-sandbox` use
-    // container-local /skill-venvs and pay a cold populate per worker;
-    // omit the volume name regardless of what wiring passed in.
-    const sandboxIncompatible = backend?.capabilities.depsCacheSharing === "per-sandbox";
-    const depsCacheVolumeName = sandboxIncompatible ? undefined : opts.depsCacheVolumeName;
-    if (sandboxIncompatible && opts.depsCacheVolumeName !== undefined) {
-      log.warn(
-        {
-          backend: backend?.backendId,
-          depsCacheVolumeName: opts.depsCacheVolumeName,
-        },
-        "ignoring depsCacheVolumeName — backend advertises depsCacheSharing: 'per-sandbox' (each sandbox uses ephemeral /skill-venvs)",
-      );
-    }
+    const depsCacheVolumeName = opts.depsCacheVolumeName;
     const clock = opts.clock ?? (() => new Date());
     const skillsRepo =
       opts.skillsRepoPath === undefined
@@ -446,14 +441,19 @@ export class SkillRunnerImpl implements SkillRunner {
         ...(signal && { signal }),
       });
     };
-    const registerSandbox = opts.registerSandbox;
+    // Behind the proxy, no skills session is created with another way out.
+    const confined = (sandbox: SessionSandbox) =>
+      opts.egress ? confinedSandbox(sandbox) : sandbox;
+    const registerSandbox = opts.registerSandbox && confined(opts.registerSandbox);
+    const egress = opts.egress?.containers;
     const containerImporter =
       opts.containerSchemaImporter ??
-      (registerSandbox?.capabilities.noNetworkSessions
+      (registerSandbox
         ? makeSandboxSchemaImporter({
             sandbox: registerSandbox,
             image: containerImage,
             depsCacheVolumeName,
+            egress,
           })
         : undefined);
     const cpythonChecks =
@@ -463,6 +463,7 @@ export class SkillRunnerImpl implements SkillRunner {
             sandbox: registerSandbox,
             image: containerImage,
             depsCacheVolumeName,
+            egress,
           })
         : undefined);
     const skillTests = registerSandbox
@@ -470,6 +471,7 @@ export class SkillRunnerImpl implements SkillRunner {
           sandbox: registerSandbox,
           image: containerImage,
           depsCacheVolumeName,
+          egress,
         })
       : undefined;
     const containerSchemas: DeployDeps["containerSchemas"] =
@@ -483,6 +485,7 @@ export class SkillRunnerImpl implements SkillRunner {
                 lockfile: source.lockfile,
                 resourceLimits: mapManifestResourceLimits(source.resources),
                 timeoutMs: wallClockSOf("container", source.resources) * 1000,
+                ...(source.grant && { grant: source.grant }),
                 ...(signal && { signal }),
               }),
           };
@@ -490,13 +493,26 @@ export class SkillRunnerImpl implements SkillRunner {
       image: containerImage,
       depsCacheVolumeName,
       sizing: opts.poolOptions,
+      egress,
     });
     this.#deploy = {
       store: opts.store,
       runInTx: opts.runInTx,
       secretsStore: opts.secretsStore,
       defaultRunAs: opts.defaultRunAs,
-      capabilities: BUILD_CAPABILITIES,
+      readCapabilities: async () => ({
+        ...BUILD_CAPABILITIES,
+        egressListener: (await opts.isEgressListening?.()) ?? false,
+      }),
+      egress:
+        opts.egress && registerSandbox
+          ? {
+              runInTx: opts.runInTx,
+              store: opts.egress.registerSessions,
+              containers: opts.egress.containers,
+              listenerId: opts.egress.listenerId,
+            }
+          : undefined,
       cpythonChecks,
       releaseVersion: opts.releaseVersion,
       skillTests,
@@ -511,7 +527,11 @@ export class SkillRunnerImpl implements SkillRunner {
       lockfileCompiler:
         opts.lockfileCompiler ??
         (registerSandbox
-          ? makeSandboxLockfileCompiler({ sandbox: registerSandbox, image: containerImage })
+          ? makeSandboxLockfileCompiler({
+              sandbox: registerSandbox,
+              image: containerImage,
+              ...(egress && { egress }),
+            })
           : undefined),
       // The first occurrence of the manifest's `schedule` after the current
       // clock tick, in `userTimezone`.
@@ -525,7 +545,7 @@ export class SkillRunnerImpl implements SkillRunner {
       secretsStore: opts.secretsStore,
       userTimezone: opts.userTimezone,
       sourceCache,
-      sandbox: opts.sandbox,
+      sandbox: opts.sandbox && confined(opts.sandbox),
       warmPool: this.#warmPool,
       runtime: {
         pyodidePackageCacheDir: packageCacheDir,
@@ -534,8 +554,10 @@ export class SkillRunnerImpl implements SkillRunner {
         resolveWasmPackages,
         containerImage,
         depsCacheVolumeName,
+        containerEgress: egress,
       },
       ctxHttp: opts.ctxHttp,
+      egress: opts.egress,
     };
   }
 
@@ -573,6 +595,10 @@ export class SkillRunnerImpl implements SkillRunner {
 
   denyDeploy(opts: { pendingId: string; reason?: string }): Promise<Result<void, DenyDeployError>> {
     return denyDeploy(this.#deploy, opts);
+  }
+
+  loadDeployOutcome(deployId: string): Promise<DeployOutcome | null> {
+    return loadDeployOutcome(this.#deploy, deployId);
   }
 
   async rollback(opts: {
@@ -626,6 +652,7 @@ export class SkillRunnerImpl implements SkillRunner {
     trigger?: SkillRunTrigger;
     idempotencyKey?: string;
     runAs: SkillRunAs;
+    signal?: AbortSignal;
   }): Promise<Result<SkillRunResult, SkillInvokeRejection>> {
     return invokeSkill(this.#invoke, opts);
   }

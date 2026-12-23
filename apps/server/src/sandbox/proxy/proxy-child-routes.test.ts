@@ -58,7 +58,6 @@ describe("a child's create", () => {
       rootTaskId: SCOPE.taskId,
       depth: 1,
       image: "alpine:3",
-      runtime: SCOPE.runtime,
       labels: {
         "cogmo.managed": "true",
         "cogmo.instance": SCOPE.instanceId,

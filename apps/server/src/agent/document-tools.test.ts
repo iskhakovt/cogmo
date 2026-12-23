@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
-import type { AttachmentStore } from "../transport/attachment-store.js";
+import { toolCallContext } from "../test/factories.js";
+import { type AttachmentStore, mediaTypeToExt } from "../transport/attachment-store.js";
 import { createDocumentTools, parseGeneratedDocumentPayload } from "./document-tools.js";
 import type { Service } from "./service.js";
 
@@ -14,9 +15,14 @@ function stubService(): Service {
 function fakeAttachments(uploadedPath = "generated/abc.md"): AttachmentStore {
   return {
     upload: vi.fn().mockResolvedValue(uploadedPath),
-    put: vi.fn(async () => "path"),
+    put: vi.fn(
+      async (stem: string, _data: Buffer, mediaType: string) =>
+        `${stem}.${mediaTypeToExt(mediaType)}`,
+    ),
     download: vi.fn(),
     read: vi.fn(),
+    delete: vi.fn(),
+    list: vi.fn(),
   };
 }
 
@@ -115,6 +121,41 @@ describe("createDocumentTools", () => {
     );
   });
 
+  it("passes the call's signal to the upload", async () => {
+    const attachments = fakeAttachments();
+    const [tool] = createDocumentTools(attachments);
+    if (!tool) throw new Error("tool missing");
+    const ctx = toolCallContext("k");
+
+    await tool.handler({ filename: "report.md", content: "x" }, stubService(), ctx);
+
+    expect(attachments.put).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Buffer),
+      "text/markdown",
+      { signal: ctx.signal },
+    );
+  });
+
+  it("keys a turn's document by its turn, call and attempt, and names that path to the model", async () => {
+    const attachments = fakeAttachments();
+    const [tool] = createDocumentTools(attachments);
+    if (!tool) throw new Error("tool missing");
+    const ctx = toolCallContext("k", {
+      turnId: "turn-7",
+      attempt: { iteration: 2, position: 1, lease: 12 },
+    });
+
+    const result = await tool.handler({ filename: "a.pdf", content: "x" }, stubService(), ctx);
+
+    expect(JSON.parse(result._unsafeUnwrap())).toEqual({
+      path: "generated/turn-7/2/1/12.pdf",
+      mediaType: "application/pdf",
+      name: "a.pdf",
+    });
+    expect(attachments.upload).not.toHaveBeenCalled();
+  });
+
   it("rejects empty filename via schema validation", async () => {
     const attachments = fakeAttachments();
     const [tool] = createDocumentTools(attachments);
@@ -133,11 +174,6 @@ describe("createDocumentTools", () => {
     const outcome = await tool.handler({ filename: "a.md", content: "" }, stubService());
     expect(outcome._unsafeUnwrapErr().message).toContain('"content"');
     expect(attachments.upload).not.toHaveBeenCalled();
-  });
-
-  it("is marked durable", () => {
-    const [tool] = createDocumentTools(fakeAttachments());
-    expect(tool?.durable).toBe(true);
   });
 });
 

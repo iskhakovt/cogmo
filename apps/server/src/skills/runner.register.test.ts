@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { err, ok } from "neverthrow";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -16,9 +16,10 @@ import type { SandboxClient, SandboxSession } from "../sandbox/index.js";
 import { GitHubIdentitySchema } from "../secrets/github.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { assertKind, assertStatus, expectDefined } from "../test/assertions.js";
+import { EGRESS_SESSION, stubContainerEgress } from "../test/container-egress.js";
 import { mockFilesService } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
-import { type ExecScript, sessionHarness } from "../test/session-harness.js";
+import { BRIDGE_LISTENS, type ExecScript, sessionHarness } from "../test/session-harness.js";
 import { makePopulatedBareRepo } from "../test/skills-bare-repo.js";
 import { offlineWasm } from "../test/skills-fixtures.js";
 import { channels, userIdentities } from "../transport/store/schema.js";
@@ -27,20 +28,29 @@ import {
   hashLockfileContents,
   type LockfileCompiler,
   makeSandboxLockfileCompiler,
-  RUNTIME_PYTHON,
 } from "./deps.js";
+import type { ContainerEgressSession } from "./egress/container-egress.js";
+import type { RunEgress } from "./egress/run-egress.js";
 import { migrateSkillsLayout } from "./migrate-layout.js";
 import { ensureSkillsMirror } from "./mirror-reconcile.js";
+import { RUNTIME_PYTHON } from "./protocol.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
 import { __resetParserForTests, __setWasmPathForTests } from "./python-parser.js";
 import { bootstrapSkillsRepo } from "./repo.js";
 import type { SkillRunAs, SkillRunServices } from "./run-as.js";
-import { type SkillActor, type SkillDeployOrigin, SkillRunnerImpl } from "./runner.js";
+import {
+  type RegisterResult,
+  type SkillActor,
+  type SkillDeployOrigin,
+  SkillRunnerImpl,
+} from "./runner.js";
 import type { SchemaImportError } from "./schema-import.js";
+import { DrizzleSkillEgressStore } from "./store/egress.js";
 import { DrizzleSkillStore, type SkillRunIdentity, type SkillStore } from "./store/index.js";
-import { skillDeploys } from "./store/schema.js";
+import { skillDeploys, skillRegisterSessions, skills } from "./store/schema.js";
 import type { SkillInputs } from "./types.js";
-import type { ContainerSchemaImporter } from "./worker-sysbox/schema-import.js";
+import type { ContainerSchemaImporter } from "./worker-container/schema-import.js";
+import { asTaskUser } from "./worker-container/task-isolation.js";
 import type { WasmPackagesError, WasmSchemaImporter } from "./worker-wasm/wasm.js";
 
 const execFileP = promisify(execFile);
@@ -303,6 +313,21 @@ describe("SkillRunnerImpl.register (P3.3)", { timeout: 60_000 }, () => {
   async function makeRunnerFor(skillsRepoPath: string) {
     return makeRunner({ skillsRepoPath, ...offlineWasm(skillsRepoPath) });
   }
+
+  it.each([true, false])("records whether an egress listener is up: %s", async (up) => {
+    const runner = await makeRunner({ isEgressListening: async () => up });
+    await pushFeatureBranch({
+      work: repo.work,
+      branch: "skill/echo",
+      manifest: ECHO_MANIFEST,
+      body: ECHO_BODY,
+    });
+    const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+    assertStatus(result, "live");
+
+    const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
+    expect(deploy?.classifierLog?.capabilities?.egressListener).toBe(up);
+  });
 
   it("registers a fresh skill — advances main, writes DB rows, deletes branch", async () => {
     const runner = await makeRunner();
@@ -1053,6 +1078,152 @@ outputs:
         const skill = await tx((trx) => store.getSkillByName(trx, "echo"));
         expect(skill?.lockfileHash).toMatch(/^[0-9a-f]{64}$/);
       });
+    });
+  });
+
+  describe("loadDeployOutcome", () => {
+    /** An echo manifest with one of each fact, its description `description`. */
+    const manifest = (description: string, extra: string) =>
+      ECHO_MANIFEST.replace("a wasm skill that echoes one int field", description).replace(
+        "tier: wasm\n",
+        `tier: wasm\n${extra}`,
+      );
+    const NOTIFY = manifest("the first version", "effects:\n  - reads_memory\n");
+    const SECOND = manifest("the second version", "");
+    const APPROVE = manifest(
+      "a version that sends",
+      "effects:\n  - sends_message\nsecrets:\n  - api_key\n",
+    );
+
+    async function register(runner: SkillRunnerImpl, branch: string, source: string) {
+      await pushFeatureBranch({ work: repo.work, branch, manifest: source, body: ECHO_BODY });
+      return runner.register({ branch, origin: OWNER });
+    }
+
+    /** A registered deploy that went live. */
+    async function registerLive(runner: SkillRunnerImpl, branch: string, source: string) {
+      const result = await register(runner, branch, source);
+      assertStatus(result, "live");
+      return result;
+    }
+
+    /** What the message of a register's or an approve's result has to show. */
+    function shownBy(result: Extract<RegisterResult, { deployId: string }>) {
+      const { status, skillId, deployId, name: skillName, riskTier, gitSha, facts } = result;
+      return { status, skillId, deployId, skillName, riskTier, gitSha, facts };
+    }
+
+    it("reads back what register returned, for a first deploy and an edit", async () => {
+      const runner = await makeRunner();
+
+      const first = await register(runner, "skill/echo", NOTIFY);
+      assertStatus(first, "live");
+      expect(await runner.loadDeployOutcome(first.deployId)).toEqual(shownBy(first));
+
+      const edit = await register(runner, "skill/echo", APPROVE);
+      assertStatus(edit, "pending_approval");
+      const outcome = await runner.loadDeployOutcome(edit.deployId);
+      expect(outcome).toEqual(shownBy(edit));
+      expect(outcome?.facts).toMatchObject({
+        description: "a version that sends",
+        secrets: [{ name: "api_key", bound: false }],
+        priorGitSha: first.gitSha,
+      });
+      // The edit leaves the first deploy's message as it was.
+      expect(await runner.loadDeployOutcome(first.deployId)).toEqual(shownBy(first));
+    });
+
+    it("reads a pending deploy approved since as live", async () => {
+      const runner = await makeRunner();
+      const pending = await register(runner, "skill/echo", APPROVE);
+      assertStatus(pending, "pending_approval");
+
+      const approved = await runner.approveDeploy({ pendingId: pending.deployId, origin: OWNER });
+
+      assertStatus(approved, "live");
+      expect(await runner.loadDeployOutcome(pending.deployId)).toEqual(shownBy(approved));
+    });
+
+    it("has nothing to post for a denied deploy or a rollback", async () => {
+      const runner = await makeRunner();
+      const first = await register(runner, "skill/echo", NOTIFY);
+      assertStatus(first, "live");
+      const pending = await register(runner, "skill/echo", APPROVE);
+      assertStatus(pending, "pending_approval");
+      (await runner.denyDeploy({ pendingId: pending.deployId }))._unsafeUnwrap();
+      await resetToMain(repo);
+      const edit = await register(runner, "skill/echo-2", SECOND);
+      assertStatus(edit, "live");
+      (await runner.rollbackDeploy({ deployId: edit.deployId, origin: OWNER }))._unsafeUnwrap();
+      const [rolledBack] = await db
+        .select({ id: skillDeploys.id })
+        .from(skillDeploys)
+        .where(eq(skillDeploys.status, "rolled_back"));
+
+      expect(await runner.loadDeployOutcome(pending.deployId)).toBeNull();
+      expect(
+        await runner.loadDeployOutcome(expectDefined(rolledBack, "the rollback's row").id),
+      ).toBeNull();
+    });
+
+    describe("a live deploy that is no longer the skill's current one", () => {
+      it("has nothing to post once a later deploy replaced it", async () => {
+        const runner = await makeRunner();
+        const first = await registerLive(runner, "skill/echo", NOTIFY);
+        const second = await registerLive(runner, "skill/echo", SECOND);
+
+        expect(await runner.loadDeployOutcome(first.deployId)).toBeNull();
+        expect(await runner.loadDeployOutcome(second.deployId)).toEqual(shownBy(second));
+      });
+
+      it("has nothing to post once it is rolled back", async () => {
+        const runner = await makeRunner();
+        const first = await registerLive(runner, "skill/echo", NOTIFY);
+        const edit = await registerLive(runner, "skill/echo", SECOND);
+        (await runner.rollbackDeploy({ deployId: edit.deployId, origin: OWNER }))._unsafeUnwrap();
+
+        expect(await runner.loadDeployOutcome(edit.deployId)).toBeNull();
+        // Its version runs again, put live by the rollback.
+        expect(await runner.loadDeployOutcome(first.deployId)).toBeNull();
+      });
+
+      it("has nothing to post once the skill is disabled", async () => {
+        const runner = await makeRunner();
+        const live = await registerLive(runner, "skill/echo", NOTIFY);
+        await runner.deregister({ name: "echo" });
+
+        expect(await runner.loadDeployOutcome(live.deployId)).toBeNull();
+      });
+
+      it("leaves the message to the newer of two deploys of one sha", async () => {
+        const runner = await makeRunner();
+        const first = await registerLive(runner, "skill/echo", NOTIFY);
+        await runner.deregister({ name: "echo" });
+        await git(repo.work, "push", "-q", "origin", "HEAD:refs/heads/skill/echo");
+        const again = await runner.register({ branch: "skill/echo", origin: OWNER });
+        assertStatus(again, "live");
+        expect(again.gitSha).toBe(first.gitSha);
+
+        expect(await runner.loadDeployOutcome(first.deployId)).toBeNull();
+        expect(await runner.loadDeployOutcome(again.deployId)).toEqual(shownBy(again));
+      });
+    });
+
+    it("throws on a deploy with no row, and on one whose version doesn't read", async () => {
+      const runner = await makeRunner();
+      const live = await register(runner, "skill/echo", NOTIFY);
+      assertStatus(live, "live");
+      const missing = "019d0000-0000-7000-8000-00000000dead";
+      const unknownSha = { gitSha: `${"0".repeat(39)}1` };
+      await db.update(skillDeploys).set(unknownSha).where(eq(skillDeploys.id, live.deployId));
+      await db.update(skills).set(unknownSha).where(eq(skills.id, live.skillId));
+
+      await expect(runner.loadDeployOutcome(missing)).rejects.toThrow(
+        `skill deploy ${missing} has no row`,
+      );
+      await expect(runner.loadDeployOutcome(live.deployId)).rejects.toThrow(
+        `skill deploy ${live.deployId}'s source does not read: commit_not_found`,
+      );
     });
   });
 
@@ -3870,17 +4041,7 @@ async def run(inputs, ctx):
     });
 
     it("runs the check session over the register's sandbox, pausing when it does not start", async () => {
-      const sandbox = mock<SandboxClient>({
-        capabilities: {
-          siblingContainers: "host-proxy",
-          hostBindMount: true,
-          customImage: true,
-          volumes: "docker",
-          workingTreeTransport: "bind-mount",
-          depsCacheSharing: "shared-volume",
-          noNetworkSessions: true,
-        },
-      });
+      const sandbox = mock<SandboxClient>();
       sandbox.ensureImagePresent.mockResolvedValue();
       sandbox.create.mockRejectedValue(new Error("no daemon in this test"));
 
@@ -3904,7 +4065,7 @@ async def run(inputs, ctx):
         expect(deploy?.classifierLog.toolchain_version).toBeNull();
         expect(deploy?.classifierLog.suppressions).toEqual([]);
         expect(warn).toHaveBeenCalledWith(
-          { skillName: "echo" },
+          { gitSha: result.gitSha },
           "no sandbox backend is configured: register skips the lockfile compile and the CPython checks",
         );
       } finally {
@@ -3995,7 +4156,7 @@ async def run(inputs, ctx):
 
         assertStatus(result, "live");
         expect(warn).toHaveBeenCalledWith(
-          { skillName: "echo", toolchainVersion: "2.16.0", releaseVersion: VERSION },
+          { gitSha: result.gitSha, toolchainVersion: "2.16.0", releaseVersion: VERSION },
           "the skills image's toolchain belongs to another release than the server's",
         );
       } finally {
@@ -4072,7 +4233,6 @@ async def run(inputs, ctx):
 
     it("runs a container skill's tests last, in a session with no network, and records the count that passed", async () => {
       const h = sessionHarness(
-        {},
         checked(true),
         IMPORTED,
         replying({ type: "test_findings", findings: [], count: 2 }),
@@ -4086,7 +4246,7 @@ async def run(inputs, ctx):
       expect(await testsRecord(result.deployId)).toEqual({ kind: "passed", count: 2 });
       expect(h.specs.map((spec) => spec.network)).toEqual(["none", "none", "none"]);
       const exec = expectDefined(h.execs[2], "the test session's exec");
-      expect(exec.cmd).toEqual(TEST_RUNNER);
+      expect(exec.cmd).toEqual(asTaskUser(TEST_RUNNER));
       expect(JSON.parse(exec.stdin)).toEqual({
         files: { "SKILL.md": CONTAINER, "skill.py": ECHO_BODY, "test_skill.py": TESTS },
         lockfileHash: null,
@@ -4108,7 +4268,6 @@ async def run(inputs, ctx):
       });
       const fatal = replying({ type: "fatal", error: "pytest refused its command line" });
       const h = sessionHarness(
-        {},
         ...[failing, failing, fatal, fatal].flatMap((answer) => [checked(true), IMPORTED, answer]),
       );
       const runner = await makeRunner({ registerSandbox: h.sandbox });
@@ -4174,7 +4333,7 @@ async def run(inputs, ctx):
     ])(
       "records not_run with $name, starting no test session",
       async ({ sandbox, manifest, tests, scripts, reason }) => {
-        const h = sessionHarness({}, ...scripts);
+        const h = sessionHarness(...scripts);
         const runner = await makeRunner(sandbox ? { registerSandbox: h.sandbox } : {});
         await pushEcho(manifest, tests);
 
@@ -4186,26 +4345,8 @@ async def run(inputs, ctx):
       },
     );
 
-    it("records not_run where the backend creates no session with no network", async () => {
-      const h = sessionHarness(
-        { noNetworkSessions: false, depsCacheSharing: "per-sandbox" },
-        checked(true),
-      );
-      const runner = await makeRunner({ registerSandbox: h.sandbox });
-      await pushEcho(CONTAINER, TESTS);
-
-      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
-
-      assertStatus(result, "pending_approval");
-      expect(await testsRecord(result.deployId)).toEqual({
-        kind: "not_run",
-        reason: "no_offline_session",
-      });
-      expect(h.specs).toHaveLength(1);
-    });
-
     it("a repeat at main skips the tests, recording tip_is_main", async () => {
-      const h = sessionHarness({}, checked(true), checked(true));
+      const h = sessionHarness(checked(true), checked(true));
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       const sha = await pushEcho(ECHO_MANIFEST, TESTS);
       const real = DrizzleSkillStore.prototype.executeRegister.bind(store);
@@ -4249,7 +4390,7 @@ async def run(inputs, ctx):
     });
 
     it("bounds test_skill.py's size as skill.py's, before any session", async () => {
-      const h = sessionHarness({});
+      const h = sessionHarness();
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       await pushEcho(ECHO_MANIFEST, "# pad\n".repeat(1001));
 
@@ -4297,7 +4438,7 @@ async def run(inputs, ctx):
         ],
         count: 2,
       });
-      const h = sessionHarness({}, checked(true), IMPORTED, failing);
+      const h = sessionHarness(checked(true), IMPORTED, failing);
       const runner = await makeRunner({ registerSandbox: h.sandbox });
       await pushEcho(CONTAINER, TESTS);
 
@@ -4308,6 +4449,220 @@ async def run(inputs, ctx):
         "tests: skills/echo/test_skill.py:4: test_echo: AssertionError: fetched https://REDACTED@example.com/data",
         "tests: skills/echo/test_skill.py:9: test_cut: AssertionError: https…",
       ]);
+    });
+  });
+
+  describe("behind the egress proxy", () => {
+    const LOCKFILE = "httpx==0.27.0 --hash=sha256:0\n";
+    const egressStore = new DrizzleSkillEgressStore();
+
+    const replying = (reply: object): ExecScript => ({
+      stdout: `${JSON.stringify(reply)}\n`,
+      exitCode: 0,
+    });
+    const COMPILED: ExecScript = { stdout: LOCKFILE, exitCode: 0 };
+    const CHECKED = replying({
+      type: "check_findings",
+      findings: [],
+      suppressions: [],
+      toolchainVersion: "dev",
+      testRunner: true,
+    });
+    const IMPORTED = replying({ type: "schemas", inputs: null, outputs: null });
+    const TESTED = replying({ type: "test_findings", findings: [], count: 1 });
+    /** Every session's first exec is its bridge. */
+    const bridged = (...scripts: ExecScript[]) => scripts.flatMap((s) => [BRIDGE_LISTENS, s]);
+
+    async function proxiedRunner(
+      h: ReturnType<typeof sessionHarness>,
+      containers = stubContainerEgress(),
+    ) {
+      const runner = await makeRunner({
+        registerSandbox: h.sandbox,
+        depsCacheVolumeName: "cogmo-skills-venvs",
+        egress: mock<RunEgress>({
+          containers,
+          registerSessions: egressStore,
+          listenerId: async () => "listener",
+        }),
+      });
+      return { runner, containers };
+    }
+
+    /** Push a container skill with a dependency and a test. */
+    async function pushTested(): Promise<string> {
+      await writeFile(skillFile(repo.work, "requirements.lock", "echo"), LOCKFILE);
+      await writeFile(skillFile(repo.work, "test_skill.py", "echo"), "def test_a():\n    pass\n");
+      return pushFeatureBranch({
+        work: repo.work,
+        branch: "skill/echo",
+        manifest: ECHO_WITH_DEPS.replace("tier: wasm", "tier: container"),
+        body: ECHO_BODY,
+      });
+    }
+
+    const sessions = () => db.select().from(skillRegisterSessions);
+    const classesOf = (h: ReturnType<typeof sessionHarness>) =>
+      h.envs.map((env) => {
+        const url = env?.HTTPS_PROXY;
+        const credential =
+          url && Buffer.from(new URL(url).password, "base64url").toString().split(":").at(-1);
+        return credential ? /verify_\w+/.exec(credential)?.[0] : undefined;
+      });
+
+    it("gives no session a network, and each exec its phase's credential, through register and approve", async () => {
+      const h = sessionHarness(
+        ...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED, COMPILED),
+      );
+      const { runner } = await proxiedRunner(h);
+      const sha = await pushTested();
+
+      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      assertStatus(result, "pending_approval");
+      expect(await sessions()).toEqual([
+        expect.objectContaining({ skillName: "echo", tipSha: sha, phase: "done" }),
+      ]);
+
+      const approved = await runner.approveDeploy({ pendingId: result.deployId, origin: OWNER });
+
+      assertStatus(approved, "live");
+      expect((await sessions()).map(({ phase }) => phase)).toEqual(["done", "done"]);
+      expect(h.specs).toHaveLength(6);
+      for (const spec of h.specs) expect(spec).toMatchObject(EGRESS_SESSION);
+      expect(classesOf(h).filter((_c, i) => i % 2 === 1)).toEqual([
+        "verify_install",
+        "verify_install",
+        undefined,
+        "verify_code",
+        "verify_code",
+        "verify_install",
+      ]);
+      expect(h.deleted).toBe(6);
+    });
+
+    it("has left the install phase before any code of the skill's runs", async () => {
+      const h = sessionHarness(...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED));
+      const { runner } = await proxiedRunner(h);
+      await pushTested();
+      const phases: string[] = [];
+      const create = expectDefined(
+        vi.mocked(h.sandbox.create).getMockImplementation(),
+        "the harness's create",
+      );
+      vi.mocked(h.sandbox.create).mockImplementation(async (spec) => {
+        phases.push(...(await sessions()).map(({ phase }) => phase));
+        return create(spec);
+      });
+
+      await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      expect(phases).toEqual([
+        "register_install",
+        "register_install",
+        "register_install",
+        "register_code",
+        "register_code",
+      ]);
+    });
+
+    it("runs no code of the skill's when its session has left the install phase already", async () => {
+      const h = sessionHarness(...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED));
+      const { runner } = await proxiedRunner(h);
+      await pushTested();
+      const create = expectDefined(
+        vi.mocked(h.sandbox.create).getMockImplementation(),
+        "the harness's create",
+      );
+      vi.mocked(h.sandbox.create).mockImplementation(async (spec) => {
+        // The third session is the check's, the last before the code phase.
+        if (h.specs.length === 2) await db.update(skillRegisterSessions).set({ phase: "done" });
+        return create(spec);
+      });
+
+      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      expect(h.specs).toHaveLength(3);
+      assertStatus(result, "rejected");
+      expect(result.errors).toEqual([expect.stringContaining("registrar_unavailable: index: ")]);
+    });
+
+    it("pauses the register, its dry run and an approve while the proxy is down", async () => {
+      const up = sessionHarness(...bridged(COMPILED, { exitCode: 0 }, CHECKED, IMPORTED, TESTED));
+      const { runner, containers } = await proxiedRunner(up);
+      const sha = await pushTested();
+      const pending = await runner.register({ branch: "skill/echo", origin: OWNER });
+      assertStatus(pending, "pending_approval");
+      containers.healthy.mockResolvedValue(false);
+      const pause =
+        "registrar_unavailable: index: the egress proxy does not answer; retry the register";
+
+      const refused = await runner.register({ branch: "skill/echo", origin: OWNER });
+      const dry = await runner.checkRegister({ sha, signal: new AbortController().signal });
+      const approved = await runner.approveDeploy({ pendingId: pending.deployId, origin: OWNER });
+
+      assertStatus(refused, "rejected");
+      expect(refused.errors).toEqual([pause]);
+      expect(dry).toEqual({
+        kind: "unavailable",
+        sha,
+        cause: "registrar_unavailable",
+        detail: pause,
+      });
+      assertStatus(approved, "rejected");
+      expect(approved.errors[0]).toContain("registrar_unavailable: index:");
+      expect((await tx((trx) => store.getDeployById(trx, pending.deployId)))?.status).toBe(
+        "pending_approval",
+      );
+      expect(up.specs).toHaveLength(5);
+      expect(await sessions()).toHaveLength(1);
+    });
+
+    it("pauses on a compile that failed because the proxy went down, which is no verdict", async () => {
+      const h = sessionHarness(
+        ...bridged({ stderr: "error: tunnel error: failed to connect\n", exitCode: 2 }),
+      );
+      const { runner, containers } = await proxiedRunner(h);
+      const sha = await pushTested();
+      containers.healthy.mockResolvedValueOnce(true).mockResolvedValue(false);
+
+      const dry = await runner.checkRegister({ sha, signal: new AbortController().signal });
+
+      expect(dry).toMatchObject({ kind: "unavailable", cause: "registrar_unavailable" });
+      expect((await sessions()).map(({ phase }) => phase)).toEqual(["done"]);
+    });
+
+    it("creates no session that lacks its egress socket", async () => {
+      const h = sessionHarness();
+      const { runner, containers } = await proxiedRunner(h);
+      const { egressSocket: _none, ...session } = (await containers.session())._unsafeUnwrap();
+      containers.session.mockResolvedValue(ok(session as ContainerEgressSession));
+      await pushTested();
+
+      const result = await runner.register({ branch: "skill/echo", origin: OWNER });
+
+      assertStatus(result, "rejected");
+      expect(result.errors[0]).toContain("has its egress socket alone");
+      expect(h.specs).toEqual([]);
+    });
+
+    it("keeps no session of a register without a sandbox", async () => {
+      const runner = await makeRunner({
+        egress: mock<RunEgress>({
+          containers: stubContainerEgress(),
+          registerSessions: egressStore,
+          listenerId: async () => "listener",
+        }),
+      });
+      await pushFeatureBranch({
+        work: repo.work,
+        branch: "skill/echo",
+        manifest: ECHO_MANIFEST,
+        body: ECHO_BODY,
+      });
+
+      assertStatus(await runner.register({ branch: "skill/echo", origin: OWNER }), "live");
+      expect(await sessions()).toEqual([]);
     });
   });
 
@@ -5142,46 +5497,27 @@ tier: wasm
       ]);
     });
 
-    it.each([
-      { noNetworkSessions: false, imports: false },
-      { noNetworkSessions: true, imports: true },
-    ])(
-      "a sandbox whose backend has noNetworkSessions $noNetworkSessions imports container skills: $imports",
-      async ({ noNetworkSessions, imports }) => {
-        const sandbox = mock<SandboxClient>({
-          capabilities: {
-            siblingContainers: "host-proxy",
-            hostBindMount: true,
-            customImage: true,
-            volumes: "docker",
-            workingTreeTransport: "bind-mount",
-            depsCacheSharing: "shared-volume",
-            noNetworkSessions,
-          },
-        });
-        sandbox.ensureImagePresent.mockResolvedValue();
-        sandbox.create.mockRejectedValue(new Error("no daemon in this test"));
-        // Checks that start no session, so the import is the first to reach the sandbox.
-        const cpythonChecks = mock<CpythonChecks>();
-        cpythonChecks.check.mockResolvedValue(
-          ok({ findings: [], suppressions: [], toolchainVersion: "dev", testRunner: true }),
-        );
-        const runner = await makeRunner({ registerSandbox: sandbox, cpythonChecks });
-        await pushWeather("skill/weather", CONTAINER_MANIFEST);
+    it("imports container skills over the register's sandbox, in a session with no network", async () => {
+      const sandbox = mock<SandboxClient>();
+      sandbox.ensureImagePresent.mockResolvedValue();
+      sandbox.create.mockRejectedValue(new Error("no daemon in this test"));
+      // Checks that start no session, so the import is the first to reach the sandbox.
+      const cpythonChecks = mock<CpythonChecks>();
+      cpythonChecks.check.mockResolvedValue(
+        ok({ findings: [], suppressions: [], toolchainVersion: "dev", testRunner: true }),
+      );
+      const runner = await makeRunner({ registerSandbox: sandbox, cpythonChecks });
+      await pushWeather("skill/weather", CONTAINER_MANIFEST);
 
-        const result = await runner.register({ branch: "skill/weather", origin: OWNER });
+      const result = await runner.register({ branch: "skill/weather", origin: OWNER });
 
-        assertStatus(result, "rejected");
-        expect(result.errors).toEqual([
-          imports
-            ? "schema_import_unavailable: schema-import session did not start: no daemon in this test; retry the register"
-            : "missing_inputs: SKILL.md declares no inputs, and this deployment cannot import the skill's models",
-        ]);
-        expect(sandbox.create).toHaveBeenCalledTimes(imports ? 1 : 0);
-        if (imports)
-          expect(sandbox.create).toHaveBeenCalledWith(expect.objectContaining({ network: "none" }));
-      },
-    );
+      assertStatus(result, "rejected");
+      expect(result.errors).toEqual([
+        "schema_import_unavailable: schema-import session did not start: no daemon in this test; retry the register",
+      ]);
+      expect(sandbox.create).toHaveBeenCalledTimes(1);
+      expect(sandbox.create).toHaveBeenCalledWith(expect.objectContaining({ network: "none" }));
+    });
 
     it("keeps a container skill on its frontmatter where the deployment cannot import it", async () => {
       const { runner, schemaImporter } = await runnerImporting(
@@ -5479,8 +5815,8 @@ effects:
     /**
      * Standard skills setup + a second bare repo acting as the configured
      * remote. After register/approve/rollback, the remote's main should
-     * equal the skills bare repo's main — without this the Daytona-backed
-     * coding flow would clone a stale skill set.
+     * equal the skills bare repo's main — without this a coding task's PR
+     * would target a stale skill set.
      */
     async function setupRepoWithRemote(): Promise<RepoSetup & { remote: string }> {
       let remote = "";
@@ -5723,8 +6059,8 @@ effects:
 
         // Approve. Local main should advance to the deploy sha AND the
         // remote should follow — the regression case is "approve advances
-        // local but leaves remote on the seed commit", which would silently
-        // break Daytona-backed coding tasks operating on the skill.
+        // local but leaves remote on the seed commit", which would leave a
+        // coding task's PR base behind the skill.
         const approved = await runner.approveDeploy({ pendingId, origin: OWNER });
         assertStatus(approved, "live");
         expect(approved.gitSha).toBe(sha);

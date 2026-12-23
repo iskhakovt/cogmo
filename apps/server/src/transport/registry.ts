@@ -1,4 +1,3 @@
-import type { Inngest } from "inngest";
 import type { JsonValue } from "type-fest";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
@@ -7,17 +6,21 @@ import type { TriggerReflectionResult } from "../agent/evolution/trigger-reflect
 import type { PipelineRunStore } from "../agent/pipeline/store/index.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { Transactor } from "../db/index.js";
-import type { inboundArrived as InboundArrivedEvent } from "../inngest/events.js";
 import { logger } from "../logger.js";
 import type { McpRegistry } from "../mcp/registry.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import type { SkillStore } from "../skills/store/index.js";
+import type { EventPublisher } from "../temporal/event-publisher.js";
+import type { OwedEventRelay } from "../temporal/owed/relay.js";
+import type { OwedEventStore } from "../temporal/store/index.js";
 import type { BoundaryConfig } from "./adapter-module.js";
 import { adaptersByType } from "./adapters/index.js";
 import type { WebStreamRegistry } from "./adapters/web/stream-registry.js";
 import type { AttachmentStore } from "./attachment-store.js";
 import type { AdapterEntry } from "./delivery-router.js";
+import type { DirectAppendQueue } from "./direct/append-queue.js";
+import type { DirectReplySignal } from "./direct/reply-signal.js";
 import type { TransportStore } from "./store/index.js";
 import { createTransport } from "./transport.js";
 import type { Adapter, StreamingAdapter } from "./types.js";
@@ -32,9 +35,16 @@ export interface RegistryDeps {
   codingStore?: CodingStore;
   /** Optional — when omitted, adapters skip coding-progress wiring. */
   codingStreamingRegistry?: Pick<CodingStreamingRegistry, "subscribe">;
-  inngest: Inngest;
-  inboundArrived: typeof InboundArrivedEvent;
+  /** What each channel's Transport emits through. */
+  publisher: EventPublisher;
+  /** Where each channel's Transport records the events it owes, and the relay it wakes after. */
+  owedEvents: OwedEventStore;
+  owedRelay: Pick<OwedEventRelay, "wake">;
   attachments: AttachmentStore;
+  /** Wakes Direct reply polls; the one the Direct ingress's Transport shares. */
+  directReplySignal: DirectReplySignal;
+  /** Queues one Direct client's feed appends; one per process. */
+  directAppendQueue: DirectAppendQueue;
   idleTimeoutMs: number;
   boundary: BoundaryConfig;
   /** Resolves secret references in channel credentials before passing to adapters. */
@@ -94,8 +104,6 @@ export interface UnsupportedChannel {
 }
 
 export interface RegistryResult {
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  functions: any[];
   adapters: ChannelAdapter[];
   /** Rows skipped with a warning; each gets a liveness entry that always warns. */
   unsupported: UnsupportedChannel[];
@@ -106,14 +114,11 @@ export interface RegistryResult {
  * Read channels from DB and start the appropriate adapters.
  *
  * Table-driven — matches channel.type to registered adapter modules.
- * Each adapter provides an Adapter instance + optional Inngest functions.
  * Reports every row it read, started or unsupported, and an adapterMap for
  * the DeliveryRouter.
  */
 export async function startChannels(deps: RegistryDeps): Promise<RegistryResult> {
   const { transportStore, agentStore } = deps;
-  // biome-ignore lint/suspicious/noExplicitAny: Inngest function types vary by trigger
-  const functions: any[] = [];
   const adapters: ChannelAdapter[] = [];
   const unsupported: UnsupportedChannel[] = [];
   const adapterMap = new Map<string, AdapterEntry>();
@@ -146,9 +151,12 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       ...(deps.mcpRegistry && { mcpRegistry: deps.mcpRegistry }),
       ...(deps.triggerReflection && { triggerReflection: deps.triggerReflection }),
       ...(deps.compactConversation && { compactConversation: deps.compactConversation }),
-      inngest: deps.inngest,
-      inboundArrived: deps.inboundArrived,
+      publisher: deps.publisher,
+      owedEvents: deps.owedEvents,
+      owedRelay: deps.owedRelay,
       attachments: deps.attachments,
+      directReplySignal: deps.directReplySignal,
+      directAppendQueue: deps.directAppendQueue,
       idleTimeoutMs: deps.idleTimeoutMs,
     });
 
@@ -165,7 +173,6 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       channelId: channel.id,
       credentials,
       transport,
-      inngest: deps.inngest,
       attachments: deps.attachments,
       boundary: deps.boundary,
       ...(deps.codingStore &&
@@ -173,14 +180,9 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
           codingProgress: {
             runInTx: deps.runInTx,
             codingStore: deps.codingStore,
-            transportStore: deps.transportStore,
             streamingRegistry: deps.codingStreamingRegistry,
           },
         }),
-      ...(deps.skillStore && {
-        skillsDeploy: { runInTx: deps.runInTx, transportStore: deps.transportStore },
-      }),
-      pipelineGate: { runInTx: deps.runInTx, transportStore: deps.transportStore },
       ...(deps.webStream && { webStream: deps.webStream }),
     });
 
@@ -189,11 +191,10 @@ export async function startChannels(deps: RegistryDeps): Promise<RegistryResult>
       adapter: result.adapter,
       renderOutput: mod.renderOutput,
     });
-    functions.push(...result.functions);
   }
 
   logger.info({ count: channels.length }, "channel adapters started");
-  return { functions, adapters, unsupported, adapterMap };
+  return { adapters, unsupported, adapterMap };
 }
 
 /**

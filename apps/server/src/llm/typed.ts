@@ -10,8 +10,8 @@
  * `design/agent-resilience.md` → "Outside the agent loop":
  *
  * - Budget is per-call (per callsite), not per-turn.
- * - Exhausted retries throw to the caller. There is no `conversation/degraded`
- *   off-ramp — these calls happen in Inngest background steps (evolution
+ * - Exhausted retries throw to the caller. There is no degraded-reply
+ *   off-ramp — these calls happen in background activities (evolution
  *   drains, etc.) where no user-facing conversation exists in the failure path.
  * - Synthetic feedback turns are fully ephemeral: they live in the local
  *   `messages` array for the duration of the call only, never persisted to
@@ -21,8 +21,9 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { ZodType } from "zod";
+import type { ZodError, ZodType } from "zod";
 import { logger } from "../logger.js";
+import { loggableError } from "../util/loggable-error.js";
 import { extractText } from "./content.js";
 import {
   MissingToolCallError,
@@ -35,6 +36,7 @@ import { toObjectJsonSchema } from "./json-schema.js";
 import { lookupLitellm } from "./litellm-data.js";
 import type { LlmProvider } from "./provider.js";
 import {
+  type ChatParams,
   DEFAULT_MAX_TOKENS,
   type LlmResponse,
   type Message,
@@ -58,7 +60,7 @@ export interface ChatTypedRepair {
    * quotes are recovered without consuming a retry. If `jsonrepair` also
    * fails, a {@link ProviderProtocolError} propagates to the caller — these
    * out-of-loop callsites have no degrade off-ramp, so the error surfaces as
-   * a thrown exception that the wrapping Inngest step handles.
+   * a thrown exception that the calling activity handles.
    *
    * Default: `true`.
    */
@@ -103,6 +105,8 @@ export interface TypedChatParams<T> {
    * `repair: {}`. Pass explicit fields to override individual defaults.
    */
   repair?: ChatTypedRepair;
+  /** Cancels the call, as `ChatOptions.signal` does each request. */
+  signal?: AbortSignal;
 }
 
 export interface TypedChatResult<T> {
@@ -133,7 +137,7 @@ const DEFAULT_REPAIR: Required<ChatTypedRepair> = {
  * {@link ProviderProtocolError} (returned by {@link parseProviderJson} when
  * `jsonrepair` also fails) propagates immediately — no feedback retry, no
  * additional call. The in-loop classifier owns that recovery path for
- * in-loop callsites; for out-of-loop callsites the wrapping Inngest step
+ * in-loop callsites; for out-of-loop callsites the calling activity
  * handles the throw. A reply that is not the model's whole answer throws
  * the same way before it is parsed: {@link OutputCutOffError} for one cut
  * off by the output cap or the context window, {@link RefusalError} for a
@@ -156,13 +160,16 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
   for (;;) {
     let response: LlmResponse;
     try {
-      response = await provider.chat({
+      const request: ChatParams = {
         model,
         system,
         messages,
         responseFormat: { type: "json_schema", name, schema: jsonSchema },
         ...(maxTokens !== undefined && { maxTokens }),
-      });
+      };
+      response = await (params.signal !== undefined
+        ? provider.chat(request, { signal: params.signal })
+        : provider.chat(request));
     } catch (err) {
       if (!(err instanceof MissingToolCallError)) throw err;
       totalUsage = sumUsage(totalUsage, err.usage);
@@ -202,16 +209,17 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
     if (validated.success) {
       return { data: validated.data, usage: totalUsage, model: response.model, retries };
     }
+    const issues = loggableIssues(validated.error, jsonSchema);
     if (!canRetry()) {
       logger.warn(
-        { name, retries, err: validated.error },
+        { name, retries, err: loggableError(validated.error), issues },
         "chatTyped: zod validation failed, no retry budget",
       );
       throw validated.error;
     }
 
     const errorMessage = validated.error.message;
-    logger.debug({ name, retry: retries + 1, error: errorMessage }, "chatTyped: retrying");
+    logger.debug({ name, retry: retries + 1, issues }, "chatTyped: retrying");
 
     messages.push(
       { role: "assistant", content: text },
@@ -222,6 +230,35 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
     );
     retries++;
   }
+}
+
+/**
+ * What a log line may record of a rejected answer: each issue's code and path.
+ * A message or a key can quote the conversation, so a path shows only names the
+ * schema declares, wherever it declares them, and any other key as `*`.
+ */
+function loggableIssues(
+  error: ZodError,
+  jsonSchema: unknown,
+): ReadonlyArray<{ code: string; path: string }> {
+  const known = new Set(propertyNames(jsonSchema));
+  return error.issues.map(({ code, path }) => ({
+    code,
+    path: path
+      .map((key) => (typeof key === "number" || known.has(String(key)) ? String(key) : "*"))
+      .join("."),
+  }));
+}
+
+/** Every property name a JSON schema declares, at any depth. */
+function propertyNames(schema: unknown): ReadonlyArray<string> {
+  if (typeof schema !== "object" || schema === null) return [];
+  return Object.entries(schema).flatMap(([key, value]: [string, unknown]) => [
+    ...(key === "properties" && typeof value === "object" && value !== null
+      ? Object.keys(value)
+      : []),
+    ...propertyNames(value),
+  ]);
 }
 
 /**

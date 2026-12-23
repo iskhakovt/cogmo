@@ -20,7 +20,7 @@
  * First run pulls images + applies migrations. Subsequent runs reuse existing containers.
  * Ctrl+C stops the backend + web; containers keep running (reuse). Use `docker stop` to kill them.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Network } from "testcontainers";
@@ -39,6 +39,9 @@ import { deriveWebLoginToken } from "../src/web/auth/login-token.js";
  */
 const DEV_ROOT = ".dev";
 
+/** The namespace the Temporal dev server creates at start; `env.ts`'s default. */
+const TEMPORAL_NAMESPACE = "cogmo";
+
 async function main() {
   const infraOnly = process.argv.includes("--only");
   const network = await new Network().start();
@@ -53,11 +56,12 @@ async function main() {
     });
   }
 
-  const [pg, _rd, inn, rfs] = await Promise.all([
+  const [pg, rfs, tmp] = await Promise.all([
     startWithProgress("Postgres", () => c.postgres(network).withReuse().start()),
-    startWithProgress("Redis", () => c.redis(network).withReuse().start()),
-    startWithProgress("Inngest", () => c.inngest(network).withReuse().start()),
     startWithProgress("RustFS", () => c.rustfs(network).withReuse().start()),
+    // The dev server keeps its state in memory: a restart drops it, and the
+    // rebuild below re-arms the work from Postgres.
+    startWithProgress("Temporal", () => c.temporal([TEMPORAL_NAMESPACE]).withReuse().start()),
   ]);
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -72,14 +76,9 @@ async function main() {
 
   // Build env vars
   const databaseUrl = `postgresql://cogmo@${pg.getHost()}:${pg.getMappedPort(5432)}/cogmo`;
-  const inngestBaseUrl = `http://${inn.getHost()}:${inn.getMappedPort(8288)}`;
-  // Inngest dev server exposes the connect WebSocket gateway on a separate
-  // port (8289). The Inngest SDK's `connect()` reads this env var; without
-  // it the SDK falls back to a default that doesn't match the local
-  // container, manifesting as "Reconnecting after failure" in a loop.
-  const inngestConnectGatewayUrl = `ws://${inn.getHost()}:${inn.getMappedPort(8289)}/v0/connect`;
   const hindsightUrl = `http://${hindsightContainer.getHost()}:${hindsightContainer.getMappedPort(8888)}`;
   const s3Endpoint = `http://${rfs.getHost()}:${rfs.getMappedPort(9000)}`;
+  const temporalAddress = `${tmp.getHost()}:${tmp.getMappedPort(7233)}`;
   await c.ensureFilesBucket(s3Endpoint);
 
   // Override the prod-flavoured `/var/lib/cogmo/...` defaults from
@@ -111,6 +110,7 @@ async function main() {
     ...process.env,
     DATABASE_URL: databaseUrl,
     COGMO_MASTER_KEY: masterKey,
+    TEMPORAL_ADDRESS: temporalAddress,
   };
   execSync("tsx src/main.ts seed", { stdio: "inherit", env: seedEnv });
   console.log("Seed complete.\n");
@@ -133,7 +133,7 @@ async function main() {
       // setup command (which doesn't talk to either) needs these infra URLs.
       HINDSIGHT_URL: hindsightUrl,
       HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
-      INNGEST_BASE_URL: inngestBaseUrl,
+      TEMPORAL_ADDRESS: temporalAddress,
     },
   });
   console.log("Setup complete.\n");
@@ -157,12 +157,10 @@ async function main() {
     ...process.env,
     COGMO_MASTER_KEY: masterKey,
     DATABASE_URL: databaseUrl,
-    INNGEST_BASE_URL: inngestBaseUrl,
-    INNGEST_CONNECT_GATEWAY_URL: inngestConnectGatewayUrl,
-    // Dev mode — connect to the local Inngest dev server without a signing key.
-    INNGEST_DEV: "true",
     HINDSIGHT_URL: hindsightUrl,
     HINDSIGHT_API_KEY: c.HINDSIGHT_TEST_API_KEY,
+    TEMPORAL_ADDRESS: temporalAddress,
+    TEMPORAL_NAMESPACE,
     // Override any real-S3 config from the shell/.env — dev is self-contained on RustFS.
     S3_ENDPOINT: s3Endpoint,
     S3_ACCESS_KEY: c.S3_TEST_ACCESS_KEY,
@@ -170,6 +168,15 @@ async function main() {
     S3_BUCKET: "cogmo-files",
     S3_REGION: "us-east-1",
   };
+
+  // A restarted Temporal container is a new, empty namespace, which `serve`
+  // refuses until a rebuild is recorded. With nothing to replace the command
+  // refuses and writes nothing, so its exit code and stderr are ignored;
+  // `serve` reports whatever is still wrong.
+  spawnSync("tsx", ["src/main.ts", "temporal", "rebuild"], {
+    stdio: ["ignore", "inherit", "ignore"],
+    env: envVars,
+  });
 
   // Write the resolved infra URLs to a sidecar env file so other dev tools
   // (e.g. `pnpm console`, ad-hoc `tsx --env-file=.dev/env scripts/foo.ts`)
@@ -179,10 +186,10 @@ async function main() {
   // Includes the Hindsight key: no Hindsight call works without it.
   const sidecarKeys = [
     "DATABASE_URL",
-    "INNGEST_BASE_URL",
-    "INNGEST_CONNECT_GATEWAY_URL",
     "HINDSIGHT_URL",
     "HINDSIGHT_API_KEY",
+    "TEMPORAL_ADDRESS",
+    "TEMPORAL_NAMESPACE",
   ];
   const sidecar = sidecarKeys.map((k) => `${k}=${envVars[k as keyof typeof envVars]}`).join("\n");
   writeFileSync(join(DEV_ROOT, "env"), `${sidecar}\n`);

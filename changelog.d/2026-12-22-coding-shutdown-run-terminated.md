@@ -1,0 +1,1 @@
+A coding task whose session a deploy or restart stops fails as `run_terminated`, naming the activity that was lost, instead of `unexpected_error`. The next worker fails the task once, removes its container and worktree, starts no second session and frees its lane.

@@ -55,14 +55,14 @@ vi.mock(import("./daemon-lookups.js"), async (original) => {
 const GIB = 1024 ** 3;
 const ALPINE_ID = `sha256:${"a".repeat(64)}`;
 const POSTGRES_ID = `sha256:${"b".repeat(64)}`;
-const SYSBOX_IMAGE_ID = `sha256:${"c".repeat(64)}`;
+const TUNED_IMAGE_ID = `sha256:${"c".repeat(64)}`;
 const POSTGRES_ALPINE_ID = `sha256:${"d".repeat(64)}`;
 const GATEWAY = "172.17.0.1";
 
 const IMAGES: ReadonlyMap<string, FakeImage> = new Map([
   ["alpine", { id: ALPINE_ID, env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/bin"] }],
   ["mirror.gcr.io/pgvector/pgvector:pg18", { id: POSTGRES_ID, env: ["PGDATA=/var/lib/pg"] }],
-  ["sysbox-tuned", { id: SYSBOX_IMAGE_ID, env: ["Sysbox_Honor_Caps=TRUE"] }],
+  ["tuned", { id: TUNED_IMAGE_ID, env: ["SYSBOX_HONOR_CAPS=TRUE"] }],
   ["postgres:18-alpine", { id: POSTGRES_ALPINE_ID, env: ["PGDATA=/var/lib/pg"] }],
 ]);
 
@@ -73,7 +73,6 @@ const SCOPE: TaskScope = {
   taskId: "019d0000-0000-7000-8000-00000000aaaa",
   anchor: ANCHOR,
   parentDepth: 0,
-  runtime: "sysbox-runc",
   cgroupParent: "cogmo-task-abc.slice",
   instanceId: "019d0000-0000-7000-8000-0000000000ff",
   resourceLimits: { cpus: 2, memory_bytes: GIB, pids: 256 },
@@ -411,18 +410,8 @@ describe("create policy: labels and env", () => {
     });
   });
 
-  it.each(["SYSBOX_IGNORE_SYSFS=1", "sysbox_honor_caps=TRUE", "Sysbox_X"])(
-    "denies the env entry %s",
-    async (entry) => {
-      const r = await create({ Image: "alpine", Env: ["A=1", entry] }, "");
-
-      await expectRejected(r, 403);
-      expect(message(r)).toContain("SYSBOX_");
-    },
-  );
-
-  it("forwards an env without SYSBOX_ entries", async () => {
-    const env = ["A=1", "MY_SYSBOX_NOTE=1", "B"];
+  it("forwards Env as sent, whatever its names", async () => {
+    const env = ["A=1", "SYSBOX_IGNORE_SYSFS=1", "sysbox_honor_caps=TRUE", "B"];
     const r = await create({ Image: "alpine", Env: env }, "");
 
     expect(r.status, r.body).toBe(201);
@@ -430,8 +419,31 @@ describe("create policy: labels and env", () => {
   });
 });
 
-/** Every Linux capability outside Docker's defaults, `IPC_LOCK` and `SYS_NICE`. */
+/** The child set, the default a child's `CapAdd` is computed from. */
+const CHILD_CAPS = [
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "FOWNER",
+  "FSETID",
+  "KILL",
+  "NET_BIND_SERVICE",
+  "SETGID",
+  "SETUID",
+  "SYS_CHROOT",
+];
+
+/**
+ * Every Linux capability outside `CHILD_CAPS` and `IPC_LOCK`. `SYS_NICE` is
+ * among them: it allows `SCHED_FIFO`, which the CFS quota does not throttle.
+ */
 const DENIED_CAPS = [
+  "SYS_NICE",
+  "cap_sys_nice",
+  "AUDIT_WRITE",
+  "MKNOD",
+  "NET_RAW",
+  "SETFCAP",
+  "SETPCAP",
   "DAC_READ_SEARCH",
   "LINUX_IMMUTABLE",
   "NET_BROADCAST",
@@ -459,30 +471,14 @@ const DENIED_CAPS = [
   "CHECKPOINT_RESTORE",
   "ALL",
   "all",
+  "CAP_ALL",
+  "",
   "cap_sys_admin",
   "CAP_SYS_ADMIN",
   "Cap_Net_Admin",
 ];
 
-const ALLOWED_CAPS = [
-  "AUDIT_WRITE",
-  "CHOWN",
-  "DAC_OVERRIDE",
-  "FOWNER",
-  "FSETID",
-  "KILL",
-  "MKNOD",
-  "NET_BIND_SERVICE",
-  "NET_RAW",
-  "SETFCAP",
-  "SETGID",
-  "SETPCAP",
-  "SETUID",
-  "SYS_CHROOT",
-  "IPC_LOCK",
-  "cap_ipc_lock",
-  "SYS_NICE",
-];
+const ALLOWED_CAPS = [...CHILD_CAPS, "cap_chown", "IPC_LOCK", "cap_ipc_lock"];
 
 describe("create policy: capabilities", () => {
   it.each(DENIED_CAPS)("denies CapAdd %s", async (cap) => {
@@ -492,59 +488,21 @@ describe("create policy: capabilities", () => {
     expect(message(r)).toContain(cap);
   });
 
-  it.each(ALLOWED_CAPS)("allows CapAdd %s under sysbox-runc", async (cap) => {
+  it.each(ALLOWED_CAPS)("allows CapAdd %s", async (cap) => {
     const r = await create({ Image: "alpine", HostConfig: { CapAdd: [cap] } }, "");
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.CapAdd).toEqual([cap]);
+    expect(forwarded().HostConfig.CapAdd).toContain(cap.toUpperCase().replace(/^CAP_/, ""));
   });
 
-  it("denies SYS_NICE under runc", async () => {
-    const runc = await proxy.registerTask({
-      ...SCOPE,
-      taskId: "019d0000-0000-7000-8000-0000000000c3",
-      runtime: "runc",
-    });
-    const r = await requestOverSocket(runc, {
-      method: "POST",
-      path: "/containers/create",
-      body: JSON.stringify({ Image: "alpine", HostConfig: { CapAdd: ["SYS_NICE"] } }),
-    });
-
-    await expectRejected(r, 403);
-    expect(message(r)).toContain("SYS_NICE");
-  });
-
-  it("allows Docker's defaults and IPC_LOCK under runc", async () => {
-    const runc = await proxy.registerTask({
-      ...SCOPE,
-      taskId: "019d0000-0000-7000-8000-0000000000c7",
-      runtime: "runc",
-    });
-    const r = await requestOverSocket(runc, {
-      method: "POST",
-      path: "/containers/create",
-      body: JSON.stringify({ Image: "alpine", HostConfig: { CapAdd: ["CHOWN", "cap_ipc_lock"] } }),
-    });
+  it("allows the child set and IPC_LOCK, each once", async () => {
+    const r = await create(
+      { Image: "alpine", HostConfig: { CapAdd: ["CHOWN", "cap_ipc_lock"] } },
+      "",
+    );
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.CapAdd).toEqual(["CHOWN", "cap_ipc_lock"]);
-  });
-
-  it("forwards the scope's runtime, runc included", async () => {
-    const runc = await proxy.registerTask({
-      ...SCOPE,
-      taskId: "019d0000-0000-7000-8000-0000000000c4",
-      runtime: "runc",
-    });
-    const r = await requestOverSocket(runc, {
-      method: "POST",
-      path: "/containers/create",
-      body: JSON.stringify({ Image: "alpine", HostConfig: { Runtime: "sysbox-runc" } }),
-    });
-
-    expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.Runtime).toBe("runc");
+    expect(forwarded().HostConfig.CapAdd).toEqual([...CHILD_CAPS, "IPC_LOCK"]);
   });
 
   it("labels a child one deeper than its parent", async () => {
@@ -563,12 +521,91 @@ describe("create policy: capabilities", () => {
     expect(forwarded().Labels["cogmo.depth"]).toBe("2");
   });
 
-  it("allows CapDrop of anything", async () => {
-    const r = await create({ Image: "alpine", HostConfig: { CapDrop: ["ALL"] } }, "");
+  // The child's own drops follow `ALL`, canonical, so the daemon still
+  // validates them; with `ALL` among the drops its capability list is exactly the adds.
+  it.each([
+    ["no CapAdd or CapDrop", {}, ["ALL"], CHILD_CAPS],
+    ["null lists", { CapAdd: null, CapDrop: null }, ["ALL"], CHILD_CAPS],
+    [
+      "drops, in any case and with CAP_",
+      { CapDrop: ["NET_BIND_SERVICE", "cap_kill", "SYS_ADMIN"] },
+      ["ALL", "NET_BIND_SERVICE", "KILL", "SYS_ADMIN"],
+      ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID", "SYS_CHROOT"],
+    ],
+    [
+      "CapDrop ALL with adds",
+      { CapDrop: ["ALL"], CapAdd: ["NET_BIND_SERVICE"] },
+      ["ALL"],
+      ["NET_BIND_SERVICE"],
+    ],
+    ["CapDrop all alone", { CapDrop: ["all"] }, ["ALL"], []],
+    ["ALL after a drop, twice", { CapDrop: ["kill", "ALL", "KILL", "all"] }, ["ALL", "KILL"], []],
+    [
+      "a drop added back",
+      { CapDrop: ["CHOWN"], CapAdd: ["CHOWN"] },
+      ["ALL", "CHOWN"],
+      CHILD_CAPS.slice(1).concat("CHOWN"),
+    ],
+    ["IPC_LOCK added", { CapAdd: ["IPC_LOCK", "CHOWN"] }, ["ALL"], [...CHILD_CAPS, "IPC_LOCK"]],
+  ])(
+    "rebuilds %s as CapDrop ALL, the drops, and the effective CapAdd",
+    async (_label, caps, drops, effective) => {
+      const r = await create({ Image: "alpine", HostConfig: caps }, "");
+
+      expect(r.status, r.body).toBe(201);
+      expect(forwarded().HostConfig).toMatchObject({ CapDrop: drops, CapAdd: effective });
+    },
+  );
+
+  // The daemon answers the first four 400 (`unknown capability`). It reads
+  // `ſetuid` as `SETUID`, since Go upper-cases `ſ` to `S`, but Cogmo's rule is
+  // ASCII-only, as JavaScript's case mapping differs from Go's outside it.
+  it.each(["", " CHOWN", "CAP_ALL", "BOGUS", "\u017Fetuid"])("denies CapDrop %j", async (cap) => {
+    const r = await create({ Image: "alpine", HostConfig: { CapDrop: ["KILL", cap] } }, "");
+
+    await expectRejected(r, 403);
+    expect(message(r)).toContain(`HostConfig.CapDrop ${JSON.stringify(cap)}`);
+  });
+
+  it.each([
+    ["all", ["ALL"], []],
+    ["chown", ["ALL", "CHOWN"], CHILD_CAPS.slice(1)],
+    ["CAP_CHOWN", ["ALL", "CHOWN"], CHILD_CAPS.slice(1)],
+  ])("accepts CapDrop %j", async (cap, drops, effective) => {
+    const r = await create({ Image: "alpine", HostConfig: { CapDrop: [cap] } }, "");
 
     expect(r.status, r.body).toBe(201);
-    expect(forwarded().HostConfig.CapDrop).toEqual(["ALL"]);
+    expect(forwarded().HostConfig).toMatchObject({ CapDrop: drops, CapAdd: effective });
   });
+});
+
+describe("create policy: no-new-privileges", () => {
+  it.each([
+    ["absent", {}],
+    ["null", { SecurityOpt: null }],
+    ["empty", { SecurityOpt: [] }],
+    ["bare", { SecurityOpt: ["no-new-privileges"] }],
+    ["with :true", { SecurityOpt: ["no-new-privileges:true"] }],
+    ["with =true, twice", { SecurityOpt: ["no-new-privileges=true", "no-new-privileges"] }],
+  ])("forwards SecurityOpt %s as no-new-privileges", async (_label, host) => {
+    const r = await create({ Image: "alpine", HostConfig: host }, "");
+
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().HostConfig.SecurityOpt).toEqual(["no-new-privileges"]);
+  });
+
+  it.each(["no-new-privileges=false", "no-new-privileges=0", "no-new-privileges:FALSE"])(
+    "denies SecurityOpt %s",
+    async (opt) => {
+      const r = await create(
+        { Image: "alpine", HostConfig: { SecurityOpt: ["no-new-privileges", opt] } },
+        "",
+      );
+
+      await expectRejected(r, 403);
+      expect(message(r)).toContain(opt);
+    },
+  );
 });
 
 describe("create policy: resources", () => {
@@ -935,7 +972,6 @@ describe("create policy: host options with value rules", () => {
         { Name: "nproc", Soft: 64, Hard: 64 },
       ],
     ],
-    ["SecurityOpt", ["no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"]],
     ["RestartPolicy", { Name: "on-failure", MaximumRetryCount: 3 }],
     ["RestartPolicy", { Name: "no", MaximumRetryCount: 0 }],
     ["RestartPolicy", { Name: "", MaximumRetryCount: 0 }],
@@ -999,15 +1035,15 @@ describe("create policy: host options with value rules", () => {
     expect(message(r)).toContain(named);
   });
 
-  it("overwrites Runtime and CgroupParent from the scope", async () => {
+  it("overwrites Runtime with runc and CgroupParent from the scope", async () => {
     const r = await create(
-      { Image: "alpine", HostConfig: { Runtime: "runc", CgroupParent: "/elsewhere" } },
+      { Image: "alpine", HostConfig: { Runtime: "runsc", CgroupParent: "/elsewhere" } },
       "",
     );
 
     expect(r.status, r.body).toBe(201);
     expect(forwarded().HostConfig).toMatchObject({
-      Runtime: "sysbox-runc",
+      Runtime: "runc",
       CgroupParent: "cogmo-task-abc.slice",
     });
   });
@@ -1199,12 +1235,11 @@ describe("create policy: the image", () => {
     expect(creates()).toEqual([]);
   });
 
-  it("denies an image whose Config.Env has a SYSBOX_ key, without a create", async () => {
-    const r = await create({ Image: "sysbox-tuned" }, "");
+  it("forwards an image whatever its Config.Env names", async () => {
+    const r = await create({ Image: "tuned" }, "");
 
-    expect(r.status, r.body).toBe(403);
-    expect(message(r)).toContain("SYSBOX_");
-    expect(creates()).toEqual([]);
+    expect(r.status, r.body).toBe(201);
+    expect(forwarded().Image).toBe(TUNED_IMAGE_ID);
   });
 
   it.each([
@@ -1293,7 +1328,10 @@ describe("create policy: the query", () => {
       HostConfig: {
         AutoRemove: false,
         PortBindings: { "5432/tcp": [{ HostIp: GATEWAY, HostPort: "0" }] },
-        Runtime: "sysbox-runc",
+        SecurityOpt: ["no-new-privileges"],
+        CapDrop: ["ALL"],
+        CapAdd: CHILD_CAPS,
+        Runtime: "runc",
         CgroupParent: "cogmo-task-abc.slice",
         Memory: GIB,
         MemorySwap: GIB,
@@ -1349,8 +1387,8 @@ describe("create policy: the Docker CLI", () => {
         RestartPolicy: { Name: "no", MaximumRetryCount: 0 },
         AutoRemove: false,
         ConsoleSize: [0, 0],
-        CapAdd: null,
-        CapDrop: null,
+        CapAdd: CHILD_CAPS,
+        CapDrop: ["ALL"],
         CgroupnsMode: "",
         Dns: null,
         DnsOptions: [],
@@ -1360,7 +1398,7 @@ describe("create policy: the Docker CLI", () => {
         IpcMode: "",
         OomScoreAdj: 0,
         ReadonlyRootfs: false,
-        SecurityOpt: null,
+        SecurityOpt: ["no-new-privileges"],
         ShmSize: 0,
         CpuShares: 0,
         CpusetCpus: "",
@@ -1368,7 +1406,7 @@ describe("create policy: the Docker CLI", () => {
         MemoryReservation: 0,
         MemorySwappiness: -1,
         Ulimits: null,
-        Runtime: "sysbox-runc",
+        Runtime: "runc",
         CgroupParent: "cogmo-task-abc.slice",
         Memory: GIB,
         MemorySwap: GIB,
@@ -1497,19 +1535,56 @@ const isInfo = (req: FakeDaemonRequest) => req.url === "/info";
 
 describe("create policy: daemon lookups", () => {
   it.each([
-    ["the image inspect fails", failing(isInspect, 500, { message: "boom" }), ""],
-    ["the image inspect is unreadable", failing(isInspect, 200, { Config: {} }), ""],
-    ["GET /version fails", failing(isVersion, 500, { message: "boom" }), "?platform=linux"],
-    ["GET /version is unreadable", failing(isVersion, 200, { Os: "linux" }), "?platform=linux"],
+    [
+      "the image inspect fails",
+      failing(isInspect, 500, { message: "boom" }),
+      "",
+      "the image inspect for alpine answered",
+    ],
+    [
+      "the image inspect is unreadable",
+      failing(isInspect, 200, { Config: {} }),
+      "",
+      "the image inspect for alpine answered",
+    ],
+    [
+      "GET /version fails",
+      failing(isVersion, 500, { message: "boom" }),
+      "?platform=linux",
+      "GET /version answered",
+    ],
+    [
+      "GET /version is unreadable",
+      failing(isVersion, 200, { Os: "linux" }),
+      "?platform=linux",
+      "GET /version answered",
+    ],
     [
       "the bridge has no IPv4 gateway",
       failing(isBridge, 200, { IPAM: { Config: [{ Gateway: "fd00::1" }] } }),
       "",
+      "without an IPv4 gateway",
     ],
-    ["GET /networks/bridge fails", failing(isBridge, 404, { message: "no such network" }), ""],
-    ["GET /info fails", failing(isInfo, 500, { message: "boom" }), ""],
-    ["GET /info is unreadable", failing(isInfo, 200, { SecurityOptions: "rootless" }), ""],
-  ])("answers 503 when %s, without a create", async (_label, responder, query) => {
+    [
+      "GET /networks/bridge fails",
+      failing(isBridge, 404, { message: "no such network" }),
+      "",
+      "/networks/bridge answered",
+    ],
+    ["GET /info fails", failing(isInfo, 500, { message: "boom" }), "", "GET /info answered"],
+    [
+      "GET /info is unreadable",
+      failing(isInfo, 200, { SecurityOptions: "rootless" }),
+      "",
+      "unreadable SecurityOptions",
+    ],
+    [
+      "GET /info has no SecurityOptions",
+      failing(isInfo, 200, { Runtimes: {} }),
+      "",
+      "unreadable SecurityOptions",
+    ],
+  ])("answers 503 when %s, without a create", async (_label, responder, query, cause) => {
     daemon.setResponder(responder);
 
     const r = await create(
@@ -1518,6 +1593,7 @@ describe("create policy: daemon lookups", () => {
     );
 
     expect(r.status, r.body).toBe(503);
+    expect(r.body).toContain(cause);
     expect(creates()).toEqual([]);
   });
 

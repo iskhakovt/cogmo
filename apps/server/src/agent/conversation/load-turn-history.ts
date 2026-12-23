@@ -1,9 +1,10 @@
 import * as R from "remeda";
+import { match, P } from "ts-pattern";
 import type { Transaction, Transactor } from "../../db/index.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import { withRejectedOriginals } from "../attachments/render-stored-content.js";
 import { formatSummaryMessage } from "../context.js";
-import type { TranscriptStore } from "../store/index.js";
+import type { CompactionSummary, TranscriptStore } from "../store/index.js";
 import { refOriginals, type StoredMessage } from "../stored-content.js";
 import type { TranscriptHead } from "../transcript-head.js";
 import { type TurnContext, withTurnContext } from "../turn-context.js";
@@ -24,19 +25,24 @@ export interface TurnHistory {
   turnContexts: (TurnContext | null)[];
   /**
    * Each row's transcript head, positionally aligned with `messages`: null
-   * for the summary entry, user rows and rows written before heads. Optional
-   * because a `load-turn-transcript` memo written before heads lacks it, and
-   * an absent field skips the across-turn check (design/prompt-caching.md →
-   * Head check → Replay safety).
+   * for the summary entry, user rows and rows written before heads.
    */
-  heads?: (TranscriptHead | null)[];
+  heads: (TranscriptHead | null)[];
   turn: { id: string; createdAt: string } | null;
 }
 
-/** The turn's inbound cursor has no user row behind it: the turn can't be served. */
+/**
+ * The row a turn leads with: a chat turn's user row, named by its `turns`
+ * row, or a pipeline stage's prompt row, found by the stage's inbound.
+ */
+export type TurnRowRef =
+  { kind: "message"; id: string } | { kind: "stage_prompt"; inboundId: string };
+
+/** The turn's row is not the conversation's: the turn can't be served. */
 export class TurnRowMissingError extends Error {
-  constructor(conversationId: string, inboundId: string) {
-    super(`conversation ${conversationId} has no user row on inbound ${inboundId}`);
+  constructor(conversationId: string, ref: TurnRowRef) {
+    const what = ref.kind === "message" ? `user row ${ref.id}` : `prompt row on ${ref.inboundId}`;
+    super(`conversation ${conversationId} has no ${what}`);
     this.name = "TurnRowMissingError";
   }
 }
@@ -63,20 +69,49 @@ export class TurnRowMissingError extends Error {
  * to map a compaction split point back to a durable cutoff (to persist a
  * summary of their own) walk `messageIds`; see `summarizedSpan`.
  *
- * `turn` is the row the running turn wrote, found in the same read by the
- * inbound cursor it was written with (`findUserMessageByInbound`): its id keys
- * the turn context and its `created_at`, as an ISO string since the result is
- * step state, is the time the context shows. `null` when the caller passes no
- * cursor, as `/compact` does; a cursor with no row behind it throws
+ * `turn` is the row the running turn leads with ({@link TurnRowRef}), read in
+ * the same transaction: its id keys the turn context and its `created_at`, as
+ * an ISO string, is the time the context shows. `null` when the caller names
+ * no row, as `/compact` does; a named row the conversation lacks throws
  * `TurnRowMissingError`.
  */
 export async function loadTurnHistory(
   deps: LoadTurnHistoryDeps,
-  args: { conversationId: string; turnInboundId: string | null },
+  args: { conversationId: string; turnRow: TurnRowRef | null },
 ): Promise<TurnHistory> {
+  const { history } = await loadTurnHistoryUnder(deps, {
+    ...args,
+    summary: { kind: "latest" },
+    turnRowContext: "applied",
+  });
+  return history;
+}
+
+/**
+ * Which summary a history loads under: the conversation's newest, or the one
+ * through a given cutoff, `null` naming none.
+ */
+export type SummarySelection = { kind: "latest" } | { kind: "through"; cutoff: string | null };
+
+/**
+ * {@link loadTurnHistory} under the summary `summary` selects, with that
+ * summary's cutoff: the history a turn's frozen inputs pin. A cutoff with no
+ * stored summary throws. `turnRowContext` `omitted` loads the turn's own row
+ * without its stored turn context, as the turn that is still settling it
+ * reads the row.
+ */
+export async function loadTurnHistoryUnder(
+  deps: LoadTurnHistoryDeps,
+  args: {
+    conversationId: string;
+    turnRow: TurnRowRef | null;
+    summary: SummarySelection;
+    turnRowContext: "applied" | "omitted";
+  },
+): Promise<{ history: TurnHistory; summaryCutoff: string | null }> {
   return deps.runInTx(async (tx) => {
-    const turn = await findTurn(tx, deps.agentStore, args.conversationId, args.turnInboundId);
-    const summary = await deps.agentStore.getLatestSummary(tx, args.conversationId);
+    const turn = await findTurn(tx, deps.agentStore, args.conversationId, args.turnRow);
+    const summary = await selectSummary(tx, deps.agentStore, args.conversationId, args.summary);
     const rows = summary
       ? await deps.agentStore.getHistoryAfter(tx, args.conversationId, summary.throughMessageId)
       : await deps.agentStore.listMessages(tx, args.conversationId);
@@ -87,7 +122,9 @@ export async function loadTurnHistory(
           args.conversationId,
           summary?.throughMessageId ?? null,
         )
-      ).map((c) => [c.messageId, c] as const),
+      )
+        .filter((c) => args.turnRowContext === "applied" || c.messageId !== turn?.id)
+        .map((c) => [c.messageId, c] as const),
     );
 
     const rejected = new Set(
@@ -106,26 +143,55 @@ export async function loadTurnHistory(
     const turnContexts = rows.map((row) => stored.get(row.id)?.context ?? null);
     const heads = rows.map((row) => row.transcriptHead);
 
-    if (!summary) return { messages, messageIds, turnContexts, heads, turn };
+    if (!summary) {
+      return { history: { messages, messageIds, turnContexts, heads, turn }, summaryCutoff: null };
+    }
     return {
-      messages: [formatSummaryMessage(summary.summary), ...messages],
-      messageIds: [null, ...messageIds],
-      turnContexts: [null, ...turnContexts],
-      heads: [null, ...heads],
-      turn,
+      history: {
+        messages: [formatSummaryMessage(summary.summary), ...messages],
+        messageIds: [null, ...messageIds],
+        turnContexts: [null, ...turnContexts],
+        heads: [null, ...heads],
+        turn,
+      },
+      summaryCutoff: summary.throughMessageId,
     };
   });
+}
+
+async function selectSummary(
+  tx: Transaction,
+  agentStore: TranscriptStore,
+  conversationId: string,
+  selection: SummarySelection,
+): Promise<CompactionSummary | undefined> {
+  return match(selection)
+    .with({ kind: "latest" }, () => agentStore.getLatestSummary(tx, conversationId))
+    .with({ kind: "through", cutoff: null }, () => Promise.resolve(undefined))
+    .with({ kind: "through", cutoff: P.string }, async ({ cutoff }) => {
+      const found = await agentStore.getSummaryThrough(tx, conversationId, cutoff);
+      if (found === undefined) {
+        throw new Error(`conversation ${conversationId} has no summary through ${cutoff}`);
+      }
+      return found;
+    })
+    .exhaustive();
 }
 
 async function findTurn(
   tx: Transaction,
   agentStore: TranscriptStore,
   conversationId: string,
-  inboundId: string | null,
+  ref: TurnRowRef | null,
 ): Promise<TurnHistory["turn"]> {
-  if (inboundId === null) return null;
-  const row = await agentStore.findUserMessageByInbound(tx, conversationId, inboundId);
-  if (row === undefined) throw new TurnRowMissingError(conversationId, inboundId);
+  if (ref === null) return null;
+  const row = await match(ref)
+    .with({ kind: "message" }, ({ id }) => agentStore.findUserMessage(tx, conversationId, id))
+    .with({ kind: "stage_prompt" }, ({ inboundId }) =>
+      agentStore.findUserMessageByInbound(tx, conversationId, inboundId),
+    )
+    .exhaustive();
+  if (row === undefined) throw new TurnRowMissingError(conversationId, ref);
   return { id: row.id, createdAt: row.createdAt.toISOString() };
 }
 

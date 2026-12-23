@@ -1,7 +1,27 @@
-import { and, asc, count, desc, eq, getTableColumns, lte, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
-import { scheduledTasks } from "./schema.js";
+import { type Lateness, scheduledTasks } from "./schema.js";
+
+export {
+  type Lateness,
+  LatenessSchema,
+  MAX_GRACE_SECONDS,
+  MIN_GRACE_SECONDS,
+} from "./schema.js";
 
 /** Mirrors the `schedule_kind` PG enum. */
 export type ScheduleKind = "recurring" | "one_off";
@@ -26,11 +46,17 @@ export interface ScheduledTask {
   prompt: string;
   nextRunAt: Date;
   lastRunAt: Date | null;
+  /** The highest slot an admission dispatched; null until the first. */
+  lastDispatchedFor: Date | null;
   enabled: boolean;
-  catchupMissed: boolean;
+  lateness: Lateness;
   source: ScheduleSource;
   createdAt: Date;
 }
+
+/** `enableScheduledTask`'s outcome: a one-off that has fired is never enabled again. */
+export type EnableScheduledTaskOutcome =
+  { kind: "enabled" } | { kind: "already_fired" } | { kind: "not_found" };
 
 /** The `scheduled_tasks` rows: prompts the ticker fires as a profile, once or on a cron. */
 export interface ScheduledTaskStore {
@@ -53,7 +79,7 @@ export interface ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
     },
   ): Promise<ScheduledTask>;
@@ -76,7 +102,7 @@ export interface ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
       idempotencyKey: string;
     },
@@ -118,19 +144,18 @@ export interface ScheduledTaskStore {
 
   /**
    * Lock and return up to `limit` rows whose `next_run_at <= now` and that
-   * are enabled, in `next_run_at` order. Uses `FOR UPDATE SKIP LOCKED` so
-   * concurrent ticker runs (e.g. a retried Inngest step) don't double-pick
-   * the same row. Caller MUST advance every returned row in the same
-   * transaction via `advanceScheduledTask` before commit, otherwise the
-   * row will re-fire on the next tick.
+   * are enabled, in `next_run_at` order; a one-off that has fired
+   * (`last_run_at` set), or a task whose `next_run_at` is not after its
+   * `last_run_at` (disabled at its final slot), is never due. Uses `FOR
+   * UPDATE SKIP LOCKED` so a concurrent transaction (a tick that starts while
+   * a timed-out tick's transaction is still open) doesn't double-pick the same
+   * row. Caller MUST advance every returned row in the same transaction via
+   * `advanceScheduledTask` before commit, otherwise the row will re-fire on
+   * the next tick.
    *
-   * Replay-safety note: this method does NOT need to be deterministic
-   * across invocations — its return value is captured inside the
-   * ticker's `step.run("lock-and-advance", ...)`, and Inngest replays
-   * the cached step result on retry rather than re-invoking the body.
-   * `now` is just the timestamp the caller snapshots once (outside
-   * `step.run`) and passes in so the SQL predicate is explicit, not a
-   * determinism mechanism.
+   * It runs inside the ticker's activity, so it needs no determinism. `now` is
+   * the timestamp the caller reads once and passes in, so the SQL predicate is
+   * explicit.
    */
   lockDueScheduledTasks(
     tx: Transaction,
@@ -152,16 +177,48 @@ export interface ScheduledTaskStore {
   ): Promise<void>;
 
   /**
-   * Flip `enabled` for a scheduled task. Used by `/disable` /` /enable`
-   * channel commands and by `remove_task` (which deletes outright instead).
-   * No-ops if the row doesn't exist — caller checks existence via
-   * `getScheduledTask` when it needs to distinguish "disabled" from
-   * "didn't exist".
+   * Lock a task `FOR UPDATE`: the first statement of a fire's admission, so
+   * every admission of one task decides after the last commits.
    */
-  setScheduledTaskEnabled(tx: Transaction, id: string, enabled: boolean): Promise<void>;
+  lockScheduledTask(tx: Transaction, id: string): Promise<ScheduledTask | undefined>;
+
+  /** Record the highest slot dispatched; the admission holds the row's lock. */
+  setLastDispatchedFor(tx: Transaction, id: string, slot: Date): Promise<void>;
+
+  /** Set `enabled = false`. No-ops if the row doesn't exist. */
+  disableScheduledTask(tx: Transaction, id: string): Promise<void>;
+
+  /**
+   * Set `enabled = true` in one conditional write, refused as
+   * `already_fired` for a one-off whose `last_run_at` is set: a second run is
+   * a new task.
+   */
+  enableScheduledTask(tx: Transaction, id: string): Promise<EnableScheduledTaskOutcome>;
 
   /** Delete a scheduled task by id. No-ops if the row doesn't exist. */
   deleteScheduledTask(tx: Transaction, id: string): Promise<void>;
+}
+
+/** Not a one-off that has fired: the due pick's and the enable's guard. */
+function notFiredOneOff() {
+  return or(ne(scheduledTasks.kind, "one_off"), isNull(scheduledTasks.lastRunAt));
+}
+
+/**
+ * Whether a task's cursor is a slot it already fired: a task disabled at its
+ * final slot keeps the cursor there. {@link cursorNotFired} is its negation,
+ * the due pick's guard, so a row enabled past the enable's refusal fires nothing.
+ */
+export function cursorFired(task: Pick<ScheduledTask, "lastRunAt" | "nextRunAt">): boolean {
+  return task.lastRunAt !== null && task.nextRunAt.getTime() <= task.lastRunAt.getTime();
+}
+
+/** {@link cursorFired}'s negation, in SQL. */
+function cursorNotFired() {
+  return or(
+    isNull(scheduledTasks.lastRunAt),
+    gt(scheduledTasks.nextRunAt, scheduledTasks.lastRunAt),
+  );
 }
 
 /** Column values shared by both scheduled-task insert paths. */
@@ -174,7 +231,7 @@ function scheduleValues(params: {
   prompt: string;
   nextRunAt: Date;
   enabled: boolean;
-  catchupMissed: boolean;
+  lateness: Lateness;
   source: ScheduleSource;
 }) {
   return {
@@ -186,7 +243,7 @@ function scheduleValues(params: {
     prompt: params.prompt,
     nextRunAt: params.nextRunAt,
     enabled: params.enabled,
-    catchupMissed: params.catchupMissed,
+    lateness: params.lateness,
     source: params.source,
   };
 }
@@ -202,8 +259,9 @@ function rowToScheduledTask(row: typeof scheduledTasks.$inferSelect): ScheduledT
     prompt: row.prompt,
     nextRunAt: row.nextRunAt,
     lastRunAt: row.lastRunAt,
+    lastDispatchedFor: row.lastDispatchedFor,
     enabled: row.enabled,
-    catchupMissed: row.catchupMissed,
+    lateness: row.lateness,
     source: row.source,
     createdAt: row.createdAt,
   };
@@ -221,7 +279,7 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
     },
   ): Promise<ScheduledTask> {
@@ -241,13 +299,13 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
       prompt: string;
       nextRunAt: Date;
       enabled: boolean;
-      catchupMissed: boolean;
+      lateness: Lateness;
       source: ScheduleSource;
       idempotencyKey: string;
     },
   ): Promise<{ kind: "new" | "recovered"; row: ScheduledTask }> {
     const key = params.idempotencyKey;
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     //
     // `xmax = 0` distinguishes the outcomes, so the caller can recover a retry
     // inside the same transaction as its cap check rather than pre-reading in
@@ -315,7 +373,14 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
     const rows = await tx
       .select()
       .from(scheduledTasks)
-      .where(and(eq(scheduledTasks.enabled, true), lte(scheduledTasks.nextRunAt, params.now)))
+      .where(
+        and(
+          eq(scheduledTasks.enabled, true),
+          lte(scheduledTasks.nextRunAt, params.now),
+          notFiredOneOff(),
+          cursorNotFired(),
+        ),
+      )
       .orderBy(asc(scheduledTasks.nextRunAt))
       .limit(params.limit)
       .for("update", { skipLocked: true });
@@ -341,8 +406,38 @@ export class DrizzleScheduledTaskStore implements ScheduledTaskStore {
     await tx.update(scheduledTasks).set(updates).where(eq(scheduledTasks.id, id));
   }
 
-  async setScheduledTaskEnabled(tx: Transaction, id: string, enabled: boolean): Promise<void> {
-    await tx.update(scheduledTasks).set({ enabled }).where(eq(scheduledTasks.id, id));
+  async lockScheduledTask(tx: Transaction, id: string): Promise<ScheduledTask | undefined> {
+    const [row] = await tx
+      .select()
+      .from(scheduledTasks)
+      .where(eq(scheduledTasks.id, id))
+      .for("update");
+    return row === undefined ? undefined : rowToScheduledTask(row);
+  }
+
+  async setLastDispatchedFor(tx: Transaction, id: string, slot: Date): Promise<void> {
+    await tx
+      .update(scheduledTasks)
+      .set({ lastDispatchedFor: slot })
+      .where(eq(scheduledTasks.id, id));
+  }
+
+  async disableScheduledTask(tx: Transaction, id: string): Promise<void> {
+    await tx.update(scheduledTasks).set({ enabled: false }).where(eq(scheduledTasks.id, id));
+  }
+
+  async enableScheduledTask(tx: Transaction, id: string): Promise<EnableScheduledTaskOutcome> {
+    const updated = await tx
+      .update(scheduledTasks)
+      .set({ enabled: true })
+      .where(and(eq(scheduledTasks.id, id), notFiredOneOff()))
+      .returning({ id: scheduledTasks.id });
+    if (updated.length > 0) return { kind: "enabled" };
+    const [row] = await tx
+      .select({ id: scheduledTasks.id })
+      .from(scheduledTasks)
+      .where(eq(scheduledTasks.id, id));
+    return row === undefined ? { kind: "not_found" } : { kind: "already_fired" };
   }
 
   async deleteScheduledTask(tx: Transaction, id: string): Promise<void> {

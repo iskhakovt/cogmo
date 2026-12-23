@@ -1,0 +1,249 @@
+/**
+ * Fail (design/turn-workflow.md → Turn, `turns`: what slice 6 adds): the
+ * execution key's open turn `failed` with its kind, in one transaction
+ * behind the conversation write, which also writes everything the exit owes:
+ *
+ * - a chat turn's rows back to `pending`, the turn's open iterations `failed`
+ *   and its `started` tool calls `settled` `unknown` (`closeFailedTurnRows`);
+ * - for an arming kind on a chat turn, the keyed cooldown write, and for a
+ *   streak's first failure the owed `conversation/cooldown/lapse-armed`;
+ * - the owed settlement `inbound/ready` whenever the store set the turn's
+ *   `settlement_wake` `owed`: rows were deferred to it, or it was abandoned;
+ * - for a pipeline turn, its stage's run `failed` (`failStageTurn`).
+ *
+ * The transaction opens with `lock_timeout` and `statement_timeout`, so an
+ * attempt waiting on the conversation row's lock ends and retries. Every
+ * outcome is a value; only a database error or a bug throws. The epoch is the
+ * database's `now()`. Its cases, in order:
+ *
+ * - The cooldown blob holds this write's key: the arming write committed
+ *   before, and returns `armed` again, writing nothing.
+ * - The blob lists the key among the writes it absorbed since: a late attempt
+ *   of a write already applied, which writes nothing (`superseded`).
+ * - No turn holds the execution key: nothing is written (`no_turn`).
+ * - The key's turn is terminal: nothing is written (`settled`), except that a
+ *   turn failed with this write's kind, which arms nothing, is this write's
+ *   own commit replayed (`failed`, its `stageRun` read back from the run).
+ * - The key's turn is open: it fails, `armed` or `failed` by the kind; a
+ *   pipeline turn, whatever the kind, `failed`.
+ *
+ * Two Fails at once (the workflow's and a lane report's, or a timed-out
+ * attempt beside its retry) serialise on the conversation write: the later
+ * one's snapshot predates the earlier one's commit, so its own conversation
+ * write fails `40001` and the transactor's retry reads the committed turn and
+ * blob. The turn's transition is a conditional UPDATE on `status = 'open'`,
+ * the cooldown write is keyed on the blob's `writeKey`, and each owed event
+ * is keyed on its id, so the later Fail writes nothing twice.
+ */
+
+import { err, ok, type Result } from "neverthrow";
+import { match, P } from "ts-pattern";
+import type { Transaction, Transactor } from "../../db/index.js";
+import { logger } from "../../logger.js";
+import type { OwedEvent } from "../../temporal/owed/events.js";
+import type { OwedEventRelay } from "../../temporal/owed/relay.js";
+import { type OwedEventStore, refusedOf } from "../../temporal/store/index.js";
+import { nextCooldownState } from "../cooldown.js";
+import { cooldownLapseArmedEvent } from "../cooldown-lapse-armed-event.js";
+import type {
+  ConversationNotFound,
+  FailTurnAndArmArgs,
+  FailTurnVerdict,
+} from "../handle-message/turn-activities.js";
+import {
+  failStageTurn,
+  readStageTurnFailed,
+  type StageRunFailed,
+} from "../pipeline/fail-stage-turn.js";
+import type { StageRunStore } from "../pipeline/store/stage-runs.js";
+import type { ConversationStore } from "../store/index.js";
+import type { CooldownState, TurnFailureKindValue } from "../store/schema.js";
+import type { Turn, TurnStore } from "../store/turns.js";
+import { type FailHeldTurnDeps, failHeldTurn } from "./fail-held-turn.js";
+
+const log = logger.child({ component: "turn.fail-turn" });
+
+export interface FailTurnDeps {
+  runInTx: Transactor;
+  turnStore: Pick<
+    TurnStore,
+    "boundExitWrite" | "lockConversationForTurn" | "findTurnByExecutionKey"
+  > &
+    FailHeldTurnDeps["turnStore"];
+  conversationStore: Pick<ConversationStore, "writeCooldownState">;
+  stageRuns: Pick<StageRunStore, "findRunNamingTurn" | "lockStageRun" | "failStageRun">;
+  owedEvents: Pick<OwedEventStore, "record">;
+  relay: Pick<OwedEventRelay, "wake">;
+}
+
+/**
+ * `conversationId`, the execution key, the kind and the write key: the
+ * workflow's `turnFailedWriteKey`, or the lane report's `turnReportWriteKey`.
+ */
+export type FailTurnArgs = FailTurnAndArmArgs;
+
+/** Whether a kind arms the cooldown (design/turn-workflow.md → `turns`, the kind table). */
+function kindArms(kind: TurnFailureKindValue): boolean {
+  return match(kind)
+    .with(
+      "internal",
+      "bad_request",
+      "auth",
+      "billing",
+      "provider_unavailable",
+      "timed_out",
+      () => true,
+    )
+    .with(
+      "abandoned",
+      "cancelled",
+      "terminated",
+      "operator",
+      "rows_deleted",
+      "released",
+      () => false,
+    )
+    .exhaustive();
+}
+
+/**
+ * Whether failing `turn` with `kind` arms the cooldown. A pipeline turn arms
+ * none: the cooldown throttles a conversation's chat turns, and no arrival
+ * retries a stage (design/stage-workflow.md → Decision).
+ */
+function turnArms(turn: Turn, kind: TurnFailureKindValue): boolean {
+  return match(turn.batchSource)
+    .with("user", "scheduled", () => kindArms(kind))
+    .with("pipeline", () => false)
+    .exhaustive();
+}
+
+/** How many superseded write keys a cooldown blob keeps. */
+const PRIOR_WRITE_KEYS_CAP = 3;
+
+interface Written {
+  verdict: FailTurnVerdict;
+  /** The owed events the transaction recorded; the relay is woken for them after the commit. */
+  recorded: number;
+  refused: ReturnType<typeof refusedOf>;
+}
+
+export async function failTurn(
+  deps: FailTurnDeps,
+  args: FailTurnArgs,
+): Promise<Result<FailTurnVerdict, ConversationNotFound>> {
+  const { turnStore } = deps;
+  const written = await deps.runInTx(async (tx): Promise<Result<Written, ConversationNotFound>> => {
+    await turnStore.boundExitWrite(tx);
+    const locked = await turnStore.lockConversationForTurn(tx, args.conversationId);
+    if (locked === undefined) return err({ kind: "conversation_not_found" });
+    const recorded = locked.cooldownState;
+    const turn = await turnStore.findTurnByExecutionKey(tx, args.executionKey);
+    const nothing = (verdict: FailTurnVerdict): Result<Written, ConversationNotFound> =>
+      ok({ verdict, recorded: 0, refused: [] });
+
+    if (recorded?.writeKey === args.writeKey) {
+      // The write committed before: its verdict is the turn it failed,
+      // whatever kind the retry carries.
+      const replayed = match(turn)
+        .returnType<FailTurnVerdict>()
+        .with({ status: "failed" }, ({ id, failureKind }) =>
+          kindArms(failureKind) ? { kind: "armed", turnId: id } : noArmingFail(args.writeKey),
+        )
+        .with(undefined, { status: P.union("open", "paused", "completed", "interrupted") }, () =>
+          noArmingFail(args.writeKey),
+        )
+        .exhaustive();
+      return nothing(replayed);
+    }
+    if (recorded?.priorWriteKeys?.includes(args.writeKey)) return nothing({ kind: "superseded" });
+    if (turn === undefined) return nothing({ kind: "no_turn" });
+    const arms = turnArms(turn, args.kind);
+
+    return match(turn)
+      .returnType<Promise<Result<Written, ConversationNotFound>>>()
+      .with({ status: P.union("completed", "interrupted") }, async ({ id, status }) =>
+        nothing({ kind: "settled", turnId: id, status }),
+      )
+      .with({ status: "failed" }, async (failed) =>
+        nothing(
+          !arms && failed.failureKind === args.kind
+            ? {
+                kind: "failed",
+                turnId: failed.id,
+                stageRun: await stageRunOf(failed, (ref) => readStageTurnFailed(tx, deps, ref)),
+              }
+            : { kind: "settled", turnId: failed.id, status: "failed" },
+        ),
+      )
+      .with({ status: P.union("open", "paused") }, async (open) => {
+        const settlement = await failHeldTurn(tx, deps, locked, open, args.kind);
+        const lapse = arms ? await arm(deps, tx, args, recorded, locked.now) : [];
+        const events = [...settlement, ...lapse];
+        const outcomes = events.length > 0 ? await deps.owedEvents.record(tx, events) : [];
+        const stageRun = await stageRunOf(open, (ref) => failStageTurn(tx, deps, ref, args.kind));
+        return ok({
+          verdict: arms
+            ? { kind: "armed", turnId: open.id }
+            : { kind: "failed", turnId: open.id, stageRun },
+          recorded: events.length,
+          refused: refusedOf(outcomes),
+        });
+      })
+      .exhaustive();
+  });
+  return written.map(({ verdict, recorded, refused }) => {
+    if (refused.length > 0) {
+      log.error({ conversationId: args.conversationId, refused }, "fail: owed events refused");
+    }
+    // After the commit; the relay's own period covers a lost wake.
+    if (recorded > 0) void deps.relay.wake();
+    return verdict;
+  });
+}
+
+/** `arm` on a pipeline turn's run; null for a chat turn, which has none. */
+async function stageRunOf(
+  turn: Turn,
+  arm: (ref: { turnId: string; conversationId: string }) => Promise<StageRunFailed>,
+): Promise<StageRunFailed | null> {
+  return match(turn.batchSource)
+    .returnType<Promise<StageRunFailed | null>>()
+    .with("user", "scheduled", async () => null)
+    .with("pipeline", () => arm({ turnId: turn.id, conversationId: turn.conversationId }))
+    .exhaustive();
+}
+
+/** The keyed cooldown write; returns the lapse wake a streak's first failure owes. */
+async function arm(
+  deps: FailTurnDeps,
+  tx: Transaction,
+  args: FailTurnArgs,
+  recorded: CooldownState | null,
+  now: Date,
+): Promise<ReadonlyArray<OwedEvent>> {
+  const priorWriteKeys = [
+    ...(recorded?.writeKey === undefined ? [] : [recorded.writeKey]),
+    ...(recorded?.priorWriteKeys ?? []),
+  ].slice(0, PRIOR_WRITE_KEYS_CAP);
+  const state: CooldownState = {
+    ...nextCooldownState(recorded, now),
+    writeKey: args.writeKey,
+    ...(priorWriteKeys.length > 0 && { priorWriteKeys }),
+  };
+  await deps.conversationStore.writeCooldownState(tx, args.conversationId, state);
+  return state.consecutiveFailures === 1
+    ? [
+        cooldownLapseArmedEvent({
+          conversationId: args.conversationId,
+          writeKey: args.writeKey,
+          cooldownSeconds: state.cooldownSeconds,
+        }),
+      ]
+    : [];
+}
+
+/** Only an arming Fail of the key's turn writes its key into the blob. */
+function noArmingFail(writeKey: string): never {
+  throw new Error(`fail: the cooldown holds write ${writeKey} with no arming Fail`);
+}

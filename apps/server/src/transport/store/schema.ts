@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -15,7 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { InboundContentSchema } from "../../agent/conversation/inbound-content.js";
-import { conversations, profiles, users } from "../../agent/store/schema.js";
+import { conversations, messages, profiles, turns, users } from "../../agent/store/schema.js";
 import { jsonbZod, pk, ts } from "../../db/helpers.js";
 import { NormalizedImageResultSchema } from "../attachment-original.js";
 
@@ -34,7 +35,7 @@ export const ACTIVE_SESSION = sql`status = 'active'::channel_session_status`;
 
 /**
  * `channel_sessions.receive` — which responses this session gets.
- * `routed` is normal source/lastInbound routing; `all` is Web-UI-style
+ * `routed` is the turn's reply or broadcast routing; `all` is Web-UI-style
  * "watch everything" (private only); `none` is input-only (muted).
  */
 export const channelSessionReceive = pgEnum("channel_session_receive", ["none", "routed", "all"]);
@@ -42,8 +43,9 @@ export type ChannelSessionReceive = (typeof channelSessionReceive.enumValues)[nu
 
 /**
  * `inbound_messages.source` — `user` for platform-delivered messages
- * (originating session FK populated), `scheduled` for synthetic inbounds
- * with no originating session. A check constraint enforces the link.
+ * (originating session FK populated), `scheduled` for a task's fire and
+ * `pipeline` for a stage's prompt, synthetic inbounds with no originating
+ * session. A check constraint enforces the link.
  */
 export const inboundMessageSource = pgEnum("inbound_message_source", [
   "user",
@@ -51,6 +53,23 @@ export const inboundMessageSource = pgEnum("inbound_message_source", [
   "pipeline",
 ]);
 export type InboundMessageSource = (typeof inboundMessageSource.enumValues)[number];
+
+/**
+ * `inbound_messages.batch_status` — a chat inbound's place in turn batching
+ * (design/turn-batching.md → States): `pending` until a turn claims it,
+ * `claimed` while that turn is open, `answered` once it completes. A failed
+ * turn returns its rows to `pending`. `exempt` is a pipeline stage's prompt,
+ * which no chat turn batches; `legacy` a row the backfill found answered by
+ * cursor, with no turn on record.
+ */
+export const inboundBatchStatus = pgEnum("inbound_batch_status", [
+  "pending",
+  "claimed",
+  "answered",
+  "legacy",
+  "exempt",
+]);
+export type InboundBatchStatus = (typeof inboundBatchStatus.enumValues)[number];
 
 /**
  * `attachment_originals.state` — `decoding` is committed before an image's
@@ -156,27 +175,43 @@ export const inboundMessages = pgTable(
     platformTs: timestamp("platform_ts", { withTimezone: true }).notNull(), // when the user sent it
     source: inboundMessageSource("source").notNull(),
     /**
-     * Idempotency key every system-originated inbound carries; NULL for
-     * `source='user'` (the check constraint enforces the link). Scheduled
-     * fires use `${taskId}:${scheduledFor}` — the Inngest event-bus dedup key
-     * on the ticker's fan-out, pre-checked on every dispatch so a retry that
-     * lands after the commit reuses the row instead of rotating again.
-     * Pipeline stages use `pipeline:${runId}:${stageId}:${iteration}`.
+     * Idempotency key every system-originated inbound carries, and a `user`
+     * row may (the check constraint enforces the link). Scheduled fires use
+     * `${taskId}:${scheduledFor}` — the id of the ticker's fire
+     * event, pre-checked on every dispatch so a retry that lands
+     * after the commit reuses the row instead of rotating again. Pipeline
+     * stages use `pipeline:${runId}:${stageId}:${iteration}`; a Direct
+     * client's message `direct:${clientId}:${Idempotency-Key}`
+     * (design/transport/direct-ingress.md → Inbound).
      */
     idempotencyKey: text("idempotency_key"),
+    batchStatus: inboundBatchStatus("batch_status").notNull(),
+    // The turn that claimed or answered the row; set exactly in those states
+    // (chk_inbound_turn).
+    turnId: uuid("turn_id").references(() => turns.id),
     createdAt: ts(),
   },
   (t) => [
     uniqueIndex("uq_inbound_idempotency_key")
       .on(t.idempotencyKey)
       .where(sql`idempotency_key IS NOT NULL`),
-    // A user inbound arrives on a session and carries no key; every
-    // system-originated source (`scheduled`, `pipeline`, and any added later)
-    // has no session and carries its idempotency key.
+    // A user inbound arrives on a session and may carry a key (a Direct
+    // client's); every system-originated source (`scheduled`, `pipeline`, and
+    // any added later) has no session and carries its idempotency key.
     check(
       "chk_inbound_source_session",
-      sql`(${t.source} = 'user' AND ${t.channelSessionId} IS NOT NULL AND ${t.idempotencyKey} IS NULL)
+      sql`(${t.source} = 'user' AND ${t.channelSessionId} IS NOT NULL)
         OR (${t.source} <> 'user' AND ${t.channelSessionId} IS NULL AND ${t.idempotencyKey} IS NOT NULL)`,
+    ),
+    // Admission's read: a conversation's pending chat rows in id order.
+    index("idx_inbound_pending").on(t.conversationId, t.id).where(sql`batch_status = 'pending'`),
+    check(
+      "chk_inbound_batch_exempt",
+      sql`(${t.source} = 'pipeline') = (${t.batchStatus} = 'exempt')`,
+    ),
+    check(
+      "chk_inbound_turn",
+      sql`(${t.batchStatus} IN ('claimed', 'answered')) = (${t.turnId} IS NOT NULL)`,
     ),
   ],
 );
@@ -338,6 +373,185 @@ export const attachmentOriginals = pgTable(
     check(
       "chk_attachment_originals_rejection",
       sql`(${t.state} = 'rejected') = (${t.rejection} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** `reply_deliveries.part`: the reply's text (with the turn's media), or its synthesized voice. */
+export const replyDeliveryPart = pgEnum("reply_delivery_part", ["text", "voice"]);
+export type ReplyDeliveryPart = (typeof replyDeliveryPart.enumValues)[number];
+
+/**
+ * `reply_deliveries.status`. See design/turn-workflow.md → `reply_deliveries`:
+ * `owed` until a send settles it; `streamed` when the session's stream carried
+ * the text; `skipped` and `failed` with their reason.
+ */
+export const replyDeliveryStatus = pgEnum("reply_delivery_status", [
+  "owed",
+  "streamed",
+  "delivered",
+  "skipped",
+  "failed",
+]);
+export type ReplyDeliveryStatus = (typeof replyDeliveryStatus.enumValues)[number];
+
+/**
+ * `reply_deliveries.reason`, set exactly in `skipped` and `failed`. `skipped`
+ * has `refused` (no session, adapter or capability, a session that is not
+ * active, no TTS provider, a reply over the voice cap) or `no_text` (nothing
+ * to send); `failed` has `out_of_attempts`.
+ */
+export const replyDeliveryReason = pgEnum("reply_delivery_reason", [
+  "refused",
+  "no_text",
+  "out_of_attempts",
+]);
+export type ReplyDeliveryReason = (typeof replyDeliveryReason.enumValues)[number];
+
+/**
+ * One row per reply, session and part: the obligation to deliver, recorded in
+ * the transaction that persists the reply. Ids, a part and a status only; the
+ * reply's text stays in `messages`. See design/turn-workflow.md →
+ * `reply_deliveries`.
+ */
+export const replyDeliveries = pgTable(
+  "reply_deliveries",
+  {
+    id: pk(),
+    replyMessageId: uuid("reply_message_id")
+      .notNull()
+      .references(() => messages.id),
+    // The workflow that owes the delivery.
+    ownerWorkflowId: text("owner_workflow_id").notNull(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => channelSessions.id, { onDelete: "cascade" }),
+    part: replyDeliveryPart("part").notNull(),
+    status: replyDeliveryStatus("status").notNull(),
+    reason: replyDeliveryReason("reason"),
+    createdAt: ts(),
+  },
+  (t) => [
+    unique("uq_reply_deliveries_reply_session_part").on(t.replyMessageId, t.sessionId, t.part),
+    index("reply_deliveries_owed_idx").on(t.createdAt).where(sql`status = 'owed'`),
+    check(
+      "chk_reply_deliveries_reason",
+      sql`(${t.status} IN ('owed', 'streamed', 'delivered') AND ${t.reason} IS NULL) OR (${t.status} = 'skipped' AND ${t.reason} IS NOT NULL AND ${t.reason} IN ('refused', 'no_text')) OR (${t.status} = 'failed' AND ${t.reason} IS NOT DISTINCT FROM 'out_of_attempts')`,
+    ),
+  ],
+);
+
+/** `direct_clients.status`. See design/transport/direct-ingress.md → Clients. */
+export const directClientStatus = pgEnum("direct_client_status", ["active", "revoked"]);
+export type DirectClientStatus = (typeof directClientStatus.enumValues)[number];
+
+/**
+ * Predicate of `uq_direct_clients_active_name`, spelled as Postgres stores it.
+ * An `ON CONFLICT` inferring that partial index repeats it as its target `where`.
+ */
+export const ACTIVE_DIRECT_CLIENT = sql`status = 'active'::direct_client_status`;
+
+/**
+ * The Direct channel's registered clients: each sends turns and reads replies
+ * under its own bearer token, whose SHA-256 is all that is stored. A revoked
+ * row stays, and its name can be added again as a new client. See
+ * design/transport/direct-ingress.md → Clients.
+ */
+export const directClients = pgTable(
+  "direct_clients",
+  {
+    id: pk(),
+    name: text("name").notNull(),
+    status: directClientStatus("status").notNull(),
+    // SHA-256 hex of the raw 32-byte bearer token.
+    tokenHash: text("token_hash").notNull().unique(),
+    // Null exactly while the client is active (chk_direct_clients_revoked_at).
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: ts(),
+  },
+  (t) => [
+    // One active client per name; the conflict target of `insert`.
+    uniqueIndex("uq_direct_clients_active_name").on(t.name).where(ACTIVE_DIRECT_CLIENT),
+    check(
+      "chk_direct_clients_revoked_at",
+      sql`(${t.status} = 'revoked') = (${t.revokedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/**
+ * Each Direct client's reply-feed counter: the position its next entry takes.
+ * A row of its own, so a delivery locking it never locks the client row an
+ * accept locks. See design/transport/direct-ingress.md → Replies.
+ */
+export const directReplyCursors = pgTable("direct_reply_cursors", {
+  id: pk(),
+  clientId: uuid("client_id")
+    .notNull()
+    .unique()
+    .references(() => directClients.id),
+  nextPosition: bigint("next_position", { mode: "number" }).notNull(),
+  createdAt: ts(),
+});
+
+/** `direct_replies.kind`. See design/transport/direct-ingress.md → Replies. */
+export const directReplyKind = pgEnum("direct_reply_kind", ["reply", "voice", "notice"]);
+export type DirectReplyKind = (typeof directReplyKind.enumValues)[number];
+
+/** An object a feed entry names: its storage key and the media type its bytes carry. */
+const DirectReplyObjectSchema = z.strictObject({
+  key: z.string().min(1),
+  mediaType: z.string().min(1),
+});
+
+/** `direct_replies.images`: a `reply`'s generated images, under the keys the transcript owns. */
+export const DirectReplyImagesSchema = z.array(DirectReplyObjectSchema);
+
+/** `direct_replies.voice`: a `voice` entry's clip, under `direct-voice/<messageId>`. */
+export const DirectReplyVoiceSchema = DirectReplyObjectSchema;
+
+/**
+ * One entry of a Direct client's reply feed, at a position gapless per
+ * client. Immutable: inserted by a delivery, deleted by `direct-reply-sweep`
+ * at retention. See design/transport/direct-ingress.md → Replies.
+ */
+export const directReplies = pgTable(
+  "direct_replies",
+  {
+    id: pk(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => directClients.id),
+    position: bigint("position", { mode: "number" }).notNull(),
+    // The session's `<clientId>/<address>`.
+    platformAddress: text("platform_address").notNull(),
+    kind: directReplyKind("kind").notNull(),
+    // Null exactly for a `notice` (chk_direct_replies_message).
+    messageId: uuid("message_id").references(() => messages.id),
+    text: text("text").notNull(),
+    images: jsonbZod("images", DirectReplyImagesSchema).notNull(),
+    // Set exactly for a `voice` entry (chk_direct_replies_voice).
+    voice: jsonbZod("voice", DirectReplyVoiceSchema),
+    createdAt: ts(),
+  },
+  (t) => [
+    unique("uq_direct_replies_client_position").on(t.clientId, t.position),
+    // A reply or voice entry lands once per message and address: two of a
+    // client's addresses can share a conversation. A notice's null id never conflicts.
+    unique("uq_direct_replies_client_address_message_kind").on(
+      t.clientId,
+      t.platformAddress,
+      t.messageId,
+      t.kind,
+    ),
+    // The sweep's cutoff.
+    index("direct_replies_created_at_idx").on(t.createdAt),
+    check("chk_direct_replies_message", sql`(${t.kind} = 'notice') = (${t.messageId} IS NULL)`),
+    check("chk_direct_replies_voice", sql`(${t.kind} = 'voice') = (${t.voice} IS NOT NULL)`),
+    check("chk_direct_replies_voice_text", sql`${t.kind} <> 'voice' OR ${t.text} = ''`),
+    check(
+      "chk_direct_replies_images",
+      sql`${t.kind} = 'reply' OR jsonb_array_length(${t.images}) = 0`,
     ),
   ],
 );

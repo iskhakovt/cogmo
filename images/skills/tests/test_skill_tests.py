@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from cogmo_skills_runtime import skill_tests, supervisor
+from cogmo_skills_runtime.abi import python_abi_tag
 from cogmo_skills_runtime.skill_tests import Suite
 
 from .distributions import install
@@ -177,6 +178,28 @@ def test_forks_past_the_pids_limit():
         (20, "test_forks_past_the_pids_limit: BlockingIOError: [Errno 11] Resource temporarily unavailable"),
     ]
     assert reply["count"] == 5
+
+
+def test_the_suite_keeps_the_proxy_and_its_certificates_and_nothing_else(
+    suite: Suite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = {
+        name: f"set-{name}"
+        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+    }
+    for name, value in {**kept, "OTHER": "dropped"}.items():
+        monkeypatch.setenv(name, value)
+    reply = _run(
+        suite,
+        f"""\
+import os
+
+
+def test_env():
+    assert {{name: os.environ.get(name) for name in {[*kept, "OTHER"]!r}}} == {{**{kept!r}, "OTHER": None}}
+""",
+    )
+    assert _findings(reply) == []
 
 
 def test_a_test_module_that_does_not_import_is_one_finding_about_the_run(suite: Suite) -> None:
@@ -483,7 +506,7 @@ async def test_runs_without_a_marker():
 
 
 def _site_packages(venvs: Path, lockfile_hash: str) -> Path:
-    return venvs / f"{lockfile_hash}-py{_MINOR}" / "lib" / f"python{_MINOR}" / "site-packages"
+    return venvs / f"{lockfile_hash}-{python_abi_tag()}" / "lib" / f"python{_MINOR}" / "site-packages"
 
 
 def test_the_skill_venv_comes_before_the_tools_venv(suite: Suite, venvs: Path) -> None:

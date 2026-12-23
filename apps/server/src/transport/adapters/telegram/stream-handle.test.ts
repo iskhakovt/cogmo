@@ -19,6 +19,7 @@ function fakeBot() {
     sendChatAction: vi.fn().mockResolvedValue(true),
     sendPhoto: vi.fn().mockResolvedValue({ message_id: 101 }),
     sendDocument: vi.fn().mockResolvedValue({ message_id: 102 }),
+    deleteMessage: vi.fn().mockResolvedValue(true),
   };
   // The handle reads `bot.api` alone; the rest of grammY's Bot is not exercised.
   return { bot: { api } as unknown as Bot, api };
@@ -98,6 +99,77 @@ describe("TelegramStreamHandle", () => {
     await vi.advanceTimersByTimeAsync(10_000);
 
     expect(api.sendChatAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps typing off while quiet, whatever is pushed, and resumes it once lifted", async () => {
+    vi.useFakeTimers();
+    const { bot, api } = fakeBot();
+    const handle = openHandle(bot, { chunkChars: 4000, allowEdits: false });
+    handle.setQuiet(true);
+    await handle.push({ type: "text_delta", text: "one " });
+    await handle.push({ type: "text_delta", text: "two" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.sendChatAction).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    handle.setQuiet(false);
+    handle.setQuiet(false);
+    expect(api.sendChatAction).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(api.sendChatAction).toHaveBeenCalledTimes(2);
+
+    handle.setQuiet(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await handle.finish()).toEqual(ok(undefined));
+    handle.setQuiet(false);
+    expect(api.sendChatAction).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(api.sendMessage).toHaveBeenCalledWith(42, "one two", { parse_mode: "HTML" });
+  });
+
+  it("shows no typing when a quiet edit-mode stream is lifted", async () => {
+    const { bot, api } = fakeBot();
+    const handle = openHandle(bot);
+    await handle.push({ type: "text_delta", text: "partial" });
+    handle.setQuiet(true);
+    handle.setQuiet(false);
+
+    expect(api.sendChatAction).not.toHaveBeenCalled();
+  });
+
+  describe("a take-back that empties the buffer", () => {
+    it("deletes the live message at finish", async () => {
+      const { bot, api } = fakeBot();
+      const handle = openHandle(bot);
+      await handle.push({ type: "text_delta", text: "fragment" });
+      await handle.push({ type: "retract", text: "fragment", toolUseIds: [] });
+
+      expect(await handle.finish()).toEqual(ok(undefined));
+      expect(api.deleteMessage).toHaveBeenCalledWith(42, 100);
+    });
+
+    it("finishes cleanly when the delete fails", async () => {
+      const { bot, api } = fakeBot();
+      api.deleteMessage.mockRejectedValueOnce(new Error("Bad Request: message can't be deleted"));
+      const handle = openHandle(bot);
+      await handle.push({ type: "text_delta", text: "fragment" });
+      await handle.push({ type: "retract", text: "fragment", toolUseIds: [] });
+
+      expect(await orHung(handle.finish())).toEqual(ok(undefined));
+      expect(api.deleteMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it("deletes nothing when a sent image's banner was all the buffer held", async () => {
+      const { bot, api } = fakeBot();
+      const handle = openHandle(bot);
+      await handle.push({ type: "tool_start", id: "t1", name: "generate_image", input: {} });
+      const image = JSON.stringify({ path: "generated/a.jpg", mediaType: "image/jpeg" });
+      await handle.push({ type: "tool_result", name: "generate_image", output: image });
+
+      expect(await handle.finish()).toEqual(ok(undefined));
+      expect(api.sendPhoto).toHaveBeenCalledTimes(1);
+      expect(api.deleteMessage).not.toHaveBeenCalled();
+    });
   });
 
   describe("a throw inside the machine", () => {

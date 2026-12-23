@@ -1,13 +1,16 @@
 import type Docker from "dockerode";
-import type { Inngest } from "inngest";
 import type { Result } from "neverthrow";
 import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import { defineFunction } from "../temporal/flow/define.js";
+import { heartbeating } from "../temporal/heartbeat.js";
 import type { DockerFacade, ListedNetwork, ListedVolume } from "./docker-facade.js";
+import { listEgressSocketInstances, removeEgressSocketInstance } from "./egress-sockets.js";
+import type { ContainerRemoval } from "./kill-and-remove-container.js";
 import { LABEL_INSTANCE, MANAGED_FILTER } from "./labels.js";
 import { markContainerExited } from "./mark-container-exited.js";
-import { reapContainer, reapDiscoveredContainer } from "./reap-container.js";
+import { type ContainerReap, reapContainer, reapDiscoveredContainer } from "./reap-container.js";
 import { reapDiscoveredNetwork, reapNetwork } from "./reap-network.js";
 import {
   boundedDaemonCall,
@@ -23,12 +26,7 @@ import {
   reapListedVolume,
   reapVolume,
 } from "./reap-volume.js";
-import {
-  type ContainerTransitionResult,
-  isCreatedObject,
-  isLiveContainer,
-  type SandboxStore,
-} from "./store/index.js";
+import { isCreatedObject, isLiveContainer, type SandboxStore } from "./store/index.js";
 import type { NameLockTimedOut, VolumeNameLock } from "./volume-name-lock.js";
 
 const log = logger.child({ component: "sandbox.reaper" });
@@ -76,6 +74,9 @@ type ListedContainer = Pick<Docker.ContainerInfo, "Id" | "Labels" | "Created">;
  * networks and volumes as it lists containers. A volume is reaped under its
  * name's lock, tried for 5 seconds; a busy name waits for the next tick.
  *
+ * The orphan pass ends by removing each closed instance's directory of
+ * egress sockets (design/skills.md → Egress proxy → Session socket).
+ *
  * Every status write is a conditional transition from the status the
  * pass read (design/sandbox.md → Container state machine), so a row a
  * cascade or an overlapping tick finished first is left as it is and
@@ -96,6 +97,8 @@ export interface ReaperDeps {
   instanceId: string;
   /** The process's volume name lock, shared by the Local-Docker client and the reaper. */
   volumeNameLock: VolumeNameLock;
+  /** Host directory of the backend's sockets, where the orphan pass finds closed instances' egress sockets. */
+  socketDir: string;
   /** Override for tests. Defaults to `() => new Date()`. */
   now?: () => Date;
 }
@@ -182,16 +185,13 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
       reason: "dead_instance",
       at: now,
     });
-    result.orphansReaped += outcome.match(
-      () => 1,
-      (e) => {
-        log.warn(
-          { err: e.error, op: e.op, dockerId: c.Id },
-          "reaper orphan pass: kill+remove failed",
-        );
-        return 0;
-      },
-    );
+    result.orphansReaped += outcome.match(removedCount, (e) => {
+      log.warn(
+        { err: e.error, op: e.op, dockerId: c.Id },
+        "reaper orphan pass: kill+remove failed",
+      );
+      return 0;
+    });
   }
 
   // 3. Stale DB pass — rows we think are live but Docker doesn't know about.
@@ -222,6 +222,9 @@ export async function runReap(deps: ReaperDeps): Promise<ReapResult> {
   // 5. Networks and volumes — orphan pass, after the containers' one.
   result.orphansReaped += await reapOrphanNetworks(deps, now);
   result.orphansReaped += await reapOrphanVolumes(deps, now);
+
+  // 6. Egress sockets — orphan pass, by instance.
+  await removeClosedEgressSockets(deps);
 
   return result;
 }
@@ -445,6 +448,24 @@ async function reapOrphanVolume(
   );
 }
 
+/** Remove the egress sockets of each instance whose row is closed; one with no row here is left alone. */
+async function removeClosedEgressSockets(deps: ReaperDeps): Promise<void> {
+  try {
+    for (const id of await listEgressSocketInstances(deps.socketDir)) {
+      const instance = await deps.runInTx((tx) => deps.store.getInstance(tx, id));
+      if (instance === undefined || instance.stoppedAt === null) continue;
+      await removeEgressSocketInstance(deps.socketDir, id).catch((err: unknown) => {
+        log.warn(
+          { err, instanceId: id },
+          "reaper orphan pass: egress sockets not removed, retrying next tick",
+        );
+      });
+    }
+  } catch (err) {
+    log.warn({ err }, "reaper orphan pass: egress sockets not listed, retrying next tick");
+  }
+}
+
 /**
  * The instances live now. Read after each listing, so an instance that
  * booted before its objects were listed is live to the pass that judges them.
@@ -471,34 +492,51 @@ function logBusy(failure: NameLockTimedOut, pass: string): 0 {
   return 0;
 }
 
-/** A DB-driven pass counts the rows it finished; a row another path finished is its count. */
-function counted(outcome: ContainerTransitionResult): 0 | 1 {
+/**
+ * A DB-driven pass counts the rows it finished; a row another path finished
+ * is its count, and a row whose removal is still in progress is the next
+ * tick's.
+ */
+function counted(outcome: ContainerReap): 0 | 1 {
   return match(outcome)
     .with({ kind: "transitioned" }, () => 1 as const)
-    .with({ kind: "stale" }, () => 0 as const)
+    .with({ kind: "stale" }, { kind: "removal_in_progress" }, () => 0 as const)
+    .exhaustive();
+}
+
+/** An orphan the daemon confirmed gone counts; one still being removed is the next tick's. */
+function removedCount(removal: ContainerRemoval["kind"]): 0 | 1 {
+  return match(removal)
+    .with("gone", () => 1 as const)
+    .with("removal_in_progress", () => 0 as const)
     .exhaustive();
 }
 
 /**
- * Inngest scheduled wrapper. Runs once per minute (Inngest cron's
- * minimum interval). Slice3-plan + design/sandbox.md target every 30s,
- * but cron doesn't go below 1m natively — close enough at personal
- * scale, where TTL-expired containers spend at worst an extra minute
- * idle before reap. If sub-minute latency ever matters, switch to a
- * self-rescheduling function with `step.sleep("30s")`.
+ * Every minute, the shortest interval a cron expresses, `sandboxReaperWorkflow`
+ * (`reaper.workflow.ts`) runs one reap. design/sandbox.md targets every 30s;
+ * at personal scale a TTL-expired container spends at worst an extra minute
+ * idle before reap.
  */
-export function createSandboxReaper(deps: ReaperDeps, inngest: Inngest) {
-  return inngest.createFunction(
-    {
-      id: "sandbox-reaper",
-      // The reaper is purely cleanup — a transient docker daemon error
-      // shouldn't keep retrying; the next minute's tick will pick up
-      // anything we missed.
-      retries: 0,
-      triggers: [{ cron: "* * * * *" }],
-    },
-    async () => {
-      const result = await runReap(deps);
+export const sandboxReaperFunction = defineFunction({
+  id: "sandbox-reaper",
+  workflowType: "sandboxReaperWorkflow",
+  cron: { schedule: "* * * * *", paused: false },
+});
+
+/** One tick: what it reaped, or nothing where no sandbox daemon is configured. */
+export type SandboxReapOutcome = { kind: "no_sandbox" } | ({ kind: "reaped" } & ReapResult);
+
+export interface SandboxReaperActivities {
+  reapSandbox(): Promise<SandboxReapOutcome>;
+}
+
+/** `deps` is null when no sandbox daemon is configured, and each tick does nothing. */
+export function createSandboxReaperActivities(deps: ReaperDeps | null): SandboxReaperActivities {
+  return {
+    async reapSandbox() {
+      if (deps === null) return { kind: "no_sandbox" };
+      const result = await heartbeating(() => runReap(deps));
       const total =
         result.ttlReaped +
         result.orphansReaped +
@@ -508,7 +546,7 @@ export function createSandboxReaper(deps: ReaperDeps, inngest: Inngest) {
       if (total > 0) {
         log.info({ ...result }, "reaper tick: cleaned up");
       }
-      return result;
+      return { kind: "reaped", ...result };
     },
-  );
+  };
 }

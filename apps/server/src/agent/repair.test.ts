@@ -324,7 +324,7 @@ describe("truncationNotice", () => {
   });
 
   // Degenerate output — a runaway stream of newlines — is what hits the cap,
-  // and this runs on every Inngest invocation of the turn. The wall clock is
+  // and this runs on every rebuild of the turn's request. The wall clock is
   // the assertion because a quadratic scan blocks the event loop, which the
   // suite timeout cannot interrupt; the bound sits between the ~10ms a linear
   // scan of this input costs and the ~50s a retry-from-every-position one does.
@@ -984,6 +984,7 @@ describe("synthesizeDegradedReply", () => {
     reason: "stuck_loop",
     subtype: "stuck_loop" as const,
     clearToolResults: { triggerTokens: 120_000, keep: 5, clearAtLeastTokens: 20_000 },
+    site: "fork" as const,
     log: fakeLogger(),
   });
 
@@ -1028,7 +1029,7 @@ describe("synthesizeDegradedReply", () => {
     });
   });
 
-  it("counts the provider's input transformations once, under site fork", async () => {
+  it("counts the provider's input transformations once, under its site", async () => {
     const add = vi.spyOn(promptServerMismatches, "add");
     const dropped: InputTransformation = {
       type: "thinking_dropped",

@@ -9,10 +9,11 @@ import type { CoreDeps, RuntimeDeps } from "./stages.js";
 
 export function startWebUi(
   boot: Pick<CoreDeps, "runInTx" | "webSessionStore" | "webLoginToken" | "user"> &
-    Pick<RuntimeDeps, "webTransport" | "webStreamRegistry" | "liveness">,
+    Pick<RuntimeDeps, "webTransport" | "directTransport" | "webStreamRegistry" | "liveness">,
 ): Promise<WebServer> {
   return startWebServer({
     webTransport: boot.webTransport,
+    directTransport: boot.directTransport,
     webSessionStore: boot.webSessionStore,
     webStreamRegistry: boot.webStreamRegistry,
     liveness: boot.liveness,

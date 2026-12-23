@@ -23,11 +23,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { JobOutcome, JobReport, JobRunError } from "../agent/coding/connector-jobs.js";
 import { assertKind, expectDefined, expectOk } from "../test/assertions.js";
+import { hashBearerToken } from "../util/bearer-token.js";
 import type { ConnectorAuthCache } from "./auth.js";
 import { SessionHub } from "./hub.js";
 import { connectorRoutes } from "./service.js";
 import type { ActiveConnector } from "./store/index.js";
-import { hashConnectorToken } from "./token.js";
 
 const LEASE_MS = 120_000;
 const MINUTE = 60_000;
@@ -36,13 +36,13 @@ const PASEO: ActiveConnector = {
   id: "conn-paseo",
   name: "paseo",
   kind: "coding",
-  tokenHash: hashConnectorToken("paseo-token"),
+  tokenHash: hashBearerToken("paseo-token"),
 };
 const OTHER: ActiveConnector = {
   id: "conn-other",
   name: "other",
   kind: "coding",
-  tokenHash: hashConnectorToken("other-token"),
+  tokenHash: hashBearerToken("other-token"),
 };
 
 type ConnectorClient = Client<typeof ConnectorService>;
@@ -300,7 +300,7 @@ describe("auth", () => {
     await client.acceptJob({ jobId: "task-1/prepare/d1" }, bearer("paseo-token"));
 
     tokens.delete("paseo-token");
-    tokens.set("rotated", { ...PASEO, tokenHash: hashConnectorToken("rotated") });
+    tokens.set("rotated", { ...PASEO, tokenHash: hashBearerToken("rotated") });
     await advance(30_000);
     await stream.done;
     expect(stream.error?.code).toBe(Code.Unauthenticated);

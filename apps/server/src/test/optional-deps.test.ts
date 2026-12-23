@@ -31,18 +31,28 @@ const ALLOWED_OPTIONAL_ONLY: ReadonlyArray<string> = [
   "@img/sharp-*",
   "@emnapi/runtime",
   // Optional peers resolved to the workspace's copies: drizzle-orm's PGlite
-  // driver, the native TypeScript compiler (@t3-oss/env-core, inngest,
-  // ts-essentials), React (inngest; the web app's).
+  // driver, the native TypeScript compiler (@t3-oss/env-core,
+  // ts-essentials).
   "@electric-sql/pglite",
   "typescript",
   "@typescript/typescript-*",
-  "react",
   // A Rollup binary neverthrow lists for its build.
   "@rollup/rollup-linux-x64-gnu",
   // ssh2's optional native speed-ups, not built (`allowBuilds`).
   "cpu-features",
   "buildcheck",
   "nan",
+  // @temporalio/worker's workflow bundler: SWC's prebuilt binaries, and
+  // optional peers of its webpack toolchain resolved to the workspace's
+  // copies (esbuild, lightningcss, postcss with its nanoid). The image's
+  // worker never bundles, and `scripts/prune-deploy.ts` drops the bundler.
+  "@swc/core-*",
+  "esbuild",
+  "@esbuild/*",
+  "lightningcss",
+  "lightningcss-*",
+  "postcss",
+  "nanoid",
 ];
 
 function matches(entry: string, name: string): boolean {

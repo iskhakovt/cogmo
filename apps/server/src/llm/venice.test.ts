@@ -175,6 +175,25 @@ describe("VeniceImageProvider.generate", () => {
     });
   });
 
+  it("sends the caller's signal with the request", async () => {
+    let capturedInit: RequestInit | undefined;
+    const fetchFn = mockFetch((_url, init) => {
+      capturedInit = init;
+      return jsonResponse({ images: [ONE_PX_PNG_BASE64] });
+    });
+    const provider = new VeniceImageProvider({
+      apiKey: "sk",
+      baseUrl: BASE_URL,
+      defaults: {},
+      fetch: fetchFn,
+    });
+    const signal = new AbortController().signal;
+
+    await provider.generate({ model: "m", prompt: "p", signal });
+
+    expect(capturedInit?.signal).toBe(signal);
+  });
+
   it("forwards per-call negativePrompt, aspectRatio, seed when supplied", async () => {
     let capturedBody: Record<string, unknown> = {};
     const fetchFn = mockFetch((url, init) => {
@@ -285,7 +304,7 @@ describe("VeniceImageProvider.generate", () => {
     await expect(promise).rejects.toBeInstanceOf(ImageGenerationFailedError);
     await expect(promise).rejects.toBeInstanceOf(AbortError);
     await expect(promise).rejects.toMatchObject({
-      failure: { kind: "provider_error", provider: "venice" },
+      failure: { kind: "provider_error", provider: "venice", httpStatus: 401 },
     });
     await expect(promise).rejects.toThrow(/HTTP 401/);
   });
@@ -312,6 +331,7 @@ describe("VeniceImageProvider.generate", () => {
 
     const result = provider.generate({ model: "m", prompt: "p" });
     await expect(result).rejects.toThrow(/HTTP 429/);
+    await expect(result).rejects.toMatchObject({ httpStatus: 429 });
     await expect(result).rejects.not.toBeInstanceOf(AbortError);
   });
 
@@ -330,7 +350,9 @@ describe("VeniceImageProvider.generate", () => {
     await expect(provider.generate({ model: "m", prompt: "p" })).rejects.not.toBeInstanceOf(
       AbortError,
     );
-    await expect(provider.generate({ model: "m", prompt: "p" })).rejects.toThrow(/HTTP 503/);
+    const result = provider.generate({ model: "m", prompt: "p" });
+    await expect(result).rejects.toThrow(/HTTP 503/);
+    await expect(result).rejects.toMatchObject({ httpStatus: 503 });
   });
 
   it("throws when the response carries no image data", async () => {
@@ -562,6 +584,7 @@ describe("VeniceImageProvider.generate — aspect ratio sizing", () => {
 
     const first = venice.generate({ model: "chroma", prompt: "p", aspectRatio: "16:9" });
     await expect(first).rejects.toThrow(/model listing failed: HTTP 503/);
+    await expect(first).rejects.toMatchObject({ httpStatus: 503 });
     await expect(first).rejects.not.toBeInstanceOf(AbortError);
     expect(captured.generateBodies).toHaveLength(0);
 
@@ -581,7 +604,7 @@ describe("VeniceImageProvider.generate — aspect ratio sizing", () => {
 
     await expect(promise).rejects.toBeInstanceOf(ImageGenerationFailedError);
     await expect(promise).rejects.toMatchObject({
-      failure: { kind: "provider_error", provider: "venice" },
+      failure: { kind: "provider_error", provider: "venice", httpStatus: 404 },
     });
     await expect(promise).rejects.toThrow(/model listing failed: HTTP 404/);
     expect(captured.generateBodies).toHaveLength(0);
@@ -597,6 +620,7 @@ describe("VeniceImageProvider.generate — aspect ratio sizing", () => {
     });
 
     await expect(promise).rejects.toThrow(/HTTP 429/);
+    await expect(promise).rejects.toMatchObject({ httpStatus: 429 });
     await expect(promise).rejects.not.toBeInstanceOf(AbortError);
   });
 

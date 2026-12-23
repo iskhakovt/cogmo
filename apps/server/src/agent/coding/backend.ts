@@ -1,14 +1,16 @@
 import type { SandboxSession } from "../../sandbox/index.js";
+import type { Aborted } from "./aborted.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 
 /**
  * Discriminated union of events a `CodingBackend` yields while a CLI runs.
- * The orchestrator translates these into Inngest events and Telegram
+ * The orchestrator translates these into events and Telegram
  * stream-handle calls; tests assert on them directly.
  *
  * Plan flows produce `session_started` → many `text_delta` → `plan_ready`
  * → `complete`. Execute flows interleave `tool_call` / `tool_result`
- * with text deltas before `complete`.
+ * with text deltas before `complete`. A session whose `signal` aborts ends
+ * with `aborted` in place of `complete`.
  */
 export type CodingEvent =
   | { kind: "session_started"; sessionId: string }
@@ -23,7 +25,8 @@ export type CodingEvent =
       isError: boolean;
       /** What the CLI said went wrong, when it said. */
       errorText?: string;
-    };
+    }
+  | Aborted;
 
 export interface BackendUsage {
   /** Aggregate input tokens across all turns of this CLI run. */
@@ -37,13 +40,13 @@ export interface BackendUsage {
 export interface BackendCallContext {
   task: CodingTaskRow;
   repo: CodingRepoRow;
-  /**
-   * Backend-agnostic — the CLI runners (claude, codex) only need
-   * `execStreaming`, not the discriminated session state. Typing this
-   * as the un-narrowed `SandboxSession` keeps coding helpers reusable
-   * across local-Docker and any future managed backend.
-   */
+  /** The task container the CLI runs in, through `execStreaming`. */
   container: SandboxSession;
+  /**
+   * Aborting it stops the CLI's exec, and the session ends with `aborted`.
+   * Omitted = the session runs to its exit or its exec deadlines.
+   */
+  signal?: AbortSignal;
 }
 
 /** What a skills-repo fix pass's session is told beyond the task's goal and plan. */

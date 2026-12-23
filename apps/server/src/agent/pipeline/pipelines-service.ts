@@ -63,9 +63,12 @@ export interface PipelinesService {
   /**
    * Compile free text into a definition and store it as a new inactive
    * version. Returns the preview to confirm; nothing runs until
-   * {@link activate}.
+   * {@link activate}. `signal` cancels the compile.
    */
-  define(args: { sourceText: string }): Promise<Result<DefinePipelineResult, PipelinesError>>;
+  define(args: {
+    sourceText: string;
+    signal?: AbortSignal;
+  }): Promise<Result<DefinePipelineResult, PipelinesError>>;
 
   /** Activate a named definition — latest version unless `version` is given. */
   activate(args: {
@@ -79,11 +82,14 @@ export interface PipelinesService {
   /**
    * Start a run of the named pipeline's active version. `idempotencyKey`
    * is the durable tool call's key — a retry of the same call recovers the
-   * run it already opened.
+   * run it already opened. Without one each call opens a run. `originTurnId`
+   * is the turn that called the tool, whose reply the first stage waits for;
+   * null outside a turn.
    */
   start(args: {
     name: string;
-    idempotencyKey: string;
+    idempotencyKey?: string;
+    originTurnId: string | null;
   }): Promise<Result<StartedPipelineRun, PipelinesError>>;
 }
 
@@ -104,8 +110,6 @@ export interface PipelinesServiceDeps {
   run?: {
     deps: StartPipelineRunDeps;
     profileId: string;
-    /** The conversation this service's turn belongs to — the run's origin. */
-    originConversationId?: string;
   };
 }
 
@@ -139,7 +143,10 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
       const { provider } = await deps.resolveProvider(deps.model);
       const compiled = await compilePipeline(
         { provider, model: deps.model, validation: deps.validation },
-        { sourceText: args.sourceText },
+        {
+          sourceText: args.sourceText,
+          ...(args.signal !== undefined && { signal: args.signal }),
+        },
       );
       if (compiled.isErr()) {
         return err(toCompileFailed(compiled.error));
@@ -220,16 +227,13 @@ export function createPipelinesService(deps: PipelinesServiceDeps): PipelinesSer
         userId: deps.userId,
         profileId: deps.run.profileId,
         name: args.name,
-        idempotencyKey: args.idempotencyKey,
-        ...(deps.run.originConversationId !== undefined && {
-          originConversationId: deps.run.originConversationId,
-        }),
+        ...(args.idempotencyKey !== undefined && { idempotencyKey: args.idempotencyKey }),
+        originTurnId: args.originTurnId,
       });
       if (started.isErr()) return err(started.error);
       log.info(
         {
           runId: started.value.runId,
-          name: started.value.name,
           version: started.value.version,
           recovered: started.value.recovered,
           userId: deps.userId,

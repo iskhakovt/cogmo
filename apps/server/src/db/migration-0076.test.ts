@@ -62,7 +62,10 @@ async function applyMigration(): Promise<void> {
 
 async function insertInstance(): Promise<string> {
   const { rows } = IdRowsSchema.parse(
-    await db.execute(sql`INSERT INTO cogmo_instances (host, pid) VALUES ('h', 1) RETURNING id`),
+    await db.execute(sql`
+      WITH process AS (INSERT INTO serve_instances DEFAULT VALUES RETURNING id)
+      INSERT INTO cogmo_instances (host, pid, serve_instance_id)
+      SELECT 'h', 1, id FROM process RETURNING id`),
   );
   return expectDefined(rows[0], "inserted instance").id;
 }

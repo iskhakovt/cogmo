@@ -3,11 +3,13 @@ import {
   boolean,
   check,
   index,
+  integer,
   pgEnum,
   pgTable,
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { profiles, users } from "../../agent/store/schema.js";
@@ -68,7 +70,8 @@ export const skillRunRecoveryPoint = pgEnum("skill_run_recovery_point", [
 /**
  * Why a run failed, set iff `error` is (design/skills.md → Run failures).
  * Each kind has one class (`skillRunErrorClass`); `unknown` is written only
- * by the migration, on error rows from before the column.
+ * by the migration, on error rows from before the column, and `fire_skipped`
+ * only by a cron fire's skip, as the tombstone that fences its key.
  */
 export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
   "skill_raised",
@@ -86,6 +89,23 @@ export const skillRunErrorKind = pgEnum("skill_run_error_kind", [
   "host_lost",
   "result_lost",
   "unknown",
+  "fire_skipped",
+]);
+
+/**
+ * Why a cron fire skipped (design/skills.md → Cron fires), recorded on its
+ * skip tombstone. `handler_failed`: the fire's dispatch failed after its
+ * retries; `cancelled`: the fire was cancelled.
+ */
+export const skillCronSkipReason = pgEnum("skill_cron_skip_reason", [
+  "skill_not_found",
+  "not_scheduled",
+  "skill_disabled",
+  "invalid_inputs",
+  "sandbox_unavailable",
+  "wasm_packages_unavailable",
+  "handler_failed",
+  "cancelled",
 ]);
 
 /**
@@ -318,6 +338,11 @@ export const skillRuns = pgTable(
     /** Set iff `error` is (`chk_skill_runs_error_kind_with_error`). */
     errorKind: skillRunErrorKind("error_kind"),
     /**
+     * Why the cron fire skipped; set iff `error_kind` is `fire_skipped`
+     * (`chk_skill_runs_skip_reason`), whose `error` keeps the detail.
+     */
+    skipReason: skillCronSkipReason("skip_reason"),
+    /**
      * Per-run wall-clock + peak-memory metrics. Null before
      * `recovery_point='executed'`; written with the executed payload, or by
      * the sweeper. Shape defined by {@link SkillRunResourceUsageSchema} in
@@ -347,7 +372,8 @@ export const skillRuns = pgTable(
     /**
      * The audit of who ran what: the skill's sha the run executed and its
      * run-as user and profile, set together (`chk_skill_runs_audit_together`)
-     * on every new row. Null only on rows from before the columns.
+     * on every new row. Null only on rows from before the columns and on a
+     * cron fire's skip tombstone, which runs nothing as no one.
      */
     gitSha: text("git_sha"),
     runAsUserId: uuid("run_as_user_id").references(() => users.id),
@@ -395,6 +421,12 @@ export const skillRuns = pgTable(
       "chk_skill_runs_error_kind_with_error",
       sql`(${t.errorKind} IS NULL) = (${t.error} IS NULL)`,
     ),
+    // A cron fire's skip tombstone, and nothing else, names its reason. `IS
+    // TRUE`: a null `error_kind` is not a skip.
+    check(
+      "chk_skill_runs_skip_reason",
+      sql`((${t.errorKind} = 'fire_skipped') IS TRUE) = (${t.skipReason} IS NOT NULL)`,
+    ),
     // `deadline_at` arrives with the dispatch and stays.
     check(
       "chk_skill_runs_deadline_at",
@@ -429,4 +461,135 @@ export const skillContextCalls = pgTable(
     createdAt: ts(),
   },
   (t) => [index("idx_skill_context_calls_run_id").on(t.runId)],
+);
+
+/** Which verify credential of a register the egress proxy admits. */
+export const skillRegisterPhase = pgEnum("skill_register_phase", [
+  "register_install",
+  "register_code",
+  "done",
+]);
+
+/**
+ * One register's, dry run's or approve's checks behind the egress proxy
+ * (design/skills.md → Egress proxy → Draftless register phases): what its
+ * sessions' credentials name.
+ */
+export const skillRegisterSessions = pgTable("skill_register_sessions", {
+  id: pk(),
+  skillName: text("skill_name").notNull(),
+  /** The commit whose manifest `verify_code` reads its hosts from. */
+  tipSha: text("tip_sha").notNull(),
+  phase: skillRegisterPhase("phase").notNull(),
+  /** Nothing is admitted past it. Each phase sets its own. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: ts(),
+});
+
+/** What became of a request through the egress proxy (design/skills.md → Egress proxy → Audit). */
+export const skillEgressOutcome = pgEnum("skill_egress_outcome", [
+  "pending",
+  "forwarded",
+  "shadowed",
+  "denied",
+  "failed",
+]);
+
+/** The classes of egress credential a request can carry. */
+export const skillEgressClass = pgEnum("skill_egress_class", [
+  "run",
+  "populate",
+  "verify_install",
+  "verify_code",
+]);
+
+export const skillEgressFailureReason = pgEnum("skill_egress_failure_reason", [
+  "host_not_allowed",
+  "blocked_address",
+  "credential_revoked",
+  "not_http",
+  "too_large",
+  "over_limit",
+  "timeout",
+  "upstream_error",
+  "client_aborted",
+  "process_lost",
+]);
+
+/** Predicate of `idx_skill_egress_pending`, a literal the sweep repeats. */
+export const PENDING_EGRESS = sql`outcome = 'pending'`;
+
+/**
+ * One row per request through the egress proxy, a run's or a register's. A forwarded
+ * request's row commits `pending` before the request leaves, and completes
+ * once; any other is inserted at its outcome. It holds no query string,
+ * header or body.
+ */
+export const skillEgress = pgTable(
+  "skill_egress",
+  {
+    id: pk(),
+    /** Null for a register's request. */
+    runId: uuid("run_id").references(() => skillRuns.id),
+    /** Null for a run's request. */
+    registerSessionId: uuid("register_session_id").references(() => skillRegisterSessions.id),
+    credentialClass: skillEgressClass("credential_class").notNull(),
+    method: text("method").notNull(),
+    /** Empty when the request named no `http` or `https` URL, as `path` is. */
+    origin: text("origin").notNull(),
+    /**
+     * A raw secret issued to the run reads `{{raw}}`; empty for a run of
+     * another process, whose secrets the proxy's cannot tell.
+     */
+    path: text("path").notNull(),
+    /** The request body's. */
+    requestBytes: integer("request_bytes").notNull(),
+    /** Null while pending, and for a request whose end nobody saw. */
+    responseBytes: integer("response_bytes"),
+    /** The upstream's, or the shadow reply's; null when no response began. */
+    status: integer("status"),
+    outcome: skillEgressOutcome("outcome").notNull(),
+    failureReason: skillEgressFailureReason("failure_reason"),
+    createdAt: ts(),
+  },
+  (t) => [
+    index("idx_skill_egress_run_id").on(t.runId),
+    index("idx_skill_egress_register_session_id").on(t.registerSessionId),
+    index("idx_skill_egress_pending").on(t.id).where(PENDING_EGRESS),
+    check("chk_skill_egress_subject", sql`num_nonnulls(${t.runId}, ${t.registerSessionId}) = 1`),
+    check(
+      "chk_skill_egress_class_subject",
+      sql`(${t.credentialClass} IN ('run', 'populate')) = (${t.runId} IS NOT NULL)`,
+    ),
+    check(
+      "chk_skill_egress_failure_reason",
+      sql`(${t.outcome} IN ('denied', 'failed')) = (${t.failureReason} IS NOT NULL)`,
+    ),
+    check(
+      "chk_skill_egress_response",
+      sql`(${t.outcome} <> 'pending' OR (${t.status} IS NULL AND ${t.responseBytes} IS NULL)) AND (${t.outcome} NOT IN ('forwarded', 'shadowed') OR (${t.status} IS NOT NULL AND ${t.responseBytes} IS NOT NULL))`,
+    ),
+  ],
+);
+
+export const egressCaStatus = pgEnum("egress_ca_status", ["active", "retiring", "retired"]);
+
+/**
+ * The generations of the CA the egress proxy signs with (design/skills.md →
+ * Egress proxy → CA rotation). Each one's key and certificate are in the
+ * secrets row `secret_name` names.
+ */
+export const egressCaGenerations = pgTable(
+  "egress_ca_generations",
+  {
+    id: pk(),
+    generation: integer("generation").notNull().unique(),
+    status: egressCaStatus("status").notNull(),
+    secretName: text("secret_name").notNull().unique(),
+    createdAt: ts(),
+  },
+  (t) => [
+    uniqueIndex("uq_egress_ca_generations_active").on(t.status).where(sql`status = 'active'`),
+    uniqueIndex("uq_egress_ca_generations_retiring").on(t.status).where(sql`status = 'retiring'`),
+  ],
 );

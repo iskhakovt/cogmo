@@ -1,16 +1,19 @@
 /// <reference path="../../test/vitest.d.ts" />
 
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import Docker from "dockerode";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { Transactor } from "../db/index.js";
 import { expectDefined } from "../test/assertions.js";
+import { daemonSocketPath } from "../test/daemon-socket.js";
 import { requestOverSocket } from "../test/fake-docker-daemon.js";
 import { createTestDatabase } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import { sessionNetwork } from "../test/session-network.js";
 import { CogmoSocketProxy, LocalDockerSandboxClient } from "./index.js";
 import { LABEL_INSTANCE, LABEL_MANAGED, LABEL_ROOT_TASK } from "./labels.js";
@@ -30,10 +33,6 @@ const TEST_IMAGE =
 // `/bin/sh` is dash here, as in the devbase (Ubuntu) and skills (Debian) images.
 const DASH_IMAGE =
   "mirror.gcr.io/library/debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a";
-
-// Slice 1 integration runs against runc (no sysbox required on dev machines).
-// Sysbox-specific path is exercised in slice 1.0h on GHA ubuntu-24.04.
-const RUNTIME = "runc";
 
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
@@ -60,6 +59,9 @@ beforeAll(async () => {
   store = new DrizzleSandboxStore();
   docker = new Docker();
   workspaceTmp = mkdtempSync(join(tmpdir(), "cogmo-sandbox-it-"));
+  // A session's root has no `DAC_OVERRIDE`, so unless it owns this
+  // directory only the mode lets it in.
+  chmodSync(workspaceTmp, 0o755);
   writeFileSync(join(workspaceTmp, "marker.txt"), "hello-from-host");
 
   // Pull alpine if not already present. Skip the test suite with a clear
@@ -112,7 +114,7 @@ afterAll(async () => {
 
 async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; instanceId: string }> {
   const inst = await tx((trx) =>
-    store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+    insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
   );
   testFileInstanceIds.push(inst.id);
   const sandbox = await LocalDockerSandboxClient.create({
@@ -120,20 +122,10 @@ async function bootSandbox(): Promise<{ sandbox: LocalDockerSandboxClient; insta
     docker,
     store,
     runInTx: tx,
-    runtime: RUNTIME,
     instanceId: inst.id,
   });
   sandboxes.push(sandbox);
   return { sandbox, instanceId: inst.id };
-}
-
-/** The daemon socket dockerode dials: `DOCKER_HOST`'s, or Docker's default. */
-function daemonSocketPath(): string {
-  const host = process.env.DOCKER_HOST;
-  if (host === undefined || host === "") return "/var/run/docker.sock";
-  if (!host.startsWith("unix://"))
-    throw new Error(`a Unix-socket DOCKER_HOST is needed, not ${host}`);
-  return host.slice("unix://".length);
 }
 
 /**
@@ -256,7 +248,7 @@ for (const { sh, image, taskDigit } of SHELLS) {
 }
 
 describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
-  it("healthCheck passes when the configured runtime is registered", async () => {
+  it("healthCheck passes when runc is registered", async () => {
     const { sandbox } = await bootSandbox();
     const result = await sandbox.healthCheck();
     expect(result.ok).toBe(true);
@@ -300,7 +292,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -322,6 +314,8 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
     expect(inspected.HostConfig.NanoCpus).toBe(500_000_000);
     expect(inspected.HostConfig.Memory).toBe(256 * 1024 * 1024);
     expect(inspected.HostConfig.PidsLimit).toBe(64);
+    expect(inspected.HostConfig.SecurityOpt).toEqual(["no-new-privileges"]);
+    expect(inspected.HostConfig.CapDrop).toEqual(["ALL"]);
 
     // Cogmo-side verification.
     const row = await tx((trx) => store.getContainerByDockerId(trx, handle.state.dockerId));
@@ -331,6 +325,39 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
     await sandbox.deleteByTaskId(taskId);
   });
 
+  it("runs a session with no capabilities and no-new-privileges, so a setuid binary gains nothing", async () => {
+    const { sandbox } = await bootSandbox();
+    const taskId = "019d0000-0000-7000-8000-000000006666";
+    const session = await sandbox.create({
+      taskId,
+      image: DASH_IMAGE,
+      resourceLimits: RESOURCE_LIMITS,
+      expiresAt: new Date(Date.now() + 60_000),
+      network: "none",
+      dockerSocket: false,
+    });
+    try {
+      const status = await session.exec([
+        "sh",
+        "-c",
+        "grep -E '^(CapEff|NoNewPrivs):' /proc/self/status",
+      ]);
+      expect(status.stdout).toBe("CapEff:\t0000000000000000\nNoNewPrivs:\t1\n");
+
+      // A root-owned setuid copy of perl (perl-base is in every Debian image).
+      const copied = await session.exec([
+        "sh",
+        "-c",
+        "cp /usr/bin/perl /tmp/suidperl && chmod 4755 /tmp/suidperl",
+      ]);
+      expect(copied.exitCode).toBe(0);
+      const euid = await session.exec(["/tmp/suidperl", "-e", "print $>"], { user: "nobody" });
+      expect(euid).toMatchObject({ stdout: "65534", exitCode: 0 });
+    } finally {
+      await sandbox.deleteByTaskId(taskId);
+    }
+  }, 30_000);
+
   it("exec runs a command and reports exit code + stdout", async () => {
     const { sandbox } = await bootSandbox();
     const homeVolume = uniqueName("cogmo-task-home");
@@ -339,7 +366,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -366,7 +393,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -393,7 +420,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -416,7 +443,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -438,7 +465,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await stale.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -464,7 +491,7 @@ describe("LocalDockerSandboxClient (real Docker, runc runtime)", () => {
 
     const handle = await sandbox.create({
       taskId,
-      worktree: { type: "host-path", hostPath: workspaceTmp },
+      worktree: { hostPath: workspaceTmp },
       homeVolume: { volumeName: homeVolume },
       image: TEST_IMAGE,
       resourceLimits: RESOURCE_LIMITS,
@@ -488,7 +515,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
   async function proxiedSession(taskId: string) {
     const socketDir = mkdtempSync(join(tmpdir(), "cogmo-sandbox-proxy-it-"));
     const instance = await tx((trx) =>
-      store.insertInstance(trx, { host: "test-host", pid: process.pid }),
+      insertSandboxInstance(trx, { host: "test-host", pid: process.pid }),
     );
     testFileInstanceIds.push(instance.id);
     const proxy = await CogmoSocketProxy.create({
@@ -506,7 +533,6 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
       docker,
       store,
       runInTx: tx,
-      runtime: RUNTIME,
       instanceId: instance.id,
       proxy,
     });
@@ -528,22 +554,40 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
     return { sandbox, session, socket, socketDir, instanceId: instance.id };
   }
 
+  /** Creates and starts a child through the task socket. */
+  async function startChild(socket: string): Promise<string> {
+    const created = await requestOverSocket(socket, {
+      method: "POST",
+      path: "/containers/create",
+      body: JSON.stringify({ Image: TEST_IMAGE, Cmd: ["sleep", "300"] }),
+    });
+    expect(created.status, created.body).toBe(201);
+    const childId = CreatedSchema.parse(JSON.parse(created.body)).Id;
+    const started = await requestOverSocket(socket, {
+      method: "POST",
+      path: `/containers/${childId}/start`,
+    });
+    expect(started.status, started.body).toBe(204);
+    return childId;
+  }
+
+  /** What `cmd` prints to stdout, run by the daemon in `containerId` as the container's user. */
+  async function stdoutOf(containerId: string, cmd: string[]): Promise<string> {
+    const exec = await docker
+      .getContainer(containerId)
+      .exec({ Cmd: cmd, AttachStdout: true, AttachStderr: true });
+    const stream = await exec.start({ hijack: true, stdin: false });
+    const stdout = new PassThrough();
+    stream.on("end", () => stdout.end());
+    docker.modem.demuxStream(stream, stdout, new PassThrough());
+    return readToEnd(stdout);
+  }
+
   it("records a child created through a task socket, which a reaper tick leaves and the cascade removes", async () => {
     const taskId = "019d0000-0000-7000-8000-000000002222";
     const { sandbox, session, socket, socketDir, instanceId } = await proxiedSession(taskId);
     try {
-      const created = await requestOverSocket(socket, {
-        method: "POST",
-        path: "/containers/create",
-        body: JSON.stringify({ Image: TEST_IMAGE, Cmd: ["sleep", "300"] }),
-      });
-      expect(created.status, created.body).toBe(201);
-      const childId = CreatedSchema.parse(JSON.parse(created.body)).Id;
-      const started = await requestOverSocket(socket, {
-        method: "POST",
-        path: `/containers/${childId}/start`,
-      });
-      expect(started.status, started.body).toBe(204);
+      const childId = await startChild(socket);
 
       const row = await tx((trx) => store.getContainerByDockerId(trx, childId));
       expect(row).toMatchObject({
@@ -563,6 +607,7 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
         store,
         runInTx: tx,
         instanceId,
+        socketDir,
       });
       expect(tick).toMatchObject({ ttlReaped: 0, orphansReaped: 0, staleMarked: 0 });
       expect((await docker.getContainer(childId).inspect()).State.Status).toBe("running");
@@ -647,6 +692,66 @@ describe("LocalDockerSandboxClient with the socket proxy (real Docker, runc runt
         .getVolume(volumeName)
         .remove({ force: true })
         .catch(() => {});
+      rmSync(socketDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("creates a child with no-new-privileges and the child capability set", async () => {
+    const taskId = "019d0000-0000-7000-8000-000000004444";
+    const { sandbox, socket, socketDir } = await proxiedSession(taskId);
+    try {
+      const childId = await startChild(socket);
+      const child = await docker.getContainer(childId).inspect();
+      expect(child.HostConfig.SecurityOpt).toEqual(["no-new-privileges"]);
+      expect(child.HostConfig.CapDrop).toEqual(["ALL"]);
+      // The daemon stores each added capability with a `CAP_` prefix.
+      const added = z.array(z.string()).parse(child.HostConfig.CapAdd);
+      expect(added.map((cap) => cap.replace(/^CAP_/, ""))).toEqual([
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "FOWNER",
+        "FSETID",
+        "KILL",
+        "NET_BIND_SERVICE",
+        "SETGID",
+        "SETUID",
+        "SYS_CHROOT",
+      ]);
+      // The runtime applied them: a root process in the child holds exactly
+      // that set (bits 0, 1, 3-7, 10 and 18) and cannot gain more.
+      const status = await stdoutOf(childId, [
+        "grep",
+        "-E",
+        "^(CapEff|NoNewPrivs):",
+        "/proc/self/status",
+      ]);
+      expect(status).toBe("CapEff:\t00000000000404fb\nNoNewPrivs:\t1\n");
+    } finally {
+      await sandbox.deleteByTaskId(taskId);
+      rmSync(socketDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("denies an exec into the task's own container that names a user, and allows one into a child", async () => {
+    const taskId = "019d0000-0000-7000-8000-000000005555";
+    const { sandbox, session, socket, socketDir } = await proxiedSession(taskId);
+    try {
+      const execAsRoot = (containerId: string) =>
+        requestOverSocket(socket, {
+          method: "POST",
+          path: `/containers/${containerId}/exec`,
+          body: JSON.stringify({ Cmd: ["id"], User: "0" }),
+        });
+      const intoTask = await execAsRoot(session.state.dockerId);
+      expect(intoTask.status, intoTask.body).toBe(403);
+      expect(JSON.parse(intoTask.body)).toEqual({
+        message:
+          'User "0" on an exec into the task\'s own container is not allowed by the Cogmo proxy',
+      });
+      const intoChild = await execAsRoot(await startChild(socket));
+      expect(intoChild.status, intoChild.body).toBe(201);
+    } finally {
+      await sandbox.deleteByTaskId(taskId);
       rmSync(socketDir, { recursive: true, force: true });
     }
   }, 60_000);

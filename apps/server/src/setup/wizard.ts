@@ -10,7 +10,6 @@
 
 import * as p from "@clack/prompts";
 import { stepConfigureClaudeCodeAuth } from "./wizard/claude-code-auth.js";
-import { stepConfigureDaytona } from "./wizard/daytona.js";
 import { stepConfigureGitHubIdentity } from "./wizard/github-identity.js";
 import { stepValidateHindsight } from "./wizard/hindsight.js";
 import { stepConfigureImageProviders } from "./wizard/image-providers.js";
@@ -66,16 +65,13 @@ export async function runWizard(
   // Step 8: Claude Code subscription auth for the coding-delegation pipeline (optional)
   await stepConfigureClaudeCodeAuth(wizardDeps);
 
-  // Step 9: Daytona managed sandbox (optional — required when SANDBOX_BACKEND=daytona)
-  await stepConfigureDaytona(wizardDeps);
-
-  // Step 10: Skills repo remote (required for `delegate_coding({repo:"skills"})`;
+  // Step 9: Skills repo remote (required for `delegate_coding({repo:"skills"})`;
   // skippable — operator can re-run `cogmo migrate-skills-remote` later)
   await stepConfigureSkillsRemote(wizardDeps);
 
-  // Step 11: Hindsight check
+  // Step 10: Hindsight check
   await stepValidateHindsight();
 
-  // Step 12: Summary + next-steps
+  // Step 11: Summary + next-steps
   await stepSummary(wizardDeps, botUsername);
 }

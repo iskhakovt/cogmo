@@ -93,7 +93,6 @@ describe("MCP end-to-end against server-everything", () => {
     expect(tools.map((t) => t.name)).toEqual(["mcp__everything__echo"]);
 
     const echoSpec = tools[0]!;
-    expect(echoSpec.durable).toBe(true);
     expect(echoSpec.inputSchema.type).toBe("object");
 
     // Dispatch the tool through the spec's handler. The registry's pool

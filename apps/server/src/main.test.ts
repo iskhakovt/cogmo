@@ -55,7 +55,7 @@ const RUNTIME_ENV = {
   DATABASE_URL: "postgres://cogmo@127.0.0.1:1/cogmo",
   HINDSIGHT_URL: "http://127.0.0.1:1",
   HINDSIGHT_API_KEY: "unused",
-  INNGEST_BASE_URL: "http://127.0.0.1:1",
+  TEMPORAL_ADDRESS: "127.0.0.1:1",
   COGMO_SKILLS_PATH: "/nonexistent/skills",
 };
 
@@ -96,6 +96,7 @@ const GROUPS: ReadonlyArray<readonly [string, readonly string[], string]> = [
   ["image-model", ["add", "--help"], "--model-string"],
   ["skills", ["run", "--help"], "<jsonInputs>"],
   ["coding", ["cancel", "--help"], "<task-id>"],
+  ["temporal", ["rebuild", "--help"], "empty Temporal namespace"],
   ["migrate-memories", ["--help"], "[bankId]"],
   ["backfill", ["profile-class", "--help"], "--tag"],
   ["migrate-skills-remote", ["--help"], "skills repo"],

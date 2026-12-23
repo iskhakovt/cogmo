@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { logger } from "../logger.js";
+import { captureLogLines } from "../test/log-lines.js";
+import { loggableError } from "../util/loggable-error.js";
 import { ElevenLabsTtsProvider } from "./elevenlabs.js";
 
 function audioResponse(bytes: Uint8Array, init: { status?: number } = {}) {
@@ -109,12 +112,17 @@ describe("ElevenLabsTtsProvider", () => {
     expect(url).toContain("/v1/text-to-speech/weird%2Fid?");
   });
 
-  it("throws with the upstream body when fetch returns a non-2xx", async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(errorResponse(401, '{"detail":"bad key"}'));
+  it("throws the status alone on a non-2xx, keeping the reply where no log line reads it", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(errorResponse(401, '{"detail":"SENTINEL"}'));
     const provider = new ElevenLabsTtsProvider({ apiKey: "k", fetch: fetchMock });
 
-    await expect(provider.tts({ text: "hi", voice: "v" })).rejects.toThrow(
-      /ElevenLabs TTS failed \(401\).*bad key/,
-    );
+    const error: unknown = await provider.tts({ text: "hi", voice: "v" }).catch((e: unknown) => e);
+
+    const warned = captureLogLines("warn");
+    logger.warn({ err: error }, "raw");
+    expect(JSON.stringify(warned())).not.toContain("SENTINEL");
+    expect(error).toMatchObject({ message: "ElevenLabs TTS failed (401)" });
+    expect(loggableError(error)).toMatchObject({ name: "ElevenLabsRequestError", status: 401 });
+    expect(error).toHaveProperty("reply", '{"detail":"SENTINEL"}');
   });
 });

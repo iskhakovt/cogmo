@@ -4,8 +4,8 @@
  * `presubmit_fix_passes` (0 on every row), its bound, the fix-owed CHECK, and
  * the new status and count in the CHECKs that name them. Applies the
  * committed journal through 0090 with `migratePerFile`, writes rows as a build
- * before them would, then applies the rest, one transaction per file, as a
- * deploy does.
+ * before them would, then applies 0091 and 0092, one transaction per file, as
+ * a deploy does.
  */
 
 import { randomUUID } from "node:crypto";
@@ -38,16 +38,17 @@ const CountRowsSchema = z.object({
 
 let client: PGlite;
 let db: Database;
-let before: string;
+let folders: string[] = [];
 
-/** The migrations folder as a deploy before 0091 had it. */
-async function journalThrough0090(): Promise<string> {
+/** The migrations folder as a deploy whose last migration is `last` had it. */
+async function journalThrough(last: number): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "cogmo-migration-0092-"));
+  folders.push(dir);
   await mkdir(join(dir, "meta"));
   const journal = JournalSchema.parse(
     JSON.parse(await readFile(join(MIGRATIONS, "meta/_journal.json"), "utf8")),
   );
-  const entries = journal.entries.filter((entry) => entry.idx <= 90);
+  const entries = journal.entries.filter((entry) => entry.idx <= last);
   await writeFile(join(dir, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
   for (const { tag } of entries) {
     await cp(join(MIGRATIONS, `${tag}.sql`), join(dir, `${tag}.sql`));
@@ -101,13 +102,13 @@ async function refusedBy(write: Promise<unknown>): Promise<string | null> {
 beforeEach(async () => {
   client = new PGlite();
   db = drizzle({ client, schema });
-  before = await journalThrough0090();
-  await migratePerFile(db, { migrationsFolder: before });
+  await migratePerFile(db, { migrationsFolder: await journalThrough(90) });
 });
 
 afterEach(async () => {
   await client.close();
-  await rm(before, { recursive: true, force: true });
+  await Promise.all(folders.map((dir) => rm(dir, { recursive: true, force: true })));
+  folders = [];
 });
 
 describe("migrations 0091 and 0092", { timeout: 30_000 }, () => {
@@ -116,7 +117,7 @@ describe("migrations 0091 and 0092", { timeout: 30_000 }, () => {
     await insertTask("verifying");
     await insertTask("failed");
 
-    await migratePerFile(db, { migrationsFolder: MIGRATIONS });
+    await migratePerFile(db, { migrationsFolder: await journalThrough(92) });
 
     const rows = CountRowsSchema.parse(
       await db.execute(sql`SELECT status, presubmit_fix_passes FROM coding_tasks ORDER BY status`),

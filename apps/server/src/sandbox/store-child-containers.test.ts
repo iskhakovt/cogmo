@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../db/index.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
+import { insertSandboxInstance } from "../test/sandbox-instance.js";
 import type { DockerContainer, DockerFacade } from "./docker-facade.js";
 import type { ChildRecord, TaskContainerRow } from "./proxy/index.js";
 import { DrizzleSandboxStore } from "./store/index.js";
@@ -59,20 +60,21 @@ const ROW: TaskContainerRow = {
 };
 
 async function startingChild(): Promise<{ row: TaskContainerRow; child: ChildRecord }> {
-  const instance = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+  const instance = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
   const child: ChildRecord = {
     dockerId: "child-container",
     parentId: "019d0000-0000-7000-8000-00000000bbbb",
     rootTaskId: TASK_ID,
     depth: 1,
     image: "alpine",
-    runtime: "runc",
     labels: {},
     resourceLimits: LIMITS,
     ttlExpiresAt: TTL,
     instanceId: instance.id,
   };
-  const inserted = await tx((trx) => store.insertContainer(trx, { ...child, parentId: null }));
+  const inserted = await tx((trx) =>
+    store.insertContainer(trx, { ...child, runtime: "runc", parentId: null }),
+  );
   // A further child of the same task, under the row just inserted.
   return {
     row: { ...ROW, id: inserted.id, parentId: null },

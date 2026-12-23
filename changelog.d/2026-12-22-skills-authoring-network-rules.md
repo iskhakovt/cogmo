@@ -1,0 +1,1 @@
+The coding agent's instructions for writing a skill now match what the egress proxy enforces: a container-tier skill lists the hosts its own HTTP clients reach, an entry of `network.allow` admits ports 80 and 443 unless it names another, and a test can't count on a real host's answer.

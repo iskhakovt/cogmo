@@ -35,9 +35,10 @@ import {
   resolveGitHubIdentity,
 } from "../../secrets/github.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
-import { describeError } from "../../util/describe-error.js";
+import { loggableError, loggableErrorText } from "../../util/loggable-error.js";
+import { loadTaskAndRepo } from "./coding-run.js";
 import { runWipCommit, runWipPush, type WipCommitResult } from "./commit-push.js";
-import type { CodingRepoRow } from "./store/index.js";
+import type { CodingRepoRow, CodingStore } from "./store/index.js";
 import { taskImage, WORKTREE_DIR_IN_CONTAINER } from "./task-sandbox.js";
 import type { WorktreeAssignment } from "./types.js";
 import { removeWorktree } from "./worktree.js";
@@ -80,6 +81,7 @@ export interface TeardownWorktreeOpts {
   scratchGitDir: string;
 }
 
+/** A `reason` is for the log, so it holds no database error's text. */
 export type TeardownResult =
   | { kind: "no_worktree" }
   | { kind: "removed_clean" }
@@ -115,7 +117,7 @@ export async function teardownWorktree(opts: TeardownWorktreeOpts): Promise<Tear
  */
 async function salvage(opts: TeardownWorktreeOpts): Promise<TeardownResult> {
   const ready = await reap(opts).andThen(() =>
-    ResultAsync.fromPromise(opts.sandbox.ensureImagePresent(opts.image), describeError),
+    ResultAsync.fromPromise(opts.sandbox.ensureImagePresent(opts.image), loggableErrorText),
   );
   if (ready.isErr()) return { kind: "salvage_unavailable_kept", reason: ready.error };
   const committed = await inSalvageContainer(opts, undefined, (session) =>
@@ -160,7 +162,7 @@ async function push(opts: TeardownWorktreeOpts, sha: string): Promise<TeardownRe
   }
   try {
     // Fails only on the askpass dir's filesystem writes: a full or read-only disk.
-    const provisioned = Result.fromThrowable(provisionPushAskpass, describeError)(
+    const provisioned = Result.fromThrowable(provisionPushAskpass, loggableErrorText)(
       askpassBaseDir,
       taskId,
       identity,
@@ -235,7 +237,7 @@ async function inSalvageContainer<T>(
         image: opts.image,
         resourceLimits: opts.resourceLimits,
         expiresAt: new Date(Date.now() + SALVAGE_TTL_MS),
-        worktree: { type: "host-path", hostPath: opts.worktreePath },
+        worktree: { hostPath: opts.worktreePath },
         // The push reaches the git remote.
         network: "bridge",
         // Git runs the tree's filters here; nothing needs the daemon.
@@ -245,7 +247,7 @@ async function inSalvageContainer<T>(
         }),
       })
       .then(run),
-    describeError,
+    loggableErrorText,
   );
   const reaped = await reap(opts);
   if (ran.isErr()) return { kind: "unavailable", reason: ran.error };
@@ -254,12 +256,16 @@ async function inSalvageContainer<T>(
 }
 
 function reap(opts: TeardownWorktreeOpts): ResultAsync<void, string> {
-  return ResultAsync.fromPromise(opts.sandbox.deleteByTaskId(opts.taskId), describeError).mapErr(
-    (reason) => {
-      log.warn({ taskId: opts.taskId, reason }, "teardown: reaping the task's containers failed");
-      return reason;
-    },
-  );
+  return ResultAsync.fromPromise(
+    opts.sandbox.deleteByTaskId(opts.taskId),
+    (e: unknown) => e,
+  ).mapErr((e) => {
+    log.warn(
+      { taskId: opts.taskId, err: loggableError(e) },
+      "teardown: reaping the task's containers failed",
+    );
+    return loggableErrorText(e);
+  });
 }
 
 async function unavailableKept({ reason }: { reason: string }): Promise<TeardownResult> {
@@ -307,12 +313,11 @@ export async function safeTeardownWorktree(
 ): Promise<SafeTeardownResult> {
   const { repo, taskId, worktreeAssignment: assignment } = args;
   if (assignment.type !== "host-path") {
-    // git-remote assignments have no host worktree to tear down — the
-    // sandbox owns the only checkout, and the run-branch on origin is
-    // garbage-collected by the orphan-run-branch cron.
+    // A git-remote assignment, which only a terminal row from an earlier
+    // release holds, has no host worktree.
     log.info(
       { taskId, type: assignment.type },
-      "teardown-worktree: no host worktree for transport — skipping",
+      "teardownTaskWorktree: no host worktree for transport — skipping",
     );
     return { kind: "no_host_worktree" };
   }
@@ -325,7 +330,7 @@ export async function safeTeardownWorktree(
     if (resolved.isErr()) {
       log.warn(
         { taskId, reason: describeResolveIdentityError(resolved.error) },
-        "teardown-worktree: identity resolve failed — proceeding without WIP push",
+        "teardownTaskWorktree: identity resolve failed — proceeding without WIP push",
       );
     }
     return await teardownWorktree({
@@ -341,7 +346,28 @@ export async function safeTeardownWorktree(
       scratchGitDir: deps.salvageScratchGitDir ?? SCRATCH_GIT_DIR,
     });
   } catch (err) {
-    log.warn({ err, taskId }, "teardown-worktree threw — ignoring");
-    return { kind: "errored", reason: describeError(err) };
+    log.warn({ err, taskId }, "teardownTaskWorktree threw — ignoring");
+    return { kind: "errored", reason: loggableErrorText(err) };
   }
+}
+
+/**
+ * The `teardownTaskWorktree` activity: {@link safeTeardownWorktree} over the
+ * row's repo and assignment. Resolves to the outcome's kind alone, since a
+ * kept tree's `reason` is error text. A task with no assignment has nothing
+ * to tear down.
+ */
+export async function teardownTaskWorktree(
+  deps: TeardownDeps & { store: CodingStore },
+  args: { taskId: string },
+): Promise<SafeTeardownResult["kind"]> {
+  const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  if (task.worktreeAssignment === null) return "no_worktree";
+  const result = await safeTeardownWorktree(deps, {
+    repo,
+    taskId: args.taskId,
+    worktreeAssignment: task.worktreeAssignment,
+  });
+  log.info({ taskId: args.taskId, teardown: result }, "task worktree teardown");
+  return result.kind;
 }

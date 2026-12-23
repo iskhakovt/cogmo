@@ -1,0 +1,1 @@
+The scheduled-task and skill cron tickers record each fire as an owed event in the transaction that advances the schedule, and the relay publishes it. A tick that commits and then loses its activity result keeps its fires, and the ticker workflows send no events themselves.

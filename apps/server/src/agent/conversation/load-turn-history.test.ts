@@ -6,7 +6,12 @@ import {
   mockTransportStore,
 } from "../../test/factories.js";
 import type { CompactionSummary } from "../store/index.js";
-import { loadTurnHistory, summarizedSpan, TurnRowMissingError } from "./load-turn-history.js";
+import {
+  loadTurnHistory,
+  loadTurnHistoryUnder,
+  summarizedSpan,
+  TurnRowMissingError,
+} from "./load-turn-history.js";
 
 function summaryRow(overrides: Partial<CompactionSummary> = {}): CompactionSummary {
   return {
@@ -34,7 +39,7 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     expect(result.messages).toEqual([
@@ -57,7 +62,7 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     expect(result.messages).toEqual([
@@ -90,7 +95,7 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     expect(result.heads).toEqual([null, null, head]);
@@ -104,7 +109,7 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     expect(result.messages).toHaveLength(1);
@@ -120,7 +125,7 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     expect(result.messages[0]?.content).toEqual(blocks);
@@ -149,7 +154,7 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     // The same span `getHistoryAfter` reads: the conversation after the cutoff.
@@ -170,32 +175,28 @@ describe("loadTurnHistory", () => {
     expect(result.turnContexts).toEqual([null, context, null, null]);
   });
 
-  it("finds the turn's row by the inbound cursor it was written with", async () => {
+  it("finds the turn's row by the id its turn names", async () => {
     const agentStore = mockAgentStore();
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: "inbound-9" },
+      { conversationId: "conv-1", turnRow: { kind: "message", id: "msg-1" } },
     );
 
-    expect(agentStore.findUserMessageByInbound).toHaveBeenCalledWith(
-      expect.anything(),
-      "conv-1",
-      "inbound-9",
-    );
+    expect(agentStore.findUserMessage).toHaveBeenCalledWith(expect.anything(), "conv-1", "msg-1");
     // `created_at` as a string: the result is step state.
     expect(result.turn).toEqual({ id: "msg-1", createdAt: MOCK_MESSAGE_CREATED_AT.toISOString() });
   });
 
   it("fails when the turn's row doesn't exist", async () => {
     const agentStore = mockAgentStore({
-      findUserMessageByInbound: vi.fn().mockResolvedValue(undefined),
+      findUserMessage: vi.fn().mockResolvedValue(undefined),
     });
 
     await expect(
       loadTurnHistory(
         { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-        { conversationId: "conv-1", turnInboundId: "inbound-9" },
+        { conversationId: "conv-1", turnRow: { kind: "message", id: "msg-1" } },
       ),
     ).rejects.toThrow(TurnRowMissingError);
   });
@@ -205,11 +206,11 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore: mockTransportStore() },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     expect(result.turn).toBeNull();
-    expect(agentStore.findUserMessageByInbound).not.toHaveBeenCalled();
+    expect(agentStore.findUserMessage).not.toHaveBeenCalled();
   });
 
   it("loads a ref whose original a provider rejected as the rejection placeholder", async () => {
@@ -257,7 +258,7 @@ describe("loadTurnHistory", () => {
 
     const result = await loadTurnHistory(
       { runInTx: fakeRunInTx, agentStore, transportStore },
-      { conversationId: "conv-1", turnInboundId: null },
+      { conversationId: "conv-1", turnRow: null },
     );
 
     expect(transportStore.listRejectedAttachmentOriginals).toHaveBeenCalledWith(expect.anything(), [
@@ -285,6 +286,110 @@ describe("loadTurnHistory", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("loadTurnHistoryUnder", () => {
+  const deps = (agentStore: ReturnType<typeof mockAgentStore>) => ({
+    runInTx: fakeRunInTx,
+    agentStore,
+    transportStore: mockTransportStore(),
+  });
+
+  it("loads under the summary through the cutoff it names, not the newest", async () => {
+    const agentStore = mockAgentStore({
+      getLatestSummary: vi.fn().mockResolvedValue(summaryRow({ throughMessageId: "m5" })),
+      getSummaryThrough: vi.fn().mockResolvedValue(summaryRow()),
+      getHistoryAfter: vi.fn().mockResolvedValue([{ id: "m4", role: "user", content: "and then" }]),
+    });
+
+    const { history, summaryCutoff } = await loadTurnHistoryUnder(deps(agentStore), {
+      conversationId: "conv-1",
+      turnRow: null,
+      summary: { kind: "through", cutoff: "m3" },
+      turnRowContext: "applied",
+    });
+
+    expect(agentStore.getSummaryThrough).toHaveBeenCalledWith(expect.anything(), "conv-1", "m3");
+    expect(agentStore.getLatestSummary).not.toHaveBeenCalled();
+    expect(agentStore.getHistoryAfter).toHaveBeenCalledWith(expect.anything(), "conv-1", "m3");
+    expect(summaryCutoff).toBe("m3");
+    expect(history.messageIds).toEqual([null, "m4"]);
+  });
+
+  it("loads every row under no summary when the cutoff it names is null", async () => {
+    const agentStore = mockAgentStore({
+      getLatestSummary: vi.fn().mockResolvedValue(summaryRow()),
+      listMessages: vi.fn().mockResolvedValue([{ id: "m1", role: "user", content: "hi" }]),
+    });
+
+    const { history, summaryCutoff } = await loadTurnHistoryUnder(deps(agentStore), {
+      conversationId: "conv-1",
+      turnRow: null,
+      summary: { kind: "through", cutoff: null },
+      turnRowContext: "applied",
+    });
+
+    expect(agentStore.getLatestSummary).not.toHaveBeenCalled();
+    expect(agentStore.getSummaryThrough).not.toHaveBeenCalled();
+    expect(summaryCutoff).toBeNull();
+    expect(history.messageIds).toEqual(["m1"]);
+  });
+
+  it("throws for a cutoff no stored summary has", async () => {
+    const agentStore = mockAgentStore({
+      getSummaryThrough: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await expect(
+      loadTurnHistoryUnder(deps(agentStore), {
+        conversationId: "conv-1",
+        turnRow: null,
+        summary: { kind: "through", cutoff: "m3" },
+        turnRowContext: "applied",
+      }),
+    ).rejects.toThrow("conversation conv-1 has no summary through m3");
+  });
+
+  it("omits the turn's own row's context, keeping every other row's", async () => {
+    const context = {
+      recalledMemories: [],
+      voiceMode: false,
+      channelTypes: [],
+      announcedCoreMemoryBlocks: [],
+    };
+    const agentStore = mockAgentStore({
+      getLatestSummary: vi.fn().mockResolvedValue(undefined),
+      listMessages: vi.fn().mockResolvedValue([
+        { id: "m1", role: "user", content: "earlier" },
+        { id: "m2", role: "assistant", content: "reply" },
+        { id: "msg-1", role: "user", content: "this turn" },
+      ]),
+      listTurnContexts: vi.fn().mockResolvedValue([
+        { messageId: "m1", rendered: "<earlier/>", context },
+        { messageId: "msg-1", rendered: "<this/>", context },
+      ]),
+    });
+
+    const { history } = await loadTurnHistoryUnder(deps(agentStore), {
+      conversationId: "conv-1",
+      turnRow: { kind: "message", id: "msg-1" },
+      summary: { kind: "latest" },
+      turnRowContext: "omitted",
+    });
+
+    expect(history.messages).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "<earlier/>" },
+          { type: "text", text: "earlier" },
+        ],
+      },
+      { role: "assistant", content: "reply" },
+      { role: "user", content: "this turn" },
+    ]);
+    expect(history.turnContexts).toEqual([context, null, null]);
   });
 });
 

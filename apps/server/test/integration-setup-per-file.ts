@@ -6,24 +6,30 @@
 //
 // Each file gets its own database, llmock and skills repo: files sharing a
 // worker run one after another, so worker-scoped state would carry one file's
-// rows and recordings into the next. Inngest is per worker slot, since each
-// dev server is a container; each file registers under its own app id. See
+// rows and recordings into the next.
+// Temporal is one server with a namespace per worker slot; each file polls
+// its own task queue. See
 // `.agents/rules/testing.md` → Integration Test Isolation.
 
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { basename, join } from "node:path";
-import { afterAll, afterEach, expect, inject, type RunnerTestSuite } from "vitest";
+import { afterAll, afterEach, expect, inject, type RunnerTestSuite, vi } from "vitest";
 import { cloneDatabase, seedDatabase } from "./integration-database.js";
 import { createMock, suiteCassette } from "./llmock-setup.js";
 
-const endpoint = inject("inngestWorkers")[Number(process.env.VITEST_POOL_ID) - 1];
-if (endpoint === undefined) {
-  throw new Error(`no Inngest server for worker slot ${process.env.VITEST_POOL_ID}`);
+const temporalNamespace = inject("temporalNamespaces")[Number(process.env.VITEST_POOL_ID) - 1];
+if (temporalNamespace === undefined) {
+  throw new Error(`no Temporal namespace for worker slot ${process.env.VITEST_POOL_ID}`);
 }
-process.env.INNGEST_BASE_URL = endpoint.baseUrl;
-process.env.INNGEST_CONNECT_GATEWAY_URL = endpoint.gatewayUrl;
-process.env.INNGEST_APP_ID = `cogmo-test-${randomUUID()}`;
+process.env.TEMPORAL_ADDRESS = inject("temporalAddress");
+process.env.TEMPORAL_NAMESPACE = temporalNamespace;
+process.env.INTEGRATION_TASK_QUEUE = `cogmo-test-${randomUUID()}`;
+
+// The app's queue name is a constant, so the app a file boots gets its own here.
+vi.mock("../src/temporal/task-queue.js", () => ({
+  TASK_QUEUE: process.env.INTEGRATION_TASK_QUEUE,
+}));
 
 process.env.COGMO_SKILLS_PATH = mkdtempSync(join(inject("skillsRoot"), "file-"));
 

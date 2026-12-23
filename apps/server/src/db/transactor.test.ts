@@ -3,6 +3,7 @@ import { err, ok } from "neverthrow";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { users } from "../agent/store/schema.js";
+import { logger } from "../logger.js";
 import { expectDefined } from "../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import type { Database, Transaction, Transactor } from "./transactor.js";
@@ -104,6 +105,27 @@ describe("transactor", () => {
     expect(calls.every((c) => c.isolationLevel === "repeatable read")).toBe(true);
   });
 
+  it("logs a retried 40001 by its SQLSTATE, without the statement's parameters", async () => {
+    vi.stubEnv("RETRY_DISABLED", "false");
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const failure = serializationFailure();
+    failure.message = "Failed query: update sessions set closed_at = $1\nparams: private-address";
+    const { db } = mockDb([
+      async () => {
+        throw failure;
+      },
+      async () => "ok",
+    ]);
+    try {
+      await transactor(db)(async () => "unused");
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain("40001");
+      expect(logged).not.toContain("private-address");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("still retries a 40001 when RETRY_DISABLED is set", async () => {
     // RETRY_DISABLED exists to surface transient infrastructure failures in
     // integration tests. A serialization failure is how REPEATABLE READ
@@ -181,7 +203,7 @@ describe("transactor", () => {
 
   it("gives up after 3 total attempts on persistent 40001", async () => {
     // Bounded retries; persistent conflicts surface to the caller
-    // (Inngest's outer retry budget catches them) with the wrapper intact.
+    // (an activity's retries catch them) with the wrapper intact.
     vi.stubEnv("RETRY_DISABLED", "false");
     const failures = [
       serializationFailure("attempt 1"),

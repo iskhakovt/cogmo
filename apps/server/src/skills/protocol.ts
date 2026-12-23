@@ -18,7 +18,21 @@ import { SkillSuppressionSchema } from "./types.js";
  * `images/skills/src/cogmo_skills_runtime/supervisor.py` on a protocol
  * change, and when the host comes to run something new in the image.
  */
-export const SUPERVISOR_PROTOCOL_VERSION = 7;
+export const SUPERVISOR_PROTOCOL_VERSION = 10;
+
+/**
+ * The skills image's runtime interpreter, named by path so that it doesn't
+ * depend on an exec's `PATH`: the base image's `python3` has no
+ * `cogmo_skills_runtime`.
+ */
+export const RUNTIME_PYTHON = "/opt/cogmo-skills/.venv/bin/python3";
+
+/**
+ * The loopback port the egress bridge listens on inside a skills session,
+ * which a session's proxy variables name (design/skills.md → Session socket).
+ * `protocol.test.ts` holds it equal to the bridge's own constant.
+ */
+export const EGRESS_BRIDGE_PORT = 3128;
 
 /** Container tier only: the supervisor's first frame, announcing its protocol version. */
 export const SupervisorReadySchema = z.object({
@@ -65,7 +79,7 @@ export const TaskInvokeSchema = z.object({
   wallClockS: z.number().positive().optional(),
   /**
    * sha256 of `requirements.lock`. When present, the container task process
-   * activates `/skill-venvs/<lockfileHash>-py<major>.<minor>/` before
+   * activates `/skill-venvs/<lockfileHash>-<ABI tag>/` before
    * running the skill — sets `VIRTUAL_ENV`, prepends `<venv>/bin` to
    * PATH, prepends `<venv>/lib/pythonX.Y/site-packages` to `sys.path`.
    * The supervisor's own runtime venv (where `cogmo_skills_runtime` lives)
@@ -75,12 +89,13 @@ export const TaskInvokeSchema = z.object({
    * `python_abi_tag()` (`cogmo_skills_runtime.abi`) so an image upgrade
    * that changes Python minor (e.g. `python:3.14-slim` ->
    * `python:3.15-slim`) automatically routes to a fresh `<hash>-py3.15/`
-   * venv; the stale `<hash>-py3.14/` dir is reaped by the per-hash sweep
+   * venv, and so does one on another architecture; the stale
+   * `<hash>-py3.14/` dir is reaped by the per-hash sweep
    * on its next cron tick. Host doesn't need to know the image's Python
    * ABI -- the task process + populate script (same image, same runtime)
    * agree by construction.
    *
-   * Populated by the host via `ensureVenvPopulated` (see deps.ts) when the
+   * Set by the host once the venv is there (`isVenvReady`, deps.ts), when the
    * skill declares dependencies. Absent for skills with empty
    * `dependencies` — the task runs against the stdlib and the runtime's
    * pydantic.
@@ -95,6 +110,13 @@ export const TaskInvokeSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/, "lockfileHash must be sha256 hex")
     .optional(),
+  /**
+   * Container tier only: what the task process adds to its own environment
+   * before the skill loads. It holds the run's egress credential, in the
+   * proxy variables, so it is never logged, and the supervisor and other
+   * tasks never have it in theirs.
+   */
+  env: z.record(z.string(), z.string()).optional(),
 });
 export type TaskInvoke = z.infer<typeof TaskInvokeSchema>;
 
@@ -149,10 +171,12 @@ const WORKER_ERROR_KINDS = [
 ] as const satisfies readonly SkillRunErrorKind[];
 
 /**
- * The kinds a task's outcome can carry: a worker's, or `result_lost`, which
- * a runtime host gives a task it sent that reported nothing.
+ * The kinds a task's outcome can carry: a worker's; `result_lost`, which a
+ * runtime host gives a task it sent that reported nothing; or
+ * `egress_unavailable`, for one the container host did not send because the
+ * egress proxy it needs is not answering, or no worker is known to trust its CA.
  */
-export type TaskErrorKind = WorkerErrorKind | "result_lost";
+export type TaskErrorKind = WorkerErrorKind | "result_lost" | "egress_unavailable";
 
 /** A kind a worker reports on the wire. */
 export type WorkerErrorKind = (typeof WORKER_ERROR_KINDS)[number];

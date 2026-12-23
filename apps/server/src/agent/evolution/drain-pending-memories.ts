@@ -2,18 +2,16 @@
  * Pending memory drain — classifies and retains rows from the
  * `pending_memories` staging table.
  *
- * Exposes three primitives so an Inngest function can wrap each in its
- * own `step.run`, making the classifier results and the Hindsight
- * retain durably memoized:
+ * The Observer runs the drain as steps that pass ids and the classifier's
+ * verdicts, a custom compartment by its row's id, never a row's content (design/observation.md → Steps):
  *
  *   1. `loadPendingBatch` — reads the rows the fire may classify.
- *   2. `classifyPendingMemories` — runs the classifier prompt over a
- *      batch of pending rows, bounded concurrency, and withholds a row a
- *      `memory`-category rule forbids.
- *   3. `buildRetainItems` — pure mapping from classified rows to
- *      `RetainBatchItem`s.
- *   4. `drainPendingMemories` — convenience wrapper composing them for
- *      non-Inngest callers (tests, scripts).
+ *   2. `classifyPendingIds` — reads those rows again by id and runs the
+ *      classifier prompt over them (`classifyPendingMemories`), bounded
+ *      concurrency, withholding a row a `memory`-category rule forbids.
+ *   3. `retainClassifiedPending` — reads the classified rows again by id
+ *      and retains them with their labels (`buildRetainItems`).
+ *   4. `drainPendingMemories` — the same in one call, for tests.
  *
  * Failures on a single classification are skipped (row left in the
  * table for the next drain attempt). A withheld row is deleted with the
@@ -24,11 +22,13 @@
  */
 
 import * as R from "remeda";
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { chatTyped } from "../../llm/typed.js";
 import { logger } from "../../logger.js";
 import type { MemoryProvider, RetainBatchItem } from "../../memory/provider.js";
+import { loggableError } from "../../util/loggable-error.js";
 import {
   type AgentStore,
   bindsUnseenUserRule,
@@ -44,6 +44,8 @@ import {
   buildWithholdingClassifiedMemorySchema,
   type ClassifiedMemory,
   type CompartmentDefinition,
+  type CoreCompartment,
+  isCoreCompartment,
 } from "./memory-extraction-schema.js";
 
 /**
@@ -81,8 +83,8 @@ export interface ClassifyDeps {
   fire: ObserverFire;
   runInTx: Transactor;
   /**
-   * Reads the `memory`-category rules each row's staging profile sees, and
-   * the staging profile of a replayed row that lacks it.
+   * Reads the pending rows, and the `memory`-category rules each row's
+   * staging profile sees.
    */
   store: Pick<AgentStore, "getMemoryRules" | "getPendingMemories">;
 }
@@ -105,11 +107,10 @@ export interface DrainPendingResult {
 }
 
 /**
- * A pending row with its assigned classification — intentionally JSON-safe so
- * it survives Inngest step memoization. `profileClass` is the staging
- * profile's class (carried through from the pending row), so each row in a
- * batch can be tagged with the right `profile_class:<class>` independently of
- * what conversation triggered the drain.
+ * A pending row with its assigned classification. `profileClass` is the
+ * staging profile's class (carried through from the pending row), so each row
+ * in a batch can be tagged with the right `profile_class:<class>`
+ * independently of what conversation triggered the drain.
  */
 export interface ClassifiedRow {
   id: string;
@@ -137,13 +138,40 @@ export interface PendingBatch {
   deferredToFirstParty: number;
 }
 
+/** A drain's batch as the Observer's steps pass it: the rows' ids. */
+export interface PendingIdBatch {
+  ids: string[];
+  deferredToFirstParty: number;
+}
+
+/** A user's `custom_compartments` row. */
+export interface StoredCompartment extends CompartmentDefinition {
+  id: string;
+}
+
+/** A compartment without a name the user wrote: a core value, or the custom row's id. */
+export type CompartmentRef =
+  { kind: "core"; value: CoreCompartment } | { kind: "custom"; id: string };
+
+/** A row to retain, by id, with the classifier's labels. */
+export interface ClassifiedPending {
+  id: string;
+  tags: Omit<ClassifiedMemory, "compartment"> & { compartment: CompartmentRef };
+}
+
+/** `classifyPendingIds`' verdicts: ids and enums, no content and no name the user wrote. */
+export interface PendingClassification {
+  classified: ClassifiedPending[];
+  /** Ids of rows a memory rule forbids: deleted without a retain. */
+  withheld: string[];
+  /** Rows of the batch left pending, unclassified, for a first-party fire. */
+  deferredToFirstParty: number;
+}
+
 /**
- * Subset of `PendingMemory` the classifier actually reads. Declared
- * separately so callers can pass rows that have already been through
- * Inngest step memoization (where `createdAt` is a JSON string, not a
- * `Date`) — we don't use the timestamp here. Includes `profileClass` and
- * `skillName`, which the retain step stamps on each row, and `profileId`,
- * whose memory rules the classifier applies.
+ * Subset of `PendingMemory` the classifier reads: `profileClass` and
+ * `skillName`, which the retain stamps on each row, and `profileId`, whose
+ * memory rules the classifier applies.
  */
 export type ClassifierInput = Pick<
   PendingMemory,
@@ -195,10 +223,9 @@ export async function loadPendingBatch(
  * Run the classifier prompt over a batch of pending rows. A `live_retain` or
  * `skill` row is classified under the `memory`-category rules its staging
  * profile sees, and withheld when one forbids it; a `migration` row is a
- * restaged memory and passes. A row that is no longer pending is skipped, and
- * one a third-party fire may not classify (as `loadPendingBatch` filters, for
- * a batch read without that filter) is deferred. Single-row failures are
- * skipped, not propagated.
+ * restaged memory and passes. A row a third-party fire may not classify (as
+ * `loadPendingBatch` filters, for a batch read without that filter) is
+ * deferred. Single-row failures are skipped, not propagated.
  */
 export async function classifyPendingMemories(
   pending: ReadonlyArray<ClassifierInput>,
@@ -210,11 +237,10 @@ export async function classifyPendingMemories(
     plain: buildClassifiedMemorySchema(customNames),
     withholding: buildWithholdingClassifiedMemorySchema(customNames),
   };
-  const { stagingOf, rulesOf } = await loadMemoryRules(pending, deps);
+  const rulesOf = await loadMemoryRules(pending, deps);
   const [deferred, classifiable] = R.partition(pending, (p) => {
-    const staging = stagingOf(p);
-    if (staging === undefined || fire.seesUserRules) return false;
-    return staging !== fire.profileId || bindsUnseenUserRule(rulesOf(p), fire.seesUserRules);
+    if (fire.seesUserRules) return false;
+    return p.profileId !== fire.profileId || bindsUnseenUserRule(rulesOf(p), fire.seesUserRules);
   });
   if (deferred.length > 0) {
     logger.info(
@@ -224,16 +250,9 @@ export async function classifyPendingMemories(
   }
   const classified: Array<ClassifiedOutcome | null> = [];
   for (const chunk of R.chunk(classifiable, CLASSIFIER_CONCURRENCY)) {
-    const results = await Promise.all(
-      chunk.map((p) => {
-        if (stagingOf(p) === undefined) {
-          logger.info({ pendingId: p.id }, "pending row gone before classification — skipped");
-          return null;
-        }
-        return classifyOne(p, rulesOf(p), schemas, deps);
-      }),
+    classified.push(
+      ...(await Promise.all(chunk.map((p) => classifyOne(p, rulesOf(p), schemas, deps)))),
     );
-    classified.push(...results);
   }
   const [withheldOutcomes, retained] = R.partition(
     R.filter(classified, (c) => c !== null),
@@ -250,54 +269,113 @@ export async function classifyPendingMemories(
 }
 
 /**
- * Each row's staging profile and the memory rules it is classified under,
- * from one read: no rules for a `migration` row, its staging profile's for
- * the rest. A replayed row memoized without `profileId` has it `undefined`;
- * its staging profile is read again, for those ids only, and one no longer
- * pending reads as `undefined`. A row that kept its `profileId` isn't
- * checked: one deleted meanwhile is classified again, and its retain
- * replaces the same document.
+ * The memory rules each row is classified under, from one read: none for a
+ * `migration` row or one with no staging profile, its staging profile's for
+ * the rest.
  */
 async function loadMemoryRules(
   pending: ReadonlyArray<ClassifierInput>,
   deps: Pick<ClassifyDeps, "fire" | "runInTx" | "store">,
-): Promise<{
-  stagingOf: (p: ClassifierInput) => string | null | undefined;
-  rulesOf: (p: ClassifierInput) => ReadonlyArray<MemoryRule>;
-}> {
+): Promise<(p: ClassifierInput) => ReadonlyArray<MemoryRule>> {
   const { userId } = deps.fire;
-  const unresolved = pending.filter((p) => p.profileId === undefined).map((p) => p.id);
-  const { reread, rules } = await deps.runInTx(async (tx) => {
-    const reread =
-      unresolved.length === 0
-        ? new Map<string, string | null>()
-        : new Map(
-            (await deps.store.getPendingMemories(tx, userId, undefined, { ids: unresolved })).map(
-              (r) => [r.id, r.profileId],
-            ),
-          );
-    const staging = pending.map((p) =>
-      p.profileId === undefined ? reread.get(p.id) : p.profileId,
-    );
-    const profileIds = R.unique(staging.filter((id) => typeof id === "string"));
-    const bound = pending.some((p) => p.source !== "migration");
-    return {
-      reread,
-      rules: bound ? await deps.store.getMemoryRules(tx, { profileIds, userId }) : [],
-    };
-  });
-  const stagingOf = (p: ClassifierInput) =>
-    p.profileId === undefined ? reread.get(p.id) : p.profileId;
+  const profileIds = R.unique(pending.flatMap((p) => (p.profileId === null ? [] : [p.profileId])));
+  const bound = pending.some((p) => p.source !== "migration");
+  const rules = bound
+    ? await deps.runInTx((tx) => deps.store.getMemoryRules(tx, { profileIds, userId }))
+    : [];
+  return (p) =>
+    p.source === "migration" || p.profileId === null ? [] : memoryRulesFor(rules, p.profileId);
+}
+
+/** The reference to a compartment the classifier's schema allowed, so one of `customs` or core. */
+function compartmentRef(name: string, customs: ReadonlyArray<StoredCompartment>): CompartmentRef {
+  if (isCoreCompartment(name)) return { kind: "core", value: name };
+  const custom = customs.find((c) => c.name === name);
+  if (custom === undefined) throw new Error("classified under a compartment outside the schema");
+  return { kind: "custom", id: custom.id };
+}
+
+/** The compartment's name, or null once its custom row is gone. */
+function compartmentName(
+  ref: CompartmentRef,
+  customs: ReadonlyArray<{ id: string; name: string }>,
+): string | null {
+  return match(ref)
+    .with({ kind: "core" }, ({ value }) => value)
+    .with({ kind: "custom" }, ({ id }) => customs.find((c) => c.id === id)?.name ?? null)
+    .exhaustive();
+}
+
+/**
+ * Read the batch's rows again by id and classify them, returning ids and
+ * enums only. A row deleted since the batch was read is absent, so not
+ * classified.
+ */
+export async function classifyPendingIds(
+  deps: Omit<ClassifyDeps, "customCompartments"> & {
+    customCompartments: ReadonlyArray<StoredCompartment>;
+  },
+  args: { ids: ReadonlyArray<string> },
+): Promise<PendingClassification> {
+  const pending = await deps.runInTx((tx) =>
+    deps.store.getPendingMemories(tx, deps.fire.userId, undefined, { ids: args.ids }),
+  );
+  const result = await classifyPendingMemories(pending, deps);
   return {
-    stagingOf,
-    rulesOf: (p) => {
-      const staging = stagingOf(p);
-      return p.source === "migration" || staging === undefined
-        ? []
-        : memoryRulesFor(rules, staging);
-    },
+    classified: result.successful.map(({ id, tags }) => ({
+      id,
+      tags: { ...tags, compartment: compartmentRef(tags.compartment, deps.customCompartments) },
+    })),
+    withheld: result.withheld,
+    deferredToFirstParty: result.deferredToFirstParty,
   };
 }
+
+/**
+ * Read the classified rows again by id and retain them with their labels,
+ * returning the ids retained. A row deleted since, by another fire's drain,
+ * is not retained again or returned, and neither is one whose custom
+ * compartment was deleted since: it stays pending, and the next drain
+ * classifies it under the compartments left. Each row is retained under its id as the
+ * document id, so a re-run replaces the documents it wrote.
+ */
+export async function retainClassifiedPending(
+  deps: {
+    runInTx: Transactor;
+    store: Pick<AgentStore, "getPendingMemories" | "listCustomCompartments">;
+    memory: Pick<MemoryProvider, "retainBatch">;
+  },
+  args: { userId: string; rows: ReadonlyArray<ClassifiedPending> },
+): Promise<string[]> {
+  const tags = new Map(args.rows.map((r) => [r.id, r.tags]));
+  const { pending, customs } = await deps.runInTx(async (tx) => ({
+    pending: await deps.store.getPendingMemories(tx, args.userId, undefined, {
+      ids: [...tags.keys()],
+    }),
+    customs: await deps.store.listCustomCompartments(tx, args.userId),
+  }));
+  const rows = pending.flatMap((p): ClassifiedRow[] => {
+    const labels = tags.get(p.id);
+    if (labels === undefined) return [];
+    const compartment = compartmentName(labels.compartment, customs);
+    return compartment === null
+      ? []
+      : [
+          {
+            id: p.id,
+            content: p.content,
+            context: p.context,
+            source: p.source,
+            profileClass: p.profileClass,
+            skillName: p.skillName,
+            tags: { ...labels, compartment },
+          },
+        ];
+  });
+  if (rows.length > 0) await deps.memory.retainBatch(args.userId, buildRetainItems(rows));
+  return rows.map((r) => r.id);
+}
+
 /**
  * Map classified rows to `RetainBatchItem`s. `metadata.source` carries the
  * staging origin so live retains, skill writes and migrations stay
@@ -323,17 +401,11 @@ export function buildRetainItems(rows: ReadonlyArray<ClassifiedRow>): RetainBatc
       `network:${r.tags.network}`,
       `compartment:${r.tags.compartment}`,
       `trust:${r.tags.trust}`,
-      // Guard against `undefined` (not just `null`) — Inngest serializes
-      // step output to JSON; an in-flight run started under earlier code
-      // that didn't include `profileClass` on `ClassifiedRow` will
-      // deserialize with `profileClass: undefined` on retry. Bare
-      // `!== null` would slip through and emit `profile_class:undefined`.
-      ...(typeof r.profileClass === "string" ? [`profile_class:${r.profileClass}`] : []),
+      ...(r.profileClass !== null ? [`profile_class:${r.profileClass}`] : []),
     ],
-    // `typeof` for the same replay reason as `profileClass`.
     metadata: {
       source: r.source,
-      ...(typeof r.skillName === "string" && { skill: r.skillName }),
+      ...(r.skillName !== null && { skill: r.skillName }),
     },
     observationScopes: "per_tag" as const,
   }));
@@ -440,7 +512,10 @@ async function classifyOne(
     }
     return { row, withhold };
   } catch (err) {
-    logger.warn({ err, pendingId: p.id }, "pending classification failed — row left in table");
+    logger.warn(
+      { err: loggableError(err), pendingId: p.id },
+      "pending classification failed — row left in table",
+    );
     return null;
   }
 }

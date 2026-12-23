@@ -622,14 +622,14 @@ describe("cogmo model refresh", () => {
 
   it("exits 1 when the request can't be sent", async () => {
     const requestCatalogRefresh = vi.fn(async () => {
-      throw new Error("Inngest unreachable");
+      throw new Error("Temporal unreachable");
     });
     const { io, err } = captureIo();
 
     const code = await run(["refresh"], makeDeps({ requestCatalogRefresh }), io);
 
     expect(code).toBe(1);
-    expect(err.join("\n")).toMatch(/Inngest unreachable/);
+    expect(err.join("\n")).toMatch(/Temporal unreachable/);
   });
 });
 

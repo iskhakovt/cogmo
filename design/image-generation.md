@@ -13,16 +13,17 @@ Agent calls generate_image tool
   → tool calls generateImage() (Vercel AI SDK)
   → AI SDK adapter calls fal.ai (or future provider)
   → normalized result returned (base64 + mediaType)
-  → tool uploads to AttachmentStore (generated/ prefix)
+  → tool uploads to AttachmentStore (generated/ prefix, keyed by turn, call and attempt: turn-workflow.md → Generated objects)
   → tool returns text result to LLM (path + metadata)
   → LLM responds with text
   → delivery path (two routes, per adapter type):
       Streaming adapters (Telegram): stream handle receives tool_result
         event, parses path, downloads from AttachmentStore, sendPhoto
         mid-stream
-      Batch adapters (non-streaming channels): orchestrator extracts
-        image paths from tool results after loop, resolves to Buffers,
-        passes to deliverBatch alongside text
+      Batch adapters (non-streaming channels), and media a stream didn't
+        send: the deliverToSession activity extracts image paths from the
+        turn's tool results, downloads them, and sends them through the
+        adapter's deliver
 ```
 
 Three layers, each independent:
@@ -130,7 +131,7 @@ Hand-rolled, not via the AI SDK. Venice exposes an OpenAI-compat path (`/v1/imag
 | not `true` | `true` | explicitly `false` | Throw `ImageGenerationFailedError` (`kind: "blur_unexpected"`). Non-retryable. |
 | not `true` | not `true` | any | Pass through — clean response. |
 
-`ImageGenerationFailedError` extends `AbortError` so `withRetry` still treats it as fatal; the `failure` field carries the structured `{ kind, reason, provider }` the tool handler surfaces uniformly across all detection paths.
+`ImageGenerationFailedError` extends `AbortError` so `withRetry` still treats it as fatal; the `failure` field carries the structured `{ kind, reason, provider, httpStatus? }` the tool handler surfaces uniformly across all detection paths. The model reads `reason`; the log records the other fields, since `reason` can quote the provider.
 
 **Aspect ratio → sizing fields** `[confirmed]`. Venice sizes each model one of two ways, and its models listing (`GET /models?type=image`) says which in `model_spec.constraints`. A model with a non-empty `aspectRatios` list takes the `aspect_ratio` token (the Qwen Image family rejects `width`/`height` with a 400). A model with no listed ratios is sized in pixels: it takes `width`/`height`, each a multiple of its `widthHeightDivisor` (8 for `chroma` and the `lustify-*` line, 16 for `venice-sd35`) and at most 1280 (the endpoint's `maximum`). Given an `aspectRatio`, the adapter reads the listing and sends whichever the model takes. For a pixel-sized model, `venicePixelSize` keeps the area of Venice's default 1024×1024, reshapes it to the ratio, scales it down until the long side fits 1280, and rounds each side to the nearest multiple of the divisor:
 
@@ -156,7 +157,7 @@ Two layers, for `openai_compatible` and `venice` providers:
 
 ## Tool Definition `[confirmed]`
 
-The catalog is loaded **per turn** from `image_models WHERE user_selectable = true`, joined with their `image_providers`. The `ImageToolsLoader` (`src/agent/image-tools-loader.ts`) re-queries on every `handle-message` invocation and rebuilds the Zod enum + tool description from the current rows — so wizard / CLI CRUD takes effect on the next message, not the next process restart. Provider adapter instances (`buildImageProvider` output) are memoized inside the loader by row id, so we only decrypt + construct each SDK client once per process; only the catalog rows themselves are re-read each turn (two cheap selects on small tables). The same hot-reload posture is on the roadmap for `LlmProviderResolver` and the voice provider — they share the same fix shape.
+The catalog is loaded **live** from `image_models WHERE user_selectable = true`, joined with their `image_providers`. The `ImageToolsLoader` (`src/agent/image-tools-loader.ts`) re-queries when a turn's inputs are frozen, which fixes the tool the model sees for that turn, and again in each `toolCall` activity, for the handler. It rebuilds the Zod enum + tool description from the current rows — so wizard / CLI CRUD takes effect on the next message, not the next process restart, and a model deleted mid-turn is gone for that turn's later calls. Provider adapter instances (`buildImageProvider` output) are cached inside the loader by row id and a fingerprint of the row, so each SDK client is decrypted + constructed once per process until its row changes; only the catalog rows themselves are re-read each time (two cheap selects on small tables). The same hot-reload posture is on the roadmap for `LlmProviderResolver` and the voice provider — they share the same fix shape.
 
 ```typescript
 // src/agent/image-tools.ts
@@ -195,7 +196,6 @@ function createImageTools(deps: {
   return [defineTool({
     name: "generate_image",
     description,
-    durable: true,
     schema: z.object({
       prompt: z.string().min(1),
       model: z.enum(modelNames as [string, ...string[]])
@@ -255,9 +255,9 @@ function createImageTools(deps: {
 
 **Per-model capability narrowing.** The Zod `aspectRatio` enum is the union of `capabilities.aspectRatios` across all user-selectable models. The handler narrows per the picked model and rejects the call with a message the LLM can act on (re-pick a ratio or a different model) — not an exception. `seed` similarly: handler drops it for models whose `capabilities.seed` is false/absent. The LLM sees per-model support inline in the tool description.
 
-**Reference image (image-to-image / kontext).** Models that accept an existing image — fal/flux-kontext, future fal-2/edit variants — declare `capabilities.imageInput = "required" | "optional"`. The tool schema exposes a `referenceImage: string` field; the value is an `AttachmentStore` path: for a user's image, the normalized copy's path its label names ([transport/attachments.md](transport/attachments.md#images-confirmed)), or `generated/<id>.png` from a previous turn the LLM generated. The handler downloads the bytes via `attachments.download(path)` and forwards them through the AI SDK's `prompt: { text, images }` shape — only validated against `kind: "fal"` today (kontext line). For `kind: "oai"` the handler rejects, pointing the LLM at a fal model; a dedicated `openai` provider type would unlock gpt-image-* edit support later (tracked separately in `todo.md`). Three recoverable rejections are surfaced: required-but-missing (LLM re-calls with a path), supplied-but-unsupported (LLM picks a different model or drops the field), supplied-to-non-fal (LLM picks a fal-backed edit model). After the download, `probeImage` checks the header and the image's dimensions without decoding pixels: one of the inbound allowlist's loaders ([transport/attachments.md](transport/attachments.md#security-confirmed)) must recognize the header, and the dimensions it declares must be within the 100-megapixel guard. So a path naming a PDF, a text document or anything else whose header isn't a JPEG, PNG, WebP or GIF one is rejected before the provider sees it. A readable header over corrupt pixel data passes, and the provider refuses it. The check judges content: the handler has no conversation-scoped lookup of an attachment's stored media type, and the encrypted store keeps none in the bucket.
+**Reference image (image-to-image / kontext).** Models that accept an existing image — fal/flux-kontext, future fal-2/edit variants — declare `capabilities.imageInput = "required" | "optional"`. The tool schema exposes a `referenceImage: string` field; the value is an `AttachmentStore` path: for a user's image, the normalized copy's path its label names ([transport/attachments.md](transport/attachments.md#images-confirmed)), or the `generated/…` path in an earlier `generate_image` result. The handler downloads the bytes via `attachments.download(path)` and forwards them through the AI SDK's `prompt: { text, images }` shape — only validated against `kind: "fal"` today (kontext line). For `kind: "oai"` the handler rejects, pointing the LLM at a fal model; a dedicated `openai` provider type would unlock gpt-image-* edit support later (tracked separately in `todo.md`). Three recoverable rejections are surfaced: required-but-missing (LLM re-calls with a path), supplied-but-unsupported (LLM picks a different model or drops the field), supplied-to-non-fal (LLM picks a fal-backed edit model). After the download, `probeImage` checks the header and the image's dimensions without decoding pixels: one of the inbound allowlist's loaders ([transport/attachments.md](transport/attachments.md#security-confirmed)) must recognize the header, and the dimensions it declares must be within the 100-megapixel guard. So a path naming a PDF, a text document or anything else whose header isn't a JPEG, PNG, WebP or GIF one is rejected before the provider sees it. A readable header over corrupt pixel data passes, and the provider refuses it. The check judges content: the handler has no conversation-scoped lookup of an attachment's stored media type, and the encrypted store keeps none in the bucket.
 
-**Storage prefix.** Generated images use the `"generated"` prefix via `attachments.upload(buffer, mediaType, "generated")`. The `AttachmentStore.upload()` signature accepts an optional `prefix` param (default `"inbound"` for backward compatibility).
+**Storage prefix.** A turn's image is written with `attachments.put` under a key from its turn, call and attempt; a call with no turn, with `attachments.upload` and the `"generated"` prefix, under a random key ([turn-workflow.md → Generated objects](turn-workflow.md#generated-objects)). `upload` requires its `prefix`.
 
 ### Failure detection `[confirmed]`
 
@@ -288,53 +288,24 @@ Two surfaces produce it:
 
 3. **Classified SDK errors** on the AI SDK path (fal, openai-compat): a non-retryable `APICallError` becomes an `ImageFailure` value in `generateViaAiSdk`. A body matching `content_policy_violation` / `safety system` (gpt-image-1) → `kind: "moderation_blocked"`; any other → `kind: "provider_error"`.
 
-All three paths converge in the tool handler's `surfaceFailure(failure, row, slug)` helper: it emits one `logger.warn` carrying `{ kind, provider, rowName, providerId, slug, reason }` for operator filtering, and rejects the call with `reason`, which the LLM reads as `Error: <reason>` on an `is_error` tool_result. The LLM sees one shape regardless of which surface detected the failure, and can rephrase, switch model, or report back to the user. No bytes touch the attachment store on failure; no Telegram delivery is attempted.
+All three paths converge in the tool handler's `surfaceFailure(failure, row, slug)` helper: it emits one `logger.warn` carrying `{ kind, provider, rowName, providerId, slug, httpStatus }` for operator filtering, and rejects the call with `reason`, which the LLM reads as `Error: <reason>` on an `is_error` tool_result. The LLM sees one shape regardless of which surface detected the failure, and can rephrase, switch model, or report back to the user. No bytes touch the attachment store on failure; no Telegram delivery is attempted.
 
 **Non-goal: pixel-level analysis.** No runtime image-processing dependency. Decoding bytes to inspect luminance variance or detect a known-stub bitmap is deferred until production traffic shows a real case the cheap signals miss — the heavy decode dep isn't worth carrying for hypothetical coverage.
 
 **Graceful absence.** If `image_models` has zero `user_selectable` rows, the tool is not registered at all — no "configured but unavailable" middle state. Same intent as the prior `FAL_API_KEY`-missing branch, but cleaner now that the tool's presence is data-driven.
 
-## Outbound Image Delivery `[proposed]`
+## Outbound Image Delivery `[confirmed]`
 
-Current delivery is text-only. Images need two delivery paths because the `DeliveryRouter` partitions sessions by adapter type:
+Images have two delivery paths:
 
-- **Streaming adapters (Telegram):** sessions go through `streamHandles`. Images must be delivered via stream events — `deliverBatch` is never called for these sessions.
-- **Batch adapters (non-streaming channels):** sessions go through `batchTargets`. Images delivered after the loop via `deliverBatch(text, images)`.
+- **Mid-stream, on streaming adapters (Telegram):** the stream handle sends an image when its `tool_result` event arrives.
+- **After the reply persists, on any session with a batch `deliver`:** `deliverToSession` sends the images the session's stream didn't, all of them for a non-streaming channel.
 
-Both paths share the same extraction logic — a pure function that parses `generate_image` tool results.
+Both read the image from the `generate_image` tool result (`parseGeneratedImagePayload`); the second collects a turn's images with the helper below.
 
 ### Shared extraction helper
 
-```typescript
-// src/agent/extract-images.ts — pure function, used by both paths
-function extractGeneratedImages(messages: Message[]): OutboundImageRef[] {
-  // Build toolUseId → toolName map first, then filter tool_results by originating tool name.
-  // This avoids false positives from other tools that happen to return {path, mediaType} JSON.
-  const toolNames = new Map<string, string>();
-  for (const msg of messages) {
-    if (typeof msg.content === "string") continue;
-    for (const block of msg.content) {
-      if (block.type === "tool_use") toolNames.set(block.id, block.name);
-    }
-  }
-
-  const images: OutboundImageRef[] = [];
-  for (const msg of messages) {
-    if (typeof msg.content === "string") continue;
-    for (const block of msg.content) {
-      if (block.type !== "tool_result") continue;
-      if (toolNames.get(block.toolUseId) !== "generate_image") continue;
-      try {
-        const parsed = JSON.parse(block.content);
-        if (parsed.path && parsed.mediaType) {
-          images.push({ path: parsed.path, mediaType: parsed.mediaType });
-        }
-      } catch { /* not JSON — skip */ }
-    }
-  }
-  return images;
-}
-```
+`extractGeneratedImages(messages)` (`src/agent/extract-images.ts`) is a pure function. It maps each `toolUseId` to its tool's name, then reads the results of `generate_image` calls through `parseGeneratedImagePayload`, so another tool that returns `{path, mediaType}` JSON is not mistaken for an image. Error results and malformed payloads are skipped.
 
 **Why convention-based extraction over a side-channel:** Alternatives considered — extending `Service` with an output accumulator, extending `ToolHandler` return type to `{ text, images? }`, adding a new `StreamEvent`. All require interface changes across multiple layers. This is a pure function that reads existing data. Scoped to `generate_image` tool specifically (via the toolUseId→name map) — forward-compatible when other tools produce JSON output.
 
@@ -342,106 +313,32 @@ function extractGeneratedImages(messages: Message[]): OutboundImageRef[] {
 
 The streaming adapter receives `tool_result` events during the loop. When the event is from `generate_image`, the stream handle uses the shared `parseGeneratedImagePayload` helper to parse the output JSON, downloads from AttachmentStore, and calls `sendPhoto` mid-stream — before the LLM's final text even arrives.
 
-```typescript
-// TelegramStreamHandle — extended
-async push(event: StreamEvent): Promise<void> {
-  if (event.type === "tool_result" && event.name === "generate_image" && !event.isError) {
-    const payload = parseGeneratedImagePayload(event.output);
-    if (!payload) return;
-    const { path, mediaType } = payload;
+`TelegramStreamHandle` (`src/transport/adapters/telegram/stream-handle.ts`) sends each path once per run and chat. The adapter keeps the sent paths in memory for each stream key (the turn's `execution_key`) and chat, and a handle that replaces a failed one shares them. A path is added only after its `sendPhoto` succeeds, so a failed send is logged and tried again when a retried activity pushes the result again; the text stream carries on either way. Once a photo is sent, its tool banner leaves the message.
 
-    // Dedup on Inngest retry — same runId + path = already sent.
-    // Only marked sent AFTER successful sendPhoto so a transient failure
-    // leaves the next retry free to deliver.
-    const dedupKey = `${this.#runId}:${path}`;
-    if (this.#sentImages.has(dedupKey)) return;
-
-    try {
-      const bytes = await this.#attachments.download(path);
-      await this.#bot.api.sendPhoto(
-        this.#chatId,
-        new InputFile(bytes, `image.${ext(mediaType)}`),
-      );
-      this.#sentImages.add(dedupKey);
-      // Strip the "🔍 generate_image..." placeholder the tool_start event
-      // added — otherwise it lingers in the final text edit alongside the
-      // delivered image.
-      this.#accumulated = this.#accumulated.replace(/\n?🔍 generate_image\.\.\.\n?/g, "");
-    } catch (err) {
-      // Per-image failure shouldn't crash the stream; next retry re-tries.
-      logger.error({ err, path, runId: this.#runId }, "failed to send generated image");
-    }
-    return;
-  }
-  // ... existing text_delta / tool_start handling
-}
-```
-
-Requires injecting `AttachmentStore` into the Telegram adapter setup. Retry dedup uses the existing `runId` pattern from streaming.md — the in-memory `#sentImages` set survives across Inngest retries in connect mode.
+The set survives a retried activity in the same process, not a restart. **Residual:** a photo sent before a restart can be sent again with the reply ([turn-workflow.md → Per-process state a restart loses](turn-workflow.md#per-process-state-a-restart-loses)).
 
 ### Batch delivery (non-streaming channels)
 
-For Direct and future batch adapters: `deliverBatch` gains an `images` param, `RenderedMessage` gains `images`.
+The batch contract is `Adapter.deliver(platformAddress, content, context)` (`src/transport/types.ts`), whose `RenderedMessage` carries the images:
 
 ```typescript
 interface OutboundImage {
   data: Buffer;
   mediaType: string;
-}
-
-interface DeliveryHandle {
-  push(event: StreamEvent): Promise<void>;
-  finish(): Promise<void>;
-  abort(error: string): Promise<void>;
-  deliverBatch(content: string, images?: readonly OutboundImage[]): Promise<void>;
+  path: string;
 }
 
 interface RenderedMessage {
   text: string;
   parseMode?: "HTML" | "MarkdownV2";
   images?: readonly OutboundImage[];
+  documents?: readonly OutboundDocument[];
 }
 ```
 
-Orchestrator, after the agent loop — wrapped in a durable `step.run` so it's exactly-once on Inngest retry and observable in the Inngest UI. `DeliveryHandle.hasBatchTargets()` gates the whole block so streaming-only setups (e.g., Telegram-only) skip the S3 downloads entirely.
+After the reply persists, each session the stream didn't cover, or whose adapter has a batch `deliver` and whose stream handle didn't report every generated medium sent, has an `owed` `text` row in `reply_deliveries`, and `deliverToSession` (`src/agent/handle-message/deliver-to-session.ts`) downloads the turn's generated images and documents and sends them with the reply through the session's batch `deliver` ([turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery)). Downloads go through `Promise.allSettled`, so one slow or failed S3 download is logged and skipped and the rest are sent. A session's stream sends its media mid-stream, so each session is sent only the media its stream handle doesn't report sent, and a session the stream covered is sent those without the text. The bytes flow through the activity in memory; it returns only its outcome. See [turn-workflow.md → Streaming and delivery](turn-workflow.md#streaming-and-delivery) → Residuals.
 
-```typescript
-if (delivery.hasBatchTargets()) {
-  await step.run("batch-delivery", async () => {
-    const imageRefs = extractGeneratedImages(result.newMessages);
-
-    // Per-image resilience: one S3 miss shouldn't block the rest. Matches
-    // the stream handle's swallow-and-log pattern.
-    const settled = await Promise.allSettled(
-      imageRefs.map(async (ref) => ({
-        data: await attachments.download(ref.path),
-        mediaType: ref.mediaType,
-      })),
-    );
-    const fulfilled = settled
-      .filter((r) => r.status === "fulfilled")
-      .map((r) => r.value);
-
-    await delivery.deliverBatch(
-      result.text,
-      fulfilled.length > 0 ? fulfilled : undefined,
-    );
-    // Return value is small — image bytes flow through the step body in
-    // memory but never into Inngest state.
-    return { delivered: fulfilled.length, failed: settled.length - fulfilled.length };
-  });
-}
-```
-
-**Why step-wrap this one.** Batch delivery runs *after* the streaming section completes and *after* the assistant message is persisted — a single self-contained side effect with a small JSON result, exactly what a step wants (see [crash-recovery.md](crash-recovery.md)). Wrapping it in `step.run` gives us:
-
-- **Exactly-once semantics** on Inngest retry — no double `sendMessage` / `sendPhoto` to batch adapters
-- **Observability** per delivery (timing, success/fail counts surface in the Inngest UI)
-- **Small state payload** — the step returns `{ delivered, failed }`, image bytes flow through the body in memory only
-
-Combined with `Promise.allSettled`, one slow/failed S3 download doesn't block the rest of the batch.
-
-**Direct adapter** extends the `directOutbound` event payload with optional `images: Array<{ data: string /* base64 */; mediaType: string }>` — events must serialize, so bytes are base64-encoded. Console clients opt into rendering.
+**Direct adapter** writes the reply to its client's feed, naming each image by its `generated/` key; a poll inlines the bytes as base64 `images: { data, mediaType }[]` ([transport/direct-ingress.md → Replies](transport/direct-ingress.md#replies)). Console clients opt into rendering.
 
 **Web UI (future):** Inline `<img>` tag with base64 data URI or served from AttachmentStore via signed URL.
 
@@ -449,7 +346,7 @@ Combined with `Promise.allSettled`, one slow/failed S3 download doesn't block th
 
 | What | Where | Notes |
 |-|-|-|
-| Provider credentials | `secrets` table | Encrypted (AES-256-GCM). One row per provider — `fal_api_key`, `venice_api_key`, etc. |
+| Provider credentials | `secrets` table | Encrypted (AES-256-GCM). One row per provider: `image_provider:<name>`, and `fal_api_key` for the built-in fal provider ([infrastructure.md](infrastructure.md#encrypted-db-storage) → Secret names). |
 | Provider routing | `image_providers` table | `(name, type, base_url, secret_id, attrs)`. `type` is `pgEnum image_provider_type`. CHECK constraint pins the `base_url` invariant: `openai_compatible ↔ NOT NULL`, `venice ↔ NOT NULL`, `fal ↔ NULL`. `attrs.imageGenerationDefaults` carries provider-level call defaults (`safe_mode`, `cfg_scale`, etc. — see ImageGenerationDefaultsSchema). |
 | Model catalog | `image_models` table | `(name, model_string, description, capabilities, user_selectable, provider_id)`. `name` is the LLM-facing key (`UNIQUE`), `model_string` is the API-facing identifier, `description` is read by the LLM at every turn, `capabilities` validated by `ImageModelCapabilitiesSchema` at the store boundary. |
 | fal defaults | `ensureFalImageDefaults` (`src/setup/seed.ts`) | Idempotent (`ON CONFLICT (name) DO NOTHING`). Wizard calls it after `fal_api_key` is provided; manually re-runnable. User edits to existing rows are preserved on re-run. |
@@ -503,7 +400,7 @@ Three tiers, same pattern as the rest of the codebase.
 
 llmock (`@copilotkit/aimock`) is LLM-API-specific (Anthropic Messages, OpenAI chat/embeddings) — it doesn't support fal.ai's endpoints or CDN downloads. We add a mock that intercepts fal HTTP traffic specifically, **without patching global `fetch`**.
 
-**Design:** `createFalFetch({ mode, fixturePath })` returns a function with fetch signature. Pass it to `createFal({ fetch })` via `BootstrapOptions.falFetchOverride` in tests. The wrapper handles fal endpoints; everything else delegates to `globalThis.fetch`, so the Anthropic SDK (through llmock), Hindsight, RustFS, Inngest — all untouched.
+**Design:** `createFalFetch({ mode, fixturePath })` returns a function with fetch signature. Pass it to `createFal({ fetch })` via `BootstrapOptions.falFetchOverride` in tests. The wrapper handles fal endpoints; everything else delegates to `globalThis.fetch`, so the Anthropic SDK (through llmock), Hindsight and RustFS — all untouched.
 
 **Why not MSW:** MSW patches `globalThis.fetch` process-wide. When we tried it, `onUnhandledRequest: "bypass"` was not transparent for the Anthropic SDK's streaming requests going through llmock — auth headers came back mangled even with a valid key. A library-scoped `fetch` option eliminates this class of interaction. Prefer per-library fetch injection over global patching when the library supports it; MSW is the fallback when it doesn't.
 
@@ -525,7 +422,7 @@ test/fixtures/recorded/suites/pipeline/
 
 ### Multi-turn tool flows via llmock's `sequenceIndex`
 
-llmock's Anthropic→ChatCompletion conversion turns tool_result user messages into role=`tool`, so the **original user question remains the "last user message"** on every iteration. Without intervention this causes the tool fixture to match forever until the 20-iteration cap — producing 20 generate_image calls, 20 S3 uploads, and a 3 MB `directOutbound` event that exceeds Inngest's size limit.
+llmock's Anthropic→ChatCompletion conversion turns tool_result user messages into role=`tool`, so the **original user question remains the "last user message"** on every iteration. Without intervention this causes the tool fixture to match forever until the 20-iteration cap — producing 20 generate_image calls and 20 S3 uploads.
 
 **Fix:** hand-written fixture with `match.sequenceIndex` — fixtures with the same `userMessage` match in order of invocation:
 
@@ -574,12 +471,12 @@ The `ai` package also exports `generateText`/`streamText` which we don't use for
 | First provider | fal.ai via `@ai-sdk/fal` | 1000+ models, $0.02-$0.04/image, good SDK, queue system. Best breadth for open-source models. |
 | Tool injection | Closure (`createImageTools(model, store)`) | Same as `createWebTools`. Not per-user scoped — no need for `Service` namespace. |
 | Image extraction | Convention-based (parse tool results) | Pure function, no interface changes. Replace when a second tool produces non-text output. |
-| Delivery — streaming channels | Mid-stream via `tool_result` event | Telegram is a streaming adapter — `DeliveryRouter` partitions its sessions into `streamHandles`, `deliverBatch` is never called. Mid-stream delivery via existing `tool_result` event (parsed by adapter) is the only path that reaches Telegram users. Dedup on `runId + path`. |
-| Delivery — batch channels | `deliverBatch(text, images)` wrapped in `step.run("batch-delivery")` | Non-streaming adapters (Direct, future) get images via extended `deliverBatch`. Step-wrap gives exactly-once semantics on Inngest retry + observability; small return value (`{ delivered, failed }`) keeps state lean. `hasBatchTargets()` gate skips S3 downloads entirely for streaming-only setups. `Promise.allSettled` for per-image resilience. |
+| Delivery — streaming channels | Mid-stream via `tool_result` event | The image arrives before the final text, through the existing `tool_result` event (parsed by adapter). Dedup on stream key, chat and path; what the stream didn't send goes out with the session's owed row. |
+| Delivery — batch channels | The session's `owed` `text` row, sent by a `deliverToSession` activity through the batch `deliver` | Non-streaming adapters (Direct, future) get images with the reply. An activity per session and part (5 attempts) retries one session's send alone, at least once; a stream session gets only the media its stream didn't send. `Promise.allSettled` for per-image resilience. |
 | No new `StreamEvent` type | Reuse existing `tool_result` event | Adapter recognizes `name === "generate_image"`, parses output JSON. Zero changes to agent loop or tool handler signatures. |
 | Catalog storage | `image_providers` + `image_models` tables, `pgEnum` for `type` | User-defined models without redeploy. Mirrors `llm_providers` precedent. Wizard manages the rows. Adding a new provider type is always a code change *and* a migration anyway, so enum vs text costs the same and the enum gives exhaustive `switch` checking. |
 | OpenAI-compat second provider type | `@ai-sdk/openai-compatible` with per-provider `baseURL` | Venice's image endpoint is OpenAI-shaped; the AI SDK adapter covers it without bespoke code. Custom `ImageModelV2` is the fallback for non-OAI-shaped endpoints. |
 | Per-model capabilities | `capabilities JSONB` validated by `ImageModelCapabilitiesSchema` | Aspect ratio support varies across providers/models; future knobs (seed, image input, negative prompt, max prompt length) land without migrations. Tool description lists per-model ratios; handler narrows the LLM's pick per model and rejects with errors the LLM can recover from. Zod-validated at the store boundary on read and write. |
 | Tool surface | prompt, model (enum), aspectRatio, seed | LLM picks model per-call from the configured user-selectable catalog. Inference hyperparameters omitted — prompt is the lever. |
-| Storage prefix | `generated/` for tool output | AttachmentStore `upload()` gains optional `prefix` param (default `"inbound"`). Backward compatible. |
+| Storage prefix | `generated/` for tool output | A turn's object is keyed by turn, call and attempt through `AttachmentStore.put`; any other gets a random key through `upload`, whose `prefix` is required. |
 | Test mock | Scoped `fetch` interceptor (`createFalFetch`) passed via `createFal({ fetch })` | llmock is LLM-API-specific and can't cover fal. MSW was tried first but `onUnhandledRequest: "bypass"` mangled Anthropic streaming auth headers through llmock. Per-library fetch injection via the SDK's own `fetch` option avoids that class of interaction and touches nothing outside fal. Record/replay fixtures follow llmock's spirit. |

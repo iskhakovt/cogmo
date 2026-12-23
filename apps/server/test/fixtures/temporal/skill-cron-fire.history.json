@@ -1,0 +1,379 @@
+{
+  "events": [
+    {
+      "eventId": "1",
+      "eventTime": "2026-12-22T06:19:09.997022365Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1049942",
+      "workflowExecutionStartedEventAttributes": {
+        "workflowType": {
+          "name": "skillCronFireWorkflow"
+        },
+        "parentWorkflowNamespace": "slot-1",
+        "parentWorkflowNamespaceId": "01a29c66-f346-7e31-a339-a25390a83eca",
+        "parentWorkflowExecution": {
+          "workflowId": "lane:skill-cron-fire:skill-fast-retry-78457cef-baa0-4185-bdb5-49d090fa8490",
+          "runId": "f7e8f9a8-124c-47b3-9348-b5564ded6c58"
+        },
+        "parentInitiatedEventId": "6",
+        "taskQueue": {
+          "name": "cogmo-test-a4dacf31-f8ba-4faa-9a87-3274b7c32bbc",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJuYW1lIjoic2tpbGxzL2Nyb24uZmlyZSIsImRhdGEiOnsic2tpbGxJZCI6InNraWxsLWZhc3QtcmV0cnktNzg0NTdjZWYtYmFhMC00MTg1LWJkYjUtNDlkMDkwZmE4NDkwIiwiZ2l0U2hhIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsInNjaGVkdWxlZEZvciI6IjIwMjYtMDYtMDFUMDk6MDA6MDAuMDAwWiJ9LCJpZCI6InNraWxsLWZhc3QtcmV0cnktNzg0NTdjZWYtYmFhMC00MTg1LWJkYjUtNDlkMDkwZmE4NDkwOjIwMjYtMDYtMDFUMDk6MDA6MDAuMDAwWiJ9"
+            }
+          ]
+        },
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "originalExecutionRunId": "01a29c67-5f2d-7054-8103-8fad01686f1c",
+        "firstExecutionRunId": "01a29c67-5f2d-7054-8103-8fad01686f1c",
+        "attempt": 1,
+        "firstWorkflowTaskBackoff": "0s",
+        "header": {},
+        "workflowId": "skill-cron-fire:skill-fast-retry-78457cef-baa0-4185-bdb5-49d090fa8490:2026-06-01T09:00:00.000Z",
+        "rootWorkflowExecution": {
+          "workflowId": "lane:skill-cron-fire:skill-fast-retry-78457cef-baa0-4185-bdb5-49d090fa8490",
+          "runId": "f7e8f9a8-124c-47b3-9348-b5564ded6c58"
+        }
+      }
+    },
+    {
+      "eventId": "2",
+      "eventTime": "2026-12-22T06:19:09.999574908Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1049952",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "cogmo-test-a4dacf31-f8ba-4faa-9a87-3274b7c32bbc",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "3",
+      "eventTime": "2026-12-22T06:19:10.004904048Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1049960",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "2",
+        "identity": "recorder",
+        "requestId": "859a97c3-c885-4e21-915d-858a3630b36a",
+        "historySizeBytes": "977",
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        }
+      }
+    },
+    {
+      "eventId": "4",
+      "eventTime": "2026-12-22T06:19:10.016395563Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1049974",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "2",
+        "startedEventId": "3",
+        "identity": "recorder",
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        },
+        "sdkMetadata": {
+          "coreUsedFlags": [
+            4,
+            1,
+            3,
+            2
+          ],
+          "sdkName": "temporal-typescript",
+          "sdkVersion": "1.27.0"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "5",
+      "eventTime": "2026-12-22T06:19:10.016427202Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "taskId": "1049975",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "1",
+        "activityType": {
+          "name": "dispatchSkillCronFire"
+        },
+        "taskQueue": {
+          "name": "cogmo-test-a4dacf31-f8ba-4faa-9a87-3274b7c32bbc",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "header": {},
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJza2lsbElkIjoic2tpbGwtZmFzdC1yZXRyeS03ODQ1N2NlZi1iYWEwLTQxODUtYmRiNS00OWQwOTBmYTg0OTAiLCJzY2hlZHVsZWRGb3IiOiIyMDI2LTA2LTAxVDA5OjAwOjAwLjAwMFoifQ=="
+            }
+          ]
+        },
+        "scheduleToCloseTimeout": "0s",
+        "scheduleToStartTimeout": "0s",
+        "startToCloseTimeout": "2100s",
+        "heartbeatTimeout": "60s",
+        "workflowTaskCompletedEventId": "4",
+        "retryPolicy": {
+          "initialInterval": "0.100s",
+          "backoffCoefficient": 2,
+          "maximumInterval": "10s",
+          "maximumAttempts": 3
+        },
+        "useWorkflowBuildId": true
+      }
+    },
+    {
+      "eventId": "6",
+      "eventTime": "2026-12-22T06:19:12.025030959Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "taskId": "1050009",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "5",
+        "identity": "recorder",
+        "requestId": "6d4c2043-566c-44de-b56c-b8a0e4213b58",
+        "attempt": 3,
+        "lastFailure": {
+          "message": "activity failed; the worker logged its error",
+          "source": "TypeScriptSDK",
+          "applicationFailureInfo": {
+            "type": "Error"
+          }
+        },
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        }
+      }
+    },
+    {
+      "eventId": "7",
+      "eventTime": "2026-12-22T06:19:12.029533533Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_FAILED",
+      "taskId": "1050010",
+      "activityTaskFailedEventAttributes": {
+        "failure": {
+          "message": "activity failed; the worker logged its error",
+          "source": "TypeScriptSDK",
+          "applicationFailureInfo": {
+            "type": "Error"
+          }
+        },
+        "scheduledEventId": "5",
+        "startedEventId": "6",
+        "identity": "recorder",
+        "retryState": "RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED"
+      }
+    },
+    {
+      "eventId": "8",
+      "eventTime": "2026-12-22T06:19:12.029547343Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1050011",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "recorder-511eb141fbf54aef9d1a81601a0c3116",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "cogmo-test-a4dacf31-f8ba-4faa-9a87-3274b7c32bbc"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "9",
+      "eventTime": "2026-12-22T06:19:12.030686139Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1050015",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "8",
+        "identity": "recorder",
+        "requestId": "de99a92e-d0a6-4af8-9c26-e90e35402d15",
+        "historySizeBytes": "2140",
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        }
+      }
+    },
+    {
+      "eventId": "10",
+      "eventTime": "2026-12-22T06:19:12.035526023Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1050020",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "8",
+        "startedEventId": "9",
+        "identity": "recorder",
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "11",
+      "eventTime": "2026-12-22T06:19:12.035573812Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "taskId": "1050021",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "2",
+        "activityType": {
+          "name": "fenceSkillCronFire"
+        },
+        "taskQueue": {
+          "name": "cogmo-test-a4dacf31-f8ba-4faa-9a87-3274b7c32bbc",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "header": {},
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJza2lsbElkIjoic2tpbGwtZmFzdC1yZXRyeS03ODQ1N2NlZi1iYWEwLTQxODUtYmRiNS00OWQwOTBmYTg0OTAiLCJzY2hlZHVsZWRGb3IiOiIyMDI2LTA2LTAxVDA5OjAwOjAwLjAwMFoiLCJyZWFzb24iOiJoYW5kbGVyX2ZhaWxlZCJ9"
+            }
+          ]
+        },
+        "scheduleToCloseTimeout": "0s",
+        "scheduleToStartTimeout": "0s",
+        "startToCloseTimeout": "1200s",
+        "heartbeatTimeout": "60s",
+        "workflowTaskCompletedEventId": "10",
+        "retryPolicy": {
+          "initialInterval": "0.100s",
+          "backoffCoefficient": 2,
+          "maximumInterval": "10s",
+          "maximumAttempts": 5
+        },
+        "useWorkflowBuildId": true
+      }
+    },
+    {
+      "eventId": "12",
+      "eventTime": "2026-12-22T06:19:12.035599001Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "taskId": "1050025",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "11",
+        "identity": "recorder",
+        "requestId": "864257bf-55ab-4ee7-8fd8-da01184e750f",
+        "attempt": 1,
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        }
+      }
+    },
+    {
+      "eventId": "13",
+      "eventTime": "2026-12-22T06:19:12.038069117Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "taskId": "1050026",
+      "activityTaskCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJraW5kIjoiZmVuY2VkIn0="
+            }
+          ]
+        },
+        "scheduledEventId": "11",
+        "startedEventId": "12",
+        "identity": "recorder"
+      }
+    },
+    {
+      "eventId": "14",
+      "eventTime": "2026-12-22T06:19:12.038079117Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1050027",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "recorder-511eb141fbf54aef9d1a81601a0c3116",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "cogmo-test-a4dacf31-f8ba-4faa-9a87-3274b7c32bbc"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "15",
+      "eventTime": "2026-12-22T06:19:12.038997589Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1050031",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "14",
+        "identity": "recorder",
+        "requestId": "397d6048-9cf2-4f3f-bb1d-3e673f2ceedb",
+        "historySizeBytes": "3192",
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        }
+      }
+    },
+    {
+      "eventId": "16",
+      "eventTime": "2026-12-22T06:19:12.041532653Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1050035",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "14",
+        "startedEventId": "15",
+        "identity": "recorder",
+        "workerVersion": {
+          "buildId": "@temporalio/worker@1.27.0+16fa315fcc44d63870a48583662ea0ea42e61f85af0f5c92c40a345b126eb186"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "17",
+      "eventTime": "2026-12-22T06:19:12.041561732Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_FAILED",
+      "taskId": "1050036",
+      "workflowExecutionFailedEventAttributes": {
+        "failure": {
+          "message": "Activity task failed",
+          "cause": {
+            "message": "activity failed; the worker logged its error",
+            "source": "TypeScriptSDK",
+            "applicationFailureInfo": {
+              "type": "Error"
+            }
+          },
+          "activityFailureInfo": {
+            "scheduledEventId": "5",
+            "startedEventId": "6",
+            "identity": "recorder",
+            "activityType": {
+              "name": "dispatchSkillCronFire"
+            },
+            "activityId": "1",
+            "retryState": "RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED"
+          }
+        },
+        "retryState": "RETRY_STATE_RETRY_POLICY_NOT_SET",
+        "workflowTaskCompletedEventId": "16"
+      }
+    }
+  ]
+}

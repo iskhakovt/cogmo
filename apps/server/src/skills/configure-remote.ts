@@ -266,9 +266,8 @@ export async function configureSkillsRemote(
 
   await match(transferred.value)
     .with("replaced", async () => {
-      // The remote lacks the layout and toolchain commits the adopt just
-      // made, and a git-remote task branches from the remote's main.
-      // Best-effort, like a deploy's push.
+      // The remote, a task's PR base, lacks the layout and toolchain
+      // commits the adopt just made. Best-effort, like a deploy's push.
       const pushed = await runPush({ cwd: deps.skillsRepoPath, url: remoteUrl, pat });
       if (pushed.isErr()) {
         log.warn(

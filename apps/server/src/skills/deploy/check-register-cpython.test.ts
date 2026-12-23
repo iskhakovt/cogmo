@@ -22,6 +22,7 @@ const LOCKFILE = { hash: "c".repeat(64), contents: "idna==3.10 --hash=sha256:00\
 const TESTS = "from skill import run\n\n\ndef test_run():\n    assert run\n";
 const SKILL = {
   name: "echo",
+  gitSha: "sha-1",
   manifest: MANIFEST,
   body: "import idna\n",
   testBody: TESTS,
@@ -72,7 +73,7 @@ describe("checkRegisterCpython", () => {
       testRunner: false,
     });
     expect(warn).toHaveBeenCalledWith(
-      { skillName: "echo" },
+      { gitSha: "sha-1" },
       "no sandbox backend is configured: register skips the lockfile compile and the CPython checks",
     );
   });
@@ -172,7 +173,7 @@ describe("checkRegisterCpython", () => {
       detail: "the check runner timed out after 120000ms",
     });
     expect(error).toHaveBeenCalledWith(
-      { skillName: "echo", detail: "the check runner timed out after 120000ms" },
+      { gitSha: "sha-1" },
       "the CPython checks could not run; the register pauses",
     );
   });
@@ -197,7 +198,7 @@ describe("checkRegisterCpython", () => {
       expect(warn).toHaveBeenCalledTimes(warns ? 1 : 0);
       if (warns) {
         expect(warn).toHaveBeenCalledWith(
-          { skillName: "echo", toolchainVersion, releaseVersion: "2.17.0" },
+          { gitSha: "sha-1", toolchainVersion, releaseVersion: "2.17.0" },
           "the skills image's toolchain belongs to another release than the server's",
         );
       }

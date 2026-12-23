@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, lt, lte, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -14,6 +14,10 @@ import { aliases, conversations, messages } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
+import { type DirectClientStore, DrizzleDirectClientStore } from "./direct-clients.js";
+import { type DirectReplyStore, DrizzleDirectReplyStore } from "./direct-replies.js";
+import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
+import { DrizzleReplyDeliveryStore, type ReplyDeliveryStore } from "./reply-deliveries.js";
 import {
   ACTIVE_SESSION,
   type AttachmentOriginalState,
@@ -28,10 +32,14 @@ import {
   channels,
   chatDefaultProfiles,
   FIXED_IDENTITY_CHANNEL,
-  type InboundMessageSource,
   inboundMessages,
   userIdentities,
 } from "./schema.js";
+
+export * from "./direct-clients.js";
+export * from "./direct-replies.js";
+export * from "./direct-status.js";
+export * from "./reply-deliveries.js";
 
 export interface Session {
   id: string;
@@ -146,7 +154,21 @@ export interface BoundaryPendingRow {
   createdAt: Date;
 }
 
-export interface TransportStore {
+/** A `user` inbound a Direct client sent under its key, as a replay compares it. */
+export interface KeyedInbound {
+  id: string;
+  conversationId: string;
+  content: InboundContent;
+  platformTs: Date;
+  /** The `platform_address` of the session it arrived on. */
+  platformAddress: string;
+}
+
+export interface TransportStore
+  extends DirectClientStore,
+    DirectReplyStore,
+    DirectStatusStore,
+    ReplyDeliveryStore {
   /** List all channels. */
   getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>>;
 
@@ -171,8 +193,8 @@ export interface TransportStore {
 
   /**
    * Keyed insert of a single-owner (`fixed`) channel of `type` on
-   * `uq_channels_fixed_type` (`.agents/rules/inngest.md`): a repeated `type`
-   * returns the stored channel's id as `recovered`.
+   * `uq_channels_fixed_type` (`.agents/rules/store-pattern.md` → Keyed inserts):
+   * a repeated `type` returns the stored channel's id as `recovered`.
    */
   insertOrRecoverFixedChannel(
     tx: Transaction,
@@ -216,9 +238,9 @@ export interface TransportStore {
    * close every active row on `(channelId, platformAddress)` — at most one,
    * by `uq_sessions_active_address` — and insert the new active one, in the
    * caller's transaction. The insert is keyed on that index
-   * (`.agents/rules/inngest.md`), so a row another transaction opened after
-   * this one's snapshot raises `40001` rather than `23505`, and the
-   * transactor's retry closes it.
+   * (`.agents/rules/store-pattern.md` → Keyed inserts), so a row another
+   * transaction opened after this one's snapshot raises `40001` rather than
+   * `23505`, and the transactor's retry closes it.
    */
   swapSession(
     tx: Transaction,
@@ -250,12 +272,42 @@ export interface TransportStore {
     idempotencyKey: string,
   ): Promise<{ id: string; conversationId: string } | undefined>;
 
-  /** Load unbatched inbound messages after a cursor (null = all). */
-  getUnbatchedInbound(
+  /** The conversation's newest committed inbound a chat turn batches (not `pipeline`), or null with none. */
+  getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null>;
+
+  /** The `user` inbound holding `idempotencyKey`, with its session's address, or `undefined`. */
+  findKeyedUserInbound(tx: Transaction, idempotencyKey: string): Promise<KeyedInbound | undefined>;
+
+  /**
+   * Insert a `user` inbound under `idempotencyKey` with `ON CONFLICT DO
+   * UPDATE` and a no-op SET: `inserted` is false when the key's row already
+   * existed, which is returned instead. Under REPEATABLE READ a conflict with
+   * a row committed after the snapshot raises `40001`.
+   */
+  insertKeyedUserInbound(
     tx: Transaction,
-    conversationId: string,
-    afterId: string | null,
-  ): Promise<ReadonlyArray<{ id: string; content: InboundContent; source: InboundMessageSource }>>;
+    params: {
+      channelSessionId: string;
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }>;
+
+  /**
+   * {@link insertKeyedUserInbound} for a pipeline stage's prompt: `exempt`,
+   * since no chat turn batches it.
+   */
+  insertKeyedPipelineInbound(
+    tx: Transaction,
+    params: {
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }>;
 
   /** Get a session by ID. */
   getSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
@@ -277,14 +329,10 @@ export interface TransportStore {
    */
   getVoiceMaxReplyChars(tx: Transaction, conversationId: string): Promise<number | null>;
 
-  /** Find sessions that contributed inbound messages in the given range (source routing). */
+  /** The active sessions that sent these inbound rows (source routing). */
   getSourceSessions(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      prevCursor: string | null;
-      maxInboundId: string;
-    },
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
   ): Promise<ReadonlyArray<Session>>;
 
   /** Find active sessions with receive='all' for a conversation. */
@@ -442,11 +490,13 @@ export interface TransportStore {
    * cron passes `cutoff = now() - grace` so it only sees rows the
    * in-flight waiter has had time to handle. Returned rows carry
    * `channelId` because `resolveBoundary` needs to know which channel's
-   * deps closure to use (the janitor runs across all channels).
+   * deps closure to use (the janitor runs across all channels). At most
+   * `limit` rows, oldest `expires_at` first.
    */
   listExpiredBoundaryPending(
     tx: Transaction,
     cutoff: Date,
+    limit: number,
   ): Promise<ReadonlyArray<{ id: string; channelId: string; platformAddress: string }>>;
 
   /**
@@ -559,6 +609,52 @@ function finishedOriginal(row: {
 }
 
 export class DrizzleTransportStore implements TransportStore {
+  readonly #directClients = new DrizzleDirectClientStore();
+
+  readonly insertDirectClient = this.#directClients.insertDirectClient.bind(this.#directClients);
+  readonly rotateDirectClientToken = this.#directClients.rotateDirectClientToken.bind(
+    this.#directClients,
+  );
+  readonly revokeDirectClient = this.#directClients.revokeDirectClient.bind(this.#directClients);
+  readonly listDirectClients = this.#directClients.listDirectClients.bind(this.#directClients);
+  readonly lockActiveDirectClient = this.#directClients.lockActiveDirectClient.bind(
+    this.#directClients,
+  );
+  readonly findActiveDirectClient = this.#directClients.findActiveDirectClient.bind(
+    this.#directClients,
+  );
+
+  readonly #directReplies = new DrizzleDirectReplyStore();
+
+  readonly appendDirectReply = this.#directReplies.appendDirectReply.bind(this.#directReplies);
+  readonly probeDirectReply = this.#directReplies.probeDirectReply.bind(this.#directReplies);
+  readonly listDirectReplies = this.#directReplies.listDirectReplies.bind(this.#directReplies);
+  readonly listExpiredDirectReplies = this.#directReplies.listExpiredDirectReplies.bind(
+    this.#directReplies,
+  );
+  readonly deleteDirectReply = this.#directReplies.deleteDirectReply.bind(this.#directReplies);
+
+  readonly #directStatus = new DrizzleDirectStatusStore();
+
+  readonly findClientInbound = this.#directStatus.findClientInbound.bind(this.#directStatus);
+  readonly findNewestTurnHolding = this.#directStatus.findNewestTurnHolding.bind(
+    this.#directStatus,
+  );
+  readonly findTurnReply = this.#directStatus.findTurnReply.bind(this.#directStatus);
+
+  readonly #replyDeliveries = new DrizzleReplyDeliveryStore();
+
+  readonly insertReplyDeliveries = this.#replyDeliveries.insertReplyDeliveries.bind(
+    this.#replyDeliveries,
+  );
+  readonly listOwedReplyDeliveries = this.#replyDeliveries.listOwedReplyDeliveries.bind(
+    this.#replyDeliveries,
+  );
+  readonly getReplyDelivery = this.#replyDeliveries.getReplyDelivery.bind(this.#replyDeliveries);
+  readonly settleReplyDelivery = this.#replyDeliveries.settleReplyDelivery.bind(
+    this.#replyDeliveries,
+  );
+
   async getAllChannels(tx: Transaction): Promise<ReadonlyArray<ChannelRow>> {
     // Cast for `credentials`: see `ChannelRow`.
     return tx
@@ -615,7 +711,7 @@ export class DrizzleTransportStore implements TransportStore {
     tx: Transaction,
     type: string,
   ): Promise<{ kind: "new" | "recovered"; id: string }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(channels)
       .values({ type, credentials: {}, identityMode: "fixed" })
@@ -655,7 +751,10 @@ export class DrizzleTransportStore implements TransportStore {
     return rows[0];
   }
 
-  /** Keyed insert of the address's active row: see `.agents/rules/inngest.md`. */
+  /**
+   * Keyed insert of the address's active row: see
+   * `.agents/rules/store-pattern.md` → Keyed inserts.
+   */
   async #insertActiveSession(
     tx: Transaction,
     params: {
@@ -771,6 +870,8 @@ export class DrizzleTransportStore implements TransportStore {
   }
 
   async persistInbound(tx: Transaction, params: PersistInboundParams): Promise<{ id: string }> {
+    // A chat inbound waits for a turn; a pipeline stage's prompt is no turn's
+    // (chk_inbound_batch_exempt).
     const row =
       params.source === "user"
         ? {
@@ -779,6 +880,7 @@ export class DrizzleTransportStore implements TransportStore {
             conversationId: params.conversationId,
             content: params.content,
             platformTs: params.platformTs,
+            batchStatus: "pending" as const,
           }
         : {
             source: params.source,
@@ -786,6 +888,7 @@ export class DrizzleTransportStore implements TransportStore {
             conversationId: params.conversationId,
             content: params.content,
             platformTs: params.platformTs,
+            batchStatus: params.source === "pipeline" ? ("exempt" as const) : ("pending" as const),
           };
     return single(
       await tx.insert(inboundMessages).values(row).returning({ id: inboundMessages.id }),
@@ -804,29 +907,81 @@ export class DrizzleTransportStore implements TransportStore {
     return rows[0];
   }
 
-  async getUnbatchedInbound(
+  async findKeyedUserInbound(
     tx: Transaction,
-    conversationId: string,
-    afterId: string | null,
-  ): Promise<ReadonlyArray<{ id: string; content: InboundContent; source: InboundMessageSource }>> {
-    // Pipeline-stage prompts are consumed by the stage runner, never by a
-    // chat turn — batching one would replay the stage as chat input.
-    const conditions = [
-      eq(inboundMessages.conversationId, conversationId),
-      ne(inboundMessages.source, "pipeline"),
-    ];
-    if (afterId) {
-      conditions.push(gt(inboundMessages.id, afterId));
-    }
-    return tx
+    idempotencyKey: string,
+  ): Promise<KeyedInbound | undefined> {
+    const [row] = await tx
       .select({
         id: inboundMessages.id,
+        conversationId: inboundMessages.conversationId,
         content: inboundMessages.content,
-        source: inboundMessages.source,
+        platformTs: inboundMessages.platformTs,
+        platformAddress: channelSessions.platformAddress,
       })
       .from(inboundMessages)
-      .where(and(...conditions))
-      .orderBy(inboundMessages.id);
+      .innerJoin(channelSessions, eq(channelSessions.id, inboundMessages.channelSessionId))
+      .where(
+        and(eq(inboundMessages.idempotencyKey, idempotencyKey), eq(inboundMessages.source, "user")),
+      );
+    return row;
+  }
+
+  async insertKeyedUserInbound(
+    tx: Transaction,
+    params: {
+      channelSessionId: string;
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }> {
+    return this.#insertKeyedInbound(tx, { ...params, source: "user", batchStatus: "pending" });
+  }
+
+  async insertKeyedPipelineInbound(
+    tx: Transaction,
+    params: {
+      conversationId: string;
+      content: InboundContent;
+      platformTs: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{ id: string; inserted: boolean }> {
+    return this.#insertKeyedInbound(tx, { ...params, source: "pipeline", batchStatus: "exempt" });
+  }
+
+  async #insertKeyedInbound(
+    tx: Transaction,
+    row: typeof inboundMessages.$inferInsert & { idempotencyKey: string },
+  ): Promise<{ id: string; inserted: boolean }> {
+    return single(
+      await tx
+        .insert(inboundMessages)
+        .values(row)
+        .onConflictDoUpdate({
+          target: inboundMessages.idempotencyKey,
+          targetWhere: sql`idempotency_key IS NOT NULL`,
+          set: { idempotencyKey: row.idempotencyKey },
+        })
+        .returning({ id: inboundMessages.id, inserted: sql<boolean>`(xmax = 0)` }),
+    );
+  }
+
+  async getNewestInboundId(tx: Transaction, conversationId: string): Promise<string | null> {
+    const rows = await tx
+      .select({ id: inboundMessages.id })
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, conversationId),
+          ne(inboundMessages.source, "pipeline"),
+        ),
+      )
+      .orderBy(desc(inboundMessages.id))
+      .limit(1);
+    return rows[0]?.id ?? null;
   }
 
   async getSession(tx: Transaction, sessionId: string): Promise<Session | undefined> {
@@ -906,21 +1061,15 @@ export class DrizzleTransportStore implements TransportStore {
 
   async getSourceSessions(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      prevCursor: string | null;
-      maxInboundId: string;
-    },
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
   ): Promise<ReadonlyArray<Session>> {
+    if (params.inboundIds.length === 0) return [];
     const conditions = [
       eq(inboundMessages.conversationId, params.conversationId),
-      lte(inboundMessages.id, params.maxInboundId),
+      inArray(inboundMessages.id, [...params.inboundIds]),
       eq(channelSessions.status, "active"),
       ne(channelSessions.receive, "none"),
     ];
-    if (params.prevCursor) {
-      conditions.push(gt(inboundMessages.id, params.prevCursor));
-    }
     return tx
       .selectDistinctOn([channelSessions.id], {
         id: channelSessions.id,
@@ -1256,6 +1405,7 @@ export class DrizzleTransportStore implements TransportStore {
   async listExpiredBoundaryPending(
     tx: Transaction,
     cutoff: Date,
+    limit: number,
   ): Promise<ReadonlyArray<{ id: string; channelId: string; platformAddress: string }>> {
     return tx
       .select({
@@ -1264,7 +1414,9 @@ export class DrizzleTransportStore implements TransportStore {
         platformAddress: boundaryPending.platformAddress,
       })
       .from(boundaryPending)
-      .where(lt(boundaryPending.expiresAt, cutoff));
+      .where(lt(boundaryPending.expiresAt, cutoff))
+      .orderBy(asc(boundaryPending.expiresAt), asc(boundaryPending.id))
+      .limit(limit);
   }
 
   async findReachableChannelsForUserProfile(
@@ -1329,8 +1481,9 @@ export class DrizzleTransportStore implements TransportStore {
   ): Promise<
     { kind: "claimed"; attempt: number } | { kind: "existing"; original: FinishedOriginal }
   > {
-    // Keyed insert (`.agents/rules/inngest.md`) whose conflict arm only
-    // updates a `decoding` record; a `ready` or `rejected` one returns no row.
+    // Keyed insert (`.agents/rules/store-pattern.md` → Keyed inserts) whose
+    // conflict arm only updates a `decoding` record; a `ready` or `rejected` one
+    // returns no row.
     const [claimed] = await tx
       .insert(attachmentOriginals)
       .values({ originalPath, state: "decoding", result: null, decodeAttempts: 1 })

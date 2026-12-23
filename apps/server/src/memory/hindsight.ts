@@ -11,6 +11,9 @@ import {
 import { getEncoding, type Tiktoken } from "js-tiktoken";
 import { z } from "zod";
 import { logger } from "../logger.js";
+import { failSpan } from "../util/fail-span.js";
+import { loggableError } from "../util/loggable-error.js";
+import { UpstreamError } from "../util/upstream-error.js";
 import { AbortError, withRetry } from "../util/with-retry.js";
 import { createHindsightClients, describeHindsightError } from "./hindsight-clients.js";
 import type {
@@ -53,10 +56,10 @@ const DEFAULT_MAX_QUERY_TOKENS = 500;
 
 // o200k_base is the vocabulary Hindsight counts recall queries with
 // (`HINDSIGHT_API_TOKENIZER_ENCODING`, server default `o200k_base`), and the
-// server rejects an over-cap query with a 400 rather than truncating it. The
-// cap only holds if both sides count in the same vocabulary: other encodings
-// disagree with o200k by a few tokens either way on ordinary prose and code,
-// so a query cut to the cap in one of them often lands over it server-side.
+// server cuts an over-cap query itself, logging a warning. Cutting here keeps
+// the cut visible in our own log, and lands where the server's would only if
+// both sides count in the same vocabulary: other encodings disagree with o200k
+// by a few tokens either way on ordinary prose and code.
 // A deployment that overrides the server encoding must change this one to
 // match. Special-token text such as `<|endoftext|>` is counted as ordinary
 // text, as the server counts it, rather than refused.
@@ -99,6 +102,18 @@ function isClientError(statusCode: number | undefined): boolean {
   // 429 is transient (rate limiting) — let withRetry's backoff handle it
   // rather than treating it as a deterministic 4xx that aborts immediately.
   return statusCode !== undefined && statusCode >= 400 && statusCode < 500 && statusCode !== 429;
+}
+
+/** A failed request's error: its text for the caller, its status and network code for a log line. */
+function requestError(
+  operation: string,
+  httpStatus: number | undefined,
+  error: unknown,
+): UpstreamError {
+  return new UpstreamError(`${operation} ${httpStatus ?? "?"}: ${describeHindsightError(error)}`, {
+    httpStatus,
+    code: loggableError(error).code,
+  });
 }
 
 export interface HindsightMemoryProviderOptions {
@@ -242,6 +257,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
                 client: this.#sdkClient,
                 path: { bank_id: bankId },
                 body: buildRecallBody(bounded, options),
+                ...(options?.signal !== undefined && { signal: options.signal }),
               });
               if (res.error !== undefined) {
                 const status = res.response?.status;
@@ -249,16 +265,14 @@ export class HindsightMemoryProvider implements MemoryProvider {
                 // has nothing retained yet has no bank to recall from. That is
                 // an empty memory, not a failure.
                 if (isMissingBank(status, res.error, bankId)) return { results: [] };
-                const detail = describeHindsightError(res.error);
+                const failure = requestError("recall", status, res.error);
                 // Hindsight 4xx is deterministic — bad request, malformed bank,
                 // etc. Retrying just burns latency before failing the same way.
                 // Surface as AbortError so withRetry stops, and let the caller
                 // decide whether to fail-soft (auto-recall) or propagate (LLM
                 // tool, skill).
-                if (isClientError(status)) {
-                  throw new AbortError(`recall ${status}: ${detail}`);
-                }
-                throw new Error(`recall ${status ?? "?"}: ${detail}`);
+                if (isClientError(status)) throw new AbortError(failure);
+                throw failure;
               }
               return res.data;
             },
@@ -266,6 +280,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
               retries: 2,
               maxRetryTimeMs: 5000,
               context: `hindsight.recall[${bankId}]`,
+              ...(options?.signal !== undefined && { signal: options.signal }),
             },
           );
 
@@ -282,8 +297,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
 
           return { memories };
         } catch (err) {
-          span.recordException(err instanceof Error ? err : new Error(String(err)));
-          span.setStatus({ code: SpanStatusCode.ERROR });
+          failSpan(span, err);
           throw err;
         } finally {
           span.end();
@@ -299,14 +313,13 @@ export class HindsightMemoryProvider implements MemoryProvider {
           client: this.#sdkClient,
           path: { bank_id: bankId },
           body: buildReflectBody(query, options),
+          ...(options?.signal !== undefined && { signal: options.signal }),
         });
         if (res.error !== undefined) {
           const status = res.response?.status;
-          const detail = describeHindsightError(res.error);
-          if (isClientError(status)) {
-            throw new AbortError(`reflect ${status}: ${detail}`);
-          }
-          throw new Error(`reflect ${status ?? "?"}: ${detail}`);
+          const failure = requestError("reflect", status, res.error);
+          if (isClientError(status)) throw new AbortError(failure);
+          throw failure;
         }
         return res.data;
       },
@@ -314,6 +327,7 @@ export class HindsightMemoryProvider implements MemoryProvider {
         retries: 2,
         maxRetryTimeMs: 5000,
         context: `hindsight.reflect[${bankId}]`,
+        ...(options?.signal !== undefined && { signal: options.signal }),
       },
     );
     return { answer: response?.text ?? "" };

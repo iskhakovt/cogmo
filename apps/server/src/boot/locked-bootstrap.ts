@@ -5,7 +5,9 @@
  */
 
 import { match } from "ts-pattern";
+import { checkNoUnfinishedGitRemoteTasks } from "../agent/coding/check-git-remote-tasks.js";
 import type { CodingStore } from "../agent/coding/store/index.js";
+import { checkPipelineRunStages } from "../agent/pipeline/check-run-stages.js";
 import type { AgentStore } from "../agent/store/index.js";
 import type { BootstrapLock } from "../db/bootstrap-lock.js";
 import type { Database, Transactor } from "../db/index.js";
@@ -31,15 +33,18 @@ export interface PrepareDataLayerDeps {
 }
 
 /**
- * `bootstrapCore`'s locked step: apply migrations, check `uuidv7()`, and bring
- * the skills bare repo, its mirror state, its layout, its toolchain and its
- * `coding_repos` row to their expected state.
+ * `bootstrapCore`'s locked step: refuse unfinished `git-remote` tasks and
+ * pipeline runs this release can't carry over, apply migrations, check
+ * `uuidv7()`, and bring the skills bare repo, its mirror state, its layout, its
+ * toolchain and its `coding_repos` row to their expected state.
  */
 export async function prepareDataLayer(
   deps: PrepareDataLayerDeps,
   args: { skillsRepoPath: string; toolchain: ReleaseToolchain },
 ): Promise<void> {
   await deps.bootstrapLock(async () => {
+    await checkNoUnfinishedGitRemoteTasks(deps.db);
+    await checkPipelineRunStages(deps.db);
     await migratePerFile(deps.db, { migrationsFolder: "./migrations" });
     logger.info("database migrations applied");
 

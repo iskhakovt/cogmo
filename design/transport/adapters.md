@@ -13,7 +13,7 @@ This boundary also enables future permission tuning — e.g. restricting a third
 Contract pseudocode — return types shown as `Promise<T>` for readability. Actual return semantics vary by method:
 
 - **Result-based** (`Promise<Result<T, TransportError>>`): `createConversation`, `resumeConversation`, `emit`, and all admin mutators (`conversations.{list, getCurrent, setAlias, setProfile}`, `profiles.{list, create, update, delete}`).
-- **Raw values** (no Result wrapper): `senders.admits` (`boolean`), `resolveSession` (`Session | null`), `closeSession` (`void`), `extendSession` (`void`), `uploadAttachment` (`string`), `models.list` (`string[]`).
+- **Raw values** (no Result wrapper): `senders.admits` (`boolean`), `resolveSession` (`Session | null`), `closeSession` and `closeActiveSession` (their outcomes), `uploadAttachment` (`string`), `models.list` (`string[]`).
 
 Adapter authors should not assume uniform Result behavior — check the interface for each method.
 
@@ -26,18 +26,16 @@ interface Transport {
   resolveSession(platformAddress: string): Promise<Session | null>;
   createConversation(platformAddress: string, platformUserHandle: string, opts: {
     isPrivate: boolean;
-    receive?: "none" | "routed" | "all";  // default: "routed". Non-private: only "routed" allowed.
-    expiresAt?: Date;
-    profileId?: string;
+    supersede?: boolean;       // open a fresh conversation over the address's active session; without it, join that session
+    profileId?: string;        // with supersede only
   }): Promise<Session>;
   resumeConversation(
     platformAddress: string,
     platformUserHandle: string,
     target: { alias: string } | { conversationId: string },
-    opts?: { receive?: "none" | "routed" | "all"; expiresAt?: Date },
   ): Promise<Session>;  // rejects if !isPrivate or user mismatch
-  closeSession(sessionId: string): Promise<void>;
-  extendSession(sessionId: string, expiresAt: Date): Promise<void>;
+  closeSession(sessionId: string): Promise<CloseSessionOutcome>;
+  closeActiveSession(platformAddress: string): Promise<CloseActiveSessionOutcome>;
 
   // Inbound (hot path — top-level)
   emit(sessionId: string, content: InboundContent, platformTs: Date): Promise<void>;
@@ -112,11 +110,13 @@ Identity resolution is internal — the adapter passes `platformUserHandle`, the
 
 ### Session management
 
-- `resolveSession` — find the active session for a platform address (not closed, not expired)
+- `resolveSession` — find the active session for a platform address
 - `createConversation` — resolve identity, create conversation, insert session row. Rejects if identity resolution fails (e.g. `mapped` mode, unknown handle).
 - `resumeConversation` — link a platform address to an existing conversation by alias or conversationId. Rejects if the conversation is non-private or the user doesn't own it. Used by `/resume` (alias) and Web UI sidebar (conversationId).
-- `closeSession` — set `status = 'closed'`, stops delivery. Used by `/new`.
-- `extendSession` — bump `expiresAt` for TTL-managed sessions (heartbeat).
+- `closeSession` — set `status = 'closed'`, stops delivery.
+- `closeActiveSession` — the same for the address's active session. Used by `/end`.
+
+A session's `receive` mode is the channel's, set when its transport is built: `all` for the web UI, `routed` elsewhere.
 
 ### Conversation admin
 
@@ -146,15 +146,13 @@ Adapters never touch store rows directly. All profile mutations go through Trans
 
 ### Inbound
 
-`emit` persists an `inbound_messages` row and emits `inbound/arrived`. The adapter normalizes platform input (strip @mentions, resolve refs, convert entities) before calling emit.
+`emit` persists an `inbound_messages` row and owes its `inbound/arrived` in the same transaction; the relay publishes it ([owed-events.md](../owed-events.md)). The adapter normalizes platform input (strip @mentions, resolve refs, convert entities) before calling emit.
 
 Control commands (`/new`, `/resume`, `/sessions`, `/name`, `/profile`, `/model`, `/start`) are handled by the adapter using the session/conversation/profile methods directly — they never call `emit`. See [telegram.md](telegram.md) for the canonical command table.
 
 ### Outbound
 
-The respond function (see [response-routing.md](response-routing.md)) resolves target sessions and emits `outbound/deliver` events — one per session. Each event carries `messageId`, `channelSessionId`, `channelId`, and `platformAddress`.
-
-The runtime registers a delivery handler per channel that calls `adapter.deliver()` — the adapter implements platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, SSE push, etc.). Delivery handlers check session status before calling deliver — closed or expired sessions are skipped silently.
+A turn streams to an adapter that implements `StreamingAdapter`, then sends each target session what its stream didn't cover: the `deliverToSession` activity calls `DeliveryRouter.sendToSession`, which renders the part and calls `adapter.deliver()` (or `sendVoice()`) with the session's `platformAddress` ([streaming.md](streaming.md)). The adapter implements the platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, etc.). A closed session is refused before the adapter is called, and its delivery row is settled as skipped.
 
 ## Adapter Flows
 
@@ -167,15 +165,13 @@ transport.emit(session.id, content)
 
 **`/new` command:**
 ```
-transport.closeSession(currentSession.id)
-session = transport.createConversation(address, userHandle, { isPrivate: true })
+session = transport.createConversation(address, userHandle, { isPrivate: true, supersede: true })
 // respond with confirmation
 ```
 
 **`/new coder` (with profile):**
 ```typescript
-transport.closeSession(currentSession.id)
-session = transport.createConversation(address, userHandle, { isPrivate: true, profileId })
+session = transport.createConversation(address, userHandle, { isPrivate: true, supersede: true, profileId })
 ```
 
 **`/profile list`:**
@@ -215,20 +211,20 @@ session = transport.resumeConversation(address, userHandle, { alias: "work" })
 
 **Web UI — view conversation:**
 ```typescript
-session = transport.resumeConversation(tabId, userHandle, { conversationId }, { receive: "all", expiresAt: now + TTL })
-// heartbeat loop:
-transport.extendSession(session.id, now + TTL)
+session = transport.resumeConversation(tabId, userHandle, { conversationId })
+// when the stream disconnects:
+transport.closeSession(session.id)
 ```
 
 ## Web UI Delivery `[confirmed]`
 
-SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel AI SDK). POST for inbound (calls `transport.emit()`), SSE for outbound (pushes `outbound/deliver` events). Consider WebSocket if bidirectional needs emerge (streaming tokens, typing indicators).
+SSE + POST — industry standard for AI chat apps (ChatGPT, Claude web, Vercel AI SDK). POST for inbound (calls `transport.emit()`), SSE for outbound (stream events). Consider WebSocket if bidirectional needs emerge (streaming tokens, typing indicators).
 
-The bridge between Inngest and SSE is an in-memory EventEmitter — the `respond` Inngest function writes to DB and emits on the bus, the SSE handler picks up and pushes to the browser. Single process, zero additional infra.
+The turn's activities and the SSE handler share the process: the `WebUiAdapter` is a `StreamingAdapter` that writes each stream event to the open responses it holds in memory ([web-ui.md](../web-ui.md)). Zero additional infra.
 
-On reconnect, `EventSource` auto-sends `Last-Event-ID`. Server replays missed messages from DB before resuming the live stream.
+Frames carry no event id, and the replay of missed events from the DB is not built: a tab that lost its stream mid-turn shows the finished turn from history on reload.
 
-Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem), Inngest Realtime (no self-hosted support — [inngest/inngest#2537](https://github.com/inngest/inngest/pull/2537)).
+Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill — pub/sub without an audience), WebTransport (no Node.js ecosystem).
 
 ## Adapter Interface
 
@@ -236,18 +232,58 @@ Evaluated alternatives: WebSocket (viable, may upgrade later), MQTT (overkill �
 // Factory: connect to platform, return a ready-to-use adapter
 type StartAdapter<T extends Adapter = Adapter> = (transport: Transport, credentials: JsonValue) => Promise<T>;
 
-// Instance: running adapter
+// Instance: running adapter, batch delivery
 interface Adapter {
   stop(): Promise<void>;
-  deliver(platformAddress: string, content: JsonValue): Promise<void>;
-  // Future: deliver a streaming chunk
-  // deliverChunk?(platformAddress: string, chunk: JsonValue): Promise<void>;
+  liveness(): ChannelLiveness | null; // null: no receive loop of its own (liveness.md)
+  // context names the persisted reply; absent for a notice
+  deliver(platformAddress: string, content: RenderedMessage | JsonValue, context?: DeliveryContext): Promise<void>;
+  sendVoice?(platformAddress: string, audio: OutboundVoice, context?: DeliveryContext): Promise<void>;
+  act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>; // Channel actions, below
 }
 ```
 
-The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, and calls the registered `StartAdapter` for that channel type. It also registers a delivery handler (Inngest function filtered by channelId) that calls `adapter.deliver()` for each `outbound/deliver` event.
+`StreamingAdapter` replaces `deliver` with `openStream`; an adapter may implement both ([streaming.md → Streaming Adapter](streaming.md#streaming-adapter)).
+
+The runtime reads channel rows from the DB, creates a scoped `Transport` per channel, and calls the registered `StartAdapter` for that channel type. The `DeliveryRouter` calls the running adapters directly ([streaming.md](streaming.md)).
 
 Adapters manage their own platform connection (polling, webhooks, WebSocket) — this is internal to `start()`.
+
+### Channel actions
+
+An outbound action on a channel that is not a reply — rewriting a resolved boundary prompt ([sessions.md](sessions.md) → Prompt cleanup on resolution), posting a parked pipeline gate's keyboard ([pipelines.md](../pipelines.md) → Execution Model), following a coding task's progress ([coding-delegation.md](../coding-delegation.md#telegram-coding-progress)), posting a coding task's failure ([coding-delegation.md](../coding-delegation.md#skills-repo-pre-submit-proposed) → Announcing), posting how a skill's register ended ([skills.md](../skills.md#notifications-and-undo) → Notifications and undo) — goes through one optional method on the running adapter and one port in transport:
+
+```typescript
+// transport/types.ts: each kind of action's own outcomes
+interface ChannelActionOutcomes {
+  edit_boundary_prompt: "edited" | "edit_failed";
+  post_pipeline_gate: "posted" | "post_failed";
+  follow_coding_task: "following" | "follow_failed"; // [confirmed], plan slice 5
+  post_coding_failure: "posted" | "post_failed";
+  post_skill_deploy_outcome: "posted" | "post_failed";
+}
+type Performed = {
+  [K in ChannelActionKind]: { kind: "performed"; action: K; outcome: ChannelActionOutcomes[K] };
+};
+type ChannelActionVerdict<K extends ChannelActionKind> = Performed[K] | { kind: "unsupported" };
+
+// On Adapter and StreamingAdapter, beside sendVoice?
+act?(action: ChannelAction): Promise<ChannelActionVerdict<ChannelActionKind>>;
+
+// transport/channel-actions.ts: addressed by channel id
+interface ChannelActions {
+  perform<A extends ChannelAction>(
+    channelId: string,
+    action: A,
+  ): Promise<ChannelActionVerdict<A["kind"]> | { kind: "no_channel" }>;
+}
+```
+
+`ChannelAction` is a closed discriminated union with a Zod schema (`ChannelActionSchema`, `transport/types.ts`), one variant per kind of action: `edit_boundary_prompt` (`boundaryId`, `platformAddress`, `promptMessageId`, `reason`), `post_pipeline_gate` (`platformAddress`, `runId`, `gateKey`, `pipelineName`, `stageId`, `prompt`, `timeoutMs`), `[confirmed]` `follow_coding_task` (`platformAddress`, `taskId`), which subscribes the chat to the task's progress once and renders the task's current state from its row, `post_coding_failure` (`platformAddress`, `taskId`, `reason`, `detail`, `branch`; a null `detail` is a row that holds none), and `post_skill_deploy_outcome` (`platformAddress`, `outcome`: a `live` or `pending_approval` deploy with its ids, name, tier, sha and facts, or a `rejected` register with its task's id, name, sha and errors). An adapter module that performs `post_pipeline_gate` declares `pipelineGates`, which `start_pipeline` checks a run's channels against. Actions and verdicts are plain data, so an adapter in another process can take them over RPC. An adapter answers `performed` with the action's kind and that kind's outcome, or `unsupported`, which is also what the port returns for an adapter without `act`; a caller of `perform` gets the outcomes of the kind it sent. The port looks the channel up among the adapters `startChannels` started, returns `no_channel` when none runs for the id, parses the action before the adapter sees it, and throws when an adapter answers for another kind, a bug in that adapter. A failed action is an outcome the adapter logs, never a throw; a failed send's log line holds ids and `loggableError` (`util/loggable-error.ts`), since a channel library's error holds the message.
+
+`performOnSessions` (`transport/perform-on-sessions.ts`) performs an action on every active session of a conversation at once, so a send that hangs holds up no other chat, and returns each session's `{ channelId, result }`. The coding failure notice, the deploy outcome and the auto-register's rejection go through it. The gate prompt and the coding progress take their sessions in turn.
+
+A Temporal function that acts on a channel depends on `ChannelActions` alone, and a new kind of action adds a variant, its entry in `ChannelActionOutcomes`, and each adapter's handling in `act`.
 
 ## Response Rendering `[confirmed]`
 
@@ -322,10 +358,10 @@ A conversation can have sessions on multiple channels simultaneously (e.g., Tele
 
 ```
 Platform → Adapter → Transport → Transport Layer
-Transport Layer → outbound/deliver event → Adapter delivery handler → Platform
+DeliveryRouter → Adapter → Platform
 ```
 
-Inbound: adapter calls `transport.emit()` (push). Outbound: runtime calls `adapter.deliver()` (pull).
+Inbound: adapter calls `transport.emit()` (push). Outbound: the turn's activities call the adapter through the `DeliveryRouter`.
 
 ## Trust Boundary
 
@@ -333,7 +369,7 @@ The adapter is a trust boundary. An untrusted or compromised adapter could:
 
 - Fabricate content via `emit()` on any session it has access to
 - Discover active sessions via `resolveSession()`
-- Read response content from delivery events
+- Read the content of the responses it delivers
 - Mutate profiles via `profiles.{create, update, delete}` — including changing the active model
 
 **v0 policy:** all first-party adapters (Telegram, Direct, Web UI) are trusted and may call any Transport method. There is no per-adapter ACL today. `operation_not_permitted` is reserved in the error union for the future.

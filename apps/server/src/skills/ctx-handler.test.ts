@@ -4,10 +4,20 @@ import { type MockProxy, mock } from "vitest-mock-extended";
 import type { Service } from "../agent/service.js";
 import type { Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
+import { failedStatement } from "../test/database-error.js";
 import { mockFilesService } from "../test/factories.js";
+import { captureLogLines } from "../test/log-lines.js";
+import type { ResolveHost } from "../util/blocked-address.js";
 import type { DefaultCtxHandlerOptions } from "./ctx-handler.js";
 import { DefaultCtxHandler } from "./ctx-handler.js";
+import { type CtxHttp, type DirectCtxHttpOptions, directCtxHttp } from "./ctx-http.js";
 import type { CtxFailure } from "./dispatcher.js";
+import {
+  type EgressMask,
+  egressMask,
+  mintEgressCredential,
+  proxyAuthorization,
+} from "./egress/credential.js";
 import { parseManifest } from "./manifest.js";
 import type { SkillRunServices } from "./run-as.js";
 import type { SkillManifest } from "./types.js";
@@ -67,6 +77,8 @@ interface Deps {
   memory: MockProxy<SkillRunServices["memory"]>;
   files: Service["files"];
   recordContextCall: DefaultCtxHandlerOptions["recordContextCall"];
+  secretIssued: DefaultCtxHandlerOptions["secretIssued"];
+  egressMask: EgressMask | undefined;
 }
 
 function deps(overrides?: Partial<Deps>): Deps {
@@ -77,21 +89,34 @@ function deps(overrides?: Partial<Deps>): Deps {
     memory,
     files: mockFilesService(),
     recordContextCall: vi.fn().mockResolvedValue(undefined),
+    secretIssued: vi.fn(),
+    egressMask: undefined,
     ...overrides,
   };
 }
+
+type Fetch = NonNullable<DirectCtxHttpOptions["fetch"]>;
 
 const PUBLIC_ADDRESS = [{ address: "104.18.32.7", family: 4 }];
 
 function makeHandler(
   m: SkillManifest,
   d: Deps,
-  resolveHost: DefaultCtxHandlerOptions["resolveHost"] = async () => PUBLIC_ADDRESS,
-  fetchImpl?: DefaultCtxHandlerOptions["fetch"],
+  resolveHost: ResolveHost = async () => PUBLIC_ADDRESS,
+  fetchImpl?: Fetch,
 ): DefaultCtxHandler {
+  const allow = m.network?.allow ?? [];
+  return handlerOver(
+    m,
+    d,
+    directCtxHttp({ allow, resolveHost, ...(fetchImpl && { fetch: fetchImpl }) }),
+  );
+}
+
+function handlerOver(m: SkillManifest, d: Deps, http: CtxHttp): DefaultCtxHandler {
   return new DefaultCtxHandler({
-    resolveHost,
-    ...(fetchImpl && { fetch: fetchImpl }),
+    http,
+    secretIssued: d.secretIssued,
     manifest: m,
     runId: "run-1",
     user: { id: "user-1", timezone: "UTC" },
@@ -99,11 +124,217 @@ function makeHandler(
     runInTx: fakeRunInTx,
     service: { memory: d.memory, files: d.files },
     recordContextCall: d.recordContextCall,
+    egressMask: d.egressMask,
     now: () => "2026-01-01T00:00:00.000Z",
   });
 }
 
 describe("DefaultCtxHandler", () => {
+  describe("over a client that records its own calls", () => {
+    const REQUEST = {
+      method: "http.request",
+      args: { method: "GET", url: "https://api.example.com/v1?key=k", headers: { a: "b" } },
+    };
+
+    it("hands it the request, and leaves the row to it, whatever it answers", async () => {
+      const d = deps();
+      const send = vi
+        .fn<CtxHttp["send"]>()
+        .mockResolvedValueOnce({
+          result: ok({ status: 200, headers: {}, body: "hi" }),
+          target: "https://api.example.com/v1",
+          recorded: true,
+        })
+        .mockResolvedValueOnce({
+          result: err({ kind: "network_error", message: "down" }),
+          target: "https://api.example.com/v1",
+          recorded: true,
+        });
+      const h = handlerOver(httpManifest(), d, { send });
+
+      expect(await served(h.handle(REQUEST))).toEqual({ status: 200, headers: {}, body: "hi" });
+      expect(await refusal(h.handle(REQUEST))).toEqual({ kind: "network_error", message: "down" });
+      expect(send).toHaveBeenCalledWith({
+        method: "GET",
+        url: new URL("https://api.example.com/v1?key=k"),
+        headers: { a: "b" },
+        body: null,
+        timeoutMs: 10_000,
+      });
+      expect(d.recordContextCall).not.toHaveBeenCalled();
+    });
+
+    it("records a call that never reached it, and one it did not record", async () => {
+      const d = deps();
+      const send = vi.fn<CtxHttp["send"]>().mockResolvedValue({
+        result: err({ kind: "network_error", message: "down" }),
+        target: "https://api.example.com/v1",
+        recorded: false,
+      });
+      const h = handlerOver(httpManifest(), d, { send });
+      await refusal(h.handle({ method: "http.request", args: { method: "GET", url: "ftp://a" } }));
+      expect(send).not.toHaveBeenCalled();
+      await refusal(h.handle(REQUEST));
+
+      expect(d.recordContextCall).toHaveBeenCalledTimes(2);
+      expect(d.recordContextCall).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: false,
+          error: "network_error",
+          target: "https://api.example.com/v1",
+        }),
+      );
+    });
+  });
+
+  describe("a call that names the run's egress credential", () => {
+    const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
+      class: "run",
+      runId: "0190a5f0-0000-7000-8000-000000000001",
+    });
+    const calls = async (d: Deps) => {
+      const h = makeHandler(manifest(), d);
+      await refusal(h.handle({ method: "files.read", args: { path: `/${credential}` } }));
+      await refusal(h.handle({ method: credential, args: {} }));
+    };
+    const rows = (d: Deps) =>
+      vi.mocked(d.recordContextCall).mock.calls.map(([{ method, target }]) => ({ method, target }));
+
+    it("has it masked in its audit row", async () => {
+      const d = deps({ egressMask: egressMask(credential) });
+      await calls(d);
+      expect(rows(d)).toEqual([
+        { method: "files.read", target: "/[egress credential]" },
+        { method: "[egress credential]", target: null },
+      ]);
+    });
+
+    it("has it masked in the log when the row cannot be written", async () => {
+      const warnings = captureLogLines("warn");
+      const recordContextCall = vi.fn().mockRejectedValue(new Error("down"));
+      await calls(deps({ egressMask: egressMask(credential), recordContextCall }));
+      expect(warnings().map(({ method }) => method)).toEqual(["files.read", "[egress credential]"]);
+    });
+
+    /** A handler that may do all, and what reached the memory, the workspace and the network. */
+    const writing = (mask: EgressMask | undefined) => {
+      const d = deps({ egressMask: mask });
+      const fetched = vi.fn<Fetch>().mockImplementation(async () => new Response("ok"));
+      const all = httpManifest(
+        "effects:\n  - writes_memory\n  - reads_filesystem\n  - writes_filesystem",
+      );
+      return { d, fetched, h: makeHandler(all, d, undefined, fetched) };
+    };
+    const write = async (h: DefaultCtxHandler) => {
+      const args = { path: "report.txt", content: `proxy ${credential}` };
+      await served(h.handle({ method: "files.write", args }));
+      const note = { content: `saw ${credential}`, tags: [credential] };
+      await served(h.handle({ method: "memory.remember", args: note }));
+    };
+
+    it.each([
+      ["has it masked in", egressMask(credential), "[egress credential]"],
+      ["with the proxy off, reaches", undefined, credential],
+    ])("%s the memory and the workspace", async (_name, mask, kept) => {
+      const { d, h } = writing(mask);
+      await write(h);
+      expect(d.files.write).toHaveBeenCalledWith("report.txt", `proxy ${kept}`);
+      expect(d.memory.stageRetain).toHaveBeenCalledWith(
+        `saw ${kept}`,
+        expect.objectContaining({ context: `from skill 'test-skill', tagged ${kept}` }),
+      );
+    });
+
+    // Masked, two of them would be one file.
+    it.each([
+      ["files.write", { path: `${credential}.txt`, content: "a" }],
+      ["files.write", { path: "[egress credential].txt", content: "b" }],
+      ["files.read", { path: `${credential}.txt` }],
+      ["files.read", { path: "[egress credential].txt" }],
+      ["files.list", { prefix: credential }],
+      ["files.list", { prefix: "[egress credential]" }],
+    ])("is refused in a workspace path (%s %#)", async (method, args) => {
+      const { d, h } = writing(egressMask(credential));
+      const { kind, message } = await refusal(h.handle({ method, args }));
+      expect(kind).toBe("invalid_args");
+      expect(message).not.toContain(credential);
+      expect(d.files.write).not.toHaveBeenCalled();
+      expect(d.files.read).not.toHaveBeenCalled();
+      expect(d.files.list).not.toHaveBeenCalled();
+    });
+
+    it("may be in a workspace path where the proxy is off", async () => {
+      const { d, h } = writing(undefined);
+      const args = { path: `${credential}.txt`, content: "a" };
+      await served(h.handle({ method: "files.write", args }));
+      await served(h.handle({ method: "files.read", args: { path: args.path } }));
+      await served(h.handle({ method: "files.list", args: { prefix: credential } }));
+      expect(d.files.write).toHaveBeenCalledWith(args.path, "a");
+      expect(d.files.read).toHaveBeenCalledWith(args.path);
+      expect(d.files.list).toHaveBeenCalledWith(credential);
+    });
+
+    it("leaves a request as the skill wrote it", async () => {
+      const { h, fetched } = writing(egressMask(credential));
+      const args = { method: "POST", url: "https://api.example.com/", body: credential };
+      await served(h.handle({ method: "http.request", args }));
+      expect(fetched.mock.calls[0]?.[1]?.body).toBe(credential);
+    });
+
+    it("is recorded and logged as it is where the proxy is off", async () => {
+      const d = deps();
+      await calls(d);
+      expect(rows(d)).toEqual([
+        { method: "files.read", target: `/${credential}` },
+        { method: credential, target: null },
+      ]);
+      const infos = captureLogLines("info");
+      const args = { message: credential };
+      await served(makeHandler(manifest(), d).handle({ method: "log.info", args }));
+      expect(infos()).toEqual([expect.objectContaining({ msg: credential })]);
+    });
+  });
+
+  it("tells of each secret it gives out, and never gives out the egress proxy's CA", async () => {
+    const d = deps();
+    d.secretsStore.getSecret.mockResolvedValue("the-value");
+    const m = manifest();
+    // A manifest cannot name it; the handler does not rely on that.
+    const h = makeHandler({ ...m, secrets: [{ name: "weather_key" }, { name: "egress-ca/1" }] }, d);
+
+    await served(h.handle({ method: "secrets.get", args: { name: "weather_key" } }));
+    const refused = await refusal(
+      h.handle({ method: "secrets.get", args: { name: "egress-ca/1" } }),
+    );
+
+    expect(refused.kind).toBe("not_in_allowlist");
+    expect(d.secretIssued).toHaveBeenCalledExactlyOnceWith("the-value");
+    expect(d.secretsStore.getSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs a failed audit write without the statement's text, and still answers", async () => {
+    const warnings = captureLogLines("warn");
+    const d = deps({
+      recordContextCall: vi
+        .fn()
+        .mockRejectedValue(failedStatement(["PLANTED-TARGET"], "23503", "fk_run")),
+    });
+
+    await served(makeHandler(manifest(), d).handle({ method: "now", args: {} }));
+
+    expect(warnings()).toEqual([
+      expect.objectContaining({
+        msg: "failed to record ctx audit row",
+        err: expect.objectContaining({
+          name: "DrizzleQueryError",
+          code: "23503",
+          constraint: "fk_run",
+        }),
+      }),
+    ]);
+    expect(JSON.stringify(warnings())).not.toContain("PLANTED");
+  });
+
   describe("secrets.get", () => {
     it("returns the value when declared and present", async () => {
       const m = manifest("secrets:\n  - api_key");
@@ -216,9 +447,7 @@ describe("DefaultCtxHandler", () => {
         .spyOn(globalThis, "fetch")
         .mockRejectedValue(new Error("reached the live network"));
       try {
-        const injected = vi
-          .fn<NonNullable<DefaultCtxHandlerOptions["fetch"]>>()
-          .mockResolvedValue(okResponse('{"stub":1}'));
+        const injected = vi.fn<Fetch>().mockResolvedValue(okResponse('{"stub":1}'));
         const h = makeHandler(httpManifest(), deps(), undefined, injected);
         const out = await served(
           h.handle({
@@ -242,7 +471,7 @@ describe("DefaultCtxHandler", () => {
       // allowlist and address checks run ahead of it on every path.
       const globalFetch = vi.spyOn(globalThis, "fetch");
       try {
-        const injected = vi.fn<NonNullable<DefaultCtxHandlerOptions["fetch"]>>();
+        const injected = vi.fn<Fetch>();
         const d = deps();
         const h = makeHandler(
           httpManifest(),
@@ -285,7 +514,7 @@ describe("DefaultCtxHandler", () => {
     ])(
       "refuses a host resolving to %s, which is the deployment's own network",
       async (address, family) => {
-        // The host's `fetch` can see Hindsight, Inngest and cloud metadata;
+        // The host's `fetch` can see Hindsight, Temporal and cloud metadata;
         // a container skill in its remote sandbox cannot. Without this the
         // more-isolated tier would reach strictly further.
         const fetchMock = vi.spyOn(globalThis, "fetch");
@@ -842,6 +1071,34 @@ describe("DefaultCtxHandler", () => {
         }
       });
 
+      it("admits every port of a host listed without one, and only the port an entry names", async () => {
+        const fetchMock = vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementation(async () => okResponse("{}"));
+        try {
+          const h = makeHandler(
+            manifest("network:\n  allow:\n    - api.example.com\n    - ported.example:8443"),
+            deps(),
+            publicAddress,
+          );
+          const get = (url: string) =>
+            h.handle({ method: "http.request", args: { method: "GET", url } });
+          for (const url of ["https://api.example.com:9000/", "https://ported.example:8443/"]) {
+            expect(await served(get(url))).toMatchObject({ status: 200 });
+          }
+          fetchMock.mockClear();
+          expect(await refusal(get("https://ported.example/planted"))).toEqual({
+            kind: "blocked_destination",
+            message:
+              "http.request refused https://ported.example: port 443 of 'ported.example' is not in " +
+              "this skill's network.allow list; an entry 'ported.example:443' allows it",
+          });
+          expect(fetchMock).not.toHaveBeenCalled();
+        } finally {
+          fetchMock.mockRestore();
+        }
+      });
+
       it("admits a subdomain under a '*.' entry", async () => {
         const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(okResponse("{}"));
         try {
@@ -1349,6 +1606,30 @@ describe("DefaultCtxHandler", () => {
         ok: true,
         error: null,
       });
+    });
+
+    it("log.info masks the run's egress credential in the message and the fields", async () => {
+      const credential = mintEgressCredential(new Uint8Array(32).fill(1), {
+        class: "run",
+        runId: "0190a5f0-0000-7000-8000-000000000001",
+      });
+      const header = proxyAuthorization(credential);
+      const h = makeHandler(manifest(), deps({ egressMask: egressMask(credential) }));
+      const infos = captureLogLines("info");
+      await served(
+        h.handle({
+          method: "log.info",
+          args: { message: `sent ${header}`, fields: { sent: [credential], count: 1 } },
+        }),
+      );
+      expect(infos()).toEqual([
+        expect.objectContaining({
+          msg: "sent Basic [egress credential]",
+          sent: ["[egress credential]"],
+          count: 1,
+          skillRunId: "run-1",
+        }),
+      ]);
     });
 
     it("log.info with empty message accepted (z.string() allows empty)", async () => {

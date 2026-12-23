@@ -1,89 +1,86 @@
-import type { Durable } from "../../inngest/durable.js";
-import { buildConversationErroredEvent } from "../../inngest/events.js";
+/**
+ * The lane report of a `handle-message` job that failed outside its exit
+ * (design/turn-workflow.md → The lane report): the Fail its reason maps to,
+ * on the turn the job's execution key holds, under the report's write key.
+ * The workflow that failed before its own Fail, a bug in workflow code, or
+ * one terminated or cancelled, reaches here; every Fail is the guarded
+ * transition, so this and the reconciler settle a turn once.
+ */
+
+import type { Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { logger } from "../../logger.js";
-import type { DeliveryRouter } from "../../transport/delivery-router.js";
-import { failureCause } from "../turn-step-runner.js";
+import { resultActivity } from "../../temporal/activity.js";
 import {
-  type MarkRejectedAttachmentsDeps,
-  markRejectedAttachments,
-} from "./mark-rejected-attachments.js";
+  type ConversationNotFound,
+  type FailTurnAndArmArgs,
+  type FailTurnVerdict,
+  type ReportTurnFailureArgs,
+  type TurnReportActivities,
+  turnReportWriteKey,
+} from "./turn-activities.js";
+import { reportFailKind } from "./turn-report-kind.js";
 
-export interface ReportTurnFailureDeps extends MarkRejectedAttachmentsDeps {
-  deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
-}
-
-export interface TurnFailure {
-  conversationId: string;
-  triggerInboundId: string | null;
-  /** The failed run's id. */
-  runId: string;
-  /** What Inngest saw; `failureCause` reads the error it wrapped. */
-  error: Error;
+export interface ReportTurnFailureDeps {
+  /** Fail over a kind: one transaction behind the conversation write. */
+  failTurnAndArm(args: FailTurnAndArmArgs): Promise<Result<FailTurnVerdict, ConversationNotFound>>;
 }
 
 /**
- * `handle-message`'s last-chance handler: retries are exhausted (or the run
- * failed non-retriably). Three responsibilities, ordered durable-first:
- *  1. Emit `conversation/errored` — the durable signal downstream consumers
- *     (recovery, evolution reflector) depend on. Must run even if user
- *     notification fails.
- *  2. On a provider's 400 or 413 to the turn's first request, mark its
- *     attachments rejected, before the user is told to try again.
- *  3. Notify the user — best-effort courtesy. Wrapped so a failure in
- *     `notifyConversation` (DB outage on session lookup, etc.) can't
- *     propagate up and prevent step (1) from being recorded.
- * The original turn's `delivery` handle is gone (closure scope of a different
- * run), so sessions are re-resolved via `notifyConversation`.
- *
- * Steps, in order: `emit-conversation-errored`, `mark-rejected-attachments`
- * (on such a refusal), `notify-user`.
+ * Fail the reported job's turn with the kind its reason maps to
+ * (`reportFailKind`), its execution key the job id and its write key
+ * `failed:<jobId>`, and log the verdict by ids and kinds. The workflow emits
+ * and notifies on the verdict.
  */
 export async function reportTurnFailure(
-  step: Durable,
   deps: ReportTurnFailureDeps,
-  failure: TurnFailure,
-): Promise<void> {
-  const { conversationId, triggerInboundId, runId, error } = failure;
-  const turnLogger = logger.child({ runId, conversationId });
-  // `error` is what Inngest saw — typically NonRetriableError, since
-  // non-retriable provider errors are rewrapped. The original
-  // class (BadRequestError, RateLimitError, etc.) is what `failureCause`
-  // returns, with the provider's refusal when there was one. Surface both
-  // classes so the evolution failure-reflector can bucket by upstream class
-  // rather than every error coalescing to one bucket.
-  const { refusal, cause } = failureCause(error);
-  const causeClass = cause instanceof Error ? cause.name : null;
-  // Bus-level dedup with the worker-death reconcile (subscriber on
-  // `inngest/function.failed`). Both emit `conversation/errored`
-  // via `buildConversationErroredEvent`, which bakes in
-  // `id: "errored-${runId}"`. Inngest's event-id dedup window
-  // ensures `recover-conversation` runs exactly once even when
-  // both paths fire for the same failed run. See
-  // `src/inngest/events.ts → buildConversationErroredEvent` and
-  // `design/agent-resilience.md → Triggers`.
-  await step.sendEvent(
-    "emit-conversation-errored",
-    buildConversationErroredEvent({
-      conversationId,
-      runId,
-      triggerInboundId,
-      errorClass: error.name,
-      causeClass,
-      errorMessage: error.message,
-    }),
-  );
-  await markRejectedAttachments(step, deps, { conversationId, refusal, turnLogger });
-  await step.run("notify-user", async () => {
-    try {
-      await deps.deliveryRouter.notifyConversation(
-        conversationId,
-        "I hit an error processing your last message and won't keep retrying. Please try again.",
-      );
-    } catch (notifyErr) {
-      turnLogger.error(
-        { err: notifyErr },
-        "onFailure: notifyConversation failed, conversation/errored already emitted",
-      );
-    }
+  args: ReportTurnFailureArgs,
+): Promise<Result<FailTurnVerdict, ConversationNotFound>> {
+  const { conversationId, jobId, reason } = args;
+  const kind = reportFailKind(reason, args.failureType);
+  const failed = await deps.failTurnAndArm({
+    conversationId,
+    executionKey: jobId,
+    kind,
+    writeKey: turnReportWriteKey(jobId),
   });
+  const ids = { conversationId, jobId, reason, kind };
+  failed.match(
+    (verdict) =>
+      match(verdict)
+        .with({ kind: "armed" }, { kind: "failed" }, ({ kind: verdictKind, turnId }) =>
+          logger.warn({ ...ids, turnId, verdict: verdictKind }, "turn report: failed the turn"),
+        )
+        .with({ kind: "no_turn" }, () =>
+          logger.warn({ ...ids, verdict: "no_turn" }, "turn report: no turn holds the job's key"),
+        )
+        .with({ kind: "settled" }, ({ turnId, status }) =>
+          logger.info(
+            { ...ids, turnId, status, verdict: "settled" },
+            "turn report: the turn had settled; nothing written",
+          ),
+        )
+        .with({ kind: "superseded" }, () =>
+          logger.info(
+            { ...ids, verdict: "superseded" },
+            "turn report: a later write replaced this one; nothing written",
+          ),
+        )
+        .exhaustive(),
+    () =>
+      logger.warn({ ...ids, verdict: "conversation_not_found" }, "turn report: no conversation"),
+  );
+  return failed;
+}
+
+/** The lane report's activity, its deps bound at boot. */
+export function createTurnReportActivities(deps: ReportTurnFailureDeps): TurnReportActivities {
+  return {
+    reportTurnFailure: resultActivity(
+      (args: ReportTurnFailureArgs) => reportTurnFailure(deps, args),
+      {
+        conversation_not_found: "outcome",
+      },
+    ),
+  };
 }

@@ -12,7 +12,7 @@ A channel session is a row in `channel_sessions` that links a platform address (
 
 ## Lifecycle `[confirmed]`
 
-A session is a state machine ([state-machines.md](../../.agents/rules/state-machines.md)). The unit is one `channel_sessions` row; its durable id is `channel_sessions.id`. Every transition that opens a session is one store write, `swapSession`: close every active row on the address, then insert the new one. The partial unique index `uq_sessions_active_address` on `(channel_id, platform_address) WHERE status = 'active'` allows one active row per address, and the insert is keyed on it ([inngest.md](../../.agents/rules/inngest.md) → keyed insert), so an open that races another raises `40001` rather than `23505`, and the transactor's retry closes the row that won.
+A session is a state machine ([state-machines.md](../../.agents/rules/state-machines.md)). The unit is one `channel_sessions` row; its durable id is `channel_sessions.id`. Every transition that opens a session is one store write, `swapSession`: close every active row on the address, then insert the new one. The partial unique index `uq_sessions_active_address` on `(channel_id, platform_address) WHERE status = 'active'` allows one active row per address, and the insert is keyed on it ([store-pattern.md](../../.agents/rules/store-pattern.md#keyed-inserts) → Keyed inserts), so an open that races another raises `40001` rather than `23505`, and the transactor's retry closes the row that won.
 
 ```
        create · supersede · resume
@@ -22,7 +22,7 @@ A session is a state machine ([state-machines.md](../../.agents/rules/state-mach
 
 `status` has two values. `expires_at` has no writer and, since nothing writes it, no reader: no query on `channel_sessions` filters on it. The column stays until a writer arrives with an explicit state for an expired session and a transition that frees its address, or is dropped — tracked in `todo.md`.
 
-Each open is a use case under `src/transport/sessions/`, composed inside the caller's transaction; `Transport`, the boundary resolver, the scheduled-fire dispatcher and the pipeline start call the same files. A close is one conditional UPDATE on the store and has no use case.
+Each open is a use case under `src/transport/sessions/`, composed inside the caller's transaction; `Transport`, the boundary resolver, the scheduled fire's admission (`admitScheduledFire`) and the pipeline start call the same files. A close is one conditional UPDATE on the store and has no use case.
 
 ### Transitions
 
@@ -31,7 +31,7 @@ Each open is a use case under `src/transport/sessions/`, composed inside the cal
 | create | ∅ → active, or nothing | the address's active session, read in the same transaction: present → returned as is and nothing is written (the caller's `isPrivate` did not apply; create takes no profile, so nothing else can disagree); absent → the open | conversation insert, then `swapSession` (which closes nothing) | `create-session.ts`, behind `Transport.createConversation` — the first-message path |
 | supersede | active → closed, ∅ → active | none: whatever is active on the address goes | conversation insert, then `swapSession`; the closed id is logged — a reply in flight to it will be skipped at delivery, and that line is the record | `supersede-session.ts`, behind `createConversation(…, { supersede: true })` (`/new`) and a hold resolved fresh |
 | resume | active → closed, ∅ → active | the target conversation exists, is the caller's and is private | `swapSession` onto it; the closed id is logged | `resume-session.ts`, behind `resumeConversation` (`/resume`, the Web UI stream open) and a hold resolved as resume |
-| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `swapSession` per channel, keeping each channel's `receive`; each closed id is logged | `rotate-sessions.ts`, behind the scheduled-fire dispatcher and the pipeline run start |
+| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `swapSession` per channel, keeping each channel's `receive`; each closed id is logged | `rotate-sessions.ts`, behind `admitScheduledFire` and the pipeline run start |
 | close | active → closed | by id: `status = 'active'`, a conditional `UPDATE … WHERE id = $1 AND status = 'active'` whose empty RETURNING is `stale` (with the status the row holds) or `not_found`; by address: the address's active row, `none` when there is none | one conditional UPDATE each: `closeSession` / `closeActiveSession` on the store, no use case | by id: `Transport.closeSession` (Web UI stream disconnect) and the lazy rotation in `resolve-session.ts`; by address: `Transport.closeActiveSession` (`/end`, direct `/new`), with no lookup to go stale against |
 
 Transitions not in the table are illegal; nothing reopens a closed row. A `swapSession` whose insert lands on an existing row is an invariant violation — the close in the same transaction freed the address — and throws.
@@ -43,10 +43,13 @@ Transitions not in the table are illegal; nothing reopens a closed row. A `swapS
 | Two inbounds race a lazy rotation | both read the same stale session; one close commits, the other's UPDATE hits a row changed after its snapshot → `40001` → retry → the lookup finds no active row → null. Both callers then *create*; the second's insert conflicts → `40001` → its retry's lookup joins the first's session | one conversation, one active row; the second inbound lands in it |
 | Two opens race on one address and both write — supersede, resume, rotate, or a create whose lookup saw nothing | the loser's insert blocks on the winner's uncommitted row, then raises `40001`; its retry closes the winner's row (supersede, resume, rotate) or joins it (create) | one active row, the last committer's: the state one serial order of the two would leave |
 | A create whose snapshot predates a supersede or resume that closed session A | its lookup still returns A, it joins A with no write, so nothing raises `40001`; the caller then `emit`s on A | `emit` reads A's row under a share lock, finds it closed and refuses with `session_closed`, writing nothing; the next row says what each adapter does with that |
-| `resolveSession` returns A, then a rotate, a supersede or a by-id close commits, then `emit` on A. The direct adapter has this window between its two steps and the Web UI's send route between its resolve and its emit; Telegram awaits a chat's handlers one at a time, so there only a scheduled-fire or pipeline rotate can land in it | `emit`'s share-locked read sees the closed row, or — if the close commits after `emit`'s snapshot — raises `40001` and the transactor's retry sees it; either way `emit` refuses with `session_closed` and persists nothing | Telegram and the direct adapter re-resolve the address once and emit to its current session, where the message would have landed a moment later; if that fails too, Telegram tells the user to resend and the direct run completes as rejected. The Web UI's send is scoped to a conversation, so it answers 409 and the SPA's next send resolves the tab's session again |
-| Stale close — a Web UI disconnect, or a lazy rotation, closing by id a session a swap already closed | unchanged | `closeSession` returns `stale`, which the caller logs. The by-address closes (`/end`, direct `/new`) are one statement and have no window |
+| `resolveSession` returns A, then a rotate, a supersede or a by-id close commits, then `emit` on A. The Web UI's send route has this window between its resolve and its emit; Telegram awaits a chat's handlers one at a time, so there only a scheduled-fire or pipeline rotate can land in it. Direct has none: `acceptKeyed` resolves and share-locks the session inside its acceptance transaction ([direct-ingress.md → Inbound](direct-ingress.md#inbound)) | `emit`'s share-locked read sees the closed row, or — if the close commits after `emit`'s snapshot — raises `40001` and the transactor's retry sees it; either way `emit` refuses with `session_closed` and persists nothing | Telegram re-resolves the address once and emits to its current session, where the message would have landed a moment later; if that fails too, it tells the user to resend. The Web UI's send is scoped to a conversation, so it answers 409 and the SPA's next send resolves the tab's session again |
+| Temporal is unreachable when an inbound is emitted | the inbound and its owed `inbound/arrived` committed; the owed row stays `pending` | `emit` succeeds, so the adapter acknowledges the message. The relay republishes until Temporal accepts ([owed-events.md](../owed-events.md#relay-confirmed)); a copy that lands twice or late meets the [consumer guards](../owed-events.md#consumer-guards). The Web UI's chat POST answers 202 once the inbound commits, so the tab shows the turn running, with no error, until the relay publishes the event and the turn ends or aborts on the stream; only reopening the conversation clears it sooner. A delivery-delayed state for the tab is not designed (todo.md) |
+| Stale close — a Web UI disconnect, or a lazy rotation, closing by id a session a swap already closed | unchanged | `closeSession` returns `stale`, which the caller logs. The by-address closes (`/end`, Direct's `DELETE` session route) are one statement and have no window |
 | Crash inside an open | nothing: the conversation insert and the swap are one transaction | — |
 | A scheduled fire rotates the user's reachable channels onto its conversation (`findReachableChannelsForUserProfile` includes closed sessions) while a boundary hold is open on one of them, and the hold resolves fresh | the hold's supersede closes the fire's session and opens the fresh conversation; the buffered inbounds drain into it | consistent, at a cost: the fire's reply is skipped at delivery because its session is closed — the same outcome as a reply arriving after `/new` |
+| Temporal unreachable when a hold resolves | `resolveBoundary` has committed the resolution with its `inbound/arrived` events and `conversation/boundary/resolved` owed; the relay's publishes throw at the dispatcher, so the rows stay pending | the call succeeds, so a tap's callback clears the keyboard and answers. The relay republishes every 30 s until Temporal returns ([owed-events.md](../owed-events.md#relay-confirmed)). Meanwhile the waiter is not cancelled and the prompt keeps its question text; the waiter, once it wakes, finds `boundary_not_found` and ends `already_resolved` |
+| The janitor resolves a hold whose sender the channel no longer admits | `resolveBoundary` refuses it as `identity_rejected` before draining, so the row stays with its `expires_at` | residual: the janitor retries it every tick and logs a warning each time; its scan takes the oldest 100 expired holds, so a hundred such rows fill every batch and newer orphan holds are never resolved |
 | Rows written before the index exist at deploy, two of them active on one address | `CREATE UNIQUE INDEX` would fail with `23505` | migration `0074_sessions_close_duplicate_active` closes every active row but the newest per address (highest UUIDv7 id) in its own transaction before `0075_sessions_one_active_per_address` builds the index |
 | A process running the previous code while 0074–0075 apply | a plain insert of a second active row between 0074 and 0075 fails the index build and halts the migration; one after 0075 fails with `23505`, which the transactor does not retry, so that turn fails | residual: the single process is stopped before it migrates, so the window is empty in practice; a halted 0075 reruns once the duplicate is closed |
 
@@ -71,7 +74,7 @@ Every open goes through `swapSession`, which closes whatever is active on the ad
 1. **Supersede** — `/new`, a boundary hold resolved as fresh, a scheduled fire into an idle conversation (which rotates every reachable channel for the user+profile; see [scheduling.md](../scheduling.md) → *Synthetic conversation turn*) and a pipeline run's start.
 2. **Resume** — `/resume`, the Web UI's stream open, a boundary hold resolved as resume.
 3. **Lazy rotation on stale inbound** — `resolveSession` closes a session quiet past the idle window ([What is a Session](#what-is-a-session)) and returns null; the next inbound starts a fresh conversation (or, when the prior was substantial, fires the [boundary hold](#boundary-hold-resume--start-fresh-prompt-confirmed) instead).
-4. **Explicit close** — by address, in one statement: `/end`, the direct adapter's `/new`; by id: the Web UI's stream disconnect.
+4. **Explicit close** — by address, in one statement: `/end`, Direct's `DELETE` session route; by id: the Web UI's stream disconnect.
 
 The idle timer does **not** close sessions. Its only job is emitting `conversation/idle` for the Observer; reachability is unrelated to whether the user is mid-conversation.
 
@@ -97,22 +100,22 @@ peekPriorClosedConversation     ← guarded on userTurnCount ≥ minUserTurns
    ├─ null  ───────────────────▶ createConversation + emit       (today's silent path)
    │
    ▼
-send prompt, persist boundary_pending, emit boundary/pending
+send prompt, persist boundary_pending, announce boundary/pending (best effort)
    │
-   ├─ button tapped (resume)  ─▶ swap session → prior conv,        drain buffer, emit
-   ├─ button tapped (fresh)   ─▶ create new conv,                  drain buffer, emit
+   ├─ button tapped (resume)  ─▶ swap session → prior conv,        drain buffer, owe events
+   ├─ button tapped (fresh)   ─▶ create new conv,                  drain buffer, owe events
    ├─ /new during hold        ─▶ resolveBoundary(kind: "fresh")  ← inherits explicit profile
    ├─ /resume <alias> in hold ─▶ resolveBoundary(kind: "resume-target")
    └─ waiter timeout          ─▶ resolveBoundary(kind: "fresh", reason: "waiter_timeout")
 ```
 
-Any inbound (text, photo, document, voice) that arrives while a hold is open is appended to the buffered list rather than starting a second prompt. The buffer drains in arrival order into `inbound_messages` on resolution, and one `inbound/arrived` event fires per drained row.
+Any inbound (text, photo, document, voice) that arrives while a hold is open is appended to the buffered list rather than starting a second prompt. The buffer drains in arrival order into `inbound_messages` on resolution. One `inbound/arrived` per drained row and the hold's `conversation/boundary/resolved` are owed events ([owed-events.md](../owed-events.md)): recorded in the resolve's transaction, relayed to the publisher after it. The caller wakes the relay and does not wait for its pass.
 
 ### Prompt cleanup on resolution `[confirmed]`
 
 Once a hold resolves, the prompt message is rewritten in place to its settled outcome — `↶ Picking up where we left off.` / `✦ Started a fresh chat.` / `✦ No reply — started a fresh chat.` (timeout) — and its keyboard is stripped. Otherwise a resolved hold lingers as an already-answered question: a button tap leaves the question text dangling, a `/new` or `/resume` during the hold leaves the buttons live, and the waiter-timeout path leaves a keyboard whose taps only report "Already resolved."
 
-Cleanup hangs off `boundary/resolved` rather than the channel callback, so it covers every resolution path uniformly — crucially the timeout path, where no Telegram callback runs. The event carries `promptMessageId` (copied off the holding row before it's deleted in `resolveBoundary`); the Telegram adapter registers a listener on `boundary/resolved`, filters to its own `channelId`, and edits the message. The edit is best-effort — a user-deleted prompt or a rejected edit logs at warn and no-ops; the resolution already committed and isn't reversed by a failed edit. The button-tap callback still drops the keyboard synchronously for an instant de-fang; the listener owns the authoritative text edit.
+Cleanup hangs off `boundary/resolved` rather than the channel callback, so it covers every resolution path uniformly — crucially the timeout path, where no Telegram callback runs. The event carries ids only, since it is a workflow's argument: `promptMessageId` (copied off the holding row before it's deleted in `resolveBoundary`) and `channelSessionId`, the session the resolution bound. `boundary/pending` likewise carries the hold's id, its channel and its timeout, not the chat's address. One Temporal function, `boundary-prompt-edit`, runs once per resolution, reads the chat's address from that session's row (a session id names one row; a channel and a conversation can have several), and asks the channel the event names to perform the `edit_boundary_prompt` action through the channel action port ([adapters.md](adapters.md) → Channel actions). A channel not running in this process is `no_channel`; an adapter that takes no actions is `unsupported`. The edit is best-effort — a user-deleted prompt or a rejected edit logs at warn and no-ops; the resolution already committed and isn't reversed by a failed edit. The button-tap callback still drops the keyboard synchronously for an instant de-fang; the adapter's `edit_boundary_prompt` action, performed by the `boundary-prompt-edit` activity, owns the authoritative text edit.
 
 ### Idempotency
 
@@ -120,18 +123,19 @@ Three layers of dedup keep events from double-firing:
 
 - `boundary/pending` → `boundary-pending-${boundaryId}` (one waiter per hold).
 - `boundary/resolved` → `boundary-resolved-${boundaryId}` (one resolution per hold).
-- `inbound/arrived` emitted from `resolveBoundary` → `inbound-arrived-${inboundMessageId}` (one router run per drained inbound row, even if the resolve loop is retried mid-emit).
+- `inbound/arrived` owed by `resolveBoundary` → `inbound-arrived-${inboundMessageId}` (one router run per drained inbound row, however often the relay republishes it).
 
-The waiter cancels on `boundary/resolved` matched on `data.boundaryId`. A button tap that races the waiter wake is harmless: `resolveBoundary` is idempotent — a second call against a deleted row returns `boundary_not_found` and the caller no-ops.
+The waiter, `boundary-waiter`, is a Temporal one-shot waiter: its run id is `boundary-waiter:<boundaryId>`, so a second `boundary/pending` for the hold starts nothing, and `boundary/resolved` cancels that run. The cancel is an optimization; whether the hold is still open is decided inside the resolve's transaction. A button tap that races the waiter wake is harmless: `resolveBoundary` is idempotent — a second call against a deleted row returns `boundary_not_found` and the caller no-ops. The waiter's own resolution emits the `boundary/resolved` that cancels it, so it runs the resolve uncancellable and completes with its verdict.
 
 ### Recovery: `boundary-janitor`
 
-The waiter alone can't cover three failure modes:
-  1. `inngest.send(boundary/pending)` fails after the holding row is inserted — no waiter ever starts.
-  2. The bot process crashes between the resolver's tx commit and the per-row `inbound/arrived` emit loop — the buffer is durable but the agent never wakes up.
-  3. The waiter itself fails past Inngest's retry budget.
+The waiter alone can't cover two failure modes:
+  1. The `boundary/pending` send fails after the holding row is inserted. `boundary.start` logs the failure and returns the committed hold, so the adapter shows its buttons, but no waiter ever starts.
+  2. The waiter's resolve fails past its five attempts.
 
-The `boundary-janitor` Inngest function (cron `* * * * *`) scans `boundary_pending` for rows older than `now() − 2 × promptTimeoutMs` (grace > waiter window) and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and emits with the same dedup ids so a waiter + janitor double-fire collapses at the bus. Max latency from orphan creation to recovery: ~2 minutes (one full cron cycle past the grace boundary).
+A crash after a resolve commits needs no janitor: its events are owed in that transaction, and the next process's relay publishes them.
+
+The `boundary-janitor` Temporal function (a Schedule, cron `* * * * *`, overlap `SKIP`) scans `boundary_pending` for rows whose `expires_at` is before `now() − 2 × promptTimeoutMs` (a grace past the waiter's window), at most 100 per tick, oldest first, so its activity result and history stay bounded, and calls `resolveBoundary({kind:"fresh", reason:"waiter_timeout"})` per row. Same path as the waiter's timeout, idempotent against rows already drained, and owes its events under the same ids, so when waiter and janitor both fire, the second finds the hold gone and owes nothing. Without a backlog, an orphan is recovered within three prompt timeouts and a tick of its creation: about 150 s at the default 30 s.
 
 ### `expires_at`
 
@@ -175,17 +179,21 @@ Adapters manage session lifecycle. Three invariants:
 
 Session lifecycle is adapter-specific: Telegram creates a long-lived session on first message, Slack team chats spawn a session per thread, Web UI maintains a session while a tab is open.
 
+### Inbound emission
+
+`emit(sessionId, content, platformTs)` persists the inbound on an active session and owes its `inbound/arrived`, id `inbound-arrived-<inboundMessageId>`, in the same transaction ([owed-events.md](../owed-events.md)). The relay publishes it after the commit; `emit` wakes the relay and does not wait for its pass, so no publisher failure reaches an adapter over a committed inbound. A copy delivered twice or late meets its consumers' guards ([owed-events.md](../owed-events.md#consumer-guards)).
+
 ### `/new` Command
 
 One call, `createConversation(address, handle, { supersede: true })`: in a single transaction, open the new conversation and swap the chat's active session for one pointing at it.
 
-Closing the old session stops pending responses from the old conversation from being delivered. Any in-flight `outbound/deliver` events check session status before sending — closed = skip silently. This handles the "response arrives after `/new`" edge case without cancelling orchestrator runs.
+Closing the old session stops pending responses from the old conversation from being delivered. `sendToSession` reads the session before it sends and refuses a closed one, so the delivery is skipped. This handles the "response arrives after `/new`" edge case without cancelling orchestrator runs.
 
 ### `/end` Command
 
 `closeActiveSession(address)`: one conditional UPDATE on the chat's active session, with no lookup to go stale against; `none` replies "No active conversation." The next inbound message will create a fresh conversation via the normal first-message flow (`resolveSession` returns null → `createConversation`). Same in-flight behavior as `/new`.
 
-**TODO:** Consider halting in-flight processing (orchestrator run) on session closure. Currently the orchestrator finishes and the response is silently dropped at delivery. Halting would save compute but adds complexity (cancellation signal from adapter to orchestrator).
+**Stopping the turn** `[proposed]`. `/new` and `/end` will also stop the closed conversation's running chat turn through the interrupt ([turn-workflow.md → Busy policy and interrupt](../turn-workflow.md#busy-policy-and-interrupt)), so a reply nobody will receive costs no more tokens. A turn whose conversation still has an active session, such as an open web tab, runs on. The interrupt is recorded only by a newer message's wake today, so closing a session needs a request and a closing copy of its own. Until then the turn finishes and its reply is skipped at delivery.
 
 
 ### Web UI Sessions
@@ -200,18 +208,18 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 
 `findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can `swapSession` onto a fresh conversation.
 
-This is the canonical "where can we reach this user for this profile?" query, used by the scheduled-fire dispatcher when it rotates onto a fresh conversation.
+This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire` when it rotates onto a fresh conversation.
 
 ## Cleanup
 
-**TODO:** Consider periodic cleanup of expired and closed sessions. Both are already excluded from routing, so cleanup is only about table size — may never be needed at personal scale.
+**TODO:** Consider periodic cleanup of closed sessions. They are already excluded from routing, but [Reachability Lookups](#reachability-lookups) read them, so a cleanup keeps each address's newest row per profile. It would only save table size, and may never be needed at personal scale.
 
 ## Session and Routing
 
 Sessions are the delivery targets for response routing. See [response-routing.md](response-routing.md) for strategies.
 
-- **`source` routing** traces inbound messages back to their `channelSessionId`
-- **`lastInbound` routing** finds the most recent inbound message's session
+- **`reply` routing** traces the turn's inbound messages back to their `channelSessionId`
+- **`broadcast` routing** takes every active session on the conversation, for scheduled and pipeline turns
 - **`receive: "all"` sessions** receive all responses for the conversation regardless of routing config (private conversations only)
 
 ## Aliases
@@ -229,7 +237,7 @@ LLM-suggested auto-naming (e.g., generate an alias from the first turn) is a fut
 
 Sessions on `isPrivate: false` conversations are constrained:
 
-- **Forced `source` routing** — responses stay in the originating thread
+- **`reply` routing only** — responses stay in the originating thread; a broadcast throws
 - **No aliases or resume** — group conversations are scoped to their platform thread (`setAlias` rejects with `access_denied`)
 - **Not visible in Web UI**
 
@@ -240,6 +248,7 @@ Sessions on `isPrivate: false` conversations are constrained:
 channel_session_status   AS ENUM ('active', 'closed');
 channel_session_receive  AS ENUM ('none', 'routed', 'all');
 inbound_message_source   AS ENUM ('user', 'scheduled', 'pipeline');
+inbound_batch_status     AS ENUM ('pending', 'claimed', 'answered', 'legacy', 'exempt');
 
 channel_sessions (
   id               UUID v7 PK,
@@ -248,7 +257,7 @@ channel_sessions (
   conversation_id  UUID FK → conversations NOT NULL,
   status           channel_session_status NOT NULL,
   receive          channel_session_receive NOT NULL,
-  expires_at       TIMESTAMPTZ,                            -- NULL = never expires
+  expires_at       TIMESTAMPTZ,                            -- nothing reads or writes it
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -259,14 +268,19 @@ inbound_messages (
   content             JSONB NOT NULL,                        -- InboundContentSchema
   platform_ts         TIMESTAMPTZ NOT NULL,
   source              inbound_message_source NOT NULL,       -- 'user' | 'scheduled' | 'pipeline'
-  idempotency_key     TEXT,                                  -- NOT NULL ⟺ source <> 'user'
+  idempotency_key     TEXT,                                  -- required unless source = 'user'; a Direct client's message carries one too
+  batch_status        inbound_batch_status NOT NULL,         -- turn-batching.md → Schema
+  turn_id             UUID FK → turns,                       -- set ⟺ batch_status IN ('claimed', 'answered')
   created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((source = 'user' AND channel_session_id IS NOT NULL AND idempotency_key IS NULL)
-      OR (source <> 'user' AND channel_session_id IS NULL AND idempotency_key IS NOT NULL))
+  CHECK ((source = 'user' AND channel_session_id IS NOT NULL)
+      OR (source <> 'user' AND channel_session_id IS NULL AND idempotency_key IS NOT NULL)),
+  CHECK ((source = 'pipeline') = (batch_status = 'exempt')),
+  CHECK ((batch_status IN ('claimed', 'answered')) = (turn_id IS NOT NULL))
 );
--- Partial unique index — idempotency for system-originated inbounds
+-- Partial unique index — idempotency for keyed inbounds
 -- (scheduled fires: `${taskId}:${scheduledFor}`; pipeline stages:
--- `pipeline:${runId}:${stageId}:${iteration}`)
+-- `pipeline:${runId}:${stageId}:${iteration}`; a Direct client's:
+-- `direct:${clientId}:${Idempotency-Key}`)
 CREATE UNIQUE INDEX uq_inbound_idempotency_key
   ON inbound_messages (idempotency_key)
   WHERE idempotency_key IS NOT NULL;

@@ -40,12 +40,11 @@ export type Transactor = <T>(callback: (tx: Transaction) => Promise<T>) => Promi
  * `40001 serialization_failure` — 3 attempts total with jittered
  * exponential backoff (≈5 ms → 20 ms). Non-40001 errors propagate
  * immediately via `shouldRetry` (which preserves the caller's error
- * type, unlike `AbortError`). Worst-case added latency under ~50 ms,
- * well below Inngest's per-step overhead, so the inner retries are
- * effectively free for genuinely transient snapshot staleness;
- * persistent conflicts surface to Inngest's step-level retry budget. The
+ * type, unlike `AbortError`). Worst-case added latency is under ~50 ms;
+ * persistent conflicts surface to the caller's own retry budget. The
  * retry is `essential`: `RETRY_DISABLED` in tests leaves it on, since it is
  * how concurrent writers resolve, not a transient failure being masked.
+ * A retried attempt is logged by its error name and SQLSTATE.
  *
  * Re-execution hazard: the `cb` may run up to 3 times on 40001. DB
  * work is safe — the failed attempt's tx rolls back — but anything
@@ -61,6 +60,8 @@ export function transactor(db: Database): Transactor {
       maxTimeoutMs: 50,
       shouldRetry: isSerializationFailure,
       context: "tx-serialization-retry",
+      // Drizzle's message quotes the statement's bound parameters.
+      describeError: (error) => ({ name: error.name, code: "40001" }),
       essential: true,
     });
 }

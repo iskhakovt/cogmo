@@ -2,9 +2,9 @@
 
 ## The Agentic Loop `[confirmed]`
 
-No framework. Raw SDK while loop + tool dispatch. Implemented in `src/agent/loop.ts`.
+No framework: raw SDK calls and a loop of our own, run as a Temporal workflow ([turn-workflow.md](turn-workflow.md)). `runTurnBody` (`src/agent/handle-message/turn-body.ts`) loops over three activities; `src/agent/loop.ts` holds one iteration's LLM call and `src/agent/loop/control.ts` the loop's decisions.
 
-The loop takes a system prompt, message history, tools, and an LLM provider. It calls the LLM, executes any tool calls, appends results, and repeats until the LLM stops without calling a tool. In `runStreamingAgentLoop` — the variant every production caller uses — a reply that stops at `max_tokens` is marked as cut off, and the call the cap interrupted is answered rather than run; see [agent-resilience.md](agent-resilience.md) → Class C. The non-streaming `runAgentLoop` has no production caller and no Class C classifier: it gates on content alone, so it runs every tool call it receives, capped or not. Returns the final text, full message history (defensive copy), `newMessages` (only the messages produced this invocation — intermediate tool_use/tool_result turns + final assistant), and usage stats. The orchestrator persists all `newMessages` with full `ContentBlock[]` content — tool invocations are available in the conversation history for replay, compaction, and Stage 1 correction extraction.
+`llmIteration` calls the LLM and stores its response, `toolCall` runs one tool call, and `completeIteration` closes the iteration over its results. The loop repeats until the LLM stops without calling a tool, or reaches the iteration cap. A reply that stops at `max_tokens` is marked as cut off, and the call the cap interrupted is answered rather than run; see [agent-resilience.md](agent-resilience.md) → Class C. `persistTurn` rebuilds the messages the turn keeps (tool_use/tool_result turns and the final assistant message) from its stored iterations and persists them with full `ContentBlock[]` content — tool invocations are available in the conversation history for replay, compaction, and Stage 1 correction extraction.
 
 Provider-agnostic — depends on the `LlmProvider` interface, not the Anthropic SDK directly. See `src/llm/provider.ts`.
 
@@ -51,7 +51,7 @@ This is the ACL boundary — the orchestrator decides which capabilities to expo
 
 **Why capabilities, not service injection:** Most agent frameworks (OpenAI Agents SDK, Vercel AI SDK, Mastra) pass rich context objects with direct service references. This works when tools are trusted first-party code. We design for the plugin model from day 1 — the capability interface is the same contract whether tools run in-process or across a WASM boundary. For WASM plugins (future), a bridge implements `Service` by routing method calls through a single dispatch function across the boundary. Tools always see the same typed interface regardless of execution environment.
 
-**Scoping:** Capabilities are pre-scoped by the orchestrator per conversation turn — userId, profile access rules baked in, reused across all tool calls in that turn. `capabilities.memory.recall(query)` already targets the right user's bank with the right access filters — the tool doesn't choose whose data to access.
+**Scoping:** Capabilities are pre-scoped by the orchestrator per conversation turn — userId, profile access rules baked in, the same for every tool call in that turn. `capabilities.memory.recall(query)` already targets the right user's bank with the right access filters — the tool doesn't choose whose data to access.
 
 ### Input Validation
 
@@ -90,7 +90,7 @@ function defineTool<T>(opts: {
 type ToolHandler = (
   input: Record<string, unknown>,   // LLM-provided, validated against inputSchema
   capabilities: Service,            // orchestrator-provided, pre-scoped dispatch
-  ctx?: ToolCallContext,            // per-call facts: the idempotency key
+  ctx?: ToolCallContext,            // per-call facts: the idempotency key, the cancel signal, the turn id, the attempt
 ) => Promise<ToolOutcome>;
 
 type ToolOutcome = Result<string, ToolRejection>;   // neverthrow
@@ -99,7 +99,7 @@ interface ToolRejection { readonly message: string } // LLM-facing
 
 **Data in** (from LLM) and **capabilities** (from orchestrator), plus an optional per-call context. Capabilities are pre-scoped, so tools don't need per-request metadata like userId. Files and attachments are accessed through capabilities (`readAttachment(id)`), not passed as input.
 
-**Outcome.** `ok(content)` becomes the `tool_result` content. An expected failure — arguments the tool can't honour, an unconfigured capability, a domain error from the service, an upstream refusal — is `reject(message)`: the loop answers it with `{ content: "Error: <message>", isError: true }`. The flag is what the rest of the turn reads: Class D counts a rejected call as no progress, the volume-cluster summary counts it as a failure, and delivery (the Telegram stream handle's mid-stream image and document sends) skips it. A throw is a bug; the loop still answers with an `is_error` tool_result, so the turn carries on, and logs it at error level. A durable tool's rejection is its `tool-iter<N>-<P>` step's result, not a failed step — see [crash-recovery.md](crash-recovery.md#per-tool-durability).
+**Outcome.** `ok(content)` becomes the `tool_result` content. An expected failure — arguments the tool can't honour, an unconfigured capability, a domain error from the service, an upstream refusal — is `reject(message)`: the loop answers it with `{ content: "Error: <message>", isError: true }`. The flag is what the rest of the turn reads: Class D counts a rejected call as no progress, the volume-cluster summary counts it as a failure, and delivery (the Telegram stream handle's mid-stream image and document sends) skips it. A throw is a bug; the loop still answers with an `is_error` tool_result, so the turn carries on, and logs it at error level. A rejection settles the call's row like a success and is never run again — see [crash-recovery.md](crash-recovery.md#per-tool-idempotency-confirmed).
 
 ### Tool Registry
 
@@ -109,7 +109,7 @@ The `ToolRegistry` holds `ToolSpec` entries. The agentic loop uses it to:
 3. Validate input against schema
 4. Execute handler with scoped capabilities
 
-The orchestrator constructs scoped `Service` once per conversation turn and passes it to the agentic loop. The loop threads it through `executeToolCalls` to each handler.
+Each `toolCall` activity builds the turn's scoped `Service` (`buildTurnService`) and passes it to the handler.
 
 ### Concurrent Tool Execution `[confirmed]`
 
@@ -117,23 +117,25 @@ Claude (and most modern tool-use protocols) can emit multiple `tool_use` blocks 
 
 **Opt-in safety.** Each `ToolSpec` carries an optional `parallelSafe: boolean` (default `false`). `true` declares the handler has no observable ordering dependency on sibling tool calls — independent provider calls, read-only HTTP, pure compute. `false` is required for any handler that writes shared state where a concurrent sibling write or read could race (`core_memory_update`, `write_file`, `delegate_coding`, `register_skill`).
 
-**Consecutive coalescing.** `executeToolCalls` walks the LLM's emission order, folds each maximal run of parallelSafe entries into one `Promise.all`, and leaves every unsafe entry as its own singleton group. A mix like `[image, image, image, core_memory_update, web_search]` yields three groups — `{img, img, img}` → `{update}` → `{search}` — fanned out within each, sequenced between.
+**Consecutive coalescing.** `planCallGroups` walks the LLM's emission order, folds each maximal run of parallelSafe entries into one group, at most 50 calls each, and leaves every unsafe entry as its own singleton group. A mix like `[image, image, image, core_memory_update, web_search]` yields three groups — `{img, img, img}` → `{update}` → `{search}` — fanned out within each, sequenced between.
 
 **Why consecutive coalescing rather than group-by-safety:** the LLM's emission order is treated as load-bearing for unsafe writes. If the model emits `[read_file, write_file, read_file]`, the second read should observe the write. Reordering by safety would let safe reads run concurrently with — or before — the write. Two adjacent unsafe entries also stay split into singletons, so `[write_file(p), write_file(p)]` still runs serially.
 
-**Unknown tools** short-circuit to an error `tool_result` with no side effects and coalesce with safe runs.
+**Unknown tools** are answered with an error `tool_result` in `llmIteration`, before any group is planned, so they join none.
 
-Reference: `executeToolCalls` in `src/agent/loop.ts`. See `design/decisions.md` for the tradeoff that drove this shape.
+Reference: `planCallGroups` in `src/agent/handle-message/turn-plan.ts`; `runCalls` in `turn-body.ts` runs each group's `toolCall` activities together. See `design/decisions.md` for the tradeoff that drove this shape.
 
-### Turn Authority `[proposed]`
+### Turn Authority `[confirmed]`
 
 What a turn's tools may do depends on who started the turn. A user turn acts with the user's authority. A scheduled fire or a pipeline stage runs a prompt saved earlier, often written by the model, with nobody watching. It may not extend itself (schedule, start pipelines), launch unattended work (delegate coding, register skills) or write standing instructions (rules, core memory). Without that limit, injected text in a fire's prompt, or in a page the fire reads, can schedule a recurring prompt that delegates coding and schedules again.
 
-**Sources.** `TurnSource` is the value set of the `inbound_message_source` pgEnum: `user`, `scheduled`, `pipeline`. A new value is a compile error in every exhaustive match over it until it has a policy. Nothing else starts a turn: a sub-agent is a tool-free call inside one, and a skill invoked as a tool acts through its turn's `Service`.
+**What it covers.** Cogmo's own tools, by name. A skill or an MCP server the user approved may itself start work elsewhere or change a repository, and a scheduled turn may call it: what bounds it is its approval, not this policy (Open questions, below).
 
-**Where the source comes from.** Durable state, never message content. `handle-message` computes `turnAuthorityOf(rows)` over the rows `load-inbound` memoized, each of which carries its `source`. The pipeline stage runner passes `pipeline`: it runs only stage turns, and its `persist-stage-prompt` writes the inbound as `source='pipeline'`. The turn's authority is `TurnAuthority = { kind: "turn"; source: TurnSource }`.
+**Sources.** `TurnSource` is the value set of the `turn_batch_source` pgEnum: `user`, `scheduled`, `pipeline`. A new value is a compile error in every exhaustive match over it until it has a policy. Nothing else starts a turn: a sub-agent is a tool-free call inside one, and a skill invoked as a tool acts through its turn's `Service`.
 
-**Policy.** Every `ToolSpec` declares `requires: "any_turn" | "user_turn"`. The field is required, where `durable` is optional, so a tool can't ship without a decision; `defineTool` and the MCP, skill and sub-agent builders set it. `ToolRegistry.register` throws on a `user_turn` spec that isn't `durable`, so every verdict that can refuse is memoized. `authorize(authority, spec)` in `src/agent/turn-authority.ts` applies it: a user turn may call every tool, a scheduled or pipeline turn only `any_turn` ones. A stage's allowlist narrows its set further ([pipelines.md](pipelines.md#safety-proposed)).
+**Where the source comes from.** Durable state, never message content. `toolCall` computes `turnAuthorityOf` from the turn's `batch_source`, the class every row of the batch carries as its `source`: `pipeline` for a stage's turn, whose prompt `openStageTurn` writes as a `source='pipeline'` inbound. The turn's authority is `TurnAuthority = { kind: "turn"; source: TurnSource }`.
+
+**Policy.** Every `ToolSpec` declares `requires: "any_turn" | "user_turn"`. The field is required, so a tool can't ship without a decision; `defineTool` and the MCP, skill and sub-agent builders set it. `authorize(authority, spec)` in `src/agent/turn-authority.ts` applies it: a user turn may call every tool, a scheduled or pipeline turn only `any_turn` ones. A stage's allowlist narrows its set further ([pipelines.md](pipelines.md#safety-proposed)).
 
 | Tool | Requires | Scheduled and pipeline turns | Why |
 |-|-|-|-|
@@ -143,51 +145,71 @@ What a turn's tools may do depends on who started the turn. A user turn acts wit
 | `rule_set`, `rule_remove` | `user_turn` | refused | The non-user refusal [evolution.md](evolution.md#tools) specifies; the tools are not built yet. |
 | `core_memory_update` | `user_turn` | refused | Core memory renders into every system prompt, so a write is a standing instruction. |
 | `register_skill` | `user_turn` | refused | It deploys code, and register's risk tier ([skills.md → Risk tiers without a human](skills.md#risk-tiers-without-a-human)) can put the skill live with no human tap. |
-| `draft_skill` | `user_turn` | refused | It starts a skill draft ([skills.md → Authoring pipeline](skills.md#authoring-pipeline-proposed)), and an edit that keeps the live spec skips the spec card, so its coding, review and deploy can run with no human tap, at most three such drafts per skill in 24 h; an `approve`-tier deploy still waits for the owner's tap. |
-| `define_pipeline`, `activate_pipeline`, `start_pipeline` | `user_turn` | refused | Activation's preview/confirm gate needs the user; a definition's cron trigger is how a pipeline runs unattended. |
+| `draft_skill` | `user_turn` | refused | Not built yet. It starts a skill draft ([skills.md → Authoring pipeline](skills.md#authoring-pipeline-proposed)), which only the owner's turn may do. Once a reviewer panel is calibrated, an edit that keeps the live spec skips the spec card, so its coding, review and deploy can run with no human tap, at most three such drafts per skill in 24 h; until then every draft takes the owner's two taps ([skills.md → Two taps](skills.md#two-taps)). |
+| `define_pipeline`, `activate_pipeline`, `start_pipeline` | `user_turn` | refused | Activation's preview/confirm gate needs the user; a definition's cron trigger, once it ships, is how a pipeline runs unattended. |
 | `memory_retain` | `any_turn` | allowed | Recording what it found is the point of many tasks. Tagging the staged row with the turn source, so the Observer can weigh a fact no user stated, is designed in turn-authority slice 3 (`todo.md`). |
 | `web_search`, `web_answer`, `fetch_url` | `any_turn` | allowed | A digest needs them; `fetch_url`'s destination check applies in every turn, and the refusals above limit what returned content can trigger. |
 | Skill tools (one per deployed skill) | `any_turn` | allowed | A deployed skill's effects were classified, and approved where its risk tier requires, at deploy ([skills.md](skills.md#risk-tiering--auto-apply-confirmed)). |
-| `mcp__*` | `any_turn` | allowed | The user approves each server per profile; whether a server can opt out of non-user turns is an open question. |
+| `mcp__*` | `any_turn` | allowed | The user approves each server's tools, and the profile's tool set picks among them; whether a server can opt out of non-user turns is an open question. |
 | `write_file`, `edit_file`, `send_document`, `generate_image` | `any_turn` | allowed | A task's ordinary output: workspace files and deliveries to the user's own channels. The task cap and cadence bound what they cost. |
 | `subagent__*` | `any_turn` | allowed | Tool-free, text out. |
 | `memory_recall`, `memory_reflect`, `core_memory_read`, `read_file`, `list_files`, `list_tasks`, `list_pipelines`, `get_current_time` | `any_turn` | allowed | Reads. |
 
-**Frozen with the tool table.** `requires` is part of `FrozenToolSpecSchema`, so a run dispatches on the declarations its `freeze-turn-inputs` stored. A table frozen before the field parses with `requires: "any_turn"`: a build with no policy allowed every tool, and the run keeps the authority it started with. The frozen table is in the configuration digest, so the deploy that adds the field and the one that first declares `user_turn` each open one `configuration` epoch in every conversation at its next turn ([prompt-caching.md](prompt-caching.md#system-prompt-snapshot-confirmed)).
+**Read from the live declaration, not the frozen table.** `bindFrozenTools` takes `requires` from the live spec, as it takes the handler, so the policy that applies is always the running build's, and a tool whose handler a deploy replaced can't run under the old one's permission. A frozen tool with no live spec binds as `any_turn`, so a call reaches the substitute handler, which has no effect and answers that the tool could not be loaded. The frozen table and its schema don't change, so adding the field opens no `configuration` epoch.
 
-**Enforced in one place: tool dispatch.** The loop takes `authority: TurnAuthority` as a required parameter beside `turnKey`. `runOne`'s handler thunk, the body of the durable `tool-iter<N>-<P>` step, calls `authorize` first and on a refusal returns `reject(message)` without calling the handler, so the refusal memoizes as the step's result and a replay returns it. The verdict is `{ kind: "allowed" } | { kind: "refused"; reason: "needs_user_turn" }`, matched exhaustively. The plan-then-execute refusal evolution.md specifies for the rule tools is a separate check in the same thunk, since it also reads the turn's memoized iterations.
+**Enforced in one place: `toolCall`**, the only production code that runs a tool's handler, for a chat turn and a stage's alike. The attempt claims the call's row and passes its fence as for any call, then calls `authorize` with the turn's authority and the bound spec. On a refusal it settles the row `rejected` with the refusal's message and `reason: "needs_user_turn"`, a new optional field of that outcome, and never calls the handler. The row is the record of the refusal, until `turn-retention` sweeps it. The verdict is `{ kind: "allowed" } | { kind: "refused"; reason: "needs_user_turn"; source: "scheduled" | "pipeline" }`, matched exhaustively. The workflow sees the `rejected` verdict it already handles, so no command, payload or recorded history changes, and Temporal never holds the tool's name. After the settle it logs `agent.tool_refused` with the turn's id, the call's position and the source, best-effort and without the tool's name, as every line of a stage's activities ([stage-workflow.md → Logs](stage-workflow.md#logs)). The plan-then-execute refusal evolution.md specifies for the rule tools is a separate check at the same point, since it also reads the turn's iteration rows.
 
-Handlers never read the source, and `ToolCallContext` doesn't carry it: the context is absent for non-durable tools and outside a retrying context. The one per-source behaviour inside a call, the turn source on a staged memory (turn-authority slice 3), is bound into the `Service` by `buildTurnService`, which then takes `TurnAuthority | { kind: "no_turn" }`. `no_turn` is a skill run outside any turn, cron-fired or from the CLI (`resolveSkillRunAs`): it stages memories with no turn source. The operator configured the run, no model chose it, its manifest's classified effects bound what it does, and its `ctx` has no scheduling, coding or rules methods.
+Handlers never read the source, and `ToolCallContext` doesn't carry it. `[proposed]` The one per-source behaviour inside a call, the turn source on a staged memory (turn-authority slice 3), is bound into the `Service` by `buildTurnService`, which then takes `TurnAuthority | { kind: "no_turn" }`. `no_turn` is a skill run outside any turn, cron-fired or from the CLI (`resolveSkillRunAs`): it stages memories with no turn source. The operator configured the run, no model chose it, its manifest's classified effects bound what it does, and its `ctx` has no scheduling, coding or rules methods.
 
 A refused tool stays in the turn's tool table, so chat and fire turns share one cached prefix ([prompt-caching.md](prompt-caching.md#one-prefix-per-conversation-proposed)); the turn context names the refused tools.
 
+**New pipelines can't name a refused tool.** `define_pipeline` validates stage allowlists against the turn's tools that have a live spec and that `authorize` allows a `pipeline` turn, not only against the pipeline tools' exclusion, so a definition naming `schedule_task` fails while the user is there to change it. A glob passes if it matches any allowed tool, so `*` stays valid and a refused tool it also matches meets the refusal. Saved definitions are not re-validated: their stages meet the refusal.
+
 **What the model is told.**
 
-- **The refusal**, an `is_error` tool_result: `Error: schedule_task isn't available in a scheduled turn: it needs a message from the user. Nothing was scheduled. Say in your reply what you would have done; the user can ask for it in their next message.` Class D counts it as no progress, and repeated attempts meet the volume-cluster nudge.
-- **The turn context** of a non-user turn, on the user message rather than in the system prompt, carries one more line: `Turn source: scheduled task. The user didn't send this message and isn't present: it is a task's saved prompt. Refused in this turn: schedule_task, remove_task, delegate_coding, core_memory_update. Memories you save are marked as saved by a scheduled task.` A stage turn reads `pipeline stage` and `a pipeline stage's instructions`. The refused list is the turn's frozen tool table filtered through `authorize`, so it names only tools the turn offers, and both inputs are step results. It is stored as `TurnContextSchema.authority` ([prompt-caching.md](prompt-caching.md#data-model)).
+- **The refusal**, an `is_error` tool_result: `Error: schedule_task isn't available in a scheduled turn, so it did not run: it needs a message from the user. Say in your reply what you would have done; the user can ask for it in their next message.` A stage's reads `in a pipeline stage`. Class D counts it as no progress (see Failure modes).
+- **The turn context** of a non-user turn, on the user message rather than in the system prompt, carries one more line: `Turn source: scheduled task. The user didn't send this message and isn't present: it is a task's saved prompt. Refused in this turn: schedule_task, remove_task, delegate_coding, core_memory_update.` A stage turn reads `pipeline stage` and `a pipeline stage's instructions`. The refused list is the turn's tools filtered through `authorize` at preparation, so it names only tools the turn offers. Slice 3 adds that memories saved in the turn are marked with its source. `prepareTurn` and `prepareStageTurn` store it with the row's turn context, as `TurnContextSchema.authority` ([prompt-caching.md](prompt-caching.md#data-model)).
 - **The standing guidance**, `TURN_CONTEXT_GUIDANCE`, gains a sentence: when the turn context names a source other than the user, nobody is replying turn by turn, so do the task and report what was done and what was refused.
 
-**A mixed batch fails today.** The only mixed batch `handle-message` can load is user plus scheduled: a fire reuses an engaged conversation, so it can land while a user message waits out its debounce. `routingKindOf` throws on it in the bare body, before the loop, so the run fails after its retries and `onFailure` reports the turn failed and may open a cooldown. `turnAuthorityOf` still gives such a batch the least authority present, as defence in depth and as the rule for when the mixed-batch slice admits it: the model reads the batch as one message and can't tell which row asked for what, so a user row must not lend its authority to a fire's text.
+**What the owner sees.** A refusal alone fails nothing: the turn completes, its reply goes out as any reply does and no failure notice is sent. The refusal reaches the chat through that reply, in the model's words, for example: *"The build is failing again. I can't start a coding task from a scheduled task, so nothing has been started. Reply "fix it" and I'll start one."* That answer is a user turn, which may. A web UI tab open while the turn streams also shows the refused call as a failed tool card with the refusal's text; the history doesn't. Telegram, with stream edits on, shows the usual `🔍 delegate_coding...` line, which doesn't say the call was refused. Nothing guarantees the model mentions it, so the owner can get an ordinary-looking reply; the call's row is the record. A recurring task repeats the attempt at every fire until its prompt changes.
+
+| A saved prompt that says | Now | What to do instead |
+|-|-|-|
+| "remind me again in two hours if…", "schedule a follow-up" | No task is created | Answer the reply, or make the task recurring in chat |
+| "stop this task once it's in stock" | The task keeps firing | Ask for its removal in chat |
+| "fix it if the build is broken" | No coding task starts | Answer the reply; a pipeline's coding stage once pipelines slice 4 ships |
+| "keep my current focus in core memory up to date" | Core memory stays as it was | Ask in chat; `memory_retain` still works |
+| "write a skill for this" | Nothing is registered | Ask in chat |
+| "every Monday, start the review pipeline" | The run doesn't start | Start it in chat. A cron trigger is the intended way, and is not runnable yet ([pipelines.md](pipelines.md)), so until it ships a pipeline can't run on a schedule |
+
+A pipeline stage behaves the same, and the run goes on to the next stage. A stage whose JSON output needed the refused call's result can fail the run as `artifact_invalid`, or pass on a value made from the refusal's explanation, since the conversion checks only the schema. A failure sends the usual `❌ Pipeline "…" failed at stage "…"` notice.
+
+**A batch holds one source class.** The only classes a chat batch can hold are user and scheduled: a fire reuses an engaged conversation, so it can land while a user message waits out its debounce. Admission takes the authorised rows of the oldest pending row's class and defers the other class to the turn it opens, whose settlement wake admits them next ([turn-batching.md → Admission](turn-batching.md#admission)). A turn's authority is therefore its batch's one class: the model reads the batch as one message and can't tell which row asked for what, and no user row shares a batch with a fire's text.
 
 **Recursion guard.** No fire can create another: only user turns, the setup wizard and the CLI change the task set or a pipeline's triggers, and no turn without a user can add a task or start a pipeline. Unattended turns per user are then bounded by the task cap (`DEFAULT_SCHEDULED_TASK_CAP`, 200) times the fastest cadence (`MIN_CRON_INTERVAL_SECONDS`, one fire a minute), plus the active pipeline cron triggers times each definition's run quota ([pipelines.md](pipelines.md#safety-proposed)); a trigger is created at activation, which needs the user.
 
-**Failure modes.** The verdict is a pure function of the memoized inbound rows and the frozen declaration, so the policy adds no state.
+**Failure modes.** The verdict is a pure function of the turn's `batch_source`, which is never updated, and the tool's live declaration, so the policy adds no state.
 
 | Case | What happens | Why it is safe, or the residual |
 |-|-|-|
-| Crash inside a tool step before Inngest records it | The retry re-runs the thunk and gets the same verdict; an allowed call reaches the handler with its usual idempotency key | As for any durable tool ([crash-recovery.md](crash-recovery.md#per-tool-durability)) |
-| A run in flight across a deploy that changes declarations | Memoized steps replay their result; steps not yet run get the verdict of the table the run froze, `any_turn` for one frozen before the field | A memoized result and a frozen table are the contract with runs in flight. Residual: a fire in flight across the deploy that first declares `user_turn` can still schedule; `list_tasks` shows the task |
-| A re-delivered turn (a new run, empty step cache) after such a deploy | It freezes a fresh table, so its calls meet the current declarations; a batch that has grown into a mixed one throws, as above | Residual: a call the first delivery committed stays while the re-delivery may refuse it and say nothing was done; `list_tasks` shows what exists |
-| Two runs on one conversation | The conversation concurrency key serializes chat and stage turns; each run's authority comes from its own batch | Nothing shared |
-| The model repeats a refused call | Each is refused; the volume-cluster nudge follows past the tool's invocation budget | The loop stays bounded |
-| `inbound_message_source` gains a value | Compile error in `turnAuthorityOf`, `authorize` and the turn-context renderer | Nothing reaches dispatch without a policy |
+| Crash before the refusal settles | The `started` row runs again under the next lease and gets the same verdict, unless a deploy changed the declaration or the tool left the live catalog in between | No handler ran |
+| The attempts run out before the refusal settles | `completeIteration` settles the call `unknown`, as any call | Residual: the model reads that the call may have taken effect, though no handler ran. The turn context names the tool as refused if it was restricted at preparation |
+| Crash after the refusal settles, before Temporal records the activity | The retry finds the settled row and returns its verdict. The log line may be missing | The row holds the reason. As for any call ([turn-workflow.md → Tool call](turn-workflow.md#tool-call)) |
+| A deploy changes a declaration while a turn is open or paused | Later calls and retries meet the new declaration, whether it restricts the tool or frees it | The running build's policy is the one that applies. Residual: a call whose handler ran before a crash, retried after a deploy that restricts its tool, settles as refused and tells the model it did not run, though its effect may have happened |
+| Preparation is retried after a deploy or a catalog change | The stored turn context keeps its first list of refused tools | The list is guidance. Dispatch decides, and its refusal says why |
+| A failed turn's rows admitted again after such a deploy | The new turn freezes a fresh table, over the same source class | Residual: a call the failed turn settled stays done, while the new turn may refuse it and say nothing was done; `list_tasks` shows what exists |
+| Two turns on one conversation | `uq_turns_open` allows one open turn, a stage's included | Each has its own authority |
+| A user turn follows a scheduled or stage turn | It reads the earlier prompt, tool results and reply in the transcript, with the user's authority | Residual: a model that follows an instruction in that text can act on it. The earlier turn's stored context names its source, except where the turn failed before storing one. The same holds for a file or a memory such a turn wrote |
+| The model repeats a refused call | Each is refused until the tool's invocation budget is spent, then the volume-cluster nudge answers instead. The same call alone in three iterations running, or five in all, trips Class D: a chat turn ends on the degraded reply, a stage fails its run as `turn_degraded`. | The loop stays bounded, and the refusal's text asks for a reply instead of a retry |
+| A build without `reason` reads a refused call's row | Its strict `TurnToolOutcomeSchema` refuses the row, and the turn fails | The field ships in the major itself, so only a rollback between pre-release builds can meet it |
+| `turn_batch_source` gains a value | Compile error in `authorize` and the turn-context renderer | Nothing reaches dispatch without a policy |
 
-A refusal costs one step record and one more loop iteration; no handler runs. Implementation slices are in `todo.md` → Scheduling.
+A refusal costs one tool-result row and one more iteration; no handler runs. Implementation slices are in `todo.md` → Scheduling.
 
 **Open questions.**
 
 - **A fire ending its own task** ("check every hour until it's in stock"). It needs the firing task's id as durable turn state, which the turn doesn't carry today; `remove_task` stays `user_turn` until then.
-- **MCP servers in non-user turns.** Profile approval is the only gate today; a per-server opt-out would let the user keep a server with irreversible writes out of fires.
+- **MCP servers and skills in non-user turns.** Their approval is the only gate today; a per-server or per-skill opt-out would let the user keep one with irreversible writes out of fires.
 - **The creation side.** A fire's task is created in a user turn, possibly after that turn read an injected page. The plan-then-execute refusal evolution.md gives the rule tools would apply to `schedule_task` as well; this section bounds what a fire can do, not whether it gets created.
 
 ## Routing: Agents-as-Tools `[confirmed]`
@@ -203,11 +225,11 @@ A **sub-agent** is a specialist model the orchestrator can delegate a subtask to
 
 **No profile↔sub-agent join table.** Availability is per-profile through the existing `profiles.tool_set` globs — the same mechanism that gates built-ins, skills, and MCP tools. Definitions are global/reusable; a profile opts in by listing `subagent__<name>` (or `subagent__*`). `tool_set` holds plain strings with no FK, so deleting a sub-agent just removes the tool next turn.
 
-**Runtime (v0 — text-in/text-out).** `buildSubAgentTools` (`src/agent/subagent/sub-agent-tool-builder.ts`) turns each row into a `ToolSpec` whose handler resolves the model and runs a single `provider.chat({ system, messages, /* no tools */ })`. The specialist gets no `Service` and no tools — the orchestrator curates context in via `{ task, context }` and acts on the text out. Tool metadata: `parallelSafe` (independent LLM call), `sideEffectful: false` (keeps the Class-D loop gate honest), `invocationBudget: 3` (caps runaway delegation), `durable: true` (a `handle-message` retry replays the cached result instead of re-billing). `handle-message` loads the rows each turn and folds the specs into the built-ins set fed to `composeTurnTools`. Managed via `cogmo subagent add/list/remove`.
+**Runtime (v0 — text-in/text-out).** `buildSubAgentTools` (`src/agent/subagent/sub-agent-tool-builder.ts`) turns each row into a `ToolSpec` whose handler resolves the model and runs a single `provider.chat({ system, messages, /* no tools */ })`. The specialist gets no `Service` and no tools — the orchestrator curates context in via `{ task, context }` and acts on the text out. Tool metadata: `parallelSafe` (independent LLM call), `sideEffectful: false` (keeps the Class-D loop gate honest), `invocationBudget: 3` (caps runaway delegation), and its `retry` class. The turn loads the rows each turn and folds the specs into the built-ins set fed to `composeTurnTools`. Managed via `cogmo subagent add/list/remove`.
 
 This satisfies **Security: Orchestrator Holds Secrets** trivially — the specialist never receives a `Service` or a key; the orchestrator's process makes the call.
 
-**Deferred.** Nested `runAgentLoop()` sub-agents with their own toolset (re-opens secrets/ACL + nested durability) and richer CRUD surfaces (wizard step, web UI, Telegram `/subagent`).
+**Deferred.** Sub-agents that run a loop of their own, with their own toolset (re-opens secrets/ACL + nested durability) and richer CRUD surfaces (wizard step, web UI, Telegram `/subagent`).
 
 ## Security: Orchestrator Holds Secrets `[confirmed]`
 
@@ -215,7 +237,7 @@ Sub-agents never see API keys — the orchestrator makes all external calls. In 
 
 ## Security: `fetch_url` Destinations `[confirmed]`
 
-`fetch_url` runs in the server process, so a URL taken from a page or a message would otherwise reach whatever the deployment can: Hindsight, Inngest, cloud metadata. Every hop is checked before it is connected to, and must be `http`/`https`. An IP literal is judged as written and a name by every address it resolves to; any non-public one refuses the call (`isBlockedAddress` in `src/util/blocked-address.ts`, shared with `ctx.http`). An IPv4 address embedded in an IPv6 one is judged where its format fixes the position (v4-mapped, NAT64's well-known `64:ff9b::/96`, 6to4); Teredo and the local-use translation block `64:ff9b:1::/48` are refused whole, the latter because RFC 8215 leaves the mechanism and prefix length to the operator. So on a network whose DNS64 synthesises into the local-use block, a name with only A records is refused too. Redirects are followed by hand, up to 10. A refusal names the host but not the address, which goes to the log. Neither a refusal nor a host that does not resolve falls back to Tavily, which would hand the full URL to a third party. A refusal is final. A lookup is retried only while the resolver reports itself unavailable (`EAI_AGAIN`, or no answer within 10s). A later hop's lookup cut off by the attempt's 15s budget is retried as an attempt timeout and, if that keeps happening, ends `transient`, so Tavily gets the original, public URL. The body is read up to 5 MiB (`readCapped` in `src/util/read-capped.ts`, shared with `ctx.http`); past it the read stops, the head is extracted and the result says it was cut, and the result is truncated at 50,000 characters. The residual is the DNS-rebinding gap described under `ctx.http.request` in [skills.md](skills.md).
+`fetch_url` runs in the server process, so a URL taken from a page or a message would otherwise reach whatever the deployment can: Hindsight, Temporal, cloud metadata. Every hop is checked before it is connected to, and must be `http`/`https`. An IP literal is judged as written and a name by every address it resolves to; any non-public one refuses the call (`isBlockedAddress` in `src/util/blocked-address.ts`, shared with `ctx.http`). An IPv4 address embedded in an IPv6 one is judged where its format fixes the position (v4-mapped, NAT64's well-known `64:ff9b::/96`, 6to4); Teredo and the local-use translation block `64:ff9b:1::/48` are refused whole, the latter because RFC 8215 leaves the mechanism and prefix length to the operator. So on a network whose DNS64 synthesises into the local-use block, a name with only A records is refused too. Redirects are followed by hand, up to 10. A refusal names the host but not the address, which goes to the log. Neither a refusal nor a host that does not resolve falls back to Tavily, which would hand the full URL to a third party. A refusal is final. A lookup is retried only while the resolver reports itself unavailable (`EAI_AGAIN`, or no answer within 10s). A later hop's lookup cut off by the attempt's 15s budget is retried as an attempt timeout and, if that keeps happening, ends `transient`, so Tavily gets the original, public URL. The body is read up to 5 MiB (`readCapped` in `src/util/read-capped.ts`, shared with `ctx.http`); past it the read stops, the head is extracted and the result says it was cut, and the result is truncated at 50,000 characters. The residual is the DNS-rebinding gap described under `ctx.http.request` in [skills.md](skills.md).
 
 ## Messaging Architecture
 
@@ -247,7 +269,6 @@ steering_rules (
   user_id           UUID FK → users ON DELETE CASCADE, -- nullable: null = every user; set on every instruction row
   quote             TEXT,                     -- nullable: the user's words; set on every instruction row
   contradicted_in_turn_id UUID FK → turn_observations ON DELETE SET NULL, -- nullable: null = never contradicted while learning; the turn that reset or retired it; only on a learning or retired row
-  contradicted_in_conversation_id UUID FK → conversations ON DELETE SET NULL, -- nullable: NULL on every row written after the migration, read by nothing; kept for rollback until a later migration drops it
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- chk_steering_rules_lifecycle, uq_steering_rules_instruction: evolution.md → Explicit Instructions → Data Model
@@ -259,7 +280,7 @@ All behavioral instructions — global, profile-scoped, and channel-scoped — l
 
 ### Observation lineage `[confirmed]`
 
-Channel lineage is derived from the relational graph: `conversationId → channel_sessions → channels.type`. No denormalized column — the Observer's `load-active-channel-types` step calls `transportStore.getActiveChannelTypes(conversationId)` at extraction time.
+Channel lineage is derived from the relational graph: `conversationId → channel_sessions → channels.type`. No denormalized column — the Observer's `loadObserverFire` calls `transportStore.getActiveChannelTypes(conversationId)` at extraction time.
 
 The Observer threads the active channel set into the extraction prompt; the LLM decides per correction whether it's channel-specific ("don't use tables" → `channelType: "telegram"`) or general ("be more concise" → `channelType: null`). The extraction Zod schema carries `channelType` on the `new` discriminated-union variant only — `reinforce` / `contradiction` inherit scope from the matched rule. The prompt lists existing rules under ordinal labels (`R1`…`Rn`), not ids: the model echoes a label in `matchedExistingRuleId`, the extractor maps it back to the rule's id, and a reinforcement or contradiction whose label names no listed rule is skipped with a warning. Labels follow priority, then rule text, with the id only breaking an exact tie, so the prompt stays byte-stable across runs; a short label is also easy to copy exactly. `consolidateRules` labels each scope's rules the same way in `originalIds`. A `new` correction that omits `channelType` or `matchedExistingRuleId` parses as `null` for both: where decoding isn't constrained to the schema, a model can drop a field whose only meaning is "absent", repair retry included. The JSON Schema the model receives still lists both as required. Hallucinated channel values outside the active set are coerced back to `null` with a warning before reaching the DB. `consolidateRules` merges within one channel scope at a time: it groups active rules by `channel_type`, and `replaceRules` writes each merged row with its scope's `channelType`.
 
@@ -267,9 +288,7 @@ Future: if per-observation precision matters (rule graduated from mixed channels
 
 ## Crash Recovery `[confirmed]`
 
-Inngest re-invokes the whole function at every step boundary (on success, not just retry); cached steps replay from state without re-executing their bodies. In `handle-message`, every expensive or user-visible unit inside the streaming section is itself a durable step — each LLM iteration (`llm-iter<N>`, which streams tokens live from inside its body and is suppressed on replay), each durable tool handler (`tool-iter<N>-<P>`), the degraded-reply off-ramp, and auto-recall. Only cheap deterministic glue re-executes per invocation.
-
-See [crash-recovery.md](crash-recovery.md) for the full durability map of `handle-message`, the tool durability policy, the streaming dedup story, and the test contract.
+A turn is a Temporal workflow whose activities store each iteration and tool call in Postgres, so a crash repeats at most the work in flight. [crash-recovery.md](crash-recovery.md) maps each part to where its durability is described; [turn-workflow.md](turn-workflow.md) has the chat turn's and [stage-workflow.md](stage-workflow.md) a pipeline stage's.
 
 ## Activity-Based Timeouts `[proposed]`
 

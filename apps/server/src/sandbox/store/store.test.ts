@@ -2,8 +2,10 @@ import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { constraintNameOf, findPgErrorByCode } from "../../db/pg-errors.js";
+import { DrizzleServeStore } from "../../serve/store/index.js";
 import { expectDefined } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
+import { insertSandboxInstance } from "../../test/sandbox-instance.js";
 import type { ContainerLabels, ResourceLimits } from "../types.js";
 import { DrizzleSandboxStore } from "./index.js";
 
@@ -45,7 +47,7 @@ function labels(extra: Partial<ContainerLabels> = {}): ContainerLabels {
 }
 
 async function seedInstance(): Promise<string> {
-  return (await tx((trx) => store.insertInstance(trx, { host: "test-host", pid: 42 }))).id;
+  return (await tx((trx) => insertSandboxInstance(trx, { host: "test-host", pid: 42 }))).id;
 }
 
 async function insertTaskContainer(opts: {
@@ -84,7 +86,7 @@ async function violatedConstraint(statement: Promise<unknown>, code: string): Pr
 describe("DrizzleSandboxStore", () => {
   describe("instances", () => {
     it("closeInstance keeps a stopped_at another path already set", async () => {
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
       await tx((trx) => store.closeInstance(trx, inst.id));
       const first = (await tx((trx) => store.getInstance(trx, inst.id)))?.stoppedAt;
       expect(first).not.toBeNull();
@@ -95,9 +97,9 @@ describe("DrizzleSandboxStore", () => {
     });
 
     it("closeInstances closes only the listed open instances", async () => {
-      const a = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
-      const b = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 2 }));
-      const c = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 3 }));
+      const a = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
+      const b = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 2 }));
+      const c = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 3 }));
       await tx((trx) => store.closeInstances(trx, [a.id, b.id]));
       expect((await tx((trx) => store.getInstance(trx, a.id)))?.stoppedAt).not.toBeNull();
       expect((await tx((trx) => store.getInstance(trx, b.id)))?.stoppedAt).not.toBeNull();
@@ -106,23 +108,44 @@ describe("DrizzleSandboxStore", () => {
     });
 
     it("inserts an instance with stoppedAt null", async () => {
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "host-1", pid: 1234 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "host-1", pid: 1234 }));
       expect(inst.host).toBe("host-1");
       expect(inst.pid).toBe(1234);
       expect(inst.stoppedAt).toBeNull();
       expect(inst.createdAt).toBeInstanceOf(Date);
     });
 
+    it("ties an instance to its process, and refuses one no row records", async () => {
+      const serveInstanceId = await tx((trx) => new DrizzleServeStore().insertInstance(trx));
+      const inst = await tx((trx) =>
+        store.insertInstance(trx, { host: "h", pid: 1, serveInstanceId }),
+      );
+      expect(inst.serveInstanceId).toBe(serveInstanceId);
+      expect(await tx((trx) => store.getInstance(trx, inst.id))).toEqual(inst);
+      expect(await tx((trx) => store.listLiveInstances(trx))).toEqual([inst]);
+
+      const orphan = tx((trx) =>
+        store.insertInstance(trx, {
+          host: "h",
+          pid: 1,
+          serveInstanceId: "019d0000-0000-7000-8000-000000000009",
+        }),
+      );
+      expect(await violatedConstraint(orphan, "23503")).toBe(
+        "cogmo_instances_serve_instance_id_serve_instances_id_fk",
+      );
+    });
+
     it("closeInstance sets stoppedAt", async () => {
-      const inst = await tx((trx) => store.insertInstance(trx, { host: "h", pid: 1 }));
+      const inst = await tx((trx) => insertSandboxInstance(trx, { host: "h", pid: 1 }));
       await tx((trx) => store.closeInstance(trx, inst.id));
       const reloaded = await tx((trx) => store.getInstance(trx, inst.id));
       expect(reloaded?.stoppedAt).toBeInstanceOf(Date);
     });
 
     it("listLiveInstances excludes stopped instances", async () => {
-      const a = await tx((trx) => store.insertInstance(trx, { host: "a", pid: 1 }));
-      const b = await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 }));
+      const a = await tx((trx) => insertSandboxInstance(trx, { host: "a", pid: 1 }));
+      const b = await tx((trx) => insertSandboxInstance(trx, { host: "b", pid: 2 }));
       await tx((trx) => store.closeInstance(trx, a.id));
       const live = await tx((trx) => store.listLiveInstances(trx));
       expect(live.map((i) => i.id)).toEqual([b.id]);
@@ -217,6 +240,18 @@ describe("DrizzleSandboxStore", () => {
         sql`UPDATE containers SET resource_limits = '{"junk":true}'::jsonb WHERE id = ${id}`,
       );
       await expect(tx((trx) => store.getContainer(trx, id))).rejects.toThrow();
+    });
+
+    it("reads a stored disk_bytes, dropping it", async () => {
+      const instanceId = await seedInstance();
+      const id = await insertTaskContainer({ instanceId });
+      await db.execute(
+        sql`UPDATE containers SET resource_limits = '{"cpus":1,"memory_bytes":1,"pids":1,"disk_bytes":1073741824}'::jsonb WHERE id = ${id}`,
+      );
+
+      const row = await tx((trx) => store.getContainer(trx, id));
+
+      expect(row?.resourceLimits).toEqual({ cpus: 1, memory_bytes: 1, pids: 1 });
     });
 
     it("reads a stored CPU limit below one nano-CPU", async () => {
@@ -430,7 +465,7 @@ describe("DrizzleSandboxStore", () => {
 
     it("listContainersForInstance returns all rows for the instance, ordered by createdAt", async () => {
       const instA = await seedInstance();
-      const instB = (await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 }))).id;
+      const instB = (await tx((trx) => insertSandboxInstance(trx, { host: "b", pid: 2 }))).id;
       await insertTaskContainer({ instanceId: instA, dockerId: "a1" });
       await insertTaskContainer({ instanceId: instA, dockerId: "a2" });
       await insertTaskContainer({ instanceId: instB, dockerId: "b1" });
@@ -703,7 +738,7 @@ describe("DrizzleSandboxStore", () => {
 
     it("listCreatedNetworksForTask returns only the task's created rows of the instance", async () => {
       const instanceId = await seedInstance();
-      const otherInstance = (await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 })))
+      const otherInstance = (await tx((trx) => insertSandboxInstance(trx, { host: "b", pid: 2 })))
         .id;
       const taskId = "019d0000-0000-7000-8000-000000000021";
       const insert = (dockerId: string, rootTaskId: string, instance: string) =>
@@ -733,7 +768,7 @@ describe("DrizzleSandboxStore", () => {
 
     it("listNetworksForInstance scopes by instance", async () => {
       const instA = await seedInstance();
-      const instB = (await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 }))).id;
+      const instB = (await tx((trx) => insertSandboxInstance(trx, { host: "b", pid: 2 }))).id;
       await tx((trx) =>
         store.insertNetwork(trx, {
           dockerId: "n-a",
@@ -959,7 +994,7 @@ describe("DrizzleSandboxStore", () => {
 
     it("listVolumesForInstance scopes by instance", async () => {
       const instA = await seedInstance();
-      const instB = (await tx((trx) => store.insertInstance(trx, { host: "b", pid: 2 }))).id;
+      const instB = (await tx((trx) => insertSandboxInstance(trx, { host: "b", pid: 2 }))).id;
       await tx((trx) =>
         store.insertVolume(trx, {
           dockerId: "v-a",

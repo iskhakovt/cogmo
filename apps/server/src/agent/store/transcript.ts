@@ -8,11 +8,9 @@ import {
   inArray,
   isNull,
   lt,
-  lte,
   ne,
   not,
   or,
-  type SQL,
   sql,
 } from "drizzle-orm";
 import * as R from "remeda";
@@ -153,18 +151,35 @@ export interface TranscriptStore {
   ): Promise<{ id: string }>;
 
   /**
-   * The turn-starting user row whose cursor is `inboundId`: the newest user
-   * row holding no `tool_result` block and no harness-tagged block. A turn's
+   * A pipeline stage's prompt row, by its inbound: the newest user row
+   * holding no `tool_result` block and no harness-tagged block. The stage's
    * tool results and its continuation prompt are later user rows on the same
-   * cursor. Newest, because an insert re-run after its commit leaves two turn
-   * rows on one cursor, and the turn that looks is the one that wrote the
-   * last.
+   * cursor.
    */
   findUserMessageByInbound(
     tx: Transaction,
     conversationId: string,
     inboundId: string,
   ): Promise<{ id: string; createdAt: Date } | undefined>;
+
+  /** The conversation's user row `messageId`; undefined when it has none by that id. */
+  findUserMessage(
+    tx: Transaction,
+    conversationId: string,
+    messageId: string,
+  ): Promise<{ id: string; createdAt: Date } | undefined>;
+
+  /** The profile and model the row `messageId` is stamped with; undefined when there is none. */
+  getMessageStamp(
+    tx: Transaction,
+    messageId: string,
+  ): Promise<{ profileId: string; model: string } | undefined>;
+
+  /** The content of the row `messageId` and the model it is stamped with; undefined when there is none. */
+  getMessage(
+    tx: Transaction,
+    messageId: string,
+  ): Promise<{ content: StoredContent; model: string } | undefined>;
 
   /**
    * Insert multiple messages atomically in a single transaction. Returns the
@@ -202,44 +217,14 @@ export interface TranscriptStore {
   ): Promise<{ id: string; lastInboundMessageId: string } | undefined>;
 
   /**
-   * The newest assistant row newer than `afterMessageId` (any row when
-   * `null`) carrying `inboundId` as its cursor — the final reply of a
-   * committed `persist-new-messages` for that batch — and whether its content
-   * equals `content`. Equality is `jsonb` equality over the column's encoding
-   * of `content`, so key order and fields the schema drops don't count.
+   * Each conversation whose newest chat reply created before `before`, chosen
+   * as `getLastAssistantMessage` chooses it, was created after `after`, with
+   * that reply's id; both bounds exclusive. Ordered by the reply's id.
    */
-  findLastAssistantMessageByInbound(
+  listConversationsAnsweredSince(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      inboundId: string;
-      afterMessageId: string | null;
-      content: StoredContent;
-    },
-  ): Promise<{ id: string; sameContent: boolean } | undefined>;
-
-  /**
-   * Whether an assistant row newer than `afterMessageId` (any row when `null`)
-   * carries `cursor`: a committed `persist-new-messages` answered that batch.
-   */
-  isCursorAnswered(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean>;
-
-  /**
-   * Whether a non-pipeline turn row newer than `afterMessageId` (any row when
-   * `null`) re-batched the inbound `cursor`: its batch range
-   * `[first_inbound_message_id, last_inbound_message_id]` holds `cursor`
-   * below its own cursor. A turn row with no range start covers any cursor
-   * below its own. Pipeline stage prompts never count, by the same left join
-   * on the cursor's inbound as `getLastAssistantMessage`. This is the
-   * Covered test of design/observation.md → The Unit; see Late replies there.
-   */
-  isCursorRebatched(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean>;
+    bounds: { after: Date; before: Date },
+  ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>>;
 
   /**
    * A conversation's complete message history with row ids, ordered by id.
@@ -284,6 +269,13 @@ export interface TranscriptStore {
    */
   getLatestSummary(tx: Transaction, conversationId: string): Promise<CompactionSummary | undefined>;
 
+  /** The conversation's summary through `throughMessageId`: at most one, by its unique key. */
+  getSummaryThrough(
+    tx: Transaction,
+    conversationId: string,
+    throughMessageId: string,
+  ): Promise<CompactionSummary | undefined>;
+
   /**
    * Store a turn's context, or return the one already stored for this message.
    * The message id is the idempotency key of the render step: a retry that
@@ -294,6 +286,9 @@ export interface TranscriptStore {
     tx: Transaction,
     params: StoredTurnContext,
   ): Promise<StoredTurnContext>;
+
+  /** The turn context stored for the user row `messageId`, by its unique key. */
+  getTurnContext(tx: Transaction, messageId: string): Promise<StoredTurnContext | undefined>;
 
   /**
    * The stored turn contexts of a conversation's messages newer than
@@ -312,6 +307,15 @@ export interface TranscriptStore {
     conversationId: string,
   ): Promise<SystemPromptSnapshot | undefined>;
 
+  /** The epoch the row `openedBy` opened in the conversation, by its unique key. */
+  findSystemPromptSnapshot(
+    tx: Transaction,
+    conversationId: string,
+    openedBy: string,
+  ): Promise<SystemPromptSnapshot | undefined>;
+
+  getSystemPromptSnapshot(tx: Transaction, id: string): Promise<SystemPromptSnapshot | undefined>;
+
   /**
    * Store the snapshot a turn opens, or return the one already stored for that
    * turn. `(conversationId, openedBy)` is the opening step's idempotency key: a
@@ -327,7 +331,7 @@ export interface TranscriptStore {
    * Append a summary, or recover the existing row when this
    * (conversationId, throughMessageId) pair was already written.
    *
-   * The pair is the idempotency key for the Inngest step that writes it: a
+   * The pair is the idempotency key for the activity that writes it: a
    * retry that re-runs a committed insert lands on the conflict arm rather
    * than appending a second row for the same span. `kind` reports which arm
    * ran, so a caller can tell a fresh compaction from a replayed one.
@@ -438,6 +442,46 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return rows[0];
   }
 
+  async findUserMessage(
+    tx: Transaction,
+    conversationId: string,
+    messageId: string,
+  ): Promise<{ id: string; createdAt: Date } | undefined> {
+    const rows = await tx
+      .select({ id: messages.id, createdAt: messages.createdAt })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.id, messageId),
+          eq(messages.role, "user"),
+        ),
+      );
+    return rows[0];
+  }
+
+  async getMessageStamp(
+    tx: Transaction,
+    messageId: string,
+  ): Promise<{ profileId: string; model: string } | undefined> {
+    const rows = await tx
+      .select({ profileId: messages.profileId, model: messages.model })
+      .from(messages)
+      .where(eq(messages.id, messageId));
+    return rows[0];
+  }
+
+  async getMessage(
+    tx: Transaction,
+    messageId: string,
+  ): Promise<{ content: StoredContent; model: string } | undefined> {
+    const rows = await tx
+      .select({ content: messages.content, model: messages.model })
+      .from(messages)
+      .where(eq(messages.id, messageId));
+    return rows[0];
+  }
+
   async insertMessages(
     tx: Transaction,
     params: {
@@ -501,63 +545,49 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return rows[0];
   }
 
-  async findLastAssistantMessageByInbound(
+  async listConversationsAnsweredSince(
     tx: Transaction,
-    params: {
-      conversationId: string;
-      inboundId: string;
-      afterMessageId: string | null;
-      content: StoredContent;
-    },
-  ): Promise<{ id: string; sameContent: boolean } | undefined> {
-    const rows = await tx
-      .select({
-        id: messages.id,
-        // `eq` binds `content` through the column's encoder, as an insert would.
-        sameContent: eq(messages.content, params.content).mapWith(Boolean),
+    bounds: { after: Date; before: Date },
+  ): Promise<ReadonlyArray<{ conversationId: string; messageId: string }>> {
+    const { after, before } = bounds;
+    // Only a conversation with an assistant row in the window can have its
+    // newest chat reply there.
+    const active = tx
+      .selectDistinct({ conversationId: messages.conversationId })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.role, "assistant"),
+          gt(messages.createdAt, after),
+          lt(messages.createdAt, before),
+        ),
+      );
+    // Each one's newest chat reply before `before`, as `getLastAssistantMessage`
+    // reads it; `after` bounds that reply alone, so an older reply in the
+    // window never stands in for a newer one out of it.
+    const newest = tx
+      .selectDistinctOn([messages.conversationId], {
+        conversationId: messages.conversationId,
+        messageId: messages.id,
+        createdAt: messages.createdAt,
       })
-      .from(messages)
-      .where(replyOnCursor(params.conversationId, params.inboundId, params.afterMessageId))
-      .orderBy(desc(messages.id))
-      .limit(1);
-    return rows[0];
-  }
-
-  async isCursorAnswered(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean> {
-    const rows = await tx
-      .select({ id: messages.id })
-      .from(messages)
-      .where(replyOnCursor(params.conversationId, params.cursor, params.afterMessageId))
-      .limit(1);
-    return rows.length > 0;
-  }
-
-  async isCursorRebatched(
-    tx: Transaction,
-    params: { conversationId: string; cursor: string; afterMessageId: string | null },
-  ): Promise<boolean> {
-    const { conversationId, cursor } = params;
-    const rows = await tx
-      .select({ id: messages.id })
       .from(messages)
       .leftJoin(inboundMessages, eq(inboundMessages.id, messages.lastInboundMessageId))
       .where(
         and(
-          eq(messages.conversationId, conversationId),
-          afterMessageId(params.afterMessageId),
-          eq(messages.role, "user"),
-          // Raw for the JSON path, as in `findUserMessageByInbound`.
-          not(sql`jsonb_path_exists(${messages.content}, ${NOT_TURN_ROW_JSONPATH}::jsonpath)`),
+          inArray(messages.conversationId, active),
+          eq(messages.role, "assistant"),
           or(isNull(inboundMessages.source), ne(inboundMessages.source, "pipeline")),
-          gt(messages.lastInboundMessageId, cursor),
-          or(isNull(messages.firstInboundMessageId), lte(messages.firstInboundMessageId, cursor)),
+          lt(messages.createdAt, before),
         ),
       )
-      .limit(1);
-    return rows.length > 0;
+      .orderBy(messages.conversationId, desc(messages.id))
+      .as("newest_reply");
+    return tx
+      .select({ conversationId: newest.conversationId, messageId: newest.messageId })
+      .from(newest)
+      .where(gt(newest.createdAt, after))
+      .orderBy(asc(newest.messageId));
   }
 
   async listMessages(
@@ -585,6 +615,23 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return rows[0];
   }
 
+  async getSummaryThrough(
+    tx: Transaction,
+    conversationId: string,
+    throughMessageId: string,
+  ): Promise<CompactionSummary | undefined> {
+    const [row] = await tx
+      .select()
+      .from(conversationSummaries)
+      .where(
+        and(
+          eq(conversationSummaries.conversationId, conversationId),
+          eq(conversationSummaries.throughMessageId, throughMessageId),
+        ),
+      );
+    return row;
+  }
+
   async insertOrRecoverSummary(
     tx: Transaction,
     params: {
@@ -596,7 +643,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       source: SummarySourceValue;
     },
   ): Promise<{ kind: "new" | "recovered"; row: CompactionSummary }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(conversationSummaries)
       .values(params)
@@ -616,7 +663,7 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     tx: Transaction,
     params: StoredTurnContext,
   ): Promise<StoredTurnContext> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     return single(
       await tx
         .insert(turnContexts)
@@ -631,6 +678,18 @@ export class DrizzleTranscriptStore implements TranscriptStore {
           context: turnContexts.context,
         }),
     );
+  }
+
+  async getTurnContext(tx: Transaction, messageId: string): Promise<StoredTurnContext | undefined> {
+    const [row] = await tx
+      .select({
+        messageId: turnContexts.messageId,
+        rendered: turnContexts.rendered,
+        context: turnContexts.context,
+      })
+      .from(turnContexts)
+      .where(eq(turnContexts.messageId, messageId));
+    return row;
   }
 
   async listTurnContexts(
@@ -667,11 +726,39 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     return rows[0];
   }
 
+  async findSystemPromptSnapshot(
+    tx: Transaction,
+    conversationId: string,
+    openedBy: string,
+  ): Promise<SystemPromptSnapshot | undefined> {
+    const [row] = await tx
+      .select()
+      .from(systemPromptSnapshots)
+      .where(
+        and(
+          eq(systemPromptSnapshots.conversationId, conversationId),
+          eq(systemPromptSnapshots.openedBy, openedBy),
+        ),
+      );
+    return row;
+  }
+
+  async getSystemPromptSnapshot(
+    tx: Transaction,
+    id: string,
+  ): Promise<SystemPromptSnapshot | undefined> {
+    const [row] = await tx
+      .select()
+      .from(systemPromptSnapshots)
+      .where(eq(systemPromptSnapshots.id, id));
+    return row;
+  }
+
   async insertOrRecoverSystemPromptSnapshot(
     tx: Transaction,
     params: Omit<SystemPromptSnapshot, "id" | "createdAt">,
   ): Promise<{ kind: "new" | "recovered"; row: SystemPromptSnapshot }> {
-    // Keyed insert: see `.agents/rules/inngest.md`.
+    // Keyed insert: see `.agents/rules/store-pattern.md` → Keyed inserts.
     const rows = await tx
       .insert(systemPromptSnapshots)
       .values(params)
@@ -796,27 +883,4 @@ export class DrizzleTranscriptStore implements TranscriptStore {
       .limit(1);
     return rows[0];
   }
-}
-
-/** Rows newer than `id`, or every row when `null`: a range scan on `idx_messages_conv_id`. */
-function afterMessageId(id: string | null): SQL | undefined {
-  return id === null ? undefined : gt(messages.id, id);
-}
-
-/**
- * The assistant rows newer than `after` that carry `cursor`: the rows a
- * committed `persist-new-messages` wrote for that batch. The pre-stream check
- * and the persist check read the same rows through it.
- */
-function replyOnCursor(
-  conversationId: string,
-  cursor: string,
-  after: string | null,
-): SQL | undefined {
-  return and(
-    eq(messages.conversationId, conversationId),
-    afterMessageId(after),
-    eq(messages.lastInboundMessageId, cursor),
-    eq(messages.role, "assistant"),
-  );
 }

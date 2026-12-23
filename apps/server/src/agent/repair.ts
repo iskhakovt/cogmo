@@ -17,8 +17,8 @@
  * same side-effect-free tool calls.
  *
  * The repair *semantics* live here; the *budget bookkeeping* and the
- * fingerprint counters live in the loop (`runStreamingAgentLoop`) — one
- * budget set / counter set per Inngest invocation. See
+ * fingerprint counters live in the loop's control state (`loop/control.ts`),
+ * rebuilt from the turn's stored iterations. See
  * `design/agent-resilience.md` → Class C / Class D.
  */
 
@@ -77,10 +77,7 @@ export type RepairSubtype =
 
 /**
  * Subtypes that can land on the degraded off-ramp. `volume_cluster` is a
- * repair only — the loop continues, no `conversation/degraded` event,
- * no entry on {@link AgentLoopResult.degraded.subtype}. Narrowing here
- * keeps the event schema and the result type aligned to what actually
- * can show up at the degrade boundary.
+ * repair only — the loop continues and never degrades on it.
  */
 export type DegradeSubtype = Exclude<RepairSubtype, "volume_cluster">;
 
@@ -107,10 +104,9 @@ export interface RepairBudgets {
 }
 
 /**
- * Per-subtype repair budget starting values. Tracked per turn (one Inngest
- * invocation = one budget set). Per-subtype rather than shared because the
- * subtypes have genuinely different failure dynamics — exhausting one
- * shouldn't lock out the other.
+ * Per-subtype repair budget starting values. Tracked per turn. Per-subtype
+ * rather than shared because the subtypes have genuinely different failure
+ * dynamics — exhausting one shouldn't lock out the other.
  *
  *  - `empty_end_turn: 1` — Anthropic's documented recovery is a single
  *    continuation nudge.
@@ -174,12 +170,25 @@ export type TurnOutcome =
   | { kind: "truncated" };
 
 /**
+ * {@link classifyPostStream}'s verdicts: every {@link TurnOutcome} but a
+ * stream replay, which only a stream error asks for
+ * ({@link classifyStreamError}).
+ */
+export type PostStreamOutcome =
+  | Exclude<TurnOutcome, { kind: "repair" }>
+  | {
+      kind: "repair";
+      subtype: BudgetedSubtype;
+      instructions: Exclude<RepairInstructions, { kind: "stream_replay" }>;
+    };
+
+/**
  * Classify the just-finished turn based on its drained content and
  * stop_reason. Runs at the post-stream hook point (after content blocks
  * are reconstructed, before the `hasToolUse` gate). Returns `ok` for the
  * normal path so the loop's existing flow continues unchanged.
  *
- * A second hook point exists post-`executeToolCalls`, before appending
+ * A second hook point exists where `closeIteration` takes an iteration's
  * tool results — but tool-arg validation feedback rides on the existing
  * unbounded `is_error: true` channel and is **not** a Class C subtype.
  * That hook intentionally has no repair triggers today.
@@ -188,7 +197,7 @@ export function classifyPostStream(
   content: ReadonlyArray<ContentBlock>,
   stopReason: StopReason,
   budgets: RepairBudgets,
-): TurnOutcome {
+): PostStreamOutcome {
   if (stopReason === "refusal") {
     // Refusal is immediate-degrade — no budget consulted, no repair
     // attempt. Re-prompting the same model on policy is the wrong shape;
@@ -272,7 +281,7 @@ export function classifyPostStream(
 function classifyOutputCap(
   content: ReadonlyArray<ContentBlock>,
   budgets: RepairBudgets,
-): TurnOutcome {
+): PostStreamOutcome {
   const last = content.at(-1);
   if (last?.type === "tool_use") {
     // The cap landed inside this call's arguments: `jsonrepair` closes them
@@ -500,7 +509,7 @@ function synthesisMaxTokens(subtype: DegradeSubtype | null): number {
  * Inputs to {@link synthesizeDegradedReply}. The `messages` slice is the
  * full conversation history at the point of degrade — the model needs
  * it to know what the user asked and what was attempted. `reason` and
- * `subtype` come from {@link AgentLoopResult.degraded}.
+ * `subtype` say why the loop degraded.
  */
 export interface SynthesizeDegradedReplyDeps {
   provider: LlmProvider;
@@ -514,6 +523,8 @@ export interface SynthesizeDegradedReplyDeps {
   subtype: DegradeSubtype | null;
   /** The turn's Strategy 1 intent, so the history is cleared as the loop's requests were. */
   clearToolResults: ToolResultClearing;
+  /** The site the request's server mismatches count under: `stage` for a pipeline turn. */
+  site: "fork" | "stage";
   log: Logger;
   /** Wall-clock cap; defaults to {@link DEGRADED_SYNTHESIS_TIMEOUT_MS}. */
   timeoutMs?: number;
@@ -561,9 +572,8 @@ export interface SynthesizeDegradedReplyResult {
  * string. A `synthesis ok: false` spike correlated with provider-outage
  * events is an upstream symptom, not a synthesis-logic bug.
  *
- * The provider's `input_transformations` count under `site: "fork"`, so the
- * caller runs this inside the step that owns the reply, and a replay counts
- * nothing.
+ * The provider's `input_transformations` count under `site`, so the
+ * caller runs this once per reply it stores.
  *
  * The `context_overflow` subtype still attempts synthesis. The call is not
  * a re-run of the failed turn: it keeps the output cap tight (see
@@ -574,7 +584,8 @@ export interface SynthesizeDegradedReplyResult {
 export async function synthesizeDegradedReply(
   deps: SynthesizeDegradedReplyDeps,
 ): Promise<SynthesizeDegradedReplyResult> {
-  const { provider, model, system, tools, messages, reason, subtype, clearToolResults, log } = deps;
+  const { provider, model, system, tools, messages, reason, subtype, clearToolResults, site, log } =
+    deps;
   const timeoutMs = deps.timeoutMs ?? DEGRADED_SYNTHESIS_TIMEOUT_MS;
 
   const reasonHuman = humanReasonForDegrade(subtype, reason);
@@ -603,7 +614,7 @@ export async function synthesizeDegradedReply(
       },
       { signal },
     );
-    countServerMismatches(response.inputTransformations ?? [], "fork");
+    countServerMismatches(response.inputTransformations ?? [], site);
 
     const text = extractText(response.content).trim();
 
@@ -720,7 +731,7 @@ export const CLASS_D_CUMULATIVE_LIMIT = 5;
  * Consecutive is checked first because it's the tighter trigger — three
  * consecutive matches will also have a cumulative count >= 3, but the
  * subtype tag distinguishes the failure shape the model exhibited and
- * the failure-reflector buckets them separately.
+ * the proposed failure-reflector buckets them separately.
  */
 export function classifyClassDTrip(
   consecutiveCount: number,
@@ -809,10 +820,10 @@ export interface ToolHistorySummary {
  * message array, keyed by tool name.
  *
  * Derives from the message array rather than maintaining a separate
- * counter — Inngest function replay re-executes everything outside
- * `step.run` from the top, so a closure-held counter would silently
- * reset mid-turn. Scanning the already-built message array reflects
- * the actual current state regardless of replay topology. See
+ * counter — a replay rebuilds the loop from stored rows or step results,
+ * so a closure-held counter would silently reset mid-turn. Scanning the
+ * already-built message array reflects the actual current state regardless
+ * of replay topology. See
  * `design/agent-resilience.md` → "Implementation note: derive, don't
  * store".
  *

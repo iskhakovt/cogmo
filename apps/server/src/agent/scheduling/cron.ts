@@ -100,26 +100,88 @@ export function validateCron(
   return ok(undefined);
 }
 
+/** A stored schedule croner refuses: its expression or its timezone does not parse. */
+export interface CronUnparseable {
+  kind: "unparseable";
+  message: string;
+}
+
 /**
- * Compute the next occurrence of a cron expression in an IANA timezone,
- * strictly after `after`. Assumes the expression and timezone have
- * already been validated via `validateCron` — does not re-run the
- * field-count or interval checks, and rethrows croner's parse errors
- * unmodified for the "shouldn't happen" path.
- *
- * Throws `Error` if the expression has no future occurrence (croner
- * returns null) — this is genuinely unreachable for our recurring crons
- * but the type forces us to handle the case.
+ * The next occurrence of a cron expression in an IANA timezone, strictly
+ * after `after`: `null` when it has none, an error when the expression or
+ * the timezone does not parse. Checks no field count or interval; a stored
+ * row was validated by `validateCron` when it was written.
+ */
+export function nextOccurrence(
+  expression: string,
+  timezone: string,
+  after: Date,
+): Result<Date | null, CronUnparseable> {
+  return parsed(expression, timezone).map((cron) => cron.nextRun(after));
+}
+
+/**
+ * The latest occurrence at or before `at`: `null` when it has none, an error
+ * when the expression or the timezone does not parse. croner's reference is
+ * exclusive, so it is asked from `at` + 1 ms.
+ */
+export function latestRun(
+  expression: string,
+  timezone: string,
+  at: Date,
+): Result<Date | null, CronUnparseable> {
+  return parsed(expression, timezone).map(
+    (cron) => cron.previousRuns(1, new Date(at.getTime() + 1))[0] ?? null,
+  );
+}
+
+/**
+ * How many occurrences fall in `[from, before)`, counting no further than
+ * `cap`: forward enumeration, so a count matches the slots `nextOccurrence`
+ * would have yielded one by one.
+ */
+export function countRuns(
+  expression: string,
+  timezone: string,
+  range: { from: Date; before: Date; cap: number },
+): Result<number, CronUnparseable> {
+  return parsed(expression, timezone).map((cron) => {
+    let count = 0;
+    let run = cron.nextRun(new Date(range.from.getTime() - 1));
+    while (run !== null && run.getTime() < range.before.getTime() && count < range.cap) {
+      count += 1;
+      run = cron.nextRun(run);
+    }
+    return count;
+  });
+}
+
+/** A croner instance, or the parse error the expression or the timezone raises. */
+function parsed(expression: string, timezone: string): Result<Cron, CronUnparseable> {
+  try {
+    const cron = new Cron(expression, { timezone, paused: true });
+    // croner throws on a pattern it can't parse at construction, and on an
+    // unknown timezone at the first date it converts.
+    cron.nextRun(new Date(0));
+    return ok(cron);
+  } catch (e) {
+    return err({ kind: "unparseable", message: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/**
+ * {@link nextOccurrence} for a schedule validated in this call path: throws
+ * when it does not parse or has no occurrence after `after`, both bugs there.
  */
 export function computeNextRun(expression: string, timezone: string, after: Date): Date {
-  const cron = new Cron(expression, { timezone, paused: true });
-  const next = cron.nextRun(after);
-  if (!next) {
+  const next = nextOccurrence(expression, timezone, after);
+  if (next.isErr()) throw new Error(`cron expression "${expression}": ${next.error.message}`);
+  if (next.value === null) {
     throw new Error(
       `cron expression "${expression}" (${timezone}) has no occurrence after ${after.toISOString()}`,
     );
   }
-  return next;
+  return next.value;
 }
 
 /**
