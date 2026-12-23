@@ -9,6 +9,7 @@ import {
   describeMiss,
   prepareCassetteFixture,
 } from "../src/test/llmock-miss.js";
+import { RecordingLLMock } from "../src/test/llmock-signature.js";
 import { normalizeTurnContext } from "../src/test/llmock-turn-context.js";
 
 /**
@@ -201,7 +202,8 @@ function loadCassette(mock: LLMock, dir: string): CassetteFixture[] {
 /**
  * An llmock serving one cassette directory.
  *
- * RECORD=1: replay the cassette, proxy misses upstream and save them into it.
+ * RECORD=1: replay the cassette, proxy misses upstream and save them into it,
+ * their signatures' ids masked once it stops (`llmock-signature.ts`).
  * Otherwise strict: a miss is answered 503 with `describeMiss`'s account of
  * it, which is also handed to `onMiss`. The miss handler is a last fixture
  * whose `turnIndex` is out of reach, so aimock's selection prefers any real
@@ -214,22 +216,22 @@ export function createMock(
 ): CassetteMock {
   const recording = process.env.RECORD === "1";
 
-  const mock = new LLMock({
+  const options = {
     port: 0,
     host: "0.0.0.0",
-    logLevel: recording ? "info" : process.env.LLMOCK_DEBUG === "1" ? "debug" : "silent",
     strict: !recording,
     requestTransform,
-    ...(recording && {
-      record: {
-        providers: {
-          openai: "https://api.openai.com",
-          anthropic: "https://api.anthropic.com",
-        },
-        fixturePath: cassette,
-      },
-    }),
-  });
+  };
+  const mock = recording
+    ? new RecordingLLMock(
+        { ...options, logLevel: "info" },
+        { openai: "https://api.openai.com", anthropic: "https://api.anthropic.com" },
+        cassette,
+      )
+    : new LLMock({
+        ...options,
+        logLevel: process.env.LLMOCK_DEBUG === "1" ? "debug" : "silent",
+      });
 
   const fixtures = loadCassette(mock, cassette);
   if (!recording) {

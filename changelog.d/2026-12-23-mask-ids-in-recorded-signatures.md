@@ -1,0 +1,1 @@
+**Test recordings leave out the id in Anthropic's signatures.** A recording llmock zeroes the UUID inside thinking signatures and redacted thinking when it stops. The original serves the rest of the recording run, since it goes back to Anthropic, and the masked one replays. Recordings already committed keep theirs until they are next recorded.
