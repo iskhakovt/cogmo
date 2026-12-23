@@ -61,9 +61,10 @@ export interface WasmReapHost {
  *   `bootstrapRuntime` (fal.ai / Venice.ai image + OpenAI voice provider
  *   construction; all clients live next to the agent loop that consumes
  *   them).
- * - `sandboxClientOverride` → read by `bootstrapSandbox` (skips env-driven
- *   backend selection so a test can wire its own sandbox client).
- * - `bootClockOverride` → read by `bootstrapSandbox` (the deadline of its
+ * - `sandboxClientOverride` → read by `checkSandboxDaemons` and
+ *   `bootstrapSandbox` (skips env-driven backend selection so a test can wire
+ *   its own sandbox client).
+ * - `bootClockOverride` → read by `checkSandboxDaemons` (the deadline of its
  *   Docker daemon reads).
  * - `skillCtxHttpOverride`, `wasmReapHostOverride` → read by
  *   `bootstrapSkillRunner` (the network skills reach through `ctx.http`, and
@@ -113,7 +114,7 @@ export interface BootstrapOptions {
    */
   sandboxClientOverride?: { client: SandboxClient; instanceId: string };
   /**
-   * The clock the sandbox stage's Docker daemon reads time out on. Used by
+   * The clock the sandbox's Docker daemon reads time out on. Used by
    * tests to end a read that never answers without waiting out
    * `BOOT_PROBE_DEADLINE_MS`; production wiring leaves this undefined for
    * `systemBootClock`.

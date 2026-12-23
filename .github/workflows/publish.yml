@@ -36,11 +36,9 @@ concurrency:
 permissions: {}
 
 jobs:
-  # Resolve the release version once and fan out to every build job so
-  # they all see the same string. dunamai inside each job worked today
-  # because release.yml pushes the tag before invoking publish.yml — but
-  # any future flow that dispatches publish.yml against an untagged
-  # commit would otherwise hand each job its own dev version.
+  # Resolve the release version once for every build job, and refuse a commit
+  # without a release tag: its version isn't one an image can be tagged with,
+  # and the app names the devbase and skills images by its own version.
   setup:
     name: Resolve version
     runs-on: ubuntu-24.04
@@ -58,6 +56,10 @@ jobs:
           set -euo pipefail
           version=$(pipx run dunamai==1.26.5 from any --style semver)
           echo "Resolved version: $version"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || -z "$(git tag --points-at HEAD --list "v$version")" ]]; then
+            echo "::error::$version is not a release tagged on this commit. Run Publish on a release tag: gh workflow run publish.yml --ref vX.Y.Z"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   cogmo:

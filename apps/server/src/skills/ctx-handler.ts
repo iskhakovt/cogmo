@@ -442,7 +442,7 @@ export class DefaultCtxHandler implements CtxHandler {
     if (destination.isErr()) {
       return match(destination.error)
         .with({ kind: "unparseable" }, () =>
-          refused("invalid_args", `http.request could not parse url: ${url}`, null),
+          refused("invalid_args", "http.request could not parse the url", null),
         )
         .with({ kind: "not_http" }, ({ protocol }) =>
           refused(
