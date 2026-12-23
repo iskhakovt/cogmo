@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -143,6 +144,13 @@ export const channelSessions = pgTable(
       .references(() => conversations.id),
     status: channelSessionStatus("status").notNull(),
     receive: channelSessionReceive("receive").notNull(),
+    // The session whose owed replies this one's chat still takes: the first of
+    // an unbroken run of system moves. Null when the user, or an idle reset,
+    // opened the session: it continues none. See design/transport/sessions.md →
+    // Replies follow a move.
+    continuesSessionId: uuid("continues_session_id").references(
+      (): AnyPgColumn => channelSessions.id,
+    ),
     // Nothing reads or writes it; see design/transport/sessions.md → Lifecycle.
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     createdAt: ts(),

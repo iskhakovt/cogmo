@@ -12,12 +12,12 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
-import type { Transactor } from "../../db/index.js";
+import type { Transaction, Transactor } from "../../db/index.js";
 import { buildPipelineStageDueEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
-import type { TransportStore } from "../../transport/store/index.js";
+import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { oweFreshEvent } from "./owe-event.js";
 import { findUnsupportedFeatures } from "./run-support.js";
@@ -31,8 +31,11 @@ export interface StartPipelineRunDeps {
     PipelineRunStore,
     "createRun" | "getRunByIdempotencyKey" | "getRunWithDefinition" | "insertOrRecoverRun"
   >;
-  agentStore: Pick<AgentStore, "createConversation">;
-  transportStore: Pick<TransportStore, "findReachableChannelsForUserProfile" | "swapSession">;
+  agentStore: Pick<AgentStore, "createConversation" | "getTurn">;
+  transportStore: Pick<
+    TransportStore,
+    "findLeftChats" | "findReachableChannelsForUserProfile" | "moveSession"
+  >;
   owedEvents: Pick<OwedEventStore, "record">;
   relay: Pick<OwedEventRelay, "wake">;
   /** Channel types whose adapter posts gate keyboards (`AdapterModule.pipelineGates`). */
@@ -53,7 +56,9 @@ export type StartPipelineRunError =
   | { kind: "not_active"; name: string }
   | { kind: "unsupported_features"; name: string; features: ReadonlyArray<string> }
   | { kind: "no_reachable_channel" }
-  | { kind: "no_gate_channel" };
+  | { kind: "no_gate_channel" }
+  /** The chats that would do are ones the user left while the turn ran; `gates`: other chats remain, none showing gates. */
+  | { kind: "chat_left"; gates: boolean };
 
 export interface StartedPipelineRun {
   runId: string;
@@ -70,6 +75,23 @@ function firstStageOf(definitionId: string, compiled: PipelineDefinition): strin
   // through `jsonbZod` cannot reach the throw.
   if (first === undefined) throw new Error(`pipeline definition ${definitionId} has no stages`);
   return first;
+}
+
+/**
+ * The chats that asked for the origin turn and whose user has since left them
+ * (`/new`, `/resume`, `/end`, an idle reset): the user's move stands, so the
+ * run doesn't take them back. A swap that commits after this read raises
+ * `40001` on the run's own, and the retry reads it.
+ */
+async function findChatsLeftSince(
+  deps: Pick<StartPipelineRunDeps, "agentStore" | "transportStore">,
+  tx: Transaction,
+  originTurnId: string | null,
+): Promise<ReadonlyArray<Pick<ReachableChannel, "channelId" | "platformAddress">>> {
+  if (originTurnId === null) return [];
+  const turn = await deps.agentStore.getTurn(tx, originTurnId);
+  if (turn === undefined) throw new Error(`pipeline start: no origin turn ${originTurnId}`);
+  return deps.transportStore.findLeftChats(tx, turn);
 }
 
 export async function startPipelineRun(
@@ -102,15 +124,32 @@ export async function startPipelineRun(
         return err({ kind: "unsupported_features", name: args.name, features: unsupported });
       }
 
-      const channels = await deps.transportStore.findReachableChannelsForUserProfile(
+      const reachable = await deps.transportStore.findReachableChannelsForUserProfile(
         tx,
         args.userId,
         args.profileId,
       );
-      if (channels.length === 0) return err({ kind: "no_reachable_channel" });
+      const left = await findChatsLeftSince(deps, tx, args.originTurnId);
+      const channels = reachable.filter(
+        (ch) =>
+          !left.some(
+            (chat) =>
+              chat.channelId === ch.channelId && chat.platformAddress === ch.platformAddress,
+          ),
+      );
+      if (channels.length === 0) {
+        return err(
+          left.length > 0 ? { kind: "chat_left", gates: false } : { kind: "no_reachable_channel" },
+        );
+      }
+      const showsGates = (ch: ReachableChannel) => deps.gateChannelTypes.has(ch.channelType);
       const hasGates = definition.compiled.stages.some((stage) => stage.kind === "gate");
-      if (hasGates && !channels.some((ch) => deps.gateChannelTypes.has(ch.channelType))) {
-        return err({ kind: "no_gate_channel" });
+      if (hasGates && !channels.some(showsGates)) {
+        return err(
+          reachable.some(showsGates)
+            ? { kind: "chat_left", gates: true }
+            : { kind: "no_gate_channel" },
+        );
       }
 
       const conversation = await deps.agentStore.createConversation(tx, {

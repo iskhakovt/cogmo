@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -22,6 +22,7 @@ import {
 import { type DirectReplyStore, DrizzleDirectReplyStore } from "./direct-replies.js";
 import { type DirectStatusStore, DrizzleDirectStatusStore } from "./direct-status.js";
 import { DrizzleReplyDeliveryStore, type ReplyDeliveryStore } from "./reply-deliveries.js";
+import { mayGetOwedReply } from "./reply-sessions.js";
 import {
   ACTIVE_SESSION,
   type AttachmentOriginalState,
@@ -241,12 +242,26 @@ export interface TransportStore
    * The write behind every open (design/transport/sessions.md → Lifecycle):
    * close every active row on `(channelId, platformAddress)` — at most one,
    * by `uq_sessions_active_address` — and insert the new active one, in the
-   * caller's transaction. The insert is keyed on that index
-   * (`.agents/rules/store-pattern.md` → Keyed inserts), so a row another
-   * transaction opened after this one's snapshot raises `40001` rather than
-   * `23505`, and the transactor's retry closes it.
+   * caller's transaction. The new session continues none, so a reply owed to
+   * the one it closed stops ({@link moveSession} is the open that carries it).
+   * The insert is keyed on that index (`.agents/rules/store-pattern.md` →
+   * Keyed inserts), so a row another transaction opened after this one's
+   * snapshot raises `40001` rather than `23505`, and the transactor's retry
+   * closes it.
    */
   swapSession(
+    tx: Transaction,
+    channelId: string,
+    platformAddress: string,
+    newParams: { conversationId: string; receive: ChannelSessionReceive },
+  ): Promise<SwapSessionOutcome>;
+
+  /**
+   * {@link swapSession} for a system move, one the user didn't ask for: the new
+   * session continues the one it closed, so the replies still owed to the chat
+   * follow it. Continues none when the address had no active session.
+   */
+  moveSession(
     tx: Transaction,
     channelId: string,
     platformAddress: string,
@@ -313,8 +328,11 @@ export interface TransportStore
     },
   ): Promise<{ id: string; inserted: boolean }>;
 
-  /** Get a session by ID. */
+  /** Get a session by ID, whatever its status; {@link getReplySession} decides whether it may be sent a reply. */
   getSession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
+
+  /** The session while it may still get a reply owed to it (`mayGetOwedReply`), active or moved along. */
+  getReplySession(tx: Transaction, sessionId: string): Promise<Session | undefined>;
 
   /** A conversation's active sessions, a revoked Direct client's left out. */
   getActiveSessionsForConversation(
@@ -326,18 +344,32 @@ export interface TransportStore
   getActiveChannelTypes(tx: Transaction, conversationId: string): Promise<ReadonlyArray<string>>;
 
   /**
-   * Smallest `voice_max_reply_chars` across active channels for the
-   * conversation, or null when no active channels exist. The orchestrator
-   * uses this as a TTS cap — replies above the cap are skipped (text
-   * already streamed). See design/voice.md → "Edge cases & policies".
+   * Smallest `voice_max_reply_chars` across the conversation's active channels
+   * and the channel of `sessionId`, the session the clip goes to, whose chat
+   * may have been moved off the conversation; null when neither exists. The
+   * orchestrator uses this as a TTS cap — replies above the cap are skipped
+   * (text already streamed). See design/voice.md → "Edge cases & policies".
    */
-  getVoiceMaxReplyChars(tx: Transaction, conversationId: string): Promise<number | null>;
+  getVoiceMaxReplyChars(
+    tx: Transaction,
+    to: { conversationId: string; sessionId: string },
+  ): Promise<number | null>;
 
-  /** The active sessions that sent these inbound rows (source routing). */
+  /** The sessions that sent these inbound rows (source routing) and may still get the reply (`mayGetOwedReply`). */
   getSourceSessions(
     tx: Transaction,
     params: { conversationId: string; inboundIds: ReadonlyArray<string> },
   ): Promise<ReadonlyArray<Session>>;
+
+  /**
+   * The chats that sent these inbound rows and whose user has since left:
+   * none of the sessions they sent from may still get the reply. A Web UI
+   * tab (`receive: "all"`) is not a chat: its stream may only have dropped.
+   */
+  findLeftChats(
+    tx: Transaction,
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
+  ): Promise<ReadonlyArray<{ channelId: string; platformAddress: string }>>;
 
   /** Find active sessions with receive='all' for a conversation. */
   getReceiveAllSessions(tx: Transaction, conversationId: string): Promise<ReadonlyArray<Session>>;
@@ -770,6 +802,7 @@ export class DrizzleTransportStore implements TransportStore {
       platformAddress: string;
       conversationId: string;
       receive: ChannelSessionReceive;
+      continuesSessionId: string | null;
     },
   ): Promise<{ session: Session; inserted: boolean }> {
     const rows = await tx
@@ -852,6 +885,32 @@ export class DrizzleTransportStore implements TransportStore {
     platformAddress: string,
     newParams: { conversationId: string; receive: ChannelSessionReceive },
   ): Promise<SwapSessionOutcome> {
+    return this.#replaceSession(tx, channelId, platformAddress, newParams, () => null);
+  }
+
+  async moveSession(
+    tx: Transaction,
+    channelId: string,
+    platformAddress: string,
+    newParams: { conversationId: string; receive: ChannelSessionReceive },
+  ): Promise<SwapSessionOutcome> {
+    return this.#replaceSession(
+      tx,
+      channelId,
+      platformAddress,
+      newParams,
+      (closed) => closed.continuesSessionId ?? closed.id,
+    );
+  }
+
+  /** Close the address's active session and insert the new one, which continues what `continues` makes of the closed one. */
+  async #replaceSession(
+    tx: Transaction,
+    channelId: string,
+    platformAddress: string,
+    newParams: { conversationId: string; receive: ChannelSessionReceive },
+    continues: (closed: { id: string; continuesSessionId: string | null }) => string | null,
+  ): Promise<SwapSessionOutcome> {
     const closed = await tx
       .update(channelSessions)
       .set({ status: "closed" })
@@ -862,17 +921,22 @@ export class DrizzleTransportStore implements TransportStore {
           eq(channelSessions.status, "active"),
         ),
       )
-      .returning({ id: channelSessions.id });
+      .returning({
+        id: channelSessions.id,
+        continuesSessionId: channelSessions.continuesSessionId,
+      });
+    const [replaced] = closed;
     const { session, inserted } = await this.#insertActiveSession(tx, {
       channelId,
       platformAddress,
       ...newParams,
+      continuesSessionId: replaced === undefined ? null : continues(replaced),
     });
     if (!inserted) {
       // The close above freed the address within this transaction, so the
       // insert can only land on a row this transaction's snapshot cannot
       // see — a state the row lock and `40001` rule out.
-      throw new Error(`swapSession: active session ${session.id} survived the close`);
+      throw new Error(`session ${session.id} was active at the address after its close`);
     }
     return { session, closedIds: closed.map((row) => row.id) };
   }
@@ -1008,6 +1072,21 @@ export class DrizzleTransportStore implements TransportStore {
     return rows[0];
   }
 
+  async getReplySession(tx: Transaction, sessionId: string): Promise<Session | undefined> {
+    const rows = await tx
+      .select({
+        id: channelSessions.id,
+        channelId: channelSessions.channelId,
+        platformAddress: channelSessions.platformAddress,
+        conversationId: channelSessions.conversationId,
+        status: channelSessions.status,
+        receive: channelSessions.receive,
+      })
+      .from(channelSessions)
+      .where(and(eq(channelSessions.id, sessionId), mayGetOwedReply(tx)));
+    return rows[0];
+  }
+
   async getActiveSessionsForConversation(
     tx: Transaction,
     conversationId: string,
@@ -1049,15 +1128,21 @@ export class DrizzleTransportStore implements TransportStore {
     return rows.map((r) => r.type);
   }
 
-  async getVoiceMaxReplyChars(tx: Transaction, conversationId: string): Promise<number | null> {
+  async getVoiceMaxReplyChars(
+    tx: Transaction,
+    to: { conversationId: string; sessionId: string },
+  ): Promise<number | null> {
     const rows = await tx
       .select({ cap: channels.voiceMaxReplyChars })
       .from(channelSessions)
       .innerJoin(channels, eq(channelSessions.channelId, channels.id))
       .where(
-        and(
-          eq(channelSessions.conversationId, conversationId),
-          eq(channelSessions.status, "active"),
+        or(
+          eq(channelSessions.id, to.sessionId),
+          and(
+            eq(channelSessions.conversationId, to.conversationId),
+            eq(channelSessions.status, "active"),
+          ),
         ),
       );
     const first = rows[0];
@@ -1076,7 +1161,7 @@ export class DrizzleTransportStore implements TransportStore {
     const conditions = [
       eq(inboundMessages.conversationId, params.conversationId),
       inArray(inboundMessages.id, [...params.inboundIds]),
-      eq(channelSessions.status, "active"),
+      mayGetOwedReply(tx),
       ne(channelSessions.receive, "none"),
     ];
     return tx
@@ -1091,6 +1176,35 @@ export class DrizzleTransportStore implements TransportStore {
       .from(inboundMessages)
       .innerJoin(channelSessions, eq(inboundMessages.channelSessionId, channelSessions.id))
       .where(and(...conditions));
+  }
+
+  async findLeftChats(
+    tx: Transaction,
+    params: { conversationId: string; inboundIds: ReadonlyArray<string> },
+  ): Promise<ReadonlyArray<{ channelId: string; platformAddress: string }>> {
+    if (params.inboundIds.length === 0) return [];
+    const sources = await tx
+      .selectDistinctOn([channelSessions.id], {
+        channelId: channelSessions.channelId,
+        platformAddress: channelSessions.platformAddress,
+        stays: sql<boolean>`${mayGetOwedReply(tx)}`,
+      })
+      .from(inboundMessages)
+      .innerJoin(channelSessions, eq(inboundMessages.channelSessionId, channelSessions.id))
+      .where(
+        and(
+          eq(inboundMessages.conversationId, params.conversationId),
+          inArray(inboundMessages.id, [...params.inboundIds]),
+          ne(channelSessions.receive, "all"),
+        ),
+      );
+    return R.pipe(
+      sources,
+      R.groupBy(({ channelId, platformAddress }) => `${channelId}:${platformAddress}`),
+      R.values(),
+      R.filter((sessions) => sessions.every(({ stays }) => !stays)),
+      R.map(([{ channelId, platformAddress }]) => ({ channelId, platformAddress })),
+    );
   }
 
   async getReceiveAllSessions(

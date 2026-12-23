@@ -158,8 +158,9 @@ A turn, a chat message's or a pipeline stage's, streams from its activities: eac
 | `quietStream(streamKey, belowLease)` | `pauseTurn` | Takes the typing hints off the chats while the turn is paused |
 | `closeStream(streamKey, ending)` | `finishStream` | Finishes or aborts every handle and reports what each session was shown |
 | `resolveReplyTargets(ctx)` | the activity of that name, and the freezing of the turn's inputs | The sessions the reply goes to, and whether each takes voice and batch sends |
-| `sendToSession(sessionId, outbound, context)` | `deliverToSession` | Renders one text or voice part for the session's channel and sends it. A closed session, or one whose adapter isn't running or lacks the capability, is `refused`; an adapter's failure rejects, for the activity's retry |
-| `notifyConversation(conversationId, text)` | failure, cooldown, pause and pipeline notices | Sends a one-shot text to every active session with a batch `deliver`; a session's failure is logged |
+| `sendToSession(sessionId, outbound, context)` | `deliverToSession` | Renders one text or voice part for the session's channel and sends it. A session whose chat the user has left ([sessions.md](sessions.md#replies-follow-a-move-confirmed)), or one whose adapter isn't running or lacks the capability, is `refused`; an adapter's failure rejects, for the activity's retry |
+| `notifyConversation(conversationId, text)` | cooldown and pipeline notices | Sends a one-shot text to every active session with a batch `deliver`; a session's failure is logged |
+| `notifyTurn(turn, text)` | the turn's failure and pause notices | `notifyConversation`, and the chats that asked for the turn where a system move has taken them; each session once |
 
 `ctx` is the turn's `RoutingContext`: the conversation, its privacy, the stream key, the routing and the `StreamOpts`. Every prepare resolves the target sessions again, and so does the ending ([response-routing.md](response-routing.md)). Fences, take-backs and coverage are in [turn-workflow.md → Streaming and delivery](../turn-workflow.md#streaming-and-delivery).
 

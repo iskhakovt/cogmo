@@ -225,6 +225,11 @@ describe("start_pipeline", () => {
     ],
     [{ kind: "no_reachable_channel" } as const, "No channel can reach the user"],
     [{ kind: "no_gate_channel" } as const, "none of the user's reachable channels can show them"],
+    [
+      { kind: "chat_left", gates: false } as const,
+      "The pipeline was not started. The user has left the chat that asked for it",
+    ],
+    [{ kind: "chat_left", gates: true } as const, "can show its approval buttons"],
     [{ kind: "runs_unavailable" } as const, "aren't available"],
   ])("rejects %o for the model", async (error, expected) => {
     const pipelines = mock<PipelinesService>();

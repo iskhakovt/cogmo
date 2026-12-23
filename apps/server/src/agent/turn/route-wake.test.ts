@@ -804,8 +804,8 @@ describe("createRouteWakeActivities", () => {
     const { notifyPaused } = createRouteWakeActivities(activityDeps(deliveryRouter));
 
     await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 2 });
-    expect(deliveryRouter.notifyConversation).not.toHaveBeenCalled();
+    expect(deliveryRouter.notifyTurn).not.toHaveBeenCalled();
     await notifyPaused({ conversationId: conv.conversationId, turnId, generation: 1 });
-    expect(deliveryRouter.notifyConversation).toHaveBeenCalledOnce();
+    expect(deliveryRouter.notifyTurn).toHaveBeenCalledOnce();
   });
 });

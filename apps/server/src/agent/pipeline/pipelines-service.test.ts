@@ -4,6 +4,7 @@ import type { Transactor } from "../../db/index.js";
 import { anthropicAttachmentLimits } from "../../llm/attachment-limits.js";
 import type { LlmProvider } from "../../llm/provider.js";
 import { expectDefined } from "../../test/assertions.js";
+import { turnFixture } from "../../test/factories.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { createPipelinesService, type PipelinesServiceDeps } from "./pipelines-service.js";
@@ -201,10 +202,12 @@ describe("PipelinesService.start", () => {
     pipelineStore.getActiveDefinition.mockResolvedValue(row({ active: true, compiled: linear }));
     runStore.getRunByIdempotencyKey.mockResolvedValue(undefined);
     agentStore.createConversation.mockResolvedValue({ id: "conv-run" });
+    agentStore.getTurn.mockResolvedValue(turnFixture("open"));
+    transportStore.findLeftChats.mockResolvedValue([]);
     transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
       { channelId: "tg", channelType: "telegram", platformAddress: "42", receive: "routed" },
     ]);
-    transportStore.swapSession.mockResolvedValue({
+    transportStore.moveSession.mockResolvedValue({
       session: {
         id: "session-run",
         channelId: "tg",

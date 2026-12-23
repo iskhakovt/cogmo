@@ -51,6 +51,9 @@ const DRAFT_REPLY = "Draft: add a retry around the flaky call.";
 const BUILD_REPLY = "Built: the retry is in.";
 const CHAT_MARKER = "mid-stage question";
 const CHAT_REPLY = "Chat: answered after the stage.";
+const ACK_REPLY = "Started it; the stages follow.";
+/** A chat message the model answers by calling `start_pipeline` on the named pipeline. */
+const START_REQUEST = /^please start (\S+)$/m;
 const DRAFT_PROMPT = /stage 1 of 3: draft\b/;
 
 /** The text of the last user message a model call carries. */
@@ -63,6 +66,16 @@ function lastUserText(params: ChatParams): string {
         .filter((block) => block.type === "text")
         .map((block) => block.text)
         .join("\n");
+}
+
+/** Whether the model is reading back the result of the call it made. */
+function readsToolResult(params: ChatParams): boolean {
+  const last = params.messages.at(-1);
+  return (
+    last !== undefined &&
+    typeof last.content !== "string" &&
+    last.content.some((block) => block.type === "tool_result")
+  );
 }
 
 function replyFor(prompt: string): string {
@@ -98,6 +111,22 @@ const stubProvider: LlmProvider = {
     };
   },
   async *chatStream(params) {
+    if (readsToolResult(params)) {
+      yield { type: "text_delta", text: ACK_REPLY };
+      yield { type: "done", meta: { stopReason: "end_turn", model: params.model, usage } };
+      return;
+    }
+    const requested = START_REQUEST.exec(lastUserText(params))?.[1];
+    if (requested !== undefined) {
+      yield {
+        type: "tool_start",
+        id: "toolu_start",
+        name: "start_pipeline",
+        input: { name: requested },
+      };
+      yield { type: "done", meta: { stopReason: "tool_use", model: params.model, usage } };
+      return;
+    }
     yield { type: "text_delta", text: await respond(params) };
     yield { type: "done", meta: { stopReason: "end_turn", model: params.model, usage } };
   },
@@ -160,7 +189,7 @@ async function seedRunnable(gate: Gate) {
         name,
         basePrompt: "You run pipeline stages.",
         model: "stub-model",
-        toolSet: [],
+        toolSet: ["start_pipeline"],
       })
       .then(expectOk),
   );
@@ -372,6 +401,30 @@ describe("pipeline run engine", () => {
       `pipeline:${runId}:build:0`,
       `pipeline:${runId}:draft:0`,
     ]);
+  });
+
+  it("answers the chat that asked for a run, once, before the run's first stage does", async () => {
+    const seeded = await seedRunnable({ timeout: "1d", onTimeout: { kind: "abort" } });
+    const from = feed.count;
+
+    const asked = expectOk(
+      await expectDefined(app.directTransport, "the Direct transport").acceptKeyed(
+        hashBearerToken(client.token),
+        seeded.directAddress,
+        `please start ${seeded.name}`,
+        new Date(),
+        randomUUID(),
+      ),
+    );
+    expect(asked.conversationId).toBe(seeded.originConversationId);
+    await waitForOutbound(seeded.directAddress, DRAFT_REPLY);
+
+    const replies = feed
+      .entries()
+      .slice(from)
+      .filter((entry) => entry.address === seeded.directAddress && entry.kind === "reply")
+      .map(entryText);
+    expect(replies).toEqual([ACK_REPLY, DRAFT_REPLY]);
   });
 
   it("proceeds past a gate whose timeout elapses", async () => {

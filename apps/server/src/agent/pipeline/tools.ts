@@ -247,6 +247,16 @@ function pipelinesRejection(error: PipelinesError): ToolRejection {
       () =>
         "This pipeline has approval checkpoints, and none of the user's reachable channels can show them (approval buttons appear on Telegram), so it was not started.",
     )
+    .with(
+      { kind: "chat_left" },
+      ({ gates }) =>
+        "The pipeline was not started. The user has left the chat that asked for it (/new, /resume, " +
+        "/end or a long silence), so the run can't take that chat back, and " +
+        (gates
+          ? "none of their other chats can show its approval buttons."
+          : "no other chat of theirs can take it.") +
+        " They can ask for it again from the chat they are in now.",
+    )
     .with({ kind: "runs_unavailable" }, () => "Pipeline runs aren't available in this context.")
     .exhaustive();
   return { message };

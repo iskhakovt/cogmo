@@ -40,7 +40,11 @@ const PAUSED_NOTICE = "I can't reach the model right now; I'll answer when it's 
 function deps() {
   const deliveryRouter = mockDeliveryRouter();
   const d: NotifyTurnDeps = { runInTx: tx, agentStore: store, deliveryRouter };
-  return { ...d, notified: vi.mocked(deliveryRouter.notifyConversation) };
+  return {
+    ...d,
+    notified: vi.mocked(deliveryRouter.notifyConversation),
+    turnNotified: vi.mocked(deliveryRouter.notifyTurn),
+  };
 }
 
 /** Arm the conversation's cooldown, errored `agoSeconds` ago for `cooldownSeconds`. */
@@ -128,6 +132,13 @@ describe("notifyInCooldown", () => {
   });
 });
 
+/** The inbounds the turn answers, one at least. */
+async function inboundIdsOf(turnId: string): Promise<ReadonlyArray<string>> {
+  const { inboundIds } = expectDefined(await tx((trx) => store.getTurn(trx, turnId)), "turn");
+  expect(inboundIds).not.toEqual([]);
+  return inboundIds;
+}
+
 describe("notifyTurnFailure", () => {
   it.each([
     "internal",
@@ -146,7 +157,10 @@ describe("notifyTurnFailure", () => {
 
     await notifyTurnFailure(d, { conversationId, turnId });
 
-    expect(d.notified).toHaveBeenCalledExactlyOnceWith(conversationId, FAILURE_NOTICE);
+    expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      { conversationId, inboundIds: await inboundIdsOf(turnId) },
+      FAILURE_NOTICE,
+    );
   });
 
   it("sends the failure notice where no turn was admitted", async () => {
@@ -155,7 +169,10 @@ describe("notifyTurnFailure", () => {
 
     await notifyTurnFailure(d, { conversationId, turnId: null });
 
-    expect(d.notified).toHaveBeenCalledExactlyOnceWith(conversationId, FAILURE_NOTICE);
+    expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      { conversationId, inboundIds: [] },
+      FAILURE_NOTICE,
+    );
   });
 
   it.each(["abandoned", "rows_deleted"] as const)(
@@ -167,7 +184,7 @@ describe("notifyTurnFailure", () => {
 
       await notifyTurnFailure(d, { conversationId, turnId });
 
-      expect(d.notified).not.toHaveBeenCalled();
+      expect(d.turnNotified).not.toHaveBeenCalled();
     },
   );
 
@@ -179,7 +196,7 @@ describe("notifyTurnFailure", () => {
 
     await notifyTurnFailure(d, { conversationId, turnId });
 
-    expect(d.notified).not.toHaveBeenCalled();
+    expect(d.turnNotified).not.toHaveBeenCalled();
   });
 
   it("sends nothing for a turn still open", async () => {
@@ -189,7 +206,7 @@ describe("notifyTurnFailure", () => {
 
     await notifyTurnFailure(d, { conversationId, turnId });
 
-    expect(d.notified).not.toHaveBeenCalled();
+    expect(d.turnNotified).not.toHaveBeenCalled();
   });
 
   it("throws for a turn that doesn't exist", async () => {
@@ -210,7 +227,10 @@ describe("notifyPaused", () => {
 
     await notifyPaused(d, { conversationId, turnId, generation: 1 });
 
-    expect(d.notified).toHaveBeenCalledExactlyOnceWith(conversationId, PAUSED_NOTICE);
+    expect(d.turnNotified).toHaveBeenCalledExactlyOnceWith(
+      { conversationId, inboundIds: await inboundIdsOf(turnId) },
+      PAUSED_NOTICE,
+    );
   });
 
   it("sends nothing once the turn has resumed", async () => {
@@ -222,7 +242,7 @@ describe("notifyPaused", () => {
 
     await notifyPaused(d, { conversationId, turnId, generation: 1 });
 
-    expect(d.notified).not.toHaveBeenCalled();
+    expect(d.turnNotified).not.toHaveBeenCalled();
   });
 
   it("sends nothing for a turn paused at another generation", async () => {
@@ -236,7 +256,7 @@ describe("notifyPaused", () => {
     await notifyPaused(d, { conversationId, turnId, generation: 1 });
     await notifyPaused(d, { conversationId, turnId, generation: 3 });
 
-    expect(d.notified).not.toHaveBeenCalled();
+    expect(d.turnNotified).not.toHaveBeenCalled();
   });
 
   it("sends nothing for a turn failed from its pause, or one that doesn't exist", async () => {
@@ -256,6 +276,6 @@ describe("notifyPaused", () => {
     await notifyPaused(d, { conversationId, turnId, generation: 1 });
     await notifyPaused(d, { conversationId, turnId: crypto.randomUUID(), generation: 1 });
 
-    expect(d.notified).not.toHaveBeenCalled();
+    expect(d.turnNotified).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,7 @@ import { logger } from "../../logger.js";
 import type { ReachableChannel, TransportStore } from "../store/index.js";
 
 export interface RotateSessionsDeps {
-  transportStore: Pick<TransportStore, "swapSession">;
+  transportStore: Pick<TransportStore, "moveSession">;
 }
 
 export interface RotateSessionsArgs {
@@ -16,9 +16,10 @@ export interface RotateSessionsArgs {
 /**
  * The `rotate` transition (design/transport/sessions.md → Lifecycle): swap
  * every reachable channel of a user+profile onto a conversation the caller
- * just created for them, keeping each channel's `receive` mode. No ownership
- * check — the caller created the conversation for that user — and no
- * identity: a scheduled fire or a pipeline start acts on its own behalf.
+ * just created for them, keeping each channel's `receive` mode. It is a system
+ * move, so a reply still owed to a chat follows it. No ownership check — the
+ * caller created the conversation for that user — and no identity: a scheduled
+ * fire or a pipeline start acts on its own behalf.
  */
 export async function rotateSessions(
   deps: RotateSessionsDeps,
@@ -26,7 +27,7 @@ export async function rotateSessions(
   args: RotateSessionsArgs,
 ): Promise<void> {
   for (const ch of args.channels) {
-    const swapped = await deps.transportStore.swapSession(tx, ch.channelId, ch.platformAddress, {
+    const swapped = await deps.transportStore.moveSession(tx, ch.channelId, ch.platformAddress, {
       conversationId: args.conversationId,
       receive: ch.receive,
     });

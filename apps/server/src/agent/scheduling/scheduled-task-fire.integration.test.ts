@@ -65,8 +65,8 @@ beforeAll(async () => {
             transportStore.findReachableChannelsForUserProfile(tx, userId, profileId),
           findInboundByIdempotencyKey: (tx, key) =>
             transportStore.findInboundByIdempotencyKey(tx, key),
-          swapSession: (tx, channelId, address, session) =>
-            transportStore.swapSession(tx, channelId, address, session),
+          moveSession: (tx, channelId, address, session) =>
+            transportStore.moveSession(tx, channelId, address, session),
           persistInbound: async (tx, params) => {
             persistAttempts += 1;
             if (persistFails) throw new Error("db blip (test fault)");

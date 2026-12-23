@@ -54,9 +54,7 @@ let runInTx: Transactor;
 const agentStore = new DrizzleAgentStore();
 const turnStore = new DrizzleTurnStore();
 const owedEventStore = new DrizzleOwedEventStore();
-const notifyConversation = vi
-  .fn<DeliveryRouter["notifyConversation"]>()
-  .mockResolvedValue(undefined);
+const notifyTurn = vi.fn<DeliveryRouter["notifyTurn"]>().mockResolvedValue(undefined);
 
 /** What each wake's attempts return, by `inbound/ready` id, in order; the last repeats. */
 const scripts = new Map<
@@ -86,7 +84,7 @@ function real(busyPolicy: TurnBusyPolicy): RouteWakeActivities {
     relay: { wake: async () => undefined },
     busyPolicy,
     agentStore,
-    deliveryRouter: mockDeliveryRouter({ notifyConversation }),
+    deliveryRouter: mockDeliveryRouter({ notifyTurn }),
   });
 }
 
@@ -339,7 +337,7 @@ async function turnOf(turnId: string) {
 }
 
 function noticesTo(conversationId: string): number {
-  return notifyConversation.mock.calls.filter(([id]) => id === conversationId).length;
+  return notifyTurn.mock.calls.filter(([turn]) => turn.conversationId === conversationId).length;
 }
 
 describe("route-wake", () => {

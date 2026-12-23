@@ -41,6 +41,7 @@ export type PipelinesError =
   | { kind: "unsupported_features"; name: string; features: ReadonlyArray<string> }
   | { kind: "no_reachable_channel" }
   | { kind: "no_gate_channel" }
+  | { kind: "chat_left"; gates: boolean }
   | { kind: "runs_unavailable" };
 
 export interface DefinePipelineResult {

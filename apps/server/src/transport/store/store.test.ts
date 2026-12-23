@@ -939,9 +939,30 @@ describe("DrizzleTransportStore", () => {
   });
 
   describe("getVoiceMaxReplyChars", () => {
+    /** A session no row has, so the conversation's active sessions decide alone. */
+    const ELSEWHERE = crypto.randomUUID();
+
+    it("counts the channel of the session the clip goes to once its chat has moved", async () => {
+      const channelId = await seedChannel("telegram");
+      await db.execute(
+        sql`UPDATE channels SET voice_max_reply_chars = 1500 WHERE id = ${channelId}`,
+      );
+      const { conversationId } = await seedConversation();
+      const sessionId = await seedSession(channelId, conversationId);
+      await tx((trx) => store.closeSession(trx, sessionId));
+
+      expect(
+        await tx((trx) => store.getVoiceMaxReplyChars(trx, { conversationId, sessionId })),
+      ).toBe(1500);
+    });
+
     it("returns null when the conversation has no active sessions", async () => {
       const { conversationId } = await seedConversation();
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBeNull();
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBeNull();
     });
 
     it("returns the default cap (700) for a single fresh channel", async () => {
@@ -949,7 +970,11 @@ describe("DrizzleTransportStore", () => {
       const { conversationId } = await seedConversation();
       await seedSession(channelId, conversationId);
 
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBe(700);
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBe(700);
     });
 
     it("takes the MIN cap across multiple active sessions on different channels", async () => {
@@ -963,7 +988,11 @@ describe("DrizzleTransportStore", () => {
       await seedSession(ch1, conversationId, "addr-1");
       await seedSession(ch2, conversationId, "addr-2");
 
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBe(300);
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBe(300);
     });
 
     it("ignores closed sessions when computing the cap", async () => {
@@ -979,7 +1008,11 @@ describe("DrizzleTransportStore", () => {
       expect(activeSessionId).toBeDefined();
 
       // Only ch1 (1500) is active; ch2's tiny 100 is closed and excluded.
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBe(1500);
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBe(1500);
     });
   });
 

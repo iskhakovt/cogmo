@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DrizzleAgentStore } from "../../agent/store/index.js";
 import { conversations, profiles } from "../../agent/store/schema.js";
 import { findPgErrorByCode } from "../../db/pg-errors.js";
@@ -22,7 +22,7 @@ import { type Transaction, transactor } from "../../db/transactor.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { fileDatabaseUrl, fileDefaultUserId } from "../../test/integration-file.js";
 import { DrizzleTransportStore } from "./index.js";
-import { channelSessions, channels } from "./schema.js";
+import { channelSessions, channels, inboundMessages } from "./schema.js";
 
 const PREFIX = `it-${randomBytes(4).toString("hex")}-`;
 const store = new DrizzleTransportStore();
@@ -189,4 +189,57 @@ describe("session writes against a concurrent writer (real Postgres)", () => {
     expect(loser.value).toMatchObject({ id: session.id, status: "closed" });
     expect(attempts).toBe(2);
   });
+
+  it.each([
+    {
+      left: "/new",
+      leave: async (trx: Transaction, at: string) => void (await swapOnto(at, 1)(trx)),
+    },
+    {
+      left: "/end",
+      leave: async (trx: Transaction, at: string) =>
+        void (await store.closeActiveSession(trx, channelId, at)),
+    },
+  ])(
+    "$left vs a system move: the move's retry reads that the user left",
+    async ({ left, leave }) => {
+      const address = `${PREFIX}left-${left}`;
+      const { session } = await observer()(swapOnto(address, 0));
+      const { id: inboundId } = await observer()((trx) =>
+        store.persistInbound(trx, {
+          source: "user",
+          channelSessionId: session.id,
+          conversationId: conversation(0),
+          content: "question",
+          platformTs: new Date(),
+        }),
+      );
+      onTestFinished(async () => {
+        await observer()((trx) =>
+          trx.delete(inboundMessages).where(eq(inboundMessages.id, inboundId)),
+        );
+      });
+
+      // The mover's order, as in `startPipelineRun`: who left, then the swap.
+      const { loser, attempts } = await race(
+        (trx) => leave(trx, address),
+        async (trx) => {
+          const chats = await store.findLeftChats(trx, {
+            conversationId: conversation(0),
+            inboundIds: [inboundId],
+          });
+          if (chats.length > 0) return chats;
+          await store.moveSession(trx, channelId, address, {
+            conversationId: conversation(1),
+            receive: "routed",
+          });
+          return chats;
+        },
+      );
+
+      assertKind(loser, "fulfilled");
+      expect(loser.value).toEqual([{ channelId, platformAddress: address }]);
+      expect(attempts).toBe(2);
+    },
+  );
 });
