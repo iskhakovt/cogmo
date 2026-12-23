@@ -8,37 +8,36 @@
         "hasToolResult": true
       },
       "response": {
-        "content": "Bitcoin is currently **$64,725 USD**.",
+        "content": "Bitcoin is currently at **$64,725 USD**.",
         "usage": {
           "input_tokens": 2,
-          "cache_creation_input_tokens": 167,
-          "cache_read_input_tokens": 15583,
+          "cache_creation_input_tokens": 158,
+          "cache_read_input_tokens": 15395,
           "cache_creation": {
             "ephemeral_5m_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 167
+            "ephemeral_1h_input_tokens": 158
           },
-          "output_tokens": 21
+          "output_tokens": 22
         }
       },
       "recordedTimings": {
-        "ttftMs": 504,
+        "ttftMs": 676,
         "interChunkDelaysMs": [
           0,
           0,
           0,
-          43,
-          25,
-          54,
+          50,
+          47,
           0,
-          2,
-          0
+          0,
+          1
         ],
-        "totalDurationMs": 628
+        "totalDurationMs": 774
       },
       "metadata": {
-        "systemHash": "98e67f22",
-        "toolsHash": "999e1c07",
-        "requestHash": "6872a2f3d69a35bf"
+        "systemHash": "bd16b9c1",
+        "toolsHash": "6e44ae91",
+        "requestHash": "e7036778b2e40254"
       }
     }
   ]

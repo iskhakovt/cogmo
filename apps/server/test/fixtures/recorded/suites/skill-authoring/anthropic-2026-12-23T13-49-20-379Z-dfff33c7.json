@@ -1,0 +1,53 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<turn_context>\nCurrent time: [NOW]\n\nReply modality: text\n</turn_context>\n\nWhat's bitcoin at? Use the btc-spot skill.",
+        "model": "claude-sonnet-5",
+        "turnIndex": 3,
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "btc-spot",
+            "arguments": "{}",
+            "id": "toolu_01Eba1ABNnwnmVaqcU48RS21"
+          }
+        ],
+        "reasoningSignature": "ErsFCvECCCQYAipAzlNcRT+sBINOkfa91osJvOa2/v/B9wbXSCkRrmrdfp+8NMt/VjLY9eq+4tIv1CdlXsiMwmwN0DW4+wXdhW3nFjIPY2xhdWRlLXNvbm5ldC01OABCCHRoaW5raW5nWiQ4MjlkNTFjMC04NDExLTQ2ZTQtYjJhYS0xOTQ5MGQ2ODJlZGSaAREKD2NsYXVkZS1zb25uZXQtNagB4KKv2QbCAWcIExAAGjkBTYsCOfYDTzcFSbYF824EJq0KTZYDTzcL7DkEJq0KTEYDTzcLYBAEJq0FPj0DTzcFz1QFqoQEJq0gAjIEEnHPJToEHm2JoEIEDLc7AEoE/uCHsFAZWgTZBeFWYAhoAXAB2gFgChZwcmVmaXhfYmVmb3JlX2Jsb2NrX3YxEiAHCWMffxCKOmd3Gej9kyEyFlijMGEIwnmXCFuaC05oeyIAMiDCwBPIapyS4i+Wbz2GF3aPi3pEyQKtzAl7+h4JivtOH0gJEgyoE5KhRgghxtl2CWYaDNkob64GmJ9+egwJniIwFCUcRnD2xqhcl9zIV9fbJVTLaNTAGym0rw2VIDOXbVoJC28F5b13QTnf0AmVECtPKvYBPx1c1C6RJ95+XyfGuwHR+AHMjJm9oOxhr19o860wTv2pZ9OZZOM9IxZtv4f+bRRuGo0ilVA4auMyXBziroYZ3qgGe2ajPOCqnDVU5oML3lJfKMBYD2b4oU5g2st9Oe9mOs6D68csz6W1gz7ExbraydMgZc6NPAO4hMDHPudB2NYkPtIESdzDBZw8glKQzBGCAbdp6Qnb53hmBTa+ctIrEC/T9OPXQQPyfXyVqzAhgw3NnrisUBQ+kiX0EwhfdNoatiLTdd00Gi44p9U3hfKnLRH5YQW+sse958PxbJlAnvDbLBGISWmygwB+E/gzs0Z6reh9ypUFGAE=",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 15395,
+          "cache_read_input_tokens": 0,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 15395
+          },
+          "output_tokens": 107
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 725,
+        "interChunkDelaysMs": [
+          0,
+          847,
+          0,
+          0,
+          0,
+          0,
+          0,
+          50,
+          2,
+          0
+        ],
+        "totalDurationMs": 1624
+      },
+      "metadata": {
+        "systemHash": "bd16b9c1",
+        "toolsHash": "6e44ae91",
+        "requestHash": "7942e585f9b84168"
+      }
+    }
+  ]
+}

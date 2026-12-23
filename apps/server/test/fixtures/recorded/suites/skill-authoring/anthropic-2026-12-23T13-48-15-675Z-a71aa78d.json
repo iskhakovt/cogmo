@@ -1,0 +1,63 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "<turn_context>\nCurrent time: [NOW]\n\nReply modality: text\n</turn_context>\n\nCreate a skill called btc-spot that fetches the current bitcoin USD price from coingecko (https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd) and returns { price: <number> }. Fetch it with `await ctx.http.get(url)`, which returns a dict with 'status' and 'body' — parse the body with json.loads. Do NOT use urllib or any third-party HTTP library, do NOT declare dependencies in SKILL.md, do NOT create a requirements.lock file.",
+        "model": "claude-sonnet-5",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "memory_recall",
+            "arguments": "{\"query\": \"user identity name role timezone communication preferences\"}",
+            "id": "toolu_01HDvGGQ8Yi9h87y9XR9yjcg"
+          }
+        ],
+        "reasoningSignature": "ErAGCsoCCCQYAipAHLTYSq/+QLU36kDv7Kw7OdMTT3/pbFbpo0+83jrtinehgO+WhNEBKEZURbdZdmFxXeJfrOWVDLcSSyNhGN83DTIPY2xhdWRlLXNvbm5ldC01OABCCHRoaW5raW5nWiQ4MjlkNTFjMC04NDExLTQ2ZTQtYjJhYS0xOTQ5MGQ2ODJlZGSaAREKD2NsYXVkZS1zb25uZXQtNagBn6Kv2QbCAUAIBhAAGhIBS1ECogQDTzcFSbYF824EJq0gAjIEEnHPJToETX8LyEIET5E6i0oE3HQJzFAYWgTZBeFWYAJoAXAB2gFgChZwcmVmaXhfYmVmb3JlX2Jsb2NrX3YxEiCo2Po40RqR6B79UuvhG6tfDqJVCt7mcKCgIifYx1ixmCIAMiDCwBPIapyS4i+Wbz2GF3aPi3pEyQKtzAl7+h4JivtOH0gJEgyjZyWrvMIpmeLqKtwaDCorAppdahX6wuCnJCIw5XUGF7BVehJWe5zA+SPyJEiZa6pFZcp7vGypHIbrvYlYYhV/KW6Wp0ATampZzP7xKpIDsdzStg5tJHWi/sh4RLtMOf1nq5qNk7eEvutz6MCVn3U0SKYRHWEWR0kaNYTMnvb/VnXwuTIMA4aL6eAi3+ViAYaewIwCbAaaZNlyTbyAaJx9wFulnM57pcyM2khFW3zP2xYG2nE8Fu//sPk0K6QcHQbiuT+g08oIG08sGcwnezAApdaVSxFNefxaqw+LfZCRmAjVkr6QQLzXh5DH9LdY0mu02etI86j/iU4XzPhQ+QhAF/8PPKjiCHuSu1ek7CyzEj7MdST4HBuPZc0egDKxkW0/qwLW8vi0vhz+hfu/FCLUc5gpquM8odF5VDHX/Xdk9qig1eC+nvzlZ1a0Sg6mtAbJZjzbhoLvp9xXmR0y3Fy2GeAaeffrPZwjkzGN8WS/7Pc7lboCO9PJKJvrG7+kF/2OQp2DmQ/g31kTwtaI978plYfAN5NOhZuYCQZNjo1vuqGwntSr2hLjwhmiDa3ksw8akIRv27O7987UiXwwWL7oJrEjiEHEJO/99wEC4zfrWiI0Aas/4UjXQ70HtSMspRCIGAE=",
+        "usage": {
+          "input_tokens": 2,
+          "cache_creation_input_tokens": 14213,
+          "cache_read_input_tokens": 0,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 14213
+          },
+          "output_tokens": 177
+        }
+      },
+      "recordedTimings": {
+        "ttftMs": 740,
+        "interChunkDelaysMs": [
+          0,
+          1230,
+          0,
+          0,
+          0,
+          0,
+          0,
+          351,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0
+        ],
+        "totalDurationMs": 2322
+      },
+      "metadata": {
+        "systemHash": "17f5b76b",
+        "toolsHash": "40938454",
+        "requestHash": "42862cf9cb856d2a"
+      }
+    }
+  ]
+}
