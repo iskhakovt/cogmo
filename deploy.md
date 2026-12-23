@@ -731,6 +731,14 @@ The major removes the Daytona sandbox backend ([design](design/sandbox.md#operat
 
 Going back is the restore above, with the previous release's configuration, and ends where it does: at `done`.
 
+### Upgrading from 3.0.0
+
+A coding task's tests run without credentials from the release after 3.0.0 ([design](design/coding-delegation.md#tests-without-credentials-confirmed)).
+
+1. Before stopping `serve`, let every coding task finish, or cancel it with `cogmo coding cancel <task-id>` (`cogmo coding list` shows them) and delegate it again after the upgrade. A task whose tests are running, or whose result is not pushed yet, fails. So does any task on the skills repo that started before the upgrade, one waiting for its plan's approval included, but only after the author has run.
+2. Back up the database. 3.0.0 starts on an upgraded one, but can't add a coding repo to it, so going back means [restoring the backup](#restoring-cogmos-database).
+3. Check each coding repo's verify command. It runs in a container of its own, with no git token, no Claude token and nothing the author's session left in its home directory. Git-ignored files in the worktree, such as `node_modules`, are copied in. A command that needs anything else must fetch it itself.
+
 ### Losing Temporal's databases
 
 Use this when Temporal's databases are lost or damaged. After restoring Cogmo's own database, start from [the next section](#restoring-cogmos-database).
