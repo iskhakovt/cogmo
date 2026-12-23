@@ -8,7 +8,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { migratePerFile } from "../../db/migrate-per-file.js";
 import * as schema from "../../db/schemas.js";
@@ -25,23 +25,21 @@ const HOST_PATH = {
   worktreePath: "/var/lib/cogmo/worktrees/fixture",
 } as const;
 
-let base: PGlite;
+let migrated: Awaited<ReturnType<PGlite["dumpDataDir"]>>;
 let client: PGlite;
 let db: Database;
 let tx: Transactor;
 const codingStore = new DrizzleCodingStore();
 
 beforeAll(async () => {
-  base = new PGlite();
+  const base = new PGlite();
   await migratePerFile(drizzle({ client: base, schema }), { migrationsFolder: "./migrations" });
+  migrated = await base.dumpDataDir("none");
+  await base.close();
 }, 60_000);
 
-afterAll(async () => {
-  await base.close();
-});
-
 beforeEach(async () => {
-  client = new PGlite({ loadDataDir: await base.dumpDataDir() });
+  client = new PGlite({ loadDataDir: migrated });
   db = drizzle({ client, schema });
   tx = transactor(db);
 });

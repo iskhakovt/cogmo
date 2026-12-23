@@ -65,6 +65,15 @@ Auth tag is appended to ciphertext by `@noble/ciphers` (standard GCM convention)
 | `tavily_api_key` | Setup | By name at boot |
 | `openrouter_api_key`, other `<name>_api_key` | Nothing. Rows from before migration 0121 stay | By name only: `web_answer` after `llm_provider:openrouter`, and any skill or MCP server that names one |
 
+### Replacing a secret `[confirmed]`
+
+`cogmo secrets set <name>` (`src/secrets/replace-secret.ts`) updates the value of a stored row and clears `validated_at`. The row keeps its id, so a provider, voice config or channel that points at it needs no change.
+
+- **The value** comes from standard input, never from an argument or an environment variable. It refuses a terminal: a prompt that hides pastes of any shape would be a terminal reader of its own. It is neither printed nor logged, nor checked with its provider. A blank one is refused, as are bytes that aren't UTF-8.
+- **An unknown name is refused**, with the names stored: a mistyped one would leave a row nothing reads and the old key in use. The write updates the row the name was checked against, so it never creates one.
+- **Two kinds are refused:** `github_identity:<name>`, a JSON bundle setup builds, and `egress-ca/<n>`, which only a rotation may replace, since a running proxy signs with it.
+- **A running `serve` isn't told.** An LLM or image provider is kept once loaded, tool keys and channel tokens are read at boot, and an MCP server's when it connects. The Claude Code token, voice keys and `ctx.secrets.get` read the row at each use. The command says to restart, which covers them all.
+
 ### Encryption scheme
 
 AES-256-GCM via `@noble/ciphers`, HKDF-SHA256 key derivation via `@noble/hashes`.
@@ -190,7 +199,7 @@ How the codecs are patched and confined: [transport/attachments.md](transport/at
 
 ## Deployment `[confirmed]`
 
-Each release is one Docker image: the Node.js process and the built web UI. It needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
+A deployment runs one Docker image, `cogmo`: the Node.js process and the built web UI. Each release publishes it with the two images its sandbox starts, `cogmo-devbase` for coding tasks and `cogmo-skills` for container-tier skills, at the same version. Each is a manifest list for `linux/amd64` and `linux/arm64`, so an ARM host runs all three natively. How they are built, tested and tagged: [ci.md → Publishing](ci.md#publishing-confirmed). The deployment needs the services in [Runtime Requirements](#runtime-requirements-confirmed). [deploy.md](../deploy.md) is the install guide.
 
 ### Rolling back the epoch reason
 

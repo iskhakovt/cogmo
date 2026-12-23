@@ -17,7 +17,10 @@ export default {
         writerOpts: { finalizeContext: withoutReferences },
       },
     ],
-    "@semantic-release/github",
+    // No comment or label on each released PR. The plugin sends them 3 s apart,
+    // after the tag exists and before the images are published, so a release of
+    // many PRs can run into the release job's time limit and end without images.
+    ["@semantic-release/github", { successCommentCondition: false }],
   ],
 };
 

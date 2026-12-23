@@ -9,6 +9,7 @@ import type { MigrateSkillsRemoteCliDeps } from "./cli/migrate-skills-remote.js"
 import type { ModelCliDeps } from "./cli/model.js";
 import { CONSOLE_IO, type CommandTree, loadCommandGroups, runCli } from "./cli/run.js";
 import type { SchedulesCliDeps } from "./cli/schedules.js";
+import type { SecretsCliDeps } from "./cli/secrets.js";
 import type { EgressCheckCliDeps, SkillsCliDeps } from "./cli/skills.js";
 import type { TemporalCliDeps } from "./cli/temporal.js";
 import type { TurnControlCliDeps } from "./cli/turn.js";
@@ -81,6 +82,7 @@ const GROUPS: Record<string, () => Promise<CommandTree>> = {
     (await import("./cli/image-model.js")).imageModelCli(CONSOLE_IO, loadCore),
   skills: async () =>
     (await import("./cli/skills.js")).skillsCli(CONSOLE_IO, loadSkillsDeps, loadEgressCheckDeps),
+  secrets: async () => (await import("./cli/secrets.js")).secretsCli(CONSOLE_IO, loadSecretsDeps),
   coding: async () => (await import("./cli/coding.js")).codingCli(CONSOLE_IO, loadCore),
   events: async () => (await import("./cli/events.js")).eventsCli(CONSOLE_IO, loadCore),
   turn: async () =>
@@ -141,6 +143,16 @@ function flushed(stream: NodeJS.WriteStream): Promise<void> {
 async function loadCore() {
   const { bootstrapCore } = await import("./index.js");
   return bootstrapCore();
+}
+
+async function loadSecretsDeps(): Promise<SecretsCliDeps> {
+  const { readSecretValue } = await import("./cli/secret-input.js");
+  const { runInTx, secretsStore } = await loadCore();
+  return {
+    runInTx,
+    secretsStore,
+    readValue: () => readSecretValue(process.stdin),
+  };
 }
 
 async function loadSchedulesDeps(): Promise<SchedulesCliDeps> {

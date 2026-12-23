@@ -64,7 +64,11 @@ Each release publishes to GitHub Container Registry:
 
 ```text
 ghcr.io/iskhakovt/cogmo:<version>
+ghcr.io/iskhakovt/cogmo-skills:<version>    # container-tier skills run in it
+ghcr.io/iskhakovt/cogmo-devbase:<version>   # coding tasks run in it
 ```
+
+You run `cogmo`; it pulls the other two at its own version when it first needs them. All three are published for `linux/amd64` and `linux/arm64`, and Docker picks the host's.
 
 See [packages](https://github.com/iskhakovt/cogmo/pkgs/container/cogmo) for available tags. Versions are SemVer, computed by [semantic-release](https://semantic-release.gitbook.io/) from Conventional Commit titles when a release is dispatched from `main` (see [CONTRIBUTING.md → Release process](CONTRIBUTING.md#release-process)). Pin a tag in production — don't track `latest`.
 
@@ -150,7 +154,6 @@ Defaults below match the in-image expectations: every host-state path sits under
 | Variable | Default | Purpose |
 |-|-|-|
 | `TEMPORAL_NAMESPACE` | `cogmo` | The namespace Cogmo's workflows run in. `serve` refuses to start when the server doesn't have it. Each deployment needs a namespace of its own: workflow ids are namespace-wide, and boot deletes every Cogmo cron Schedule in the namespace that it doesn't declare. |
-| `TEMPORAL_TASK_QUEUE` | `cogmo` | The task queue Cogmo's worker polls and starts workflows on. |
 | `TEMPORAL_TLS` | — | `true` / `1` connects to the frontend over TLS; unset, `false` or `0` connects in plaintext. The `TEMPORAL_TLS_*` variables below are refused while it is off. See [Temporal](#temporal) → TLS. |
 | `TEMPORAL_TLS_CA_FILE` | — | PEM CA certificates to trust for the server's certificate. Unset, the system's roots. |
 | `TEMPORAL_TLS_CERT_FILE` | — | PEM client certificate for mutual TLS. Set together with `TEMPORAL_TLS_KEY_FILE`. |
@@ -251,9 +254,11 @@ See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + container) ex
 | `COGMO_SKILLS_POOL_MIN` | `0` | Always-warm container-tier worker count. With the default `0` the pool is lazy-constructed on first container-tier invocation and drops back to zero idle workers after `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS`. First invoke per idle period pays a cold start (~1-2 s). Set `1` for steady-state ~300 ms interactive latency at the cost of one always-running worker. |
 | `COGMO_SKILLS_POOL_IDLE_SHUTDOWN_MS` | `1800000` (30 min) | Idle threshold before warm container-tier workers above `COGMO_SKILLS_POOL_MIN` are torn down. Sweep cadence is fixed at 60 s. |
 | `COGMO_SKILLS_EGRESS_DIR` | — | Directory of the skills egress proxy's Unix socket, such as `/var/lib/cogmo/egress`; `cogmo serve` runs the proxy when it is set, in a child process of its own that takes about 140 MB at rest, and more with each response in flight: about 310 MB with 16 large ones at a time and 460 MB with 48. An absolute path of at most 83 bytes, to a directory of this deployment's own, under a parent no other user can write. Cogmo creates it with mode `0700`; one that exists must be owned by Cogmo's user with that mode and not be a link, or the boot fails. A skill's `ctx.http` requests then go only through it: it reaches ports 80 and 443 of an allowed host unless the skill's `network.allow` entry names another (`host:port`), connects to the address it checked, admits a run only while the run is in flight, and records every request in `skill_egress`. While it is down, those requests fail. Set the same value for any `cogmo skills` command run beside `serve`, as the same user; one in another container needs the directory mounted. Container-tier skills get no network of their own either: their HTTP clients reach the same allowed hosts through the proxy, at up to 64 MiB a response, by the proxy and certificate variables in their environment; a client that reads neither, a host the skill doesn't declare and any protocol but HTTP fail. Their dependencies install through it from PyPI. While it is down, a container-tier skill with a `network:` block or dependencies to install doesn't start, and its run ends as `egress_unavailable`. Registering a skill, a coding task's check of one and approving one resolve and install dependencies through it too, in sessions with no network of their own; the skill's import and tests get a recorded placeholder answer from the hosts it declares and nothing from any other. While the proxy is down, or before its first start has made its certificate, they refuse with `registrar_unavailable: index`, and a retry proceeds. They need this release's skills image: an older one's sessions fail the same way each time. Unset, `ctx.http` sends its requests itself and container-tier skills, and the sessions that install their dependencies, have the container's network. |
-| `COGMO_SKILLS_DEPS_VOLUME` | `cogmo-skills-venvs` | Named Docker volume holding container-tier skills' dependency environments, one per lockfile. Cogmo creates it, with a label saying every session that runs skill code mounts it read-only; only the short sessions that install dependencies, and the daily cleanup, write it. Naming a volume that already exists without that label works, with a warning at boot, since what is on it may have been written by a skill. The default suits one Cogmo per Docker host. **Several on one host must override it** (`...-staging` / `...-prod`): sharing one, each removes environments only the other uses. See `design/skills.md` → Populate. |
+| `COGMO_SKILLS_DEPS_VOLUME` | `cogmo-skills-venvs` | Named Docker volume holding container-tier skills' dependency environments, one per lockfile. Cogmo creates it, with a label saying every session that runs skill code mounts it read-only; only the short sessions that install dependencies, and the daily cleanup, write it. An environment serves one Python version and one architecture: after a move between amd64 and arm64, each skill installs again at its first run, from the same lockfile. Naming a volume that already exists without that label works, with a warning at boot, since what is on it may have been written by a skill. The default suits one Cogmo per Docker host. **Several on one host must override it** (`...-staging` / `...-prod`): sharing one, each removes environments only the other uses. See `design/skills.md` → Populate. |
 
 `cogmo skills egress-check` lists what in the enabled container-tier skills would not work with the egress proxy as their only way out: no `network:` block, hosts it does not list, private addresses, and clients that cannot use the proxy. Setting `COGMO_SKILLS_EGRESS_DIR` puts that restriction in force; without it, container-tier skills reach the network directly. So run the command before you set it, and fix what it lists. It reads the deployed code without running it and changes nothing, so it misses hosts built at run time and what a dependency does. It takes the same environment as `serve` but connects only to the database, which must already be on this release's schema, and reads the repo at `COGMO_SKILLS_PATH`.
+
+The proxy's request log, `skill_egress`, keeps each request's host and path, never its query, headers or body. A daily clean-up at 03:17 UTC deletes requests older than 30 days, with the proxy on or off; one a crash cut off goes after the next start with the proxy on. A database backup keeps the rows it was made with, so older requests stay in it for as long as you keep the backup.
 
 #### MCP
 
@@ -447,6 +452,7 @@ The image entrypoint dispatches based on the first arg:
 | `gen-key` | Print a fresh `COGMO_MASTER_KEY` to stdout. |
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
+| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`. See [Replacing a secret](#replacing-a-secret). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
@@ -460,6 +466,33 @@ The image entrypoint dispatches based on the first arg:
 | `migrate-memories`, `backfill`, `migrate-skills-remote` | One-off data migrations; run `cogmo <command> --help`. |
 
 `serve` logs to stdout. Every other command logs to stderr, so its stdout carries only its output.
+
+### Replacing a secret
+
+`cogmo secrets set <name>` replaces the value of a secret that is already stored, and leaves everything that uses it as it is: a provider keeps its models, and Telegram its chats. It reads the value from standard input, never from an argument. Put it in a file only you can read, pass `-i` and not `-t`, and delete the file afterwards:
+
+```bash
+# While the container runs
+docker exec -i cogmo node dist/main.js secrets set telegram_bot_token < token.txt
+# While it is stopped, as in a restore: with the network, volumes and settings `serve` has
+docker run --rm -i --network cogmo … ghcr.io/iskhakovt/cogmo:<version> secrets set telegram_bot_token < token.txt
+```
+
+An empty value and a name that isn't stored are refused, the second with the names that are. The value isn't checked with its provider.
+
+**Restart `serve` afterwards.** The Claude Code token, voice keys and the secrets skills read apply from their next use, but for anything else it may go on using the old value until then.
+
+A GitHub identity (`github_identity:<name>`) is replaced with `cogmo setup`, and the skills egress proxy's CA (`egress-ca/<n>`) with `cogmo skills rotate-egress-ca`.
+
+A provider's key is `llm_provider:<name>` or `image_provider:<name>`, except the built-in fal's, `fal_api_key`, and that of a provider the upgrade to the Temporal major left on its earlier row. This shows which row each uses:
+
+```sql
+SELECT 'llm' AS kind, p.name, s.name AS secret FROM llm_providers p JOIN secrets s ON s.id = p.secret_id
+UNION ALL
+SELECT 'image', p.name, s.name FROM image_providers p JOIN secrets s ON s.id = p.secret_id;
+```
+
+A skill or an MCP server may still read a provider's key under its old name, `<provider>_api_key`. Point it at the provider's own row instead of replacing the old one: `tavily_api_key` and `fal_api_key` are also web search's and the built-in fal's.
 
 ## Web UI
 
@@ -627,7 +660,7 @@ The major release that moves orchestration from Inngest to Temporal hands work o
 4. Change the settings, keeping a copy of the previous release's for going back. Set `TEMPORAL_ADDRESS` and whichever other [Temporal variables](#temporal-connection) your setup needs. Unset `DEBOUNCE_RESUME_POLICY`, and set `SANDBOX_RUNTIME` to `runc` if it is `sysbox`: the major refuses to start on either. If you pin `COGMO_SKILLS_IMAGE`, set it to the image of the same release as Cogmo, whether or not the skills egress proxy is on: container-tier workers refuse one that speaks another supervisor protocol. Then start its `serve`. Its first boot applies migrations, records the cutover in `orchestration_cutovers`, re-arms, moves the row to `done`, and only then starts the Temporal worker and takes messages. The release itself refuses to boot over work only the previous release can finish, and says which: a coding task ([Upgrading from Daytona](#upgrading-from-daytona)) or a [pipeline run it can't carry over](#pipeline-runs-the-major-cant-carry-over).
 5. Confirm: the log has `cutover re-arm done` once and `temporal worker running`; `SELECT status FROM orchestration_cutovers` reads `done`; a message is answered, crons tick, and no workflow is stuck retrying a workflow task. Then retire Inngest and Redis, and remove every `INNGEST_*` setting with its key files. Keep them until this step: going back needs them. The major ignores any left behind and names them in a warning at boot.
 6. Register each Direct client stopped in step 2 with `cogmo direct-client add` and point it at the routes ([Direct clients](#direct-clients)).
-7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo provider remove` and `add` (or `cogmo image-provider remove` and `add`), then add its models again: removing it deletes them.
+7. If an LLM and an image provider share a name, an LLM provider is named `fal`, or any provider is named `tavily`, check both keys: earlier releases stored them in one row, so the later one overwrote the other. Enter a lost Tavily or fal key again with `cogmo setup`. For a provider, run `cogmo secrets set` on the row it uses ([Replacing a secret](#replacing-a-secret)), then restart `serve`.
 8. Check saved prompts. A scheduled task's turn and a pipeline stage can no longer call `schedule_task`, `remove_task`, `delegate_coding`, `core_memory_update`, `register_skill`, `define_pipeline`, `activate_pipeline` or `start_pipeline` ([design](design/agents.md#turn-authority-confirmed)). The turn still runs and replies; the reply may say what was refused. Ask for the same thing in chat instead. Until pipelines have cron triggers, a pipeline can't run on a schedule. This lists the past turns that called one of these tools, newest first, each with the start of its prompt:
 
    ```sql
@@ -715,14 +748,14 @@ Expect some repeats: an answer or pipeline stage that was in progress starts aga
 ### Restoring Cogmo's database
 
 1. Stop every `serve`, and anything that would restart it.
-2. Restore the database and the skills repo from the same backup.
+2. Restore the database and the skills repo from the same backup. The new host may be amd64 or arm64, whichever the old one was; a container-tier skill then needs its packages to exist for the new architecture ([design](design/skills.md#moving-between-architectures)).
 3. Give Temporal an empty start, as in step 2 [above](#losing-temporals-databases), even if it is healthy: it remembers work the restored database has yet to do, and would refuse it as already done.
 4. If a release before the Temporal major made the backup, skip this step: starting `serve` is the [upgrade](#upgrading-to-the-temporal-major), from its step 4. Otherwise run `cogmo temporal rebuild`.
 5. Before starting `serve`, repeat every revocation, key change and switch-off made since the backup:
    - **Tokens and web sessions:** `revoke` or `rotate` under `cogmo connector` and `cogmo direct-client`; `DELETE FROM web_sessions;` signs everyone out.
-   - **Telegram's allowed users or bot token:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL WHERE approved_by IN (SELECT i.id FROM user_identities i JOIN channels c ON c.id = i.channel_id WHERE c.type = 'telegram');`.
-   - **Provider keys:** as you changed them before. `cogmo provider remove`, `cogmo image-provider remove` and "Replace" in `cogmo setup`, which removes every LLM provider, also delete model routes, so register the models again.
-   - **GitHub, Claude Code, fal, voice and search keys:** `cogmo setup`.
+   - **Provider, fal, voice, search and Claude Code keys, and Telegram's bot token:** `cogmo secrets set <name>` for each ([Replacing a secret](#replacing-a-secret)).
+   - **Telegram's allowed users:** reconfigure Telegram in `cogmo setup` with the current ones. This deletes the channel's sessions, received messages, owed replies, boundary holds and per-chat default profiles; conversations stay. Nothing reaches an old chat until an allowed user writes there again. It fails if a skill was approved from Telegram; then clear the record of who approved each skill first, which leaves the skills approved: `UPDATE skill_deploys SET approved_by = NULL WHERE approved_by IN (SELECT i.id FROM user_identities i JOIN channels c ON c.id = i.channel_id WHERE c.type = 'telegram');`.
+   - **GitHub's token:** `cogmo setup`.
    - **The egress proxy's CA:** `cogmo skills rotate-egress-ca`.
    - **Skills:** `cogmo skills list` shows which are enabled; `cogmo skills deregister <name>` switches one off.
    - **MCP servers:** `UPDATE mcp_servers SET enabled = false WHERE name = '<name>';`.
