@@ -18,6 +18,7 @@ import {
   skillVenvsReaperFunction,
 } from "./deps-reaper-function.js";
 import { loadBundledPackages } from "./pyodide-compat.js";
+import type { SkillEgressStore } from "./store/egress.js";
 import type { SkillStore } from "./store/index.js";
 
 vi.mock("../temporal/heartbeat.js", () => ({
@@ -51,6 +52,7 @@ describe("reapUnreachableSkillDeps", () => {
     const deps: SkillDepsReaperDeps = {
       runInTx,
       store,
+      egressStore: mock<SkillEgressStore>(),
       sandbox: undefined,
       image: "cogmo-skills:test",
       depsCacheVolumeName: "deps-vol-x",
@@ -69,6 +71,7 @@ describe("reapUnreachableSkillDeps", () => {
     const deps: SkillDepsReaperDeps = {
       runInTx,
       store,
+      egressStore: mock<SkillEgressStore>(),
       sandbox,
       image: "cogmo-skills:test",
       depsCacheVolumeName: undefined,
@@ -90,6 +93,7 @@ describe("reapUnreachableSkillDeps", () => {
     const deps: SkillDepsReaperDeps = {
       runInTx,
       store,
+      egressStore: mock<SkillEgressStore>(),
       sandbox,
       image: "cogmo-skills:test",
       depsCacheVolumeName: "deps-vol-x",
@@ -123,6 +127,7 @@ describe("reapUnreachableSkillDeps", () => {
       const deps: SkillDepsReaperDeps = {
         runInTx,
         store,
+        egressStore: mock<SkillEgressStore>(),
         sandbox: undefined,
         image: "cogmo-skills:test",
         depsCacheVolumeName: undefined,
@@ -154,6 +159,7 @@ describe("reapUnreachableSkillDeps", () => {
         const deps: SkillDepsReaperDeps = {
           runInTx,
           store,
+          egressStore: mock<SkillEgressStore>(),
           sandbox: undefined,
           image: "cogmo-skills:test",
           depsCacheVolumeName: undefined,
@@ -189,6 +195,7 @@ describe("reapUnreachableSkillDeps", () => {
       const deps: SkillDepsReaperDeps = {
         runInTx,
         store,
+        egressStore: mock<SkillEgressStore>(),
         sandbox: undefined,
         image: "cogmo-skills:test",
         depsCacheVolumeName: undefined,
@@ -206,5 +213,24 @@ describe("reapUnreachableSkillDeps", () => {
     } finally {
       await rm(wheelsRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe("purgeSkillEgressLog", () => {
+  it("deletes expired rows where neither a sandbox nor a wheel root is configured", async () => {
+    const egressStore = mock<SkillEgressStore>();
+    egressStore.deleteExpiredEgress.mockResolvedValue(3);
+
+    const result = await createSkillDepsReaperActivities({
+      runInTx,
+      store: mock<SkillStore>(),
+      egressStore,
+      sandbox: undefined,
+      image: "cogmo-skills:test",
+      depsCacheVolumeName: undefined,
+      loadBundled: loadBundledPackages,
+    }).purgeSkillEgressLog();
+
+    expect(result).toEqual({ deleted: 3 });
   });
 });

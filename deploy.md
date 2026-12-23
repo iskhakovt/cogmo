@@ -259,6 +259,8 @@ See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + container) ex
 
 `cogmo skills egress-check` lists what in the enabled container-tier skills would not work with the egress proxy as their only way out: no `network:` block, hosts it does not list, private addresses, and clients that cannot use the proxy. Setting `COGMO_SKILLS_EGRESS_DIR` puts that restriction in force; without it, container-tier skills reach the network directly. So run the command before you set it, and fix what it lists. It reads the deployed code without running it and changes nothing, so it misses hosts built at run time and what a dependency does. It takes the same environment as `serve` but connects only to the database, which must already be on this release's schema, and reads the repo at `COGMO_SKILLS_PATH`.
 
+The proxy's request log, `skill_egress`, keeps each request's host and path, never its query, headers or body. A daily clean-up at 03:17 UTC deletes requests older than 30 days, with the proxy on or off. A database backup keeps the rows it was made with, so older requests stay in it for as long as you keep the backup.
+
 #### MCP
 
 | Variable | Default | Purpose |
