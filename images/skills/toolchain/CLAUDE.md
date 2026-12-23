@@ -38,7 +38,7 @@ async def run(inputs: Input, ctx: Ctx) -> Output: ...
 
 - `Input` and `Output` are the skill's contract: register derives the tool's schemas from them.
 - Raise `SkillError(kind, message)` for an expected failure, with `retryable=True` when a later attempt may succeed (an outage, a rate limit). Never catch an exception to return success: any other exception is a defect.
-- Reach the outside only through `ctx`. A write request through `ctx.http` sends `ctx.run()["key"]` as its `Idempotency-Key` header, so a retry cannot act twice.
+- Reach the outside only through `ctx`. Pass `ctx.run()["key"]` as the `Idempotency-Key` header of a write request, which `ctx.http` does not add itself: a destination that honours it acts once however often the call is retried. A skill that makes several writes appends to the key a fixed suffix of each one's own.
 
 Register refuses a `skill.py` that breaks any of these:
 
@@ -49,7 +49,7 @@ Register refuses a `skill.py` that breaks any of these:
 
 ## test_skill.py
 
-Register checks `test_skill.py` as it checks `skill.py`: at most 1000 lines and 120000 characters, and the checks below. Besides what `skill.py` may import, the standard library, `pydantic`, `pydantic_core`, `cogmo_ctx` and the modules a declared dependency installs, it may import `pytest`, `pytest_asyncio` and `skill`. The frontmatter declares no test-only dependency, so a test mocks `ctx`. For a container-tier skill, register also runs the suite out of reach of any real host and within 60 s: a test that needs a real answer, or a suite that runs longer, passes `.cogmo/verify` and is refused.
+Register checks `test_skill.py` as it checks `skill.py`: at most 1000 lines and 120000 characters, and the checks below. Besides what `skill.py` may import, the standard library, `pydantic`, `pydantic_core`, `cogmo_ctx` and the modules a declared dependency installs, it may import `pytest`, `pytest_asyncio` and `skill`. The frontmatter declares no test-only dependency, so a test mocks `ctx`. No suite reaches a real host, so a test that needs a real answer fails. For a container-tier skill, register also runs the suite within 60 s: one that runs longer passes `.cogmo/verify` and is refused.
 
 ## SKILL.md frontmatter
 
@@ -88,18 +88,14 @@ Effects:
 
 ## Dependencies
 
-List each direct dependency as `name==version` under `dependencies`, then write the lockfile from the repo root:
+List each direct dependency as `name==version` under `dependencies`, and nothing else: Cogmo writes `requirements.lock` from that list before it runs the checks, and removes it when the list is empty. Never write or edit the file. Only wheels are installed, so a dependency with none for the image's Python is refused.
 
-```sh
-printf '%s\n' httpx==0.27.0 | uv pip compile - > skills/<name>/requirements.lock
-```
-
-`pyproject.toml` supplies `--generate-hashes`, `--no-header` and the image's Python version, so the output matches register's own compile byte for byte. Skills share the runtime's pydantic: when a dependency needs it, also declare `pydantic==2.12.5`. Do not run `uv add` or `uv lock`: the project's dependencies are Cogmo's tools, not the skill's.
+Skills share the runtime's pydantic: when a dependency needs it, also declare `pydantic==2.12.5`. Do not add a dependency to `pyproject.toml`: its packages are Cogmo's tools, not the skill's.
 
 ## Checks
 
-`uv run --locked --group dev .cogmo/verify` checks each skill changed since `COGMO_VERIFY_BASE`, the commit the branch was cut from, in this order: the suppression rule below, ruff, `ruff format --check`, pyrefly and pytest. It must pass before the work is done.
+Cogmo runs `uv run --locked --group dev .cogmo/verify` on the finished branch, with no network. It checks each skill changed since the commit the branch was cut from, in this order: the suppression rule below, ruff, `ruff format --check`, pyrefly and pytest. All must pass.
 
-The layout is the formatter's: `uv run ruff format skills/<name>` writes it.
+Before the checks Cogmo formats `skill.py` and `test_skill.py`, so write the code and leave its layout alone. It also undoes the change to a file left empty: one the branch started with returns to that version, any other is deleted. To delete or restore a file, empty it.
 
 Fix a finding rather than suppress it. A suppression names its rule and covers one line: `# noqa: <code>` or `# ruff: ignore[<code>]` for ruff, `# pyrefly: ignore[<error>]` for pyrefly; pyrefly ignores `# type: ignore`. One that suppresses nothing, or names no rule the tool knows, is itself a finding. Register refuses a pragma that covers more (`# ruff: noqa`, `# ruff: file-ignore`, `# ruff: disable`, `# pyrefly: ignore-errors`), one that names no rule (`# noqa`, `# pyrefly: ignore`), the formatter's (`# fmt: off`, `# fmt: on`, `# fmt: skip`, `# yapf: disable`, `# yapf: enable`), and more than 100 in a file, and records each suppression in `skill.py` on the deploy for review.

@@ -95,6 +95,8 @@ async function seedRepoAndTask(
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: "true",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 100_000,
         taskWallTimeSeconds: 60,
         maxConcurrentTasks: 1,

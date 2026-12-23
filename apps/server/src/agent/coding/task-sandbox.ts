@@ -122,11 +122,14 @@ export type VerifySession =
 /**
  * The spec of a verify session. None has the Claude token or the task's home
  * volume; only `publish` has the askpass dir, with the worktree read-only; the
- * suite has the scratch tree where the author had the worktree, and only it
- * has a Docker API, for a repo whose tests start containers.
+ * suite has the scratch tree where the author had the worktree. A repo with an
+ * install command has fetched what its suite needs, so that suite gets no
+ * network and no Docker API; any other repo's gets both, since its tests may
+ * install or start containers.
  */
 export function verifySessionSpec(args: {
   task: Pick<CodingTaskRow, "id">;
+  repo: Pick<CodingRepoRow, "verifyInstallCommand">;
   assignment: WorktreeAssignment;
   session: VerifySession;
   image: string;
@@ -140,9 +143,10 @@ export function verifySessionSpec(args: {
     image: args.image,
     resourceLimits: args.resourceLimits,
     expiresAt: new Date(Date.now() + args.taskTtlMs),
-    // The install, the suite's own downloads and the push reach out.
+    // The install, a suite's own downloads and the push reach out.
     network: "bridge",
   } as const;
+  const installed = args.repo.verifyInstallCommand !== null;
   const env = {
     ...(assignment.baseSha !== undefined && { [VERIFY_BASE_ENV]: assignment.baseSha }),
     [VERIFY_CACHE_ENV]: VERIFY_CACHE_DIR,
@@ -164,7 +168,7 @@ export function verifySessionSpec(args: {
       worktree: { hostPath: scratch.tree },
       scratch: [{ hostPath: scratch.cache, containerPath: VERIFY_CACHE_DIR }],
       env: { ...env, ...RYUK_DISABLED_ENV },
-      dockerSocket: true,
+      ...(installed ? { network: "none" as const, dockerSocket: false } : { dockerSocket: true }),
     }))
     .with({ phase: "publish" }, ({ askpass }) => ({
       ...base,

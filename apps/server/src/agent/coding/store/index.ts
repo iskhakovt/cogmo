@@ -106,6 +106,10 @@ export interface CodingRepoRow {
   devcontainer: DevcontainerSpec | null;
   allowedBackends: ReadonlyArray<CodingBackend>;
   verifyCommand: string;
+  /** False: every author session gets file tools alone, and runs nothing. */
+  authorRunsCode: boolean;
+  /** Runs ahead of the suite, which then has no network and no Docker socket; null: neither. */
+  verifyInstallCommand: string | null;
   taskTokenBudget: number;
   taskWallTimeSeconds: number;
   maxConcurrentTasks: number;
@@ -130,12 +134,20 @@ export interface InsertRepoParams {
   devcontainer: DevcontainerSpec | null;
   allowedBackends: ReadonlyArray<CodingBackend>;
   verifyCommand: string;
+  authorRunsCode: boolean;
+  verifyInstallCommand: string | null;
   taskTokenBudget: number;
   taskWallTimeSeconds: number;
   maxConcurrentTasks: number;
   identityName?: string;
   verifyTimeoutSeconds?: number;
 }
+
+/** How a repo's work is authored and verified; Cogmo owns the skills repo's. */
+export type RepoVerifySettings = Pick<
+  CodingRepoRow,
+  "verifyCommand" | "verifyInstallCommand" | "authorRunsCode"
+>;
 
 export interface InsertTaskParams {
   repoId: string;
@@ -348,15 +360,19 @@ export interface CodingStore {
 
   // The only updates `coding_repos` accepts; it is otherwise insert-once.
   // Both keep the skills row in sync (`ensureSkillsCodingRepo`): its
-  // `remote_url` with the bare repo's `origin`, and its `verify_command`, which
-  // Cogmo owns. Single-field methods rather than a generic `updateRepo`, so
-  // every other column stays immutable.
+  // `remote_url` with the bare repo's `origin`, and its verify settings, which
+  // Cogmo owns. Narrow methods rather than a generic `updateRepo`, so every
+  // other column stays immutable.
 
   /** Update `remote_url` for an existing repo. */
   updateRepoRemoteUrl(tx: Transaction, id: string, remoteUrl: string): Promise<void>;
 
-  /** Update `verify_command` for an existing repo. */
-  updateRepoVerifyCommand(tx: Transaction, id: string, verifyCommand: string): Promise<void>;
+  /** Update an existing repo's verify settings. */
+  updateRepoVerifySettings(
+    tx: Transaction,
+    id: string,
+    settings: RepoVerifySettings,
+  ): Promise<void>;
 
   /** Delete a repo. Caller is responsible for cleaning up associated tasks first. */
   removeRepo(tx: Transaction, id: string): Promise<void>;
@@ -678,6 +694,8 @@ function repoValues(params: InsertRepoParams) {
     devcontainer: params.devcontainer ?? null,
     allowedBackends: [...params.allowedBackends],
     verifyCommand: params.verifyCommand,
+    authorRunsCode: params.authorRunsCode,
+    verifyInstallCommand: params.verifyInstallCommand,
     taskTokenBudget: params.taskTokenBudget,
     taskWallTimeSeconds: params.taskWallTimeSeconds,
     maxConcurrentTasks: params.maxConcurrentTasks,
@@ -749,8 +767,16 @@ export class DrizzleCodingStore implements CodingStore {
     await tx.update(codingRepos).set({ remoteUrl }).where(eq(codingRepos.id, id));
   }
 
-  async updateRepoVerifyCommand(tx: Transaction, id: string, verifyCommand: string): Promise<void> {
-    await tx.update(codingRepos).set({ verifyCommand }).where(eq(codingRepos.id, id));
+  async updateRepoVerifySettings(
+    tx: Transaction,
+    id: string,
+    settings: RepoVerifySettings,
+  ): Promise<void> {
+    const { verifyCommand, verifyInstallCommand, authorRunsCode } = settings;
+    await tx
+      .update(codingRepos)
+      .set({ verifyCommand, verifyInstallCommand, authorRunsCode })
+      .where(eq(codingRepos.id, id));
   }
 
   async removeRepo(tx: Transaction, id: string): Promise<void> {

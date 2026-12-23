@@ -7,6 +7,7 @@
  * `src/` so it is tsc-checked; used by `test/llmock-setup.ts`.
  */
 import { type ChatCompletionRequest, type Fixture, getTextContent } from "@copilotkit/aimock";
+import { normalizeCodingTask } from "./llmock-coding-task.js";
 import { normalizeHappenedIn } from "./llmock-happened-in.js";
 
 export interface CassetteFixture {
@@ -82,10 +83,16 @@ function narrowModelMatch(fixture: Fixture): void {
 /**
  * Adjust a fixture `loadCassette` loaded: {@link narrowModelMatch}, then
  * {@link normalizeEmbeddingMatch}, which keeps the predicate the first sets.
+ * A recorded prompt takes the coding-task masks a request takes, so a cassette
+ * may hold the raw text of one.
  */
 export function prepareCassetteFixture(fixture: Fixture): void {
   narrowModelMatch(fixture);
   normalizeEmbeddingMatch(fixture);
+  const { userMessage } = fixture.match;
+  if (typeof userMessage === "string") {
+    fixture.match.userMessage = normalizeCodingTask(userMessage);
+  }
 }
 
 /**

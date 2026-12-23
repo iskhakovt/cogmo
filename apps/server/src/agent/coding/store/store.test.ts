@@ -52,6 +52,8 @@ const REPO_DEFAULTS = {
   devcontainer: null,
   allowedBackends: ["claude"] as ReadonlyArray<CodingBackend>,
   verifyCommand: "pnpm typecheck && pnpm lint && pnpm test",
+  authorRunsCode: true,
+  verifyInstallCommand: null,
   taskTokenBudget: 200_000,
   taskWallTimeSeconds: 1800,
   maxConcurrentTasks: 1,
@@ -378,7 +380,12 @@ describe("DrizzleCodingStore", () => {
       expect(reloaded?.createdAt.getTime()).toBe(inserted.createdAt.getTime());
     });
 
-    it("updateRepoVerifyCommand updates only `verify_command`, leaves other columns alone", async () => {
+    it("updateRepoVerifySettings updates the verify settings, leaves other columns alone", async () => {
+      const SETTINGS = {
+        verifyCommand: ".cogmo/verify",
+        verifyInstallCommand: ".cogmo/prepare",
+        authorRunsCode: false,
+      };
       const inserted = await tx((trx) =>
         store
           .insertRepo(trx, {
@@ -386,22 +393,18 @@ describe("DrizzleCodingStore", () => {
             localPath: "/var/lib/cogmo/skills",
             ...REPO_DEFAULTS,
             verifyCommand: "true",
+            authorRunsCode: true,
+            verifyInstallCommand: null,
           })
           .then(expectOk),
       );
 
-      await tx((trx) =>
-        store.updateRepoVerifyCommand(
-          trx,
-          inserted.id,
-          "uv run --locked --group dev .cogmo/verify",
-        ),
-      );
+      await tx((trx) => store.updateRepoVerifySettings(trx, inserted.id, SETTINGS));
 
       const reloaded = await tx((trx) => store.getRepoById(trx, inserted.id));
       expect(reloaded).toEqual({
         ...inserted,
-        verifyCommand: "uv run --locked --group dev .cogmo/verify",
+        ...SETTINGS,
       });
     });
 

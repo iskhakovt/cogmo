@@ -183,6 +183,8 @@ export function handoverWork(db: Database, tx: Transactor) {
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: "true",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 1,
         taskWallTimeSeconds: 1,
         maxConcurrentTasks: 1,

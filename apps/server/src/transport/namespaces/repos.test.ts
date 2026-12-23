@@ -107,6 +107,8 @@ describe("repos", () => {
     const args = insertCall[1] as Parameters<CodingStore["insertRepo"]>[1];
     expect(args.defaultBranch).toBe("main");
     expect(args.verifyCommand).toBe("true");
+    expect(args.authorRunsCode).toBe(true);
+    expect(args.verifyInstallCommand).toBeNull();
     expect(args.allowedBackends).toEqual(["claude"]);
     expect(args.taskTokenBudget).toBe(200_000);
     expect(args.maxConcurrentTasks).toBe(1);
@@ -133,6 +135,12 @@ describe("repos", () => {
       const e = res._unsafeUnwrapErr();
       expect(e.code).toBe("repo_invalid_input");
       if (e.code === "repo_invalid_input") expect(e.field).toBe("name");
+    });
+
+    it("refuses the skills repo's name, whose row Cogmo writes with its own verify settings", async () => {
+      const t = freshTransport();
+      const res = await t.add({ name: "skills", localPath: "/p", remoteUrl: "git@x:y.git" });
+      expect(res._unsafeUnwrapErr()).toMatchObject({ code: "repo_invalid_input", field: "name" });
     });
 
     it("rejects names with spaces or shell metacharacters", async () => {

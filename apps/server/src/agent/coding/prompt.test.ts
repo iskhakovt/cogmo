@@ -3,7 +3,7 @@ import { ENTRYPOINT_RULE } from "../../skills/ast-rules.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import { gateGuidanceSignature } from "../../test/skills-fixtures.js";
 import type { FixContext } from "./backend.js";
-import { buildFixPrompt, buildPlanPrompt } from "./prompt.js";
+import { buildExecutePrompt, buildFixPrompt, buildPlanPrompt } from "./prompt.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 
 function repo(overrides: Partial<CodingRepoRow> = {}): CodingRepoRow {
@@ -16,6 +16,8 @@ function repo(overrides: Partial<CodingRepoRow> = {}): CodingRepoRow {
     devcontainer: null,
     allowedBackends: ["claude"],
     verifyCommand: "pnpm typecheck && pnpm lint && pnpm test",
+    authorRunsCode: true,
+    verifyInstallCommand: null,
     taskTokenBudget: 200_000,
     taskWallTimeSeconds: 1800,
     maxConcurrentTasks: 1,
@@ -162,5 +164,43 @@ describe("buildFixPrompt", () => {
 
   it("refuses a task with no plan", () => {
     expect(() => buildFixPrompt(task(), repo(), fix)).toThrow(/without a worktree and a plan/);
+  });
+});
+
+describe("a repo whose author runs no code", () => {
+  const skills = repo({
+    name: SKILLS_CODING_REPO_NAME,
+    authorRunsCode: false,
+    verifyInstallCommand: "install-it",
+    verifyCommand: "verify-it",
+  });
+  const planned = task({ plan: "## Plan" });
+  const fixFor = (cause: FixContext["cause"]) =>
+    buildFixPrompt(planned, skills, { cause, tokenBudgetLeft: 1 });
+  const prompts = {
+    plan: buildPlanPrompt(planned, skills),
+    execute: buildExecutePrompt(skills),
+    refused: fixFor({ kind: "refused", findings: ["owned_paths: CLAUDE.md"] }),
+    install: fixFor({ kind: "install_failed", output: "exit 1\n\nno wheel" }),
+    suite: fixFor({ kind: "verify_failed", output: "exit 1" }),
+  };
+
+  it.each(Object.entries(prompts))("the %s prompt asks for nothing to be run", (_name, prompt) => {
+    expect(prompt).not.toMatch(
+      /verify-it|install-it|uv pip|[Rr]un the verify command|Commit on top/,
+    );
+    expect(prompt).toContain("You have no shell and no network");
+    expect(prompt).toContain("Read /workspace/CLAUDE.md first");
+    expect(prompt).toContain("Never write or edit it. Only wheels");
+  });
+
+  it("has a finding outside the skill's directory fixed by emptying the file", () => {
+    expect(prompts.refused).toContain("is fixed by leaving it empty.");
+    expect(prompts.refused).not.toContain("restoring it to `main`");
+  });
+
+  it("carries a failed install command's output", () => {
+    expect(prompts.install).toContain("# Preparing the branch failed");
+    expect(prompts.install).toContain("```\nexit 1\n\nno wheel\n```");
   });
 });

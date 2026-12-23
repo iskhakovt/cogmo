@@ -90,6 +90,8 @@ async function seedRepo(): Promise<string> {
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: "pnpm test",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 100_000,
         taskWallTimeSeconds: 600,
         maxConcurrentTasks: 1,

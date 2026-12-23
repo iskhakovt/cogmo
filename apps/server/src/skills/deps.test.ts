@@ -268,7 +268,10 @@ describe("makeSandboxLockfileCompiler", () => {
 
     // The exec command shape is part of the contract.
     expect(h.session.execStreaming).toHaveBeenCalledWith(
-      ["uv", "pip", "compile", "--generate-hashes", "--no-header", "--quiet", "-"],
+      [
+        ...["uv", "pip", "compile", "--generate-hashes", "--no-header", "--quiet"],
+        ...["--only-binary", ":all:", "-"],
+      ],
       expect.objectContaining({ attachStdin: true }),
     );
 

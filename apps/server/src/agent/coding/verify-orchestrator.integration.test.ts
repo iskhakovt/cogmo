@@ -351,6 +351,8 @@ async function seedTask(verifyCommand: string): Promise<{ taskId: string; branch
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand,
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 200_000,
         taskWallTimeSeconds: 1800,
         maxConcurrentTasks: 1,

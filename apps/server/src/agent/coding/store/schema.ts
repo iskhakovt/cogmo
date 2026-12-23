@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   integer,
   pgEnum,
@@ -72,6 +73,12 @@ export const codingRepos = pgTable("coding_repos", {
   devcontainer: jsonbZod("devcontainer", DevcontainerSpecSchema), // null = use cogmo/devbase
   allowedBackends: codingBackend("allowed_backends").array().notNull(),
   verifyCommand: text("verify_command").notNull(),
+  // False: its author sessions get no tool that runs a command
+  // (design/coding-delegation.md → A repo whose author runs no code).
+  authorRunsCode: boolean("author_runs_code").notNull(),
+  // Runs on the worktree ahead of the suite, which then has no network and no
+  // Docker socket. Null: the suite keeps both and installs for itself.
+  verifyInstallCommand: text("verify_install_command"),
   taskTokenBudget: integer("task_token_budget").notNull(),
   taskWallTimeSeconds: integer("task_wall_time_seconds").notNull(),
   maxConcurrentTasks: integer("max_concurrent_tasks").notNull(),

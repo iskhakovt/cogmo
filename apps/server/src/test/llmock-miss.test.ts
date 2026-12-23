@@ -184,6 +184,18 @@ describe("prepareCassetteFixture on a model id", () => {
   });
 });
 
+describe("prepareCassetteFixture on a coding task's prompt", () => {
+  it("masks what differs per run in a key recorded raw", () => {
+    const mock = new LLMock({ port: 0, logLevel: "silent" });
+    mock.addFixture({
+      match: { userMessage: "4 failed in 0.31s" },
+      response: { content: "fixed" },
+    });
+    mock.getFixtures().forEach(prepareCassetteFixture);
+    expect(mock.getFixtures().map((f) => f.match.userMessage)).toEqual(["4 failed in [TIME]"]);
+  });
+});
+
 const EmbeddingsBody = z.object({ data: z.array(z.object({ embedding: z.array(z.number()) })) });
 
 describe("prepareCassetteFixture on embedding fixtures", () => {

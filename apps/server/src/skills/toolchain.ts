@@ -3,6 +3,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { err, ok, type Result } from "neverthrow";
+import { INSTALL_CANNOT_PASS } from "../agent/coding/install-command.js";
 import { runGitIn } from "./git-ops.js";
 import { SKILL_FILES, SKILLS_DIR } from "./skill-files.js";
 
@@ -15,11 +16,43 @@ const TOOLCHAIN_PATHS_FILE = ".cogmo/paths";
 /** The toolchain directory whose `cogmo_ctx/` joins from `images/skills/src/`. */
 const COGMO_DIR = ".cogmo";
 
+/** The checks on a changed skill, `.cogmo/verify` under the toolchain's dev group. */
+export const SKILLS_CHECK_COMMAND = "uv run --locked --group dev .cogmo/verify";
+
 /**
- * The skills repo's `verify_command`: `.cogmo/verify` under the toolchain's
- * dev group. Cogmo owns it and writes it to the repo's row at each boot.
+ * uv's cache and Python in the directory the stage session fills and the suite
+ * session, which has no network, reads. A managed Python alone, since the two
+ * sessions share no other. Copied, not hard-linked, since the cache and the tree
+ * are separate mounts: uv warns of each failed link in the output a fix pass reads.
  */
-export const SKILLS_VERIFY_COMMAND = "uv run --locked --group dev .cogmo/verify";
+const VERIFY_UV_ENV =
+  'export UV_CACHE_DIR="$COGMO_VERIFY_CACHE/uv" UV_PYTHON_INSTALL_DIR="$COGMO_VERIFY_CACHE/python" UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy';
+
+/**
+ * The skills repo's `verify_command`: {@link SKILLS_CHECK_COMMAND} on what
+ * {@link SKILLS_INSTALL_COMMAND} fetched. Cogmo owns both and writes them to
+ * the repo's row at each boot.
+ */
+export const SKILLS_VERIFY_COMMAND = `${VERIFY_UV_ENV} UV_OFFLINE=1; ${SKILLS_CHECK_COMMAND}`;
+
+/**
+ * The skills repo's `verify_install_command` (design/coding-delegation.md → A
+ * repo whose author runs no code): runs the base commit's `.cogmo/prepare` on
+ * the worktree it starts in, from a copy of the base's toolchain outside it, so
+ * nothing the branch holds is run or read as configuration. A base with no
+ * `.cogmo/prepare` exits 78, since no change to the branch can add one.
+ */
+export const SKILLS_INSTALL_COMMAND = [
+  "set -euo pipefail",
+  `base="\${COGMO_VERIFY_BASE:-}"`,
+  `if [ -z "$base" ] || ! git cat-file -e "$base:.cogmo/prepare"; then echo "the base commit has no .cogmo/prepare" >&2; exit ${INSTALL_CANNOT_PASS}; fi`,
+  "worktree=$PWD",
+  "toolchain=$(mktemp -d)",
+  'git archive --format=tar "$base" .cogmo pyproject.toml uv.lock | tar -x -C "$toolchain"',
+  'cd "$toolchain"',
+  VERIFY_UV_ENV,
+  'exec uv run --locked --group dev --group prepare python -I .cogmo/prepare "$worktree"',
+].join("\n");
 
 type ToolchainFileMode = "100644" | "100755";
 

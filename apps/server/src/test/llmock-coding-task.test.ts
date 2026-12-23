@@ -54,6 +54,27 @@ describe("normalizeCodingTask", () => {
     expect(normalizeCodingTask(withFile)).toBe(normalizeCodingTask(without));
   });
 
+  it("keys a fix prompt the same when only the suite's durations and object ids differ", () => {
+    const output = (ms: string, id: string, address: string, s: string) =>
+      `Installed 13 packages in ${ms}\n<AsyncMock spec='Ctx' id='${id}'>\n<object at ${address}>\n4 failed, 1 passed in ${s}`;
+    const a = normalizeCodingTask(output("9ms", "131263608348960", "0x7f61a2b3c4d0", "0.31s"));
+    expect(a).toBe(normalizeCodingTask(output("1.02s", "9912", "0x55d0", "12.40s")));
+    expect(a).toBe(
+      "Installed 13 packages in [TIME]\n<AsyncMock spec='Ctx' id='[ID]'>\n<object at [ADDRESS]>\n4 failed, 1 passed in [TIME]",
+    );
+  });
+
+  it("keeps the suite's counts, so another outcome still misses", () => {
+    expect(normalizeCodingTask("4 failed in 0.31s")).not.toBe(
+      normalizeCodingTask("3 failed in 0.31s"),
+    );
+  });
+
+  it("leaves an id or an address outside a Python repr alone", () => {
+    const text = "the row where id='123', mapped at 0x7f61";
+    expect(normalizeCodingTask(text)).toBe(text);
+  });
+
   it("covers a commit list that ends the text", () => {
     expect(normalizeCodingTask("Recent commits:\n72bfa7a first")).toBe(
       "Recent commits:\n[SHA] first",

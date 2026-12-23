@@ -22,42 +22,12 @@ import sys
 import tokenize
 from pathlib import Path
 
+# The modules beside this script; importing them writes no bytecode into the repo.
+sys.dont_write_bytecode = True
+from changed import SKILLS_DIR, changed_skills, resolve_base  # noqa: E402
+from suppressions import scan  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
-BASE_VARIABLE = "COGMO_VERIFY_BASE"
-SKILLS_DIR = "skills"
-
-
-def git(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
-
-
-def resolve_base() -> str | None:
-    """The commit `COGMO_VERIFY_BASE` names, or None after saying why it names none."""
-    base = os.environ.get(BASE_VARIABLE, "")
-    if not base:
-        print(f"verify: {BASE_VARIABLE} is not set; it names the commit this branch was cut from", file=sys.stderr)
-        return None
-    resolved = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}")
-    if resolved.returncode != 0:
-        print(f"verify: {BASE_VARIABLE}={base} names no commit in this repo", file=sys.stderr)
-        return None
-    return resolved.stdout.strip()
-
-
-def listed(*args: str) -> list[str]:
-    result = git(*args)
-    if result.returncode != 0:
-        raise SystemExit(f"verify: git {args[0]} failed: {result.stderr.strip()}")
-    return [path for path in result.stdout.split("\0") if path]
-
-
-def changed_skills(base: str) -> list[str]:
-    """The skills with a path differing from `base` in the working tree, tracked or untracked and not ignored."""
-    paths = listed("diff", "--name-only", "--no-renames", "-z", base, "--", f"{SKILLS_DIR}/") + listed(
-        "ls-files", "--others", "--exclude-standard", "-z", "--", f"{SKILLS_DIR}/"
-    )
-    names = {parts[1] for parts in (path.split("/") for path in paths) if len(parts) >= 3}
-    return sorted(name for name in names if (ROOT / SKILLS_DIR / name).is_dir())
 
 
 def with_requirements(skill: Path, command: list[str]) -> list[str]:
@@ -70,10 +40,6 @@ def with_requirements(skill: Path, command: list[str]) -> list[str]:
 
 def refused_pragmas(skill: Path) -> list[str]:
     """Each pragma the suppression rule refuses in the skill's Python files, as `path:line:column: message`."""
-    # The rule register applies, beside this script; importing it writes no bytecode into the repo.
-    sys.dont_write_bytecode = True
-    from suppressions import scan
-
     refused = []
     for path in sorted((ROOT / skill).glob("*.py")):
         relative = path.relative_to(ROOT)
@@ -118,10 +84,11 @@ def check(name: str) -> list[str]:
 
 def main() -> int:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    base = resolve_base()
+    base, reason = resolve_base(ROOT)
     if base is None:
+        print(f"verify: {reason}", file=sys.stderr)
         return 2
-    skills = changed_skills(base)
+    skills = changed_skills(ROOT, base)
     if not skills:
         print("verify: no skill changed")
         return 0

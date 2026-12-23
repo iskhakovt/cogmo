@@ -90,6 +90,8 @@ async function seedRepo(name = "cogmo", maxConcurrentTasks = 1): Promise<string>
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: "pnpm test",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 200_000,
         taskWallTimeSeconds: 1800,
         maxConcurrentTasks,

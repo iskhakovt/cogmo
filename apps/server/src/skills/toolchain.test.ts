@@ -11,6 +11,7 @@ import { repoRoot } from "../test/repo-root.js";
 import {
   findSkillsImageDir,
   loadReleaseToolchain,
+  SKILLS_INSTALL_COMMAND,
   type ToolchainEntry,
   toolchainPathsAt,
 } from "./toolchain.js";
@@ -234,5 +235,90 @@ describe("loadReleaseToolchain", () => {
     expect(Buffer.from(init.content)).toEqual(
       await readFile(join(repoRoot(), "images/skills/src/cogmo_ctx/__init__.py")),
     );
+  });
+});
+
+describe("SKILLS_INSTALL_COMMAND", () => {
+  let work: string;
+  let worktree: string;
+
+  beforeEach(async () => {
+    work = await mkdtemp(join(tmpdir(), "skills-install-"));
+    worktree = join(work, "worktree");
+    await execFileP("git", ["init", "-q", "-b", "main", worktree]);
+    for (const [key, value] of [
+      ["user.email", "t@t"],
+      ["user.name", "t"],
+      ["commit.gpgsign", "false"],
+    ] as const) {
+      await git(worktree, "config", key, value);
+    }
+    // Stands in for uv: prints where it runs, with what, and the script it would run.
+    await mkdir(join(work, "bin"));
+    await writeFile(
+      join(work, "bin", "uv"),
+      '#!/bin/sh\necho "cwd=$PWD"; echo "args=$*"; echo "cache=$UV_CACHE_DIR python=$UV_PYTHON_INSTALL_DIR $UV_PYTHON_PREFERENCE"; cat .cogmo/prepare pyproject.toml\n',
+    );
+    await chmod(join(work, "bin", "uv"), 0o755);
+  });
+
+  afterEach(async () => {
+    await rm(work, { recursive: true, force: true });
+  });
+
+  async function commitAll(files: Record<string, string>): Promise<string> {
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(join(worktree, path)), { recursive: true });
+      await writeFile(join(worktree, path), content);
+    }
+    await git(worktree, "add", "-A");
+    await git(worktree, "commit", "-q", "-m", "c");
+    return git(worktree, "rev-parse", "HEAD");
+  }
+
+  const install = (base: string | undefined) =>
+    execFileP("bash", ["-c", SKILLS_INSTALL_COMMAND], {
+      cwd: worktree,
+      env: {
+        ...process.env,
+        PATH: `${join(work, "bin")}:${process.env.PATH}`,
+        TMPDIR: work,
+        COGMO_VERIFY_CACHE: "/cache",
+        ...(base !== undefined && { COGMO_VERIFY_BASE: base }),
+      },
+    });
+
+  it("runs the base commit's script on the worktree, from a directory outside it", async () => {
+    const base = await commitAll({
+      ".cogmo/prepare": "base script\n",
+      "pyproject.toml": "base project\n",
+      "uv.lock": "",
+    });
+    await commitAll({
+      ".cogmo/prepare": "planted script\n",
+      "pyproject.toml": "planted project\n",
+    });
+
+    const { stdout } = await install(base);
+
+    expect(stdout).toContain("base script\nbase project\n");
+    expect(stdout).not.toContain("planted");
+    const cwd = /^cwd=(.*)$/m.exec(stdout)?.[1] ?? "";
+    expect(cwd.startsWith(work)).toBe(true);
+    expect(cwd.startsWith(worktree)).toBe(false);
+    expect(stdout).toContain(`python -I .cogmo/prepare ${worktree}`);
+    expect(stdout).toContain("cache=/cache/uv python=/cache/python only-managed");
+  });
+
+  it.each([
+    { why: "the base commit has no script", named: true },
+    { why: "no base is named", named: false },
+  ])("exits 78 when $why", async ({ named }) => {
+    const base = await commitAll({ "README.md": "x" });
+
+    await expect(install(named ? base : undefined)).rejects.toMatchObject({
+      code: 78,
+      stderr: expect.stringContaining("the base commit has no .cogmo/prepare"),
+    });
   });
 });

@@ -102,6 +102,8 @@ async function seedRepo(): Promise<CodingRepoRow> {
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: "true",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 100_000,
         taskWallTimeSeconds: 600,
         maxConcurrentTasks: 1,

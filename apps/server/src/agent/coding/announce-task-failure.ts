@@ -34,7 +34,8 @@ export type FailureAnnouncement =
 
 /**
  * Whether a skills-repo task's failure gets a notice when it had no fix pass:
- * the pre-submit's own, which no run renders.
+ * the pre-submit's own, which no run renders, and an install command that no
+ * fix pass can help, after which the user has to delegate the task again.
  */
 const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
   cli_exit_error: false,
@@ -44,6 +45,7 @@ const ANNOUNCED: Readonly<Record<CodingTaskFailureReason, boolean>> = {
   branch_conflict: false,
   auth_failed: false,
   stage_failed: false,
+  install_failed: true,
   verify_failed: false,
   verify_timed_out: false,
   presubmit_refused: true,

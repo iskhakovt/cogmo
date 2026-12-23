@@ -57,6 +57,8 @@ async function plannedTask(
         devcontainer: null,
         allowedBackends: ["claude"],
         verifyCommand: "true",
+        authorRunsCode: true,
+        verifyInstallCommand: null,
         taskTokenBudget: 1000,
         taskWallTimeSeconds: 60,
         maxConcurrentTasks: 1,

@@ -4,10 +4,15 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import type { CodingRepoRow, CodingStore } from "../agent/coding/store/index.js";
+import * as R from "remeda";
+import type {
+  CodingRepoRow,
+  CodingStore,
+  RepoVerifySettings,
+} from "../agent/coding/store/index.js";
 import type { Transaction, Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
-import { SKILLS_VERIFY_COMMAND } from "./toolchain.js";
+import { SKILLS_INSTALL_COMMAND, SKILLS_VERIFY_COMMAND } from "./toolchain.js";
 
 const execFileP = promisify(execFile);
 const log = logger.child({ component: "skills.repo" });
@@ -185,7 +190,7 @@ export interface EnsureSkillsCodingRepoArgs {
 
 /**
  * Idempotently ensure `coding_repos.skills` reflects the bare repo's current
- * `origin`, and carries Cogmo's `verify_command`. Called at boot, after the
+ * `origin`, and carries Cogmo's verify settings. Called at boot, after the
  * toolchain commit, and at the end of {@link configureSkillsRemote}.
  *
  * The bare repo's `origin` is the source of truth — this function mirrors it
@@ -201,10 +206,10 @@ export interface EnsureSkillsCodingRepoArgs {
  *     (`CodingStore.updateRepoRemoteUrl`).
  *   - `unchanged` — row present, its `remote_url` in sync.
  *
- * `verify_command` is {@link SKILLS_VERIFY_COMMAND}, which runs the
- * toolchain's `.cogmo/verify` (design/skills.md → The skills repo
- * toolchain): inserted with the row, and written over any other value
- * whenever a row exists, `origin` or not.
+ * The verify settings are {@link SKILLS_VERIFY_SETTINGS}, which run the
+ * toolchain's `.cogmo/prepare` and `.cogmo/verify` (design/skills.md → The
+ * skills repo toolchain): inserted with the row, and written over any other
+ * values whenever a row exists, `origin` or not.
  *
  * Reads the row, then `origin`, in one transaction: the snapshot predates the
  * `origin` read, so a boot racing the wizard can't write an older URL back; a
@@ -221,7 +226,7 @@ export async function ensureSkillsCodingRepo(
 ): Promise<EnsureSkillsCodingRepoResult> {
   return deps.runInTx(async (tx) => {
     const existing = await deps.codingStore.getRepoByName(tx, SKILLS_CODING_REPO_NAME);
-    if (existing !== undefined) await writeVerifyCommand(deps.codingStore, tx, existing);
+    if (existing !== undefined) await writeVerifySettings(deps.codingStore, tx, existing);
     const remoteUrl = await readOriginUrl(args.skillsRepoPath);
     if (!remoteUrl) {
       log.warn(
@@ -243,14 +248,14 @@ export async function ensureSkillsCodingRepo(
             remoteUrl,
             devcontainer: null,
             allowedBackends: ["claude"],
-            verifyCommand: SKILLS_VERIFY_COMMAND,
+            ...SKILLS_VERIFY_SETTINGS,
             taskTokenBudget: 200_000,
             taskWallTimeSeconds: 1800,
             maxConcurrentTasks: 1,
           })
         : { kind: "recovered" as const, row: existing };
     // A row a concurrent bootstrap inserted after the read missed.
-    if (existing === undefined) await writeVerifyCommand(deps.codingStore, tx, row);
+    if (existing === undefined) await writeVerifySettings(deps.codingStore, tx, row);
     if (kind === "new") {
       log.info(
         { name: row.name, localPath: row.localPath, remoteUrl },
@@ -281,16 +286,28 @@ export async function ensureSkillsCodingRepo(
   });
 }
 
-/** Write {@link SKILLS_VERIFY_COMMAND} over the row's `verify_command` when it differs. */
-async function writeVerifyCommand(
+/** The skills repo's verify settings: nobody reads a drafted skill before its tests run. */
+const SKILLS_VERIFY_SETTINGS: RepoVerifySettings = {
+  verifyCommand: SKILLS_VERIFY_COMMAND,
+  verifyInstallCommand: SKILLS_INSTALL_COMMAND,
+  authorRunsCode: false,
+};
+
+/** Write {@link SKILLS_VERIFY_SETTINGS} over the row's when any differs. */
+async function writeVerifySettings(
   store: CodingStore,
   tx: Transaction,
   row: CodingRepoRow,
 ): Promise<void> {
-  if (row.verifyCommand === SKILLS_VERIFY_COMMAND) return;
-  await store.updateRepoVerifyCommand(tx, row.id, SKILLS_VERIFY_COMMAND);
+  const { verifyCommand, verifyInstallCommand, authorRunsCode } = row;
+  if (
+    R.isDeepEqual({ verifyCommand, verifyInstallCommand, authorRunsCode }, SKILLS_VERIFY_SETTINGS)
+  ) {
+    return;
+  }
+  await store.updateRepoVerifySettings(tx, row.id, SKILLS_VERIFY_SETTINGS);
   log.info(
     { name: row.name, previousVerifyCommand: row.verifyCommand },
-    "wrote the skills coding_repos.verify_command",
+    "wrote the skills repo's verify settings",
   );
 }

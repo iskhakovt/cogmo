@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Finish the skills a branch changes, for an author who runs no code.
+
+Run as `python -I .cogmo/prepare <worktree>` from a directory holding the
+base commit's copy of the toolchain, never from the worktree: `uv` and
+`ruff` take their configuration from that copy. `COGMO_VERIFY_BASE` names
+the base commit. It resets each changed path the author left empty to the
+base's version, or deletes it when the base has none. Then, for each changed
+skill, it writes `requirements.lock` with register's compile command, or
+removes it when the skill declares no dependency, formats `skill.py` and
+`test_skill.py`, and fetches the locked wheels into uv's cache, from which
+`.cogmo/verify` runs with no network. Nothing the author wrote is imported
+or read as configuration, a path through a symlink is refused, only
+wheels are installed, and nothing imports them, so no package's code runs. Exits 0 when every
+skill is ready, 1 when one is not, 2 when the base is missing or unknown.
+
+Part of Cogmo's toolchain, which Cogmo replaces on each release.
+"""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+TOOLCHAIN = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+# `-I` leaves the script's directory off the path.
+sys.path.insert(0, str(TOOLCHAIN / ".cogmo"))
+from changed import SKILLS_DIR, changed_paths, changed_skills, git, resolve_base  # noqa: E402
+
+LOCKFILE = "requirements.lock"
+# The frontmatter as register's `parseManifest` finds it.
+FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+
+
+class Unready(Exception):
+    """What the author must change, in a message the fix pass reads."""
+
+
+def refuse_symlink(root: Path, relative: str) -> None:
+    """Refuse a path that is, or runs through, a symlink, so nothing is read or written outside the worktree."""
+    path = root
+    for part in Path(relative).parts:
+        path = path / part
+        if path.is_symlink():
+            raise Unready(f"{path.relative_to(root)} is a symlink; the skills repo holds none")
+
+
+def reset_if_empty(root: Path, base: str, relative: str) -> None:
+    """Undo the change to `relative` when the author left it empty."""
+    path = root / relative
+    if not path.is_file() or path.stat().st_size > 0:
+        return
+    entry = git(root, "--literal-pathspecs", "ls-tree", "-z", base, "--", relative)
+    if not entry:
+        path.unlink()
+        print(f"prepare: deleted {relative}, left empty", flush=True)
+        return
+    path.write_bytes(git(root, "cat-file", "blob", entry.split(b"\t")[0].split()[2].decode()))
+    print(f"prepare: reset {relative}, left empty, to the base commit's version", flush=True)
+
+
+def dependency_pattern() -> re.Pattern[str]:
+    schema = json.loads((TOOLCHAIN / ".cogmo" / "skill.schema.json").read_text(encoding="utf-8"))
+    return re.compile(schema["properties"]["dependencies"]["items"]["pattern"])
+
+
+def dependencies(skill: Path) -> list[str]:
+    """The dependencies `SKILL.md` declares, each `name==version`: none is an option or a path `uv` would act on."""
+    try:
+        found = FRONTMATTER.match((skill / "SKILL.md").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise Unready("SKILL.md is missing") from None
+    except UnicodeDecodeError as e:
+        raise Unready(f"SKILL.md is not UTF-8: {e}") from None
+    if found is None:
+        raise Unready("SKILL.md must start with a YAML frontmatter block delimited by '---' lines")
+    try:
+        frontmatter = yaml.safe_load(found[1])
+    # A value such as an impossible date raises `ValueError`, and deep nesting `RecursionError`.
+    except (yaml.YAMLError, ValueError, RecursionError) as e:
+        raise Unready(f"SKILL.md's frontmatter is not valid YAML: {e}") from None
+    if not isinstance(frontmatter, dict):
+        raise Unready("SKILL.md's frontmatter is not a mapping")
+    declared = frontmatter.get("dependencies", [])
+    if not isinstance(declared, list):
+        raise Unready("SKILL.md's `dependencies` is not a list")
+    pattern = dependency_pattern()
+    for dependency in declared:
+        if not isinstance(dependency, str) or pattern.fullmatch(dependency) is None:
+            raise Unready(f"SKILL.md's dependency {dependency!r} is not pinned as `name==version`")
+    return declared
+
+
+def lock(skill: Path, declared: list[str]) -> None:
+    """Write the skill's lockfile as register compiles it, or remove it when nothing is declared."""
+    lockfile = skill / LOCKFILE
+    if not declared:
+        lockfile.unlink(missing_ok=True)
+        return
+    compiled = subprocess.run(
+        ["uv", "pip", "compile", "--generate-hashes", "--no-header", "--quiet", "--only-binary", ":all:", "-"],
+        cwd=TOOLCHAIN,
+        input=("\n".join(declared) + "\n").encode(),
+        capture_output=True,
+        check=False,
+    )
+    if compiled.returncode != 0:
+        raise Unready(f"the dependencies do not resolve to wheels:\n{compiled.stderr.decode(errors='replace').strip()}")
+    lockfile.write_bytes(compiled.stdout)
+
+
+def format_code(skill: Path) -> None:
+    """Lay the skill's Python out. A file ruff cannot parse is left as it is: `.cogmo/verify` reports it."""
+    files = [str(path) for name in ("skill.py", "test_skill.py") if (path := skill / name).is_file()]
+    if files:
+        config = str(TOOLCHAIN / "pyproject.toml")
+        subprocess.run(
+            ["ruff", "format", "--quiet", "--no-cache", "--config", config, *files], cwd=TOOLCHAIN, check=False
+        )
+
+
+def fetch(skill: Path) -> None:
+    """Fetch the locked wheels into uv's cache. No Python starts with them installed, as a `.pth` file would run."""
+    with tempfile.TemporaryDirectory() as target:
+        command = ["uv", "pip", "install", "--quiet", "--python", sys.executable, "--require-hashes"]
+        command += ["--only-binary", ":all:", "--target", target, "-r", str(skill / LOCKFILE)]
+        fetched = subprocess.run(command, cwd=TOOLCHAIN, capture_output=True, check=False)
+    if fetched.returncode != 0:
+        raise Unready(f"the locked wheels do not install:\n{fetched.stderr.decode(errors='replace').strip()}")
+
+
+def prepare(root: Path, name: str) -> None:
+    relative = f"{SKILLS_DIR}/{name}"
+    for file in ("SKILL.md", "skill.py", "test_skill.py", LOCKFILE):
+        refuse_symlink(root, f"{relative}/{file}")
+    skill = root / relative
+    if [path for path in skill.rglob("*") if not path.is_dir()] == [skill / LOCKFILE]:
+        # The author emptied a skill an earlier pass prepared.
+        (skill / LOCKFILE).unlink()
+        print(f"prepare: deleted {relative}/{LOCKFILE}, the skill is gone", flush=True)
+        return
+    declared = dependencies(skill)
+    lock(skill, declared)
+    format_code(skill)
+    if declared:
+        fetch(skill)
+    print(f"prepare: {name} is ready", flush=True)
+
+
+def main() -> int:
+    root = Path(sys.argv[1]).resolve()
+    base, reason = resolve_base(root)
+    if base is None:
+        print(f"prepare: {reason}", file=sys.stderr)
+        return 2
+    try:
+        refuse_symlink(root, SKILLS_DIR)
+        paths = changed_paths(root, base)
+        for path in paths:
+            refuse_symlink(root, path)
+        for path in paths:
+            reset_if_empty(root, base, path)
+    except Unready as e:
+        print(f"prepare: {e}", file=sys.stderr)
+        return 1
+    unready = False
+    for name in changed_skills(root, base):
+        try:
+            prepare(root, name)
+        except Unready as e:
+            print(f"prepare: {name}: {e}", file=sys.stderr)
+            unready = True
+    return 1 if unready else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
