@@ -20,7 +20,6 @@ const file = (response: object) =>
 describe("maskSignatureIds", () => {
   it.each([
     ["a response's signature", (s: string) => ({ content: "hi", reasoningSignature: s })],
-    ["a thinking block's signature", (s: string) => ({ thinkingBlocks: [{ signature: s }] })],
     ["redacted thinking", (s: string) => ({ redactedThinking: ["AAAA", s] })],
   ])("zeroes the id in %s and changes nothing else", (_, response) => {
     expect(maskSignatureIds(file(response(SIGNATURE)))).toBe(file(response(MASKED)));
@@ -38,7 +37,7 @@ describe("RecordingLLMock", () => {
     for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
   });
 
-  it("serves the original signature while recording and leaves it masked on disk", async () => {
+  it("serves the original signature while recording, and the saved recording replays masked", async () => {
     const upstream = new LLMock({ port: 0 });
     upstream.addFixture({
       match: { userMessage: "hello" },
@@ -51,8 +50,8 @@ describe("RecordingLLMock", () => {
 
     const recorder = new RecordingLLMock({ port: 0 }, { anthropic: upstream.url }, cassette);
     await recorder.start();
-    const ask = async () => {
-      const response = await fetch(`${recorder.url}/v1/messages`, {
+    const ask = async (mock: LLMock) => {
+      const response = await fetch(`${mock.url}/v1/messages`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": "test" },
         body: JSON.stringify({
@@ -63,7 +62,7 @@ describe("RecordingLLMock", () => {
       });
       return response.text();
     };
-    const [proxied, replayed] = [await ask(), await ask()];
+    const [proxied, replayed] = [await ask(recorder), await ask(recorder)];
     await recorder.stop();
 
     expect(proxied).toContain(SIGNATURE);
@@ -73,5 +72,11 @@ describe("RecordingLLMock", () => {
     const saved = readFileSync(join(cassette, expectDefined(files[0], "recording")), "utf8");
     expect(saved).toContain(MASKED);
     expect(saved).not.toContain(SIGNATURE);
+
+    const replayer = new LLMock({ port: 0, strict: true });
+    replayer.loadFixtureDir(cassette);
+    await replayer.start();
+    cleanups.push(() => replayer.stop());
+    expect(await ask(replayer)).toContain(MASKED);
   });
 });

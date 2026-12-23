@@ -11,8 +11,6 @@ import * as R from "remeda";
  */
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
-/** aimock's fields for one signature, in a response and in its thinking blocks. */
-const SIGNATURE_KEYS: ReadonlySet<string> = new Set(["reasoningSignature", "signature"]);
 
 function maskSignature(signature: string): string {
   // latin1 maps each byte to one character and back.
@@ -30,7 +28,7 @@ export function maskSignatureIds(fixtureJson: string): string {
     return masked;
   };
   const fixture: unknown = JSON.parse(fixtureJson, (key, value: unknown) => {
-    if (SIGNATURE_KEYS.has(key) && typeof value === "string") return mask(value);
+    if (key === "reasoningSignature" && typeof value === "string") return mask(value);
     if (key === "redactedThinking" && Array.isArray(value)) {
       return value.map((data: unknown) => (typeof data === "string" ? mask(data) : data));
     }
