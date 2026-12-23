@@ -56,8 +56,8 @@ jobs:
           set -euo pipefail
           version=$(pipx run dunamai==1.26.5 from any --style semver)
           echo "Resolved version: $version"
-          if [[ -z "$(git tag --points-at HEAD --list "v$version")" ]]; then
-            echo "::error::No release tag v$version on this commit. Run Publish on a release tag: gh workflow run publish.yml --ref vX.Y.Z"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || -z "$(git tag --points-at HEAD --list "v$version")" ]]; then
+            echo "::error::$version is not a release tagged on this commit. Run Publish on a release tag: gh workflow run publish.yml --ref vX.Y.Z"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

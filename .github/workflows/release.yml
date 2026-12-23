@@ -83,7 +83,7 @@ jobs:
         # semantic-release does nothing, and publishing would build its images again.
         run: |
           set -euo pipefail
-          release_tag() { git tag --points-at HEAD | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true; }
+          release_tag() { git tag --points-at HEAD | { grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true; }; }
           released=$(release_tag)
           if [[ -n "$released" ]]; then
             echo "::warning::This commit is already released as $released. If its images are missing, run: gh workflow run publish.yml --ref $released"
