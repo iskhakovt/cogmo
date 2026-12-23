@@ -302,7 +302,7 @@ All behavioral instructions — global, profile-scoped, and channel-scoped — l
 | null | set | all profiles, one channel |
 | set | set | one profile on one channel |
 
-Query at prompt assembly: `(profile_id = $p OR IS NULL) AND active = true`. Every channel's rules render, each labelled with its channel, and the turn context names the channel types of the conversation's active sessions ([prompt-caching.md](../prompt-caching.md#system-prompt-snapshot-confirmed) → System Prompt Snapshot).
+Query at prompt assembly: `(profile_id = $p OR IS NULL) AND active = true`. Every channel's rules render, each labelled with its channel, and the turn context names the channel types the reply can reach ([prompt-caching.md](../prompt-caching.md#system-prompt-snapshot-confirmed) → System Prompt Snapshot).
 
 Default channel rules are seeded when a channel is configured (setup wizard, same pattern as profile seeding), with `source = 'seed'`. They render last in `# Rules`, under Channel defaults, so a user's instruction or learned rule outranks them ([evolution.md](../evolution.md) → Explicit Instructions → Precedence); the Observer and consolidation leave them alone.
 
