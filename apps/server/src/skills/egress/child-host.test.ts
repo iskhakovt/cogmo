@@ -174,6 +174,12 @@ async function runs(pid: number | undefined): Promise<boolean> {
   }
 }
 
+/** Whether a SIGSTOP holds `pid`. */
+async function isStopped(pid: number | undefined): Promise<boolean> {
+  const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+  return stat.slice(stat.lastIndexOf(")")).startsWith(") T");
+}
+
 const runInTx: Transactor = (cb) => cb({ __mockTx: true } as never);
 
 /** A proxy lock one listener holds at a time. */
@@ -641,6 +647,8 @@ describe("a process that does not behave", { timeout: 60_000 }, () => {
       { admit },
     );
     await expect.poll(() => admit.mock.calls.length).toBe(50);
+    // Its calls can all be here before it stops, and a SIGCONT sent by then is lost.
+    await expect.poll(() => isStopped(child.pid), { timeout: 5_000 }).toBe(true);
     const closed = proxy.close();
     child.kill("SIGCONT");
     await closed;
