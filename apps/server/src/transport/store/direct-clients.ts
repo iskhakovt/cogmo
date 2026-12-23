@@ -131,29 +131,24 @@ export class DrizzleDirectClientStore implements DirectClientStore {
   }
 
   async closeDirectClientSessions(tx: Transaction, clientId: string): Promise<void> {
+    const active = and(
+      inArray(
+        channelSessions.channelId,
+        tx.select({ id: channels.id }).from(channels).where(eq(channels.type, "direct")),
+      ),
+      // The client id is a UUID, so the prefix holds no LIKE wildcard.
+      like(channelSessions.platformAddress, `${clientId}/%`),
+      eq(channelSessions.status, "active"),
+    );
     // Locked in the order a rotation takes them (`findReachableChannelsForUserProfile`), so the
-    // two can't deadlock.
-    const sessions = await tx
+    // two can't deadlock. The UPDATE matches the same rows: one snapshot serves both.
+    await tx
       .select({ id: channelSessions.id })
       .from(channelSessions)
-      .where(
-        and(
-          inArray(
-            channelSessions.channelId,
-            tx.select({ id: channels.id }).from(channels).where(eq(channels.type, "direct")),
-          ),
-          // The client id is a UUID, so the prefix holds no LIKE wildcard.
-          like(channelSessions.platformAddress, `${clientId}/%`),
-          eq(channelSessions.status, "active"),
-        ),
-      )
+      .where(active)
       .orderBy(asc(channelSessions.channelId), asc(channelSessions.platformAddress))
       .for("update");
-    const ids = sessions.map(({ id }) => id);
-    await tx
-      .update(channelSessions)
-      .set({ status: "closed" })
-      .where(and(inArray(channelSessions.id, ids), eq(channelSessions.status, "active")));
+    await tx.update(channelSessions).set({ status: "closed" }).where(active);
   }
 
   async listDirectClients(tx: Transaction): Promise<ReadonlyArray<DirectClientRow>> {
