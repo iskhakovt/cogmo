@@ -1,5 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { runGit } from "../../secrets/git-askpass.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { SkillRunner } from "../../skills/runner.js";
 import { expectDefined } from "../../test/assertions.js";
@@ -29,7 +30,9 @@ vi.mock("../../secrets/git-askpass.js", () => ({
   withGitAskpass: vi.fn(async (_pat: string, work: (env: unknown) => Promise<unknown>) => work({})),
 }));
 
-it("heartbeats an auto-register, and stops its register when the activity is cancelled", async () => {
+/** The activity over a skills-repo task, with a register that ends only when its signal aborts. */
+function harness() {
+  attempt.controller = new AbortController();
   const store = mock<CodingStore>();
   store.getTask.mockResolvedValue(
     codingTaskRow({
@@ -59,12 +62,54 @@ it("heartbeats an auto-register, and stops its register when the activity is can
     }),
     announce: mock<AnnounceTaskFailureDeps>(),
   });
+  return { autoRegisterSkill, skillRunner };
+}
 
-  const registering = autoRegisterSkill({ taskId: "task-1" });
-  await vi.waitFor(() => expect(skillRunner.register).toHaveBeenCalledTimes(1));
-  expect(attempt.heartbeat).toHaveBeenCalled();
+describe("autoRegisterSkill", () => {
+  it("heartbeats, and stops the register when the activity is cancelled", async () => {
+    const { autoRegisterSkill, skillRunner } = harness();
 
-  const cancelled = new Error("cancelled");
-  attempt.controller.abort(cancelled);
-  await expect(registering).rejects.toBe(cancelled);
+    const registering = autoRegisterSkill({ taskId: "task-1" });
+    await vi.waitFor(() => expect(skillRunner.register).toHaveBeenCalledTimes(1));
+    expect(attempt.heartbeat).toHaveBeenCalled();
+
+    const cancelled = new Error("cancelled");
+    attempt.controller.abort(cancelled);
+    await expect(registering).rejects.toBe(cancelled);
+  });
+
+  it("stops the register at its own deadline too", async () => {
+    const { autoRegisterSkill, skillRunner } = harness();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      const registering = autoRegisterSkill({ taskId: "task-1" });
+      await vi.waitFor(() => expect(skillRunner.register).toHaveBeenCalledTimes(1));
+
+      const passed = new DOMException("the deadline passed", "TimeoutError");
+      deadline.abort(passed);
+      await expect(registering).rejects.toBe(passed);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("stops the fetch when the activity is cancelled, and registers nothing", async () => {
+    const { autoRegisterSkill, skillRunner } = harness();
+    vi.mocked(runGit).mockImplementationOnce(
+      (_args, _env, opts) =>
+        new Promise((_resolve, reject) => {
+          const stop = expectDefined(opts?.signal, "the fetch's signal");
+          stop.addEventListener("abort", () => reject(stop.reason));
+        }),
+    );
+
+    const registering = autoRegisterSkill({ taskId: "task-1" });
+    await vi.waitFor(() => expect(runGit).toHaveBeenCalledTimes(1));
+    const cancelled = new Error("cancelled");
+    attempt.controller.abort(cancelled);
+
+    await expect(registering).rejects.toBe(cancelled);
+    expect(skillRunner.register).not.toHaveBeenCalled();
+  });
 });

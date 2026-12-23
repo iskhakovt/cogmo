@@ -1,2 +1,2 @@
-- **A skill's auto-register heartbeats.** A worker that dies during one shows within a minute, where it took the activity's 10-minute limit, and a cancel or a shutdown stops the register before its deploy transaction.
+- **A skill's auto-register heartbeats.** A worker that dies during one shows within a minute, and a cancel or a shutdown stops the fetch, or the register before its deploy transaction.
 - **A container-tier skill refused for want of a sandbox says where it runs:** `cogmo serve` with `SANDBOX_RUNTIME` set. `cogmo skills run` has no sandbox for a run, whatever that setting says.

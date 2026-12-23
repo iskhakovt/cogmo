@@ -128,7 +128,7 @@ async function postRejection(
   }
 }
 
-/** `signal`, its activity's cancellation, stops the register as its deadline does. */
+/** `signal`, its activity's cancellation, stops the fetch, and the register as its deadline does. */
 export async function autoRegisterSkill(
   deps: AutoRegisterSkillDeps,
   args: { taskId: string },
@@ -183,7 +183,11 @@ export async function autoRegisterSkill(
   }
   // The remote by URL, not by whatever name the bare repo gives it.
   await withGitAskpass(identity.pat, async (env) => {
-    await runGit(["-C", deps.skillsRepoPath, "fetch", repo.remoteUrl, `+${branch}:${branch}`], env);
+    await runGit(
+      ["-C", deps.skillsRepoPath, "fetch", repo.remoteUrl, `+${branch}:${branch}`],
+      env,
+      signal && { signal },
+    );
   });
 
   const deadline = AbortSignal.timeout(REGISTER_TIMEOUT_MS);

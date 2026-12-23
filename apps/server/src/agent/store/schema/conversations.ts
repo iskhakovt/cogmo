@@ -42,7 +42,7 @@ export const conversations = pgTable(
     isPrivate: boolean("is_private").notNull(),
     /**
      * Conversation-level circuit-breaker state. Set by Fail
-     * (`agent/turn/fail-turn.ts`) in the transaction that fails a turn;
+     * (`agent/turn/fail-turn.ts`) when a chat turn's failure arms it;
      * cleared on the first successful turn past the cooldown threshold,
      * by `/repair`, or by `/model` / `/profile` switches.
      * `handle-message`'s entry guard reads this column and returns a
