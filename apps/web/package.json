@@ -14,7 +14,7 @@
     "@assistant-ui/react": "0.15.40",
     "@fontsource-variable/ibm-plex-sans": "^5.3.1",
     "@fontsource/ibm-plex-mono": "^5.3.2",
-    "@orpc/client": "1.17.3",
+    "@orpc/client": "1.17.4",
     "@tanstack/react-router": "^1.171.0",
     "cmdk": "^1.1.1",
     "eventsource-client": "^1.2.0",
@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@cogmo/contracts": "workspace:*",
-    "@orpc/contract": "1.17.3",
+    "@orpc/contract": "1.17.4",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -33,7 +33,7 @@
     "playwright": "^1.66.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "8.4.3",
+    "vite": "8.4.4",
     "vitest": "^5.1.2",
     "vitest-browser-react": "^2.3.0"
   }
