@@ -145,6 +145,7 @@ stateDiagram-v2
 | A close during an accept at its session | The accept retries | The session's share lock raises `40001`; the retry opens a new session. |
 | Rotate or revoke during a poll | `401` if it commits before the poll's cutoff read | Residual: one committing after the cutoff does not stop that one response. |
 | Deliveries for one client at once | Every entry, in commit order | The process queues them, one at a time per client; across processes the cursor row serializes them, and a third consecutive `40001` fails the write: a `reply` or `voice` activity retries; a `notice` is logged and dropped. |
+| A revoke overlaps a rotation of the client's active sessions | Every session closed | Both lock the sessions in `(channel_id, platform_address)` order, so neither deadlocks; the second to commit raises `40001` and retries. |
 | A revoke commits after a delivery read the client `active` | One entry for a revoked client | No token reads it; the sweep deletes it at retention. |
 | A revoke commits after a delivery read its session, before it read the client | No entry; the delivery recorded `delivered` | Residual: the adapter drops a refused append with a warning. |
 | `add` or `rotate` commits, the process dies before printing | A token nobody holds | `revoke` and `add` again; `rotate` again. |
