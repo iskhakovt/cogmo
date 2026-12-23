@@ -30,6 +30,7 @@ import { BOOT_PROBE_DEADLINE_MS, systemBootClock } from "./checks.js";
 import {
   bootstrapCliSandbox,
   bootstrapSandbox,
+  checkSandboxDaemons,
   scheduleReconcileCrashedInstances,
 } from "./sandbox.js";
 import { NO_SANDBOX, type ServeCoreDeps } from "./stages.js";
@@ -314,8 +315,7 @@ describe("bootstrapSandbox", () => {
       proxyDaemonMode = modes.proxy;
       overrideEnv(localDockerEnv());
 
-      await expect(bootstrapSandbox(serveCore(await serveProcess()))).rejects.toThrow(error);
-      expect(await instances()).toEqual([]);
+      await expect(checkSandboxDaemons()).rejects.toThrow(error);
     },
   );
 
@@ -350,10 +350,9 @@ describe("bootstrapSandbox", () => {
       else proxyDaemonMode = mode;
       overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: allowRootful });
 
-      await expect(bootstrapSandbox(serveCore(await serveProcess()))).rejects.toThrow(
+      await expect(checkSandboxDaemons()).rejects.toThrow(
         new RegExp(`Could not read whether a Docker daemon runs rootless: (.*; )?${role}: `),
       );
-      expect(await instances()).toEqual([]);
     },
   );
 
@@ -383,7 +382,7 @@ describe("bootstrapSandbox", () => {
       overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
       const seen = silent().requests().length;
 
-      const boot = bootstrapSandbox(serveCore(await serveProcess()), {
+      const boot = checkSandboxDaemons({
         bootClockOverride: { ...systemBootClock, timeout },
       });
       await vi.waitFor(() =>
@@ -402,7 +401,6 @@ describe("bootstrapSandbox", () => {
         new RegExp(`${role}: GET /info gave no answer within ${BOOT_PROBE_DEADLINE_MS / 1000}s`),
       );
       expect(timeout.mock.calls).toEqual([[BOOT_PROBE_DEADLINE_MS], [BOOT_PROBE_DEADLINE_MS]]);
-      expect(await instances()).toEqual([]);
     },
   );
 
@@ -427,7 +425,7 @@ describe("bootstrapSandbox", () => {
         const deadline = new AbortController();
         overrideEnv(localDockerEnv());
 
-        const boot = bootstrapSandbox(serveCore(await serveProcess()), {
+        const boot = checkSandboxDaemons({
           bootClockOverride: { ...systemBootClock, timeout: () => deadline.signal },
         });
         await vi.waitFor(() => expect(info).toHaveBeenCalledTimes(1));
@@ -436,7 +434,6 @@ describe("bootstrapSandbox", () => {
         await expect(boot).rejects.toThrow(
           /the daemon task containers run on \(DOCKER_HOST\): GET \/info gave no answer/,
         );
-        expect(await instances()).toEqual([]);
         // The abandoned read settling later is no unhandled rejection: Vitest would fail the run.
         settle(reject);
         await new Promise((resolve) => setImmediate(resolve));
@@ -454,10 +451,9 @@ describe("bootstrapSandbox", () => {
       overrideEnv(localDockerEnv());
       const seen = requestCounts();
 
-      await expect(bootstrapSandbox(serveCore(await serveProcess()))).rejects.toThrow(
+      await expect(checkSandboxDaemons()).rejects.toThrow(
         /\(SANDBOX_HOST_DOCKER_SOCKET=.*SANDBOX_ALLOW_ROOTFUL_DAEMON=true/s,
       );
-      expect(await instances()).toEqual([]);
       expect(tcpDaemon.paths()).toContain("/info");
       expect(
         proxyDaemon
@@ -489,18 +485,25 @@ describe("bootstrapSandbox", () => {
     }
   });
 
-  it("boots on rootless daemons without the rootful warning", async () => {
+  it("inserts its instance row under the process's own", async () => {
+    overrideEnv(localDockerEnv());
+    const serveInstanceId = await serveProcess();
+
+    const deps = await bootstrapSandbox(serveCore(serveInstanceId));
+
+    expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
+    const row = expectDefined((await instances())[0], "instance row");
+    expect(deps.sandboxInstanceId).toBe(row.id);
+    expect(row.serveInstanceId).toBe(serveInstanceId);
+    expect(await processes()).toEqual([serveInstanceId]);
+  });
+
+  it("passes rootless daemons without the rootful warning", async () => {
     overrideEnv(localDockerEnv());
     const warn = vi.spyOn(logger, "warn");
     try {
-      const serveInstanceId = await serveProcess();
-      const deps = await bootstrapSandbox(serveCore(serveInstanceId));
+      await checkSandboxDaemons();
 
-      expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
-      const row = expectDefined((await instances())[0], "instance row");
-      expect(deps.sandboxInstanceId).toBe(row.id);
-      expect(row.serveInstanceId).toBe(serveInstanceId);
-      expect(await processes()).toEqual([serveInstanceId]);
       expect(warn.mock.calls.flat()).not.toContainEqual(
         expect.stringContaining("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
       );
@@ -526,16 +529,15 @@ describe("bootstrapSandbox", () => {
       named: ["(DOCKER_HOST)", "(SANDBOX_HOST_DOCKER_SOCKET="],
     },
   ] as const)(
-    "boots with $rootful rootful under SANDBOX_ALLOW_ROOTFUL_DAEMON, warning once and naming it",
+    "passes $rootful rootful under SANDBOX_ALLOW_ROOTFUL_DAEMON, warning once and naming it",
     async ({ modes, named }) => {
       taskDaemonMode = modes.task;
       proxyDaemonMode = modes.proxy;
       overrideEnv({ ...localDockerEnv(), SANDBOX_ALLOW_ROOTFUL_DAEMON: true });
       const warn = vi.spyOn(logger, "warn");
       try {
-        const deps = await bootstrapSandbox(serveCore(await serveProcess()));
+        await checkSandboxDaemons();
 
-        expect(deps.sandbox).toBeInstanceOf(LocalDockerSandboxClient);
         const warnings = warn.mock.calls.filter((call) =>
           call.some(
             (arg) => typeof arg === "string" && arg.includes("SANDBOX_ALLOW_ROOTFUL_DAEMON"),
@@ -559,6 +561,7 @@ describe("bootstrapSandbox", () => {
     overrideEnv({ ...localDockerEnv(), SANDBOX_RUNTIME: undefined });
     const seen = requestCounts();
 
+    await checkSandboxDaemons();
     expect(await bootstrapSandbox(serveCore(await serveProcess()))).toEqual(NO_SANDBOX);
     expect(requestCounts()).toEqual(seen);
   });
@@ -566,11 +569,12 @@ describe("bootstrapSandbox", () => {
   it("reconciles an override client against the instance id it was created with", async () => {
     const client = mock<SandboxClient>();
     client.reconcileCrashedInstances.mockResolvedValue({ orphansReaped: 0 });
+    overrideEnv(localDockerEnv());
     const seen = requestCounts();
+    const opts = { sandboxClientOverride: { client, instanceId: "instance-1" } };
 
-    const deps = await bootstrapSandbox(serveCore(await serveProcess()), {
-      sandboxClientOverride: { client, instanceId: "instance-1" },
-    });
+    await checkSandboxDaemons(opts);
+    const deps = await bootstrapSandbox(serveCore(await serveProcess()), opts);
 
     expect(deps.sandbox).toBe(client);
     expect(deps.sandboxInstanceId).toBe("instance-1");

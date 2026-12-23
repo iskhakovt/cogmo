@@ -104,7 +104,6 @@ function proxyDaemon(socketPath: string): SandboxDaemon {
  * instead (design/sandbox.md → Runtime). Each read ends at the boot probe
  * deadline, even over a transport that ignores its signal (`abortable`). A
  * daemon whose mode can't be read is refused whatever `allowRootful` says.
- * Runs before the backend inserts its instance row.
  */
 async function checkRootlessDaemons(
   daemons: ReadonlyArray<SandboxDaemon>,
@@ -150,6 +149,25 @@ async function checkRootlessDaemons(
 }
 
 /**
+ * Check the Docker daemons stage 2 will run on, ahead of stage 1: a refusal
+ * then comes before the migrations, and the previous release can start again
+ * on the same database. Checks nothing when stage 2 selects no backend or a
+ * test brings its own client.
+ */
+export async function checkSandboxDaemons(opts: BootstrapOptions = {}): Promise<void> {
+  if (opts.sandboxClientOverride) return;
+  const choice = selectSandboxBackend(env);
+  if (choice.backend === "none") return;
+  // The proxy forwards children to its own socket, which may reach another
+  // daemon than `DOCKER_HOST` does.
+  await checkRootlessDaemons(
+    [taskDaemon(new Docker()), proxyDaemon(env.SANDBOX_HOST_DOCKER_SOCKET)],
+    choice.allowRootfulDaemon,
+    opts.bootClockOverride ?? systemBootClock,
+  );
+}
+
+/**
  * Fire-and-forget orphan reaping. The per-minute sandbox reaper and per-task
  * TTL deletes cover ongoing orphans; the boot-
  * time pass only matters for containers labelled with a *prior* instance id
@@ -183,6 +201,8 @@ export function scheduleReconcileCrashedInstances(client: SandboxClient, instanc
  * containers and closes its instance row, after which the orphan pass kills
  * every container it creates (no liveness check on other instance rows).
  *
+ * {@link checkSandboxDaemons} has passed by now: `bootstrap` runs it first.
+ *
  * Returns `NO_SANDBOX` (all-null) when `SANDBOX_RUNTIME` is unset.
  */
 export async function bootstrapSandbox(
@@ -213,18 +233,12 @@ export async function bootstrapSandbox(
       );
       return NO_SANDBOX;
     })
-    .with({ backend: "local-docker" }, (choice) =>
-      bootstrapLocalDocker(core, choice, opts.bootClockOverride ?? systemBootClock),
-    )
+    .with({ backend: "local-docker" }, () => bootstrapLocalDocker(core))
     .exhaustive();
 }
 
 /** Stage 2 on Local-Docker: the instance row, the socket proxy, and the crash reconcile. */
-async function bootstrapLocalDocker(
-  core: ServeCoreDeps,
-  { allowRootfulDaemon }: LocalDockerChoice,
-  clock: BootClock,
-): Promise<SandboxDeps> {
+async function bootstrapLocalDocker(core: ServeCoreDeps): Promise<SandboxDeps> {
   // Fail-fast: both dirs receive per-task writes (proxy sockets,
   // askpass material) and a permission problem on either surfaces as
   // a generic EACCES on the first task otherwise.
@@ -233,13 +247,6 @@ async function bootstrapLocalDocker(
     checkDirWritable(env.SANDBOX_ASKPASS_DIR, "SANDBOX_ASKPASS_DIR"),
   ]);
   const docker = new Docker();
-  // The proxy forwards children to its own socket, which may reach another
-  // daemon than `DOCKER_HOST` does.
-  await checkRootlessDaemons(
-    [taskDaemon(docker), proxyDaemon(env.SANDBOX_HOST_DOCKER_SOCKET)],
-    allowRootfulDaemon,
-    clock,
-  );
   await warnUnlabelledVenvsVolume(docker, env.COGMO_SKILLS_DEPS_VOLUME);
   const volumeNameLock = new InMemoryVolumeNameLock();
   const instance = await core.runInTx((trx) =>

@@ -4,7 +4,7 @@ import { runBootChecks } from "./boot/checks.js";
 import { bootstrapCore } from "./boot/core.js";
 import type { SkillEgress } from "./boot/egress.js";
 import { bootstrapRuntime } from "./boot/runtime.js";
-import { bootstrapSandbox } from "./boot/sandbox.js";
+import { bootstrapSandbox, checkSandboxDaemons } from "./boot/sandbox.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { CoreDeps, RuntimeDeps, SandboxDeps, SkillRunnerHandle } from "./boot/stages.js";
 import {
@@ -32,10 +32,22 @@ vi.mock("./boot/temporal.js", () => ({
   refuseOtherNamespace: vi.fn(),
   temporalTarget: vi.fn(),
 }));
-vi.mock("./boot/sandbox.js", () => ({ bootstrapSandbox: vi.fn() }));
+vi.mock("./boot/sandbox.js", () => ({
+  bootstrapSandbox: vi.fn(),
+  checkSandboxDaemons: vi.fn(),
+}));
 vi.mock("./boot/skills.js", () => ({ bootstrapSkillRunner: vi.fn() }));
 
 describe("bootstrap", () => {
+  it("refuses a sandbox daemon before stage 1 migrates the database", async () => {
+    const refusal = new Error("daemon running as root");
+    vi.mocked(checkSandboxDaemons).mockRejectedValueOnce(refusal);
+
+    await expect(bootstrap()).rejects.toBe(refusal);
+
+    expect(bootstrapCore).not.toHaveBeenCalled();
+  });
+
   it("connects Temporal in the boot checks and hands the runtime the orchestration", async () => {
     const connection = mock<CheckedTemporal>();
     const orchestration = mock<Orchestration>();

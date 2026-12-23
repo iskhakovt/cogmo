@@ -1,6 +1,7 @@
 /**
  * Bootstrap entry. `cogmo serve` and the integration harness call `bootstrap`,
- * which runs the four stages in `src/boot/`: `bootstrapCore` →
+ * which checks the sandbox's Docker daemons (`checkSandboxDaemons`), then runs
+ * the four stages in `src/boot/`: `bootstrapCore` →
  * `bootstrapSandbox` → `bootstrapSkillRunner` → `bootstrapRuntime`. One-shot
  * CLIs (`cogmo skills`, `cogmo migrate-memories`, `cogmo backfill`) call only
  * the stages they need. See `src/main.ts` for the dispatch.
@@ -10,7 +11,7 @@ import { checkS3Bucket, independentProbeContext, runBootChecks } from "./boot/ch
 import { bootstrapCore } from "./boot/core.js";
 import { verifyHindsight } from "./boot/memory.js";
 import { bootstrapRuntime, temporalFunctions } from "./boot/runtime.js";
-import { bootstrapSandbox } from "./boot/sandbox.js";
+import { bootstrapSandbox, checkSandboxDaemons } from "./boot/sandbox.js";
 import { SERVE_SHUTDOWN_BOUNDS, stopEgressListener } from "./boot/shutdown.js";
 import { bootstrapSkillRunner } from "./boot/skills.js";
 import type { BootstrapOptions, CoreDeps, ServeCoreDeps } from "./boot/stages.js";
@@ -84,6 +85,8 @@ async function bootstrapServeCore(opts: BootstrapOptions): Promise<ServeCoreDeps
 
 /** Aggregate bootstrap — wires every stage together. */
 export async function bootstrap(opts: BootstrapOptions = {}) {
+  // Before stage 1 migrates the database, which the previous release can't undo.
+  await checkSandboxDaemons(opts);
   const core = await bootstrapServeCore(opts);
   const held = { temporal: await verifyDependencies(core) };
   return closingOnFailure(held, () => bootstrapStages(core, held.temporal, opts));
