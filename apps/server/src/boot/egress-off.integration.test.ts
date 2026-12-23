@@ -105,7 +105,7 @@ describe("a boot without COGMO_SKILLS_EGRESS_DIR", () => {
         .select({ target: skillContextCalls.target, ok: skillContextCalls.ok })
         .from(skillContextCalls)
         .where(eq(skillContextCalls.runId, ran.runId)),
-    ).toEqual([{ target: "https://api.example.com/v1", ok: true }]);
+    ).toEqual([{ target: "https://api.example.com", ok: true }]);
     expect(await db.select().from(skillEgress)).toEqual([]);
     expect(await db.select({ name: skills.name }).from(skills)).toEqual([{ name: "egress_off" }]);
   });

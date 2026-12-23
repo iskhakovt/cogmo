@@ -12,9 +12,7 @@
 set -euo pipefail
 
 prefix="$1"
-# An untagged commit's version has `+` before its build metadata, which a tag
-# can't hold.
-version="${2//+/-}"
+version="$2"
 digests="$3"
 images=(cogmo-devbase cogmo-skills cogmo)
 

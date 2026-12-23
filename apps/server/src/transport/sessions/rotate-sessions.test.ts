@@ -34,7 +34,7 @@ describe("rotateSessions", () => {
     );
   });
 
-  it("logs the session each swap closed", async () => {
+  it("logs the session each swap closed, without its address", async () => {
     const transportStore = mockTransportStore({
       swapSession: vi.fn().mockResolvedValue({
         session: {
@@ -58,7 +58,6 @@ describe("rotateSessions", () => {
       expect(info).toHaveBeenCalledWith(
         {
           channelId: "ch-tg",
-          platformAddress: "chat-42",
           sessionId: "session-new",
           closedSessionIds: ["session-old"],
         },

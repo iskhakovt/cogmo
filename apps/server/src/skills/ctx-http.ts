@@ -6,7 +6,7 @@ import { isBlockedAddress, type ResolveHost } from "../util/blocked-address.js";
 import { describeError } from "../util/describe-error.js";
 import { type CappedBody, readCapped } from "../util/read-capped.js";
 import type { CtxErrorKind, CtxResultOf } from "./ctx-contract.js";
-import { describeNotAllowed, destinationAllowed, hostListed, portOf } from "./http-destination.js";
+import { describeNotAllowed, destinationAllowed, portOf } from "./http-destination.js";
 
 /**
  * How `ctx.http` reaches the network: straight from the host, or as the
@@ -33,7 +33,7 @@ export interface CtxHttpRefusal {
 export interface CtxHttpAnswer {
   /** A 4xx/5xx is a response; only a failure to obtain one refuses. */
   result: Result<CtxResultOf<"http.request">, CtxHttpRefusal>;
-  /** The destination as an audit row names it: never its query, which routinely carries a key. */
+  /** The destination's origin, as an audit row names it: a path or a query can carry a credential. */
   target: string;
   /** Whether the egress proxy recorded the call, which then needs no row from the handler. */
   recorded: boolean;
@@ -49,14 +49,6 @@ export interface CtxHttp {
  * streaming, so an oversized body is abandoned mid-flight.
  */
 export const MAX_HTTP_RESPONSE_BYTES = 5 * 1024 * 1024;
-
-/**
- * A call's destination as messages and audit rows name it: a query routinely
- * carries an API key, so origin and path only.
- */
-function httpTarget(url: URL): string {
-  return `${url.origin}${url.pathname}`;
-}
 
 /**
  * Refused rather than truncated past the cap: a cut JSON or CSV body would
@@ -88,7 +80,7 @@ export function directCtxHttp(opts: DirectCtxHttpOptions): CtxHttp {
   return {
     send: async (request) => ({
       result: await sendDirect({ allow: opts.allow, resolveHost, fetch: fetchImpl }, request),
-      target: httpTarget(request.url),
+      target: request.url.origin,
       recorded: false,
     }),
   };
@@ -129,7 +121,15 @@ async function sendDirect(
   request: CtxHttpRequest,
 ): Promise<CtxHttpAnswer["result"]> {
   const { method, url, headers, body, timeoutMs } = request;
-  const target = httpTarget(url);
+  // Every message names the origin alone: a run records the error it ends with.
+  const target = url.origin;
+  // `fetch` refuses these with an error that quotes the whole url.
+  if (url.username !== "" || url.password !== "") {
+    return err({
+      kind: "invalid_args",
+      message: `http.request refused ${target}: the url holds credentials; send them in a header`,
+    });
+  }
   // Ahead of resolution: a host the manifest never declared should not even
   // produce a DNS query, and this is the check that bounds where a secret
   // the skill is holding can travel. The address guard below answers a
@@ -141,7 +141,7 @@ async function sendDirect(
       message:
         deps.allow.length === 0
           ? `http.request refused ${target}: this skill declares no 'network:' block, so it has no network access`
-          : `http.request refused ${hostListed(url.hostname, deps.allow) ? url.origin : target}: ${describeNotAllowed(destination, deps.allow)}`,
+          : `http.request refused ${target}: ${describeNotAllowed(destination, deps.allow)}`,
       auditAs: "not_in_allowlist",
     });
   }
