@@ -6,13 +6,14 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { admitScheduledFire } from "../agent/scheduling/admit-scheduled-fire.js";
 import { DrizzleAgentStore } from "../agent/store/index.js";
 import type { Database, Transactor } from "../db/index.js";
 import { DrizzleOwedEventStore } from "../temporal/store/index.js";
-import { seedConversation } from "../test/agent-store-fixtures.js";
-import { expectDefined, expectOk } from "../test/assertions.js";
+import { seedConversation, TEST_MODEL } from "../test/agent-store-fixtures.js";
+import { assertKind, expectDefined, expectOk } from "../test/assertions.js";
 import { mockTransportDeep } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
 import { WebUiAdapter } from "../transport/adapters/web/index.js";
@@ -20,7 +21,6 @@ import { WebStreamRegistry } from "../transport/adapters/web/stream-registry.js"
 import type { AttachmentStore } from "../transport/attachment-store.js";
 import { createDeliveryRouter } from "../transport/delivery-router.js";
 import { createSessions } from "../transport/namespaces/sessions.js";
-import { rotateSessions } from "../transport/sessions/rotate-sessions.js";
 import { DrizzleTransportStore } from "../transport/store/index.js";
 import { type ChatRouteDeps, handleChat, SessionCloses } from "./chat.js";
 
@@ -48,6 +48,11 @@ async function openWebUi() {
   await tx((trx) => transportStore.createWildcardIdentity(trx, { userId, channelId }));
   const registry = new WebStreamRegistry();
   const sessionCloses = new SessionCloses();
+  const shutdown = new AbortController();
+  onTestFinished(async () => {
+    shutdown.abort();
+    await sessionCloses.settled();
+  });
   const deps: ChatRouteDeps = {
     transport: mockTransportDeep(
       createSessions({
@@ -65,7 +70,7 @@ async function openWebUi() {
     ),
     registry,
     ownerHandle: "owner",
-    shutdownSignal: new AbortController().signal,
+    shutdownSignal: shutdown.signal,
     sessionCloses,
   };
   const router = createDeliveryRouter({
@@ -135,18 +140,66 @@ async function openChat(conversationId: string) {
   return () => tx((trx) => transportStore.resolveSession(trx, channelId, "42"));
 }
 
-/** The move a scheduled fire and a pipeline start both make: every reachable channel, onto a fresh conversation. */
-async function moveChats(user: { userId: string; profileId: string }): Promise<string> {
-  return tx(async (trx) => {
-    const channels = await transportStore.findReachableChannelsForUserProfile(
-      trx,
-      user.userId,
-      user.profileId,
-    );
-    const { id } = await agentStore.createConversation(trx, { ...user, isPrivate: true });
-    await rotateSessions({ transportStore }, trx, { conversationId: id, channels });
-    return id;
+/** A due reminder, whose fire finds the user's conversation idle and opens its own. */
+async function fireReminder(user: {
+  userId: string;
+  profileId: string;
+  conversationId: string;
+}): Promise<string> {
+  const { userId, profileId, conversationId } = user;
+  const scheduledFor = new Date("2026-05-14T09:00:00.000Z");
+  const taskId = await tx(async (trx) => {
+    const { id: inboundId } = await transportStore.persistInbound(trx, {
+      source: "scheduled",
+      conversationId,
+      content: "earlier",
+      platformTs: scheduledFor,
+      idempotencyKey: "earlier",
+    });
+    await agentStore.insertMessage(trx, {
+      conversationId,
+      role: "user",
+      content: "earlier",
+      profileId,
+      model: TEST_MODEL,
+      firstInboundMessageId: inboundId,
+      lastInboundMessageId: inboundId,
+    });
+    const task = await agentStore.createScheduledTask(trx, {
+      userId,
+      profileId,
+      kind: "recurring",
+      cron: "0 * * * *",
+      timezone: "UTC",
+      prompt: "stretch",
+      nextRunAt: new Date("2026-05-14T10:00:00.000Z"),
+      enabled: true,
+      lateness: { kind: "next_occurrence" },
+      source: "wizard",
+    });
+    await agentStore.insertOrRecoverFire(trx, {
+      taskId: task.id,
+      scheduledFor,
+      missedSlots: 0,
+      expiresAt: null,
+      initial: { status: "owed" },
+    });
+    return task.id;
   });
+  const admitted = await admitScheduledFire(
+    {
+      runInTx: tx,
+      agentStore,
+      transportStore,
+      owedEvents: new DrizzleOwedEventStore(),
+      idleTimeoutMs: 0,
+      clock: () => new Date(),
+    },
+    { taskId, scheduledFor: scheduledFor.toISOString() },
+  );
+  assertKind(admitted, "dispatched");
+  expect(admitted.conversationId).not.toBe(conversationId);
+  return admitted.conversationId;
 }
 
 describe("a system move, for a user with a chat besides the Web UI", () => {
@@ -155,7 +208,7 @@ describe("a system move, for a user with a chat besides the Web UI", () => {
     const chat = await openChat(web.conversationId);
     const tab = await web.openTab("tab-1");
 
-    const moved = await moveChats({ userId: web.userId, profileId: web.profileId });
+    const moved = await fireReminder(web);
     const stage = expectOk(
       await web.router.prepareIteration(
         {
@@ -179,7 +232,7 @@ describe("a system move, for a user with a chat besides the Web UI", () => {
     await openChat(web.conversationId);
     await (await web.openTab("tab-1")).disconnect();
 
-    await moveChats({ userId: web.userId, profileId: web.profileId });
+    await fireReminder(web);
 
     expect(await web.sessionOf("tab-1")).toBeUndefined();
   });
@@ -189,7 +242,7 @@ describe("a system move, for a user with a chat besides the Web UI", () => {
     await openChat(web.conversationId);
     const tab = await web.openTab("tab-1");
 
-    await moveChats({ userId: web.userId, profileId: web.profileId });
+    await fireReminder(web);
     await tab.disconnect();
 
     expect(await web.sessionOf("tab-1")).toBeUndefined();
@@ -201,7 +254,7 @@ describe("a system move, for a user whose only channel is the Web UI", () => {
     const web = await openWebUi();
     await web.openTab("tab-1");
 
-    const moved = await moveChats({ userId: web.userId, profileId: web.profileId });
+    const moved = await fireReminder(web);
 
     expect(await web.sessionOf("tab-1")).toMatchObject({ conversationId: moved });
   });

@@ -184,7 +184,7 @@ describe("start_pipeline", () => {
       runId: "run-1",
       version: 2,
       firstStage: "gather-context",
-      note: expect.stringContaining("new conversation"),
+      note: expect.stringContaining("/chat/conv-run"),
     });
   });
 

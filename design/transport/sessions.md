@@ -204,7 +204,7 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 2. The stream open resumes the tab onto the conversation with `receive: "all"`, closing the previous stream session.
 3. The stream's disconnect closes the session.
 
-**A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so another conversation's text never streams into the tab's view, its next send still finds its conversation, and a closed tab gets no session back. The user opens a fire's or a run's conversation from the sidebar.
+**A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so another conversation's text never streams into the tab's view, its next send still finds its conversation, and a closed tab gets no session back. `start_pipeline`'s answer names the run's page (`/chat/<conversation id>`); a fire's opens the next time `/chat` loads while it is the newest.
 
 The exception is a user no other channel reaches, whose tabs a rotation still takes, every tab the user has had included, so a fire or a pipeline start has somewhere to deliver. Such a tab shows the new conversation's stream in the old view (frames name no conversation), its next send answers 409 until it reopens a conversation, and its disconnect closes only the session its stream opened, not the one the rotation did. Residual: telling an open tab about the new conversation needs a push to it (todo.md → Scheduling).
 
