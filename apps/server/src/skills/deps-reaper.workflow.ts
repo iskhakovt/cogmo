@@ -4,7 +4,7 @@
  * (`deps-reaper-function.ts`).
  */
 
-import { isCancellation, proxyActivities } from "@temporalio/workflow";
+import { CancellationScope, proxyActivities } from "@temporalio/workflow";
 import type { CronArgs } from "../temporal/flow/types.js";
 import type {
   SkillDepsReaperActivities,
@@ -45,5 +45,8 @@ export async function skillVenvsReaperWorkflow(
   const reasons = [deps, egressLog].flatMap((part) =>
     part.status === "rejected" ? [part.reason] : [],
   );
-  throw reasons.find(isCancellation) ?? reasons[0];
+  // A cancel that arrives with the last part's result reaches neither part.
+  const scope = CancellationScope.current();
+  if (scope.consideredCancelled) await scope.cancelRequested;
+  throw reasons[0];
 }
