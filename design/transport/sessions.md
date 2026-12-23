@@ -206,7 +206,7 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 
 ## Reachability Lookups
 
-`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can `swapSession` onto a fresh conversation.
+`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can `swapSession` onto a fresh conversation. A revoked Direct client's addresses are left out ([direct-ingress.md](direct-ingress.md#replies)).
 
 This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire` when it rotates onto a fresh conversation.
 

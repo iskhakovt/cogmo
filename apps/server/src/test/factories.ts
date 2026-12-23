@@ -732,6 +732,7 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     insertDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
     rotateDirectClientToken: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
     revokeDirectClient: vi.fn().mockResolvedValue(ok({ id: "client-1" })),
+    closeDirectClientSessions: vi.fn().mockResolvedValue(undefined),
     listDirectClients: vi.fn().mockResolvedValue([]),
     lockActiveDirectClient: vi.fn().mockResolvedValue(undefined),
     findActiveDirectClient: vi.fn().mockResolvedValue(undefined),

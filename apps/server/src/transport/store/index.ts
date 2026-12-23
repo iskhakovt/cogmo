@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, like, lt, ne, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -31,6 +31,7 @@ import {
   channelSessions,
   channels,
   chatDefaultProfiles,
+  directClients,
   FIXED_IDENTITY_CHANNEL,
   inboundMessages,
   userIdentities,
@@ -418,7 +419,8 @@ export interface TransportStore
    * `(channelId, platformAddress)` with the newest row's `receive` mode.
    * Closed sessions are included — a `/end`-ed Telegram chat is still
    * reachable, the rotation just opens a fresh session against the same
-   * `(channelId, platformAddress)`.
+   * `(channelId, platformAddress)`. A revoked Direct client's addresses are
+   * not: nobody can read what is sent there.
    */
   findReachableChannelsForUserProfile(
     tx: Transaction,
@@ -616,6 +618,9 @@ export class DrizzleTransportStore implements TransportStore {
     this.#directClients,
   );
   readonly revokeDirectClient = this.#directClients.revokeDirectClient.bind(this.#directClients);
+  readonly closeDirectClientSessions = this.#directClients.closeDirectClientSessions.bind(
+    this.#directClients,
+  );
   readonly listDirectClients = this.#directClients.listDirectClients.bind(this.#directClients);
   readonly lockActiveDirectClient = this.#directClients.lockActiveDirectClient.bind(
     this.#directClients,
@@ -1463,6 +1468,18 @@ export class DrizzleTransportStore implements TransportStore {
                   eq(otherCs.status, "active"),
                   eq(otherConv.userId, userId),
                   ne(otherConv.profileId, profileId),
+                ),
+              ),
+          ),
+          notExists(
+            tx
+              .select({ x: sql<number>`1` })
+              .from(directClients)
+              .where(
+                and(
+                  eq(directClients.status, "revoked"),
+                  // An address `clientAddress` built (`direct/client-address.ts`).
+                  like(channelSessions.platformAddress, sql`${directClients.id} || '/%'`),
                 ),
               ),
           ),

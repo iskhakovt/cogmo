@@ -1,8 +1,9 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, like } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import type { Transaction } from "../../db/index.js";
 import {
   ACTIVE_DIRECT_CLIENT,
+  channelSessions,
   type DirectClientStatus,
   directClients,
   directReplyCursors,
@@ -39,6 +40,9 @@ export interface DirectClientStore {
     tx: Transaction,
     params: { name: string; now: Date },
   ): Promise<Result<{ id: string }, { kind: "not_found" }>>;
+
+  /** Close every active session at one of the client's addresses. */
+  closeDirectClientSessions(tx: Transaction, clientId: string): Promise<void>;
 
   /** Every client, active and revoked, oldest first. */
   listDirectClients(tx: Transaction): Promise<ReadonlyArray<DirectClientRow>>;
@@ -101,6 +105,19 @@ export class DrizzleDirectClientStore implements DirectClientStore {
       .where(isActiveNamed(params.name))
       .returning({ id: directClients.id });
     return row === undefined ? err({ kind: "not_found" }) : ok(row);
+  }
+
+  async closeDirectClientSessions(tx: Transaction, clientId: string): Promise<void> {
+    // The client id is a UUID, so the prefix holds no LIKE wildcard.
+    await tx
+      .update(channelSessions)
+      .set({ status: "closed" })
+      .where(
+        and(
+          like(channelSessions.platformAddress, `${clientId}/%`),
+          eq(channelSessions.status, "active"),
+        ),
+      );
   }
 
   async listDirectClients(tx: Transaction): Promise<ReadonlyArray<DirectClientRow>> {
