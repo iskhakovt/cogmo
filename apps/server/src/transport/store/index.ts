@@ -14,6 +14,7 @@ import { aliases, conversations, messages } from "../../agent/store/schema.js";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { FinishedOriginal, NormalizedImageResult } from "../attachment-original.js";
+import { isClientAddress } from "../direct/client-address.js";
 import {
   type DirectClientStore,
   DrizzleDirectClientStore,
@@ -423,7 +424,9 @@ export interface TransportStore
    * Closed sessions are included — a `/end`-ed Telegram chat is still
    * reachable, the rotation just opens a fresh session against the same
    * `(channelId, platformAddress)`. A revoked Direct client's addresses are
-   * not: nobody can read what is sent there.
+   * not: nobody can read what is sent there. A `receive: "all"` address is a
+   * Web UI tab, which chooses the conversation it shows and may be closed for
+   * good, so tabs are returned only for a user no other channel reaches.
    */
   findReachableChannelsForUserProfile(
     tx: Transaction,
@@ -611,6 +614,11 @@ function finishedOriginal(row: {
     .otherwise(({ state }) => {
       throw new Error(`attachment original ${row.originalPath} is ${state} after its transition`);
     });
+}
+
+/** Whether someone can read what is sent to the address: a Direct address outside a client's has no feed. */
+function hasReader({ channelType, platformAddress }: ReachableChannel): boolean {
+  return channelType !== "direct" || isClientAddress(platformAddress);
 }
 
 export class DrizzleTransportStore implements TransportStore {
@@ -1446,7 +1454,7 @@ export class DrizzleTransportStore implements TransportStore {
     // requires aliases (`other_cs`, `other_conv`).
     const otherCs = alias(channelSessions, "other_cs");
     const otherConv = alias(conversations, "other_conv");
-    return tx
+    const reachable = await tx
       .selectDistinctOn([channelSessions.channelId, channelSessions.platformAddress], {
         channelId: channelSessions.channelId,
         channelType: channels.type,
@@ -1483,6 +1491,8 @@ export class DrizzleTransportStore implements TransportStore {
         channelSessions.platformAddress,
         desc(channelSessions.id),
       );
+    const notTabs = reachable.filter((channel) => channel.receive !== "all");
+    return notTabs.some(hasReader) ? notTabs : reachable;
   }
 
   async claimAttachmentDecode(

@@ -31,7 +31,7 @@ Each open is a use case under `src/transport/sessions/`, composed inside the cal
 | create | ∅ → active, or nothing | the address's active session, read in the same transaction: present → returned as is and nothing is written (the caller's `isPrivate` did not apply; create takes no profile, so nothing else can disagree); absent → the open | conversation insert, then `swapSession` (which closes nothing) | `create-session.ts`, behind `Transport.createConversation` — the first-message path |
 | supersede | active → closed, ∅ → active | none: whatever is active on the address goes | conversation insert, then `swapSession`; the closed id is logged — a reply in flight to it will be skipped at delivery, and that line is the record | `supersede-session.ts`, behind `createConversation(…, { supersede: true })` (`/new`) and a hold resolved fresh |
 | resume | active → closed, ∅ → active | the target conversation exists, is the caller's and is private | `swapSession` onto it; the closed id is logged | `resume-session.ts`, behind `resumeConversation` (`/resume`, the Web UI stream open) and a hold resolved as resume |
-| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `swapSession` per channel, keeping each channel's `receive`; each closed id is logged | `rotate-sessions.ts`, behind `admitScheduledFire` and the pipeline run start |
+| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile, a Web UI tab only when nothing else reaches the user ([Reachability Lookups](#reachability-lookups)) | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `swapSession` per channel, keeping each channel's `receive`; each closed id is logged | `rotate-sessions.ts`, behind `admitScheduledFire` and the pipeline run start |
 | close | active → closed | by id: `status = 'active'`, a conditional `UPDATE … WHERE id = $1 AND status = 'active'` whose empty RETURNING is `stale` (with the status the row holds) or `not_found`; by address: the address's active row, `none` when there is none; by Direct client: every active row at `<clientId>/…` on a `direct` channel, in the transaction that revokes the client | one conditional UPDATE each: `closeSession` / `closeActiveSession` / `closeDirectClientSessions` on the store, no use case; the last first locks its rows in a rotation's order | by id: `Transport.closeSession` (Web UI stream disconnect) and the lazy rotation in `resolve-session.ts`; by address: `Transport.closeActiveSession` (`/end`, direct `/new`), with no lookup to go stale against; by Direct client: `direct/revoke-client.ts` |
 
 Transitions not in the table are illegal; nothing reopens a closed row. A `swapSession` whose insert lands on an existing row is an invariant violation — the close in the same transaction freed the address — and throws.
@@ -204,11 +204,17 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 2. The stream open resumes the tab onto the conversation with `receive: "all"`, closing the previous stream session.
 3. The stream's disconnect closes the session.
 
+**A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so another conversation's text never streams into the tab's view, its next send still finds its conversation, and a closed tab gets no session back. The user opens a fire's or a run's conversation from the sidebar.
+
+The exception is a user no other channel reaches, whose tabs a rotation still takes, every tab the user has had included, so a fire or a pipeline start has somewhere to deliver. Such a tab shows the new conversation's stream in the old view (frames name no conversation), its next send answers 409 until it reopens a conversation, and its disconnect closes only the session its stream opened, not the one the rotation did. Residual: telling an open tab about the new conversation needs a push to it (todo.md → Scheduling).
+
 ## Reachability Lookups
 
 `findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can `swapSession` onto a fresh conversation. A revoked Direct client's addresses are left out, as its sessions are from `getActiveSessionsForConversation` ([direct-ingress.md](direct-ingress.md#replies)).
 
-This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire` when it rotates onto a fresh conversation.
+Web UI tabs (`receive: 'all'`) are returned only when no other address has a reader: a tab's page load mints its address, so most are closed for good, and an open one shows the conversation its user chose ([Web UI Sessions](#web-ui-sessions)). A Direct address outside a client's has no feed, so it doesn't count as a reader.
+
+This is the canonical "where can we reach this user for this profile?" query, used by `admitScheduledFire` when it rotates onto a fresh conversation and by the pipeline start.
 
 ## Cleanup
 

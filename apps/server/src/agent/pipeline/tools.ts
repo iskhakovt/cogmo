@@ -163,8 +163,9 @@ export const startPipelineTool: ToolSpec = defineTool({
           version: run.version,
           firstStage: run.firstStage,
           note:
-            "The run has started in a new conversation, which the user's chat now points at. Tell " +
-            "the user it is underway; its stage output and checkpoints will appear there.",
+            "The run has started in a new conversation, where its stage output and checkpoints " +
+            "will appear. The user's chat now points at it; a Web UI tab may stay on this " +
+            "conversation, and opens the run from the conversation list. Tell the user it is underway.",
         }),
       )
       .mapErr(pipelinesRejection);
