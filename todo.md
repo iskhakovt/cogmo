@@ -71,6 +71,10 @@
 - [ ] `p3` `send_document` with a non-ASCII `mediaType` fails: the object store rejects the upload's `Content-Type`. Refuse it as a tool rejection, or normalise it.
 - [ ] `p3` Bound `turn-retention`'s database reads and deletes against the activity's budget: a blocked statement runs to `startToCloseTimeout`, and the age path is not reached in that attempt.
 - [ ] `p3` Tell a web tab its turn is paused: `notifyConversation` skips the web adapter, so the tab's turn just stays running for the whole pause (design/turn-workflow.md → Failure modes).
+- [ ] `p2` `pnpm db:migrate` (`scripts/migrate.ts`) skips `checkPipelineRunStages`, which boot and setup run before migrating. A database with a run the major can't carry over fails part-way through the migrations, or migrates and then fails at the re-arm, instead of being refused untouched. Run the check there too.
+- [ ] `p3` `autoRegisterSkill` has a 10-minute timeout and no heartbeat (`agent/coding/auto-register-skill.workflow.ts`), so a dead worker shows only after 10 minutes. Wrap it in `heartbeating` with a `heartbeatTimeout`; check whether that changes the workflow's recorded commands (temporal.md → Versioning).
+- [ ] `p3` Two unused pieces of the event and cron contracts: only a test workflow calls `cronTriggerId` (`temporal/flow/cron.workflow.ts`), and nothing sends or reads `prUrl` on `coding/task/pr-opened` (`temporal/events.ts`). Delete the helper or correct its comment; mark `prUrl` retired, since a released event field isn't removed.
+- [ ] `p3` Correct comments that describe code that is gone: `createCodingOrchestrator` and "the step recording it" in `temporal/events.ts`, `recover-conversation` in `agent/store/schema/conversations.ts`, "step results" in `agent/repair.ts`.
 
 ### Coding delegation & sandbox
 
@@ -306,6 +310,11 @@ One PR per slice. S5 to S8 in order. The draft's slices (design/skills.md → Sk
 - [ ] `p3` Stop the running chat turn on `/new` and `/end`, through the interrupt, when the closed conversation has no other active session ([design/transport/sessions.md](design/transport/sessions.md) → `/end` Command). The interrupt is requested only by a newer message's wake, so this needs a request and a closing copy of its own.
 - [ ] `p3` Remove the `status` stream event: nothing emits it. It is in the `StreamEvent` union (`llm/types.ts`, `packages/contracts/src/stream.ts`), in Telegram's rendering, in the web adapter, which forwards it to a browser that ignores it, and in the matches of `transport/reply-content.ts`, `transport/stream-fence.ts` and `agent/handle-message/llm-iteration.ts`.
 - [ ] `p3` Drop `none` from `channel_session_receive`, or honour it everywhere. Nothing writes it; `getSourceSessions` skips such a session, but `getActiveSessionsForConversation` returns it, so gate prompts, coding progress and scheduled fires would reach a muted session.
+- [ ] `p2` Keep credentials in a URL's path out of `skill_context_calls`. With the egress proxy off, `httpTarget` (`skills/ctx-http.ts`) records and reports the origin and the whole path, so a key a service takes in the path (Telegram's `/bot<token>/`) is stored in plain text and goes into backups. The proxied path already avoids it (`skills/egress/proxied-ctx-http.ts`).
+- [ ] `p2` Deliver the acknowledgement of a pipeline a Direct client's turn starts. Starting it moves the user's sessions to the pipeline's conversation and closes the one that asked, so the reply commits with no delivery owed to that client (`agent/pipeline/start-run.ts`, `agent/handle-message/turn-body.ts`). The reply stays readable at the status endpoint.
+- [ ] `p2` Leave a revoked Direct client's session out of a scheduled fire's destinations. Revoking changes the client and leaves its session active, so the fire can choose it, the feed refuses the entry, and the delivery is recorded as `delivered` (`transport/store/direct-clients.ts`, `transport/adapters/direct.ts`). Close the client's sessions with the revocation, and settle a refused append as `refused`.
+- [ ] `p2` `rotateSessions` (`transport/sessions/rotate-sessions.ts`) logs `platformAddress` at info, against design/transport/direct-ingress.md, which keeps addresses out of logs. Log the session ids alone.
+- [ ] `p2` `cogmo skills run` can't run a container-tier skill, and its error says to set `SANDBOX_RUNTIME` even where it is set: the command gives the runner no `sandbox`, so that a run stays off its own client (`skills/runner.ts`). Give the command a way to run one, or have the error say that container-tier skills run through `serve`.
 
 ### Setup, secrets & config
 
@@ -327,6 +336,9 @@ One PR per slice. S5 to S8 in order. The draft's slices (design/skills.md → Sk
 - [ ] `p3` Provider-level extra request body: an `llm_providers.attrs.extraBody` default under each routing row's `model_providers.extra_body`, deep-merged so a provider-wide flag (Venice's `venice_parameters.include_venice_system_prompt`) and a model's thinking control (`venice_parameters.disable_thinking`) share one nested object. Today every field lives on the row ([design/providers.md](design/providers.md) → Extra request body); land this when a provider-wide field is wanted on more than one model, with `cogmo provider set --extra-body` and the same reserved-key check.
 - [ ] `p3` Read Venice's cache counts. `fromOpenAIUsage` (`src/llm/openai-compat.ts`) takes cache writes from `prompt_tokens_details.cache_write_tokens`, OpenRouter's name; Venice reports them as `cache_creation_input_tokens`, so a Venice row's writes go uncounted. Before giving a Venice provider `cacheDialect: openai` (Venice documents `prompt_cache_key` for every model), check on a live turn whether its Qwen models cache without explicit `cache_control` markers — their pricing lists a cache write above the input price, the explicit-cache shape — and whether `cached_tokens` comes back.
 - [ ] `p3` Stop the skills-remote wizard step importing `env` at load, which makes every `cogmo setup` require the Hindsight variables; inject what it reads. (deep review 2026-10-27, L13)
+- [ ] `p2` Check that Docker is rootless before `serve` migrates the database. `bootstrapSandbox` runs after `bootstrapCore`, so an upgrade on a rootful daemon is refused only once its data has changed.
+- [ ] `p2` deploy.md → Upgrading to the Temporal major, step 4: say that the sandbox's Docker daemon must be rootless, or `SANDBOX_ALLOW_ROOTFUL_DAEMON=true` set, whichever `SANDBOX_RUNTIME` was in use.
+- [ ] `p3` deploy.md → Observability: the two Grafana `docker run` examples leave out the object storage settings `serve` checks at boot, and the state mount. Show the telemetry variables as additions to the bootstrap command instead.
 
 ### Scheduling
 
@@ -435,10 +447,15 @@ One PR per slice. S5 to S8 in order. The draft's slices (design/skills.md → Sk
 - [ ] `p3` Retire `checkNoUnfinishedGitRemoteTasks` once no supported upgrade starts below the Temporal major. Every start runs it, and it passes on a migrated database only because `owed_events` exists: a later migration that drops or renames that table sends the probe back to scanning tasks on databases the major already migrated, and nothing pins it. (slice 2 bug review, 2026-12-10)
 - [ ] `p3` `cogmo seed` checks `SANDBOX_BACKEND` but not `SANDBOX_RUNTIME`, so a runtime `serve` refuses, such as a leftover `sysbox-runc`, still lets `seed` migrate before the next `serve` refuses. Parse it in `seed.ts` with `SandboxRuntimeSchema` from `sandbox/backend-config.ts`, as the backend is. (slice 2 bug review, 2026-12-10)
 - [ ] `p3` Have `skills/authoring-bootstrap.test.ts` run auto-registration's own fetch. Its third step copies `autoRegisterSkill`'s `git fetch <remote> +<branch>:<branch>` (`agent/coding/auto-register-skill.ts`) inline, so the chain test it heads would miss a regression in that fetch; `auto-register-skill.test.ts` checks only that the branch lands under `refs/heads/<branch>`, not the forced update. Shape: extract the fetch into a helper both call. (Daytona removal slice 3 review, 2026-12-10)
+- [ ] `p3` Publish started by hand on a commit with no release tag builds an app that names images that don't exist: the tagging script turns the version's `+` into `-`, and the image keeps the `+` (`publish.yml`, `.github/scripts/tag-release-images.sh`). Refuse an untagged commit, or normalize the version once in `setup`.
+- [ ] `p3` Release started again on a released commit publishes its images again: `published` is set for any exact tag on HEAD (`release.yml`). That also recovers a release whose publish never ran, so keep a way to do that.
+- [ ] `p3` Check whether the release job still needs `pull-requests: write`, now that it comments on no pull request (`release.config.mjs`).
 
 ### Design docs & rules
 
 - [ ] `p3` Sweep confidence markers: upgrade `[proposed]` on shipped, tested sections, and tag `[confirmed]` sections that describe pending rollout steps as pending. (deep review 2026-10-27, D10)
+- [ ] `p3` The Temporal move's design still reads as unfinished: `next-major` as a live branch in orchestration-temporal.md, sandbox.md, stage-workflow.md and turn-workflow.md, and the Cutover as `[proposed]` there and in data-model.md. Changing the heading changes its `#cutover-proposed` anchor, so update the links with it.
+- [ ] `p3` Add `direct_replies` to `transport/store/`'s row in store-pattern.md.
 
 ## Later
 
