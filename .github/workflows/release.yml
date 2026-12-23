@@ -83,7 +83,7 @@ jobs:
         # semantic-release does nothing, and publishing would build its images again.
         run: |
           set -euo pipefail
-          released=$(git tag --points-at HEAD --list 'v*')
+          released=$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*')
           if [[ -n "$released" ]]; then
             echo "::warning::This commit is already released as $released. If its images are missing, run: gh workflow run publish.yml --ref $released"
             exit 0
@@ -95,7 +95,7 @@ jobs:
             -p @semantic-release/github@13.0.0 \
             -p conventional-changelog-conventionalcommits@10.4.1 \
             semantic-release
-          if [[ -n "$(git tag --points-at HEAD --list 'v*')" ]]; then
+          if [[ -n "$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*')" ]]; then
             echo "published=true" >> "$GITHUB_OUTPUT"
           fi
 
