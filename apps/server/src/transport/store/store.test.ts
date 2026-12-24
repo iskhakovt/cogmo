@@ -1431,6 +1431,46 @@ describe("DrizzleTransportStore", () => {
       ]);
     });
 
+    it("leaves Web UI tabs out while another channel reaches the user", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const web = await seedChannel("web");
+      const telegram = await seedChannel("telegram");
+      await tx((trx) => store.swapSession(trx, web, "tab-1", { conversationId, receive: "all" }));
+      const reachable = async () =>
+        (await tx((trx) => store.findReachableChannelsForUserProfile(trx, userId, profileId))).map(
+          (channel) => channel.platformAddress,
+        );
+
+      // The tabs are the only way to reach the user.
+      expect(await reachable()).toEqual(["tab-1"]);
+
+      const chat = await seedSession(telegram, conversationId, "42");
+      expect(await reachable()).toEqual(["42"]);
+
+      await tx((trx) => store.closeSession(trx, chat));
+      expect(await reachable()).toEqual(["42"]);
+    });
+
+    it("keeps the tabs of a user whose only other address is a Direct one no client reads", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const web = await seedChannel("web");
+      const direct = await seedChannel("direct");
+      await tx((trx) => store.swapSession(trx, web, "tab-1", { conversationId, receive: "all" }));
+      await seedSession(direct, conversationId, "local");
+      const reachable = async () =>
+        (await tx((trx) => store.findReachableChannelsForUserProfile(trx, userId, profileId)))
+          .map((channel) => channel.platformAddress)
+          .sort();
+
+      expect(await reachable()).toEqual(["local", "tab-1"]);
+
+      const { id: client } = expectOk(
+        await tx((trx) => store.insertDirectClient(trx, { name: "laptop", tokenHash: "hash" })),
+      );
+      await seedSession(direct, conversationId, `${client}/main`);
+      expect(await reachable()).toEqual([`${client}/main`, "local"].sort());
+    });
+
     it("scopes by both userId AND profileId — does not leak across users", async () => {
       const a = await seedConversation();
       const b = await seedConversation();

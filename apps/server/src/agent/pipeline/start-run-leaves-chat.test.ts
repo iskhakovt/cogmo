@@ -57,15 +57,20 @@ async function conversationAt(at: { channelId: string; platformAddress: string }
   return active?.conversationId ?? null;
 }
 
-/** A user whose Telegram chat asked, in an open turn, for a pipeline to be started. */
-async function askToStart(opts: { gated: boolean }) {
+/** A user whose Telegram chat, or Web UI tab, asked, in an open turn, for a pipeline to be started. */
+async function askToStart(opts: { gated: boolean; fromTab?: boolean }) {
   const userId = await seedUser(tx);
   const profileId = await seedProfile(tx);
   const newConversation = async () =>
     (await tx((trx) => agentStore.createConversation(trx, { userId, profileId, isPrivate: true })))
       .id;
   /** A chat of the user's on a channel of its own. */
-  const openChat = async (type: string, conversationId: string, platformAddress: string) => {
+  const openChat = async (
+    type: string,
+    conversationId: string,
+    platformAddress: string,
+    receive: "routed" | "all" = "routed",
+  ) => {
     return tx(async (trx) => {
       const channel = await transportStore.createChannel(trx, {
         type,
@@ -74,14 +79,16 @@ async function askToStart(opts: { gated: boolean }) {
       });
       const { session } = await transportStore.swapSession(trx, channel.id, platformAddress, {
         conversationId,
-        receive: "routed",
+        receive,
       });
       return { channelId: channel.id, platformAddress, sessionId: session.id };
     });
   };
 
   const origin = await newConversation();
-  const chat = await openChat("telegram", origin, "42");
+  const chat = opts.fromTab
+    ? await openChat("web", origin, "tab-1", "all")
+    : await openChat("telegram", origin, "42");
   const at = { channelId: chat.channelId, platformAddress: chat.platformAddress };
   const inbound = await tx((trx) =>
     transportStore.persistInbound(trx, {
@@ -124,6 +131,17 @@ async function askToStart(opts: { gated: boolean }) {
 
   return {
     origin,
+    /** The sessions the turn's reply still goes to. */
+    replyTargets: async () =>
+      (
+        await tx((trx) =>
+          transportStore.getSourceSessions(trx, {
+            conversationId: origin,
+            inboundIds: [inbound.id],
+          }),
+        )
+      ).map(({ id }) => id),
+    askedFrom: chat.sessionId,
     openChat,
     newConversation,
     /** The conversation the asking chat is on, or null once it is on none. */
@@ -253,5 +271,37 @@ describe("startPipelineRun after the user left the chat that asked", () => {
 
     expect(expectOk(await asked.start()).runId).toBe(started.runId);
     expect(await asked.chatIsOn()).toBe(before);
+  });
+
+  it("starts nothing in an open Web UI tab in place of the chat the user left", async () => {
+    const asked = await askToStart({ gated: false });
+    const shown = await asked.newConversation();
+    const tab = await asked.openChat("web", shown, "tab-1", "all");
+    await asked.startFresh();
+
+    expect((await asked.start())._unsafeUnwrapErr()).toEqual({ kind: "chat_left", gates: false });
+    expect(await conversationAt(tab)).toBe(shown);
+  });
+});
+
+describe("startPipelineRun asked for from a Web UI tab", () => {
+  it("leaves the tab, and its reply, where they are when the user has another chat", async () => {
+    const asked = await askToStart({ gated: false, fromTab: true });
+    const chat = await asked.openChat("telegram", await asked.newConversation(), "42");
+
+    const { conversationId } = expectOk(await asked.start());
+
+    expect(await conversationAt(chat)).toBe(conversationId);
+    expect(await asked.chatIsOn()).toBe(asked.origin);
+    expect(await asked.replyTargets()).toEqual([asked.askedFrom]);
+  });
+
+  it("moves the tab of a user with nothing else, and its reply follows", async () => {
+    const asked = await askToStart({ gated: false, fromTab: true });
+
+    const { conversationId } = expectOk(await asked.start());
+
+    expect(await asked.chatIsOn()).toBe(conversationId);
+    expect(await asked.replyTargets()).toEqual([asked.askedFrom]);
   });
 });

@@ -16,9 +16,12 @@ import type { Transaction, Transactor } from "../../db/index.js";
 import { buildPipelineStageDueEvent } from "../../temporal/events.js";
 import type { OwedEventRelay } from "../../temporal/owed/relay.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
-import { isClientAddress } from "../../transport/direct/client-address.js";
 import { rotateSessions } from "../../transport/sessions/rotate-sessions.js";
-import type { ReachableChannel, TransportStore } from "../../transport/store/index.js";
+import {
+  hasReader,
+  type ReachableChannel,
+  type TransportStore,
+} from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { oweFreshEvent } from "./owe-event.js";
 import { findUnsupportedFeatures } from "./run-support.js";
@@ -76,11 +79,6 @@ function firstStageOf(definitionId: string, compiled: PipelineDefinition): strin
   // through `jsonbZod` cannot reach the throw.
   if (first === undefined) throw new Error(`pipeline definition ${definitionId} has no stages`);
   return first;
-}
-
-/** Whether someone can read what is sent to the address: a Direct address outside a client's has no feed. */
-function hasReader({ channelType, platformAddress }: ReachableChannel): boolean {
-  return channelType !== "direct" || isClientAddress(platformAddress);
 }
 
 /**

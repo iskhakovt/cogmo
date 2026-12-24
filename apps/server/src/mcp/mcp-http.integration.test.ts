@@ -1,6 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
 import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -16,8 +15,8 @@ const require = createRequire(import.meta.url);
 
 /**
  * HTTP MCP transport integration test. Spawns
- * `@modelcontextprotocol/server-everything streamableHttp` on a random port,
- * waits for its "listening on port" stderr line, and drives the full
+ * `@modelcontextprotocol/server-everything streamableHttp` on a port the system picks,
+ * reads the port it bound from its stderr, and drives the full
  * pipeline through `McpRegistryImpl` against the real Streamable-HTTP
  * endpoint at `/mcp`:
  *
@@ -32,22 +31,6 @@ const SERVER_EVERYTHING_PATH = require.resolve(
   "@modelcontextprotocol/server-everything/dist/index.js",
 );
 
-async function pickFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      if (typeof addr === "object" && addr !== null) {
-        const { port } = addr;
-        srv.close(() => resolve(port));
-      } else {
-        srv.close(() => reject(new Error("could not allocate port")));
-      }
-    });
-  });
-}
-
 const dummySecrets: SecretsStore = mock<SecretsStore>();
 
 let tx: Transactor;
@@ -57,40 +40,46 @@ let registry: McpRegistryImpl;
 let serverProc: ChildProcess;
 let serverUrl: string;
 
-beforeAll(async () => {
-  const port = await pickFreePort();
-  serverUrl = `http://127.0.0.1:${port}/mcp`;
+/**
+ * Preloaded into the server: it takes port 0 but reports the port it was
+ * asked for, and reports it even when the bind fails.
+ */
+const REPORT_BOUND_PORT = `data:text/javascript,${encodeURIComponent(`
+  import { subscribe } from "node:diagnostics_channel";
+  subscribe("tracing:net.server.listen:asyncEnd", ({ server }) =>
+    console.error("bound to port " + server.address().port + ";"));
+`)}`;
 
-  serverProc = spawn(process.execPath, [SERVER_EVERYTHING_PATH, "streamableHttp"], {
-    env: { ...process.env, PORT: String(port) },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-
-  await new Promise<void>((resolve, reject) => {
+/** The port `proc` binds; rejects with what it said when it ends first. */
+function boundPort(proc: ChildProcess): Promise<number> {
+  return new Promise((resolve, reject) => {
+    // Accumulated, since the line can land split across two `data` events.
+    let stderr = "";
     const timer = setTimeout(
-      () => reject(new Error("server-everything did not become ready in 15s")),
+      () => reject(new Error(`server-everything did not become ready in 15s:\n${stderr}`)),
       15_000,
     );
-    // Accumulate stderr — the readiness banner could land split across two
-    // `data` events, in which case a per-chunk substring check would silently
-    // miss it and the test would hang to the 15s timeout.
-    // Known fragility: depends on server-everything's "listening on port"
-    // log line; if upstream rewords that string the test hangs to the timer.
-    let stderrBuf = "";
-    const onReady = (chunk: Buffer) => {
-      stderrBuf += chunk.toString();
-      if (stderrBuf.includes(`listening on port ${port}`)) {
-        serverProc.stderr?.off("data", onReady);
-        clearTimeout(timer);
-        resolve();
-      }
-    };
-    serverProc.stderr?.on("data", onReady);
-    serverProc.once("exit", (code) => {
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+      const port = /bound to port (\d+);/.exec(stderr)?.[1];
+      if (port === undefined) return;
       clearTimeout(timer);
-      reject(new Error(`server-everything exited before ready (code=${code})`));
+      resolve(Number(port));
+    });
+    proc.once("close", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`server-everything exited before ready (code=${code}):\n${stderr}`));
     });
   });
+}
+
+beforeAll(async () => {
+  serverProc = spawn(
+    process.execPath,
+    ["--import", REPORT_BOUND_PORT, SERVER_EVERYTHING_PATH, "streamableHttp"],
+    { env: { ...process.env, PORT: "0" }, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  serverUrl = `http://127.0.0.1:${await boundPort(serverProc)}/mcp`;
 
   ({ tx, close } = await createTestDatabase());
   store = new DrizzleMcpStore();
