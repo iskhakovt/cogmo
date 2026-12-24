@@ -13,7 +13,7 @@ import { orchestrationCutovers } from "../agent/store/schema.js";
 import { db } from "../db/index.js";
 import { readNamespaceContents } from "../temporal/namespace-contents.js";
 import { until } from "../temporal/test/harness.js";
-import { runCogmo, startCogmo } from "../test/cogmo-process.js";
+import { runCogmo, startServe } from "../test/cogmo-process.js";
 import { fileDatabaseUrl } from "../test/integration-file.js";
 import { connectNamespace, createNamespace } from "../test/temporal-namespace.js";
 
@@ -101,12 +101,11 @@ describe("cogmo temporal rebuild", { timeout: 120_000 }, () => {
   it("refuses beside a running serve, whose DATABASE_URL carries a name of its own", async () => {
     const url = new URL(fileDatabaseUrl());
     url.searchParams.set("application_name", "mine");
-    const serve = await startCogmo(["serve"], {
+    const serve = await startServe({
       TEMPORAL_NAMESPACE: HANDED,
       DATABASE_URL: url.toString(),
     });
     try {
-      await serve.logged("temporal worker running");
       const empty = `rebuild-cli-${randomUUID()}`;
       await createNamespace(empty);
       const before = await rows();

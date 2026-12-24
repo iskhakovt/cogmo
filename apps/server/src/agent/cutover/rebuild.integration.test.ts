@@ -34,8 +34,10 @@ import { expectDefined, expectOk } from "../../test/assertions.js";
 import {
   type CogmoExit,
   type CogmoProcess,
+  printEarlyExit,
   runCogmo,
   startCogmo,
+  startServe,
 } from "../../test/cogmo-process.js";
 import { addTestDirectClient, type TestDirectClient } from "../../test/direct-client.js";
 import { fileDatabaseUrl } from "../../test/integration-file.js";
@@ -325,6 +327,7 @@ const handovers = (database: Database) =>
     .from(orchestrationCutovers)
     .orderBy(asc(orchestrationCutovers.id));
 
+/** A `serve` the test ends, or that refuses, before it finishes booting. */
 async function boot(namespace: string, databaseUrl: string): Promise<CogmoProcess> {
   const serve = await startCogmo(["serve"], {
     TEMPORAL_NAMESPACE: namespace,
@@ -336,8 +339,8 @@ async function boot(namespace: string, databaseUrl: string): Promise<CogmoProces
 
 /** `serve` on `namespace`, working. */
 async function serving(namespace: string, databaseUrl = fileDatabaseUrl()): Promise<CogmoProcess> {
-  const serve = await boot(namespace, databaseUrl);
-  await serve.logged("temporal worker running");
+  const serve = await startServe({ TEMPORAL_NAMESPACE: namespace, DATABASE_URL: databaseUrl });
+  processes.push(serve);
   return serve;
 }
 
@@ -490,6 +493,7 @@ describe("a lost Temporal", { timeout: 600_000 }, () => {
       await blocker.begin(async (sql) => {
         await sql`LOCK TABLE scheduled_task_fires IN ACCESS EXCLUSIVE MODE`;
         const killed = await boot(C, fileDatabaseUrl());
+        printEarlyExit(killed);
         await until(async () => {
           // On a connection of its own: a transaction reads one snapshot of the view.
           const rows = await observer`
