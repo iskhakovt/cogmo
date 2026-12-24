@@ -240,8 +240,9 @@ async function voiceOutbound(
     return err({ kind: "refused" });
   }
   const cap =
-    (await deps.runInTx((tx) => deps.transportStore.getVoiceMaxReplyChars(tx, conversationId))) ??
-    DEFAULT_VOICE_MAX_REPLY_CHARS;
+    (await deps.runInTx((tx) =>
+      deps.transportStore.getVoiceMaxReplyChars(tx, { conversationId, sessionId }),
+    )) ?? DEFAULT_VOICE_MAX_REPLY_CHARS;
   if (reply.text.length > cap) {
     turnLogger.info({ length: reply.text.length, cap }, "voice reply skipped — over cap");
     // Best-effort: the note explains a missing clip, and the text reply stands.

@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
-import { match, P } from "ts-pattern";
+import * as R from "remeda";
+import { match } from "ts-pattern";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
 import { loggableError } from "../util/loggable-error.js";
@@ -22,7 +23,8 @@ import type { Adapter, DeliveryContext, StreamingAdapter, StreamOpts } from "./t
 
 /**
  * How a turn's primary target sessions are picked. `reply` is source routing:
- * the sessions that sent the turn's inbounds. `broadcast` is every reachable
+ * the sessions that sent the turn's inbounds, a chat a system move has since
+ * taken to another conversation among them. `broadcast` is every reachable
  * session on the conversation, for a scheduled turn or a pipeline stage,
  * whose inbound has no originating session. Both apply the `receive:"all"`
  * overlay for private conversations.
@@ -71,7 +73,7 @@ export type SessionOutbound =
     }
   | { kind: "voice"; audio: OutboundVoice };
 
-/** The session can't take the part: it is gone or closed, its adapter isn't running, or the adapter lacks the capability. */
+/** The session can't take the part: it is gone, its user left the chat, its adapter isn't running, or the adapter lacks the capability. */
 export interface SessionRefused {
   kind: "refused";
 }
@@ -128,6 +130,15 @@ export interface DeliveryRouter {
    */
   closeStream(streamKey: string, ending: StreamEnding): Promise<ClosedStream>;
   notifyConversation(conversationId: string, text: string): Promise<void>;
+  /**
+   * `notifyConversation` for a notice about one turn: it also reaches the
+   * chats that sent the turn's inbounds and that a system move has taken to
+   * another conversation, as the turn's reply does.
+   */
+  notifyTurn(
+    turn: { conversationId: string; inboundIds: ReadonlyArray<string> },
+    text: string,
+  ): Promise<void>;
   /** The sessions the turn's reply goes to for this routing, each with what its adapter can take. */
   resolveReplyTargets(ctx: ReplyRouting): Promise<ReadonlyArray<ReplyTarget>>;
   /**
@@ -151,7 +162,14 @@ export interface AdapterEntry {
 export interface DeliveryRouterDeps {
   runInTx: Transactor;
   adapters: Map<string, AdapterEntry>;
-  transportStore: TransportStore;
+  /** Narrowed so that a send's only read of a session is the one that decides whether it may get a reply. */
+  transportStore: Pick<
+    TransportStore,
+    | "getActiveSessionsForConversation"
+    | "getReceiveAllSessions"
+    | "getReplySession"
+    | "getSourceSessions"
+  >;
 }
 
 /** Create a delivery router over the running adapters, by channel id. */
@@ -186,17 +204,46 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       return { primarySessions: primary, receiveAllSessions: receiveAll };
     });
 
-    // Merge + dedup by session ID
-    const sessionMap = new Map(primarySessions.map((s) => [s.id, s]));
-    for (const s of receiveAllSessions) {
-      sessionMap.set(s.id, s);
-    }
-    const sessions = [...sessionMap.values()];
+    const sessions = uniqueById([...primarySessions, ...receiveAllSessions]);
 
     if (sessions.length === 0) {
       logger.warn({ conversationId: ctx.conversationId }, "no routing targets found");
     }
     return sessions;
+  }
+
+  /** Send a one-shot text to each session through its batch `deliver`; one session's failure is logged. */
+  async function notifySessions(
+    conversationId: string,
+    sessions: ReadonlyArray<Session>,
+    text: string,
+  ): Promise<void> {
+    if (sessions.length === 0) {
+      logger.warn({ conversationId }, "notifyConversation: no active sessions");
+      return;
+    }
+    for (const session of sessions) {
+      const entry = adapters.get(session.channelId);
+      if (!entry) continue;
+      const adapter = entry.adapter;
+      if (!hasDeliver(adapter)) {
+        // Pure StreamingAdapter — would need an open stream to push a status,
+        // but no turn is in flight here. Skip. (Telegram implements both
+        // Adapter and StreamingAdapter so the production hot path is fine.)
+        continue;
+      }
+      const rendered: RenderedMessage | string = entry.renderOutput
+        ? entry.renderOutput(text)
+        : text;
+      try {
+        await adapter.deliver(session.platformAddress, rendered);
+      } catch (err) {
+        logger.error(
+          { err: loggableError(err), conversationId, channelId: session.channelId },
+          "notifyConversation: deliver failed",
+        );
+      }
+    }
   }
 
   const fenced = createFencedStreams({
@@ -232,12 +279,8 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       outbound: SessionOutbound,
       context: DeliveryContext | null,
     ): Promise<Result<void, SendRefusal>> {
-      const found = await runInTx((tx) => transportStore.getSession(tx, sessionId));
-      // A session closed since the reply was planned (`/new`, `/end`) gets nothing.
-      const session = match(found)
-        .with({ status: "active" }, (active) => active)
-        .with(P.union(undefined, { status: "closed" }), () => undefined)
-        .exhaustive();
+      // A chat the user left since the reply was planned (`/new`, `/end`) gets nothing.
+      const session = await runInTx((tx) => transportStore.getReplySession(tx, sessionId));
       const entry = session === undefined ? undefined : adapters.get(session.channelId);
       if (session === undefined || entry === undefined) return err({ kind: "refused" });
       const { adapter, renderOutput } = entry;
@@ -266,32 +309,15 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
       const sessions = await runInTx((tx) =>
         transportStore.getActiveSessionsForConversation(tx, conversationId),
       );
-      if (sessions.length === 0) {
-        logger.warn({ conversationId }, "notifyConversation: no active sessions");
-        return;
-      }
-      for (const session of sessions) {
-        const entry = adapters.get(session.channelId);
-        if (!entry) continue;
-        const adapter = entry.adapter;
-        if (!hasDeliver(adapter)) {
-          // Pure StreamingAdapter — would need an open stream to push a status,
-          // but no turn is in flight here. Skip. (Telegram implements both
-          // Adapter and StreamingAdapter so the production hot path is fine.)
-          continue;
-        }
-        const rendered: RenderedMessage | string = entry.renderOutput
-          ? entry.renderOutput(text)
-          : text;
-        try {
-          await adapter.deliver(session.platformAddress, rendered);
-        } catch (err) {
-          logger.error(
-            { err: loggableError(err), conversationId, channelId: session.channelId },
-            "notifyConversation: deliver failed",
-          );
-        }
-      }
+      await notifySessions(conversationId, sessions, text);
+    },
+
+    async notifyTurn({ conversationId, inboundIds }, text): Promise<void> {
+      const sessions = await runInTx(async (tx) => [
+        ...(await transportStore.getActiveSessionsForConversation(tx, conversationId)),
+        ...(await transportStore.getSourceSessions(tx, { conversationId, inboundIds })),
+      ]);
+      await notifySessions(conversationId, uniqueById(sessions), text);
     },
   };
 }
@@ -307,6 +333,10 @@ export function createDeliveryRouter(deps: DeliveryRouterDeps): DeliveryRouter {
  * call frees the key within one attempt.
  */
 const STREAM_CALL_DEADLINE_MS = 45_000;
+
+function uniqueById(sessions: ReadonlyArray<Session>): ReadonlyArray<Session> {
+  return R.uniqueBy(sessions, ({ id }) => id);
+}
 
 function hasDeliver(adapter: AdapterEntry["adapter"]): adapter is Adapter {
   return "deliver" in adapter;

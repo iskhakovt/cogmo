@@ -1,0 +1,5 @@
+**A reply follows its chat when the system moves the chat to another conversation, and stops when the user leaves.** A pipeline's start and a scheduled fire move the user's chats onto a conversation of their own, which can happen while a turn is still answering one of them. The rest of that answer arrives there: streamed text, cards, media, voice, a retried delivery, and the turn's pause and failure notices. So `start_pipeline`'s acknowledgement reaches the chat that asked, once, on Telegram and on a Direct client's reply feed.
+
+A session opened by a system move records the session it continues (`channel_sessions.continues_session_id`), and one filter reads it wherever a reply picks or checks its target. `/new`, `/resume`, `/end`, an idle reset and a revoked Direct client end it: a reply owed before stays stopped, through later moves too.
+
+`start_pipeline` leaves alone a chat its user left while the turn ran. The run goes to the user's other chats; when none would do, nothing starts and the answer says why.

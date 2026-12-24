@@ -17,15 +17,15 @@ describe("rotateSessions", () => {
       ],
     });
 
-    expect(transportStore.swapSession).toHaveBeenCalledTimes(2);
-    expect(transportStore.swapSession).toHaveBeenNthCalledWith(
+    expect(transportStore.moveSession).toHaveBeenCalledTimes(2);
+    expect(transportStore.moveSession).toHaveBeenNthCalledWith(
       1,
       expect.anything(),
       "ch-tg",
       "chat-42",
       { conversationId: "conv-fresh", receive: "routed" },
     );
-    expect(transportStore.swapSession).toHaveBeenNthCalledWith(
+    expect(transportStore.moveSession).toHaveBeenNthCalledWith(
       2,
       expect.anything(),
       "ch-web",
@@ -36,7 +36,7 @@ describe("rotateSessions", () => {
 
   it("logs the session each swap closed, without its address", async () => {
     const transportStore = mockTransportStore({
-      swapSession: vi.fn().mockResolvedValue({
+      moveSession: vi.fn().mockResolvedValue({
         session: {
           id: "session-new",
           channelId: "ch-tg",
@@ -71,6 +71,6 @@ describe("rotateSessions", () => {
   it("swaps nothing for no channels", async () => {
     const transportStore = mockTransportStore();
     await rotateSessions({ transportStore }, FAKE_TX, { conversationId: "conv", channels: [] });
-    expect(transportStore.swapSession).not.toHaveBeenCalled();
+    expect(transportStore.moveSession).not.toHaveBeenCalled();
   });
 });

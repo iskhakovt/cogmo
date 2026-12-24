@@ -2,9 +2,10 @@
  * The turn's notices to its conversation (design/turn-workflow.md →
  * Activities): the in-cooldown notice for a wake admission turned away, the
  * pause notice of a paused turn, and the failure notice of a failed turn.
- * Each decides from the rows it reads when it runs, and sends through
- * `notifyConversation`, which reaches every active session of the
- * conversation. Best-effort: the workflow goes on whether or not a notice
+ * Each decides from the rows it reads when it runs. A notice reaches every
+ * active session of the conversation (`notifyConversation`); one about a turn
+ * also follows the chats that asked, where a system move has taken them
+ * (`notifyTurn`). Best-effort: the workflow goes on whether or not a notice
  * reached anyone. Log lines carry ids and kinds only.
  */
 
@@ -25,7 +26,7 @@ import { owesFailureNotice } from "./turn-report-kind.js";
 export interface NotifyTurnDeps {
   runInTx: Transactor;
   agentStore: Pick<AgentStore, "getTurn" | "lockConversationForTurn">;
-  deliveryRouter: Pick<DeliveryRouter, "notifyConversation">;
+  deliveryRouter: Pick<DeliveryRouter, "notifyConversation" | "notifyTurn">;
 }
 
 /** What a failed turn tells its conversation: the rows wait for the user's next message. */
@@ -74,25 +75,28 @@ export async function notifyInCooldown(
 export async function notifyPaused(deps: NotifyTurnDeps, args: NotifyPausedArgs): Promise<void> {
   const { conversationId, turnId, generation } = args;
   const turn = await deps.runInTx((tx) => deps.agentStore.getTurn(tx, turnId));
-  const stillPaused = match(turn)
-    .with({ status: "paused" }, ({ pauses }) => pauses === generation)
+  const paused = match(turn)
+    .with({ status: "paused" }, (held) => (held.pauses === generation ? held : null))
     .with(
       undefined,
       { status: "open" },
       { status: "completed" },
       { status: "interrupted" },
       { status: "failed" },
-      () => false,
+      () => null,
     )
     .exhaustive();
-  if (!stillPaused) {
+  if (paused === null) {
     logger.info(
       { conversationId, turnId, generation, status: turn?.status, pauses: turn?.pauses },
       "the turn is no longer paused at this generation; no pause notice",
     );
     return;
   }
-  await deps.deliveryRouter.notifyConversation(conversationId, TURN_PAUSED_NOTICE);
+  await deps.deliveryRouter.notifyTurn(
+    { conversationId, inboundIds: [...paused.inboundIds, ...paused.deferredIds] },
+    TURN_PAUSED_NOTICE,
+  );
 }
 
 /**
@@ -115,7 +119,10 @@ export async function notifyTurnFailure(
     log.info({ status: turn?.status }, "the turn owes no failure notice");
     return;
   }
-  await deps.deliveryRouter.notifyConversation(args.conversationId, TURN_FAILURE_NOTICE);
+  await deps.deliveryRouter.notifyTurn(
+    { conversationId: args.conversationId, inboundIds: turn?.inboundIds ?? [] },
+    TURN_FAILURE_NOTICE,
+  );
 }
 
 /** No turn owes the notice; a failed chat turn by its kind; a completed or held one none. */

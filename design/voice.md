@@ -222,7 +222,7 @@ handle-message orchestrator (per-turn):
 ```
 TelegramStreamHandle.finish()  // finishes the streamed text message
   ↓ if voiceMode: the session's `voice` row in reply_deliveries (deliverToSession)
-      if reply.text.length > the smallest voice_max_reply_chars of the conversation's channels:
+      if reply.text.length > the smallest voice_max_reply_chars of the conversation's channels and the session's own:
         // Above cap → text-only fallback with one-line note
         "(text reply too long for voice — see above)"
       else:

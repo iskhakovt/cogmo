@@ -167,6 +167,43 @@ describe("prepareTurn", () => {
     });
   });
 
+  it("names the channel of a chat a system move took before the turn was prepared", async () => {
+    const prep = await turnPreparation(tx);
+    const { conversationId } = prep;
+    const turnId = await admitScheduledTurn(db, tx, conversationId, "question");
+    await tx(async (trx) => {
+      const channel = await transportStore.createChannel(trx, {
+        type: "telegram",
+        credentials: {},
+        identityMode: "mapped",
+      });
+      const { session } = await transportStore.swapSession(trx, channel.id, "chat", {
+        conversationId,
+        receive: "routed",
+      });
+      await trx.update(turns).set({ batchSource: "user" }).where(eq(turns.id, turnId));
+      await trx
+        .update(inboundMessages)
+        .set({ source: "user", channelSessionId: session.id })
+        .where(eq(inboundMessages.turnId, turnId));
+      const asked = expectDefined(await store.getConversation(trx, conversationId), "conversation");
+      const onto = await store.createConversation(trx, {
+        userId: asked.userId,
+        profileId: asked.profileId,
+        isPrivate: true,
+      });
+      await transportStore.moveSession(trx, channel.id, "chat", {
+        conversationId: onto.id,
+        receive: "routed",
+      });
+    });
+
+    expect((await prepareTurn(prep.deps, { turnId, generation: 0 })).isOk()).toBe(true);
+
+    const [stored] = await db.select().from(turnContexts);
+    expect(stored?.context.channelTypes).toEqual(["telegram"]);
+  });
+
   it.each([
     { source: "scheduled", refusedTools: ["restricted"] },
     { source: "user", refusedTools: [] },

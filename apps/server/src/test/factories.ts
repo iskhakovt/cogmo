@@ -677,6 +677,25 @@ export function fakeReplyDeliveries(): {
   return { store, rows };
 }
 
+/** What a mocked `swapSession` or `moveSession` opens: a session of the call's own arguments. */
+async function swappedSession(
+  _tx: unknown,
+  channelId: string,
+  platformAddress: string,
+  params: { conversationId: string; receive: ChannelSessionReceive },
+) {
+  return {
+    session: {
+      id: "session-swapped",
+      channelId,
+      platformAddress,
+      ...params,
+      status: "active" as const,
+    },
+    closedIds: [],
+  };
+}
+
 export function mockTransportStore(overrides?: Partial<TransportStore>): TransportStore {
   return {
     ...fakeReplyDeliveries().store,
@@ -688,32 +707,19 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     resolveSession: vi.fn().mockResolvedValue(null),
     closeSession: vi.fn().mockResolvedValue({ kind: "closed" }),
     closeActiveSession: vi.fn().mockResolvedValue({ kind: "closed", sessionId: "session-1" }),
-    swapSession: vi.fn(
-      (
-        _tx: unknown,
-        channelId: string,
-        platformAddress: string,
-        params: { conversationId: string; receive: ChannelSessionReceive },
-      ) =>
-        Promise.resolve({
-          session: {
-            id: "session-swapped",
-            channelId,
-            platformAddress,
-            ...params,
-            status: "active" as const,
-          },
-          closedIds: [],
-        }),
-    ),
+    swapSession: vi.fn(swappedSession),
+    moveSession: vi.fn(swappedSession),
     getSession: vi.fn().mockResolvedValue(null),
+    getReplySession: vi.fn().mockResolvedValue(undefined),
     lockSession: vi.fn().mockResolvedValue(null),
     persistInbound: vi.fn().mockResolvedValue({ id: "inbound-1" }),
     getNewestInboundId: vi.fn().mockResolvedValue(null),
     getActiveSessionsForConversation: vi.fn().mockResolvedValue([]),
     getActiveChannelTypes: vi.fn().mockResolvedValue([]),
+    getReplyChannelTypes: vi.fn().mockResolvedValue([]),
     getVoiceMaxReplyChars: vi.fn().mockResolvedValue(null),
     getSourceSessions: vi.fn().mockResolvedValue([]),
+    findLeftChats: vi.fn().mockResolvedValue([]),
     getReceiveAllSessions: vi.fn().mockResolvedValue([]),
     resolveUser: vi.fn().mockResolvedValue({ userId: "user-1" }),
     resolveIdentity: vi.fn().mockResolvedValue({ identityId: "identity-1", userId: "user-1" }),
@@ -1238,6 +1244,7 @@ export function mockDeliveryRouter(overrides?: Partial<DeliveryRouter>): Deliver
     quietStream: vi.fn(),
     closeStream: vi.fn().mockResolvedValue({ sessions: [], sealed: [], appends: 0 }),
     notifyConversation: vi.fn().mockResolvedValue(undefined),
+    notifyTurn: vi.fn().mockResolvedValue(undefined),
     resolveReplyTargets: vi.fn().mockResolvedValue([{ sessionId: "session-1", voice: false }]),
     sendToSession: vi.fn().mockResolvedValue(ok(undefined)),
     ...overrides,

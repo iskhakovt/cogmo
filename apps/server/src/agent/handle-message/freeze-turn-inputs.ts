@@ -1,3 +1,4 @@
+import { match } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import type { ToolDefinition } from "../../llm/types.js";
 import type { DeliveryRouter, RoutingContext } from "../../transport/delivery-router.js";
@@ -138,6 +139,10 @@ export async function freezeTurnInputs(
   const loadedSystemPrompt = await loadSystemPrompt(
     { ...systemPromptDeps, transportStore: deps.transportStore },
     systemPromptArgs,
+    match(args.routing)
+      .with({ kind: "reply" }, ({ inboundIds }) => inboundIds)
+      .with({ kind: "broadcast" }, () => [])
+      .exhaustive(),
   );
 
   return {

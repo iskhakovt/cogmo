@@ -152,7 +152,7 @@ Control commands (`/new`, `/resume`, `/sessions`, `/name`, `/profile`, `/model`,
 
 ### Outbound
 
-A turn streams to an adapter that implements `StreamingAdapter`, then sends each target session what its stream didn't cover: the `deliverToSession` activity calls `DeliveryRouter.sendToSession`, which renders the part and calls `adapter.deliver()` (or `sendVoice()`) with the session's `platformAddress` ([streaming.md](streaming.md)). The adapter implements the platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, etc.). A closed session is refused before the adapter is called, and its delivery row is settled as skipped.
+A turn streams to an adapter that implements `StreamingAdapter`, then sends each target session what its stream didn't cover: the `deliverToSession` activity calls `DeliveryRouter.sendToSession`, which renders the part and calls `adapter.deliver()` (or `sendVoice()`) with the session's `platformAddress` ([streaming.md](streaming.md)). The adapter implements the platform-specific sending (Telegram `sendMessage`, Slack `postMessage`, etc.). A session whose chat the user has left is refused before the adapter is called, and its delivery row is settled as skipped.
 
 ## Adapter Flows
 
@@ -302,7 +302,7 @@ All behavioral instructions — global, profile-scoped, and channel-scoped — l
 | null | set | all profiles, one channel |
 | set | set | one profile on one channel |
 
-Query at prompt assembly: `(profile_id = $p OR IS NULL) AND active = true`. Every channel's rules render, each labelled with its channel, and the turn context names the channel types of the conversation's active sessions ([prompt-caching.md](../prompt-caching.md#system-prompt-snapshot-confirmed) → System Prompt Snapshot).
+Query at prompt assembly: `(profile_id = $p OR IS NULL) AND active = true`. Every channel's rules render, each labelled with its channel, and the turn context names the channel types the reply can reach ([prompt-caching.md](../prompt-caching.md#system-prompt-snapshot-confirmed) → System Prompt Snapshot).
 
 Default channel rules are seeded when a channel is configured (setup wizard, same pattern as profile seeding), with `source = 'seed'`. They render last in `# Rules`, under Channel defaults, so a user's instruction or learned rule outranks them ([evolution.md](../evolution.md) → Explicit Instructions → Precedence); the Observer and consolidation leave them alone.
 

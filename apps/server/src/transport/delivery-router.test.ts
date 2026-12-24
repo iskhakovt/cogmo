@@ -206,7 +206,7 @@ describe("createDeliveryRouter", () => {
     function routerFor(entry: AdapterEntry | undefined, found: Session | null) {
       const adapters = new Map<string, AdapterEntry>(entry === undefined ? [] : [["ch-1", entry]]);
       const transportStore = mockTransportStore({
-        getSession: vi.fn().mockResolvedValue(found ?? undefined),
+        getReplySession: vi.fn().mockResolvedValue(found ?? undefined),
       });
       return createDeliveryRouter({ runInTx: fakeRunInTx, adapters, transportStore });
     }
@@ -298,20 +298,6 @@ describe("createDeliveryRouter", () => {
       expect(await router.sendToSession("s1", outbound, null)).toEqual(err({ kind: "refused" }));
     });
 
-    it("refuses a session closed since the reply was planned, calling no adapter", async () => {
-      const adapter = mockAdapter({ sendVoice: vi.fn().mockResolvedValue(undefined) });
-      const router = routerFor({ adapter }, { ...session("s1", "ch-1"), status: "closed" });
-
-      expect(await router.sendToSession("s1", { kind: "text", content: "hi" }, null)).toEqual(
-        err({ kind: "refused" }),
-      );
-      expect(await router.sendToSession("s1", { kind: "voice", audio }, null)).toEqual(
-        err({ kind: "refused" }),
-      );
-      expect(adapter.deliver).not.toHaveBeenCalled();
-      expect(adapter.sendVoice).not.toHaveBeenCalled();
-    });
-
     it.each([
       [
         "an inline image alone, under Telegram's renderer",
@@ -367,6 +353,34 @@ describe("createDeliveryRouter", () => {
   // the pipeline's. Reaches every active session on the conversation
   // regardless of source-routing, since a notice has no inbound cursor to
   // anchor against.
+  describe("notifyTurn", () => {
+    it("reaches the conversation's active sessions and the chats that asked, each once", async () => {
+      const adapter = mockAdapter();
+      const transportStore = mockTransportStore({
+        getActiveSessionsForConversation: vi.fn().mockResolvedValue([session("s1", "ch-1")]),
+        getSourceSessions: vi
+          .fn()
+          .mockResolvedValue([session("s1", "ch-1"), session("moved", "ch-1")]),
+      });
+      const router = createDeliveryRouter({
+        runInTx: fakeRunInTx,
+        adapters: new Map([["ch-1", { adapter }]]),
+        transportStore,
+      });
+
+      await router.notifyTurn({ conversationId: "conv-1", inboundIds: ["inb-1"] }, "notice");
+
+      expect(vi.mocked(adapter.deliver).mock.calls).toEqual([
+        ["addr-s1", "notice"],
+        ["addr-moved", "notice"],
+      ]);
+      expect(transportStore.getSourceSessions).toHaveBeenCalledWith(expect.anything(), {
+        conversationId: "conv-1",
+        inboundIds: ["inb-1"],
+      });
+    });
+  });
+
   describe("notifyConversation", () => {
     it("delivers to every active session on the conversation", async () => {
       const batch1 = mockAdapter();

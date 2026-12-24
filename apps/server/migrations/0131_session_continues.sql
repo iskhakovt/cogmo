@@ -1,0 +1,2 @@
+ALTER TABLE "channel_sessions" ADD COLUMN "continues_session_id" uuid;--> statement-breakpoint
+ALTER TABLE "channel_sessions" ADD CONSTRAINT "channel_sessions_continues_session_id_channel_sessions_id_fk" FOREIGN KEY ("continues_session_id") REFERENCES "public"."channel_sessions"("id") ON DELETE no action ON UPDATE no action;

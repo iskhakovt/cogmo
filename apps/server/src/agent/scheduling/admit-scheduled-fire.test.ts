@@ -164,8 +164,8 @@ function deps(w: World): AdmitScheduledFireDeps {
           ? undefined
           : { id: inbound.id, conversationId: inbound.conversationId };
       },
-      swapSession: async (_tx, channelId, platformAddress, args) => {
-        log("swapSession");
+      moveSession: async (_tx, channelId, platformAddress, args) => {
+        log("moveSession");
         return {
           session: {
             id: `session-${channelId}`,
@@ -214,7 +214,7 @@ function writes(w: World): string[] {
     "claimFire",
     "skipFire",
     "createConversation",
-    "swapSession",
+    "moveSession",
     "persistInbound",
     "record",
   ]);
@@ -285,7 +285,7 @@ describe("admitScheduledFire", () => {
       "setLastDispatchedFor",
       "claimFire",
       "createConversation",
-      "swapSession",
+      "moveSession",
       "persistInbound",
       "record",
     ]);
@@ -314,7 +314,7 @@ describe("admitScheduledFire", () => {
       conversationId: "conv-engaged",
     });
     expect(w.calls).not.toContain("createConversation");
-    expect(w.calls).not.toContain("swapSession");
+    expect(w.calls).not.toContain("moveSession");
   });
 
   it("reuses an empty conversation with an active session", async () => {

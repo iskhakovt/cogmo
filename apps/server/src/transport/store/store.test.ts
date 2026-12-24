@@ -922,6 +922,62 @@ describe("DrizzleTransportStore", () => {
     });
   });
 
+  describe("a chat a system move took off the conversation", () => {
+    async function movedChat(moved: { receive: "none" | "routed" | "all" }) {
+      const { conversationId, userId, profileId } = await seedConversation();
+      const channelId = await seedChannel("telegram");
+      const at = [channelId, "chat"] as const;
+      const { session } = await tx((trx) =>
+        store.swapSession(trx, ...at, { conversationId, receive: moved.receive }),
+      );
+      const { id: inboundId } = await tx((trx) =>
+        store.persistInbound(trx, {
+          source: "user",
+          channelSessionId: session.id,
+          conversationId,
+          content: "question",
+          platformTs: new Date(),
+        }),
+      );
+      const onto = await tx((trx) =>
+        agentStore.createConversation(trx, { userId, profileId, isPrivate: true }),
+      );
+      await tx((trx) =>
+        store.moveSession(trx, ...at, { conversationId: onto.id, receive: "routed" }),
+      );
+      return {
+        channelId,
+        sessionId: session.id,
+        turn: { conversationId, inboundIds: [inboundId] },
+      };
+    }
+
+    it("counts among the reply's channel types, and not the conversation's", async () => {
+      const { turn } = await movedChat({ receive: "routed" });
+      expect(await tx((trx) => store.getReplyChannelTypes(trx, turn))).toEqual(["telegram"]);
+      expect(await tx((trx) => store.getActiveChannelTypes(trx, turn.conversationId))).toEqual([]);
+    });
+
+    it("gets no reply when it was muted", async () => {
+      const { sessionId, turn } = await movedChat({ receive: "none" });
+      expect(await tx((trx) => store.getSourceSessions(trx, turn))).toEqual([]);
+      expect(await tx((trx) => store.getReplySession(trx, sessionId))).toBeUndefined();
+    });
+
+    it("counts as left once its session closes, unless it is a Web UI tab", async () => {
+      const chat = await movedChat({ receive: "routed" });
+      await tx((trx) => store.closeActiveSession(trx, chat.channelId, "chat"));
+      expect(await tx((trx) => store.findLeftChats(trx, chat.turn))).toEqual([
+        { channelId: chat.channelId, platformAddress: "chat" },
+      ]);
+
+      await truncateAll(db);
+      const tab = await movedChat({ receive: "all" });
+      await tx((trx) => store.closeActiveSession(trx, tab.channelId, "chat"));
+      expect(await tx((trx) => store.findLeftChats(trx, tab.turn))).toEqual([]);
+    });
+  });
+
   describe("getActiveChannelTypes", () => {
     it("lists each active session's channel type once, in name order", async () => {
       const { conversationId } = await seedConversation();
@@ -939,9 +995,30 @@ describe("DrizzleTransportStore", () => {
   });
 
   describe("getVoiceMaxReplyChars", () => {
+    /** A session no row has, so the conversation's active sessions decide alone. */
+    const ELSEWHERE = crypto.randomUUID();
+
+    it("counts the channel of the session the clip goes to once its chat has moved", async () => {
+      const channelId = await seedChannel("telegram");
+      await db.execute(
+        sql`UPDATE channels SET voice_max_reply_chars = 1500 WHERE id = ${channelId}`,
+      );
+      const { conversationId } = await seedConversation();
+      const sessionId = await seedSession(channelId, conversationId);
+      await tx((trx) => store.closeSession(trx, sessionId));
+
+      expect(
+        await tx((trx) => store.getVoiceMaxReplyChars(trx, { conversationId, sessionId })),
+      ).toBe(1500);
+    });
+
     it("returns null when the conversation has no active sessions", async () => {
       const { conversationId } = await seedConversation();
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBeNull();
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBeNull();
     });
 
     it("returns the default cap (700) for a single fresh channel", async () => {
@@ -949,7 +1026,11 @@ describe("DrizzleTransportStore", () => {
       const { conversationId } = await seedConversation();
       await seedSession(channelId, conversationId);
 
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBe(700);
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBe(700);
     });
 
     it("takes the MIN cap across multiple active sessions on different channels", async () => {
@@ -963,7 +1044,11 @@ describe("DrizzleTransportStore", () => {
       await seedSession(ch1, conversationId, "addr-1");
       await seedSession(ch2, conversationId, "addr-2");
 
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBe(300);
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBe(300);
     });
 
     it("ignores closed sessions when computing the cap", async () => {
@@ -979,7 +1064,11 @@ describe("DrizzleTransportStore", () => {
       expect(activeSessionId).toBeDefined();
 
       // Only ch1 (1500) is active; ch2's tiny 100 is closed and excluded.
-      expect(await tx((trx) => store.getVoiceMaxReplyChars(trx, conversationId))).toBe(1500);
+      expect(
+        await tx((trx) =>
+          store.getVoiceMaxReplyChars(trx, { conversationId, sessionId: ELSEWHERE }),
+        ),
+      ).toBe(1500);
     });
   });
 

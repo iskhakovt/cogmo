@@ -51,7 +51,7 @@ export interface AdmitScheduledFireDeps {
     | "getActiveSessionsForConversation"
     | "findReachableChannelsForUserProfile"
     | "findInboundByIdempotencyKey"
-    | "swapSession"
+    | "moveSession"
     | "persistInbound"
   >;
   owedEvents: Pick<OwedEventStore, "record">;

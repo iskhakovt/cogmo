@@ -38,9 +38,9 @@ async function insertGitRemoteTask(db: Database): Promise<string> {
       WITH repo AS (
         INSERT INTO coding_repos (name, local_path, default_branch, remote_url, allowed_backends,
           verify_command, task_token_budget, task_wall_time_seconds, max_concurrent_tasks,
-          verify_timeout_seconds)
+          verify_timeout_seconds, author_runs_code)
         VALUES ('fixture', '/repos/fixture', 'main', 'https://github.com/example/fixture.git',
-          ARRAY['claude']::coding_backend[], 'true', 200000, 1800, 1, 30)
+          ARRAY['claude']::coding_backend[], 'true', 200000, 1800, 1, 30, true)
         RETURNING id
       )
       INSERT INTO coding_tasks (repo_id, goal, trigger_source, backend, status, plan,

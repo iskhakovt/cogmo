@@ -3,6 +3,8 @@ import { mock } from "vitest-mock-extended";
 import type { Transactor } from "../../db/index.js";
 import { OwedEventSchema } from "../../temporal/owed/events.js";
 import type { OwedEventStore } from "../../temporal/store/index.js";
+import { turnFixture } from "../../test/factories.js";
+import { clientAddress } from "../../transport/direct/client-address.js";
 import type { TransportStore } from "../../transport/store/index.js";
 import type { AgentStore } from "../store/index.js";
 import { type StartPipelineRunDeps, startPipelineRun } from "./start-run.js";
@@ -66,10 +68,12 @@ function makeDeps() {
   runStore.getRunWithDefinition.mockResolvedValue(undefined);
   runStore.insertOrRecoverRun.mockResolvedValue({ kind: "new", row: runRow() });
   agentStore.createConversation.mockResolvedValue({ id: "conv-new" });
+  agentStore.getTurn.mockResolvedValue(turnFixture("open"));
+  transportStore.findLeftChats.mockResolvedValue([]);
   transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
     { channelId: "tg", channelType: "telegram", platformAddress: "42", receive: "routed" },
   ]);
-  transportStore.swapSession.mockResolvedValue({
+  transportStore.moveSession.mockResolvedValue({
     session: {
       id: "session-new",
       channelId: "tg",
@@ -113,7 +117,7 @@ describe("startPipelineRun", () => {
       profileId: "profile-1",
       isPrivate: true,
     });
-    expect(transportStore.swapSession).toHaveBeenCalledWith(expect.anything(), "tg", "42", {
+    expect(transportStore.moveSession).toHaveBeenCalledWith(expect.anything(), "tg", "42", {
       conversationId: "conv-new",
       receive: "routed",
     });
@@ -177,7 +181,7 @@ describe("startPipelineRun", () => {
       recovered: true,
     });
     expect(agentStore.createConversation).not.toHaveBeenCalled();
-    expect(transportStore.swapSession).not.toHaveBeenCalled();
+    expect(transportStore.moveSession).not.toHaveBeenCalled();
     expect(runStore.insertOrRecoverRun).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
   });
@@ -248,6 +252,64 @@ describe("startPipelineRun", () => {
     expect(result._unsafeUnwrapErr()).toEqual({ kind: "no_reachable_channel" });
     expect(agentStore.createConversation).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
+  });
+
+  describe("when the user has left the chat that asked", () => {
+    const LEFT = { channelId: "tg", platformAddress: "42" };
+    const OTHER = {
+      channelId: "tg",
+      channelType: "telegram",
+      platformAddress: "43",
+      receive: "routed" as const,
+    };
+    const FEED = {
+      channelId: "direct-1",
+      channelType: "direct",
+      platformAddress: clientAddress(crypto.randomUUID(), "main"),
+      receive: "routed" as const,
+    };
+
+    it("moves the user's other chats, and not that one", async () => {
+      const { deps, transportStore } = makeDeps();
+      transportStore.findLeftChats.mockResolvedValue([LEFT]);
+      transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
+        { ...OTHER, platformAddress: "42" },
+        OTHER,
+      ]);
+
+      expect((await startPipelineRun(deps, ARGS)).isOk()).toBe(true);
+      expect(transportStore.moveSession.mock.calls.map(([, , address]) => address)).toEqual(["43"]);
+    });
+
+    it("refuses when no other chat is left", async () => {
+      const { deps, transportStore, agentStore, record } = makeDeps();
+      transportStore.findLeftChats.mockResolvedValue([LEFT]);
+
+      const result = await startPipelineRun(deps, ARGS);
+
+      expect(result._unsafeUnwrapErr()).toEqual({ kind: "chat_left", gates: false });
+      expect(agentStore.createConversation).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it("refuses a gated pipeline when the chats left can't show its gates", async () => {
+      const { deps, transportStore } = makeDeps();
+      transportStore.findLeftChats.mockResolvedValue([LEFT]);
+      transportStore.findReachableChannelsForUserProfile.mockResolvedValue([
+        { ...OTHER, platformAddress: "42" },
+        FEED,
+      ]);
+
+      const result = await startPipelineRun(deps, ARGS);
+
+      expect(result._unsafeUnwrapErr()).toEqual({ kind: "chat_left", gates: true });
+    });
+
+    it("asks about no chat for a run no turn started", async () => {
+      const { deps, transportStore } = makeDeps();
+      expect((await startPipelineRun(deps, { ...ARGS, originTurnId: null })).isOk()).toBe(true);
+      expect(transportStore.findLeftChats).not.toHaveBeenCalled();
+    });
   });
 
   it("owes nothing for a run another attempt opened between its lookup and its insert", async () => {

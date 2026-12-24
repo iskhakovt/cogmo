@@ -12,7 +12,7 @@ A channel session is a row in `channel_sessions` that links a platform address (
 
 ## Lifecycle `[confirmed]`
 
-A session is a state machine ([state-machines.md](../../.agents/rules/state-machines.md)). The unit is one `channel_sessions` row; its durable id is `channel_sessions.id`. Every transition that opens a session is one store write, `swapSession`: close every active row on the address, then insert the new one. The partial unique index `uq_sessions_active_address` on `(channel_id, platform_address) WHERE status = 'active'` allows one active row per address, and the insert is keyed on it ([store-pattern.md](../../.agents/rules/store-pattern.md#keyed-inserts) → Keyed inserts), so an open that races another raises `40001` rather than `23505`, and the transactor's retry closes the row that won.
+A session is a state machine ([state-machines.md](../../.agents/rules/state-machines.md)). The unit is one `channel_sessions` row; its durable id is `channel_sessions.id`. Every transition that opens a session is one store write: close every active row on the address, then insert the new one. `swapSession` is that write for an open the user or an idle reset causes, and `moveSession` for a system move, whose new session continues the one it closed ([Replies follow a move](#replies-follow-a-move-confirmed)). The partial unique index `uq_sessions_active_address` on `(channel_id, platform_address) WHERE status = 'active'` allows one active row per address, and the insert is keyed on it ([store-pattern.md](../../.agents/rules/store-pattern.md#keyed-inserts) → Keyed inserts), so an open that races another raises `40001` rather than `23505`, and the transactor's retry closes the row that won.
 
 ```
        create · supersede · resume
@@ -29,12 +29,32 @@ Each open is a use case under `src/transport/sessions/`, composed inside the cal
 | Transition | From → To | Guard | Writes | Where |
 |-|-|-|-|-|
 | create | ∅ → active, or nothing | the address's active session, read in the same transaction: present → returned as is and nothing is written (the caller's `isPrivate` did not apply; create takes no profile, so nothing else can disagree); absent → the open | conversation insert, then `swapSession` (which closes nothing) | `create-session.ts`, behind `Transport.createConversation` — the first-message path |
-| supersede | active → closed, ∅ → active | none: whatever is active on the address goes | conversation insert, then `swapSession`; the closed id is logged — a reply in flight to it will be skipped at delivery, and that line is the record | `supersede-session.ts`, behind `createConversation(…, { supersede: true })` (`/new`) and a hold resolved fresh |
+| supersede | active → closed, ∅ → active | none: whatever is active on the address goes | conversation insert, then `swapSession`; the closed id is logged — a reply in flight to it is skipped at delivery, and that line is the record | `supersede-session.ts`, behind `createConversation(…, { supersede: true })` (`/new`) and a hold resolved fresh |
 | resume | active → closed, ∅ → active | the target conversation exists, is the caller's and is private | `swapSession` onto it; the closed id is logged | `resume-session.ts`, behind `resumeConversation` (`/resume`, the Web UI stream open) and a hold resolved as resume |
-| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile, a Web UI tab only when nothing else reaches the user ([Reachability Lookups](#reachability-lookups)) | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `swapSession` per channel, keeping each channel's `receive`; each closed id is logged | `rotate-sessions.ts`, behind `admitScheduledFire` and the pipeline run start |
+| rotate | active → closed, ∅ → active, on every reachable channel of a user+profile, a Web UI tab only when nothing else reaches the user ([Reachability Lookups](#reachability-lookups)) | none: the caller created the conversation for that user in this transaction, so there is no ownership to check and no caller identity | `moveSession` per channel, keeping each channel's `receive`; each closed id is logged, and the replies owed to it follow the chat | `rotate-sessions.ts`, behind `admitScheduledFire` and the pipeline run start |
 | close | active → closed | by id: `status = 'active'`, a conditional `UPDATE … WHERE id = $1 AND status = 'active'` whose empty RETURNING is `stale` (with the status the row holds) or `not_found`; by address: the address's active row, `none` when there is none; by Direct client: every active row at `<clientId>/…` on a `direct` channel, in the transaction that revokes the client | one conditional UPDATE each: `closeSession` / `closeActiveSession` / `closeDirectClientSessions` on the store, no use case; the last first locks its rows in a rotation's order | by id: `Transport.closeSession` (Web UI stream disconnect) and the lazy rotation in `resolve-session.ts`; by address: `Transport.closeActiveSession` (`/end`, direct `/new`), with no lookup to go stale against; by Direct client: `direct/revoke-client.ts` |
 
-Transitions not in the table are illegal; nothing reopens a closed row. A `swapSession` whose insert lands on an existing row is an invariant violation — the close in the same transaction freed the address — and throws.
+Transitions not in the table are illegal; nothing reopens a closed row. An open whose insert lands on an existing row is an invariant violation — the close in the same transaction freed the address — and throws.
+
+### Replies follow a move `[confirmed]`
+
+If the system moves a chat to another conversation, a reply still owed to that chat follows it. If the user leaves, it stops.
+
+`continues_session_id` records which. A session `moveSession` opens names the first session of the unbroken run of system moves behind it: the closed session's own `continues_session_id`, or that session. Every other open leaves it null, so the run ends at `/new`, `/resume` (back to the same conversation too), an idle reset and a resolved hold. `/end` and a revoked Direct client leave no active session to continue one.
+
+A session **may still get a reply owed to it** (`mayGetOwedReply`, `src/transport/store/reply-sessions.ts`) when it is active, or when the active session at its channel and address continues it, or continues the session it continues itself. A closed session also needs both conversations private, with the same user and profile, and neither session `none`. A revoked client's never qualify.
+
+One filter decides it for every read, so no two of a turn's sends can disagree:
+
+| Read | Used by |
+|-|-|
+| `getSourceSessions` | the targets of each iteration, append and final reply, and of a turn's notices; with `getReplyChannelTypes`, the channels the turn context names |
+| `getReplySession` | each `sendToSession`: a first send, a retry and the reconciler's. `DeliveryRouterDeps` offers the router no other read of one session |
+| `findLeftChats` | a pipeline's start, to leave alone the chats the user has left ([pipelines.md](../pipelines.md#starting-a-run-and-running-a-stage-confirmed)) |
+
+The reply goes to the chat's address. Its `reply_deliveries` rows, stream coverage and sent media stay keyed by the session that asked, so a move in mid-turn neither repeats a part nor loses one.
+
+A `broadcast` turn picks its targets from the sessions active on its conversation. A move in mid-turn takes a chat out of the iterations that follow; a delivery row already planned for it follows the move.
 
 ### Failure modes
 
@@ -47,7 +67,10 @@ Transitions not in the table are illegal; nothing reopens a closed row. A `swapS
 | Temporal is unreachable when an inbound is emitted | the inbound and its owed `inbound/arrived` committed; the owed row stays `pending` | `emit` succeeds, so the adapter acknowledges the message. The relay republishes until Temporal accepts ([owed-events.md](../owed-events.md#relay-confirmed)); a copy that lands twice or late meets the [consumer guards](../owed-events.md#consumer-guards). The Web UI's chat POST answers 202 once the inbound commits, so the tab shows the turn running, with no error, until the relay publishes the event and the turn ends or aborts on the stream; only reopening the conversation clears it sooner. A delivery-delayed state for the tab is not designed (todo.md) |
 | Stale close — a Web UI disconnect, or a lazy rotation, closing by id a session a swap already closed | unchanged | `closeSession` returns `stale`, which the caller logs. The by-address closes (`/end`, Direct's `DELETE` session route) are one statement and have no window |
 | Crash inside an open | nothing: the conversation insert and the swap are one transaction | — |
-| A scheduled fire rotates the user's reachable channels onto its conversation (`findReachableChannelsForUserProfile` includes closed sessions) while a boundary hold is open on one of them, and the hold resolves fresh | the hold's supersede closes the fire's session and opens the fresh conversation; the buffered inbounds drain into it | consistent, at a cost: the fire's reply is skipped at delivery because its session is closed — the same outcome as a reply arriving after `/new` |
+| A system move commits while a turn answers the chat | the chat's active session continues the one that asked | the turn's next read finds it, whichever side of the move the read's snapshot falls: before, the session is active; after, it is continued. The part goes to the same address either way |
+| The user leaves while a system move is in flight | the later commit's session is active | the later one raises `40001` and decides again. A move that committed first is closed by the user's open, which continues nothing. A pipeline's start that lost reads the chat as left and doesn't take it; a fire that lost moves it, and the new session continues only the one the user opened, so the reply owed before stays stopped |
+| A reply owed at the deploy that adds `continues_session_id` | its session closed by an earlier move, with nothing continuing it | the reply is skipped as `refused`; the transcript holds it |
+| A scheduled fire rotates the user's reachable channels onto its conversation (`findReachableChannelsForUserProfile` includes closed sessions) while a boundary hold is open on one of them, and the hold resolves fresh | the hold's supersede closes the fire's session and opens the fresh conversation; the buffered inbounds drain into it | consistent, at a cost: the fire's reply is skipped at delivery because the user's choice ended the move — the same outcome as a reply arriving after `/new` |
 | Temporal unreachable when a hold resolves | `resolveBoundary` has committed the resolution with its `inbound/arrived` events and `conversation/boundary/resolved` owed; the relay's publishes throw at the dispatcher, so the rows stay pending | the call succeeds, so a tap's callback clears the keyboard and answers. The relay republishes every 30 s until Temporal returns ([owed-events.md](../owed-events.md#relay-confirmed)). Meanwhile the waiter is not cancelled and the prompt keeps its question text; the waiter, once it wakes, finds `boundary_not_found` and ends `already_resolved` |
 | The janitor resolves a hold whose sender the channel no longer admits | `resolveBoundary` refuses it as `identity_rejected` before draining, so the row stays with its `expires_at` | residual: the janitor retries it every tick and logs a warning each time; its scan takes the oldest 100 expired holds, so a hundred such rows fill every batch and newer orphan holds are never resolved |
 | Rows written before the index exist at deploy, two of them active on one address | `CREATE UNIQUE INDEX` would fail with `23505` | migration `0074_sessions_close_duplicate_active` closes every active row but the newest per address (highest UUIDv7 id) in its own transaction before `0075_sessions_one_active_per_address` builds the index |
@@ -57,8 +80,9 @@ Transitions not in the table are illegal; nothing reopens a closed row. A `swapS
 
 | Property | Purpose |
 |-|-|
-| `status` | `active` \| `closed` — reachability lifecycle. Closed sessions are excluded from routing and delivery. |
+| `status` | `active` \| `closed` — reachability lifecycle. A closed session gets only the replies owed to it, and only while its chat [continues it](#replies-follow-a-move-confirmed). |
 | `receive` | `none` \| `routed` \| `all` — how this session receives responses |
+| `continuesSessionId` | Nullable: the session whose owed replies this one's chat still takes. See [Replies follow a move](#replies-follow-a-move-confirmed). |
 | `expiresAt` | Nullable; nothing reads or writes it. See [Lifecycle](#lifecycle-confirmed). |
 
 | receive | Example |
@@ -69,12 +93,13 @@ Transitions not in the table are illegal; nothing reopens a closed row. A `swapS
 
 ## Session Close Paths
 
-Every open goes through `swapSession`, which closes whatever is active on the address first; the explicit closes are a separate transition. `status` flips to `closed` by:
+Every open closes whatever is active on the address first; the explicit closes are a separate transition. `status` flips to `closed` by:
 
-1. **Supersede** — `/new`, a boundary hold resolved as fresh, a scheduled fire into an idle conversation (which rotates every reachable channel for the user+profile; see [scheduling.md](../scheduling.md) → *Synthetic conversation turn*) and a pipeline run's start.
-2. **Resume** — `/resume`, the Web UI's stream open, a boundary hold resolved as resume.
-3. **Lazy rotation on stale inbound** — `resolveSession` closes a session quiet past the idle window ([What is a Session](#what-is-a-session)) and returns null; the next inbound starts a fresh conversation (or, when the prior was substantial, fires the [boundary hold](#boundary-hold-resume--start-fresh-prompt-confirmed) instead).
-4. **Explicit close** — by address, in one statement: `/end`, Direct's `DELETE` session route; by id: the Web UI's stream disconnect; by Direct client: `cogmo direct-client revoke`.
+1. **Supersede** — `/new` and a boundary hold resolved as fresh.
+2. **Rotate** — a scheduled fire into an idle conversation (which rotates every reachable channel for the user+profile; see [scheduling.md](../scheduling.md) → *Synthetic conversation turn*) and a pipeline run's start.
+3. **Resume** — `/resume`, the Web UI's stream open, a boundary hold resolved as resume.
+4. **Lazy rotation on stale inbound** — `resolveSession` closes a session quiet past the idle window ([What is a Session](#what-is-a-session)) and returns null; the next inbound starts a fresh conversation (or, when the prior was substantial, fires the [boundary hold](#boundary-hold-resume--start-fresh-prompt-confirmed) instead).
+5. **Explicit close** — by address, in one statement: `/end`, Direct's `DELETE` session route; by id: the Web UI's stream disconnect; by Direct client: `cogmo direct-client revoke`.
 
 The idle timer does **not** close sessions. Its only job is emitting `conversation/idle` for the Observer; reachability is unrelated to whether the user is mid-conversation.
 
@@ -187,7 +212,7 @@ Session lifecycle is adapter-specific: Telegram creates a long-lived session on 
 
 One call, `createConversation(address, handle, { supersede: true })`: in a single transaction, open the new conversation and swap the chat's active session for one pointing at it.
 
-Closing the old session stops pending responses from the old conversation from being delivered. `sendToSession` reads the session before it sends and refuses a closed one, so the delivery is skipped. This handles the "response arrives after `/new`" edge case without cancelling orchestrator runs.
+Closing the old session stops pending responses from the old conversation from being delivered. `sendToSession` reads the session before it sends and refuses one whose chat the user has left ([Replies follow a move](#replies-follow-a-move-confirmed)), so the delivery is skipped. This handles the "response arrives after `/new`" edge case without cancelling orchestrator runs.
 
 ### `/end` Command
 
@@ -206,11 +231,11 @@ The SPA mints a per-tab id, which is the session's `platform_address`:
 
 **A tab stays on the conversation it shows.** A rotation leaves tabs where they are, open or closed, so another conversation's text never streams into the tab's view, its next send still finds its conversation, and a closed tab gets no session back. `start_pipeline`'s answer names the run's page (`/chat/<conversation id>`); a fire's opens the next time `/chat` loads while it is the newest.
 
-The exception is a user no other channel reaches, whose tabs a rotation still takes, every tab the user has had included, so a fire or a pipeline start has somewhere to deliver. Such a tab shows the new conversation's stream in the old view (frames name no conversation), its next send answers 409 until it reopens a conversation, and its disconnect closes only the session its stream opened, not the one the rotation did. Residual: telling an open tab about the new conversation needs a push to it (todo.md → Scheduling).
+The exception is a user no other channel reaches, whose tabs a rotation still takes, every tab the user has had included, so a fire or a pipeline start has somewhere to deliver. Such a tab shows the new conversation's stream in the old view (frames name no conversation), mixed with what is still owed to the old one when a move lands in mid-turn, since that reply [follows the tab](#replies-follow-a-move-confirmed). Its next send answers 409 until it reopens a conversation, and its disconnect closes only the session its stream opened, not the one the rotation did. Residual: telling an open tab about the new conversation needs a push to it (todo.md → Scheduling).
 
 ## Reachability Lookups
 
-`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can `swapSession` onto a fresh conversation. A revoked Direct client's addresses are left out, as its sessions are from `getActiveSessionsForConversation` ([direct-ingress.md](direct-ingress.md#replies)).
+`findReachableChannelsForUserProfile(userId, profileId)` returns distinct `(channelId, platformAddress, receive)` tuples for every channel the user has ever used on this profile, ordered with the latest `receive` mode per address. Closed sessions are included as a source of `(channelId, platformAddress)` tuples — a `/end`-ed Telegram chat is still reachable, and a rotation can move it onto a fresh conversation. A revoked Direct client's addresses are left out, as its sessions are from `getActiveSessionsForConversation` ([direct-ingress.md](direct-ingress.md#replies)).
 
 Web UI tabs (`receive: 'all'`) are returned only when no other address has a reader: a tab's page load mints its address, so most are closed for good, and an open one shows the conversation its user chose ([Web UI Sessions](#web-ui-sessions)). A Direct address outside a client's has no feed, so it doesn't count as a reader.
 
@@ -218,13 +243,13 @@ This is the canonical "where can we reach this user for this profile?" query, us
 
 ## Cleanup
 
-**TODO:** Consider periodic cleanup of closed sessions. They are already excluded from routing, but [Reachability Lookups](#reachability-lookups) read them, so a cleanup keeps each address's newest row per profile. It would only save table size, and may never be needed at personal scale.
+**TODO:** Consider periodic cleanup of closed sessions. [Reachability Lookups](#reachability-lookups) read them, `continues_session_id` references them and an owed reply names one, so a cleanup keeps each address's newest row per profile, and every row one of those still names. It would only save table size, and may never be needed at personal scale.
 
 ## Session and Routing
 
 Sessions are the delivery targets for response routing. See [response-routing.md](response-routing.md) for strategies.
 
-- **`reply` routing** traces the turn's inbound messages back to their `channelSessionId`
+- **`reply` routing** traces the turn's inbound messages back to their `channelSessionId`, following a chat a system move has taken elsewhere
 - **`broadcast` routing** takes every active session on the conversation, for scheduled and pipeline turns
 - **`receive: "all"` sessions** receive all responses for the conversation regardless of routing config (private conversations only)
 
@@ -263,6 +288,7 @@ channel_sessions (
   conversation_id  UUID FK → conversations NOT NULL,
   status           channel_session_status NOT NULL,
   receive          channel_session_receive NOT NULL,
+  continues_session_id UUID FK → channel_sessions,         -- the first of the system moves behind it; NULL = continues none
   expires_at       TIMESTAMPTZ,                            -- nothing reads or writes it
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -293,6 +319,6 @@ CREATE UNIQUE INDEX uq_inbound_idempotency_key
 ```
 
 Indexes:
-- `uq_sessions_active_address` — UNIQUE `(channel_id, platform_address) WHERE status = 'active'`: one active session per address, the key of the keyed insert behind every open (`swapSession`)
+- `uq_sessions_active_address` — UNIQUE `(channel_id, platform_address) WHERE status = 'active'`: one active session per address, the key of the keyed insert behind every open
 - `(channel_id, platform_address, id DESC)` — active session lookup
 - `(conversation_id) WHERE status = 'active' AND receive = 'all'` — receive-all session lookup for routing
