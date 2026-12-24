@@ -2,6 +2,8 @@
 
 ## Phase 0: Project Setup
 
+These items record the setup as it was built. Temporal has since replaced Inngest ([orchestration-temporal.md](design/orchestration-temporal.md)).
+
 - [x] Initialize Node.js project (`package.json`, `tsconfig.json`, Biome, Vitest)
 - [x] Set up TypeScript build (tsx watch for dev, tsup for production)
 - [x] Install core dependencies (Anthropic SDK, Drizzle, Zod v4, Pino, Remeda, neverthrow, ts-pattern, etc.)
@@ -41,7 +43,7 @@ The minimum useful system: talk to it, it remembers things.
 - [x] Instruction file (Stage 1 evolution) — correction extraction via chatTyped(), persisted to steeringRules with graduation + consolidation
 - [x] Steering rules table in PostgreSQL — injected into system prompt per invocation
 - [ ] Explicit instructions as rules — `rule_set` / `rule_remove`, per-user ownership, `/rules` and `cogmo rules` ([design/evolution.md](design/evolution.md) → Explicit Instructions)
-- [ ] Append-only transcript — history append-only within an epoch, checked by a transcript head ([design/prompt-caching.md](design/prompt-caching.md) → Append-only Transcript)
+- [ ] Append-only transcript — history append-only within an epoch, checked by a transcript head ([design/prompt-caching.md](design/prompt-caching.md) → Append-only Transcript). In use; left are one prefix per conversation and Rollout steps 8 and 10 (todo.md)
 - [x] ~~Internal tag stripping~~ — removed; native thinking blocks + tool calls cover the use cases
 - [x] Crash recovery — a turn resumes from its stored iterations and tool results; contract documented in `design/crash-recovery.md`
 - [x] Session lifecycle — idle timer, resolveSession staleness, `/new` command, debounce wiring
@@ -134,7 +136,6 @@ The agent extends its own capabilities — authors small Python programs ("skill
 - [x] Outputs validation against `manifest.outputs` JSON Schema in `runner.invoke` — ajv-compiled and run before persisting; mismatch becomes `status=error` with the schema-failure detail.
 - [x] Cron scheduling — parallel `skill-cron-ticker` (1-min Temporal Schedule, `src/skills/cron-ticker.ts`) locks rows from `skills` where `schedule IS NOT NULL AND disabled = false AND next_run_at <= now()`, advances `next_run_at` via `computeNextRun` shared with the agent-scheduled-prompt ticker, fans out `skills/cron.fire`. The `skill-cron-fire` handler (`src/skills/cron-fire.ts`) calls `runner.invoke` with empty inputs and `trigger='cron'`; manifest-author foot-guns (`required` inputs on a cron-scheduled skill) surface as a `skipped: invalid_inputs` result instead of a retry storm. Disabled / deregistered between tick and fire returns `skipped: skill_not_found` / `skill_disabled`. See changelog `2026-05-19-skill-cron-dispatch.md`.
 - [x] At-most-once invocation — `runner.invoke` accepts an `idempotencyKey` parameter and participates in a Stripe-pattern `recovery_point` state machine at the DB layer (`started → dispatched → executed → finished`, `dispatched` written with `deadline_at` immediately before `task_invoke`). Retries with the same key replay or finalize without re-running the skill body. `skill-runs-sweeper` (every 5 min) finishes a run left at `started` for 15 min as `host_lost` and one `dispatched` past its deadline as `result_lost`, re-firing nothing; a keyed retry then replays that error. Cron-fire passes `skill-cron:${skillId}:${scheduledFor}` (same shape as the event-bus dedup id). Conservative refusal on mid-execute crashes via `SkillInflightCrashedError`; future manifest flag `idempotent_invocation: true` would opt into optimistic re-execute. Agent-loop tool dispatch deferred (needs `toolUseId` threaded). Pattern chosen over Inngest-step-splitting after research across Temporal, Brandur/Stripe, exactly-once.github.io, and the transactional-outbox literature converged on "DB-level beats framework-level." See changelog `2026-05-19-skill-runs-idempotency.md` and `design/skills.md` → At-most-once invocation.
-- [ ] Failure handling — activity retries → Telegram notification on final failure → auto-disable after 3 consecutive failures → `/enable` / `/rollback` recovery
 - [ ] Skill discovery retrieval layer — `search_skills(query)` tool (semantic search over manifest descriptions). Added when tool-list tokens exceed ~5k or tool-selection accuracy drops on evals
 
 ### P3.5 — Telemetry & cost
@@ -143,9 +144,18 @@ The agent extends its own capabilities — authors small Python programs ("skill
 - [x] `skill_runs` tracking — each run records its `git_sha`, run-as user and profile (null on runs from before the columns), `shadow`, and on failure an `error_kind` (`skill_run_error_kind`; defect, expected, pausing, lost and legacy classes, design/skills.md → Run failures). `resource_usage` JSONB column on `skill_runs` (`SkillRunResourceUsageSchema`, validated on read+write via `jsonbZod`). `wallClockMs` is host-derived from `finishedAt - createdAt` and always set; `peakMemoryBytes` rides back via the `task_result.rusage` block populated by container-tier `runner.py` calling `getrusage(RUSAGE_SELF).ru_maxrss * 1024` just before emit. Wasm-tier (Pyodide WASM) leaves `peakMemoryBytes=null` — `getrusage` is process-wide and would inflate under concurrent workers; container-tier synthesised results (wall-clock kill, supervisor watchdog) also leave it null. See changelog `2026-05-19-skill-runs-resource-usage.md`.
 - [ ] Cost accounting — LLM tokens via `ctx.llm.complete()` (pricing table per model), declared `cost_per_call_usd` summed per run, dispatcher enforces daily/monthly budgets from `SKILL.md.budget`. Blocked on `ctx.llm.complete` (P3.2 remainder).
 
-### P3.6 — Deferred (future `[research]`)
+### P3.6 — Skills autonomy
 
-- [ ] Egress-proxy secret substitution — UUID placeholder + HTTP egress proxy that validates destination against secret binding and substitutes on the fly
+The agent drafts a skill, which goes live after automated checks and either a reviewer panel or the owner's approval. Design: [skills.md](design/skills.md) → Authoring pipeline; slices in todo.md → Skills autonomy.
+
+- [x] Egress proxy — where `COGMO_SKILLS_EGRESS_DIR` is set, a running skill reaches only the hosts it declares; register installs dependencies through it from PyPI, and answers the skill's import and tests with placeholders
+- [ ] Bound secrets at the proxy (S8) — `ctx.secrets.get` returns a placeholder, which the proxy substitutes only at the secret's bound destination
+- [ ] Draft lifecycle (S5, S7, S9, S10) — `draft_skill`, spec approval, a coding task per attempt, and the verify stage
+- [ ] Review stage (S11) — Claude Code and Codex reviewers in a read-only sandbox
+- [ ] Failure handling (S12) — notifications for failed cron and event runs, one re-fire of a cron run that ended in a pausing failure, auto-disable on repeated defects, and audit views
+
+### P3.7 — Deferred (future `[research]`)
+
 - [ ] Inter-skill composition — `ctx.skills.invoke(name, inputs)` orchestrator-mediated, recursion cap, permission intersection
 - [ ] Agent-led repair loop — on `skill/failed`, spawn an orchestrator run to diagnose + patch + re-register (aligns with evolution stage 3+)
 - [ ] Audit fail-closed semantics for sensitive ctx methods — P3.1 `ctx-handler.#audit` is fail-open: a DB hiccup logs a warn but lets the skill continue, so a successful `secrets.get` can return the value to Python without the audit row landing. Decide (after threat-model review) whether sensitive methods like `secrets.get` should refuse to return on audit failure while low-risk methods like `now()` stay fail-open. (TODO marker in `src/skills/ctx-handler.ts` `#audit`.)
@@ -186,7 +196,7 @@ Cogmo delegates heavy coding tasks (and evolution-driven code changes) to `claud
 ### P2 — breadth + hardening
 
 - [ ] Codex backend — second `CodingBackend` impl behind same interface
-- [x] Proxy authorization boundary — the create and exec allowlist, container and exec ownership, child container rows, upgraded streams (slices 1–4), the image registry-host rule (slice 5a), the network routes (slice 5c), the volume routes (slice 5d) and owned networks and volumes in the container create policy (slice 5e); a registry allowlist is a `p3` in todo.md
+- [x] Proxy authorization boundary — the create and exec allowlist, container and exec ownership, child container rows, upgraded streams (slices 1–4), the image registry-host rule (slice 5a), the network routes (slice 5c), the volume routes (slice 5d) and owned networks and volumes in the container create policy (slice 5e); a registry allowlist is a `p2` in todo.md
 - [ ] Devcontainer parsing — honour `.devcontainer/devcontainer.json` via devcontainer CLI
 - [ ] Vault socket for credentials — disk-based `.git-credentials` replaced with per-task Unix socket helper
 - [ ] GitHub App migration — installation tokens with ~1h expiry
@@ -215,6 +225,15 @@ These items came out of the testing retrospective on PRs #76/#78/#80/#86 (resolv
 - [ ] **PR-open → Telegram audit invariant** — cross-module test asserting `status === pr_open` produces `coding/task/pr-opened` event AND a Telegram message reaches the conversation's session.
 - [ ] **Setup wizard e2e** — fake-tty test running `cogmo setup` with scripted input, asserting config is written correctly.
 - [ ] **Version-pinning canaries** — explicit tests that octokit, dockerode, Claude CLI flag set haven't drifted. Pin versions in fixtures and assert the CLI/API surface our code uses still exists. Currently a runtime regression would only surface in an integration test.
+
+### Connectors
+
+A process outside Cogmo that dials in over gRPC and runs part of its work. Design: [connectors.md](design/connectors.md).
+
+- [x] Slice 1 — the gRPC contract (`packages/connector-proto/`), the connector server on `CONNECTOR_PORT`, and `cogmo connector`
+- [ ] Slice 2 — coding tasks on a connector
+- [ ] Slice 3 — the Paseo connector and a contract suite
+- [ ] Slice 4 — channel connectors
 
 ## Phase 7: Web UI
 
