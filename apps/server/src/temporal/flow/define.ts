@@ -18,7 +18,7 @@ export interface TriggerEvent<N extends EventName> {
 
 export interface FunctionConfig<N extends EventName, C extends EventName> {
   id: string;
-  /** The handler workflow. It takes the triggering event, or `CronArgs` for a `cron` alone. */
+  /** The handler workflow. It takes the triggering event, `CronArgs` for a `cron` alone, or the key for an `entity`. */
   workflowType: string;
   trigger?: N;
   /**

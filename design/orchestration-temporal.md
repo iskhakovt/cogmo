@@ -236,13 +236,13 @@ A window hands on one event. The others, dropped arrivals included, lose nothing
 
 ### Entity workflow
 
-**Unit:** the domain row the key names, whose states and failure modes its own design holds. The workflow, id `<functionId>:<key>`, is only what moves the row on, for as long as the row is open. No function uses one yet; the first is the skill draft ([skills.md → The wake](skills.md#the-wake)).
+**Unit:** the domain row the key names, whose states and failure modes its own design holds. The workflow, id `<functionId>:<key>`, drives the row for as long as it is open; others may move the row too, each by a guarded transition that owes a wake ([owed-events.md](owed-events.md)). No function uses one yet; the first is the skill draft ([skills.md → The wake](skills.md#the-wake)).
 
 The dispatcher delivers each event by `signalWithStart` with `ALLOW_DUPLICATE`: the server signals the key's open workflow or, whatever way the last one closed, starts one and signals it. The workflow's argument is the key, a row's id, whole even where the workflow id holds its hash. The `wake` signal carries nothing, and nothing else of the event reaches history. So the workflow:
 
 - **reads its row to learn anything.** It sets the `wake` handler before its first `await` and clears the flag the handler sets before each read, so a wake during a read causes another;
 - **ends only on a terminal row**, which no later wake can change. One that ended on any other row would drop a wake that landed after its last read;
-- **continues as new with the key alone.** The next run starts with a read, so it needs no flag carried;
+- **continues as new with the key alone.** The next run starts with a read, so it needs no flag carried. It does so when the server suggests it, which keeps a run below the server's signal and history limits;
 - **derives its emits' ids from the row**, since it never sees a trigger event's id.
 
 No lane runs it, so nothing reports its failure or termination, and nothing starts it again but a wake. Its owner therefore needs a sweep that wakes every open row, and a step in the [rebuild](temporal-rebuild.md#the-steps).
@@ -250,11 +250,11 @@ No lane runs it, so nothing reports its failure or termination, and nothing star
 | Crash point or race | State left | Why it is safe, or the residual |
 |-|-|-|
 | A duplicate or late wake | The row unchanged | One more read; on a terminal row, a run that returns at once |
-| A wake lands as the workflow completes or continues as new | The same run, then closed; or a new run | The server refuses the closing command, as for [the lane](#lane), and the task that repeats it takes the wake: the row was terminal, or the next run reads it. While that task runs, the server can refuse a further wake as [busy](https://docs.temporal.io/references/workflow-task-errors#unhandled-command); the client retries it, then the event's emitter does |
+| A wake lands as the workflow completes or continues as new | The same run, then closed; or a new run | The server refuses the closing command, as for [the lane](#lane), and the task that repeats it takes the wake: the row was terminal, or the next run reads it. While that task runs, the server can refuse a further wake as [busy](https://docs.temporal.io/references/workflow-task-errors#unhandled-command); the client retries it, then the relay or `emit` does |
 | The workflow failed or was terminated | The row open, no workflow | The next wake starts one: the sweep's, if no other |
-| The server is unreachable | The wake undelivered | `emit` retries, and an owed event stays `pending` for the relay's next pass ([owed-events.md → Relay](owed-events.md#relay-confirmed)). A wake that landed with its answer lost is delivered twice |
+| The server is unreachable | The wake undelivered | `emit` retries, and an owed event stays `pending` for the relay's next pass ([owed-events.md → Relay](owed-events.md#relay-confirmed)). A wake that landed with its answer lost is delivered twice. Residual: one an edge sends directly, not owed, waits for the owner's sweep |
 | Temporal's databases are lost | The row open, no workflow | The rebuild's step owes each open row a wake |
-| 10,000 wakes in one run | The run open, wakes refused | The workflow continues as new well below it; one stalled on a failing task can't, and `workflows:stalled` warns |
+| 10,000 wakes in one run | The run open, wakes refused | The workflow continues as new before it; one stalled on a failing task can't, and `workflows:stalled` warns |
 
 ### Event fan-out
 
@@ -378,7 +378,9 @@ A turn needs, across iterations, the provider, budgets, counters, an opened tran
 
 The time-skipping test server isn't used: it is a separate Java binary, unsupported on ARM, and will never support Schedules ([sdk-java#1954](https://github.com/temporalio/sdk-java/issues/1954)).
 
-**Buffered-signal test.** One test holds a lane's workflow task in flight (a worker interceptor delays its completion), sends an `enqueue`, and asserts the job runs, once for the completion command and once for continue-as-new. It pins the server's `UNHANDLED_COMMAND` refusal, which both lanes and windows rest on.
+**Buffered-signal test.** One test holds a lane's workflow task in flight (a worker interceptor delays its completion), sends an `enqueue`, and asserts the job runs, once for the completion command and once for continue-as-new. It pins the server's `UNHANDLED_COMMAND` refusal, which lanes, windows and entity workflows rest on.
+
+**Entity test** (`src/temporal/flow/entity.integration.test.ts`). A wake that starts the workflow, reaches it running, finds it completed or terminated, and, with the closing task held as above, lands as it completes and as it continues as new.
 
 ## Deployment `[confirmed]`
 
@@ -540,8 +542,6 @@ Memory, `docker stats` after the bench (idle in parentheses):
 |-|-|-|-|
 | Temporal 1.32.2 | 119 MiB (66) | 174 MiB (150) | — |
 | Inngest 1.52.0 | 122 MiB (34) | 61 MiB (36) | 11 MiB |
-
-**Entity test** (`src/temporal/flow/entity.integration.test.ts`). A wake that starts the workflow, reaches it running, finds it completed or terminated, and, with the closing task held as above, lands as it completes and as it continues as new.
 
 Image: the worker's native bridge and SDK grow cogmo's image from 991 to 1,074 MB (amd64), with the bundler pruned.
 

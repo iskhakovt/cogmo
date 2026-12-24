@@ -5,6 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { expectDefined } from "../../test/assertions.js";
 import type { EntityActivities, EntityRow } from "../test/entity.workflow.js";
 import { type FlowHarness, recordHistory, startFlowHarness, until, wait } from "../test/harness.js";
 import { defineFunction } from "./define.js";
@@ -76,7 +77,14 @@ async function runsOf(key: string, count: number): Promise<string[]> {
   return statuses.sort();
 }
 
-describe("entity workflow", () => {
+/** How many wakes the history of the key's run `runId`, or its latest, holds. */
+async function wakesOf(key: string, runId: string | undefined): Promise<number> {
+  const handle = flow.temporal.client.workflow.getHandle(`entity:${key}`, runId);
+  const { events } = await handle.fetchHistory();
+  return (events ?? []).filter((event) => event.workflowExecutionSignaledEventAttributes).length;
+}
+
+describe.concurrent("entity workflow", () => {
   it("is started by its first wake and reads again on each later one, a duplicate included", async () => {
     const key = randomUUID();
     await wake(key, "w1", "open");
@@ -116,10 +124,7 @@ describe("entity workflow", () => {
     await wake(key, "w2", "terminal");
     await handleOf(key).result();
 
-    const { events } = await handleOf(key).fetchHistory();
-    expect(events?.filter((event) => event.workflowExecutionSignaledEventAttributes)).toHaveLength(
-      3,
-    );
+    expect(await wakesOf(key, undefined)).toBe(3);
     expect(readsOf(key)).toEqual(["open", "terminal"]);
     expect(await runsOf(key, 1)).toEqual(["COMPLETED"]);
     await recordHistory(flow, "entity-buffered-completion", `entity:${key}`, null);
@@ -135,6 +140,10 @@ describe("entity workflow", () => {
     await wake(key, "w1", "rolling");
 
     expect(await runsOf(key, 2)).toEqual(["COMPLETED", "CONTINUED_AS_NEW"]);
+    // The first run holds both wakes: its continue-as-new was refused for the second.
+    const { raw } = await handleOf(key).describe();
+    const firstRunId = expectDefined(raw.workflowExecutionInfo?.firstRunId, "first run id");
+    expect(await wakesOf(key, firstRunId)).toBe(2);
     expect(readsOf(key)).toEqual(["rolling", "terminal"]);
   });
 });

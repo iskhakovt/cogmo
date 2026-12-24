@@ -231,9 +231,11 @@ The design is [design/orchestration-temporal.md](../../design/orchestration-temp
   `pipeline-stage-runner` do through `conversationTurnLane`
   (`src/agent/turn-functions.ts`). A higher limit lets that many overlap, and
   two scopes don't see each other.
-- **An `entity` workflow is the one mover of a row, and reads that row on every
-  wake.** It clears the wake flag before each read and ends only on a terminal
-  row; its owner sweeps the open rows and re-arms them in a Temporal rebuild
+- **An `entity` workflow drives one row, and reads it again on every wake.**
+  Any other writer makes a guarded transition and owes the wake in its
+  transaction ([owed-events.md](../../design/owed-events.md)). The workflow
+  clears the wake flag before each read and ends only on a terminal row; its
+  owner sweeps the open rows and re-arms them in a Temporal rebuild
   ([design/orchestration-temporal.md](../../design/orchestration-temporal.md#entity-workflow)).
 - **A cancellable function decides from domain state when it fires.** Cancels
   and starts are separate, retried operations, so the ordered cancel is an
