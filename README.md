@@ -24,12 +24,13 @@ Shipped:
 - **Stage 1 self-evolution** — a post-conversation Observer extracts behavioural corrections into steering rules.
 - **Tools** — web search and fetch, files on S3-compatible storage, image generation, voice (TTS/STT), sub-agents, MCP servers.
 - **Scheduling** — recurring and one-off tasks the agent sets itself, managed with `/schedules`.
-- **Skill library** — Python skills in a git-backed repo, run in Pyodide or a container, with risk-tiered deploy approval.
+- **Skill library** — Python skills in a git-backed repo, run in Pyodide or a container, with risk-tiered deploy approval and an optional egress proxy that limits each skill to the hosts it declares.
 - **Coding delegation** — Claude Code in a sandbox, plan approval over Telegram, verified changes pushed as a draft PR.
 - **Web UI** — streaming chat and admin screens.
-- **User-defined pipelines** — staged runs compiled from a free-text description, with human gates; loops and parked waits are next.
+- **User-defined pipelines** — staged runs compiled from a free-text description, with human gates.
+- **Direct clients** — an HTTP API for your own programs to send messages and read replies.
 
-Next: ingestion (Gmail and Calendar over MCP), prompt optimization, and the full evolutionary loop. See [`progress.md`](progress.md) for the phased plan and [`changelog.d/`](changelog.d/) for what's landed.
+Next: skills the agent drafts itself, with automated checks and review before they go live, and coding tasks on external connectors. Later: pipeline loops and waits, ingestion (Gmail and Calendar over MCP), prompt optimization, and the full evolutionary loop. See [`progress.md`](progress.md) for the phased plan and [`changelog.d/`](changelog.d/) for what's landed.
 
 ## Deploy
 
@@ -96,7 +97,7 @@ docker run -d --name cogmo --network cogmo \
   ghcr.io/iskhakovt/cogmo:<version>
 ```
 
-Message your bot on Telegram, or open the web UI through an HTTPS proxy in front of port 9090 and log in with the token `cogmo web-token` prints. Liveness is `GET /health` on the same port. Providers, models, sub-agents, image models and skills are managed afterwards with `cogmo provider`, `cogmo model`, `cogmo subagent`, `cogmo image-provider`, `cogmo image-model` and `cogmo skills` — see [`deploy.md` → Subcommands](deploy.md#subcommands).
+Message your bot on Telegram, or open the web UI through an HTTPS proxy in front of port 9090 and log in with the token `cogmo web-token` prints. Liveness is `GET /health` on the same port. Providers, models, sub-agents, image models and skills are managed afterwards with `cogmo provider`, `cogmo model`, `cogmo subagent`, `cogmo image-provider`, `cogmo image-model` and `cogmo skills`, and `cogmo secrets set` replaces a stored secret — see [`deploy.md` → Subcommands](deploy.md#subcommands).
 
 ## For contributors
 
@@ -108,4 +109,4 @@ Message your bot on Telegram, or open the web UI through an HTTPS proxy in front
 | Track what's queued / in progress | [`todo.md`](todo.md), [`progress.md`](progress.md) |
 | Deploy to your own host | [`deploy.md`](deploy.md) |
 
-The repo is a pnpm workspace: the backend in `apps/server/`, the web UI SPA in `apps/web/`, and shared contracts in `packages/contracts/`. Local dev uses testcontainers — `pnpm dev` boots Postgres, Temporal, RustFS, and Hindsight, applies migrations, runs the backend, and starts the web UI (Vite dev server on http://localhost:5173, proxying to the backend on :9090). It prints a login token to paste into the web UI. No `docker-compose.yml` is shipped for end users.
+The repo is a pnpm workspace: the backend in `apps/server/`, the web UI SPA in `apps/web/`, the contracts both share in `packages/contracts/`, and the connectors' gRPC contract in `packages/connector-proto/`. Local dev uses testcontainers — `pnpm dev` boots Postgres, Temporal, RustFS, and Hindsight, applies migrations, runs the backend, and starts the web UI (Vite dev server on http://localhost:5173, proxying to the backend on :9090). It prints a login token to paste into the web UI. No `docker-compose.yml` is shipped for end users.
