@@ -268,6 +268,12 @@ jobs:
           VERSION: ${{ needs.setup.outputs.version }}
         run: |
           set -euo pipefail
+          # Three images on two platforms. An artifact can expire before a re-run.
+          digests=(*/*)
+          if [[ ${#digests[@]} -ne 6 ]]; then
+            echo "::error::expected 6 digests, found: ${digests[*]}"
+            exit 1
+          fi
           for image in cogmo-devbase cogmo-skills cogmo; do
             sources=()
             for digest in "$image"/*; do
