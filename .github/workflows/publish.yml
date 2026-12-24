@@ -12,8 +12,8 @@ name: Publish
 #
 # `merge` waits on every build and on the suites, so a release can't tag an
 # image that failed them, whichever way this workflow was started, nor tag one
-# image and leave another missing (.github/scripts/tag-release-images.sh). A
-# failure before it leaves untagged digests, which GHCR Cleanup removes;
+# image while another failed to build. A failure before it leaves untagged
+# digests, which GHCR Cleanup removes;
 # "Re-run failed jobs" picks the publish up where it stopped, while the digest
 # artifacts last (7 days).
 #
@@ -245,8 +245,6 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -261,10 +259,30 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # `cogmo` last: it pulls the other two by its own version, so its tag
+      # means theirs exist.
       - name: Tag the release
+        working-directory: /tmp/digests
         env:
+          PREFIX: ghcr.io/${{ github.repository_owner }}
           VERSION: ${{ needs.setup.outputs.version }}
-        run: ./.github/scripts/tag-release-images.sh "ghcr.io/$GITHUB_REPOSITORY_OWNER" "$VERSION" /tmp/digests
+        run: |
+          set -euo pipefail
+          # Three images on two platforms. An artifact can expire before a re-run.
+          digests=(*/*)
+          if [[ ${#digests[@]} -ne 6 ]]; then
+            echo "::error::expected 6 digests, found: ${digests[*]}"
+            exit 1
+          fi
+          for image in cogmo-devbase cogmo-skills cogmo; do
+            sources=()
+            for digest in "$image"/*; do
+              sources+=("$PREFIX/$image@sha256:${digest##*/}")
+            done
+            docker buildx imagetools create \
+              -t "$PREFIX/$image:$VERSION" -t "$PREFIX/$image:latest" "${sources[@]}"
+            docker buildx imagetools inspect "$PREFIX/$image:$VERSION"
+          done
 
   # Vulnerability scan against the released images. SARIF → code-scanning
   # (Security tab); findings don't block the release — triage async, ship
