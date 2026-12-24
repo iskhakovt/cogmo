@@ -15,7 +15,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { FunctionRegistry, RegisteredFunction } from "./define.js";
 import { parseEventData } from "./events.js";
 import type { laneWorkflow } from "./lane.workflow.js";
-import { arriveSignal, cancelSignal, enqueueSignal } from "./messages.js";
+import { arriveSignal, cancelSignal, enqueueSignal, wakeSignal } from "./messages.js";
 import type { FlowCaps, FlowEvent, Job, WindowArrival } from "./types.js";
 import type { debounceWindowWorkflow } from "./window.workflow.js";
 
@@ -170,7 +170,19 @@ export function createDispatcher(deps: DispatcherDeps): Dispatcher {
     );
   }
 
+  /** Signal the key's open workflow, or start one, whatever way the last one closed, and signal it. */
+  async function wake(fn: RegisteredFunction, key: string): Promise<void> {
+    await client.signalWithStart<(key: string) => Promise<void>, []>(fn.workflowType, {
+      workflowId: flowWorkflowId(fn.id, key),
+      taskQueue,
+      args: [key],
+      signal: wakeSignal,
+      workflowIdReusePolicy: "ALLOW_DUPLICATE",
+    });
+  }
+
   async function run(fn: RegisteredFunction, event: FlowEvent, jobId: string): Promise<void> {
+    if (fn.entity !== null) return wake(fn, fn.entity.key(event));
     if (fn.lane !== null) {
       const id = laneId(fn, event);
       await client.signalWithStart<typeof laneWorkflow, [Job]>("laneWorkflow", {

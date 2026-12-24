@@ -1,6 +1,6 @@
 /**
- * A workflow interceptor for the buffered-signal tests: when a lane's or a
- * window's activation ends with a completion or a continue-as-new, it calls the
+ * A workflow interceptor for the buffered-signal tests: when a lane's, a
+ * window's or the test entity's activation ends with a completion or a continue-as-new, it calls the
  * `hold` sink. The worker awaits sink calls before it sends the activation's
  * commands, so the test holds that workflow task in flight for as long as the
  * sink takes.
@@ -21,7 +21,7 @@ export interface HoldSinks extends Sinks {
 
 const { hold } = proxySinks<HoldSinks>();
 
-const HELD = new Set(["laneWorkflow", "debounceWindowWorkflow"]);
+const HELD = new Set(["laneWorkflow", "debounceWindowWorkflow", "testEntityWorkflow"]);
 
 export const interceptors: WorkflowInterceptorsFactory = () => ({
   internals: [

@@ -60,6 +60,12 @@ const functions = [
     cancelOn: { event: "conversation/boundary/resolved", key: (data) => data.boundaryId },
   }),
   defineFunction({
+    id: "entity",
+    trigger: "pipeline/gate.settled",
+    workflowType: "entityWorkflow",
+    entity: { key: (data) => data.gateKey },
+  }),
+  defineFunction({
     id: "narrowed",
     trigger: "coding/task/failed",
     workflowType: "narrowedWorkflow",
@@ -195,6 +201,30 @@ describe("emit", () => {
       "onceWorkflow",
       expect.objectContaining({ workflowId: "once:t9" }),
     );
+  });
+
+  it("wakes an entity's one workflow, handing it the key and none of the event", async () => {
+    const long = "k".repeat(250);
+    for (const gateKey of ["g1", long]) {
+      await dispatcher.emit([
+        { name: "pipeline/gate.settled", id: `s:${gateKey}`, data: { gateKey, waiter: 0 } },
+      ]);
+    }
+    const wake = (workflowId: string, key: string) => [
+      "entityWorkflow",
+      {
+        workflowId,
+        taskQueue: "q",
+        args: [key],
+        signal: expect.objectContaining({ name: "wake" }),
+        workflowIdReusePolicy: "ALLOW_DUPLICATE",
+      },
+    ];
+    expect(client.signalWithStart.mock.calls).toEqual([
+      wake("entity:g1", "g1"),
+      wake(`entity:#${sha(long)}`, long),
+    ]);
+    expect(client.start).not.toHaveBeenCalled();
   });
 
   it("arrives at a debounced function's window with the event's order", async () => {
