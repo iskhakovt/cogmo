@@ -30,7 +30,7 @@ Shipped:
 - **User-defined pipelines** — staged runs compiled from a free-text description, with human gates.
 - **Direct clients** — an HTTP API for your own programs to send messages and read replies.
 
-Next: skills the agent drafts itself, with automated checks and review before they go live, and coding tasks on external connectors. Later: pipeline loops and waits, ingestion (Gmail and Calendar over MCP), prompt optimization, and the full evolutionary loop. See [`progress.md`](progress.md) for the phased plan and [`changelog.d/`](changelog.d/) for what's landed.
+Next: skills the agent drafts itself, which go live after automated checks and review, and coding tasks on external connectors. Later: pipeline loops and waits, ingestion (Gmail and Calendar over MCP), prompt optimization, and the full evolutionary loop. See [`progress.md`](progress.md) for the phased plan and [`changelog.d/`](changelog.d/) for what's landed.
 
 ## Deploy
 

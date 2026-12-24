@@ -146,13 +146,13 @@ The agent extends its own capabilities — authors small Python programs ("skill
 
 ### P3.6 — Skills autonomy
 
-The agent drafts a skill, and automated checks and reviewers pass it before it goes live. Design: [skills.md](design/skills.md) → Authoring pipeline; slices in todo.md → Skills autonomy.
+The agent drafts a skill, which goes live after automated checks and either a reviewer panel or the owner's approval. Design: [skills.md](design/skills.md) → Authoring pipeline; slices in todo.md → Skills autonomy.
 
-- [x] Egress proxy — `ctx.http`, container-tier workers and register's sessions reach only declared hosts, where `COGMO_SKILLS_EGRESS_DIR` is set
+- [x] Egress proxy — where `COGMO_SKILLS_EGRESS_DIR` is set, a running skill reaches only the hosts it declares; register installs dependencies through it from PyPI, and answers the skill's import and tests with placeholders
 - [ ] Bound secrets at the proxy (S8) — `ctx.secrets.get` returns a placeholder, which the proxy substitutes only at the secret's bound destination
 - [ ] Draft lifecycle (S5, S7, S9, S10) — `draft_skill`, spec approval, a coding task per attempt, and the verify stage
 - [ ] Review stage (S11) — Claude Code and Codex reviewers in a read-only sandbox
-- [ ] Failure handling (S12) — activity retries → Telegram notification on final failure → auto-disable after 3 consecutive failures → `/enable` / `/rollback` recovery
+- [ ] Failure handling (S12) — notifications for failed cron and event runs, one re-fire of a cron run that failed for a passing reason, auto-disable on repeated defects, and audit views
 
 ### P3.7 — Deferred (future `[research]`)
 
