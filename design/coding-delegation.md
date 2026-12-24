@@ -218,10 +218,10 @@ CREATE TYPE coding_task_failure_reason AS ENUM (
 coding_tasks (
   id                      UUID v7 PK,
   repo_id                 UUID NOT NULL REFERENCES coding_repos(id),
-  conversation_id         UUID REFERENCES conversations(id),       -- triggering conversation; null for automated triggers (evolution, signal_pipeline). Nullable FK (ON DELETE no-action — same agent-store module, conversations are not pruned).
+  conversation_id         UUID REFERENCES conversations(id),       -- triggering conversation; null for automated triggers (evolution, signal_pipeline) and, [proposed], a skill draft's tasks. Nullable FK (ON DELETE no-action — same agent-store module, conversations are not pruned).
   goal                    TEXT NOT NULL,                          -- the task description (user-authored or machine-authored)
   trigger_source          coding_trigger_source NOT NULL,         -- determines gating (plan approval path)
-  trigger_ref             TEXT,                                   -- optional pointer into the originating subsystem (evolution proposal id, signal batch id)
+  trigger_ref             TEXT,                                   -- optional pointer into the originating subsystem (evolution proposal id, signal batch id; [proposed] the skill draft's id)
   backend                 coding_backend NOT NULL,
   worktree_assignment     JSONB,                                  -- WorktreeAssignmentSchema — discriminated union: {type:"host-path",branch,worktreePath} | {type:"git-remote",branch}, the latter never written: a terminal row from an earlier release holds it, and every reader that needs the host tree refuses or skips it; each with an optional baseSha (absent on rows from before it, and for an empty repo, whose HEAD names no commit): allocateTaskWorktree reads the base (the local repo's HEAD), saves it with the assignment and cuts the branch at exactly that sha, so a re-run cuts again at the same sha; every session the task runs code in (plan, execute, verify) receives it as COGMO_VERIFY_BASE (skills.md → The skills repo toolchain). Null until allocateTaskWorktree runs. Atomic by Zod-on-read-and-write — no half-allocated state.
   session_id              TEXT,                                   -- CLI session for resume
@@ -240,6 +240,7 @@ coding_tasks (
   verify_output           TEXT,                                   -- [confirmed] the suite's masked output, at most 8 KiB, written by runVerify under the run's claim for the PR body; cleared by transitionTaskPendingFix. See Orchestration on Temporal → What lives where
   published_commit        JSONB,                                  -- [confirmed] PublishedCommitSchema = { commitSha, treeSha }: the commit the task's last verify pushed and its tree; null until the first. See Tests without credentials → State machine
   verify_findings         JSONB,                                  -- [confirmed] VerifyFindingsSchema = { runId, fixPass, reason, output }: why the latest failed install command or suite handed the task back; null until the first. See Tests without credentials → State machine
+  seed                    JSONB,                                  -- [proposed] TaskSeedSchema = { from: { commitSha, path } | null, findings }: what a skill draft's later attempt starts from; null for a first attempt and every other source. See Draft tasks → The seed
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- Per-state data tied to the status that writes it; see Task lifecycle → Per-state data.
   CONSTRAINT chk_coding_tasks_reason_with_end CHECK ((failure_reason IS NOT NULL) = (status IN ('failed', 'cancelled'))),
@@ -250,7 +251,7 @@ coding_tasks (
   CONSTRAINT chk_coding_tasks_pr_metadata_after_push CHECK ((pr_metadata IS NULL OR status IN ('pushed', 'pr_open', 'failed', 'cancelled')) AND (status <> 'pr_open' OR pr_metadata IS NOT NULL)),
   CONSTRAINT chk_coding_tasks_verify_output_with_verify CHECK (verify_output IS NULL OR status IN ('verifying', 'pushed', 'pr_open', 'failed', 'cancelled')),  -- [confirmed]
   CONSTRAINT chk_coding_tasks_published_after_gate CHECK ((published_commit IS NULL AND verify_findings IS NULL) OR status NOT IN ('planning', 'awaiting_approval'))  -- [confirmed]
-  -- chk_coding_tasks_fix_passes_bound, and pending_fix in the gate CHECKs: Skills-repo pre-submit → State machine; chk_coding_tasks_fix_owed: Tests without credentials → State machine
+  -- chk_coding_tasks_fix_passes_bound, and pending_fix in the gate CHECKs: Skills-repo pre-submit → State machine; chk_coding_tasks_fix_owed: Tests without credentials → State machine; [proposed] chk_coding_tasks_draft_shape and chk_coding_tasks_seed_from_draft: Draft tasks → The source
 )
 
 coding_repos (
@@ -348,6 +349,8 @@ The per-state data stays in columns rather than one JSONB blob per state: the re
 | `credentials_unavailable` | each run's credentials gate, `checkTaskCredentials`: a missing Claude OAuth token (the plan run always, execute on the create path, verify); for verify also an unparsable remote URL or a missing or malformed GitHub identity. A later activity of verify's that finds the identity gone records it too | the operator-actionable message |
 | `stage_failed` `[confirmed]` | `stageTree`, when staging, the checkout or the copy fails ([Tests without credentials](#tests-without-credentials-confirmed)) | git's output |
 | `install_failed` `[confirmed]` | `stageTree`: the install command failed with no fix pass left, or exited 78 ([Tests without credentials](#tests-without-credentials-confirmed)) | the output's last 8 KiB |
+| `install_unavailable` `[proposed]` | `stageTree`: the install command exited 78, in place of `install_failed` ([Draft tasks](#a-fault-that-is-not-the-authors)) | the output's last 8 KiB |
+| `seed_unavailable` `[proposed]` | `allocateTaskWorktree`, when the seed's commit cannot be fetched ([Draft tasks](#the-seed)) | git's output |
 | `run_terminated` `[confirmed]` | `recordRunFailure`, for a lost activity or the workflow's own cancellation; `reconcileCodingRun`, on the lane's report ([Orchestration on Temporal](#the-lanes-report)) | fixed text naming the activity; or the function, job, reason and phase |
 | `cutover_abandoned` `[confirmed]` | the coding re-arm, for a task a run held at the cutover, and for a `queued` task when no coding sandbox is configured ([Cutover re-arm](#cutover-re-arm)) | null |
 | `sandbox_not_released` `[confirmed]` | `runPlanSession` and `createTaskSandbox`, when `deleteByTaskId` refuses or can't confirm the removal of the task's previous containers; `createTaskSandbox` for a verify run opened before the three sessions; `runExecuteSession`, `stageTree`, `runVerify` and `publishTree`, when the run's container is gone or another process instance started it | fixed text |
@@ -1171,7 +1174,7 @@ Every run reaps its own sandbox: execute at its hand-off, verify in `releaseVeri
 
 ### With S10
 
-S10's rounds are the outer loop. An exhausted pre-submit, and a refusal the pre-submit could not foresee, spend a round as a register rejection does; `presubmit_stale_base` starts a new attempt in the same round, whose start merges `main` (S9). Which of S10's checks the pre-submit covers is in [skills.md → Coding failures](skills.md#coding-failures).
+S10's rounds are the outer loop. An exhausted pre-submit, and a refusal the pre-submit could not foresee, spend a round as a register rejection does; `presubmit_stale_base` starts a new attempt in the same round, which starts from `main`. Which of S10's checks the pre-submit covers is in [skills.md → Coding failures](skills.md#coding-failures).
 
 **Credentials.** The dry run is a draftless register for credentials, on a draft's task too. Where the egress proxy is on, it takes its own `skill_register_sessions` row ([skills.md → Egress proxy](skills.md#egress-proxy-proposed) → Draftless register phases), so its sessions hold the egress credentials a draftless register's hold. It never moves the attempt's `verify_phase`, which the draft's verify and register stages own.
 
@@ -1207,20 +1210,172 @@ That is 1.11k to 1.32k production lines. Tests run two to three times that: repl
 
 ## Draft tasks `[proposed]`
 
-A skill draft authors each attempt through a coding task of its own ([skills.md → The coding task](skills.md#the-coding-task)). The draft's workflow starts the task and reads its row until it is terminal, so the coding workflows, their events and their cancel stay as they are. What this module adds (todo.md → Skills autonomy S9, which designs each with its CHECKs and failure rows before building):
+A skill draft authors each attempt through a coding task of its own ([skills.md → The coding task](skills.md#the-coding-task)). The draft's workflow starts the task and reads its row until it is terminal. The task is an ordinary one: the same statuses, claims, workflows, events and cancel, with no new activity, so no workflow's command order changes. What differs is where it comes from, what it starts from, and who reports its end.
 
 | Addition | Why |
 |-|-|
-| `skill_draft` in `coding_trigger_source`, the draft's id in `trigger_ref` | The plan run clears its own gate ([Plan gate](#plan-gate-confirmed)); the re-arm and the rebuild treat the task as `evolution`'s |
-| Admission that takes the caller's transaction | The task, its owed `coding/task/start` and the draft's attempt row commit together, so neither exists without the other. A refusal is a value: the draft retries it every five minutes |
-| `baseRef` on the task | An attempt starts from the previous attempt's tip with local `main` merged in on the host and pushed with the task, in a fresh session seeded with the findings |
-| `closeTaskPr(taskId)`, idempotent | The draft closes the PR of an attempt it superseded |
-| The auto-register and the failure announcer skip a `skill_draft` task | The draft registers and reports its own attempts |
-| [Tests without credentials](#tests-without-credentials-confirmed), a prerequisite | A draft's code is written from a spec nobody reads as code, so it must never run beside a credential |
+| [`skill_draft`](#the-source) as a trigger source | The plan run clears its own gate; the auto-register and the failure announcer leave the task to its draft |
+| [Admission](#admission-for-a-draft) for a second kind of caller | The task, its owed start and the draft's attempt row commit together |
+| [A seed](#the-seed) on the task: an earlier version of the skill, and findings | An attempt continues the work on today's `main`, in a fresh session |
+| [`closeTaskPr`](#closing-a-pr) | The draft closes the PR of an attempt it superseded |
+| [`install_unavailable`](#a-fault-that-is-not-the-authors) | A package index that is down is not the author's failure |
 
-Not added: draft ids in `coding/task/*` events, since the draft reads the row and a Cancel emits none; and a per-source quota, failure backoff or priority ([Admission & Rate Limiting](#admission--rate-limiting-proposed)), since a draft starts from a user turn and its rounds and attempts bound it.
+[Tests without credentials](#tests-without-credentials-confirmed) is a prerequisite: a draft's code is written from a spec nobody reads as code, so it must never run beside a credential.
 
-A draft's Abandon cancels its task through `cancelTaskIfActive` in the Abandon's transaction, and a task not terminal 8 h after its insert is cancelled the same way by the draft.
+### The source
+
+`skill_draft` joins `coding_trigger_source`. A draft's task carries:
+
+| Column | Value |
+|-|-|
+| `trigger_ref` | the draft's id |
+| `idempotency_key` | `skill-draft:<draftId>:<round>:<attempt>` |
+| `conversation_id` | null, even when the draft came from a conversation: the draft posts its own cards and notices, so no plan, progress or failure of the task reaches a chat. `cogmo coding` lists the task |
+
+Every place that reads the source, or acts on a finished skills-repo task:
+
+| Place | For `skill_draft` |
+|-|-|
+| `resolveGate` (`plan-gate-stage.ts`) | `no_interactive_gate`, as `evolution`: `parkPlan` stamps `plan_approved_at` and owes `coding/task/plan-approved` in the hand-off's transaction |
+| The cutover re-arm (`rearm-coding-tasks.ts`) | an unstamped `awaiting_approval` is approved, as `evolution`'s; every other status takes its existing arm |
+| `autoRegisterSkill` | skipped, `draft_task`, read from the row in its snapshot transaction. The draft registers its own attempt |
+| `announceTaskFailure` | skipped, `draft_task`. The draft turns the failure into a finding, a new attempt or a park |
+| `reconcileTaskPr` | closes the PR it attaches ([Closing a PR](#closing-a-pr)) |
+
+Two CHECKs hold the shape. Each lists the sources that exist without naming the new one, so they share the `ADD VALUE`'s migration file; a later source joins the list in its own migration.
+
+- `chk_coding_tasks_draft_shape`: `trigger_source IN ('user', 'evolution', 'signal_pipeline') OR (trigger_ref IS NOT NULL AND idempotency_key IS NOT NULL AND conversation_id IS NULL)`
+- `chk_coding_tasks_seed_from_draft`: `seed IS NULL OR trigger_source NOT IN ('user', 'evolution', 'signal_pipeline')`
+
+### Admission for a draft
+
+`admitCodingTask` already runs in its caller's transaction and already recovers by key, counts against the repo's cap, inserts, and owes `coding/task/start` while the row is `queued`. It gains one argument in place of `conversationId`, `source`:
+
+- `{ kind: "user", conversationId }`
+- `{ kind: "skill_draft", draftId, seed }`, which requires the idempotency key
+
+`startDraftAttempt` calls it and inserts the attempt row in the same transaction. A refusal is the value `rejected`: the transaction writes nothing and the draft stays in `awaiting_slot`. After the commit the caller does what `delegate` does: wakes the relay, and logs a refused owed event. Before the transaction it checks that a coding sandbox is configured, and parks at `stage_unavailable` (`sandbox`) when none is.
+
+### The seed
+
+`coding_tasks.seed`, nullable JSONB, `TaskSeedSchema`, written at insert and never after:
+
+| Field | Holds |
+|-|-|
+| `from` | `{ commitSha, path }`, or null: the commit to take a directory from, and the directory, `skills/<name>` |
+| `findings` | the findings the attempt answers, masked and fitted to 32 KiB at a finding boundary by `admitCodingTask` |
+
+The column is null for a draft's first attempt and for every other source. It is set while the task is `queued`, so `chk_coding_tasks_queued_bare` does not name it.
+
+**What the worktree starts as.** Local `main`, with the seed's directory laid over it:
+
+1. `allocateTaskWorktree` reads local `main` and saves the assignment, `baseSha` included, as for any task.
+2. In the staging clone, before the rename and before any sandbox has the tree mounted, `allocateWorktree` cuts the branch at `baseSha`, fetches `from.commitSha` by sha from `remote_url` with the repo's PAT through askpass, and runs `git restore --source=<commitSha> --staged --worktree -- <path>` with literal pathspecs. That makes the directory the commit's exactly, its deletions included. When the commit has no directory at that path, nothing is laid over.
+3. The clone is renamed into place.
+
+The seed is an uncommitted change, not a commit. Everything after it is unchanged: the stage session commits it with the author's edits, and `publishTree` publishes one commit whose parent is `baseSha`.
+
+| Consequence | Why it holds |
+|-|-|
+| No conflict is possible | Nothing is merged: the directory comes from one side, and the rest from the other |
+| A `main` that moved costs no round | The tip descends from the `main` read at allocation, so only a deploy after that read makes register refuse it (`presubmit_stale_base`, a new attempt in the round) |
+| A mirror behind local `main` costs no round | The push carries the ancestors the remote lacks. **Residual:** until the mirror catches up the PR's diff shows them |
+| Edits the last attempt made outside its skill are dropped | Only the one directory is taken |
+| `COGMO_VERIFY_BASE` stays `baseSha` | So the checks see the whole skill as the change, whatever the attempt number |
+| Register's identity check needs no exception | No commit of Cogmo's, and none of an earlier attempt's, is in `main..tip` |
+| `main`'s own change to the same directory is overwritten | Only Cogmo advances `main`, and a deploy or rollback of this skill while its draft is open moves the skill's sha, on which register ends the draft `base_moved`. [Re-merge](skills.md#re-merge), which continues past such a change, must put `main`'s diff of the directory in the findings |
+
+**Which commit.** The draft names the `published_commit` of its latest attempt that has one, read from the attempts' task rows. An attempt that failed its suite three times published nothing, so the next one starts from an older attempt's version, or from `main`. The findings then speak of code the session cannot see, and the prompt says so.
+
+**The session is fresh.** The plan prompt carries the findings after the goal, fenced as data, as "what an earlier attempt was told". The execute session resumes the plan's and needs no repeat. A fix pass's session has no scrollback, so its prompt carries them too, below what failed.
+
+### Closing a PR
+
+`closeTaskPr(deps, { taskId }, signal)`, a use case in `agent/coding/`, returns `Result<CloseOutcome, CloseError>`:
+
+| Found | Does | Returns |
+|-|-|-|
+| the task is not terminal | nothing | error `task_running` |
+| no PR on the row | looks up an open PR from the task's branch and attaches it (`attachOpenTaskPr`'s lookup, a failed lookup being an error here); none found | `none` |
+| an open PR | closes it | `closed` |
+| a closed PR, by a repeat or by hand | nothing | `already_closed` |
+| a merged PR | nothing | `merged` |
+| GitHub says 404 for it | nothing | `none` |
+| 401 or 403; anything else GitHub or the network refuses | nothing | error `auth_failed`; `unreachable` |
+
+It writes nothing to the task but an attached PR, and it keeps the branch: the next attempt's seed is fetched from it. Every success lets the draft stamp `pr_closed_at`; an error leaves the stamp owed. A close that races a merge fails or is ignored at GitHub, and a repeat reads `merged`.
+
+**A PR someone merged by hand** changes nothing for the draft, which registers its attempt's sha and never reads the PR. The remote's `main` then holds a commit local `main` lacks, which the mirror records as `diverged` and the owner repairs ([skills.md → Mirror state](skills.md#repo-location)). **A PR someone closed or reopened by hand** stays as they left it, but for a reopened one whose close is still owed.
+
+`reconcileTaskPr` calls it for a `skill_draft` task that ended `failed` or `cancelled`. An Abandon can land while the PR's create is in flight, after which the draft has nothing left to run; the coding run's own exit is what sees the PR. Its timeout becomes 120 s, for three requests.
+
+### A fault that is not the author's
+
+An install command that exits 78 fails the task with a reason of its own, `install_unavailable`, in place of `install_failed`. 78 keeps its meaning, that no change to the branch can make the command pass, and no fix pass is granted. The skills repo's command exits 78 in three cases:
+
+| Case | How it knows |
+|-|-|
+| the base has no `.cogmo/prepare` | as today |
+| the toolchain itself cannot be fetched | the launcher first runs an empty script in the toolchain's own locked environment; everything that reads is Cogmo's |
+| a skill's compile or fetch fails, and the index does not answer | `.cogmo/prepare` then installs its own pinned PyYAML from the index with no cache, into a temporary directory. If that fails too, the index is at fault, whatever `uv` printed |
+
+The last two wait first: the command tries again every 15 seconds and gives up five minutes after the first failure, inside the install step's ten. So a short outage loses no work. No text of `uv`'s is parsed, since an unknown package and an unreachable index share an exit code.
+
+**Residuals.** An index that answers for PyYAML and not for the skill's package is charged to the author, as is an outage that ends between the failure and the control. An install step that hangs to its cap stays `install_failed`.
+
+### Rounds and fix passes
+
+Each counter has one writer and reads nothing of the other's:
+
+| Counter | Counts | Bound | Moved by |
+|-|-|-|-|
+| `presubmit_fix_passes`, on the task | failed installs, suites and register refusals inside one task | 2, from 0 at each task | verify's hand-back |
+| `attempt`, on the draft | tasks within a round | the fourth retrying one parks | `settleAuthoring` |
+| `round`, on the draft | versions that a check judged and refused | `max_rounds` | `settleAuthoring`, `settleVerify`, `settleReview`, `registerDraft` |
+
+A fix pass never moves the draft, which reads only a terminal row. The task's reason then moves the draft once, by [Coding failures](skills.md#coding-failures): **a round is spent only when a check judged the author's work and refused it.** A session that died, a push that failed or a bug judged nothing, so it is a new attempt, and the fourth in a round parks for the owner instead of ending the draft.
+
+### Failure modes
+
+The task's own crash points are [Orchestration on Temporal](#failure-modes) and [Tests without credentials](#tests-without-credentials-confirmed) → Failure modes; the draft's are [skills.md → The workflow](skills.md#the-draft-workflow). These are the ones between them:
+
+| Crash point or race | State left | Why safe, or the residual |
+|-|-|-|
+| `startDraftAttempt` fails before its commit | no task, no attempt row, nothing owed | one transaction; the activity runs again |
+| It commits and its result is lost | `queued`, the start owed | the repeat finds the draft past `awaiting_slot` and returns `stale`; the key would recover the same task |
+| Two admissions pass each other's count | two tasks on the repo | the cap's accepted race. The two are of different drafts, each in its own worktree |
+| The owed start is refused by the relay | `queued` with no run | the draft cancels it 8 h after its insert and parks. The admission logs the refusal |
+| The process dies while the worktree is cut or seeded | `failed: run_terminated`; at most a `.partial` clone | one attempt; a new task has its own path. **Residual:** the `.partial` stays, as for any allocation lost today |
+| The seed's commit cannot be fetched | `failed: seed_unavailable`, or `auth_failed` when the remote refuses the PAT; `credentials_unavailable` with no identity | a new attempt, or the `credentials` park. **Residual:** a commit the remote no longer has fails every attempt, and the owner abandons the draft; GitHub keeps a PR's commits after its branch is deleted |
+| The author changes nothing in a seeded attempt | as its checks decide | the seed is published as a new commit and judged again, so a repeated refusal spends one round, and rounds are bounded |
+| The plan fails in a seeded attempt | `failed`; a WIP ref that repeats the seed | the salvage sees an uncommitted change. **Residual:** one redundant ref |
+| `coding/task/pr-opened` or `coding/task/failed` for a draft's task | unchanged | both subscribers read the row and skip |
+| The task is cancelled by the draft's Abandon, the 8 h limit or `cogmo coding cancel` | `cancelled` | one conditional write (`cancelTaskIfActive`); the first two are in the draft's transaction, and the third reaches the draft when it next reads the row. A run in flight stops at its watch and cleans up. **Residual:** cancelled while parked between two runs, the worktree stays on disk, as for any task |
+| Abandon while the PR is being created | `cancelled`, the PR attached and closed | the run's exit does both. **Residual:** a run that dies with no exit leaves the PR open; nothing registers it |
+| `closeTaskPr` closes, and its result is lost | the PR closed, `pr_closed_at` null | the repeat reads `already_closed` |
+| Temporal is rebuilt | `queued` and `pending_*` re-armed; `planning`, `executing`, `verifying` and `pushed` → `cutover_abandoned` | as for any task. The draft's wake comes after the coding step: it waits on a re-armed task and starts a new attempt for an abandoned one, seeded with what it had published |
+| Rollback to a release that has this section but no drafts | as the task's run leaves it | nothing registers or announces it, and nothing reads its end; the draft row waits for the upgrade |
+| Rollback to a release older than this section | a task not yet past its gate → `failed`: `resolveGate` has no arm for the source. One past it goes on to `pr_open`, where that release's auto-register deploys it at its own risk tier, **without the owner's second tap** | the build order below keeps this two releases away. Past that, the operator cancels drafts' tasks (`cogmo coding cancel`) before rolling back |
+
+**Tests.** PGlite: the CHECKs, admission with a sibling insert that rolls back, recovery by key. Unit, over real git repositories: the overlay with `main` ahead, a deletion, a commit without the directory, an unknown sha; each `closeTaskPr` row; the auto-register's and the announcer's skips; the re-arm's arms. The launcher and `.cogmo/prepare` against an index that refuses, one that recovers and an unknown package. Integration (Gitea): a seeded task from `queued` to `pr_open` on a remote whose `main` lags.
+
+### Build order
+
+| PR | Contains | Migration | Production lines |
+|-|-|-|-|
+| 1 | The source, its CHECK, admission's `source`, the gate, the re-arm, the two skips | `ADD VALUE 'skill_draft'`, `chk_coding_tasks_draft_shape` | 120–170 |
+| 2 | The seed: its column and CHECK, the overlay, `seed_unavailable`, the prompts | the column, the CHECK, `ADD VALUE 'seed_unavailable'` | 200–260 |
+| 3 | `closeTaskPr` and `reconcileTaskPr`'s call | none | 120–160 |
+| 4 | `install_unavailable`, the launcher's and `.cogmo/prepare`'s controls | `ADD VALUE 'install_unavailable'` | 60–90 |
+
+2 and 3 need 1 and can be built side by side. 4 stands alone and helps every skills task at once. S10, which inserts the first `skill_draft` row, ships in a later release than 1, so that rolling back one release never meets the auto-register that does not know the source.
+
+### Left out
+
+- **A merge commit of `main` and the earlier tip.** It can conflict, which needs a state and a writer; it needs a second sha beside `baseSha` for the publish, and it puts earlier attempts' commits in `main`'s history. The skill's directory is all an attempt may change, so taking the directory gives the same tree.
+- **Seeding from the salvage's `refs/cogmo-wip/<taskId>`**, which would keep the work of an attempt that failed its suite. The ref is best effort and is pushed after the row turns `failed`, so an attempt would start from it or not by a race.
+- **Draft ids in `coding/task/*` events.** The draft reads the row, and a Cancel emits none.
+- **A quota, backoff or priority for the source** ([Admission & Rate Limiting](#admission--rate-limiting-proposed)). A draft starts from the owner's request, and its rounds and attempts bound it.
 
 ## Tests without credentials `[confirmed]`
 
