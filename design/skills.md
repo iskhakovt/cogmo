@@ -931,8 +931,8 @@ Every way an attempt's coding task ends maps to one outcome for the draft:
 | Outcome | The task |
 |-|-|
 | the attempt's tip goes to verify | `pr_open` |
-| spend a round, the failure as a finding | `failed`, a check having refused the author's work: `verify_failed`, `verify_timed_out` and `install_failed`, each reached only after the task's fix passes ([coding-delegation.md → Tests without credentials](coding-delegation.md#tests-without-credentials-confirmed)); `presubmit_refused`, whose detail is register's findings; any reason when the task's `published_commit` is its `baseSha`, with the finding that the attempt changed nothing |
-| new attempt in the same round | `failed`, nothing having been judged: `cli_exit_error`, `no_plan_produced`, `branch_conflict`, `pr_validation_failed` (any 422, a remote with no `main` yet included), `unexpected_error`, `unknown`, `run_terminated`, `stage_failed`, `cutover_abandoned`, `start_emit_failed`, `push_failed`, `pr_open_failed`; `presubmit_stale_base`, since the new attempt starts from `main`; the fourth such attempt in one round parks at `stage_unavailable` (`retries_exhausted`) instead |
+| spend a round, the failure as a finding | `failed`, a check having refused the author's work: `verify_failed`, `verify_timed_out` and `install_failed`, each reached only after the task's fix passes ([coding-delegation.md → Tests without credentials](coding-delegation.md#tests-without-credentials-confirmed)); `presubmit_refused`, whose detail is register's findings; `pr_validation_failed` when the task's `published_commit` is its `baseSha`, with the finding that the attempt changed nothing |
+| new attempt in the same round | `failed`, nothing having been judged: `cli_exit_error`, `no_plan_produced`, `branch_conflict`, `pr_validation_failed` (any other 422, a remote with no `main` yet included), `unexpected_error`, `unknown`, `run_terminated`, `stage_failed`, `cutover_abandoned`, `start_emit_failed`, `push_failed`, `pr_open_failed`; `presubmit_stale_base`, since the new attempt starts from `main`; the fourth such attempt in one round parks at `stage_unavailable` (`retries_exhausted`) instead |
 | park at `blocked: stage_unavailable` (`credentials`) | `failed`: `auth_failed`, `claude_auth_failed`, `pr_auth_failed`, `credentials_unavailable`, `sandbox_not_released` |
 | park at `blocked: stage_unavailable` (`index`) | `failed`: `install_unavailable`, the package index or the toolchain out of reach for the install step's seven minutes of retries: an attempt made at once would only pay for another author session |
 | abandon (`user_abandoned`) | `cancelled`, by anything but the draft's own Abandon, which has already ended the draft |
@@ -1017,7 +1017,7 @@ Each activity is a use case with its deps bound at boot (`createSkillDraftActivi
 | `readDraft`, `readDraftAttempt` | Reads; `readDraft` with `fresh` also counts the start; `readDraftAttempt` returns `running`, `terminal` or `overdue` | 30 s / — | 10 | `started_run_id` |
 | `postDraftCard`, `postDraftNotice` | The card's claim (`attempts`, `nextPostAt`), a channel action on each of the owner's active sessions, then `card.postedAt` or `noticePostedAt` when one posted; guarded on `park_seq`. The notice tells of an `abandoned` draft and why; a `live` one's is the deploy's | 1 min / — | 1 | The stamp; a crash between a post and its stamp posts twice |
 | `expireDraftPark`, `settleAuthoring`, `settleVerify`, `settleReview`, `settleApproval`, `parkDraft` | One transition | 30 s / — | 10 | Its guard: a repeat reads the row moved and returns `stale` |
-| `startDraftAttempt` | The seed's commit fetched, then admission and the attempt's inserts, or the park | 2 min / — | 10 | The task's key and the attempt row's unique key |
+| `startDraftAttempt` | The seed's commit fetched, then admission and the attempt's inserts, or the park | 2 min / 30 s | 10 | The task's key and the attempt row's unique key |
 | `verifyInstall`, `verifyCode` | The verify-install and verify-code sandbox sessions ([Verify phases](#verify-phases)) | 15 min / 1 min | 2 | The attempt's phase and generation |
 | `reviewDraft` | One reviewer's session and its review row ([Review stage](#review-stage)) | 12 min / 1 min | 2 | The review row, first write winning; a repeat bills the session again |
 | `registerDraft` | Register and the draft's transition | 10 min / 1 min | 2 | One transaction for the deploy and the transition |
@@ -2830,7 +2830,7 @@ skill_draft_rounds (
   round            INT NOT NULL,
   attempt          INT NOT NULL,
   coding_task_id   UUID NOT NULL UNIQUE REFERENCES coding_tasks(id),   -- keyed skill-draft:<draftId>:<round>:<attempt>
-  findings         JSONB NOT NULL,           -- SkillFindingsSchema: what this round was asked to fix; [] at round 0
+  findings         JSONB NOT NULL,           -- SkillFindingsSchema: what this round was asked to fix; [] at round 0, but for a Repair's failures
   tip_sha          TEXT,                     -- nullable: null until the attempt's coding task opens its PR
   verify_report    JSONB,                    -- nullable: SkillVerifyReportSchema; null until verify settles
   register_rejection JSONB,                  -- nullable: RegisterRejectionSchema; set iff the attempt's register returned a terminal-group rejection other than

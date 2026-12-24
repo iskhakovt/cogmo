@@ -1267,7 +1267,7 @@ Two CHECKs hold the shape. The first lists the sources that exist without naming
 | `from` | `{ commitSha, path }`, or null: the commit to take a directory from, and the directory, `skills/<name>` |
 | `findings` | the findings the attempt answers, masked and fitted to 32 KiB at a finding boundary by `admitCodingTask` |
 
-The column is null for a draft's first attempt and for every other source. It is set while the task is `queued`, so `chk_coding_tasks_queued_bare` does not name it.
+The column is null for every other source, and for a draft's first attempt unless the draft is a Repair, whose first attempt has `from: null` and the failures it answers. It is set while the task is `queued`, so `chk_coding_tasks_queued_bare` does not name it.
 
 **What the worktree starts as.** Local `main`, with the seed's directory laid over it:
 
@@ -1294,7 +1294,7 @@ The seed commit reaches no branch: `publishTree` takes the staged tree, not its 
 
 ### The attempt's commit
 
-The auto-register also fetches a task's branch into the local skills repo, and the pre-submit deletes the ref it fetches into and proceeds when that fetch fails. So a draft fetches its own: `fetchTaskTip(deps, { taskId }, signal)` fetches the row's `published_commit` by sha from `remote_url` into `refs/cogmo-draft/<taskId>` of the bare repo, outside `refs/heads/`, where no `cogmo skills register --branch` can name it. It returns the sha, or `auth_failed`, `credentials_unavailable` or `unreachable`, a sha the remote no longer has included. When the ref already names the sha it fetches nothing, so a repeat works while the remote is down.
+The auto-register also fetches a task's branch into the local skills repo, and the pre-submit deletes the ref it fetches into and proceeds when that fetch fails. So a draft fetches its own: `fetchTaskTip(deps, { taskId }, signal)` fetches the row's `published_commit` by sha from `remote_url` into `refs/cogmo-draft/<taskId>` of the bare repo, outside `refs/heads/`, where no `cogmo skills register --branch` can name it. It returns the sha, or `auth_failed`, `credentials_unavailable` or `unreachable`, a sha the remote no longer has included. When the ref already names the sha it fetches nothing, so a repeat works while the remote is down. The fetch is ended at 60 seconds, as `unreachable`, or at the activity's cancellation.
 
 The draft calls it twice: at the start of `verifyInstall`, before anything reads the commit, and in `startDraftAttempt`, before the admission's transaction, for the commit the seed names. A failure parks at `stage_unavailable`, with the cause `credentials` or `remote`. The ref holds the commit through an approval's wait; the draft deletes its attempts' refs when it ends, best effort, since by then a deployed commit is on `main`.
 
@@ -1318,7 +1318,7 @@ It writes nothing to the task, and it keeps the branch: the next attempt's seed 
 
 **A PR someone merged by hand** changes nothing for the draft, which registers its attempt's sha and never reads the PR. The remote's `main` then holds a commit local `main` lacks, which the next push of `main` finds and records as `diverged`, for the owner to repair ([skills.md → Mirror state](skills.md#repo-location)). **A PR someone closed or reopened by hand** stays as they left it, but for a reopened one whose close is still owed.
 
-`reconcileTaskPr` calls it for a `skill_draft` task that ended `failed` or `cancelled`. An Abandon can land while the PR's create is in flight, after which the draft has nothing left to run; the coding run's own exit is what sees the PR. An `unreachable` close throws, so the activity's three attempts repeat it; any other error is logged. Its timeout becomes 120 s, for three requests. `recordPrOpened`, which reads any failed PR read as `pr_open_failed`, records a 401 or 403 as `pr_auth_failed`, so a PAT that dies between the create and the read parks the draft instead of paying for another attempt.
+`reconcileTaskPr` calls it for a `skill_draft` task that ended `failed` or `cancelled`. For such a task `attachOpenTaskPr`, which it and the cutover re-arm use, also matches the head against `published_commit`, and looks nothing up without one: two tasks created in the same millisecond share a branch name, and the other's PR must not be attached and closed. An Abandon can land while the PR's create is in flight, after which the draft has nothing left to run; the coding run's own exit is what sees the PR. An `unreachable` close throws, so the activity's three attempts repeat it; any other error is logged. Its timeout becomes 120 s, for three requests. `recordPrOpened`, which reads any failed PR read as `pr_open_failed`, records a 401 or 403 as `pr_auth_failed`, so a PAT that dies between the create and the read parks the draft instead of paying for another attempt.
 
 ### A fault that is not the author's
 
@@ -1330,7 +1330,7 @@ An install command that exits 78 fails the task with a reason of its own, `insta
 | the toolchain itself cannot be fetched | the launcher first runs an empty script in the toolchain's own locked environment; everything that reads is Cogmo's |
 | a skill's compile or fetch fails, and the index does not answer | `.cogmo/prepare` then installs its own pinned PyYAML from the index with no cache, into a temporary directory. If that fails too, the index is at fault, whatever `uv` printed |
 
-The last two wait first: the command tries again every 15 seconds until seven minutes after it started, one deadline that the launcher sets, `.cogmo/prepare` shares, and every `uv` call is cut at. When the deadline passes with no verdict, the launcher ends what still runs and exits 78, whether or not the control had started. So an index that hangs never reaches the step's ten-minute cap, and a short outage loses no work. No text of `uv`'s is parsed, since an unknown package and an unreachable index share an exit code.
+The last two wait first: the command tries again every 15 seconds, and starts no try later than seven minutes after it began. A call still running at nine minutes is ended by the launcher. If that was the toolchain's, it exits 78; if it was the skill's, it runs the control once more and exits 78 only when that fails, so an install that is merely slow stays `install_failed`. Every control is cut at 30 seconds and counts as failed then. So an index that hangs never reaches the step's ten-minute cap, and a short outage loses no work. No text of `uv`'s is parsed, since an unknown package and an unreachable index share an exit code.
 
 **Residuals.** An index that answers for PyYAML and not for the skill's package is charged to the author, as is an outage that ends between the failure and the control. An outage that begins after this step meets register's own compile of the lockfile, which reads any `uv` failure as the author's (`resolver_failed`, `skills/deps.ts`): it costs fix passes, then a round.
 
@@ -1370,7 +1370,7 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 | Rollback to a release that has this section but no drafts | as the task's run leaves it | it knows the source, the seed and every value S10 stores on a task, and nothing registers or announces the task. The draft row waits for the upgrade. A `skills/draft.wake` still owed is refused there as unparseable and stays listed; after the upgrade the hourly sweep wakes every open draft |
 | Rollback to a release older than this section | a task not yet past its gate → `failed`: `resolveGate` has no arm for the source. One past it goes on to `pr_open`, where that release's auto-register deploys it at its own risk tier, **without the owner's second tap** | the build order below keeps this two releases away. **Residual:** for a longer rollback the operator first cancels drafts' tasks (`cogmo coding cancel`) and waits until no `coding/task/pr-opened` is owed or being handled, since a task at `pr_open` can no longer be cancelled |
 
-**Tests.** PGlite: the CHECKs, admission with a sibling insert that rolls back, recovery by key. Unit, over real git repositories: the overlay with `main` ahead, a deletion, a commit without the directory; teardown of an untouched seeded tree; a tip fetched, twice, and refused; each `closeTaskPr` row; the auto-register's and the announcer's skips; the re-arm's arms. The launcher and `.cogmo/prepare` against an index that refuses, one that hangs in the toolchain's fetch and in a skill's, one that recovers and an unknown package; the announced `install_unavailable`. Integration (Gitea): a seeded task from `queued` to `pr_open` on a remote whose `main` lags.
+**Tests.** PGlite: the CHECKs, admission with a sibling insert that rolls back, recovery by key. Unit, over real git repositories: the overlay with `main` ahead, a deletion, a commit without the directory; teardown of an untouched seeded tree; a tip fetched, twice, and refused; each `closeTaskPr` row; the auto-register's and the announcer's skips; the re-arm's arms. The launcher and `.cogmo/prepare` against an index that refuses, one that hangs in the toolchain's fetch and in a skill's, one that recovers, a slow install and an unknown package; the announced `install_unavailable`. Integration (Gitea): a seeded task from `queued` to `pr_open` on a remote whose `main` lags.
 
 ### Build order
 
@@ -1378,7 +1378,7 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 |-|-|-|-|
 | 1 | The source, its CHECK, admission's `source`, the gate, the re-arm, the auto-register's skip; the `base_moved` pre-submit verdict's schema and decision ([With S10](#with-s10)), which nothing writes yet | `ADD VALUE 'skill_draft'`, `chk_coding_tasks_draft_shape` | 130–180 |
 | 2 | The seed: its column and CHECK, the overlay, the prompts | the column and the CHECK | 150–200 |
-| 3 | `closeTaskPr`, `reconcileTaskPr`'s call, `recordPrOpened`'s reason, `fetchTaskTip` | none | 170–230 |
+| 3 | `closeTaskPr`, `reconcileTaskPr`'s call, `attachOpenTaskPr`'s match on the commit, `recordPrOpened`'s reason, `fetchTaskTip` | none | 170–230 |
 | 4 | `install_unavailable`, the launcher's and `.cogmo/prepare`'s controls | `ADD VALUE 'install_unavailable'` | 60–90 |
 
 2 and 3 need 1 and can be built side by side. 4 stands alone and helps every skills task at once. S10, which inserts the first `skill_draft` row, ships in a later release than all four, so rolling back one release meets a build that reads everything S10 stored on a task and ignores the draft's PR.
