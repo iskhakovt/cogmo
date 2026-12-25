@@ -48,6 +48,10 @@ class Unready(Exception):
     """What the author must change, in a message the fix pass reads."""
 
 
+class OutOfTime(Exception):
+    """The step's time ran out while the index answers, so no further skill can be prepared."""
+
+
 class IndexUnavailable(Exception):
     """The package index does not answer, so what `uv` failed on says nothing of the author's work."""
 
@@ -80,14 +84,14 @@ def uv(arguments: list[str], stdin: str, failing: str) -> bytes:
             ["uv", *arguments], cwd=TOOLCHAIN, input=stdin.encode(), capture_output=True, check=False, timeout=timeout
         )
     except subprocess.TimeoutExpired:
-        said = "uv was still running when the step's time ran out"
+        failure: Exception = OutOfTime(f"{failing}:\nuv was still running when the step's time ran out")
     else:
         if run.returncode == 0:
             return run.stdout
-        said = run.stderr.decode(errors="replace").strip()
+        failure = Unready(f"{failing}:\n{run.stderr.decode(errors='replace').strip()}")
     if not index_answers():
-        raise IndexUnavailable(f"the package index does not answer:\n{said}")
-    raise Unready(f"{failing}:\n{said}")
+        raise IndexUnavailable(f"the package index does not answer; {failure}")
+    raise failure
 
 
 def refuse_symlink(root: Path, relative: str) -> None:
@@ -218,6 +222,9 @@ def main() -> int:
         except Unready as e:
             print(f"prepare: {name}: {e}", file=sys.stderr)
             unready = True
+        except OutOfTime as e:
+            print(f"prepare: {name}: {e}\nprepare: no skill after it was prepared", file=sys.stderr)
+            return 1
         except IndexUnavailable as e:
             print(f"prepare: {name}: {e}", file=sys.stderr)
             return INDEX_UNAVAILABLE

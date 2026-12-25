@@ -52,7 +52,8 @@ const TOOLCHAIN_PYTHON = "uv run --locked --group dev --group prepare python -I"
  * nothing the branch holds is run or read as configuration. A base with no
  * `.cogmo/prepare` exits 78, since no change to the branch can add one. Its
  * environment is built first, for an empty script: all that reads is Cogmo's,
- * so a failure there is the index's or the release's, and exits 75.
+ * so a failure there is the index's or the release's, and exits 75. `timeout`
+ * runs it in the foreground, in the exec's process group, which a cancel signals.
  */
 export const SKILLS_INSTALL_COMMAND = [
   "set -euo pipefail",
@@ -67,7 +68,7 @@ export const SKILLS_INSTALL_COMMAND = [
   'cd "$toolchain"',
   VERIFY_UV_ENV,
   `export COGMO_INSTALL_DEADLINE=$(( $(date +%s) + ${INSTALL_FETCH_SECONDS} ))`,
-  `if ! timeout --kill-after=5 ${INSTALL_FETCH_SECONDS} ${TOOLCHAIN_PYTHON} -c ""; then echo "the toolchain could not be fetched" >&2; quit ${INSTALL_UNAVAILABLE}; fi`,
+  `if ! timeout --foreground --kill-after=5 ${INSTALL_FETCH_SECONDS} ${TOOLCHAIN_PYTHON} -c ""; then echo "the toolchain could not be fetched" >&2; quit ${INSTALL_UNAVAILABLE}; fi`,
   `exec ${TOOLCHAIN_PYTHON} .cogmo/prepare "$worktree"`,
 ].join("\n");
 

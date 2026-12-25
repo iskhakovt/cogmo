@@ -350,7 +350,7 @@ type Published = ActivityOutcome<
  * `waits` are those left for an install command whose downloads are out of
  * reach: after each, the stage is repeated over the same worktree. No
  * container is held through one, and a Cancel meanwhile is found by the next
- * activity's fence.
+ * create's fence.
  */
 async function verifyInSessions(
   owner: VerifyOwner,

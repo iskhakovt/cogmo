@@ -1,7 +1,9 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { match } from "ts-pattern";
@@ -279,17 +281,18 @@ describe("SKILLS_INSTALL_COMMAND", () => {
     return git(worktree, "rev-parse", "HEAD");
   }
 
+  const options = (base: string | undefined) => ({
+    cwd: worktree,
+    env: {
+      ...process.env,
+      HOME: work,
+      TMPDIR: work,
+      COGMO_VERIFY_CACHE: "/cache",
+      ...(base !== undefined && { COGMO_VERIFY_BASE: base }),
+    },
+  });
   const install = (base: string | undefined, command = SKILLS_INSTALL_COMMAND) =>
-    execFileP("bash", ["-lc", command], {
-      cwd: worktree,
-      env: {
-        ...process.env,
-        HOME: work,
-        TMPDIR: work,
-        COGMO_VERIFY_CACHE: "/cache",
-        ...(base !== undefined && { COGMO_VERIFY_BASE: base }),
-      },
-    });
+    execFileP("bash", ["-lc", command], options(base));
 
   it("runs the base commit's script on the worktree, from a directory outside it", async () => {
     const base = await commitAll({
@@ -349,11 +352,29 @@ describe("SKILLS_INSTALL_COMMAND", () => {
 
   it("exits 75 when the toolchain's fetch hangs", async () => {
     const base = await withUv("exec sleep 60");
-    expect(SKILLS_INSTALL_COMMAND).toContain(`timeout --kill-after=5 ${CAP} uv`);
+    expect(SKILLS_INSTALL_COMMAND).toContain(`timeout --foreground --kill-after=5 ${CAP} uv`);
 
     await expect(
       install(base, SKILLS_INSTALL_COMMAND.replace(`=5 ${CAP} uv`, "=5 1 uv")),
     ).rejects.toMatchObject({ code: 75 });
+  });
+
+  it("ends the toolchain's fetch with the command's process group", async () => {
+    // The fetch holds the pipe open, so `close` comes only once it is gone.
+    const base = await withUv("echo fetching; exec sleep 60");
+    const command = spawn("bash", ["-lc", SKILLS_INSTALL_COMMAND], {
+      ...options(base),
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    await once(command.stdout, "data");
+    const closed = once(command, "close").then(() => "ended");
+
+    process.kill(-expectDefined(command.pid, "the command's pid"), "SIGKILL");
+
+    expect(await Promise.race([closed, sleep(5_000, "still running", { ref: false })])).toBe(
+      "ended",
+    );
   });
 
   it.each([1, 75])("exits %i when the script does", async (code) => {

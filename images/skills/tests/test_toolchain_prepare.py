@@ -287,7 +287,10 @@ def test_it_exits_75_at_once_while_the_index_refuses(repo: Repo) -> None:
         repo.write(f"skills/{name}/SKILL.md", _WITH_DEPENDENCY)
     result = repo.prepare(FAKE_INDEX="refuses")
     assert result.returncode == 75
-    assert "prepare: echo: the package index does not answer:\nerror sending request" in result.stderr
+    assert (
+        "prepare: echo: the package index does not answer; the dependencies do not resolve to wheels:\nerror sending"
+        in result.stderr
+    )
     # The compile and the check: the second skill would meet the same index.
     assert len(repo.uv_calls()) == 2
 
@@ -309,6 +312,17 @@ def test_an_install_that_is_merely_slow_is_the_authors(repo: Repo, ahead: int) -
     result = repo.prepare(COGMO_INSTALL_DEADLINE=str(int(time.time()) + ahead))
     assert result.returncode == 1
     assert "still running when the step's time ran out" in result.stderr
+
+
+def test_it_prepares_no_further_skill_once_its_time_ran_out(repo: Repo) -> None:
+    for name in ("echo", "other", "third"):
+        repo.write(f"skills/{name}/SKILL.md", _SKILL_MD.format(extra='dependencies: ["slow==1.0"]\n'))
+    result = repo.prepare(COGMO_INSTALL_DEADLINE=str(int(time.time()) - 1))
+    assert result.returncode == 1
+    assert "prepare: echo: " in result.stderr
+    assert "no skill after it was prepared" in result.stderr
+    assert "prepare: other: " not in result.stderr
+    assert sum("--no-cache" in str(call["argv"]) for call in repo.uv_calls()) == 1
 
 
 def test_it_leaves_an_unchanged_skill_alone(repo: Repo) -> None:
