@@ -139,8 +139,9 @@ function verification(repo: CodingRepoRow, heading: string): string[] {
 
 /**
  * A seed's findings, for a session with no scrollback of the attempt they
- * were for. The tree may hold another version than they are about: a draft
- * seeds from the last one it published, and a Repair's is live on `main`.
+ * were for. The tree may hold another version than they are about, since a
+ * draft seeds from the last one it published. A Repair's are about the version
+ * live on `main`, which is the tree's.
  */
 function earlierFindings(task: CodingTaskRow, ask: string): string[] {
   if (task.seed === null || task.seed.findings === "") return [];

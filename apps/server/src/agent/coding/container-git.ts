@@ -36,6 +36,19 @@ export const HARDENED_CONFIG_FLAGS: ReadonlyArray<string> = [
 ];
 
 /**
+ * With {@link NO_USER_ATTRIBUTES}, git reads no config or attributes but the
+ * repository's own, so no filter of the user's or the system's changes the
+ * files it checks out. Git reads the user's attributes file with no config
+ * naming it, so that takes a flag of its own.
+ */
+export const NO_AMBIENT_ENV = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ATTR_NOSYSTEM: "1",
+} as const;
+export const NO_USER_ATTRIBUTES = ["-c", "core.attributesFile=/dev/null"] as const;
+
+/**
  * The upload-pack the scratch fetch runs against the tree. The tree's
  * config governs it, so a tree that declares itself a partial clone, with
  * HEAD on a commit whose objects are missing, can make it lazy-fetch while

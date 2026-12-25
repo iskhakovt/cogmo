@@ -21,6 +21,8 @@ import {
   GIT_IDLE_MS,
   GIT_LOCAL_TOTAL_MS,
   HARDENED_CONFIG_FLAGS,
+  NO_AMBIENT_ENV,
+  NO_USER_ATTRIBUTES,
   runSignalled,
   runSignalledGit,
 } from "./container-git.js";
@@ -57,19 +59,6 @@ const COPY_IGNORED = [
   "git -c core.fsmonitor=false ls-files -z --others --ignored --exclude-standard --directory --no-empty-directory" +
     ' | xargs -0 -r cp -a --reflink=auto --parents -t "$1" --',
 ].join("; ");
-
-/**
- * The checkout reads no git config or attributes but its own: a filter the
- * worktree configured ran in this container and could have written the user's
- * or the system's, and one there would change the files the suite reads. Git
- * reads the user's attributes file with no config naming it.
- */
-const NO_AMBIENT_ENV = {
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_ATTR_NOSYSTEM: "1",
-} as const;
-const NO_USER_ATTRIBUTES = ["-c", "core.attributesFile=/dev/null"] as const;
 
 export interface StageWorktreeParams {
   container: Pick<SandboxSession, "execStreaming">;
@@ -122,6 +111,9 @@ export async function stageWorktree(params: StageWorktreeParams): Promise<StageW
   }
   const { sha } = committed.value;
 
+  // The checkout reads no git config or attributes but its own: a filter the
+  // worktree configured ran in this container and could have written the
+  // user's or the system's, and one there would change the files the suite reads.
   const inTree = (args: ReadonlyArray<string>, timeoutMs: number) =>
     runSignalledGit(
       container,

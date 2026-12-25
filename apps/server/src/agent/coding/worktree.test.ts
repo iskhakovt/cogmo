@@ -727,6 +727,31 @@ describe("allocateWorktree with a seed", () => {
     expect(await salvage()).toMatchObject({ kind: "needs_push" });
   });
 
+  it("checks the directory out as committed, whatever filters the host has", async () => {
+    const parent = await seededParent((path) => {
+      writeFileSync(join(path, SKILL, ".gitattributes"), "skill.py filter=host\n");
+      writeFileSync(join(path, SKILL, "skill.py"), "attempt\n");
+      writeFileSync(join(path, SKILL, "new.py"), "attempt\n");
+    });
+    const home = mkdtempSync(join(baseDir, "host-git-"));
+    mkdirSync(join(home, "git"));
+    writeFileSync(join(home, "git", "attributes"), "new.py working-tree-encoding=UTF-16LE\n");
+    const config = join(home, "gitconfig");
+    await execFileP("git", ["config", "--file", config, "filter.host.smudge", "cat; echo smudged"]);
+    vi.stubEnv("XDG_CONFIG_HOME", home);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    let worktreePath: string;
+    try {
+      worktreePath = await allocateSeeded(parent, SKILL);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(readFileSync(join(worktreePath, SKILL, "skill.py"), "utf8")).toBe("attempt\n");
+    expect(readFileSync(join(worktreePath, SKILL, "new.py"), "utf8")).toBe("attempt\n");
+    expect(await git(worktreePath, "status", "--porcelain")).toBe("");
+  });
+
   it("keeps main's directory when the commit has none at the path", async () => {
     const parent = await seededParent((path) => {
       rmSync(join(path, SKILL), { recursive: true });

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
-import { HARDENED_CONFIG_FLAGS } from "./container-git.js";
+import { HARDENED_CONFIG_FLAGS, NO_AMBIENT_ENV, NO_USER_ATTRIBUTES } from "./container-git.js";
 import { NO_BACKGROUND_MAINTENANCE_FLAGS } from "./git-maintenance.js";
 import type { TaskSeed } from "./types.js";
 
@@ -129,7 +129,9 @@ const SEED_REF = "refs/remotes/origin/cogmo-seed";
  * deletions included, and commits that on the checked-out branch
  * (design/coding-delegation.md → The seed). A commit without the directory
  * lays nothing over, and a directory that is already the same commits nothing.
- * The commit reaches no branch: `publishTree` takes the tree alone.
+ * The commit is never published: `publishTree` takes the tree alone. No filter
+ * of the host's applies, or the files would differ from the commit and teardown
+ * would read the untouched tree as edited.
  */
 async function layOver(
   staging: string,
@@ -138,18 +140,28 @@ async function layOver(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const { commitSha, path } = from;
+  await git(
+    staging,
+    [
+      ...HARDENED_CONFIG_FLAGS,
+      ...NO_BACKGROUND_MAINTENANCE_FLAGS,
+      ...["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoPath, commitSha],
+    ],
+    signal,
+  );
   const run = (args: readonly string[]) =>
     git(
       staging,
       [
         ...HARDENED_CONFIG_FLAGS,
+        ...NO_USER_ATTRIBUTES,
         ...NO_BACKGROUND_MAINTENANCE_FLAGS,
         "--literal-pathspecs",
         ...args,
       ],
       signal,
+      NO_AMBIENT_ENV,
     );
-  await run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoPath, commitSha]);
   const entry = await run(["ls-tree", commitSha, "--", path]);
   if (!/^\d+ tree /.test(entry)) return;
   await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
@@ -294,7 +306,15 @@ async function headBranch(path: string): Promise<string | null> {
   }
 }
 
-async function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
-  const { stdout } = await execFileP("git", ["-C", cwd, ...args], { signal });
+async function git(
+  cwd: string,
+  args: readonly string[],
+  signal?: AbortSignal,
+  env: Readonly<Record<string, string>> = {},
+): Promise<string> {
+  const { stdout } = await execFileP("git", ["-C", cwd, ...args], {
+    signal,
+    env: { ...process.env, ...env },
+  });
   return stdout;
 }

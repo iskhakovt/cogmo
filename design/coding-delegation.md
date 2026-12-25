@@ -1306,7 +1306,7 @@ The column is null for every other source, and for a draft's first attempt unles
 3. When that changed anything, it commits the result on the task's branch and points `refs/remotes/origin/cogmo-seed` at the commit.
 4. The clone is renamed into place.
 
-The seed commit reaches no branch: `publishTree` takes the staged tree, not its history, so the task's first published commit has `baseSha` as its parent. The ref keeps teardown as it is: `rev-list HEAD --not --remotes` reads a seeded tree nobody touched as clean, which it is, since an earlier attempt pushed its content. So an attempt that ends before its first edit needs no salvage push.
+The overlay reads none of the host's git config or attributes, so its files are the commit's bytes. The seed commit is never published: `publishTree` takes the staged tree, not its history, so the task's first published commit has `baseSha` as its parent. The ref keeps teardown as it is: `rev-list HEAD --not --remotes` reads a seeded tree nobody touched as clean, which it is, since an earlier attempt pushed its content. So an attempt that ends before its first edit needs no salvage push.
 
 | Consequence | Why it holds |
 |-|-|

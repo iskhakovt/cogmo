@@ -13,11 +13,12 @@
  * blocks the next `allocateWorktree` there ("exists but is not a git
  * working tree").
  *
- * Every runner that commits in the tree does so inside a container, against
- * `/workspace`, which IS `worktreePath`, bind-mounted:
+ * Every runner that commits in the tree once it is mounted does so inside a
+ * container, against `/workspace`, which IS `worktreePath`, bind-mounted:
  * `stageWorktree` in the verify run's stage session, and `runWipCommit` in
  * teardown's commit container. A detached maintenance process there writes
- * through the mount into the tree the host then deletes.
+ * through the mount into the tree the host then deletes. `allocateWorktree`
+ * commits a seed on the host, in the staging clone it then renames.
  */
 
 /**
