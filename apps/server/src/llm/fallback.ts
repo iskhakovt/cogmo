@@ -109,7 +109,8 @@ export class RefusalError extends Error {
  *   payload is unusable (tool-arg JSON fails to parse even after
  *   `jsonrepair`). Retrying the next provider has no reason to help.
  * - {@link RefusalError}: policy refusal (`stop_reason: "refusal"`,
- *   `finish_reason: "content_filter"`, or a content-policy 400). Silent
+ *   `finish_reason: "content_filter"`, a filled `refusal` field, or a
+ *   content-policy 400). Silent
  *   re-routing across providers on a policy refusal is the wrong shape —
  *   policies are deliberately different. See Class C in
  *   `design/agent-resilience.md`.

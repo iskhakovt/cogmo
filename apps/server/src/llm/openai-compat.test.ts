@@ -1152,7 +1152,7 @@ describe("OpenAICompatibleProvider", () => {
         messages: [{ role: "user", content: "disallowed request" }],
       });
 
-      expect(result.stopReason).toBe("refusal");
+      expect(result).toMatchObject({ stopReason: "refusal", content: [] });
     });
 
     it("maps finish_reason 'content_filter' to stopReason 'refusal' (stream)", async () => {
@@ -1449,17 +1449,25 @@ describe("OpenAICompatibleProvider", () => {
       expect(span.status.code).toBe(SpanStatusCode.ERROR);
     });
 
-    it("records the usage of a reply that failed", async () => {
+    it("records the usage and reasoning length of a reply that failed", async () => {
       const usage = { prompt_tokens: 10, completion_tokens: 5 };
       const provider = createProvider();
       mockCreate.mockResolvedValueOnce({
-        choices: [{ message: { content: "Half" }, finish_reason: "error" }],
+        choices: [
+          { message: { content: "Half", reasoning_content: "Hmm" }, finish_reason: "error" },
+        ],
         model: "m",
         usage,
       });
       await expect(provider.chat(params)).rejects.toBeInstanceOf(UnfinishedReplyError);
       mockCreate.mockResolvedValueOnce(
-        mockStream([{ model: "m", choices: [{ delta: {}, finish_reason: "error" }], usage }]),
+        mockStream([
+          {
+            model: "m",
+            choices: [{ delta: { reasoning_content: "Hmm" }, finish_reason: "error" }],
+            usage,
+          },
+        ]),
       );
       await expect(drainFrames(provider.chatStream(params))).rejects.toBeInstanceOf(
         UnfinishedReplyError,
@@ -1472,6 +1480,7 @@ describe("OpenAICompatibleProvider", () => {
           "gen_ai.usage.input_tokens": 10,
           "gen_ai.usage.output_tokens": 5,
           "gen_ai.response.finish_reasons": ["unfinished"],
+          "cogmo.llm.reasoning_chars": 3,
         });
       }
     });

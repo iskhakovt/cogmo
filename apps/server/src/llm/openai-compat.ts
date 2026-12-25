@@ -175,9 +175,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
         refused: Boolean(choice.message.refusal),
       });
       recordChatUsage(span, this.name, response.model, usage, end.unwrapOr("unfinished"));
+      recordReasoningChars(span, reasoningText(choice.message)?.length ?? 0);
       if (end.isErr()) throw end.error;
       const stopReason = end.value;
-      recordReasoningChars(span, reasoningText(choice.message)?.length ?? 0);
 
       return {
         content: fromOpenAIMessage(choice.message, stopReason),
