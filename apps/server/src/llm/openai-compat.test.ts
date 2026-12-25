@@ -990,6 +990,23 @@ describe("OpenAICompatibleProvider", () => {
       expect(meta.stopReason).toBe("end_turn");
     });
 
+    it("reads a refusal that ends part-way as a refusal", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(
+        mockStream([
+          {
+            model: "m",
+            choices: [{ delta: { refusal: "I can't" }, finish_reason: null }],
+            usage: null,
+          },
+        ]),
+      );
+
+      const { meta } = await drainFrames(provider.chatStream(params));
+
+      expect(meta.stopReason).toBe("refusal");
+    });
+
     it("ends a whole response that names no finish reason", async () => {
       const provider = createProvider();
       mockCreate.mockResolvedValueOnce({
@@ -1350,6 +1367,33 @@ describe("OpenAICompatibleProvider", () => {
       const span = expectDefined(harness.getSpans()[0], "chat span");
       expect(harness.getSpans()).toHaveLength(1);
       expect(span.status.code).toBe(SpanStatusCode.ERROR);
+    });
+
+    it("records the usage of a reply that failed", async () => {
+      const usage = { prompt_tokens: 10, completion_tokens: 5 };
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce({
+        choices: [{ message: { content: "Half" }, finish_reason: "error" }],
+        model: "m",
+        usage,
+      });
+      await expect(provider.chat(params)).rejects.toBeInstanceOf(UnfinishedReplyError);
+      mockCreate.mockResolvedValueOnce(
+        mockStream([{ model: "m", choices: [{ delta: {}, finish_reason: "error" }], usage }]),
+      );
+      await expect(drainFrames(provider.chatStream(params))).rejects.toBeInstanceOf(
+        UnfinishedReplyError,
+      );
+
+      const spans = harness.getSpans();
+      expect(spans).toHaveLength(2);
+      for (const span of spans) {
+        expect(span.attributes).toMatchObject({
+          "gen_ai.usage.input_tokens": 10,
+          "gen_ai.usage.output_tokens": 5,
+          "gen_ai.response.finish_reasons": ["unfinished"],
+        });
+      }
     });
 
     it("starts no request and no span for a stream never read", () => {

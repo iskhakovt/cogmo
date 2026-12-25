@@ -174,9 +174,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
         usageChunk: false,
         refused: Boolean(choice.message.refusal),
       });
+      recordChatUsage(span, this.name, response.model, usage, end.unwrapOr("unfinished"));
       if (end.isErr()) throw end.error;
       const stopReason = end.value;
-      recordChatUsage(span, this.name, response.model, usage, stopReason);
       recordReasoningChars(span, reasoningText(choice.message)?.length ?? 0);
 
       return {
@@ -303,7 +303,10 @@ export class OpenAICompatibleProvider implements LlmProvider {
 
         // Before the tool calls: a call the cut left short can still parse.
         const end = replyStopReason({ reason, usageChunk, refused });
-        if (end.isErr()) throw end.error;
+        if (end.isErr()) {
+          recordChatUsage(span, providerName, model, usage, "unfinished");
+          throw end.error;
+        }
         const stopReason = end.value;
 
         // Yield accumulated tool calls as complete tool_start events.
@@ -919,10 +922,11 @@ interface ReplyEnd {
  * (design/providers.md → A reply the provider didn't finish is a failure).
  */
 function replyStopReason(end: ReplyEnd): Result<StopReason, UnfinishedReplyError> {
+  // First, so that a refusal cut short isn't retried or sent to another provider.
+  if (end.refused) return ok("refusal");
   if (end.reason === undefined && !end.usageChunk) {
     return err(new UnfinishedReplyError("the stream ended without a finish reason"));
   }
-  if (end.refused) return ok("refusal");
   return fromOpenAIFinishReason(end.reason ?? null);
 }
 

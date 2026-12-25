@@ -290,7 +290,10 @@ export class AnthropicProvider implements LlmProvider {
         if (unparsed !== undefined) throw unparsed;
         // Every content block precedes the stop reason, so either event marks
         // the reply whole; with neither, the connection dropped part-way.
-        if (!ended) throw new UnfinishedReplyError("the stream ended without a stop reason");
+        if (!ended) {
+          recordChatUsage(span, providerName, model, usage, "unfinished");
+          throw new UnfinishedReplyError("the stream ended without a stop reason");
+        }
         recordChatUsage(span, providerName, model, usage, stopReason);
         completed = true;
         yield {
