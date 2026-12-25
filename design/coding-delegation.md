@@ -242,7 +242,7 @@ coding_tasks (
   verify_output           TEXT,                                   -- [confirmed] the suite's masked output, at most 8 KiB, written by runVerify under the run's claim for the PR body; cleared by transitionTaskPendingFix. See Orchestration on Temporal → What lives where
   published_commit        JSONB,                                  -- [confirmed] PublishedCommitSchema = { commitSha, treeSha }: the commit the task's last verify pushed and its tree; null until the first. See Tests without credentials → State machine
   verify_findings         JSONB,                                  -- [confirmed] VerifyFindingsSchema = { runId, fixPass, reason, output }: why the latest failed install command or suite handed the task back; null until the first. See Tests without credentials → State machine
-  seed                    JSONB,                                  -- [confirmed] TaskSeedSchema = { from: { commitSha, path } | null, findings }: what a skill draft's later attempt starts from; null for a first attempt and every other source. See Draft tasks → The seed
+  seed                    JSONB,                                  -- [confirmed] TaskSeedSchema = { from: { commitSha, path } | null, findings }: what a skill draft's attempt starts from; null when there is nothing to continue or answer, and for every other source. See Draft tasks → The seed
   created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- Per-state data tied to the status that writes it; see Task lifecycle → Per-state data.
   CONSTRAINT chk_coding_tasks_reason_with_end CHECK ((failure_reason IS NOT NULL) = (status IN ('failed', 'cancelled'))),
@@ -1302,7 +1302,7 @@ The column is null for every other source, and for a draft's first attempt unles
 3. When that changed anything, it commits the result on the task's branch and points `refs/remotes/origin/cogmo-seed` at the commit.
 4. The clone is renamed into place.
 
-The seed commit reaches no branch: `publishTree` takes the staged tree, not its history, so the task's first published commit has `baseSha` as its parent. The ref keeps teardown as it is: `rev-list HEAD --not --remotes` reads a seeded tree nobody touched as clean, which it is, since an earlier attempt pushed its content. An attempt that ends before its first edit so needs no salvage push.
+The seed commit reaches no branch: `publishTree` takes the staged tree, not its history, so the task's first published commit has `baseSha` as its parent. The ref keeps teardown as it is: `rev-list HEAD --not --remotes` reads a seeded tree nobody touched as clean, which it is, since an earlier attempt pushed its content. So an attempt that ends before its first edit needs no salvage push.
 
 | Consequence | Why it holds |
 |-|-|

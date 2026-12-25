@@ -209,7 +209,7 @@ export interface CodingTaskRow {
   presubmitVerdict: PresubmitVerdict | null;
   /** Why the latest failed suite handed the task back; null until the first. */
   verifyFindings: VerifyFindings | null;
-  /** What a skill draft's attempt starts from; null for every other source. */
+  /** What a skill draft's attempt continues and answers; null when nothing. */
   seed: TaskSeed | null;
   /** Fix passes granted after failed suites and pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
   presubmitFixPasses: number;

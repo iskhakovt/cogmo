@@ -103,7 +103,10 @@ describe("admitCodingTask for a skill draft", () => {
         { store, owedEvents },
         {
           ...attempt,
-          source: { ...attempt.source, seed: { from, findings: [`push: ${token}`, long, long] } },
+          source: {
+            ...attempt.source,
+            seed: { from, findings: [`push: ${token}\ud800`, long, long] },
+          },
         },
       ),
     );
@@ -112,7 +115,7 @@ describe("admitCodingTask for a skill draft", () => {
     const row = await tx((trx) => store.getTask(trx, admitted.task.id));
     expect(row?.seed).toEqual({
       from,
-      findings: `push: ghp_REDACTED\n${long}\n[1 more findings]`,
+      findings: `push: ghp_REDACTED\ufffd\n${long}\n[1 more findings]`,
     });
   });
 

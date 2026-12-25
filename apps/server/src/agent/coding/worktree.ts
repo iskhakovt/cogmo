@@ -119,8 +119,8 @@ export async function allocateWorktree(
 }
 
 /**
- * What teardown's `rev-list HEAD --not --remotes` finds the seed commit under,
- * so a seeded tree nobody touched is clean: an earlier attempt pushed its content.
+ * Holds the seed commit, so teardown's `rev-list HEAD --not --remotes` reads
+ * an untouched seeded tree as clean: an earlier attempt pushed its content.
  */
 const SEED_REF = "refs/remotes/origin/cogmo-seed";
 
@@ -129,7 +129,7 @@ const SEED_REF = "refs/remotes/origin/cogmo-seed";
  * deletions included, and commits that on the checked-out branch
  * (design/coding-delegation.md → The seed). A commit without the directory
  * lays nothing over, and a directory that is already the same commits nothing.
- * The commit is never published: `publishTree` takes the tree alone.
+ * The commit reaches no branch: `publishTree` takes the tree alone.
  */
 async function layOver(
   staging: string,

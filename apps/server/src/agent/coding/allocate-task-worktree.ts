@@ -23,12 +23,12 @@ export interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
  * Idempotent on the row: an assignment already persisted is reused;
  * otherwise one is derived from the task id, its base the commit the parent
  * repo's HEAD names, and persisted under the run's token before the branch
- * is cut at that base. A run that no longer owns the task writes nothing and
- * cuts nothing.
+ * is cut at that base, with the seed's directory laid over it. A run that no
+ * longer owns the task writes nothing and cuts nothing.
  *
  * The worktree is a standalone host clone on the task branch. An empty
  * parent names no HEAD, so its assignment carries no base, and the branch
- * is cut at the parent's current HEAD. A seed's directory is laid over it. A saved base the parent no longer
+ * is cut at the parent's current HEAD. A saved base the parent no longer
  * holds fails the checkout, which throws. A persisted `git-remote`
  * assignment is an invariant violation: only a terminal row from an earlier
  * release holds one.

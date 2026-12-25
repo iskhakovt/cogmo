@@ -186,8 +186,7 @@ export const codingTasks = pgTable(
     // pass; null until the first. The fix session reads it, and the next
     // failed suite overwrites it.
     verifyFindings: jsonbZod("verify_findings", VerifyFindingsSchema),
-    // What a skill draft's attempt starts from, written at insert; null for a
-    // draft's first attempt that answers nothing, and for every other source.
+    // What a skill draft's attempt continues and answers; null when nothing.
     seed: jsonbZod("seed", TaskSeedSchema),
     createdAt: ts(),
   },
