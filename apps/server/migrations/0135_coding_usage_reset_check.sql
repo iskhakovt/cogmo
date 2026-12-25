@@ -1,0 +1,1 @@
+ALTER TABLE "coding_tasks" ADD CONSTRAINT "chk_coding_tasks_usage_reset" CHECK ("coding_tasks"."usage_resets_at" IS NULL OR "coding_tasks"."failure_reason" IS NOT DISTINCT FROM 'usage_limited');

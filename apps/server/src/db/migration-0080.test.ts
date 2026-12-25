@@ -70,6 +70,10 @@ beforeEach(async () => {
   for (const name of CHECKS) {
     await db.execute(sql.raw(`ALTER TABLE coding_tasks DROP CONSTRAINT IF EXISTS ${name}`));
   }
+  // A later migration's CHECK that names the enum, which would refuse the retype below.
+  await db.execute(
+    sql`ALTER TABLE coding_tasks DROP CONSTRAINT IF EXISTS chk_coding_tasks_usage_reset`,
+  );
   await db.execute(sql`ALTER TABLE coding_tasks DROP COLUMN IF EXISTS failure_detail`);
   await db.execute(sql`ALTER TABLE coding_tasks ALTER COLUMN failure_reason SET DATA TYPE text`);
   await db.execute(sql`DROP TYPE IF EXISTS coding_task_failure_reason`);

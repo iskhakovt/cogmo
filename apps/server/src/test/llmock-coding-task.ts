@@ -6,7 +6,8 @@
  * What runs and what replays. Under `src/` so it is tsc-checked; imported by
  * `test/llmock-setup.ts`.
  */
-const TASK_BRANCH_RE = /\bcogmo\/[0-9a-f]{12}\b/g;
+const TASK_BRANCH_RE =
+  /\b(cogmo|draft)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
 const RECENT_COMMITS_RE = /^Recent commits:\n(?:[0-9a-f]{7,40} .*(?:\n|$))+/gm;
 const PLAN_FILE_LOCATED_RE = / The plan file is located at \S+ if you need to reference it\./g;
 /** uv's `Installed 13 packages in 9ms` and pytest's `4 failed in 0.31s`. */
@@ -18,7 +19,7 @@ const ADDRESS_RE = /(<[^<>\n]* at )0x[0-9a-f]+(?=>)/g;
 
 export function normalizeCodingTask(text: string): string {
   return text
-    .replace(TASK_BRANCH_RE, "cogmo/[BRANCH]")
+    .replace(TASK_BRANCH_RE, "$1/[BRANCH]")
     .replace(PLAN_FILE_LOCATED_RE, "")
     .replace(DURATION_RE, "$1 in [TIME]")
     .replace(MOCK_ID_RE, "$1[ID]")

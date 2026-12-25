@@ -9,6 +9,8 @@
  * Skipped unless `LIVE=1` and `ANTHROPIC_API_KEY` are set. Costs under a cent.
  *
  *   set -a; . ./.env; set +a; LIVE=1 pnpm test:live
+ *
+ * `LIVE_MODEL` runs both schemas on that model alone.
  */
 
 import { describe, expect, it } from "vitest";
@@ -21,6 +23,13 @@ import type { ChatParams, Usage } from "./types.js";
 
 // An empty `ANTHROPIC_API_KEY=` line in `.env` counts as unset.
 const API_KEY = (process.env.LIVE === "1" && process.env.ANTHROPIC_API_KEY) || undefined;
+
+const LIVE_MODEL = process.env.LIVE_MODEL;
+const MODELS =
+  LIVE_MODEL === undefined
+    ? ["claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5"]
+    : [LIVE_MODEL];
+const TOOL_PATH_MODEL = LIVE_MODEL ?? "claude-opus-5-5";
 
 const PersonSchema = z.object({
   name: z.string().min(1),
@@ -54,16 +63,13 @@ async function extract<T>(model: string, name: string, schema: z.ZodType<T>): Pr
 }
 
 describe.skipIf(API_KEY === undefined)("AnthropicProvider structured output (live)", () => {
-  it.each(["claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5"])(
-    "%s returns a closed schema's JSON through structured outputs",
-    async (model) => {
-      const person = await extract(model, "person", PersonSchema);
-      expect(person).toEqual({ name: "Maria Santos", city: "Lisbon", role: "designer" });
-    },
-  );
+  it.each(MODELS)("%s returns a closed schema's JSON through structured outputs", async (model) => {
+    const person = await extract(model, "person", PersonSchema);
+    expect(person).toEqual({ name: "Maria Santos", city: "Lisbon", role: "designer" });
+  });
 
-  it("claude-opus-5-5 answers an open-object schema through the unforced tool", async () => {
-    const person = await extract("claude-opus-5-5", "tagged_person", TaggedPersonSchema);
+  it(`${TOOL_PATH_MODEL} answers an open-object schema through the unforced tool`, async () => {
+    const person = await extract(TOOL_PATH_MODEL, "tagged_person", TaggedPersonSchema);
     expect(person.name).toBe("Maria Santos");
     expect(Object.values(person.attributes).map((v) => v.toLowerCase())).toEqual(
       expect.arrayContaining(["designer", "lisbon"]),

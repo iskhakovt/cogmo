@@ -130,7 +130,7 @@ function rearm(
         {
           status: "awaiting_approval",
           planApprovedAt: null,
-          triggerSource: P.union("evolution", "signal_pipeline"),
+          triggerSource: P.union("evolution", "signal_pipeline", "skill_draft"),
         },
         () => sandboxed(() => approve(deps, task.id)),
       )

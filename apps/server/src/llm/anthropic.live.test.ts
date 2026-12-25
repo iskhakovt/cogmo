@@ -1,7 +1,8 @@
 /**
  * Live: Anthropic prompt caching through the adapter — the within-turn
  * relation of scenario A in design/prompt-caching.md → Test Plan → Live tier —
- * and the count endpoint under the request controls production sends.
+ * the count endpoint under the request controls production sends, and what a
+ * model that enforces the prefix check does with an edited history.
  *
  * Replay can't show this: llmock replays Anthropic usage without the cache
  * fields, and only the real endpoint decides what it serves from cache. A
@@ -10,9 +11,14 @@
  * exactly what the one before it cached.
  *
  * Skipped unless `LIVE=1` and `ANTHROPIC_API_KEY` are set. Costs a few cents:
- * one ~5k-token cache write at the 1-hour rate, then reads. Counting is free.
+ * one ~5k-token cache write at the 1-hour rate, then reads,
+ * and three requests of ~100 tokens. Counting is free.
  *
  *   set -a; . ./.env; set +a; LIVE=1 pnpm test:live
+ *
+ * `LIVE_MODEL` runs the caching and count tests on another model than the
+ * seeded profile's. The count test needs one that runs the prefix check, since
+ * the adapter sends `block_binding` to no other.
  */
 
 import { randomUUID } from "node:crypto";
@@ -22,14 +28,16 @@ import { z } from "zod";
 import { DEFAULT_PROFILE_MODEL } from "../setup/seed.js";
 import { expectDefined } from "../test/assertions.js";
 import { createWireRecorder, type WireResponse } from "../test/wire-recorder.js";
-import { AnthropicProvider } from "./anthropic.js";
+import { AnthropicProvider, type AnthropicProviderOptions } from "./anthropic.js";
 import type { Message, ToolDefinition, ToolResultClearing, Usage } from "./types.js";
 
 // An empty `ANTHROPIC_API_KEY=` line in `.env` counts as unset.
 const API_KEY = (process.env.LIVE === "1" && process.env.ANTHROPIC_API_KEY) || undefined;
 
-/** The production chat model. */
-const MODEL = DEFAULT_PROFILE_MODEL;
+const MODEL = process.env.LIVE_MODEL ?? DEFAULT_PROFILE_MODEL;
+
+/** A model that answers a failed prefix check with a 400 on every account. */
+const ENFORCED_MODEL = "claude-sonnet-5-6";
 
 /** Above the model's minimum cacheable prefix (Sonnet 5.5: 512, Sonnet 5: 1,024), tools and system included. */
 const MIN_CACHEABLE_TOKENS = 1024;
@@ -241,5 +249,66 @@ describe.skipIf(API_KEY === undefined)("AnthropicProvider prompt caching (live)"
       type: "adaptive",
       block_binding: { prefix_mismatch_behavior: "error" },
     });
+  });
+
+  it(`${ENFORCED_MODEL} refuses an edited history, and serves it without its thinking under drop_block`, async () => {
+    const recorder = createWireRecorder();
+    const provider = (options: AnthropicProviderOptions) =>
+      new AnthropicProvider(expectDefined(API_KEY, "API key"), undefined, {
+        fetch: recorder.fetch,
+        ...options,
+      });
+    const question: Message = {
+      role: "user",
+      content:
+        "Five people sit in a row. Ann is not at either end. Bo is left of Cy. Di is at the " +
+        "left end, next to Ann. Ed is at the right end. Cy is next to Ed. Who sits where, left to right?",
+    };
+    const request = { model: ENFORCED_MODEL, maxTokens: 8000 };
+
+    // An effort level reaches the API and is accepted; `high` makes the model
+    // think, so the reply holds a block the check applies to.
+    const first = await provider({ effort: "high" }).chat({
+      ...request,
+      system: "Answer in one sentence.",
+      messages: [question],
+    });
+    expect(expectDefined(recorder.exchanges[0], "first").request.body?.output_config).toEqual({
+      effort: "high",
+    });
+    const thinking = first.content.filter((b) => b.type === "thinking");
+    expect(thinking.length, "nothing to check without a thinking block").toBeGreaterThan(0);
+
+    const edited = {
+      ...request,
+      system: "Answer in one short paragraph.",
+      messages: [
+        question,
+        { role: "assistant", content: first.content },
+        { role: "user", content: "Thanks. Reply with one word." },
+      ] satisfies Message[],
+    };
+    const refusal = await provider({})
+      .chat(edited)
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    console.log(`unset: ${refusal instanceof Error ? refusal.message : "served"}`);
+    expect(refusal).toMatchObject({
+      status: 400,
+      message: expect.stringMatching(/bound to a different conversation/),
+    });
+
+    const served = await provider({ prefixMismatchBehavior: "drop_block" }).chat(edited);
+    console.log("drop_block:", served.inputTransformations);
+    console.table([first.usage, served.usage]);
+    expect(served.inputTransformations).toHaveLength(thinking.length);
+    for (const dropped of served.inputTransformations ?? []) {
+      expect(dropped).toMatchObject({
+        type: "thinking_dropped",
+        reason: "prefix_binding_mismatch",
+      });
+    }
   });
 });

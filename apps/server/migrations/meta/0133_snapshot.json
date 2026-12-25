@@ -1,5 +1,5 @@
 {
-  "id": "7fb67070-c2f4-4771-89fc-eecb1ace53c1",
+  "id": "610ff9e7-2685-4654-84c1-b8493a42bd84",
   "prevId": "defc5112-f27b-4699-8438-cc778d47fcd2",
   "version": "7",
   "dialect": "postgresql",
@@ -278,12 +278,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "install_retry_at": {
-          "name": "install_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -340,9 +334,13 @@
           "name": "chk_coding_tasks_detail_with_reason",
           "value": "\"coding_tasks\".\"failure_detail\" IS NULL OR \"coding_tasks\".\"failure_reason\" IS NOT NULL"
         },
+        "chk_coding_tasks_draft_shape": {
+          "name": "chk_coding_tasks_draft_shape",
+          "value": "\"coding_tasks\".\"trigger_source\" IN ('user', 'evolution', 'signal_pipeline') OR (\"coding_tasks\".\"trigger_ref\" IS NOT NULL AND \"coding_tasks\".\"idempotency_key\" IS NOT NULL AND \"coding_tasks\".\"conversation_id\" IS NULL AND (\"coding_tasks\".\"worktree_assignment\" IS NULL OR \"coding_tasks\".\"worktree_assignment\"->>'branch' IS NOT DISTINCT FROM 'draft/' || \"coding_tasks\".\"id\"::text))"
+        },
         "chk_coding_tasks_queued_bare": {
           "name": "chk_coding_tasks_queued_bare",
-          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0 AND \"coding_tasks\".\"published_commit\" IS NULL AND \"coding_tasks\".\"verify_findings\" IS NULL AND \"coding_tasks\".\"install_retry_at\" IS NULL)"
+          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0 AND \"coding_tasks\".\"published_commit\" IS NULL AND \"coding_tasks\".\"verify_findings\" IS NULL)"
         },
         "chk_coding_tasks_plan_at_gate": {
           "name": "chk_coding_tasks_plan_at_gate",
@@ -7063,7 +7061,6 @@
         "auth_failed",
         "stage_failed",
         "install_failed",
-        "install_unavailable",
         "verify_failed",
         "verify_timed_out",
         "presubmit_refused",
@@ -7102,7 +7099,7 @@
     "public.coding_trigger_source": {
       "name": "coding_trigger_source",
       "schema": "public",
-      "values": ["user", "evolution", "signal_pipeline"]
+      "values": ["user", "evolution", "signal_pipeline", "skill_draft"]
     },
     "public.pipeline_run_failure_reason": {
       "name": "pipeline_run_failure_reason",
