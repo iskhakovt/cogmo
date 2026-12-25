@@ -93,6 +93,10 @@ export async function withGitAskpass<T>(pat: string, fn: (env: GitEnv) => Promis
  * maintained but not written to behind your back, the knob is
  * `gc.autoDetach=false`, which runs the same maintenance with `--no-detach` so
  * it finishes before the command returns, rather than turning it off.
+ *
+ * `opts.signal` kills git alone, and a transport helper (`git-remote-https`,
+ * ssh) waiting on a stalled remote outlives it. With `opts.detached` as well,
+ * git leads a process group of its own, and the abort ends the whole group.
  */
 export function runGit(
   args: ReadonlyArray<string>,
@@ -113,6 +117,15 @@ export function runGit(
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    const { pid } = child;
+    const signal = opts?.signal;
+    if (opts?.detached && signal && pid !== undefined) {
+      const killGroup = () => killProcessGroup(pid);
+      if (signal.aborted) killGroup();
+      else signal.addEventListener("abort", killGroup, { once: true });
+      child.on("close", () => signal.removeEventListener("abort", killGroup));
+    }
+
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
@@ -132,6 +145,15 @@ export function runGit(
       reject(err);
     });
   });
+}
+
+/** SIGTERM to the group `pid` leads; one that already ended is no error. */
+function killProcessGroup(pid: number): void {
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch (e) {
+    if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e;
+  }
 }
 
 /** Shell-quote a path for embedding inside a `/bin/sh` script. */

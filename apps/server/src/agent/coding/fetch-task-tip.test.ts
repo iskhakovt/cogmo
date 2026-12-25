@@ -81,19 +81,25 @@ function fetchTip(
   );
 }
 
-/** An HTTP remote that answers `status`, or never answers; its URL, and its first request. */
+/** An HTTP remote that answers `status`, or never answers; its URL, its first request, and that request's end. */
 async function httpRemote(
   status: number | "never",
-): Promise<{ url: string; requested: Promise<void> }> {
+): Promise<{ url: string; requested: Promise<void>; dropped: Promise<void> }> {
   const requested = Promise.withResolvers<void>();
-  const listening = createServer((_, res) => {
+  const dropped = Promise.withResolvers<void>();
+  const listening = createServer((req, res) => {
+    req.socket.once("close", () => dropped.resolve());
     requested.resolve();
     if (status !== "never") res.writeHead(status, { "www-authenticate": "Basic" }).end();
   });
   server = listening;
   await new Promise<void>((resolve) => listening.listen(0, "127.0.0.1", resolve));
   const { port } = expectDefined(listening.address(), "the address") as AddressInfo;
-  return { url: `http://127.0.0.1:${port}/o/library.git`, requested: requested.promise };
+  return {
+    url: `http://127.0.0.1:${port}/o/library.git`,
+    requested: requested.promise,
+    dropped: dropped.promise,
+  };
 }
 
 describe("fetchTaskTip", () => {
@@ -164,8 +170,8 @@ describe("fetchTaskTip", () => {
     expect(await fetchTip("c".repeat(40), { remoteUrl: url })).toEqual(err({ kind }));
   });
 
-  it("ends a fetch that hangs to its cap as unreachable", async () => {
-    const { url, requested } = await httpRemote("never");
+  it("ends a fetch that hangs to its cap as unreachable, its transport helper too", async () => {
+    const { url, requested, dropped } = await httpRemote("never");
     const cap = new AbortController();
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(cap.signal);
 
@@ -175,6 +181,8 @@ describe("fetchTaskTip", () => {
 
     expect(await fetching).toEqual(err({ kind: "unreachable" }));
     expect(timeout).toHaveBeenCalledWith(60_000);
+    // The helper holds the connection for as long as it lives.
+    await dropped;
   });
 
   it("throws the signal's reason once aborted", async () => {

@@ -17,12 +17,6 @@ const log = logger.child({ component: "coding.fetch-task-tip" });
 /** The fetch's cap: one task's commits take seconds. */
 const FETCH_TIMEOUT_MS = 60_000;
 
-/**
- * Ends git's HTTP helper after a silent minute: an abort kills git alone, and
- * a helper waiting on a stalled remote would outlive it.
- */
-const STALLED_TRANSFER_FLAGS = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"];
-
 /** `unreachable` includes a commit the remote no longer has. git's message is logged only. */
 export type FetchTipError =
   { kind: "credentials_unavailable" } | { kind: "auth_failed" } | { kind: "unreachable" };
@@ -58,18 +52,9 @@ export async function fetchTaskTip(
   const fetched = await ResultAsync.fromPromise(
     withGitAskpass(identity.value.pat, (env) =>
       runGit(
-        [
-          ...STALLED_TRANSFER_FLAGS,
-          "-C",
-          deps.skillsRepoPath,
-          "fetch",
-          "--no-tags",
-          "--",
-          repo.remoteUrl,
-          `+${sha}:${ref}`,
-        ],
+        ["-C", deps.skillsRepoPath, "fetch", "--no-tags", "--", repo.remoteUrl, `+${sha}:${ref}`],
         env,
-        { signal: bounded },
+        { signal: bounded, detached: true },
       ),
     ),
     (error: unknown) => error,
