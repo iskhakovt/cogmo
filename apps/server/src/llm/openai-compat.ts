@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { Result } from "neverthrow";
+import { err, ok, Result } from "neverthrow";
 import OpenAI from "openai";
 import * as R from "remeda";
 import { logger } from "../logger.js";
@@ -169,9 +169,13 @@ export class OpenAICompatibleProvider implements LlmProvider {
       const usage: Usage = response.usage
         ? fromOpenAIUsage(response.usage)
         : { inputTokens: 0, outputTokens: 0 };
-      const stopReason = choice.message.refusal
-        ? "refusal"
-        : fromOpenAIFinishReason(choice.finish_reason);
+      const end = replyStopReason({
+        reason: choice.finish_reason ?? null,
+        usageChunk: false,
+        refused: Boolean(choice.message.refusal),
+      });
+      if (end.isErr()) throw end.error;
+      const stopReason = end.value;
       recordChatUsage(span, this.name, response.model, usage, stopReason);
       recordReasoningChars(span, reasoningText(choice.message)?.length ?? 0);
 
@@ -240,7 +244,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
 
         let model = params.model;
         let usage: Usage = { inputTokens: 0, outputTokens: 0 };
-        let finishReason: StopReason | undefined;
+        let reason: string | undefined;
         let usageChunk = false;
         let refused = false;
 
@@ -258,11 +262,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
           }
 
           const delta = chunk.choices[0]?.delta;
-          const reason = chunk.choices[0]?.finish_reason;
-
-          if (reason) {
-            finishReason = fromOpenAIFinishReason(reason);
-          }
+          reason = chunk.choices[0]?.finish_reason || reason;
 
           if (!delta) continue;
 
@@ -301,7 +301,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
         signal?.throwIfAborted();
 
         // Before the tool calls: a call the cut left short can still parse.
-        const stopReason = streamStopReason({ finishReason, usageChunk, refused });
+        const end = replyStopReason({ reason, usageChunk, refused });
+        if (end.isErr()) throw end.error;
+        const stopReason = end.value;
 
         // Yield accumulated tool calls as complete tool_start events.
         const calls = [...toolCalls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
@@ -901,44 +903,40 @@ function toRefusalErrorIfMatches(err: unknown): RefusalError | undefined {
   return new RefusalError(err.message, err);
 }
 
-/**
- * How a stream that ran to its end stopped. A stream with neither a finish
- * reason nor the usage chunk was cut off, and throws
- * {@link UnfinishedReplyError}. The usage chunk alone is enough because some
- * servers finish a reply without a reason, and OpenAI sends no usage chunk
- * for an interrupted stream.
- */
-function streamStopReason(end: {
-  finishReason: StopReason | undefined;
+/** What a reply said about its end: `reason` undefined when a stream sent none. */
+interface ReplyEnd {
+  reason: string | null | undefined;
+  /** The stream's closing usage chunk arrived. */
   usageChunk: boolean;
+  /** The reply filled its `refusal` field. */
   refused: boolean;
-}): StopReason {
-  if (end.finishReason === undefined && !end.usageChunk) {
-    throw new UnfinishedReplyError("the stream ended without a finish reason");
-  }
-  if (end.refused) return "refusal";
-  return end.finishReason ?? "end_turn";
 }
 
 /**
- * The canonical stop reason for a finish reason. `eos` is Together's name for
- * a natural stop, and `function_call` is OpenAI's older name for `tool_calls`.
- * Null comes only from a whole response, whose body arrived complete. Any
- * other value throws {@link UnfinishedReplyError}: the ones providers document
- * mean the reply failed part-way (`error` on OpenRouter, `aborted` and
- * `insufficient_system_resource` on DeepSeek).
+ * The stop reason of a reply that reached its end. A stream with neither a
+ * finish reason nor the closing usage chunk was cut off
+ * (design/providers.md → A reply the provider didn't finish is a failure).
  */
-function fromOpenAIFinishReason(reason: string | null): StopReason {
+function replyStopReason(end: ReplyEnd): Result<StopReason, UnfinishedReplyError> {
+  if (end.reason === undefined && !end.usageChunk) {
+    return err(new UnfinishedReplyError("the stream ended without a finish reason"));
+  }
+  if (end.refused) return ok("refusal");
+  return fromOpenAIFinishReason(end.reason ?? null);
+}
+
+/** The canonical stop reason; null is a whole reply whose server named none. */
+function fromOpenAIFinishReason(reason: string | null): Result<StopReason, UnfinishedReplyError> {
   switch (reason) {
     case "stop":
     case "eos":
     case null:
-      return "end_turn";
+      return ok("end_turn");
     case "tool_calls":
     case "function_call":
-      return "tool_use";
+      return ok("tool_use");
     case "length":
-      return "max_tokens";
+      return ok("max_tokens");
     case "content_filter":
       // OpenAI's explicit refusal signal on the success path. Surfaces the
       // Class C "model refusal" subtype (design/agent-resilience.md) for the
@@ -949,12 +947,12 @@ function fromOpenAIFinishReason(reason: string | null): StopReason {
       // URL alone. Compat providers ride along when they happen to emit an
       // OpenAI-shaped refusal — best-effort, false positives on a compat
       // shim are acceptable per the design.
-      return "refusal";
+      return ok("refusal");
     default:
       logger.warn(
         { finishReason: reason },
         "the provider's finish reason isn't a finished reply's",
       );
-      throw new UnfinishedReplyError(`the reply ended with finish reason "${reason}"`);
+      return err(new UnfinishedReplyError(`the reply ended with finish reason "${reason}"`));
   }
 }

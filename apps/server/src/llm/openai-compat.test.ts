@@ -987,28 +987,43 @@ describe("OpenAICompatibleProvider", () => {
       expect(meta.stopReason).toBe(expected);
     });
 
-    it("reads the refusal field as a refusal, though the finish reason is stop", async () => {
+    it("ends a whole response that names no finish reason", async () => {
       const provider = createProvider();
-      mockCreate.mockResolvedValueOnce(
-        mockStream([
-          {
-            model: "m",
-            choices: [{ delta: { refusal: "I can't help." }, finish_reason: null }],
-            usage: null,
-          },
-          finish("stop"),
-        ]),
-      );
-      const { frames, meta } = await drainFrames(provider.chatStream(params));
-      expect(frames).toEqual([]);
-      expect(meta.stopReason).toBe("refusal");
-
       mockCreate.mockResolvedValueOnce({
-        choices: [{ message: { content: null, refusal: "I can't help." }, finish_reason: "stop" }],
+        choices: [{ message: { content: "Whole reply." }, finish_reason: null }],
         model: "m",
       });
-      expect((await provider.chat(params)).stopReason).toBe("refusal");
+
+      expect((await provider.chat(params)).stopReason).toBe("end_turn");
     });
+
+    it.each(["stop", "error"])(
+      "reads the refusal field as a refusal, though the finish reason is %s",
+      async (reason) => {
+        const provider = createProvider();
+        mockCreate.mockResolvedValueOnce(
+          mockStream([
+            {
+              model: "m",
+              choices: [{ delta: { refusal: "I can't help." }, finish_reason: null }],
+              usage: null,
+            },
+            finish(reason),
+          ]),
+        );
+        const { frames, meta } = await drainFrames(provider.chatStream(params));
+        expect(frames).toEqual([]);
+        expect(meta.stopReason).toBe("refusal");
+
+        mockCreate.mockResolvedValueOnce({
+          choices: [
+            { message: { content: null, refusal: "I can't help." }, finish_reason: reason },
+          ],
+          model: "m",
+        });
+        expect((await provider.chat(params)).stopReason).toBe("refusal");
+      },
+    );
   });
 
   // Refusal decoding: see design/agent-resilience.md Class C "model refusal".
