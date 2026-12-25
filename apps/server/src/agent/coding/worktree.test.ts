@@ -759,7 +759,7 @@ describe("allocateWorktree with a seed", () => {
     const config = join(home, "gitconfig");
     await execFileP("git", ["config", "--file", config, "filter.host.smudge", "cat; echo smudged"]);
     await execFileP("git", ["config", "--file", config, "core.hooksPath", hooks]);
-    // A hook git reads from config by name, from 2.54 on; an older one ignores it.
+    // A hook config declares by name: git before 2.54 has none, and 2.54 cannot turn it off.
     await execFileP("git", ["config", "--file", config, "hook.log.event", "reference-transaction"]);
     await execFileP("git", [
       "config",

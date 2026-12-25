@@ -132,7 +132,8 @@ export async function allocateWorktree(
  * A seeded tree's clone and fetch read the host's config, whose
  * `safe.directory` may name the parent repo. They write no files, and run none
  * of its hooks: `core.hooksPath` turns off a directory's, the last flag those
- * config names for the one event the two commands have.
+ * config names for the one event the two commands have. Git reads that flag from
+ * 2.55. The image's git, 2.47, has no hooks in config; only 2.54 would run them.
  */
 const FROM_PARENT_FLAGS: ReadonlyArray<string> = [
   ...HARDENED_CONFIG_FLAGS,
