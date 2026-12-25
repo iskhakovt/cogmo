@@ -375,7 +375,12 @@ describe.concurrent("codingVerifyWorkflow", () => {
 
     expect(await result(workflowId)).toBe("pr_open");
 
-    const tried: ActivityName[] = ["createTaskSandbox", "stageTree", "releaseVerifySandbox"];
+    const tried: ActivityName[] = [
+      "createTaskSandbox",
+      "stageTree",
+      "releaseVerifySandbox",
+      "ensureTaskImage",
+    ];
     const beforeStage = TO_PRESUBMIT.slice(0, TO_PRESUBMIT.indexOf("createTaskSandbox"));
     expect(names(taskId)).toEqual([
       ...beforeStage,

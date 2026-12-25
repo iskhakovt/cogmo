@@ -47,7 +47,6 @@ import {
   settleWorktree,
   type WorktreeFate,
 } from "./run-workflow.js";
-import type { StageDecision } from "./stage-tree.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 
 type VerifyPhase = (typeof VERIFY_PHASES)[number];
@@ -287,7 +286,7 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   // Called at the first create: a run open across the deploy that has not
   // reached it takes the three sessions.
   const published = patched("coding-verify-three-sessions")
-    ? await verifyInSessions(owner, timeoutSeconds, progress)
+    ? await verifyInSessions(owner, timeoutSeconds, progress, INSTALL_WAITS_SECONDS)
     : await verifyInOneContainer(ids, timeoutSeconds, progress);
   if (!published.ok) return exited(published.error);
   progress.enter("releasing");
@@ -346,58 +345,52 @@ type Published = ActivityOutcome<
   RunExit
 >;
 
-/** Stage, suite and publish: each create first removes the container before it. */
+/**
+ * Stage, suite and publish: each create first removes the container before it.
+ * `waits` are those left for an install command whose downloads are out of
+ * reach: after each, the stage is repeated over the same worktree. No
+ * container is held through one, and a Cancel meanwhile is found by the next
+ * activity's fence.
+ */
 async function verifyInSessions(
   owner: VerifyOwner,
   timeoutSeconds: number,
   progress: Progress,
+  waits: ReadonlyArray<number>,
 ): Promise<Published> {
-  const staged = await stageWithWaits(owner, progress);
+  const ids = ownerIds(owner);
+  const [retryInSeconds, ...later] = waits;
+  progress.enter("creating_sandbox");
+  const stage = await createTaskSandbox({ ...ids, phase: "stage" });
+  if (!stage.ok) return stage;
+  progress.running("staging", stage.value);
+  const staged = await stageTree({
+    ...ids,
+    state: stage.value,
+    fixPass: owner.fixPass,
+    ...(retryInSeconds !== undefined && { retryInSeconds }),
+  });
   if (!staged.ok) return staged;
   return match(staged.value)
     .returnType<Promise<Published>>()
     .with("hand_back", async () => ({ ok: true, value: { kind: "hand_back" } }))
+    .with("unavailable", async () => {
+      if (retryInSeconds === undefined) {
+        throw new Error("stageTree asked for a wait it was not given");
+      }
+      progress.enter("releasing");
+      const released = await releaseVerifySandbox(ids);
+      if (!released.ok) return released;
+      progress.released();
+      progress.enter("awaiting_install");
+      await sleep(retryInSeconds * 1000);
+      // A deploy during the wait can name another devbase image.
+      progress.enter("pulling_image");
+      await ensureTaskImage({ taskId: owner.taskId });
+      return verifyInSessions(owner, timeoutSeconds, progress, later);
+    })
     .with({ sha: P.string }, ({ sha }) => verifyStaged(owner, sha, timeoutSeconds, progress))
     .exhaustive();
-}
-
-/**
- * The stage session, repeated over the same worktree after each wait while the
- * install command's downloads are out of reach. No container is held through a
- * wait. A Cancel meanwhile is found by the next activity's fence.
- */
-async function stageWithWaits(
-  owner: VerifyOwner,
-  progress: Progress,
-): Promise<ActivityOutcome<Exclude<StageDecision, "unavailable">, RunExit>> {
-  const ids = ownerIds(owner);
-  const stageOnce = async (retryInSeconds: number | null) => {
-    progress.enter("creating_sandbox");
-    const stage = await createTaskSandbox({ ...ids, phase: "stage" });
-    if (!stage.ok) return stage;
-    progress.running("staging", stage.value);
-    return stageTree({
-      ...ids,
-      state: stage.value,
-      fixPass: owner.fixPass,
-      ...(retryInSeconds !== null && { retryInSeconds }),
-    });
-  };
-  for (const retryInSeconds of INSTALL_WAITS_SECONDS) {
-    const staged = await stageOnce(retryInSeconds);
-    if (!staged.ok) return staged;
-    if (staged.value !== "unavailable") return { ok: true, value: staged.value };
-    progress.enter("releasing");
-    const released = await releaseVerifySandbox(ids);
-    if (!released.ok) return released;
-    progress.released();
-    progress.enter("awaiting_install");
-    await sleep(retryInSeconds * 1000);
-  }
-  const last = await stageOnce(null);
-  if (!last.ok) return last;
-  if (last.value === "unavailable") throw new Error("stageTree asked for a wait it was not given");
-  return { ok: true, value: last.value };
 }
 
 /** The suite over the staged commit, then its publish. */

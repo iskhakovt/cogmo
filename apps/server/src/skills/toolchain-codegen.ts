@@ -43,8 +43,8 @@ const TOOL_PINS: Readonly<Record<string, string>> = {
 };
 
 /**
- * What `.cogmo/prepare` imports. A group of
- * its own, so a skill's checks never see a package the skill did not declare.
+ * What `.cogmo/prepare` imports. A group of its own, so a skill's checks never
+ * see a package the skill did not declare.
  */
 const PREPARE_PINS: Readonly<Record<string, string>> = {
   pyyaml: PYYAML_VERSION,
