@@ -1249,7 +1249,7 @@ Every place that reads the source, or acts on a finished skills-repo task:
 
 Two CHECKs hold the shape. The first lists the sources that exist without naming the new one, so it shares the `ADD VALUE`'s migration file, and a later source joins the list in its own; the second comes with its column, in a later file.
 
-- `chk_coding_tasks_draft_shape`: `trigger_source IN ('user', 'evolution', 'signal_pipeline') OR (trigger_ref IS NOT NULL AND idempotency_key IS NOT NULL AND conversation_id IS NULL AND (worktree_assignment IS NULL OR worktree_assignment->>'branch' LIKE 'draft/%'))`
+- `chk_coding_tasks_draft_shape`: `trigger_source IN ('user', 'evolution', 'signal_pipeline') OR (trigger_ref IS NOT NULL AND idempotency_key IS NOT NULL AND conversation_id IS NULL AND (worktree_assignment IS NULL OR worktree_assignment->>'branch' IS NOT DISTINCT FROM 'draft/' || id::text))`
 - `chk_coding_tasks_seed_from_draft`: `seed IS NULL OR trigger_source = 'skill_draft'`
 
 ### Names
@@ -1359,14 +1359,16 @@ A call still running nine minutes after the command started is ended by the laun
 
 **The wait is the verify run's.** `stageTree` takes an optional `retryInSeconds`. With it, an exit 75 writes `install_retry_at` under the run's token and returns `unavailable`; without it, the task fails `install_unavailable`. On `unavailable` the workflow releases the stage container, sleeps, creates a stage session again and repeats `stageTree`: after 2 minutes, 15 minutes, 1 hour and 2 hours, the fifth try passing no `retryInSeconds`. The next try is the probe, so there is no separate one.
 
-- `coding_tasks.install_retry_at`, nullable `TIMESTAMPTZ`, says when. It means waiting only while the task is `verifying` and the time is ahead, so nothing clears it. `cogmo coding` and the draft's status message show it.
+- `coding_tasks.install_retry_at`, nullable `TIMESTAMPTZ`, says when, and joins `chk_coding_tasks_queued_bare`. It means waiting only while the task is `verifying` and the time is ahead, so nothing clears it. `cogmo coding` and the draft's status message show it.
 - The branch is taken only on a result no earlier release recorded, so it needs no `patched()`; it adds a replay history.
 - The task holds its repo's slot through the wait. Another skills task would meet the same index.
 - A cancel writes the row at once and frees the slot; the run sees it at its next activity, so the worktree goes up to two hours later.
 
 After the last wait a draft parks at `index`, and Retry buys a new attempt. A user's task is announced (`ANNOUNCED` in `announce-task-failure.ts`), as `install_failed` is.
 
-**Residuals.** An index that answers for PyYAML and not for the skill's package is charged to the author, as is an outage that ends between the failure and the control. An outage that begins after this step meets register's own compile of the lockfile, which reads any `uv` failure as the author's (`resolver_failed`, `skills/deps.ts`): it costs fix passes, then a round.
+**Residuals.** An index that answers for PyYAML and not for the skill's package is charged to the author, as is an outage that ends between the failure and the control. A toolchain that can never be fetched, a fault of the release, is waited for like an outage.
+
+**Register's own compile** (`skills/deps.ts`) takes the same control, since an outage can begin after this step: when `uv` fails and the control does too, it returns the existing `transport_failed` in place of `resolver_failed`, and register pauses (`lockfile_transport`) as for any compile that could not run. The pre-submit records that as `unavailable` and goes on to the PR, so no fix pass is spent, and a draft runs register's checks itself in `verifying`.
 
 ### A usage limit
 
@@ -1377,13 +1379,13 @@ A session that the subscription's limit ended fails its task `usage_limited`, fo
 | a `result` with `is_error` and `api_error = "usage_limit_reached"` | `usage_limited` |
 | any other error result, a 429 without that code included | `cli_exit_error`, as today |
 
-`coding_tasks.usage_resets_at`, nullable `TIMESTAMPTZ`, holds the reset: `resetsAt` of the session's last `rate_limit_event` whose `status` is `rejected`, when it lies ahead and within eight days, a day past the longest window; otherwise null. `failOwnedTask` writes it with the reason, in its one UPDATE. `chk_coding_tasks_usage_reset`: `usage_resets_at IS NULL OR failure_reason = 'usage_limited'`. It names the new reason, so it goes in the migration file after the `ADD VALUE`.
+`coding_tasks.usage_resets_at`, nullable `TIMESTAMPTZ`, holds the reset: `resetsAt` of the session's last `rate_limit_event` whose `status` is `rejected`, when it lies ahead and within eight days, a day past the longest window; otherwise null. `failOwnedTask` writes it with the reason, in its one UPDATE. `chk_coding_tasks_usage_reset`: `usage_resets_at IS NULL OR failure_reason IS NOT DISTINCT FROM 'usage_limited'`, since a bare `=` passes a null reason. It names the new reason, so it goes in the migration file after the `ADD VALUE`.
 
 - **A draft** waits and goes on after the reset ([skills.md → Coding failures](skills.md#coding-failures)).
 - **A user's own task**, or another automated one, ends. The failure names the reset time; nothing starts it again, since its conversation has moved on, and the user asks again. It keeps no slot and no container.
 - **What the limit costs.** At the plan, a worktree and a container. Later, the session's unpublished edits, as with any session that dies.
 
-The fields are the pinned CLI's (2.1.355), read from its answers to a loopback server. A test runs the pinned CLI against such a server, with and without the limit's headers, so a CLI bump that renames a field turns it red. **Residual:** a CLI that waits instead of ending is cut by the session's caps and fails `unexpected_error`.
+The fields are the pinned CLI's (2.1.355), read from its answers to a loopback server; S9.5 records that stream before it fixes the names. A test runs the pinned CLI against such a server, with and without the limit's headers, so a CLI bump that renames a field turns it red. **Residual:** a CLI that waits instead of ending is cut by the session's caps and fails `unexpected_error`.
 
 ### Rounds and fix passes
 
@@ -1424,10 +1426,10 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 | Temporal is rebuilt | `queued` and `pending_*` re-armed; `planning`, `executing`, `verifying` and `pushed` → `cutover_abandoned` | as for any task. The draft's wake comes after the coding step: it waits on a re-armed task and starts a new attempt for an abandoned one, seeded with what it had published |
 | A deploy of each part with a task in flight | unchanged | the only new command follows a result no older run holds. A row that has names keeps them. A user's task whose base holds the older `.cogmo/prepare` still ends `install_failed` on an outage; only the launcher's control applies to it |
 | Rollback to a release that has this section but no drafts | as the task's run leaves it | it knows the source, the seed, the reasons, the columns and every value S10 stores on a task, and nothing registers or announces the task. The draft row waits for the upgrade. A `skills/draft.wake` still owed is refused there as unparseable and stays listed; after the upgrade the hourly sweep wakes every open draft |
-| Rollback to a release older than this section | a task not yet named → `failed: unexpected_error`, before any session; a named one not past its gate → `failed`, since `resolveGate` has no arm for the source; one past it goes on to `pr_open` | nothing goes live: that release's auto-register refuses the branch ([Names](#names)). It has no label for the new reasons and cannot load a row with a `base_moved` verdict. The upgrade reads every row again |
+| Rollback to a release older than this section | a task not yet named → `failed: unexpected_error`, before any session; a named one not past its gate → `failed`, since `resolveGate` has no arm for the source; one past it goes on to `pr_open` | nothing goes live: that release's auto-register refuses the branch ([Names](#names)). **3.0.0 runs a suite beside the push credentials**, as it does for every task, and a draft's code has had no reader, so before a rollback past [Tests without credentials](#tests-without-credentials-confirmed) the operator cancels the drafts' tasks (`cogmo coding cancel`) and waits for their runs to end; `deploy.md` says so. It has no label for the new reasons and cannot load a row with a `base_moved` verdict. The upgrade reads every row again |
 | Such a rollback while a run waits for the index | `verifying`, the run stalled | its history holds a branch that release lacks. **Residual:** it stalls until the upgrade, and `workflows:stalled` warns |
 
-**Tests.** PGlite: the CHECKs, admission with a sibling insert that rolls back, recovery by key. Unit, over real git repositories: the overlay with `main` ahead, a deletion, a commit without the directory; teardown of an untouched seeded tree; a tip fetched, twice, and refused; each `closeTaskPr` row; the auto-register's and the announcer's skips; the re-arm's arms. The launcher and `.cogmo/prepare` against an index that refuses, one that hangs in the toolchain's fetch and in a skill's, a slow install and an unknown package; `unavailable` against `install_unavailable` by `retryInSeconds`; the parser on each row of the usage-limit table, with a reset that is missing, past and too far. Workflow: an index that comes back at the third try, one that never does, and a cancel during a wait. A test holds that an assignment under `cogmo/` on a draft's task is refused by the database, and that `autoRegisterSkill` skips `draft/` even with the source's skip removed. Integration (Gitea): a seeded task from `queued` to `pr_open` on a remote whose `main` lags.
+**Tests.** PGlite: the CHECKs, admission with a sibling insert that rolls back, recovery by key. Unit, over real git repositories: the overlay with `main` ahead, a deletion, a commit without the directory; teardown of an untouched seeded tree; a tip fetched, twice, and refused; each `closeTaskPr` row; the auto-register's and the announcer's skips; the re-arm's arms. The launcher and `.cogmo/prepare` against an index that refuses, one that hangs in the toolchain's fetch and in a skill's, a slow install and an unknown package; `unavailable` against `install_unavailable` by `retryInSeconds`; the parser on each row of the usage-limit table, with a reset that is missing, past and too far. Workflow: an index that comes back at the third try, one that never does, and a cancel during a wait. A register compile during an outage spends no fix pass. A test holds that an assignment under `cogmo/` on a draft's task is refused by the database, and that `autoRegisterSkill` skips `draft/` even with the source's skip removed. Integration (Gitea): a seeded task from `queued` to `pr_open` on a remote whose `main` lags.
 
 ### Build order
 
@@ -1436,10 +1438,10 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 | 1 | The source, its CHECK, [names](#names) for every source, admission's `source`, the gate, the re-arm, the auto-register's skip; the `base_moved` pre-submit verdict's schema and decision ([With S10](#with-s10)), which nothing writes yet | `ADD VALUE 'skill_draft'`, `chk_coding_tasks_draft_shape` | 150–210 |
 | 2 | The seed: its column and CHECK, the overlay, the prompts | the column and the CHECK | 150–200 |
 | 3 | `closeTaskPr`, `reconcileTaskPr`'s call, `attachOpenTaskPr`'s match on the commit, `recordPrOpened`'s reason, `fetchTaskTip` | none | 170–230 |
-| 4 | `install_unavailable`: the launcher's and `.cogmo/prepare`'s controls, the verify run's waits | `ADD VALUE 'install_unavailable'`, `install_retry_at` | 110–150 |
+| 4 | `install_unavailable`: the launcher's, `.cogmo/prepare`'s and register's controls, the verify run's waits | `ADD VALUE 'install_unavailable'`, `install_retry_at` | 140–190 |
 | 5 | `usage_limited`: the parser, the reason, the reset on the row | two files: `ADD VALUE 'usage_limited'` and `usage_resets_at`, then its CHECK | 80–120 |
 
-2 and 3 need 1 and can be built side by side. 4 and 5 stand alone, help every coding task at once, and can be built beside each other and beside 1. Each PR with a migration regenerates it after the one before merges. S10, which inserts the first `skill_draft` row, ships in a later release than all five, so that rolling back one release meets a build that can read everything S10 stored on a task. The owner's second approval does not rest on that gap: the branch prefix holds it on any release.
+2 and 3 need 1 and can be built side by side. 4 and 5 stand alone, help every coding task at once, and can be built beside each other and beside 1. Each PR with a migration regenerates it after the one before merges. S10, which inserts the first `skill_draft` row, ships in a later release than all five, so that rolling back one release meets a build that can read everything S10 stored on a task. The owner's second approval does not rest on that gap: the branch prefix holds it on every release since 3.0.0.
 
 ### Left out
 
@@ -1560,6 +1562,8 @@ The unit, its passes and its statuses are the [Skills-repo pre-submit's](#state-
 | `verifying`, no status change `[confirmed]` | verify, `publishTree` | `verifying` under the run's token | `published_commit` |
 | `verifying → pending_fix` `[confirmed]` | verify, `handBackForFix` | as the pre-submit's, on either a `refused` verdict or `verify_findings` keyed to this run at pass `$n` | `presubmit_fix_passes = $n + 1`, `verify_output` cleared; `coding/task/presubmit-refused` owed, under its per-pass id |
 | `verifying → failed` `[confirmed]` | verify, `runVerify` | `verifying` under the run's token, `fixPass = 2` | `verify_failed` or `verify_timed_out`, with the output's tail |
+| `verifying`, no status change `[proposed]` | verify, `stageTree` when the install command exits 75 with waits left ([Draft tasks](#a-fault-that-is-not-the-authors)) | `verifying` under the run's token | `install_retry_at` |
+| `verifying → failed` `[proposed]` | verify, `stageTree` when it exits 75 with none left | `verifying` under the run's token | `install_unavailable`, with the output's tail |
 | `verifying → failed` `[confirmed]` | verify, `stageTree` | `verifying` under the run's token, and either `fixPass = 2` or an exit 78 from the install command | `install_failed`, with the output's tail |
 | `verifying → failed` `[confirmed]` | verify, `stageTree` | `verifying` under the run's token | `stage_failed`, git's output |
 | `verifying → failed` `[confirmed]` | verify, `publishTree` | `verifying` under the run's token | `branch_conflict`, `auth_failed` or `push_failed`, git's output |
