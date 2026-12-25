@@ -616,7 +616,7 @@ function makeStubOctokitFactory(
       sha: await branchSha(pr.head),
       repo: { full_name: `${pr.owner}/${pr.repo}` },
     },
-    base: { ref: pr.base },
+    base: { ref: pr.base, repo: { full_name: `${pr.owner}/${pr.repo}` } },
   });
   const json = (body: unknown, status: number) =>
     new Response(JSON.stringify(body), {

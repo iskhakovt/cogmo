@@ -3,19 +3,14 @@ import type { Octokit } from "@octokit/rest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
-import { expectDefined, expectOk } from "../../test/assertions.js";
-import {
-  identitySecrets,
-  insertCodingTaskAt,
-  PARKED_PR_METADATA,
-} from "../../test/coding-fixtures.js";
+import { expectOk } from "../../test/assertions.js";
+import { identitySecrets, insertCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import {
   buildBody,
   openPullRequest,
   parseRemoteUrl,
-  reconcileTaskPr,
   remoteUrlRefusal,
   runOpenPr,
   truncateTitle,
@@ -228,6 +223,17 @@ describe("runOpenPr", () => {
     expect(result.kind).toBe("auth_failed");
   });
 
+  it("maps a rate limit's 403 to kind=failed", async () => {
+    const create = vi.fn(async () => {
+      throw requestError(403, "You have exceeded a secondary rate limit");
+    });
+    const result = await runOpenPr({
+      ...BASE_PARAMS,
+      octokit: fakeOctokit(create),
+    });
+    expect(result.kind).toBe("failed");
+  });
+
   it("maps 422 to kind=validation_failed (e.g. PR already exists)", async () => {
     const create = vi.fn(async () => {
       throw requestError(422, "A pull request already exists for cogmo/abc12345");
@@ -317,7 +323,7 @@ describe("with the task's row", () => {
   }
 
   /** An open PR from the task's branch in `example/fixture`. */
-  function openPr(number: number, overrides: { sha?: string; fork?: boolean } = {}) {
+  function openPr(number: number, overrides: { sha?: string; fork?: boolean; repo?: string } = {}) {
     return {
       number,
       html_url: `https://github.com/example/fixture/pull/${number}`,
@@ -325,9 +331,11 @@ describe("with the task's row", () => {
       head: {
         ref: BRANCH,
         sha: overrides.sha ?? SHA,
-        repo: { full_name: overrides.fork ? "someone/fixture" : "Example/Fixture" },
+        repo: {
+          full_name: overrides.fork ? "someone/fixture" : (overrides.repo ?? "example/fixture"),
+        },
       },
-      base: { ref: "main" },
+      base: { ref: "main", repo: { full_name: overrides.repo ?? "example/fixture" } },
     };
   }
 
@@ -383,6 +391,17 @@ describe("with the task's row", () => {
         expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
       ).toEqual({ prNumber: 7 });
       expect(c.create).not.toHaveBeenCalled();
+    });
+
+    it("adopts the PR of a repository renamed since the remote was recorded", async () => {
+      const taskId = await taskAt("pushed");
+      const c = client({
+        list: vi.fn().mockResolvedValue({ data: [openPr(7, { repo: "example/renamed" })] }),
+      });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 7 });
     });
 
     it("adopts neither a fork's branch nor a PR at another tip", async () => {
@@ -540,41 +559,6 @@ describe("with the task's row", () => {
       ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
       expect(c.list).not.toHaveBeenCalled();
       expect(c.create).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("reconcileTaskPr", () => {
-    it("attaches an open PR from the branch to a failed task, whatever its head", async () => {
-      const taskId = await taskAt("failed");
-      const c = client({
-        list: vi.fn().mockResolvedValue({ data: [openPr(4, { sha: "d".repeat(40) })] }),
-      });
-
-      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({ prNumber: 4 });
-      const task = expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
-      expect(task.status).toBe("failed");
-      expect(task.prMetadata).toMatchObject({ number: 4, branchSha: "d".repeat(40) });
-    });
-
-    it("keeps a PR the task already holds, looking nothing up", async () => {
-      const taskId = await taskAt("failed");
-      await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));
-      const c = client({});
-
-      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({
-        prNumber: PARKED_PR_METADATA.number,
-      });
-      expect(c.list).not.toHaveBeenCalled();
-    });
-
-    it("leaves a task that has not ended, and logs a failed lookup as no PR", async () => {
-      const live = await taskAt("pushed");
-      const ended = await taskAt("cancelled");
-      const c = client({ list: vi.fn().mockRejectedValue(new Error("503")) });
-
-      expect(await reconcileTaskPr(c.deps, { taskId: live }, LIVE)).toEqual({ prNumber: null });
-      expect(await reconcileTaskPr(c.deps, { taskId: ended }, LIVE)).toEqual({ prNumber: null });
-      expect(c.list).toHaveBeenCalledTimes(1);
     });
   });
 });

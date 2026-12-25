@@ -26,6 +26,10 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+/** How long an aborted process group has to end by itself. */
+const KILL_GRACE_MS = 2_000;
+const KILL_POLL_MS = 50;
+
 export interface GitEnv {
   /** Absolute path to the helper script — set as `GIT_ASKPASS`. */
   GIT_ASKPASS: string;
@@ -93,6 +97,11 @@ export async function withGitAskpass<T>(pat: string, fn: (env: GitEnv) => Promis
  * maintained but not written to behind your back, the knob is
  * `gc.autoDetach=false`, which runs the same maintenance with `--no-detach` so
  * it finishes before the command returns, rather than turning it off.
+ *
+ * `opts.signal` kills git alone, and a transport helper (`git-remote-https`,
+ * ssh) waiting on a stalled remote outlives it. With `opts.detached` as well,
+ * git leads a process group of its own, and the abort ends the whole group:
+ * SIGTERM, on which git removes its lock files, then SIGKILL for what is left.
  */
 export function runGit(
   args: ReadonlyArray<string>,
@@ -113,6 +122,15 @@ export function runGit(
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    const { pid } = child;
+    const signal = opts?.signal;
+    if (opts?.detached && signal && pid !== undefined) {
+      const killGroup = () => endProcessGroup(pid);
+      if (signal.aborted) killGroup();
+      else signal.addEventListener("abort", killGroup, { once: true });
+      child.on("close", () => signal.removeEventListener("abort", killGroup));
+    }
+
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
@@ -132,6 +150,31 @@ export function runGit(
       reject(err);
     });
   });
+}
+
+/**
+ * SIGTERM to the group `pid` leads, then SIGKILL if any of it is left after
+ * the grace. The polling stops once the group is gone, since its id can then
+ * be another group's.
+ */
+function endProcessGroup(pid: number): void {
+  if (!signalProcessGroup(pid, "SIGTERM")) return;
+  const deadline = performance.now() + KILL_GRACE_MS;
+  const poll = setInterval(() => {
+    const expired = performance.now() >= deadline;
+    if (!signalProcessGroup(pid, expired ? "SIGKILL" : 0) || expired) clearInterval(poll);
+  }, KILL_POLL_MS);
+}
+
+/** Signals the group `pid` leads, 0 only asking after it; false when it has ended. */
+function signalProcessGroup(pid: number, signal: "SIGTERM" | "SIGKILL" | 0): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (e) {
+    if (e instanceof Error && "code" in e && e.code === "ESRCH") return false;
+    throw e;
+  }
 }
 
 /** Shell-quote a path for embedding inside a `/bin/sh` script. */

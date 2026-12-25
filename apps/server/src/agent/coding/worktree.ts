@@ -28,7 +28,7 @@ export interface AllocateWorktreeParams {
   remoteUrl: string;
   /** The assignment's `baseSha` to cut `branch` at; null cuts at the parent's HEAD. */
   baseSha: string | null;
-  /** The task's seed: its `from` is laid over the base, taken from the parent's commit. */
+  /** The task's seed: any keeps the host's git config out of the tree, and its `from` is laid over the base. */
   seed: Pick<TaskSeed, "from"> | null;
   /** Kills the clone and checkout in flight. */
   signal?: AbortSignal;

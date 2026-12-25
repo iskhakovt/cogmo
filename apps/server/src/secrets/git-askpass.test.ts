@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runGit, withGitAskpass } from "./git-askpass.js";
 
 describe("withGitAskpass", () => {
@@ -102,6 +102,59 @@ describe("runGit", () => {
       const head = readFileSync(join(dir, ".git", "HEAD"), "utf8");
       expect(head).toMatch(/^ref: /);
     });
+  });
+
+  it("ends a transport helper that ignores SIGTERM once a detached call aborts", async () => {
+    const dir = tempRepoDir("cogmo-runGit-abort-");
+    const pidFile = join(dir, "pid");
+    const ssh = join(dir, "ssh.sh");
+    writeFileSync(
+      ssh,
+      `#!/bin/sh\ntrap "" TERM\necho $$ > "${pidFile}"\nwhile :; do sleep 0.1; done\n`,
+      { mode: 0o700 },
+    );
+    const abort = new AbortController();
+    const running = runGit(["ls-remote", "ssh://git.example/o/r.git"], undefined, {
+      signal: abort.signal,
+      detached: true,
+      env: { GIT_SSH_COMMAND: ssh },
+    });
+    const settled = expect(running).rejects.toThrow(/abort/i);
+    const pid = await vi.waitFor(() => {
+      const written = Number(readFileSync(pidFile, "utf8"));
+      expect(written).toBeGreaterThan(0);
+      return written;
+    });
+
+    abort.abort();
+
+    await settled;
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow("ESRCH"), 10_000);
+  });
+
+  it("sends no SIGKILL to a group that SIGTERM ended", async () => {
+    const dir = tempRepoDir("cogmo-runGit-abort-");
+    const started = join(dir, "started");
+    const abort = new AbortController();
+    const running = runGit(["ls-remote", "ssh://git.example/o/r.git"], undefined, {
+      signal: abort.signal,
+      detached: true,
+      env: { GIT_SSH_COMMAND: `touch "${started}"; exec sleep 30; :` },
+    });
+    const settled = expect(running).rejects.toThrow(/abort/i);
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true));
+    const kill = vi.spyOn(process, "kill");
+
+    try {
+      abort.abort();
+      await settled;
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+
+      expect(kill).toHaveBeenCalledWith(expect.any(Number), "SIGTERM");
+      expect(kill).not.toHaveBeenCalledWith(expect.any(Number), "SIGKILL");
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   it("passes opts.env through, so a caller can set git config for one call", async () => {

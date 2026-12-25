@@ -21,7 +21,7 @@ import {
   type OwnedWriteDeps,
   type RunOwner,
 } from "./fail-owned-task.js";
-import { type GitHubDeps, getPullRequest, parseRemoteUrl } from "./open-pr.js";
+import { type GitHubDeps, getPullRequest, isGitHubAuthError, parseRemoteUrl } from "./open-pr.js";
 import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
 import type { RunExit } from "./run-exit.js";
 import { type CodingTaskRow, leftRow } from "./store/index.js";
@@ -85,7 +85,7 @@ export interface RecordPrOpenedArgs extends RunOwner {
  * run's token with `pr-opened-<taskId>` owed; a task that left `pushed`
  * keeps the attached PR. A row holding another PR fails the task. Every
  * failure is `pr_open_failed`, bar a missing GitHub identity's
- * `credentials_unavailable`.
+ * `credentials_unavailable` and a refused one's `pr_auth_failed`.
  *
  * A repeat whose earlier attempt committed returns that attempt's outcome,
  * the advance or the failure, before it asks GitHub again. An aborted attempt
@@ -111,7 +111,7 @@ export async function recordPrOpened(
   const pr = await getPullRequest(deps, identity.value, remote, args.prNumber, signal);
   if (pr.isErr()) {
     return fail({
-      reason: "pr_open_failed",
+      reason: isGitHubAuthError(pr.error) ? "pr_auth_failed" : "pr_open_failed",
       detail: `PR #${args.prNumber} could not be read: ${describeError(pr.error)}`,
     });
   }
