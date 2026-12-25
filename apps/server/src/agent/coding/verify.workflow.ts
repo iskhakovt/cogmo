@@ -188,7 +188,8 @@ interface Progress {
 /**
  * How long the run waits before each repeat of an install command whose
  * downloads are out of reach. The next try is the probe; past the last the
- * task fails.
+ * task fails. A replay reads the list, and a run may already have taken its
+ * last wait, so dropping one goes behind `patched()`.
  */
 const INSTALL_WAITS_SECONDS: ReadonlyArray<number> = [2 * 60, 15 * 60, 60 * 60, 2 * 60 * 60];
 
