@@ -53,7 +53,7 @@ export type ApprovePlanResult =
   | { kind: "not_pending"; status: CodingTaskStatus }
   | { kind: "not_found" };
 
-export type CodingTriggerSource = "user" | "evolution" | "signal_pipeline";
+export type CodingTriggerSource = "user" | "evolution" | "signal_pipeline" | "skill_draft";
 export type CodingTaskStatus =
   | "queued"
   | "planning"

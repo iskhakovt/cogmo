@@ -202,24 +202,27 @@ describe("rearmCodingTasks", () => {
     expect(h.dispatcher.startRun).not.toHaveBeenCalled();
   });
 
-  it("clears an automated task's gate, then sends its plan-approved at the new stamp", async () => {
-    const h = harness([task("t-evo", { status: "awaiting_approval", triggerSource: "evolution" })]);
-    h.store.approvePlanIfPending.mockResolvedValue({ kind: "approved", conversationId: null });
+  it.each(["evolution", "skill_draft"] as const)(
+    "clears a %s task's gate, then sends its plan-approved at the new stamp",
+    async (triggerSource) => {
+      const h = harness([task("t-evo", { status: "awaiting_approval", triggerSource })]);
+      h.store.approvePlanIfPending.mockResolvedValue({ kind: "approved", conversationId: null });
 
-    expect((await h.run())._unsafeUnwrap()).toBe(1);
+      expect((await h.run())._unsafeUnwrap()).toBe(1);
 
-    const stampedAt = expectDefined(
-      h.store.approvePlanIfPending.mock.calls[0]?.[2],
-      "the approval's stamp",
-    );
-    expect(h.dispatcher.emit).toHaveBeenCalledWith([
-      expect.objectContaining({
-        name: "coding/task/plan-approved",
-        data: { taskId: "t-evo", approvedAt: stampedAt.toISOString() },
-        id: "plan-approved-t-evo",
-      }),
-    ]);
-  });
+      const stampedAt = expectDefined(
+        h.store.approvePlanIfPending.mock.calls[0]?.[2],
+        "the approval's stamp",
+      );
+      expect(h.dispatcher.emit).toHaveBeenCalledWith([
+        expect.objectContaining({
+          name: "coding/task/plan-approved",
+          data: { taskId: "t-evo", approvedAt: stampedAt.toISOString() },
+          id: "plan-approved-t-evo",
+        }),
+      ]);
+    },
+  );
 
   it("sends nothing for a plan no longer pending", async () => {
     const h = harness([

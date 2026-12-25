@@ -128,7 +128,7 @@ export function createCoding(
     if (!task) return err({ code: "task_not_found" as const, taskId });
     const taskConversationId = task.conversationId;
     if (!taskConversationId) {
-      // Automated triggers (evolution, signal_pipeline) have no
+      // Automated triggers have no
       // conversation owner — there's no Telegram callback path for them
       // either, so this branch is defensive.
       return err({ code: "operation_not_permitted" as const });

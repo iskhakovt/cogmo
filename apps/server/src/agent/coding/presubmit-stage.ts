@@ -164,7 +164,8 @@ export async function runPresubmit(
  * pre-submit → State machine). A refusal keyed to another run or pass is a
  * repeated one, and fails the task, as does one with no pass left.
  * `unavailable` judged nothing, and register runs the same checks again with
- * its own pausing outcome.
+ * its own pausing outcome. `base_moved` proceeds too: the draft's register
+ * ends the draft on it.
  */
 function decisionOf(
   verdict: PresubmitVerdict,
@@ -172,7 +173,7 @@ function decisionOf(
 ): PresubmitDecision {
   return match(verdict)
     .returnType<PresubmitDecision>()
-    .with({ kind: P.union("passed", "unavailable") }, () => "proceed")
+    .with({ kind: P.union("passed", "unavailable", "base_moved") }, () => "proceed")
     .with({ kind: "refused" }, (refused) => {
       const own = refused.runId === key.runId && refused.fixPass === key.fixPass;
       return own && key.fixPass < PRESUBMIT_FIX_PASSES ? "hand_back" : "fail";
@@ -197,7 +198,7 @@ export function presubmitFailure(verdict: PresubmitVerdict | null): TaskFailure 
       reason: "presubmit_stale_base",
       detail: `main is at ${mainSha}, and the pushed tip ${sha} does not contain it. Merge main into the branch and register it by hand.`,
     }))
-    .with(null, { kind: P.union("passed", "unavailable") }, (held) => {
+    .with(null, { kind: P.union("passed", "unavailable", "base_moved") }, (held) => {
       throw new Error(`a failing pre-submit decided on ${held?.kind ?? "no verdict"}`);
     })
     .exhaustive();

@@ -192,13 +192,13 @@ The `coding_tasks` state machine and its claims are unchanged, along with the pl
 
 | Sandbox activities | On a connector |
 |-|-|
-| the plan run's `checkTaskCredentials`, `allocateTaskWorktree`, `ensureTaskImage` and `createTaskSandbox` | one activity writes the `connector` assignment (the branch is `cogmo/<idShort>`), then dispatches `prepare`. Only the plan run prepares. |
+| the plan run's `checkTaskCredentials`, `allocateTaskWorktree`, `ensureTaskImage` and `createTaskSandbox` | one activity writes the `connector` assignment (the branch is `cogmo/<taskId>`), then dispatches `prepare`. Only the plan run prepares. |
 | the execute run's `tryResumeTaskSandbox`, and the execute and verify runs' `checkTaskCredentials`, `ensureTaskImage` and `createTaskSandbox` | none; they find the workspace by task id |
 | `runPlanSession` | dispatches `plan`. Text deltas go to the plan stream; the activity writes the result's plan to `plan` and its `agent_session_id` to `session_id`. |
 | `runExecuteSession` | dispatches `execute` with `session_id` as its `agent_session_id`; text deltas and tool calls go to the progress stream; the activity writes the result's usage |
 | `handOffToVerify` | the transition and the owed `coding/task/cli-done`, with no containers to remove |
 | `runVerify` | dispatches `verify` |
-| `commitAndPush` | dispatches `publish` to `cogmo/<idShort>`; `branchSha` comes from the result |
+| `commitAndPush` | dispatches `publish` to `cogmo/<taskId>`; `branchSha` comes from the result |
 | `releaseVerifySandbox` | none |
 | `openPullRequest`, `recordPrOpened`, the other transitions and owed events | unchanged; verify resolves the GitHub identity for `openPullRequest` only |
 | the exit's `releaseTaskSandbox` and `teardownTaskWorktree` | one activity dispatches `release` |
@@ -237,7 +237,7 @@ Each dispatch is an activity of its own, since workflow code does no I/O. Before
 | cogmo stops mid-job, by a crash or a deploy | task `failed`, `run_terminated` | the activity is cancelled when the worker's grace runs out, or its heartbeat times out after a crash. The workflow goes on in the next process: it records the failure, and its exit dispatches `release`. The restarted hub awaits nothing, so the connector stops the job (rule 5). While the connector is away, the sweep is the fallback for the release. A CLI session in flight across a deploy ends the same way. |
 | A dispatch activity's result is lost | task `failed`, `run_terminated` | with one attempt, nothing dispatches the job again, and the run takes its exit |
 | Cancel during a job | task `cancelled` | the dispatching activity's watch of the row sees it within 10 s and ends the run's wait, and the exit's `release` stops the job (rule 8). If no run is there to see it, the sweep releases the workspace within 10 minutes. **Residual:** `ConnectorJobs.run` takes no signal, so the hub's own wait can't be aborted (`todo.md`: `CancelJob` on Cancel) |
-| Cancel during `publish` | task `cancelled` | **Residual:** `cogmo/<idShort>` may already be on the remote, as on the sandbox path |
+| Cancel during `publish` | task `cancelled` | **Residual:** `cogmo/<taskId>` may already be on the remote, as on the sandbox path |
 | Cancel at `awaiting_approval` or `pending_verify` | task `cancelled` | the sweep releases the workspace within 10 minutes |
 | The connector is revoked mid-job | task `failed`, `connector_job_lost` | the session ends within 30 s (95 s while the table can't be read) and the token is refused, so the lease runs out |
 | The token is rotated mid-job | job `accepted`, if the connector reconnects with the new token within the lease | otherwise as revoked |

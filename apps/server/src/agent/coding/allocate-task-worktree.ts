@@ -6,15 +6,16 @@
 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { err, ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { loadTaskAndRepo, type TaskStoreDeps } from "./coding-run.js";
 import { ownedWrite, type RunOwner } from "./fail-owned-task.js";
 import type { RunExit } from "./run-exit.js";
-import type { CodingRepoRow } from "./store/index.js";
+import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
 import type { HostPathWorktreeAssignment } from "./types.js";
 import { allocateWorktree, readHeadSha } from "./worktree.js";
 
 export interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
-  /** Host root for per-task git worktrees — `${worktreesDir}/<repo>/<id-short>`. */
+  /** Host root for per-task git worktrees — `${worktreesDir}/<repo>/<taskId>`. */
   worktreesDir: string;
 }
 
@@ -45,7 +46,7 @@ export async function allocateTaskWorktree(
   const assignment =
     persisted ??
     (await hostPathAssignment(repo, {
-      branch: taskBranchFor(args.taskId),
+      branch: taskBranchFor(task),
       worktreePath: worktreePathFor(deps.worktreesDir, repo.name, args.taskId),
     }));
   if (persisted === null) {
@@ -78,27 +79,26 @@ async function hostPathAssignment(
 }
 
 /**
- * 12 hex chars: the 48-bit prefix of the UUIDv7, which is its full unix-ms
- * timestamp. Two tasks created in the same millisecond could still collide
- * (~1 in 16 from the next nibble), which single-user concurrency makes
- * effectively impossible.
+ * The task's own branch, named by its full id: a UUIDv7's first 48 bits are
+ * only its millisecond. A skill draft's is under `draft/`, which every
+ * release's auto-register refuses, and `chk_coding_tasks_draft_shape` holds
+ * it there.
  */
-function idShortFor(taskId: string): string {
-  return taskId.replaceAll("-", "").slice(0, 12);
-}
-
-function taskBranchFor(taskId: string): string {
-  return `cogmo/${idShortFor(taskId)}`;
+function taskBranchFor(task: CodingTaskRow): string {
+  return match(task.triggerSource)
+    .with("user", "evolution", "signal_pipeline", () => `cogmo/${task.id}`)
+    .with("skill_draft", () => `draft/${task.id}`)
+    .exhaustive();
 }
 
 /**
- * `${worktreesDir}/<repo>/<idShort>`, refusing a path outside `worktreesDir`
+ * `${worktreesDir}/<repo>/<taskId>`, refusing a path outside `worktreesDir`
  * even if `repoName` carries traversal sequences. Repo-name validation in
  * `Transport.repos.add` is the first line; this is the second. Segment-aware:
  * `..foo` is a legal directory name, only `..` and `..<sep>` escape.
  */
 function worktreePathFor(worktreesDir: string, repoName: string, taskId: string): string {
-  const candidatePath = join(worktreesDir, repoName, idShortFor(taskId));
+  const candidatePath = join(worktreesDir, repoName, taskId);
   const rel = relative(resolve(worktreesDir), resolve(candidatePath));
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error(
