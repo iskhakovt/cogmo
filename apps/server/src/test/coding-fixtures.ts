@@ -473,3 +473,29 @@ export async function insertCodingTaskAt(
   if (status !== "planning") await parkCodingTaskAt(runInTx, store, task.id, status);
   return task.id;
 }
+
+/**
+ * Makes `taskId` a skill draft's task on its `draft/` branch, with
+ * `publishedSha` as its published commit. Returns the branch.
+ */
+export async function makeDraftTask(
+  runInTx: Transactor,
+  taskId: string,
+  publishedSha: string | null,
+): Promise<string> {
+  const branch = `draft/${taskId}`;
+  await runInTx((tx) =>
+    tx
+      .update(codingTasks)
+      .set({
+        triggerSource: "skill_draft",
+        triggerRef: "draft-1",
+        idempotencyKey: `skill-draft:draft-1:1:${taskId}`,
+        worktreeAssignment: { type: "host-path", branch, worktreePath: `/worktrees/${taskId}` },
+        publishedCommit:
+          publishedSha === null ? null : { commitSha: publishedSha, treeSha: "0".repeat(40) },
+      })
+      .where(eq(codingTasks.id, taskId)),
+  );
+  return branch;
+}

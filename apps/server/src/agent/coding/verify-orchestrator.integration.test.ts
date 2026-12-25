@@ -113,7 +113,7 @@ function fakeOctokit(): Octokit {
     html_url: `https://github.example/${GITEA_USER}/${GITEA_REPO}/pull/${pr.number}`,
     created_at: "2026-12-21T10:00:00Z",
     head: { ref: pr.head, sha: pr.sha, repo: { full_name: `${GITEA_USER}/${GITEA_REPO}` } },
-    base: { ref: pr.base },
+    base: { ref: pr.base, repo: { full_name: `${GITEA_USER}/${GITEA_REPO}` } },
   });
   const octokit = {
     pulls: {

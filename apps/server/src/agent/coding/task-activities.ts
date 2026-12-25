@@ -42,12 +42,7 @@ import {
 } from "./execute-session.js";
 import type { RunOwner } from "./fail-owned-task.js";
 import { type NotifyCodingStreamArgs, notifyCodingStream } from "./notify-coding-stream.js";
-import {
-  type GitHubDeps,
-  type OpenPullRequestArgs,
-  openPullRequest,
-  reconcileTaskPr,
-} from "./open-pr.js";
+import { type GitHubDeps, type OpenPullRequestArgs, openPullRequest } from "./open-pr.js";
 import { notifyPlanFinalized, parkPlan } from "./plan-gate-stage.js";
 import { runPlanSession } from "./plan-session.js";
 import {
@@ -69,6 +64,7 @@ import {
   type ReconcileVerdict,
   reconcileCodingRun,
 } from "./reconcile-coding-run.js";
+import { reconcileTaskPr } from "./reconcile-task-pr.js";
 import { type RecordRunFailureArgs, recordRunFailure } from "./record-run-failure.js";
 import { recordingActivity } from "./recording-activity.js";
 import { RUN_EXIT_DISPOSITIONS, type RunExit } from "./run-exit.js";
@@ -231,6 +227,11 @@ export function createCodingTaskStoreActivities(
  */
 export function createCodingTaskActivities(deps: CodingTaskActivityDeps): CodingTaskActivities {
   const recording = { ...deps, cancellationSignal: () => Context.current().cancellationSignal };
+  // An unreachable GitHub is retried; no outcome is returned.
+  const reconciled = resultActivity(
+    (args: { taskId: string }) => heartbeating((signal) => reconcileTaskPr(deps, args, signal)),
+    { unreachable: "retryable" },
+  );
   return {
     ...createCodingTaskStoreActivities(deps),
     checkTaskCredentials: resultActivity(
@@ -306,7 +307,11 @@ export function createCodingTaskActivities(deps: CodingTaskActivityDeps): Coding
       (args: RecordPrOpenedArgs) => heartbeating((signal) => recordPrOpened(deps, args, signal)),
       RUN_EXIT_DISPOSITIONS,
     ),
-    reconcileTaskPr: (args) => heartbeating((signal) => reconcileTaskPr(deps, args, signal)),
+    reconcileTaskPr: async (args) => {
+      const outcome = await reconciled(args);
+      // `error` is `never`: every kind is thrown.
+      return outcome.ok ? outcome.value : outcome.error;
+    },
     parkPlan: resultActivity((args: RunOwner) => parkPlan(deps, args), RUN_EXIT_DISPOSITIONS),
     notifyPlanFinalized: (args) => notifyPlanFinalized(deps, args),
     releaseTaskSandbox: (args) => releaseTaskSandbox(deps, args),
