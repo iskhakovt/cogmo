@@ -112,7 +112,7 @@ export async function allocateWorktree(
   const [clone, checkoutGit] =
     seed === null
       ? [["clone"], git]
-      : [[...HARDENED_CONFIG_FLAGS, "clone", "--no-checkout", "--template="], isolatedGit];
+      : [[...FROM_PARENT_FLAGS, "clone", "--no-checkout", "--template="], isolatedGit];
   await execFileP("git", [...clone, "--no-hardlinks", repoPath, staging], { signal });
   // `-B` rather than `-b`: the parent repo may carry this branch from a
   // crashed prior attempt (it gets copied into the clone's refs), and the
@@ -127,6 +127,18 @@ export async function allocateWorktree(
   await rename(staging, worktreePath);
   return { adopted: false };
 }
+
+/**
+ * A seeded tree's clone and fetch read the host's config, whose
+ * `safe.directory` may name the parent repo. They write no files, and run none
+ * of its hooks: `core.hooksPath` turns off a directory's, the last flag those
+ * config names for the one event the two commands have.
+ */
+const FROM_PARENT_FLAGS: ReadonlyArray<string> = [
+  ...HARDENED_CONFIG_FLAGS,
+  "-c",
+  "hook.reference-transaction.enabled=false",
+];
 
 /**
  * Holds the seed commit, so teardown's `rev-list HEAD --not --remotes` reads
@@ -149,11 +161,10 @@ async function layOver(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const { commitSha, path } = from;
-  // With the host's config, as the clone was: its `safe.directory` may name the parent.
   await git(
     staging,
     [
-      ...HARDENED_CONFIG_FLAGS,
+      ...FROM_PARENT_FLAGS,
       ...NO_BACKGROUND_MAINTENANCE_FLAGS,
       ...["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoPath, commitSha],
     ],

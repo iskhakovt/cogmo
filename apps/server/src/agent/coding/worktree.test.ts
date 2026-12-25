@@ -647,10 +647,7 @@ describe("allocateWorktree with a seed", () => {
    * at, with that attempt's commit held by a ref outside `refs/heads/`, as a
    * draft leaves it.
    */
-  async function seededParent(
-    attempt: (path: string) => void,
-    base: (path: string) => void = () => {},
-  ) {
+  async function seededParent(attempt: (path: string) => void, base?: (path: string) => void) {
     const path = join(baseDir, `seeded-${Math.random().toString(36).slice(2, 10)}`);
     await execFileP("git", ["init", "--initial-branch=main", path]);
     mkdirSync(join(path, SKILL), { recursive: true });
@@ -658,7 +655,7 @@ describe("allocateWorktree with a seed", () => {
     writeFileSync(join(path, SKILL, "skill.py"), "live\n");
     writeFileSync(join(path, SKILL, "old.py"), "live\n");
     writeFileSync(join(path, "skills/other/skill.py"), "other v1\n");
-    base(path);
+    base?.(path);
     await commitChange(path, "base");
     await execFileP("git", ["-C", path, "checkout", "--quiet", "--detach"]);
     attempt(path);
@@ -762,6 +759,15 @@ describe("allocateWorktree with a seed", () => {
     const config = join(home, "gitconfig");
     await execFileP("git", ["config", "--file", config, "filter.host.smudge", "cat; echo smudged"]);
     await execFileP("git", ["config", "--file", config, "core.hooksPath", hooks]);
+    // A hook git reads from config by name, from 2.54 on; an older one ignores it.
+    await execFileP("git", ["config", "--file", config, "hook.log.event", "reference-transaction"]);
+    await execFileP("git", [
+      "config",
+      "--file",
+      config,
+      "hook.log.command",
+      'touch "$(git rev-parse --absolute-git-dir)/../named-hook"; :',
+    ]);
     vi.stubEnv("XDG_CONFIG_HOME", home);
     vi.stubEnv("GIT_CONFIG_GLOBAL", config);
     vi.stubEnv("GIT_TEMPLATE_DIR", template);
