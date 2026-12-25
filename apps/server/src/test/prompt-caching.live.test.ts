@@ -7,6 +7,9 @@
  * C takes about seven minutes.
  *
  *   LIVE=1 pnpm test:live src/test/prompt-caching.live.test.ts -t "B:|C:"
+ *
+ * `LIVE_MODEL` runs all three on that model, which must be one that runs the
+ * prefix check for B to mean anything.
  */
 
 import { randomUUID } from "node:crypto";
@@ -45,8 +48,8 @@ import { createWireRecorder, type WireRequestInit, type WireResponse } from "./w
 // An empty `ANTHROPIC_API_KEY=` line in `.env` counts as unset.
 const API_KEY = (process.env.LIVE === "1" && process.env.ANTHROPIC_API_KEY) || undefined;
 
-const CHAT_MODEL = DEFAULT_PROFILE_MODEL;
-const ENFORCED_MODEL = "claude-opus-5-5";
+const CHAT_MODEL = process.env.LIVE_MODEL ?? DEFAULT_PROFILE_MODEL;
+const ENFORCED_MODEL = process.env.LIVE_MODEL ?? "claude-opus-5-5";
 /** Sonnet 5's minimum cacheable prefix, at or above every current chat model's (Sonnet 5.5 and Opus 5.5: 512). */
 const MIN_CACHEABLE_TOKENS = 1024;
 const TIMEZONE = "Europe/London";
