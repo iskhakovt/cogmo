@@ -415,11 +415,11 @@ describe("recordPrOpened", () => {
     ["a retry-after", { "retry-after": "1" }, "Forbidden"],
     ["its message", {}, "You have exceeded a secondary rate limit"],
   ])(
-    "reads the PR again after a 403 that %s marks as a rate limit",
+    "fails the task pr_open_failed on a 403 that %s marks as a rate limit, without repeating it",
     async (_, headers, message) => {
       const taskId = await pushedTask();
       const limited = requestError(403, message, headers);
-      const client = prClient(limited, { number: 9, sha: SHA });
+      const client = prClient(limited);
 
       const recorded = await recordPrOpened(
         deps(client.factory),
@@ -427,8 +427,9 @@ describe("recordPrOpened", () => {
         LIVE,
       );
 
-      expect(recorded.isOk()).toBe(true);
-      expect((await row(taskId)).status).toBe("pr_open");
+      expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_open_failed" });
+      expect((await row(taskId)).failureReason).toBe("pr_open_failed");
+      expect(client.get).toHaveBeenCalledTimes(1);
     },
   );
 
