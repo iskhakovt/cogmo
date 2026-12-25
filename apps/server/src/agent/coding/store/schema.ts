@@ -93,8 +93,8 @@ export const codingRepos = pgTable("coding_repos", {
   // bot account (e.g. an org with separate per-team review trails).
   identityName: text("identity_name").notNull().default("default"),
   // Wall-clock cap for the post-hoc verify step, apart from the CLI session's
-  // own cap, so a runaway test suite is killed without shortening a session. 600s default covers `pnpm test` for most repos;
-  // monorepos override.
+  // own cap, so a runaway test suite is killed without shortening a session.
+  // 600s default covers `pnpm test` for most repos; monorepos override.
   verifyTimeoutSeconds: integer("verify_timeout_seconds").notNull().default(600),
   createdAt: ts(),
 });
