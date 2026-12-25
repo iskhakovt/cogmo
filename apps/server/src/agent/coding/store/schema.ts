@@ -62,8 +62,8 @@ export const codingTaskFailureReason = pgEnum(
  * Admin-registered repositories Cogmo can act on. `verify_command` is
  * `bash -lc`-evaluated inside the task container (login shell PATH covers
  * version-manager shims). `task_token_budget` is a target the prompts name,
- * and nothing reads `task_wall_time_seconds`: what ends a task is the cap on
- * each session (design/coding-delegation.md → Self-verify clause).
+ * and nothing reads `task_wall_time_seconds`: what bounds a task is the cap
+ * on each session (design/coding-delegation.md → Self-verify clause).
  * `max_concurrent_tasks` is the per-repo cap (default 1, raised in P3 once
  * the install-lock ships).
  */
