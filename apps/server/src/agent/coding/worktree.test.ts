@@ -731,15 +731,20 @@ describe("allocateWorktree with a seed", () => {
     const parent = await seededParent((path) => {
       writeFileSync(
         join(path, SKILL, ".gitattributes"),
-        "skill.py filter=host\nnew.py filter=env\n",
+        "skill.py filter=host\nnew.py filter=env\nrun.sh filter=template\n",
       );
       writeFileSync(join(path, SKILL, "skill.py"), "attempt\n");
       writeFileSync(join(path, SKILL, "new.py"), "attempt\n");
       writeFileSync(join(path, SKILL, "notes.txt"), "attempt\n");
+      writeFileSync(join(path, SKILL, "run.sh"), "attempt\n");
     });
     const template = mkdtempSync(join(baseDir, "host-template-"));
     mkdirSync(join(template, "info"));
     writeFileSync(join(template, "info", "attributes"), "*.txt working-tree-encoding=UTF-16LE\n");
+    writeFileSync(
+      join(template, "config"),
+      '[filter "template"]\n\tsmudge = "cat; echo smudged"\n',
+    );
     const home = mkdtempSync(join(baseDir, "host-git-"));
     mkdirSync(join(home, "git"));
     // `old.py` is the same on `main`, so the checkout before the overlay wrote
@@ -769,6 +774,7 @@ describe("allocateWorktree with a seed", () => {
     expect(read("skill.py")).toBe("attempt\n");
     expect(read("new.py")).toBe("attempt\n");
     expect(read("notes.txt")).toBe("attempt\n");
+    expect(read("run.sh")).toBe("attempt\n");
     expect(read("old.py")).toBe("live\n");
     expect(await git(worktreePath, "status", "--porcelain")).toBe("");
   });

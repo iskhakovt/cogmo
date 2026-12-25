@@ -107,7 +107,10 @@ export async function allocateWorktree(
   const staging = stagingPathFor(worktreePath);
   await rm(staging, { recursive: true, force: true });
   log.info({ worktreePath, branch }, "materializing standalone clone");
-  await execFileP("git", ["clone", "--no-hardlinks", repoPath, staging], { signal });
+  // The host's git template can hold config and attributes, which would be the
+  // clone's own and so apply to the seed ({@link layOver}).
+  const template = seedFrom === null ? [] : ["--template="];
+  await execFileP("git", ["clone", "--no-hardlinks", ...template, repoPath, staging], { signal });
   // `-B` rather than `-b`: the parent repo may carry this branch from a
   // crashed prior attempt (it gets copied into the clone's refs), and the
   // task always starts from its base, or the parent's HEAD tip without one.
@@ -167,8 +170,6 @@ async function layOver(
     );
   const entry = await run(["ls-tree", commitSha, "--", path]);
   if (!/^\d+ tree /.test(entry)) return;
-  // In a fresh clone this file comes from the host's git template.
-  await rm(join(staging, ".git", "info", "attributes"), { force: true });
   // Removed first: `restore` leaves a file the base shares as the checkout wrote it.
   await run(["rm", "-r", "--force", "--quiet", "--ignore-unmatch", "--", path]);
   await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
