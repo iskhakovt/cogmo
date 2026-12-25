@@ -65,7 +65,10 @@ function requestError(status: number): RequestError {
   });
 }
 
-function harness(row: Partial<CodingTaskRow>, secretsStore: SecretsStore = identitySecrets()) {
+function harness(
+  row: Partial<CodingTaskRow>,
+  opts: { secretsStore?: SecretsStore; signal?: AbortSignal } = {},
+) {
   const store = mock<CodingStore>();
   store.getTask.mockResolvedValue(codingTaskRow({ triggerSource: "skill_draft", ...row }));
   store.getRepoById.mockResolvedValue(
@@ -79,11 +82,11 @@ function harness(row: Partial<CodingTaskRow>, secretsStore: SecretsStore = ident
   const deps = {
     runInTx: fakeRunInTx,
     store,
-    secretsStore,
+    secretsStore: opts.secretsStore ?? identitySecrets(),
     octokitFactory: () => octokit,
     githubRequestTimeoutMs: 1_000,
   };
-  return { list, get, update, close: (signal = LIVE) => closeTaskPr(deps, args, signal) };
+  return { list, get, update, close: () => closeTaskPr(deps, args, opts.signal ?? LIVE) };
 }
 
 describe("closeTaskPr", () => {
@@ -95,7 +98,7 @@ describe("closeTaskPr", () => {
   });
 
   it("reports credentials_unavailable with no GitHub identity", async () => {
-    const h = harness(RECORDED, mock<SecretsStore>());
+    const h = harness(RECORDED, { secretsStore: mock<SecretsStore>() });
 
     expect(await h.close()).toEqual(err({ kind: "credentials_unavailable" }));
     expect(h.get).not.toHaveBeenCalled();
@@ -206,15 +209,15 @@ describe("closeTaskPr", () => {
     });
 
     it("throws the signal's reason once aborted", async () => {
-      const h = harness(RECORDED);
       const controller = new AbortController();
+      const h = harness(RECORDED, { signal: controller.signal });
       const reason = new Error("cancelled");
       h.update.mockImplementation(async () => {
         controller.abort(reason);
         throw new Error("aborted");
       });
 
-      await expect(h.close(controller.signal)).rejects.toBe(reason);
+      await expect(h.close()).rejects.toBe(reason);
     });
   });
 });

@@ -17,7 +17,7 @@ export const OPEN_PULL_REQUEST_TIMEOUT_MS = 120_000;
 export const RECORD_PR_OPENED_TIMEOUT_MS = 180_000;
 
 /**
- * `getPullRequest`'s retry window: the read and its retries start within it.
+ * `readPull`'s retry window: the read and its retries start within it.
  * Longer than one request deadline, so a retry can start after a read hung to it.
  */
 export const READ_RETRY_WINDOW_MS = 30_000;

@@ -250,9 +250,7 @@ export function parseResponse<T>(schema: z.ZodType<T>, data: unknown, call: stri
   return parsed.data;
 }
 
-/**
- * The PR `number` in `remote`, as GitHub reports it (`readPull`).
- */
+/** The PR `number` in `remote`, as GitHub reports it (`readPull`). */
 export function getPullRequest(
   deps: GitHubDeps,
   identity: GitHubIdentity,
@@ -272,8 +270,9 @@ export function getPullRequest(
 
 /**
  * The PR `number` in `remote`, its body parsed against `schema`; a failed
- * request is its error. A read, so a network error, a 5xx, a 429, a request past its
- * deadline or a malformed body is retried in place, until `signal` aborts.
+ * request is its error. A read, so a network error, a 5xx, a 429, a request
+ * past its deadline or a malformed body is retried in place, until `signal`
+ * aborts.
  */
 export function readPull<T>(
   deps: GitHubDeps,
