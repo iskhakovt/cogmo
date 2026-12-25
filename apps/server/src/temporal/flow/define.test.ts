@@ -106,6 +106,28 @@ describe("defineFunction", () => {
         }),
       "one unkeyed lane",
     ],
+    ...[
+      { concurrency: { limit: 1 } },
+      { debounce },
+      { idempotency: () => "k" },
+      { cancelOn: { event: "inbound/arrived" as const, key: () => "k" } },
+      { cron },
+    ].map((control): [string, () => unknown, string] => [
+      `an entity with ${Object.keys(control).join()}`,
+      () =>
+        defineFunction({
+          ...base,
+          trigger: "inbound/arrived",
+          entity: { key: () => "k" },
+          ...control,
+        }),
+      "an entity takes no",
+    ]),
+    [
+      "an entity without a trigger",
+      () => defineFunction({ ...base, entity: { key: () => "k" } }),
+      "needs a trigger",
+    ],
     [
       "a zero limit",
       () => defineFunction({ ...base, trigger: "inbound/ready", concurrency: { limit: 0 } }),
@@ -195,6 +217,16 @@ describe("defineFunction", () => {
           ...base,
           trigger: "inbound/arrived",
           debounce: { key: debounce.key, periodMs: 100, timeoutMs: 1_000 },
+        }),
+    ],
+    [
+      "an entity with a where",
+      () =>
+        defineFunction({
+          ...base,
+          trigger: "coding/task/start",
+          where: () => true,
+          entity: { key: (data) => data.taskId },
         }),
     ],
     [

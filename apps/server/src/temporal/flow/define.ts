@@ -18,7 +18,7 @@ export interface TriggerEvent<N extends EventName> {
 
 export interface FunctionConfig<N extends EventName, C extends EventName> {
   id: string;
-  /** The handler workflow. It takes the triggering event, or `CronArgs` for a `cron` alone. */
+  /** The handler workflow. It takes the triggering event, `CronArgs` for a `cron` alone, or the key for an `entity`. */
   workflowType: string;
   trigger?: N;
   /**
@@ -47,6 +47,12 @@ export interface FunctionConfig<N extends EventName, C extends EventName> {
   cancelOn?: { event: C; key: (data: DataOf<C>) => string; order?: (data: DataOf<C>) => string };
   /** One run per key, for as long as the namespace retains the closed run. */
   idempotency?: (event: TriggerEvent<N>) => string;
+  /**
+   * One workflow per key, which outlives its trigger: each event wakes the
+   * open one or starts one. The workflow takes the key, a row's id, and none
+   * of the event (design/orchestration-temporal.md → Entity workflow).
+   */
+  entity?: { key: (data: DataOf<N>) => string };
   cron?: { schedule: string; paused: boolean };
 }
 
@@ -59,6 +65,7 @@ export interface RegisteredFunction {
   debounce: { key: Keyed; order: Keyed | null; periodMs: number; timeoutMs: number | null } | null;
   cancelOn: { event: EventName; key: Keyed; order: Keyed | null } | null;
   idempotency: Keyed | null;
+  entity: { key: Keyed } | null;
   cron: { schedule: string; paused: boolean } | null;
 }
 
@@ -80,7 +87,7 @@ const MAX_ID_LENGTH = 64;
 function configErrors<N extends EventName, C extends EventName>(
   config: FunctionConfig<N, C>,
 ): string[] {
-  const { trigger, concurrency, debounce, cancelOn, idempotency, cron } = config;
+  const { trigger, concurrency, debounce, cancelOn, idempotency, entity, cron } = config;
   const rules: Array<[boolean, string]> = [
     [config.id === "" || config.id.includes(":"), "id must be non-empty and free of ':'"],
     [config.id.length > MAX_ID_LENGTH, `id must be at most ${MAX_ID_LENGTH} characters`],
@@ -128,6 +135,11 @@ function configErrors<N extends EventName, C extends EventName>(
       "a debounced run's id derives from its newest event, so it takes no idempotency",
     ],
     [
+      entity !== undefined &&
+        [concurrency, debounce, cancelOn, idempotency, cron].some((c) => c !== undefined),
+      "an entity takes no concurrency, debounce, cancelOn, idempotency or cron: its key names its one workflow",
+    ],
+    [
       concurrency !== undefined && (!Number.isInteger(concurrency.limit) || concurrency.limit < 1),
       "concurrency.limit must be a positive integer",
     ],
@@ -149,7 +161,7 @@ export function defineFunction<N extends EventName, C extends EventName>(
 ): RegisteredFunction {
   const errors = configErrors(config);
   if (errors.length > 0) throw new Error(`function ${config.id}: ${errors.join("; ")}`);
-  const { trigger, where, concurrency, debounce, cancelOn, idempotency } = config;
+  const { trigger, where, concurrency, debounce, cancelOn, idempotency, entity } = config;
   const triggered = (event: FlowEvent): TriggerEvent<N> => {
     if (trigger === undefined) throw new Error(`${config.id} has no trigger`);
     return { name: trigger, id: event.id, data: dataOf(event, trigger) };
@@ -185,6 +197,7 @@ export function defineFunction<N extends EventName, C extends EventName>(
         }
       : null,
     idempotency: idempotency ? (event) => idempotency(triggered(event)) : null,
+    entity: entity ? { key: (event) => entity.key(triggered(event).data) } : null,
     cron: config.cron ?? null,
   };
 }
