@@ -1,0 +1,68 @@
+/**
+ * Fetches the commit a skill draft's task published into the local skills
+ * repo (design/coding-delegation.md → Draft tasks → The attempt's commit).
+ */
+
+import { err, ok, type Result, ResultAsync } from "neverthrow";
+import { logger } from "../../logger.js";
+import { runGit, withGitAskpass } from "../../secrets/git-askpass.js";
+import { revParse } from "../../skills/git-ops.js";
+import { describeError } from "../../util/describe-error.js";
+import { loadTaskAndRepo } from "./coding-run.js";
+import { looksLikeAuthFailure } from "./container-git.js";
+import { loadRepoIdentity, type RepoIdentityDeps } from "./repo-identity.js";
+
+const log = logger.child({ component: "coding.fetch-task-tip" });
+
+/** The fetch's cap: one task's commits take seconds. */
+const FETCH_TIMEOUT_MS = 60_000;
+
+/** `unreachable` includes a commit the remote no longer has. git's message is logged only. */
+export type FetchTipError =
+  { kind: "credentials_unavailable" } | { kind: "auth_failed" } | { kind: "unreachable" };
+
+export interface FetchTaskTipDeps extends RepoIdentityDeps {
+  /** The bare skills repo the commit is kept in. */
+  skillsRepoPath: string;
+}
+
+/**
+ * The task's `published_commit`, by sha, under `refs/cogmo-draft/<taskId>`:
+ * outside `refs/heads/`, where no `cogmo skills register --branch` can name
+ * it. A ref that already names the commit is returned without the remote. An
+ * aborted call throws `signal`'s reason.
+ *
+ * @public The skill draft's workflow calls it (todo.md → S10).
+ */
+export async function fetchTaskTip(
+  deps: FetchTaskTipDeps,
+  args: { taskId: string },
+  signal: AbortSignal,
+): Promise<Result<string, FetchTipError>> {
+  const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  // A draft asks only for a task that published.
+  if (task.publishedCommit === null) throw new Error(`coding task ${task.id} published nothing`);
+  const sha = task.publishedCommit.commitSha;
+  const ref = `refs/cogmo-draft/${task.id}`;
+  const held = await revParse(deps.skillsRepoPath, ref);
+  if (held.isOk() && held.value === sha) return ok(sha);
+  const identity = await loadRepoIdentity(deps, repo);
+  if (identity.isErr()) return err({ kind: "credentials_unavailable" });
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
+  const fetched = await ResultAsync.fromPromise(
+    withGitAskpass(identity.value.pat, (env) =>
+      runGit(
+        ["-C", deps.skillsRepoPath, "fetch", "--no-tags", "--", repo.remoteUrl, `+${sha}:${ref}`],
+        env,
+        { signal: bounded },
+      ),
+    ),
+    (error: unknown) => error,
+  );
+  if (fetched.isOk()) return ok(sha);
+  if (signal.aborted) throw signal.reason;
+  log.warn({ err: fetched.error, taskId: task.id, sha }, "task's commit not fetched");
+  return err({
+    kind: looksLikeAuthFailure(describeError(fetched.error)) ? "auth_failed" : "unreachable",
+  });
+}

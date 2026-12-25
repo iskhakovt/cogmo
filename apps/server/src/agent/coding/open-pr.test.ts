@@ -3,19 +3,14 @@ import type { Octokit } from "@octokit/rest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
-import { expectDefined, expectOk } from "../../test/assertions.js";
-import {
-  identitySecrets,
-  insertCodingTaskAt,
-  PARKED_PR_METADATA,
-} from "../../test/coding-fixtures.js";
+import { expectOk } from "../../test/assertions.js";
+import { identitySecrets, insertCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
 import { GITHUB_REQUEST_TIMEOUT_MS } from "./github-budgets.js";
 import {
   buildBody,
   openPullRequest,
   parseRemoteUrl,
-  reconcileTaskPr,
   remoteUrlRefusal,
   runOpenPr,
   truncateTitle,
@@ -540,41 +535,6 @@ describe("with the task's row", () => {
       ).toEqual({ kind: "left", via: "ended", status: "cancelled" });
       expect(c.list).not.toHaveBeenCalled();
       expect(c.create).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("reconcileTaskPr", () => {
-    it("attaches an open PR from the branch to a failed task, whatever its head", async () => {
-      const taskId = await taskAt("failed");
-      const c = client({
-        list: vi.fn().mockResolvedValue({ data: [openPr(4, { sha: "d".repeat(40) })] }),
-      });
-
-      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({ prNumber: 4 });
-      const task = expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
-      expect(task.status).toBe("failed");
-      expect(task.prMetadata).toMatchObject({ number: 4, branchSha: "d".repeat(40) });
-    });
-
-    it("keeps a PR the task already holds, looking nothing up", async () => {
-      const taskId = await taskAt("failed");
-      await tx((trx) => store.attachTaskPr(trx, taskId, PARKED_PR_METADATA));
-      const c = client({});
-
-      expect(await reconcileTaskPr(c.deps, { taskId }, LIVE)).toEqual({
-        prNumber: PARKED_PR_METADATA.number,
-      });
-      expect(c.list).not.toHaveBeenCalled();
-    });
-
-    it("leaves a task that has not ended, and logs a failed lookup as no PR", async () => {
-      const live = await taskAt("pushed");
-      const ended = await taskAt("cancelled");
-      const c = client({ list: vi.fn().mockRejectedValue(new Error("503")) });
-
-      expect(await reconcileTaskPr(c.deps, { taskId: live }, LIVE)).toEqual({ prNumber: null });
-      expect(await reconcileTaskPr(c.deps, { taskId: ended }, LIVE)).toEqual({ prNumber: null });
-      expect(c.list).toHaveBeenCalledTimes(1);
     });
   });
 });

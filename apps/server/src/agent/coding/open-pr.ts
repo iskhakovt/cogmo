@@ -2,9 +2,9 @@
  * The task's pull request (design/coding-delegation.md → Activities,
  * Failure exits and cleanup → GitHub): `openPullRequest`, which adopts an
  * open PR from the task's branch at the published tip before it creates one
- * and after an ambiguous failure, and `reconcileTaskPr`, which attaches an
- * open PR from the task's branch to a failed or cancelled task. The PR opens
- * ready for review: the merge is the human gate.
+ * and after an ambiguous failure, and `attachOpenTaskPr`, which records an
+ * open PR from the task's branch on its row. The PR opens ready for review:
+ * the merge is the human gate.
  *
  * Owner/repo are parsed from `coding_repos.remote_url`. Title: `task.goal`
  * truncated to 70 chars. Body: the plan, the fenced verify output from the
@@ -39,7 +39,7 @@ import { PrMetadataSchema, type TaskFailure } from "./types.js";
 const log = logger.child({ component: "coding.open-pr" });
 
 /** One request's signal: the caller's, or the request's own deadline (`GitHubDeps`). */
-function requestSignal(deps: GitHubDeps, signal: AbortSignal): AbortSignal {
+export function requestSignal(deps: GitHubDeps, signal: AbortSignal): AbortSignal {
   return AbortSignal.any([signal, AbortSignal.timeout(deps.githubRequestTimeoutMs)]);
 }
 
@@ -196,7 +196,7 @@ export interface GitHubDeps {
   githubRequestTimeoutMs: number;
 }
 
-function octokitFor(deps: GitHubDeps, identity: GitHubIdentity): Octokit {
+export function octokitFor(deps: GitHubDeps, identity: GitHubIdentity): Octokit {
   return deps.octokitFactory?.(identity.pat) ?? new Octokit({ auth: identity.pat });
 }
 
@@ -207,7 +207,7 @@ export interface Remote {
 }
 
 /** An open PR, as the task's row records it. */
-interface OpenPr {
+export interface OpenPr {
   number: number;
   url: string;
   headSha: string;
@@ -244,16 +244,14 @@ const CreatedPullSchema = z.object({ number: stored.number });
  * `data` parsed against `schema`, or a throw naming `call`, never the body:
  * the failure of a request, inside its call's retry or error boundary.
  */
-function parseResponse<T>(schema: z.ZodType<T>, data: unknown, call: string): T {
+export function parseResponse<T>(schema: z.ZodType<T>, data: unknown, call: string): T {
   const parsed = schema.safeParse(data);
   if (!parsed.success) throw new Error(`GitHub's ${call} response has an unexpected body`);
   return parsed.data;
 }
 
 /**
- * The PR `number` in `remote`, as GitHub reports it; a failed request is its
- * error. A read, so a network error, a 5xx, a 429, a request past its
- * deadline or a malformed body is retried in place, until `signal` aborts.
+ * The PR `number` in `remote`, as GitHub reports it (`readPull`).
  */
 export function getPullRequest(
   deps: GitHubDeps,
@@ -262,7 +260,29 @@ export function getPullRequest(
   number: number,
   signal: AbortSignal,
 ): ResultAsync<OpenPr, unknown> {
-  const octokit = octokitFor(deps, identity);
+  return readPull(deps, octokitFor(deps, identity), remote, number, PullSchema, signal).map(
+    (data) => ({
+      number: data.number,
+      url: data.html_url,
+      headSha: data.head.sha,
+      createdAt: data.created_at,
+    }),
+  );
+}
+
+/**
+ * The PR `number` in `remote`, its body parsed against `schema`; a failed
+ * request is its error. A read, so a network error, a 5xx, a 429, a request past its
+ * deadline or a malformed body is retried in place, until `signal` aborts.
+ */
+export function readPull<T>(
+  deps: GitHubDeps,
+  octokit: Octokit,
+  remote: Remote,
+  number: number,
+  schema: z.ZodType<T>,
+  signal: AbortSignal,
+): ResultAsync<T, unknown> {
   return ResultAsync.fromPromise(
     withRetry(
       async () => {
@@ -272,7 +292,7 @@ export function getPullRequest(
           pull_number: number,
           request: { signal: requestSignal(deps, signal) },
         });
-        return parseResponse(PullSchema, data, "pull request read");
+        return parseResponse(schema, data, "pull request read");
       },
       {
         retries: 2,
@@ -284,12 +304,12 @@ export function getPullRequest(
       },
     ),
     (error: unknown) => error,
-  ).map((data) => ({
-    number: data.number,
-    url: data.html_url,
-    headSha: data.head.sha,
-    createdAt: data.created_at,
-  }));
+  );
+}
+
+/** GitHub refused the identity: a 401 or a 403. */
+export function isGitHubAuthError(error: unknown): boolean {
+  return error instanceof RequestError && (error.status === 401 || error.status === 403);
 }
 
 /** A failure a repeat of the same read can clear: no status, a 5xx or a 429. */
@@ -304,7 +324,7 @@ function transientGitHubError(error: unknown): boolean {
  * `signal`, or a malformed body is its error. A fork's branch of the same
  * name never matches.
  */
-function findOpenTaskPr(
+export function findOpenTaskPr(
   deps: GitHubDeps,
   octokit: Octokit,
   remote: Remote,
@@ -389,7 +409,7 @@ export async function runOpenPr(params: OpenPrParams): Promise<OpenPrResult> {
     return { kind: "opened", number: created.data.number };
   } catch (error) {
     if (error instanceof RequestError) {
-      if (error.status === 401 || error.status === 403) {
+      if (isGitHubAuthError(error)) {
         return { kind: "auth_failed", status: error.status, message: error.message };
       }
       if (error.status === 422) {
@@ -485,41 +505,11 @@ function taskRefs(
 }
 
 /**
- * The `reconcileTaskPr` activity, from the exit of a run past the push: on
- * a `failed` or `cancelled` row, an open PR from the task's branch is
- * attached, whatever its head. Advances nothing; a failure is logged.
- */
-export async function reconcileTaskPr(
-  deps: RepoIdentityDeps & GitHubDeps,
-  args: { taskId: string },
-  signal: AbortSignal,
-): Promise<{ prNumber: number | null }> {
-  const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
-  const ended = match(task.status)
-    .with(P.union("failed", "cancelled"), () => true)
-    .with(
-      P.union(
-        "queued",
-        "planning",
-        "awaiting_approval",
-        "executing",
-        "pending_verify",
-        "verifying",
-        "pending_fix",
-        "pushed",
-        "pr_open",
-      ),
-      () => false,
-    )
-    .exhaustive();
-  return { prNumber: ended ? await attachOpenTaskPr(deps, task, repo, signal) : null };
-}
-
-/**
  * An open PR from the task's branch into the default branch, attached to
  * the row (`attachTaskPr`): the PR's number, or null when none is found or
  * the lookup fails, its deadline or `signal` included. A row that already
- * holds a PR keeps it.
+ * holds a PR keeps it. A skill draft's PR is attached only at the published
+ * commit, since an attached one is closed: a branch somebody moved is theirs.
  */
 export async function attachOpenTaskPr(
   deps: RepoIdentityDeps & GitHubDeps,
@@ -530,12 +520,15 @@ export async function attachOpenTaskPr(
   if (task.prMetadata !== null) return task.prMetadata.number;
   const remote = parseRemoteUrl(repo.remoteUrl);
   if (remote === null || task.worktreeAssignment === null) return null;
+  const fromDraft = task.triggerSource === "skill_draft";
+  const sha = fromDraft ? (task.publishedCommit?.commitSha ?? null) : null;
+  if (fromDraft && sha === null) return null;
   const identity = await loadRepoIdentity(deps, repo);
   if (identity.isErr()) {
     log.warn({ taskId: task.id }, "no GitHub identity to look the task's PR up with");
     return null;
   }
-  const refs = { branch: task.worktreeAssignment.branch, base: repo.defaultBranch, sha: null };
+  const refs = { branch: task.worktreeAssignment.branch, base: repo.defaultBranch, sha };
   const found = (
     await findOpenTaskPr(deps, octokitFor(deps, identity.value), remote, refs, signal)
   ).match(

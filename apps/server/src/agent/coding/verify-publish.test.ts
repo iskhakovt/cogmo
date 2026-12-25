@@ -15,6 +15,7 @@ import {
   GITHUB_REQUEST_TIMEOUT_MS,
   OPEN_PULL_REQUEST_TIMEOUT_MS,
   READ_RETRY_WINDOW_MS,
+  RECONCILE_TASK_PR_TIMEOUT_MS,
   RECORD_PR_OPENED_TIMEOUT_MS,
 } from "./github-budgets.js";
 import { DrizzleCodingStore } from "./store/index.js";
@@ -388,6 +389,21 @@ describe("recordPrOpened", () => {
     expect(client.get).toHaveBeenCalledTimes(1);
   });
 
+  it.each([401, 403])("fails the task pr_auth_failed when the read answers %i", async (status) => {
+    const taskId = await pushedTask();
+    const client = prClient(requestError(status, "Bad credentials"));
+
+    const recorded = await recordPrOpened(
+      deps(client.factory),
+      { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+      LIVE,
+    );
+
+    expect(recorded._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "pr_auth_failed" });
+    expect((await row(taskId)).failureReason).toBe("pr_auth_failed");
+    expect(client.get).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the PR again after a 502 and records it", async () => {
     const taskId = await pushedTask();
     const client = prClient(requestError(502, "Bad Gateway"), { number: 9, sha: SHA });
@@ -478,6 +494,10 @@ describe("recordPrOpened", () => {
     // The last read starts inside the window and runs to its deadline at most.
     expect(READ_RETRY_WINDOW_MS + GITHUB_REQUEST_TIMEOUT_MS).toBeLessThan(
       RECORD_PR_OPENED_TIMEOUT_MS,
+    );
+    // The lookup, the read with its retries, and the close.
+    expect(READ_RETRY_WINDOW_MS + 3 * GITHUB_REQUEST_TIMEOUT_MS).toBeLessThan(
+      RECONCILE_TASK_PR_TIMEOUT_MS,
     );
     // A retry can start after a read hung to its deadline.
     expect(READ_RETRY_WINDOW_MS).toBeGreaterThan(GITHUB_REQUEST_TIMEOUT_MS);

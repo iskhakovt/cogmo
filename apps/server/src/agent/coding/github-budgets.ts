@@ -22,8 +22,11 @@ export const RECORD_PR_OPENED_TIMEOUT_MS = 180_000;
  */
 export const READ_RETRY_WINDOW_MS = 30_000;
 
-/** `reconcileTaskPr`: one lookup. */
-export const RECONCILE_TASK_PR_TIMEOUT_MS = 60_000;
+/**
+ * `reconcileTaskPr`: the lookup, then for a skill draft's task the PR's read,
+ * retried within `READ_RETRY_WINDOW_MS`, and its close.
+ */
+export const RECONCILE_TASK_PR_TIMEOUT_MS = 120_000;
 
 /** One GitHub request, past which its outcome reads as ambiguous. */
 export const GITHUB_REQUEST_TIMEOUT_MS = 25_000;
