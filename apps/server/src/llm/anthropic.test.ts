@@ -1233,6 +1233,27 @@ describe("AnthropicProvider", () => {
       messages: [{ role: "user" as const, content: "hi" }],
     };
 
+    it("records the usage of a stream that ends part-way", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(
+        mockStream([
+          {
+            type: "message_start",
+            message: { model: "claude-sonnet-4-6", usage: { input_tokens: 5, output_tokens: 1 } },
+          },
+        ]),
+      );
+
+      await expect(drainFrames(provider.chatStream(params))).rejects.toBeInstanceOf(
+        UnfinishedReplyError,
+      );
+
+      expect(expectDefined(harness.getSpans()[0], "chat span").attributes).toMatchObject({
+        "gen_ai.usage.input_tokens": 5,
+        "gen_ai.response.finish_reasons": ["unfinished"],
+      });
+    });
+
     it("returns the SDK stream, which aborts the request, and fails the span", async () => {
       const provider = createProvider();
       const returned = vi.fn();

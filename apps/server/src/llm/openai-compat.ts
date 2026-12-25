@@ -213,6 +213,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
       // forward. Stamped on the span however the stream ends, so a turn cut
       // off mid-thought still shows how long the model had been thinking.
       let reasoningChars = 0;
+      let refused = false;
       try {
         const messages = buildMessages(
           params.system,
@@ -246,7 +247,6 @@ export class OpenAICompatibleProvider implements LlmProvider {
         let usage: Usage = { inputTokens: 0, outputTokens: 0 };
         let reason: string | undefined;
         let usageChunk = false;
-        let refused = false;
 
         // Accumulate tool call arguments per index (streamed as deltas)
         const toolCalls = new Map<number, { id: string; name: string; argumentChunks: string[] }>();
@@ -327,7 +327,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
         yield { type: "done", meta: { stopReason, model, usage } };
       } catch (err) {
         completed = true;
-        const cause = abortReasonOr(err, signal);
+        // A refusal stands however the stream fails after it: nothing retries it.
+        const failure = refused ? new RefusalError("the model refused the request", err) : err;
+        const cause = abortReasonOr(failure, signal);
         failChatSpan(span, cause);
         throw cause;
       } finally {
@@ -831,7 +833,11 @@ function fromOpenAIMessage(
 ): ContentBlock[] {
   const text: ContentBlock[] = message.content ? [{ type: "text", text: message.content }] : [];
 
-  const calls = (message.tool_calls ?? []).filter((tc) => tc.type === "function");
+  // A refused reply's calls never run, so malformed ones mustn't fail it.
+  const calls =
+    stopReason === "refusal"
+      ? []
+      : (message.tool_calls ?? []).filter((tc) => tc.type === "function");
   const toolUses = Result.combine(
     calls.map((tc, position) =>
       parseCallArgs(

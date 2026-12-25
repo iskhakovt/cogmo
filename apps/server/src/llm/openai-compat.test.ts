@@ -916,6 +916,21 @@ describe("OpenAICompatibleProvider", () => {
       usage: null,
     };
 
+    const malformedCall = {
+      model: "m",
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: "call_2", function: { name: "write", arguments: "}}}]]]" } },
+            ],
+          },
+          finish_reason: null,
+        },
+      ],
+      usage: null,
+    };
+
     async function failure(chunks: unknown[]) {
       const provider = createProvider();
       mockCreate.mockResolvedValueOnce(mockStream(chunks));
@@ -1005,6 +1020,47 @@ describe("OpenAICompatibleProvider", () => {
       const { meta } = await drainFrames(provider.chatStream(params));
 
       expect(meta.stopReason).toBe("refusal");
+    });
+
+    it.each([
+      ["the connection drops", new Error("terminated")],
+      ["its tool arguments don't parse", null],
+    ])("keeps a streamed refusal when %s", async (_name, dropped) => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            model: "m",
+            choices: [{ delta: { refusal: "I can't" }, finish_reason: null }],
+            usage: null,
+          };
+          if (dropped !== null) throw dropped;
+          yield malformedCall;
+          yield finish("tool_calls");
+        })(),
+      );
+
+      await expect(drainFrames(provider.chatStream(params))).rejects.toBeInstanceOf(RefusalError);
+    });
+
+    it("keeps a whole response's refusal when its tool arguments don't parse", async () => {
+      const provider = createProvider();
+      const { tool_calls } = expectDefined(malformedCall.choices[0], "choice").delta;
+      mockCreate.mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              content: null,
+              refusal: "I can't",
+              tool_calls: tool_calls.map((call) => ({ ...call, type: "function" })),
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+        model: "m",
+      });
+
+      expect((await provider.chat(params)).stopReason).toBe("refusal");
     });
 
     it("ends a whole response that names no finish reason", async () => {
