@@ -97,6 +97,18 @@ describe("closeTaskPr", () => {
     expect(h.list).not.toHaveBeenCalled();
   });
 
+  it("throws the reason of a signal already aborted, whatever the row holds", async () => {
+    const reason = new Error("cancelled");
+    const signal = AbortSignal.abort(reason);
+
+    await expect(harness({ ...PUBLISHED, publishedCommit: null }, { signal }).close()).rejects.toBe(
+      reason,
+    );
+    await expect(
+      harness(RECORDED, { signal, secretsStore: mock<SecretsStore>() }).close(),
+    ).rejects.toBe(reason);
+  });
+
   it("reports credentials_unavailable with no GitHub identity", async () => {
     const h = harness(RECORDED, { secretsStore: mock<SecretsStore>() });
 

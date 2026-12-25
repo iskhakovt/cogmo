@@ -50,11 +50,22 @@ export async function fetchTaskTip(
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
   const fetchTip = (askpass?: GitEnv) =>
     runGit(
-      ["-C", deps.skillsRepoPath, "fetch", "--no-tags", "--", repo.remoteUrl, `+${sha}:${ref}`],
+      [
+        // The host's helpers neither answer for the PAT nor store it.
+        ...(askpass === undefined ? [] : ["-c", "credential.helper="]),
+        "-C",
+        deps.skillsRepoPath,
+        "fetch",
+        "--no-tags",
+        "--",
+        repo.remoteUrl,
+        `+${sha}:${ref}`,
+      ],
       askpass,
       { signal: bounded, detached: true, env: { GIT_TERMINAL_PROMPT: "0" } },
     );
   // Only HTTPS takes the PAT: SSH has its own keys, and HTTP would send it in clear.
+  // The rest of the host's git config, a URL rewrite included, is the operator's to decide.
   let fetching: () => Promise<unknown> = fetchTip;
   if (repo.remoteUrl.startsWith("https://")) {
     const identity = await loadRepoIdentity(deps, repo);

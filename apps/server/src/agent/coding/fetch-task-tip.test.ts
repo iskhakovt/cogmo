@@ -83,7 +83,10 @@ function fetchTip(
   );
 }
 
-/** An HTTP remote that answers `status`, or never answers; its URL, its first request, that request's end, and the credentials it was sent. */
+/**
+ * An HTTP remote that answers `status`, or never answers: its URL, its first
+ * request, that request's end, and the credentials it was sent.
+ */
 async function httpRemote(status: number | "never"): Promise<{
   url: string;
   requested: Promise<void>;
@@ -176,21 +179,25 @@ describe("fetchTaskTip", () => {
     expect(await fetchTip("c".repeat(40), { remoteUrl: url })).toEqual(err({ kind }));
   });
 
-  it("gives the PAT to an HTTPS remote and to no HTTP one", async () => {
+  it("gives the PAT, and it alone, to an HTTPS remote and to no HTTP one", async () => {
     const { url, authorized } = await httpRemote(401);
     // git reaches the stand-in for the HTTPS remote.
-    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_COUNT", "2");
+    vi.stubEnv("GIT_CONFIG_KEY_1", "credential.helper");
+    vi.stubEnv("GIT_CONFIG_VALUE_1", "!echo username=host; echo password=host; :");
     vi.stubEnv("GIT_CONFIG_KEY_0", `url.${url}.insteadOf`);
     vi.stubEnv("GIT_CONFIG_VALUE_0", "https://git.example/o/r.git");
+
+    const basic = (user: string) => `Basic ${Buffer.from(`${user}:${user}`).toString("base64")}`;
 
     expect(await fetchTip("c".repeat(40), { remoteUrl: url })).toEqual(
       err({ kind: "auth_failed" }),
     );
-    expect(authorized).toEqual([]);
+    expect(new Set(authorized)).toEqual(new Set([basic("host")]));
 
+    authorized.length = 0;
     await fetchTip("c".repeat(40), { remoteUrl: "https://git.example/o/r.git" });
-    const { pat } = FIXTURE_IDENTITY;
-    expect(authorized).toContain(`Basic ${Buffer.from(`${pat}:${pat}`).toString("base64")}`);
+    expect(new Set(authorized)).toEqual(new Set([basic(FIXTURE_IDENTITY.pat)]));
   });
 
   it("ends a fetch that hangs to its cap as unreachable, its transport helper too", async () => {

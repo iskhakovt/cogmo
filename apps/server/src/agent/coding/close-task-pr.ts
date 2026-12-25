@@ -66,12 +66,14 @@ export async function closeTaskPr(
   signal: AbortSignal,
 ): Promise<Result<CloseOutcome, CloseError>> {
   const { task, repo } = await loadTaskAndRepo(deps, args.taskId);
+  signal.throwIfAborted();
   if (!isTerminalCodingTaskStatus(task.status)) {
     return err({ kind: "task_running", status: task.status });
   }
   // Only a published task can have a PR to look up.
   if (task.prMetadata === null && task.publishedCommit === null) return ok({ kind: "none" });
   const identity = await loadRepoIdentity(deps, repo);
+  signal.throwIfAborted();
   if (identity.isErr()) return err({ kind: "credentials_unavailable" });
   const octokit = octokitFor(deps, identity.value);
   const closed =
