@@ -214,7 +214,7 @@ describe("skill authoring bootstrap — boot → fetch → register chain", () =
       worktreePath: repos.taskWorktree,
       remoteUrl: repos.remoteBare,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     // A hermetic identity, so commits are deterministic across machines.
     await execFileP("git", ["-C", repos.taskWorktree, "config", "user.email", "task@test"]);

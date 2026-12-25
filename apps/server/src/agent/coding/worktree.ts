@@ -28,8 +28,8 @@ export interface AllocateWorktreeParams {
   remoteUrl: string;
   /** The assignment's `baseSha` to cut `branch` at; null cuts at the parent's HEAD. */
   baseSha: string | null;
-  /** The directory to lay over the base, and the parent's commit to take it from; null for neither. */
-  seedFrom: TaskSeed["from"];
+  /** The task's seed: its `from` is laid over the base, taken from the parent's commit. */
+  seed: Pick<TaskSeed, "from"> | null;
   /** Kills the clone and checkout in flight. */
   signal?: AbortSignal;
 }
@@ -78,7 +78,7 @@ export interface AllocateWorktreeResult {
 export async function allocateWorktree(
   params: AllocateWorktreeParams,
 ): Promise<AllocateWorktreeResult> {
-  const { repoPath, branch, worktreePath, remoteUrl, baseSha, seedFrom, signal } = params;
+  const { repoPath, branch, worktreePath, remoteUrl, baseSha, seed, signal } = params;
   await mkdir(dirname(worktreePath), { recursive: true });
 
   const existing = await classifyPath(worktreePath);
@@ -109,9 +109,11 @@ export async function allocateWorktree(
   log.info({ worktreePath, branch }, "materializing standalone clone");
   // A seeded tree is checked out below, by a git that reads no config or
   // attributes of the host's. Its template would make them the clone's own.
-  const [cloneFlags, checkoutGit] =
-    seedFrom === null ? [[], git] : [["--no-checkout", "--template="], isolatedGit];
-  await execFileP("git", ["clone", "--no-hardlinks", ...cloneFlags, repoPath, staging], { signal });
+  const [clone, checkoutGit] =
+    seed === null
+      ? [["clone"], git]
+      : [[...HARDENED_CONFIG_FLAGS, "clone", "--no-checkout", "--template="], isolatedGit];
+  await execFileP("git", [...clone, "--no-hardlinks", repoPath, staging], { signal });
   // `-B` rather than `-b`: the parent repo may carry this branch from a
   // crashed prior attempt (it gets copied into the clone's refs), and the
   // task always starts from its base, or the parent's HEAD tip without one.
@@ -120,7 +122,7 @@ export async function allocateWorktree(
     ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])],
     signal,
   );
-  if (seedFrom !== null) await layOver(staging, repoPath, seedFrom, signal);
+  if (seed !== null && seed.from !== null) await layOver(staging, repoPath, seed.from, signal);
   await git(staging, ["remote", "set-url", "origin", remoteUrl], signal);
   await rename(staging, worktreePath);
   return { adopted: false };

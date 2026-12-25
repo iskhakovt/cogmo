@@ -93,7 +93,7 @@ describe("allocateTaskWorktree on host-path", () => {
       worktreePath: WORKTREE_PATH,
       remoteUrl: REPO.remoteUrl,
       baseSha: PARENT_HEAD,
-      seedFrom: null,
+      seed: null,
       // The activity's cancellation stops the clone.
       signal: SIGNAL,
     });
@@ -116,7 +116,7 @@ describe("allocateTaskWorktree on host-path", () => {
     },
   );
 
-  it("lays over the directory the task's seed names", async () => {
+  it("passes the task's seed on", async () => {
     const h = harness("skill_draft");
     const from = { commitSha: SAVED, path: "skills/echo" };
     h.store.getTask.mockResolvedValue(
@@ -131,7 +131,7 @@ describe("allocateTaskWorktree on host-path", () => {
     expect((await h.allocate(null))._unsafeUnwrap()).toBe("allocated");
 
     expect(worktreeMocks.allocateWorktree).toHaveBeenCalledWith(
-      expect.objectContaining({ baseSha: PARENT_HEAD, seedFrom: from }),
+      expect.objectContaining({ baseSha: PARENT_HEAD, seed: { from, findings: "ruff: E501" } }),
     );
   });
 

@@ -165,7 +165,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     expect(result.adopted).toBe(false);
     expect(await headOf(worktreePath)).toBe(branch);
@@ -190,7 +190,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     const movedPath = `${worktreePath}-moved`;
@@ -223,7 +223,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     expect(result.adopted).toBe(false);
     expect(await headOf(worktreePath)).toBe(branch);
@@ -240,7 +240,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     // Re-allocate at the same path / branch — should adopt.
@@ -250,7 +250,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     expect(result.adopted).toBe(true);
     await removeWorktree(repoPath, worktreePath);
@@ -265,7 +265,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     hostSpawns.length = 0;
@@ -275,7 +275,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     expect(result.adopted).toBe(true);
@@ -292,7 +292,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     const { stdout } = await execFileP("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
     writeFileSync(join(worktreePath, ".git", "HEAD"), stdout);
@@ -304,7 +304,7 @@ describe("allocateWorktree", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: null,
-        seedFrom: null,
+        seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
     await removeWorktree(repoPath, worktreePath);
@@ -319,7 +319,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     // A host file that reads as the right HEAD: following the link would
     // adopt on content outside the clone.
@@ -335,7 +335,7 @@ describe("allocateWorktree", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: null,
-        seedFrom: null,
+        seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
     await removeWorktree(repoPath, worktreePath);
@@ -350,7 +350,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     // The right ref, padded with trailing whitespace the parse would accept,
     // to one byte over the cap.
@@ -364,7 +364,7 @@ describe("allocateWorktree", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: null,
-        seedFrom: null,
+        seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
     await removeWorktree(repoPath, worktreePath);
@@ -379,7 +379,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     rmSync(join(worktreePath, ".git", "HEAD"));
     await execFileP("mkfifo", [join(worktreePath, ".git", "HEAD")]);
@@ -391,7 +391,7 @@ describe("allocateWorktree", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: null,
-        seedFrom: null,
+        seed: null,
       }),
     ).rejects.toThrow(/<detached>/);
     await removeWorktree(repoPath, worktreePath);
@@ -406,7 +406,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     // A real clone on the right branch elsewhere on the host: adopting through
     // the link would read, and later delete, state outside the tree.
@@ -417,7 +417,7 @@ describe("allocateWorktree", () => {
       worktreePath: decoy,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     rmSync(join(worktreePath, ".git"), { recursive: true, force: true });
     symlinkSync(join(decoy, ".git"), join(worktreePath, ".git"));
@@ -428,7 +428,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     expect(result.adopted).toBe(false);
@@ -453,7 +453,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     expect(result.adopted).toBe(false);
     expect(statSync(join(worktreePath, ".git")).isDirectory()).toBe(true);
@@ -473,7 +473,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     expect(result.adopted).toBe(false);
     expect(await headOf(worktreePath)).toBe(branch);
@@ -491,7 +491,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     await expect(
       allocateWorktree({
@@ -500,7 +500,7 @@ describe("allocateWorktree", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: null,
-        seedFrom: null,
+        seed: null,
       }),
     ).rejects.toThrow(/expected/);
     await removeWorktree(repoPath, worktreePath);
@@ -518,7 +518,7 @@ describe("allocateWorktree", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: null,
-        seedFrom: null,
+        seed: null,
       }),
     ).rejects.toThrow(/not a git working tree/);
   });
@@ -535,7 +535,7 @@ describe("allocateWorktree", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: null,
-        seedFrom: null,
+        seed: null,
         signal: controller.signal,
       }),
     ).rejects.toThrow(/abort/i);
@@ -551,7 +551,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     expect(result.adopted).toBe(false);
     await removeWorktree(repoPath, worktreePath);
@@ -566,7 +566,7 @@ describe("allocateWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     // Every object file in the clone must have link count 1 — a hardlinked
     // object would share an inode with the parent repo, letting an
@@ -589,7 +589,7 @@ describe("allocateWorktree at a base commit", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: expectDefined(base, "base sha"),
-      seedFrom: null,
+      seed: null,
     });
 
     expect(await headOf(worktreePath)).toBe(branch);
@@ -612,7 +612,7 @@ describe("allocateWorktree at a base commit", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: base,
-      seedFrom: null,
+      seed: null,
     });
 
     expect(await shaOf(worktreePath, "HEAD")).toBe(base);
@@ -631,7 +631,7 @@ describe("allocateWorktree at a base commit", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     expect(await shaOf(worktreePath, "HEAD")).toBe(parent.shas[1]);
@@ -668,7 +668,7 @@ describe("allocateWorktree with a seed", () => {
 
   async function allocateSeeded(
     parent: { path: string; seedSha: string; main: string },
-    path: string,
+    path: string | null,
   ) {
     const worktreePath = uniqueWorktreePath();
     await allocateWorktree({
@@ -677,7 +677,7 @@ describe("allocateWorktree with a seed", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: parent.main,
-      seedFrom: { commitSha: parent.seedSha, path },
+      seed: { from: path === null ? null : { commitSha: parent.seedSha, path } },
     });
     return worktreePath;
   }
@@ -750,9 +750,11 @@ describe("allocateWorktree with a seed", () => {
     writeFileSync(join(home, "git", "attributes"), "*.py working-tree-encoding=UTF-16LE\n");
     const hooks = join(home, "hooks");
     mkdirSync(hooks);
-    writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\ntouch hooked\ngit add hooked\n", {
-      mode: 0o755,
-    });
+    // The clone runs the first, before anything is checked out.
+    for (const hook of ["reference-transaction", "post-checkout"]) {
+      const script = `#!/bin/sh\ntouch "$(git rev-parse --absolute-git-dir)/../${hook}"\n`;
+      writeFileSync(join(hooks, hook), script, { mode: 0o755 });
+    }
     const config = join(home, "gitconfig");
     await execFileP("git", ["config", "--file", config, "filter.host.smudge", "cat; echo smudged"]);
     await execFileP("git", ["config", "--file", config, "core.hooksPath", hooks]);
@@ -763,8 +765,10 @@ describe("allocateWorktree with a seed", () => {
     vi.stubEnv("GIT_CONFIG_KEY_0", "filter.env.smudge");
     vi.stubEnv("GIT_CONFIG_VALUE_0", "cat; echo smudged");
     let worktreePath: string;
+    let withoutOverlay: string;
     try {
       worktreePath = await allocateSeeded(parent, SKILL);
+      withoutOverlay = await allocateSeeded(parent, null);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -776,8 +780,9 @@ describe("allocateWorktree with a seed", () => {
     expect(read("run.sh")).toBe("attempt\n");
     expect(read("old.py")).toBe("live\n");
     expect(read("../other/skill.py")).toBe("other v2\n");
-    expect(existsSync(join(worktreePath, "hooked"))).toBe(false);
     expect(await git(worktreePath, "status", "--porcelain")).toBe("");
+    expect(readFileSync(join(withoutOverlay, SKILL, "skill.py"), "utf8")).toBe("live\n");
+    expect(await git(withoutOverlay, "status", "--porcelain")).toBe("");
   });
 
   it("seeds a repo that has a branch under any name of the marker's", async () => {
@@ -827,7 +832,7 @@ describe("allocateWorktree with a seed", () => {
         worktreePath,
         remoteUrl: REMOTE_URL,
         baseSha: parent.main,
-        seedFrom: { commitSha: "1".repeat(40), path: SKILL },
+        seed: { from: { commitSha: "1".repeat(40), path: SKILL } },
       }),
     ).rejects.toThrow();
 
@@ -877,7 +882,7 @@ describe("removeWorktree", () => {
       worktreePath,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
     await removeWorktree(repoPath, worktreePath);
     expect(existsSync(worktreePath)).toBe(false);
@@ -916,7 +921,7 @@ describe("removeWorktree", () => {
       branch,
       remoteUrl: REMOTE_URL,
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     const rmSpy = vi.mocked(rm);

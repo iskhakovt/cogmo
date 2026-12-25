@@ -64,7 +64,7 @@ export async function allocateTaskWorktree(
     worktreePath: assignment.worktreePath,
     remoteUrl: repo.remoteUrl,
     baseSha: assignment.baseSha ?? null,
-    seedFrom: task.seed?.from ?? null,
+    seed: task.seed,
     signal,
   });
   return ok("allocated");

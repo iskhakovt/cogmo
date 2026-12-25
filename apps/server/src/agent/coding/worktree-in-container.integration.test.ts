@@ -142,7 +142,7 @@ describe("allocateWorktree output inside a task container (real Docker, runc)", 
       worktreePath,
       remoteUrl: "https://github.com/user/fixture.git",
       baseSha: null,
-      seedFrom: null,
+      seed: null,
     });
 
     const session = await sandbox.create({

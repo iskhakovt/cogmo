@@ -113,7 +113,7 @@ async function allocatedWorktree(
     worktreePath,
     remoteUrl: join(baseDir, "remote"),
     baseSha: null,
-    seedFrom: null,
+    seed: null,
   });
   return { worktreePath, branch };
 }
@@ -502,7 +502,7 @@ describe("teardownWorktree", () => {
         worktreePath,
         remoteUrl: join(baseDir, "remote"),
         baseSha: null,
-        seedFrom: null,
+        seed: null,
       }),
     ).resolves.toBeDefined();
   });
