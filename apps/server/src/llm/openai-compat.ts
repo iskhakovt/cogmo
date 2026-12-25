@@ -309,8 +309,11 @@ export class OpenAICompatibleProvider implements LlmProvider {
         }
         const stopReason = end.value;
 
-        // Yield accumulated tool calls as complete tool_start events.
-        const calls = [...toolCalls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
+        // Yield accumulated tool calls as complete tool_start events. A refused reply's never run.
+        const calls =
+          stopReason === "refusal"
+            ? []
+            : [...toolCalls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
         for (const [position, call] of calls.entries()) {
           const input = parseCallArgs(
             call.argumentChunks.join(""),
@@ -831,13 +834,11 @@ function fromOpenAIMessage(
   message: OpenAI.ChatCompletionMessage,
   stopReason: StopReason,
 ): ContentBlock[] {
-  const text: ContentBlock[] = message.content ? [{ type: "text", text: message.content }] : [];
+  // A refused reply's text may be cut off, and its calls never run.
+  if (stopReason === "refusal") return [];
 
-  // A refused reply's calls never run, so malformed ones mustn't fail it.
-  const calls =
-    stopReason === "refusal"
-      ? []
-      : (message.tool_calls ?? []).filter((tc) => tc.type === "function");
+  const text: ContentBlock[] = message.content ? [{ type: "text", text: message.content }] : [];
+  const calls = (message.tool_calls ?? []).filter((tc) => tc.type === "function");
   const toolUses = Result.combine(
     calls.map((tc, position) =>
       parseCallArgs(

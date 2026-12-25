@@ -1022,10 +1022,7 @@ describe("OpenAICompatibleProvider", () => {
       expect(meta.stopReason).toBe("refusal");
     });
 
-    it.each([
-      ["the connection drops", new Error("terminated")],
-      ["its tool arguments don't parse", null],
-    ])("keeps a streamed refusal when %s", async (_name, dropped) => {
+    it("keeps a streamed refusal when the connection drops", async () => {
       const provider = createProvider();
       mockCreate.mockResolvedValueOnce(
         (async function* () {
@@ -1034,13 +1031,40 @@ describe("OpenAICompatibleProvider", () => {
             choices: [{ delta: { refusal: "I can't" }, finish_reason: null }],
             usage: null,
           };
-          if (dropped !== null) throw dropped;
-          yield malformedCall;
-          yield finish("tool_calls");
+          throw new Error("terminated");
         })(),
       );
 
       await expect(drainFrames(provider.chatStream(params))).rejects.toBeInstanceOf(RefusalError);
+    });
+
+    it("drops a streamed refusal's tool calls, malformed ones included", async () => {
+      const provider = createProvider();
+      const refusal = { delta: { refusal: "I can't" }, finish_reason: null };
+      mockCreate.mockResolvedValueOnce(
+        mockStream([
+          { model: "m", choices: [refusal], usage: null },
+          malformedCall,
+          finish("tool_calls"),
+        ]),
+      );
+
+      const { meta, frames } = await drainFrames(provider.chatStream(params));
+
+      expect(meta.stopReason).toBe("refusal");
+      expect(frames).toEqual([]);
+    });
+
+    it("returns no content for a refusal cut off at the output limit", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce({
+        choices: [
+          { message: { content: "The first half", refusal: "I can't" }, finish_reason: "length" },
+        ],
+        model: "m",
+      });
+
+      expect(await provider.chat(params)).toMatchObject({ stopReason: "refusal", content: [] });
     });
 
     it("keeps a whole response's refusal when its tool arguments don't parse", async () => {
