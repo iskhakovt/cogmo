@@ -380,6 +380,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     deleteProvider: vi.fn().mockResolvedValue(undefined),
     addModelProvider: vi.fn().mockResolvedValue(ok({ id: "mp-1" })),
     setModelProviderExtraBody: vi.fn().mockResolvedValue(true),
+    setModelProviderEffort: vi.fn().mockResolvedValue(true),
     listProvidersForModel: vi.fn().mockResolvedValue([]),
     getNextModelProviderPosition: vi.fn().mockResolvedValue(0),
     removeModelProvidersByProvider: vi.fn().mockResolvedValue(undefined),

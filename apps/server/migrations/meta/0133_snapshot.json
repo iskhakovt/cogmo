@@ -1,6 +1,6 @@
 {
-  "id": "dc8cc7b2-6c5d-4df9-a8f2-c2b5fcdfa084",
-  "prevId": "a6477e9f-db29-48bf-9249-2315e2cf6dd9",
+  "id": "7f79d298-8a9f-4a68-9ad7-ec03afc2e624",
+  "prevId": "defc5112-f27b-4699-8438-cc778d47fcd2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -339,10 +339,6 @@
         "chk_coding_tasks_detail_with_reason": {
           "name": "chk_coding_tasks_detail_with_reason",
           "value": "\"coding_tasks\".\"failure_detail\" IS NULL OR \"coding_tasks\".\"failure_reason\" IS NOT NULL"
-        },
-        "chk_coding_tasks_usage_reset": {
-          "name": "chk_coding_tasks_usage_reset",
-          "value": "\"coding_tasks\".\"usage_resets_at\" IS NULL OR \"coding_tasks\".\"failure_reason\" IS NOT DISTINCT FROM 'usage_limited'"
         },
         "chk_coding_tasks_queued_bare": {
           "name": "chk_coding_tasks_queued_bare",
@@ -1501,6 +1497,13 @@
         "extra_body": {
           "name": "extra_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "effort": {
+          "name": "effort",
+          "type": "llm_effort",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": false
         },
@@ -7153,6 +7156,11 @@
       "name": "image_provider_type",
       "schema": "public",
       "values": ["fal", "openai_compatible", "venice"]
+    },
+    "public.llm_effort": {
+      "name": "llm_effort",
+      "schema": "public",
+      "values": ["low", "medium", "high", "xhigh", "max"]
     },
     "public.llm_provider_type": {
       "name": "llm_provider_type",

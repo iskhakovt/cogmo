@@ -12,6 +12,7 @@
 import { err, type Result } from "neverthrow";
 import type { Transactor } from "../../db/index.js";
 import { commitIfOk } from "../../db/transactor.js";
+import type { Effort } from "../../llm/effort.js";
 import type { ExtraBody } from "../../llm/extra-body.js";
 import type { AddModelRoutingError } from "../store/errors.js";
 import type { LlmProviderStore } from "../store/index.js";
@@ -42,6 +43,8 @@ export interface AddModelRoutingArgs {
    * OpenAI-compatible provider. Leave `undefined` to send only the adapter's.
    */
   extraBody?: ExtraBody | null;
+  /** Effort for the model, on an Anthropic provider. Leave `undefined` for the model's default. */
+  effort?: Effort | null;
 }
 
 /** `model_providers.position` is a Postgres `integer`. */
@@ -85,6 +88,7 @@ export async function addModelRouting(
       contextWindow: args.contextWindow ?? null,
       maxOutputTokens: args.maxOutputTokens ?? null,
       extraBody: args.extraBody ?? null,
+      effort: args.effort ?? null,
     });
     return added.map(({ id }) => ({ id, position }));
   });

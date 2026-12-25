@@ -19,10 +19,12 @@ import {
 } from "./attachment-limits.js";
 import { cacheMarker } from "./cache-marker.js";
 import { extractText, isTextLikeDocumentMediaType } from "./content.js";
+import type { Effort } from "./effort.js";
 import {
   MissingToolCallError,
   type ProviderProtocolError,
   parseToolArgs,
+  SchemaEnforcementError,
   ToolArgsCutOffError,
 } from "./errors.js";
 import { definitionsOf } from "./json-schema.js";
@@ -77,12 +79,18 @@ export interface AnthropicProviderOptions {
    * account's default.
    */
   prefixMismatchBehavior?: PrefixMismatchBehavior;
+  /**
+   * `model_providers.effort`, sent as `output_config.effort` on every message
+   * and count. Absent sends none and keeps the model's default.
+   */
+  effort?: Effort;
 }
 
-/** What the adapter's endpoint takes beyond a plain Messages request. */
+/** What the adapter's endpoint takes, and is set to send, beyond a plain Messages request. */
 interface Endpoint {
   firstParty: boolean;
   prefixMismatchBehavior: PrefixMismatchBehavior | undefined;
+  effort: Effort | undefined;
 }
 
 /**
@@ -120,7 +128,7 @@ export class AnthropicProvider implements LlmProvider {
           "the only one it goes to, so this provider keeps the endpoint's default",
       );
     }
-    this.#endpoint = { firstParty, prefixMismatchBehavior };
+    this.#endpoint = { firstParty, prefixMismatchBehavior, effort: options?.effort };
   }
 
   chatStream(params: ChatParams, options?: ChatOptions): AsyncIterable<ChatStreamFrame> {
@@ -252,15 +260,21 @@ export class AnthropicProvider implements LlmProvider {
               break;
             }
 
-            case "message_delta":
-              stopReason = fromAnthropicStopReason(event.delta.stop_reason);
+            case "message_delta": {
               usage.outputTokens = event.usage.output_tokens;
+              const reason = fromAnthropicStopReason(event.delta.stop_reason);
+              if (reason === "schema_enforcement_failed") {
+                recordChatUsage(span, providerName, model, usage, reason);
+                throw new SchemaEnforcementError(usage);
+              }
+              stopReason = reason;
               // Carried only after a server-side model fallback mid-stream:
               // the serving model's entries, which replace `message_start`'s.
               if (event.input_transformations != null) {
                 inputTransformations = fromAnthropicTransformations(event.input_transformations);
               }
               break;
+            }
           }
         }
 
@@ -339,6 +353,7 @@ export class AnthropicProvider implements LlmProvider {
 
       const stopReason = fromAnthropicStopReason(response.stop_reason);
       recordChatUsage(span, this.name, response.model, usage, stopReason);
+      if (stopReason === "schema_enforcement_failed") throw new SchemaEnforcementError(usage);
 
       // A tool-path reply carries the JSON as the tool's input. Returned as
       // text, with `tool_use` read as `end_turn`, it matches a
@@ -370,7 +385,7 @@ export class AnthropicProvider implements LlmProvider {
       return {
         content:
           format && !toolPath
-            ? content.map((block) => withLiteralCasing(block, format, response.model))
+            ? lastTextOnly(content).map((block) => withLiteralCasing(block, format, response.model))
             : content,
         stopReason,
         model: response.model,
@@ -495,11 +510,22 @@ export const BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 
 /**
  * The models that run preserved thinking's prefix check, each adaptive by
- * default. Sonnet 5 accepts `block_binding` but runs no check, and Haiku 4.5
- * rejects `adaptive`, so neither is listed; a model missing from the list
- * loses only the field.
+ * default: the table in Anthropic's "Prefix checks on thinking blocks".
+ * Sonnet 5 accepts `block_binding` but runs no check, and Haiku 4.5 rejects
+ * `adaptive`, so neither is listed; a model missing from the list loses only
+ * the field.
  */
-const PREFIX_CHECKED_MODELS = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5"];
+const PREFIX_CHECKED_MODELS = [
+  "claude-fable-5-2",
+  "claude-mythos-5-2",
+  "claude-fable-5-1",
+  "claude-mythos-5-1",
+  "claude-opus-5-6",
+  "claude-opus-5-5",
+  "claude-sonnet-5-6",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
+];
 
 function runsPrefixCheck(model: string): boolean {
   return PREFIX_CHECKED_MODELS.some((id) => model === id || model.startsWith(`${id}-`));
@@ -597,6 +623,8 @@ function buildCreateParams(
       ? [{ type: "text", text: params.system, cache_control: marker }]
       : [];
 
+  const effort = endpoint.effort && { effort: endpoint.effort };
+
   const format = params.responseFormat;
   if (format) {
     const maxTokens = params.maxTokens ?? DEFAULT_MAX_TOKENS;
@@ -608,13 +636,15 @@ function buildCreateParams(
         messages,
         output_config: {
           format: { type: "json_schema", schema: toStructuredOutputSchema(format.schema) },
+          ...effort,
         },
         ...controls,
       };
     }
 
     // The system prompt asks for the call: forcing it (`tool_choice` of
-    // type `tool` or `any`) is a 400 on Opus 5.5, Sonnet 5.5 and Fable 5.1.
+    // type `tool` or `any`) is a 400 on Fable 5.1, Opus 5.5, Sonnet 5.5
+    // and the later models of each.
     const syntheticTool = toAnthropicTool({
       name: format.name,
       description: "Respond with structured data matching the schema.",
@@ -627,6 +657,7 @@ function buildCreateParams(
       system: [...systemBlocks, { type: "text", text: callInstruction(format.name) }],
       messages,
       tools: [syntheticTool],
+      ...(effort && { output_config: effort }),
       ...controls,
     };
   }
@@ -642,9 +673,9 @@ function buildCreateParams(
 
   // No `thinking` parameter beyond `block_binding`'s: each model applies its
   // own default, which is adaptive thinking on Sonnet 5 and the rest of the 5
-  // series. Explicit depth control belongs in `output_config.effort`, which
-  // nothing needs yet. Thinking blocks that come back are translated by
-  // `toAnthropicMessage` / `toCanonicalBlock` either way.
+  // series. How deeply a model thinks is the routing row's `effort`. Thinking
+  // blocks that come back are translated by `toAnthropicMessage` /
+  // `fromAnthropicBlock` either way.
   //
   // With a cache intent, top-level `cache_control` turns on automatic
   // caching: the server puts a breakpoint on the last cacheable block and
@@ -663,6 +694,7 @@ function buildCreateParams(
     ...(tools && { tools }),
     ...(tools && params.toolChoice === "none" && { tool_choice: { type: "none" as const } }),
     ...(params.cache && { cache_control: marker }),
+    ...(effort && { output_config: effort }),
     ...controls,
   };
 }
@@ -709,6 +741,16 @@ function schemaDigest(schema: JsonSchema): string {
   return createHash("sha256")
     .update(JSON.stringify(canonicalKeyOrder(schema)))
     .digest("hex");
+}
+
+/**
+ * A structured-output reply without the text blocks before its last one,
+ * which holds the JSON: from Sonnet 5.6 and Opus 5.6 on, an earlier block can
+ * hold unfinished JSON.
+ */
+function lastTextOnly(content: ReadonlyArray<ContentBlock>): ContentBlock[] {
+  const last = content.findLast((block) => block.type === "text");
+  return content.filter((block) => block.type !== "text" || block === last);
 }
 
 /**
@@ -947,9 +989,18 @@ function isAnthropicImageMediaType(
  * with no content blocks is the signal `classifyPostStream` reads as "model
  * returned an empty turn", so the loop would answer an unmapped terminal
  * condition with a continuation prompt.
+ *
+ * `schema_enforcement_failed` has no canonical value and passes through: the
+ * reply must be discarded, so both callers throw a
+ * {@link SchemaEnforcementError} on it. The installed SDK's union doesn't
+ * name it, so the parameter does.
  */
-function fromAnthropicStopReason(reason: Anthropic.Beta.BetaStopReason | null): StopReason {
+function fromAnthropicStopReason(
+  reason: Anthropic.Beta.BetaStopReason | "schema_enforcement_failed" | null,
+): StopReason | "schema_enforcement_failed" {
   switch (reason) {
+    case "schema_enforcement_failed":
+      return reason;
     case "end_turn":
     case "stop_sequence":
       return "end_turn";

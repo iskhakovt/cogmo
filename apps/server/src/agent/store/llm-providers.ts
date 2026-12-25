@@ -3,6 +3,7 @@ import type { Result } from "neverthrow";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { CacheDialect } from "../../llm/cache-dialect.js";
+import type { Effort } from "../../llm/effort.js";
 import { type ExtraBody, ExtraBodySchema } from "../../llm/extra-body.js";
 import {
   type AddModelProviderError,
@@ -100,7 +101,8 @@ export interface LlmProviderStore {
    * default doesn't fit (e.g., a niche local model with a 1M context window).
    *
    * `extraBody` is the model's extra request fields on an OpenAI-compatible
-   * provider; undefined or null stores none.
+   * provider, and `effort` its level on an Anthropic one; undefined or null
+   * stores none.
    *
    * A `(model, providerId)` or `(model, position)` already stored, or a
    * provider that no longer exists, is an `Err`, with `tx` left as it was.
@@ -115,6 +117,7 @@ export interface LlmProviderStore {
       contextWindow?: number | null;
       maxOutputTokens?: number | null;
       extraBody?: ExtraBody | null;
+      effort?: Effort | null;
     },
   ): Promise<Result<{ id: string }, AddModelProviderError>>;
 
@@ -127,6 +130,17 @@ export interface LlmProviderStore {
     model: string,
     providerId: string,
     extraBody: ExtraBody | null,
+  ): Promise<boolean>;
+
+  /**
+   * Set the effort of the `(model, providerId)` routing row; null clears it.
+   * Returns whether a row matched.
+   */
+  setModelProviderEffort(
+    tx: Transaction,
+    model: string,
+    providerId: string,
+    effort: Effort | null,
   ): Promise<boolean>;
 
   /**
@@ -151,6 +165,7 @@ export interface LlmProviderStore {
       contextWindow: number | null;
       maxOutputTokens: number | null;
       extraBody: ExtraBody | null;
+      effort: Effort | null;
     }>
   >;
 
@@ -173,6 +188,7 @@ export interface LlmProviderStore {
       contextWindow: number | null;
       maxOutputTokens: number | null;
       extraBody: ExtraBody | null;
+      effort: Effort | null;
     }>
   >;
 
@@ -325,9 +341,10 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
       contextWindow?: number | null;
       maxOutputTokens?: number | null;
       extraBody?: ExtraBody | null;
+      effort?: Effort | null;
     },
   ): Promise<Result<{ id: string }, AddModelProviderError>> {
-    const { contextWindow, maxOutputTokens, extraBody, ...rest } = params;
+    const { contextWindow, maxOutputTokens, extraBody, effort, ...rest } = params;
     // The column reads leniently, so a write is checked against the strict schema here.
     if (extraBody != null) ExtraBodySchema.parse(extraBody);
     const alreadyRouted = {
@@ -351,6 +368,7 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
               contextWindow: contextWindow ?? null,
               maxOutputTokens: maxOutputTokens ?? null,
               extraBody: extraBody ?? null,
+              effort: effort ?? null,
             })
             .returning({ id: modelProviders.id }),
         );
@@ -382,6 +400,20 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
     return rows.length > 0;
   }
 
+  async setModelProviderEffort(
+    tx: Transaction,
+    model: string,
+    providerId: string,
+    effort: Effort | null,
+  ): Promise<boolean> {
+    const rows = await tx
+      .update(modelProviders)
+      .set({ effort })
+      .where(and(eq(modelProviders.model, model), eq(modelProviders.providerId, providerId)))
+      .returning({ id: modelProviders.id });
+    return rows.length > 0;
+  }
+
   async listProvidersForModel(
     tx: Transaction,
     model: string,
@@ -397,6 +429,7 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
       contextWindow: number | null;
       maxOutputTokens: number | null;
       extraBody: ExtraBody | null;
+      effort: Effort | null;
     }>
   > {
     const rows = await tx
@@ -411,6 +444,7 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
         contextWindow: modelProviders.contextWindow,
         maxOutputTokens: modelProviders.maxOutputTokens,
         extraBody: modelProviders.extraBody,
+        effort: modelProviders.effort,
       })
       .from(modelProviders)
       .innerJoin(llmProviders, eq(modelProviders.providerId, llmProviders.id))
@@ -432,6 +466,7 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
       contextWindow: number | null;
       maxOutputTokens: number | null;
       extraBody: ExtraBody | null;
+      effort: Effort | null;
     }>
   > {
     const rows = await tx
@@ -447,6 +482,7 @@ export class DrizzleLlmProviderStore implements LlmProviderStore {
         contextWindow: modelProviders.contextWindow,
         maxOutputTokens: modelProviders.maxOutputTokens,
         extraBody: modelProviders.extraBody,
+        effort: modelProviders.effort,
       })
       .from(modelProviders)
       .innerJoin(llmProviders, eq(modelProviders.providerId, llmProviders.id))

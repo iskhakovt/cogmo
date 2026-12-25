@@ -1,5 +1,5 @@
 {
-  "id": "a6477e9f-db29-48bf-9249-2315e2cf6dd9",
+  "id": "defc5112-f27b-4699-8438-cc778d47fcd2",
   "prevId": "004c158d-9c32-4fc0-926f-939891b38097",
   "version": "7",
   "dialect": "postgresql",
@@ -226,12 +226,6 @@
         "failure_detail": {
           "name": "failure_detail",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "usage_resets_at": {
-          "name": "usage_resets_at",
-          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -1497,6 +1491,13 @@
         "extra_body": {
           "name": "extra_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "effort": {
+          "name": "effort",
+          "type": "llm_effort",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": false
         },
@@ -7049,7 +7050,6 @@
       "schema": "public",
       "values": [
         "cli_exit_error",
-        "usage_limited",
         "no_plan_produced",
         "claude_auth_failed",
         "push_failed",
@@ -7149,6 +7149,11 @@
       "name": "image_provider_type",
       "schema": "public",
       "values": ["fal", "openai_compatible", "venice"]
+    },
+    "public.llm_effort": {
+      "name": "llm_effort",
+      "schema": "public",
+      "values": ["low", "medium", "high", "xhigh", "max"]
     },
     "public.llm_provider_type": {
       "name": "llm_provider_type",

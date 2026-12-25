@@ -86,6 +86,22 @@ export class MissingToolCallError extends ProviderProtocolError {
 }
 
 /**
+ * A reply the provider itself says broke the schema it was held to:
+ * Anthropic's `stop_reason: "schema_enforcement_failed"`. None of it is
+ * usable, its tool calls included. The request is valid, so sending it again
+ * unchanged can succeed; `usage` is what the discarded reply cost.
+ */
+export class SchemaEnforcementError extends ProviderProtocolError {
+  readonly usage: Readonly<Usage>;
+
+  constructor(usage: Usage) {
+    super("the provider reported a reply that doesn't match its schema", undefined);
+    this.name = "SchemaEnforcementError";
+    this.usage = usage;
+  }
+}
+
+/**
  * Parse a JSON payload streamed by a provider (e.g. buffered tool-use
  * argument chunks). Try `JSON.parse` first; on failure, run `jsonrepair`
  * (handles trailing commas, unclosed strings within reason, missing

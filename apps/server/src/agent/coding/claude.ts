@@ -102,8 +102,9 @@ const ClaudeEventSchema = z.discriminatedUnion("type", [
       rate_limit_info: z
         .object({
           status: z.string(),
-          // Unix seconds; absent when the API's answer names no reset.
-          resetsAt: z.number().optional(),
+          // Unix seconds; absent when the API's answer names no reset. A
+          // malformed one reads as absent, so its refusal still counts.
+          resetsAt: z.number().optional().catch(undefined),
         })
         .passthrough(),
     })

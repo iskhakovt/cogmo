@@ -326,7 +326,7 @@ describe("ClaudeCodeBackend.plan", () => {
 
   // The fields as Claude Code 2.1.355 writes them; claude-cli.integration.test.ts holds the pinned CLI to them.
   const RESET = 1_798_232_727;
-  const rateLimit = (status: string, resetsAt?: number) => ({
+  const rateLimit = (status: string, resetsAt?: unknown) => ({
     type: "rate_limit_event",
     rate_limit_info: { status, resetsAt, rateLimitType: "five_hour", isUsingOverage: false },
   });
@@ -359,6 +359,11 @@ describe("ClaudeCodeBackend.plan", () => {
     [
       "no reset the last refusal left out",
       [rateLimit("rejected", RESET), rateLimit("rejected")],
+      null,
+    ],
+    [
+      "no reset the last refusal garbled",
+      [rateLimit("rejected", RESET), rateLimit("rejected", null)],
       null,
     ],
     ["no reset of a request that was allowed", [rateLimit("allowed", RESET)], null],

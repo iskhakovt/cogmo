@@ -359,6 +359,9 @@ export class DrizzleAgentStore implements AgentStore {
   readonly setModelProviderExtraBody = this.#llmProviders.setModelProviderExtraBody.bind(
     this.#llmProviders,
   );
+  readonly setModelProviderEffort = this.#llmProviders.setModelProviderEffort.bind(
+    this.#llmProviders,
+  );
   readonly listProvidersForModel = this.#llmProviders.listProvidersForModel.bind(
     this.#llmProviders,
   );
