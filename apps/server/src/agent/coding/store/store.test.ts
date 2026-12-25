@@ -1637,6 +1637,24 @@ describe("DrizzleCodingStore", () => {
       ).toBe("chk_coding_tasks_detail_with_reason");
     });
 
+    it("holds a usage reset only with usage_limited, which may have none", async () => {
+      const id = await seedTask();
+      const set = (status: string, reason: string | null, reset: string | null) =>
+        db.execute(
+          sql`UPDATE coding_tasks SET status = ${status}::coding_task_status, failure_reason = ${reason}::coding_task_failure_reason, usage_resets_at = ${reset}::timestamptz WHERE id = ${id}`,
+        );
+      const RESET = "2026-12-30T20:05:00Z";
+      expect(await violatedCheck(set("planning", null, RESET))).toBe(
+        "chk_coding_tasks_usage_reset",
+      );
+      expect(await violatedCheck(set("failed", "cli_exit_error", RESET))).toBe(
+        "chk_coding_tasks_usage_reset",
+      );
+      await set("failed", "usage_limited", null);
+      await set("failed", "usage_limited", RESET);
+      expect((await tx((trx) => store.getTask(trx, id)))?.usageResetsAt).toEqual(new Date(RESET));
+    });
+
     it("refuses lifecycle data on a queued task", async () => {
       const id = await seedTask();
       expect(await violatedCheck(tx((trx) => store.setTaskPlan(trx, id, "1. step")))).toBe(

@@ -11,6 +11,7 @@ type PostCodingFailure = Extract<ChannelAction, { kind: "post_coding_failure" }>
 /** Whether a reason's detail is register's findings, cut at a finding boundary; any other is text. */
 const FINDINGS_DETAIL: Readonly<Record<CodingTaskFailureReason, boolean>> = {
   cli_exit_error: false,
+  usage_limited: false,
   no_plan_produced: false,
   claude_auth_failed: false,
   push_failed: false,

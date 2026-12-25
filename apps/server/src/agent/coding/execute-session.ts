@@ -26,7 +26,7 @@ import { loadFixContext } from "./fix-pass.js";
 import type { ExecuteStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
-import { cliExitFailure } from "./task-failure.js";
+import { sessionFailure } from "./task-failure.js";
 import { CONTAINER_NOT_LIVE, liveRunContainer } from "./task-sandbox.js";
 import { watchedWork } from "./task-watch.js";
 import type { SessionUsage, TaskFailure } from "./types.js";
@@ -213,7 +213,7 @@ async function streamExecute(
       .with({ kind: "complete" }, async (e) => {
         if (e.usage) seen.usage = e.usage;
         if (e.isError) {
-          seen.failure = cliExitFailure(e);
+          seen.failure = sessionFailure(e, new Date());
         }
         return null;
       })

@@ -25,6 +25,11 @@ export type CodingEvent =
       isError: boolean;
       /** What the CLI said went wrong, when it said. */
       errorText?: string;
+      /**
+       * Set when the subscription's usage limit ended the session: when the CLI
+       * says it resets, unchecked, or null when it doesn't say.
+       */
+      usageLimit?: { resetsAt: Date | null };
     }
   | Aborted;
 

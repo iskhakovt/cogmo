@@ -75,14 +75,16 @@ export type CodingTaskStatus =
  */
 export type CodingTaskForwardStatus = Exclude<CodingTaskStatus, "failed" | "cancelled">;
 
-/** The two failure columns as one write; a failure with no text has a null detail. */
+/** The failure columns as one write; a failure with no text has a null detail. */
 function failureColumns(failure: TaskFailure): {
   failureReason: CodingTaskFailureReason;
   failureDetail: string | null;
+  usageResetsAt: Date | null;
 } {
   return {
     failureReason: failure.reason,
     failureDetail: failure.detail === "" ? null : failure.detail,
+    usageResetsAt: failure.usageResetsAt ?? null,
   };
 }
 
@@ -194,6 +196,8 @@ export interface CodingTaskRow {
   failureReason: CodingTaskFailureReason | null;
   /** The masked text behind `failureReason`; null without a reason, and for a Cancel. */
   failureDetail: string | null;
+  /** When the usage limit behind `usage_limited` resets; null when no credible reset is known, and for any other reason. */
+  usageResetsAt: Date | null;
   resourceUsage: ResourceUsage | null;
   /**
    * Caller-supplied deterministic-per-submission token, or null when the

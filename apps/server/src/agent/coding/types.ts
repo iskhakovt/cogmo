@@ -272,6 +272,7 @@ export type SessionUsage = NumericCounters<z.infer<typeof SessionUsageSchema>>;
  */
 export const CODING_TASK_FAILURE_REASONS = [
   "cli_exit_error",
+  "usage_limited",
   "no_plan_produced",
   "claude_auth_failed",
   "push_failed",
@@ -308,11 +309,14 @@ export type CodingTaskCancelReason = Extract<
 /**
  * A failure as its writer records it: the reason, and the masked text the
  * writer had. Step results and events carry it in this shape.
+ * `usageResetsAt` is when a `usage_limited` session's limit renews, given only
+ * with that reason (`chk_coding_tasks_usage_reset`) and only when credible.
  */
 export const TaskFailureSchema = z
   .object({
     reason: CodingTaskFailureReasonSchema,
     detail: z.string(),
+    usageResetsAt: z.date().optional(),
   })
   .strict();
 export type TaskFailure = z.infer<typeof TaskFailureSchema>;

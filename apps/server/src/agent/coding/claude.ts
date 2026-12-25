@@ -98,12 +98,26 @@ const ClaudeEventSchema = z.discriminatedUnion("type", [
     .passthrough(),
   z
     .object({
+      type: z.literal("rate_limit_event"),
+      rate_limit_info: z
+        .object({
+          status: z.string(),
+          // Unix seconds; absent when the API's answer names no reset.
+          resetsAt: z.number().optional(),
+        })
+        .passthrough(),
+    })
+    .passthrough(),
+  z
+    .object({
       type: z.literal("result"),
       subtype: z.string().optional(),
       is_error: z.boolean().optional(),
       result: z.string().optional(),
       // Why the run failed, on an `error_*` subtype, which carries no `result`.
       errors: z.array(z.string()).optional(),
+      // Which API error ended the run, when the CLI tells it apart from its status.
+      api_error: z.string().nullish(),
       total_cost_usd: z.number().optional(),
       usage: z
         .object({
@@ -115,6 +129,9 @@ const ClaudeEventSchema = z.discriminatedUnion("type", [
     })
     .passthrough(),
 ]);
+
+/** The `api_error` of a session that the subscription's usage limit ended. */
+const USAGE_LIMIT_REACHED = "usage_limit_reached";
 
 /** Flags shared by every `claude -p` invocation regardless of mode. */
 const COMMON_FLAGS: readonly string[] = [
@@ -341,6 +358,9 @@ async function* parseClaudeStream(
   let usage: BackendUsage | undefined;
   let resultIsError = false;
   let errorText: string | undefined;
+  let usageLimited = false;
+  // From the last refusal: an earlier one's window may have renewed since.
+  let limitResetsAt: Date | null = null;
   let sessionEmitted = false;
   // Tool-use blocks are surfaced from the consolidated `assistant` message
   // (which arrives once Claude finishes that turn) rather than from
@@ -428,8 +448,17 @@ async function* parseClaudeStream(
       continue;
     }
 
+    if (event.type === "rate_limit_event") {
+      const { status, resetsAt } = event.rate_limit_info;
+      if (status === "rejected") {
+        limitResetsAt = resetsAt === undefined ? null : new Date(resetsAt * 1000);
+      }
+      continue;
+    }
+
     if (event.type === "result") {
       resultIsError = event.is_error === true;
+      usageLimited = resultIsError && event.api_error === USAGE_LIMIT_REACHED;
       errorText = resultIsError ? (event.result ?? event.errors?.join("; ")) : undefined;
       usage = {
         ...(event.usage?.input_tokens != null && { inputTokens: event.usage.input_tokens }),
@@ -457,6 +486,7 @@ async function* parseClaudeStream(
     exitCode,
     isError: resultIsError || exitCode !== 0,
     ...(errorText && { errorText }),
+    ...(usageLimited && { usageLimit: { resetsAt: limitResetsAt } }),
     ...(usage && { usage }),
   };
 }

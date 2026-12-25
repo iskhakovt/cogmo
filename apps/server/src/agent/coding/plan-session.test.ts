@@ -171,6 +171,21 @@ describe("runPlanSession", () => {
     expect(row?.failureDetail).toBe("claude exit code 2: no model access");
   });
 
+  it("records a usage limit with its reset on the row and returns only the reason", async () => {
+    const taskId = await planningTask();
+    const resetsAt = new Date(Date.now() + 3_600_000);
+
+    const result = await runPlanSession(
+      deps(backend([{ kind: "complete", exitCode: 1, isError: true, usageLimit: { resetsAt } }])),
+      { taskId, token: TOKEN },
+      BOUNDS,
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: "recorded", reason: "usage_limited" });
+    const row = await tx((trx) => store.getTask(trx, taskId));
+    expect(row).toMatchObject({ failureReason: "usage_limited", usageResetsAt: resetsAt });
+  });
+
   it("writes no plan once the task was cancelled under the session", async () => {
     const taskId = await planningTask();
     const cancel = async () => {

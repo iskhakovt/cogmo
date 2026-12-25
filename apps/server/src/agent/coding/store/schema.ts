@@ -151,6 +151,10 @@ export const codingTasks = pgTable(
     // the suite's output, a thrown error's message. Null when the reason
     // says everything (a Cancel), and whenever the reason is null.
     failureDetail: text("failure_detail"),
+    // When the usage limit behind `usage_limited` resets. Null when the CLI
+    // gave no credible time, and for every other reason
+    // (`chk_coding_tasks_usage_reset`).
+    usageResetsAt: timestamp("usage_resets_at", { withTimezone: true }),
     resourceUsage: jsonbZod("resource_usage", ResourceUsageSchema), // null = no stats poll yet
     // Caller-supplied deterministic-per-submission token, so an activity
     // that crashes after this row commits but before its result is recorded
@@ -197,6 +201,11 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_detail_with_reason",
       sql`${t.failureDetail} IS NULL OR ${t.failureReason} IS NOT NULL`,
+    ),
+    // `IS NOT DISTINCT FROM`, since a bare `=` is NULL on a null reason, which a CHECK accepts.
+    check(
+      "chk_coding_tasks_usage_reset",
+      sql`${t.usageResetsAt} IS NULL OR ${t.failureReason} IS NOT DISTINCT FROM 'usage_limited'`,
     ),
     // Nothing is allocated, captured or claimed before the plan run's claim.
     check(
