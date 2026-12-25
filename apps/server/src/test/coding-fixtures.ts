@@ -90,6 +90,7 @@ export function codingTaskRow(overrides: Partial<CodingTaskRow> = {}): CodingTas
     status: "queued",
     failureReason: null,
     failureDetail: null,
+    usageResetsAt: null,
     resourceUsage: null,
     idempotencyKey: null,
     claimedByRunId: null,

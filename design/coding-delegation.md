@@ -213,8 +213,9 @@ CREATE TYPE coding_task_failure_reason AS ENUM (
   'credentials_unavailable', 'run_terminated', 'start_emit_failed', 'unexpected_error',
   'user_cancelled', 'user_requested_revisions', 'unknown',
   'cutover_abandoned',  -- [confirmed] Orchestration on Temporal → Cutover re-arm
-  'stage_failed', 'install_failed', 'sandbox_not_released'
-  -- [proposed] + 'install_unavailable', 'usage_limited' (Draft tasks)
+  'stage_failed', 'install_failed', 'sandbox_not_released',
+  'usage_limited'  -- [confirmed] Draft tasks → A usage limit
+  -- [proposed] + 'install_unavailable' (Draft tasks)
 );
 
 coding_tasks (
@@ -234,6 +235,7 @@ coding_tasks (
   status                  coding_task_status NOT NULL,
   failure_reason          coding_task_failure_reason,             -- set exactly when status is failed or cancelled (chk_coding_tasks_reason_with_end)
   failure_detail          TEXT,                                   -- the masked text the writer of failure_reason had (a CLI exit code, the suite's output, a thrown error's message); null when there is no text (a Cancel; an empty detail is written as null), and whenever failure_reason is null (chk_coding_tasks_detail_with_reason)
+  usage_resets_at         TIMESTAMPTZ,                            -- [confirmed] when the usage limit behind `usage_limited` resets; null when the CLI gave no credible time, and for every other reason (chk_coding_tasks_usage_reset). See Draft tasks → A usage limit
   resource_usage          JSONB,                                  -- ResourceUsageSchema; nullable = no stats poll yet; populated by sandbox aggregator from turn.completed events; counted_fix_pass = the last fix pass whose usage the counters include
   claimed_by_run_id       TEXT,                                   -- the run token (`<workflowId>@<runId>`) of the run that most recently claimed this task. Every write the run makes carries it, so a claim whose result is lost reads its own committed write as `owned`, and a dead run's writes miss a successor's row. See Orchestration on Temporal → Functions and units
   idempotency_key         TEXT UNIQUE,                            -- caller-supplied deterministic-per-submission token (`delegate_coding:<turnKey>:i<N>:p<P>:<digest of tool name + normalized args>`); null for callers with no retry semantics, and Postgres's NULL-not-equal unique semantics let those coexist. See Flow → Submission idempotency.
@@ -247,6 +249,7 @@ coding_tasks (
   -- Per-state data tied to the status that writes it; see Task lifecycle → Per-state data.
   CONSTRAINT chk_coding_tasks_reason_with_end CHECK ((failure_reason IS NOT NULL) = (status IN ('failed', 'cancelled'))),
   CONSTRAINT chk_coding_tasks_detail_with_reason CHECK (failure_detail IS NULL OR failure_reason IS NOT NULL),
+  CONSTRAINT chk_coding_tasks_usage_reset CHECK (usage_resets_at IS NULL OR failure_reason IS NOT DISTINCT FROM 'usage_limited'),  -- [confirmed]
   CONSTRAINT chk_coding_tasks_queued_bare CHECK (status <> 'queued' OR (worktree_assignment IS NULL AND session_id IS NULL AND container_id IS NULL AND plan IS NULL AND plan_approved_at IS NULL AND pr_metadata IS NULL AND resource_usage IS NULL AND claimed_by_run_id IS NULL AND presubmit_verdict IS NULL AND presubmit_fix_passes = 0 AND published_commit IS NULL AND verify_findings IS NULL)),
   CONSTRAINT chk_coding_tasks_plan_at_gate CHECK (status NOT IN ('awaiting_approval', 'executing', 'pending_verify', 'verifying', 'pushed', 'pr_open') OR plan IS NOT NULL),
   CONSTRAINT chk_coding_tasks_approval_after_gate CHECK ((plan_approved_at IS NULL OR status <> 'planning') AND (status NOT IN ('executing', 'pending_verify', 'verifying', 'pushed', 'pr_open') OR plan_approved_at IS NOT NULL)),
@@ -329,7 +332,7 @@ The per-state data stays in columns rather than one JSONB blob per state: the re
 | `pending_fix` `[confirmed]` | the above; `presubmit_fix_passes` of 1 or 2, and a `refused` `presubmit_verdict` or `verify_findings` keyed to the pass before (`chk_coding_tasks_fix_owed`, [Tests without credentials](#state-machine-1)) | `pr_metadata`, `failure_reason` |
 | `pushed` | the above; `pr_metadata` once `attachTaskPr` runs (`recordPrOpened`, `reconcileTaskPr`, the cutover re-arm) | `failure_reason` |
 | `pr_open` | the above, `pr_metadata` (`chk_coding_tasks_pr_metadata_after_push`) | `failure_reason` |
-| `failed`, `cancelled` | `failure_reason` (`chk_coding_tasks_reason_with_end`); `failure_detail` where the writer had text; whatever the phases before it set | — |
+| `failed`, `cancelled` | `failure_reason` (`chk_coding_tasks_reason_with_end`); `failure_detail` where the writer had text; `usage_resets_at` with `usage_limited`, when the reset is credible; whatever the phases before it set | — |
 
 `verify_output` `[confirmed]` is set by `runVerify` in `verifying` and stays through `pushed`, `pr_open`, `failed` and `cancelled`; the hand-back to `pending_fix` clears it, so a fix pass's `executing` holds none (`chk_coding_tasks_verify_output_with_verify`).
 
@@ -341,7 +344,7 @@ The per-state data stays in columns rather than one JSONB blob per state: the re
 
 | Reason | Writer | Detail |
 |-|-|-|
-| `cli_exit_error` | `runPlanSession` / `runExecuteSession`, on a session reporting `isError` (a non-zero exit, or the CLI's `result` carrying `is_error`) | `claude exit code <n>`, then the CLI's error text when it gave one, up to 500 characters |
+| `cli_exit_error` | `runPlanSession` / `runExecuteSession`, on a session reporting `isError` (a non-zero exit, or the CLI's `result` carrying `is_error`) that no usage limit ended | `claude exit code <n>`, then the CLI's error text when it gave one, up to 500 characters |
 | `no_plan_produced` | plan session ending cleanly without a `plan_ready` | fixed text |
 | `claude_auth_failed` | reserved (*Subscription Auth*); no writer yet | — |
 | `branch_conflict`, `auth_failed`, `push_failed` | `publishTree`, from `publishStaged`'s kind | git's output |
@@ -352,7 +355,7 @@ The per-state data stays in columns rather than one JSONB blob per state: the re
 | `stage_failed` `[confirmed]` | `stageTree`, when staging, the checkout or the copy fails ([Tests without credentials](#tests-without-credentials-confirmed)) | git's output |
 | `install_failed` `[confirmed]` | `stageTree`: the install command failed with no fix pass left, or exited 78 ([Tests without credentials](#tests-without-credentials-confirmed)) | the output's last 8 KiB |
 | `install_unavailable` `[proposed]` | `stageTree`: the install command exited 75 and the run's waits are spent ([Draft tasks](#a-fault-that-is-not-the-authors)) | the output's last 8 KiB |
-| `usage_limited` `[proposed]` | `runPlanSession` / `runExecuteSession`, on a session the subscription's limit ended ([Draft tasks](#a-usage-limit)) | the reset time when it is credible, then the CLI's text |
+| `usage_limited` `[confirmed]` | `runPlanSession` / `runExecuteSession`, on a session the subscription's limit ended ([Draft tasks](#a-usage-limit-confirmed)) | the reset time when it is credible, then the CLI's text |
 | `run_terminated` `[confirmed]` | `recordRunFailure`, for a lost activity or the workflow's own cancellation; `reconcileCodingRun`, on the lane's report ([Orchestration on Temporal](#the-lanes-report)) | fixed text naming the activity; or the function, job, reason and phase |
 | `cutover_abandoned` `[confirmed]` | the coding re-arm, for a task a run held at the cutover, and for a `queued` task when no coding sandbox is configured ([Cutover re-arm](#cutover-re-arm)) | null |
 | `sandbox_not_released` `[confirmed]` | `runPlanSession` and `createTaskSandbox`, when `deleteByTaskId` refuses or can't confirm the removal of the task's previous containers; `createTaskSandbox` for a verify run opened before the three sessions; `runExecuteSession`, `stageTree`, `runVerify` and `publishTree`, when the run's container is gone or another process instance started it | fixed text |
@@ -563,7 +566,7 @@ Derivation beats new tables — rolling quota counts come from `SELECT count(*) 
 
 - **Per-repo `max_concurrent_tasks`** from Concurrency stays as written — it's now one of the checks admission runs.
 - **`task_token_budget` / `task_wall_time_seconds`** from the Prompt Construction section stay as written — they're enforcement *during* a task, not admission before it.
-- **Subscription-side rate limits** (Claude Max 5-hour cap, Codex session limits) are external — the task fails `usage_limited` ([Draft tasks](#a-usage-limit)), and only a draft waits for the reset.
+- **Subscription-side rate limits** (Claude Max 5-hour cap, Codex session limits) are external — the task fails `usage_limited` ([Draft tasks](#a-usage-limit-confirmed)), and only a draft waits for the reset.
 
 Lands as part of P2 phase 12 (automated self-modification surface). Without it, `evolution` tasks ship disabled.
 
@@ -709,10 +712,10 @@ The heartbeat column gives the activity's `heartbeatTimeout`; `—` sets none. `
 | `ensureTaskImage` | `ensure-task-image.ts` | `{ taskId }` → — | 30 min / 1 min | Pulls if absent; a cancel aborts the pull | — | 1 |
 | `tryResumeTaskSandbox` | `task-sandbox.ts` | `{ taskId }` → `SandboxSessionState \| null` | 1 min / — | Read; only a container this process started | — | 3 |
 | `createTaskSandbox` | `create-task-sandbox.ts` | `{ taskId, token, phase }` → `SandboxSessionState` \| `RunExit` | 5 min / — | Once the run reads itself the owner (`confirmOwned`), removes the task's containers (`deleteByTaskId`) and creates one only once they are confirmed gone; a run that lost the task removes nothing. Labelled with the task. Writes `container_id` (plan, execute) and the usage block (execute) under the token in the same activity. Verify's `stage` creates the scratch directory anew; its `publish` removes it, writes the askpass dir after the removal, which wipes it, and mounts it by task id ([Tests without credentials](#tests-without-credentials-confirmed)). `verify`, scheduled only by a run opened before the three sessions, creates nothing and fails the task. The askpass write and the create are fenced ([Late attempts](#late-attempts)) | `sandbox_not_released` when the removal is refused or unconfirmed, and for `verify`; for `publish`, `credentials_unavailable` when the GitHub identity is gone | 1 |
-| `runPlanSession` | `plan-session.ts` | `{ taskId, token }` → `completed` \| `RunExit` | 35 min / 1 min | Attaches to the task's live container if this process started it (`tryResumeByTaskId`); otherwise removes the task's containers (`deleteByTaskId`) and creates one as `createTaskSandbox` does. Writes `session_id`, then `plan`, under the token | `cli_exit_error`, `no_plan_produced`; `sandbox_not_released` when the removal is refused or unconfirmed | 1 |
+| `runPlanSession` | `plan-session.ts` | `{ taskId, token }` → `completed` \| `RunExit` | 35 min / 1 min | Attaches to the task's live container if this process started it (`tryResumeByTaskId`); otherwise removes the task's containers (`deleteByTaskId`) and creates one as `createTaskSandbox` does. Writes `session_id`, then `plan`, under the token | `cli_exit_error`, `usage_limited`, `no_plan_produced`; `sandbox_not_released` when the removal is refused or unconfirmed | 1 |
 | `parkPlan` | `plan-gate-stage.ts` | `{ taskId, token }` → `parked` \| `RunExit` | 30 s / — | Reads the profile's mode, then the plan hand-off's transaction; `approvedAt` minted in it, or an existing stamp's reused (`planGateEmission`). `awaiting_approval` under its own token, or a later status under a successor's, is its own earlier commit, kept whatever the profile's mode reads by then; it wakes the relay again | — | 5 |
 | `notifyPlanFinalized` | `plan-gate-stage.ts` | `{ taskId }` → — | 30 s / — | Reads the plan and its approval stamp from the row: a stamped plan shows no keyboard; after the hand-off, logged | — | 1 |
-| `runExecuteSession` | `execute-session.ts` | `{ taskId, token, state, session, fixPass }` → `{ tokens: { input, output } \| null }`, the session's own counts \| `RunExit` | 35 min / 1 min | Runs only in the run's own container, live in this process (`tryResumeByTaskId` naming `state`'s container). Usage set, or added keyed by the pass, under the token | `cli_exit_error`; `sandbox_not_released` when the container is gone or another instance started it | 1 |
+| `runExecuteSession` | `execute-session.ts` | `{ taskId, token, state, session, fixPass }` → `{ tokens: { input, output } \| null }`, the session's own counts \| `RunExit` | 35 min / 1 min | Runs only in the run's own container, live in this process (`tryResumeByTaskId` naming `state`'s container). Usage set, or added keyed by the pass, under the token | `cli_exit_error`, `usage_limited`; `sandbox_not_released` when the container is gone or another instance started it | 1 |
 | `handOffToVerify` | `execute-outcomes.ts` | `{ taskId, token, fixPass }` → `handed_off` \| `RunExit` | 2 min / — | Reads the run's ownership first (`confirmOwned`), so a run that lost the task removes nothing; then removes the task's containers through their rows (`deleteByTaskId`), then one transaction: the hand-off, `deleted_at` when the removal was confirmed, and `cli-done` owed. An unconfirmed removal is logged and leaves the row for the reaper | — | 1 |
 | `readHandOff` | `execute-outcomes.ts` | `{ taskId, token, fixPass }` → `handed_off` \| `ended` \| `moved` | 30 s / — | Read: after a lost hand-off result, from one read of the row, whether the hand-off committed and, if not, where the task went ([The workflows](#the-workflows) → `exit`); a retry reads afresh, each read self-consistent | — | 3 |
 | `readVerifyHandOff` | `verify-outcomes.ts` | `{ taskId, token, fixPass, handOff: "pending_fix" \| "pushed" \| "pr_open" }` → `handed_off` \| `ended` \| `moved` | 30 s / — | Read: as `readHandOff`, for verify's hand-back, its `markPushed` and its PR record | — | 3 |
@@ -1168,7 +1171,7 @@ Every run reaps its own sandbox: execute at its hand-off, verify in `releaseVeri
 | A fix pass leaves more or other findings, edits outside the skill (`owned_paths`), or deletes it (`nothing_to_register`) | `pending_fix` again, or `failed: presubmit_refused` with the last findings | each is a finding of the next dry run, and the cap ends the loop |
 | A fix pass changes nothing | `failed: presubmit_refused` | the refused verdict an earlier pass stored has the same tip sha and release, so `runPresubmit` decides `fail` from it, writes nothing, and no pass repeats it. Under a new release the tip gets a fresh dry run |
 | A fix pass amends or rebases commits already pushed | `pushed` | its tree is published on the last pushed commit, whatever the worktree's history ([Tests without credentials](#tests-without-credentials-confirmed)) |
-| A fix session ends in error, or a fix-pass activity throws | `failed: cli_exit_error` or `unexpected_error`, announced | as for execute |
+| A fix session ends in error, or a fix-pass activity throws | `failed: cli_exit_error`, `usage_limited` or `unexpected_error`, announced | as for execute |
 | Cancel during the dry run or during a fix pass | `cancelled` | as a Cancel during the suite or during `runExecuteSession`: the watch stops the work within its poll, the next transition reads `left`, and the Cancel's run reclaims |
 | Cancel at `pending_fix`, when no run holds the task | `cancelled` | the next claim skips it. `releaseVerifySandbox` removed the sandbox before the hand-back; one whose removal failed waits for the reaper. **Residual:** as at `pending_verify`, a bind-mount worktree stays |
 | Two dry runs at once | — | a task has one verify run (concurrency 1, and the claim keyed on the pass), and the skills repo admits one task. Within a run, an attempt the server timed out can still be judging when its retry starts: each fetches into its own ref, qualified by run, pass and attempt ([Placement](#placement)), and the verdict write is first-write-wins for the run and pass, so the later write changes nothing and both attempts return the decision of the verdict that landed. The previous task's auto-register, or this task's own once a dry run past its deadline is left running, can register beside the dry run; they share only the venv populate, which `.ready` serializes, and the dry run takes no lock |
@@ -1223,7 +1226,7 @@ A skill draft authors each attempt through a coding task of its own ([skills.md 
 | [`closeTaskPr`](#closing-a-pr) | The draft closes the PR of an attempt it superseded |
 | [Names](#names-confirmed) from the task's full id, a draft's under `draft/` | Two tasks never share a branch or a directory, and no release without drafts registers a draft's branch |
 | [`install_unavailable`](#a-fault-that-is-not-the-authors) | A package index that is down is not the author's failure, and the finished work waits for it |
-| [`usage_limited`](#a-usage-limit), with the reset time | A draft goes on by itself after the reset |
+| [`usage_limited`](#a-usage-limit-confirmed), with the reset time | A draft goes on by itself after the reset |
 
 [Tests without credentials](#tests-without-credentials-confirmed) is a prerequisite: a draft's code is written from a spec nobody reads as code, so it must never run beside a credential.
 
@@ -1370,14 +1373,14 @@ After the last wait a draft parks at `index`, and Retry buys a new attempt. A us
 
 **Register's own compile** (`skills/deps.ts`) takes the same control, since an outage can begin after this step: when `uv` fails and the control does too, it returns the existing `transport_failed` in place of `resolver_failed`, and register pauses (`lockfile_transport`) as for any compile that could not run. The pre-submit records that as `unavailable` and goes on to the PR, so no fix pass is spent, and a draft runs register's checks itself in `verifying`.
 
-### A usage limit
+### A usage limit `[confirmed]`
 
 A session that the subscription's limit ended fails its task `usage_limited`, for every source. The CLI's stream decides, never its text:
 
 | What the stream holds | The task |
 |-|-|
 | a `result` with `is_error` and `api_error = "usage_limit_reached"` | `usage_limited` |
-| any other error result, a 429 without that code included | `cli_exit_error`, as today |
+| any other error result, a 429 without that code included | `cli_exit_error` |
 
 `coding_tasks.usage_resets_at`, nullable `TIMESTAMPTZ`, holds the reset: `resetsAt` of the session's last `rate_limit_event` whose `status` is `rejected`, when it lies ahead and within eight days, a day past the longest window; otherwise null. `failOwnedTask` writes it with the reason, in its one UPDATE. `chk_coding_tasks_usage_reset`: `usage_resets_at IS NULL OR failure_reason IS NOT DISTINCT FROM 'usage_limited'`, since a bare `=` passes a null reason. It names the new reason, so it goes in the migration file after the `ADD VALUE`.
 
@@ -1385,7 +1388,7 @@ A session that the subscription's limit ended fails its task `usage_limited`, fo
 - **A user's own task**, or another automated one, ends. The failure names the reset time; nothing starts it again, since its conversation has moved on, and the user asks again. It keeps no slot and no container.
 - **What the limit costs.** At the plan, a worktree and a container. Later, the session's unpublished edits, as with any session that dies.
 
-The fields are the pinned CLI's (2.1.355), read from its answers to a loopback server; S9.5 records that stream before it fixes the names. A test runs the pinned CLI against such a server, with and without the limit's headers, so a CLI bump that renames a field turns it red. **Residual:** a CLI that waits instead of ending is cut by the session's caps and fails `unexpected_error`.
+The fields are the pinned CLI's (2.1.355), read from its answers to a loopback server. It sets them from the `anthropic-ratelimit-unified-*` headers of a 429, for a subscription's token only, and ends the session at once; a 429 without those headers it retries for minutes. `claude-cli.integration.test.ts` runs the pinned CLI against such a server, with and without the headers, so a CLI bump that renames a field turns it red. **Residual:** a CLI that waits instead of ending is cut by the session's caps and fails `unexpected_error`.
 
 ### Rounds and fix passes
 
@@ -1426,7 +1429,7 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 | Temporal is rebuilt | `queued` and `pending_*` re-armed; `planning`, `executing`, `verifying` and `pushed` → `cutover_abandoned` | as for any task. The draft's wake comes after the coding step: it waits on a re-armed task and starts a new attempt for an abandoned one, seeded with what it had published |
 | A deploy of each part with a task in flight | unchanged | the only new command follows a result no older run holds. A row that has names keeps them. A user's task whose base holds the older `.cogmo/prepare` still ends `install_failed` on an outage; only the launcher's control applies to it |
 | Rollback to a release that has this section but no drafts | as the task's run leaves it | it knows the source, the seed, the reasons, the columns and every value S10 stores on a task, and nothing registers or announces the task. The draft row waits for the upgrade. A `skills/draft.wake` still owed is refused there as unparseable and stays listed; after the upgrade the hourly sweep wakes every open draft |
-| Rollback to a release older than this section | a task not yet named → `failed: unexpected_error`, before any session; a named one not past its gate → `failed`, since `resolveGate` has no arm for the source; one past it goes on to `pr_open` | nothing goes live: that release's auto-register refuses the branch ([Names](#names-confirmed)). **3.0.0 runs a suite beside the push credentials**, as it does for every task, and a draft's code has had no reader, so a rollback past [Tests without credentials](#tests-without-credentials-confirmed) stops `cogmo serve` first, so that no draft admits another task, then cancels every draft's task that is not terminal (`cogmo coding cancel`, which writes the row alone), and only then starts the older release, whose runs find their rows cancelled. S10, which ships the first draft, puts this in `deploy.md`. It has no label for the new reasons and cannot load a row with a `base_moved` verdict. The upgrade reads every row again |
+| Rollback to a release older than this section | a task not yet named → `failed: unexpected_error`, before any session; a named one not past its gate → `failed`, since `resolveGate` has no arm for the source; one past it goes on to `pr_open` | nothing goes live: that release's auto-register refuses the branch ([Names](#names-confirmed)). **3.0.0 runs a suite beside the push credentials**, as it does for every task, and a draft's code has had no reader, so a rollback past [Tests without credentials](#tests-without-credentials-confirmed) stops `cogmo serve` first, so that no draft admits another task, then cancels every draft's task that is not terminal (`cogmo coding cancel`, which writes the row alone), and only then starts the older release, whose runs find their rows cancelled. S10, which ships the first draft, puts this in `deploy.md`. It has no label for the new reasons, refuses a `coding/task/failed` still owed with one, so that failure gets no notice, and cannot load a row with a `base_moved` verdict. The upgrade reads every row again |
 | Such a rollback while a run waits for the index | `verifying`, the run stalled | its history holds a branch that release lacks. **Residual:** it stalls until the upgrade, and `workflows:stalled` warns |
 
 **Tests.** PGlite: the CHECKs, admission with a sibling insert that rolls back, recovery by key. Unit, over real git repositories: the overlay with `main` ahead, a deletion, a commit without the directory; teardown of an untouched seeded tree; a tip fetched, twice, and refused; each `closeTaskPr` row; the auto-register's and the announcer's skips; the re-arm's arms. The launcher and `.cogmo/prepare` against an index that refuses, one that hangs in the toolchain's fetch and in a skill's, a slow install and an unknown package; `unavailable` against `install_unavailable` by `retryInSeconds`; the parser on each row of the usage-limit table, with a reset that is missing, past and too far. Workflow: an index that comes back at the third try, one that never does, and a cancel during a wait. A register compile during an outage spends no fix pass. A test holds that an assignment under `cogmo/` on a draft's task is refused by the database, and that `autoRegisterSkill` skips `draft/` even with the source's skip removed. Integration (Gitea): a seeded task from `queued` to `pr_open` on a remote whose `main` lags.
@@ -1439,7 +1442,7 @@ The task's own crash points are [Orchestration on Temporal](#failure-modes) and 
 | 2 | The seed: its column and CHECK, the overlay, the prompts | the column and the CHECK | 150–200 |
 | 3 | `closeTaskPr`, `reconcileTaskPr`'s call, `attachOpenTaskPr`'s match on the commit, `recordPrOpened`'s reason, `fetchTaskTip` | none | 170–230 |
 | 4 | `install_unavailable`: the launcher's, `.cogmo/prepare`'s and register's controls, the verify run's waits | `ADD VALUE 'install_unavailable'`, `install_retry_at` | 140–190 |
-| 5 | `usage_limited`: the parser, the reason, the reset on the row | two files: `ADD VALUE 'usage_limited'` and `usage_resets_at`, then its CHECK | 80–120 |
+| 5 `[confirmed]` | `usage_limited`: the parser, the reason, the reset on the row | two files: `ADD VALUE 'usage_limited'` and `usage_resets_at`, then its CHECK | 80–120 |
 
 2 and 3 need 1 and can be built side by side. 4 and 5 stand alone, help every coding task at once, and can be built beside each other and beside 1. Each PR with a migration regenerates it after the one before merges. S10, which inserts the first `skill_draft` row, ships in a later release than all five, so that rolling back one release meets a build that can read everything S10 stored on a task. The owner's second approval does not rest on that gap: the branch prefix holds it on every release since 3.0.0.
 
@@ -1877,7 +1880,7 @@ A task awaiting approval keeps its stream, so the execute phase edits the messag
 | Failure | Handling |
 |-|-|
 | Plan LLM output unparseable | Retry once with clarification; if still failing, post raw output to Telegram and fail task |
-| Subscription rate-limited | Detect from CLI error; mark task `failed` with informative reason; the failure counts toward the source's backoff window (see *Admission & Rate Limiting → Failure backoff*). User can retry manually once the subscription window resets. |
+| Subscription rate-limited `[confirmed]` | The task fails `usage_limited`, naming the reset ([Draft tasks](#a-usage-limit-confirmed)). The user can delegate it again once the window resets. |
 | Tool approval denied | Feed the denial back into the session so the CLI can try a different approach; if it keeps trying denied tools, fail task |
 | Tests fail in post-hoc verify | Hand the output to a fix pass, two per task at most ([Tests without credentials](#tests-without-credentials-confirmed)); with none left, mark task `failed` with the verify output. User sees the failing output and decides whether to resume, file a fix as a new task, or merge as-is. |
 | Register would refuse a skills-repo tip `[confirmed]` | The pre-submit's dry run finds it before the PR opens and hands the findings to a fresh execute session, at most twice; then the task fails `presubmit_refused` ([Skills-repo pre-submit](#skills-repo-pre-submit-proposed)) |

@@ -28,7 +28,7 @@ import {
 import type { PlanStreamHandle } from "./progress-stream.js";
 import type { RunExit } from "./run-exit.js";
 import type { CodingRepoRow, CodingTaskRow } from "./store/index.js";
-import { cliExitFailure } from "./task-failure.js";
+import { sessionFailure } from "./task-failure.js";
 import { watchedWork } from "./task-watch.js";
 import type { TaskFailure } from "./types.js";
 
@@ -159,7 +159,7 @@ async function streamPlan(
       })
       .with({ kind: "complete" }, async (e) => {
         if (e.isError) {
-          seen.failure = cliExitFailure(e);
+          seen.failure = sessionFailure(e, new Date());
         }
         return null;
       })

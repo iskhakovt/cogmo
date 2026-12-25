@@ -52,6 +52,7 @@ function task(overrides: Partial<CodingTaskRow> = {}): CodingTaskRow {
     status: "queued",
     failureReason: null,
     failureDetail: null,
+    usageResetsAt: null,
     resourceUsage: null,
     idempotencyKey: null,
     claimedByRunId: null,

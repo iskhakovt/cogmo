@@ -1,0 +1,2 @@
+ALTER TYPE "public"."coding_task_failure_reason" ADD VALUE 'usage_limited' BEFORE 'no_plan_produced';--> statement-breakpoint
+ALTER TABLE "coding_tasks" ADD COLUMN "usage_resets_at" timestamp with time zone;
