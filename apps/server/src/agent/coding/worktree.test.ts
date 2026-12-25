@@ -735,7 +735,11 @@ describe("allocateWorktree with a seed", () => {
       );
       writeFileSync(join(path, SKILL, "skill.py"), "attempt\n");
       writeFileSync(join(path, SKILL, "new.py"), "attempt\n");
+      writeFileSync(join(path, SKILL, "notes.txt"), "attempt\n");
     });
+    const template = mkdtempSync(join(baseDir, "host-template-"));
+    mkdirSync(join(template, "info"));
+    writeFileSync(join(template, "info", "attributes"), "*.txt working-tree-encoding=UTF-16LE\n");
     const home = mkdtempSync(join(baseDir, "host-git-"));
     mkdirSync(join(home, "git"));
     // `old.py` is the same on `main`, so the checkout before the overlay wrote
@@ -750,6 +754,7 @@ describe("allocateWorktree with a seed", () => {
     await execFileP("git", ["config", "--file", config, "filter.slow.smudge", "sleep 1.1; cat"]);
     vi.stubEnv("XDG_CONFIG_HOME", home);
     vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    vi.stubEnv("GIT_TEMPLATE_DIR", template);
     vi.stubEnv("GIT_CONFIG_COUNT", "1");
     vi.stubEnv("GIT_CONFIG_KEY_0", "filter.env.smudge");
     vi.stubEnv("GIT_CONFIG_VALUE_0", "cat; echo smudged");
@@ -763,8 +768,22 @@ describe("allocateWorktree with a seed", () => {
     const read = (file: string) => readFileSync(join(worktreePath, SKILL, file), "utf8");
     expect(read("skill.py")).toBe("attempt\n");
     expect(read("new.py")).toBe("attempt\n");
+    expect(read("notes.txt")).toBe("attempt\n");
     expect(read("old.py")).toBe("live\n");
     expect(await git(worktreePath, "status", "--porcelain")).toBe("");
+  });
+
+  it("seeds a repo that has a branch under any name of the marker's", async () => {
+    const parent = await seededParent((path) => {
+      writeFileSync(join(path, SKILL, "skill.py"), "attempt\n");
+    });
+    for (const name of ["cogmo-seed/a", "cogmo/seed/a", "seed/a"]) {
+      await execFileP("git", ["-C", parent.path, "branch", name]);
+    }
+
+    const worktreePath = await allocateSeeded(parent, SKILL);
+
+    expect(await git(worktreePath, "rev-list", "HEAD", "--not", "--remotes")).toBe("");
   });
 
   it("keeps main's directory when the commit has none at the path", async () => {

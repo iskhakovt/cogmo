@@ -120,9 +120,10 @@ export async function allocateWorktree(
 
 /**
  * Holds the seed commit, so teardown's `rev-list HEAD --not --remotes` reads
- * an untouched seeded tree as clean: an earlier attempt pushed its content.
+ * an untouched seeded tree as clean: an earlier attempt pushed its content. It
+ * is outside `origin/`, where a branch of the repo's could take the name.
  */
-const SEED_REF = "refs/remotes/origin/cogmo-seed";
+const SEED_REF = "refs/remotes/cogmo/seed";
 
 /**
  * Makes `from.path` in the staging clone what it is at `from.commitSha`, its
@@ -166,6 +167,8 @@ async function layOver(
     );
   const entry = await run(["ls-tree", commitSha, "--", path]);
   if (!/^\d+ tree /.test(entry)) return;
+  // In a fresh clone this file comes from the host's git template.
+  await rm(join(staging, ".git", "info", "attributes"), { force: true });
   // Removed first: `restore` leaves a file the base shares as the checkout wrote it.
   await run(["rm", "-r", "--force", "--quiet", "--ignore-unmatch", "--", path]);
   await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
