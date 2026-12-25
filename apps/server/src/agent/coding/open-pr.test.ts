@@ -312,7 +312,7 @@ describe("with the task's row", () => {
   }
 
   /** An open PR from the task's branch in `example/fixture`. */
-  function openPr(number: number, overrides: { sha?: string; fork?: boolean } = {}) {
+  function openPr(number: number, overrides: { sha?: string; fork?: boolean; repo?: string } = {}) {
     return {
       number,
       html_url: `https://github.com/example/fixture/pull/${number}`,
@@ -320,9 +320,11 @@ describe("with the task's row", () => {
       head: {
         ref: BRANCH,
         sha: overrides.sha ?? SHA,
-        repo: { full_name: overrides.fork ? "someone/fixture" : "Example/Fixture" },
+        repo: {
+          full_name: overrides.fork ? "someone/fixture" : (overrides.repo ?? "example/fixture"),
+        },
       },
-      base: { ref: "main" },
+      base: { ref: "main", repo: { full_name: overrides.repo ?? "example/fixture" } },
     };
   }
 
@@ -378,6 +380,17 @@ describe("with the task's row", () => {
         expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
       ).toEqual({ prNumber: 7 });
       expect(c.create).not.toHaveBeenCalled();
+    });
+
+    it("adopts the PR of a repository renamed since the remote was recorded", async () => {
+      const taskId = await taskAt("pushed");
+      const c = client({
+        list: vi.fn().mockResolvedValue({ data: [openPr(7, { repo: "example/renamed" })] }),
+      });
+
+      expect(
+        expectOk(await openPullRequest(c.deps, { taskId, token: TOKEN, branchSha: SHA }, LIVE)),
+      ).toEqual({ prNumber: 7 });
     });
 
     it("adopts neither a fork's branch nor a PR at another tip", async () => {

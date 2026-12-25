@@ -19,6 +19,7 @@ import {
   parseRemoteUrl,
   parseResponse,
   type Remote,
+  RepoSchema,
   readPull,
   requestSignal,
 } from "./open-pr.js";
@@ -48,7 +49,6 @@ export type CloseError =
   | { kind: "unreachable" };
 
 const PullStateSchema = z.object({ state: z.enum(["open", "closed"]), merged: z.boolean() });
-const RepoSchema = z.object({ full_name: z.string() });
 const RecordedPullSchema = PullStateSchema.extend({
   head: z.object({ ref: z.string(), repo: RepoSchema.nullable() }),
   base: z.object({ repo: RepoSchema }),

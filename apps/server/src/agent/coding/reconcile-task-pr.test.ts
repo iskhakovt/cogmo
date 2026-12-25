@@ -180,6 +180,16 @@ describe("reconcileTaskPr", () => {
       expect(gh.update).toHaveBeenCalledTimes(2);
     });
 
+    it("repeats a close whose result was lost without closing again", async () => {
+      const taskId = await insertCodingTaskAt(tx, store, "cancelled", ASSIGNMENT);
+      const branch = await makeDraftTask(tx, taskId, SHA);
+      const gh = github({ branch, sha: SHA, number: 4 });
+      await reconcileTaskPr(gh.deps, { taskId }, LIVE);
+
+      expect(await reconcileTaskPr(gh.deps, { taskId }, LIVE)).toEqual(ok({ prNumber: 4 }));
+      expect(gh.update).toHaveBeenCalledTimes(1);
+    });
+
     it("logs a refused close and keeps the attached PR", async () => {
       const taskId = await insertCodingTaskAt(tx, store, "cancelled", ASSIGNMENT);
       const branch = await makeDraftTask(tx, taskId, SHA);

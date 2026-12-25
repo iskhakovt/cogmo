@@ -137,6 +137,15 @@ describe("fetchTaskTip", () => {
     expect(await git(skillsRepoPath, "for-each-ref")).toBe("");
   });
 
+  it("reports a commit git fetched but refused to keep as unreachable", async () => {
+    const sha = await publish("attempt");
+    const shallow = join(dir, "shallow");
+    await execFileP("git", ["clone", "-q", "--depth=1", `file://${remote}`, shallow]);
+
+    expect(await fetchTip(sha, { remoteUrl: shallow })).toEqual(err({ kind: "unreachable" }));
+    expect(await git(skillsRepoPath, "for-each-ref")).toBe("");
+  });
+
   it("reports credentials_unavailable with no GitHub identity", async () => {
     const sha = await publish("attempt");
 

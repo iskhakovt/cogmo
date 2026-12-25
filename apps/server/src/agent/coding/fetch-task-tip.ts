@@ -60,8 +60,13 @@ export async function fetchTaskTip(
       runGit(
         [
           ...STALLED_TRANSFER_FLAGS,
-          ...["-C", deps.skillsRepoPath],
-          ...["fetch", "--no-tags", "--", repo.remoteUrl, `+${sha}:${ref}`],
+          "-C",
+          deps.skillsRepoPath,
+          "fetch",
+          "--no-tags",
+          "--",
+          repo.remoteUrl,
+          `+${sha}:${ref}`,
         ],
         env,
         { signal: bounded },
@@ -69,7 +74,13 @@ export async function fetchTaskTip(
     ),
     (error: unknown) => error,
   );
-  if (fetched.isOk()) return ok(sha);
+  if (fetched.isOk()) {
+    // git exits 0 when it refuses the ref, as for a commit of a shallow remote.
+    const kept = await revParse(deps.skillsRepoPath, ref);
+    if (kept.isOk() && kept.value === sha) return ok(sha);
+    log.warn({ taskId: task.id, sha }, "task's commit fetched but not kept");
+    return err({ kind: "unreachable" });
+  }
   if (signal.aborted) throw signal.reason;
   log.warn({ err: fetched.error, taskId: task.id, sha }, "task's commit not fetched");
   return err({

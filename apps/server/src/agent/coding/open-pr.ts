@@ -230,13 +230,15 @@ const PullSchema = z.object({
   created_at: stored.openedAt,
   head: z.object({ sha: stored.branchSha }),
 });
+/** A PR's head or base repository, under its current name: a renamed one's URLs keep working. */
+export const RepoSchema = z.object({ full_name: z.string() });
 const ListedPullSchema = PullSchema.extend({
   head: z.object({
     ref: z.string(),
     sha: stored.branchSha,
-    repo: z.object({ full_name: z.string() }).nullable(),
+    repo: RepoSchema.nullable(),
   }),
-  base: z.object({ ref: z.string() }),
+  base: z.object({ ref: z.string(), repo: RepoSchema }),
 });
 const CreatedPullSchema = z.object({ number: stored.number });
 
@@ -330,7 +332,6 @@ export function findOpenTaskPr(
   refs: { branch: string; base: string; sha: string | null },
   signal: AbortSignal,
 ): ResultAsync<OpenPr | null, unknown> {
-  const fullName = `${remote.owner}/${remote.repo}`.toLowerCase();
   return ResultAsync.fromPromise(
     octokit.pulls
       .list({
@@ -350,7 +351,7 @@ export function findOpenTaskPr(
     const pr = data.find(
       (candidate) =>
         candidate.head.ref === refs.branch &&
-        candidate.head.repo?.full_name.toLowerCase() === fullName &&
+        candidate.head.repo?.full_name === candidate.base.repo.full_name &&
         candidate.base.ref === refs.base &&
         (refs.sha === null || candidate.head.sha === refs.sha),
     );

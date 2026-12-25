@@ -403,7 +403,7 @@ describe("rearmCodingTasks", () => {
           html_url: "https://github.com/user/repo/pull/3",
           created_at: "2026-12-08T11:30:00Z",
           head: { ref: "cogmo/t", sha: "e".repeat(40), repo: { full_name: "user/repo" } },
-          base: { ref: "main" },
+          base: { ref: "main", repo: { full_name: "user/repo" } },
         },
       ],
     });
