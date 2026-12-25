@@ -32,7 +32,7 @@ function routingRow(
   name: string,
   position: number,
   limits: Partial<
-    Pick<RoutingRow, "contextWindow" | "maxOutputTokens" | "type" | "extraBody">
+    Pick<RoutingRow, "contextWindow" | "maxOutputTokens" | "type" | "extraBody" | "effort">
   > = {},
 ): RoutingRow {
   return {
@@ -46,6 +46,7 @@ function routingRow(
     contextWindow: null,
     maxOutputTokens: null,
     extraBody: null,
+    effort: null,
     ...limits,
   };
 }
@@ -68,6 +69,7 @@ function makeDeps(
   );
   agentStore.addModelProvider.mockResolvedValue(ok({ id: "row-1" }));
   agentStore.setModelProviderExtraBody.mockResolvedValue(true);
+  agentStore.setModelProviderEffort.mockResolvedValue(true);
   agentStore.getNextModelProviderPosition.mockResolvedValue(0);
   return {
     runInTx: fakeRunInTx,
@@ -236,6 +238,31 @@ describe("cogmo model add", () => {
     expect(out.join("\n")).not.toContain("extra body");
   });
 
+  it("stores --effort on an anthropic row and echoes it", async () => {
+    const deps = makeDeps({ providers: [provider("p1", "anthropic", "anthropic")] });
+    const { io, out } = captureIo();
+    const code = await run(
+      ["add", "claude-sonnet-5-6", "--provider", "anthropic", "--effort", "high"],
+      deps,
+      io,
+    );
+    expect(code).toBe(0);
+    expect(deps.agentStore.addModelProvider).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ effort: "high" }),
+    );
+    expect(out).toContain("  effort: high");
+  });
+
+  it("refuses --effort on an openai_compatible provider and adds nothing", async () => {
+    const deps = makeDeps({ providers: [provider("p1", "vllm")] });
+    const { io, err } = captureIo();
+    const code = await run(["add", "m", "--provider", "vllm", "--effort", "high"], deps, io);
+    expect(code).toBe(2);
+    expect(err.join("\n")).toMatch(/--effort applies to Anthropic providers only/);
+    expect(deps.agentStore.addModelProvider).not.toHaveBeenCalled();
+  });
+
   it("refuses --extra-body on an anthropic provider and adds nothing", async () => {
     const deps = makeDeps({ providers: [provider("p1", "anthropic", "anthropic")] });
     const { io, err } = captureIo();
@@ -311,9 +338,11 @@ describe("cogmo model list", () => {
     await run(["list"], deps, io);
     // Header + one row; the catalog line goes to stderr.
     expect(out.length).toBe(2);
-    expect(out[0]).toMatch(/model\tprovider\tposition\tcontext\tmax_output\tsource\textra_body/);
+    expect(out[0]).toMatch(
+      /model\tprovider\tposition\tcontext\tmax_output\tsource\textra_body\teffort/,
+    );
     // Both columns came from LiteLLM → source collapses to the shared tag.
-    expect(out[1]).toMatch(/^claude-sonnet-4-6\tanthropic\t0\t1000000\t64000\tlitellm\t-$/);
+    expect(out[1]).toMatch(/^claude-sonnet-4-6\tanthropic\t0\t1000000\t64000\tlitellm\t-\t-$/);
   });
 
   describe("catalog line", () => {
@@ -376,7 +405,9 @@ describe("cogmo model list", () => {
     });
     const { io, out } = captureIo();
     await run(["list"], deps, io);
-    expect(out[1]).toMatch(/^claude-sonnet-4-6\tanthropic\t0\t1000000\t8000\tcw=litellm,mo=db\t-$/);
+    expect(out[1]).toMatch(
+      /^claude-sonnet-4-6\tanthropic\t0\t1000000\t8000\tcw=litellm,mo=db\t-\t-$/,
+    );
   });
 
   it("displays the stored position, not the array index, when positions are non-sequential", async () => {
@@ -415,8 +446,17 @@ describe("cogmo model list", () => {
     const { io, out } = captureIo();
     await run(["list"], deps, io);
     const cells = expectDefined(out[1], "row line").split("\t");
-    expect(cells).toHaveLength(7);
+    expect(cells).toHaveLength(8);
     expect(cells[6]).toBe('{"reasoning":{"enabled":false},"stop":["a\\tb"]}');
+  });
+
+  it("shows a row's effort", async () => {
+    const deps = makeDeps({
+      rowsByModel: { m: [routingRow("r1", "anthropic", 0, { effort: "high" })] },
+    });
+    const { io, out } = captureIo();
+    await run(["list"], deps, io);
+    expect(expectDefined(out[1], "row line").split("\t")[7]).toBe("high");
   });
 
   it("--model + --provider filter narrows the output", async () => {
@@ -501,6 +541,8 @@ describe("cogmo model set", () => {
   it.each([
     [[], "neither"],
     [["--extra-body", '{"top_p":1}', "--clear-extra-body"], "both"],
+    [["--effort", "high", "--clear-effort"], "both"],
+    [["--effort", "high", "--clear-extra-body"], "two settings"],
   ])("refuses %j (%s) with exit 2 and changes nothing", async (flags, _label) => {
     const loadDeps = vi.fn<LoadDeps<ModelCliDeps>>(async () => routed());
     const { io, err } = captureIo();
@@ -510,8 +552,52 @@ describe("cogmo model set", () => {
       io,
     );
     expect(code).toBe(2);
-    expect(err.join("\n")).toMatch(/Pass exactly one of --extra-body or --clear-extra-body/);
+    expect(err.join("\n")).toMatch(/Pass exactly one of --extra-body, .* or --clear-effort/);
     expect(loadDeps).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [["--effort", "high"], "high", 'Set the effort of "qwen-3-6-plus" → "anthropic": high'],
+    [["--clear-effort"], null, 'Cleared the effort of "qwen-3-6-plus" → "anthropic".'],
+  ])("%j writes the row's effort and nothing else", async (flags, stored, line) => {
+    const deps = routed();
+    const { io, out } = captureIo();
+    const code = await run(["set", "qwen-3-6-plus", "--provider", "anthropic", ...flags], deps, io);
+    expect(code).toBe(0);
+    expect(deps.agentStore.setModelProviderEffort).toHaveBeenCalledWith(
+      expect.anything(),
+      "qwen-3-6-plus",
+      "prov-anthropic",
+      stored,
+    );
+    expect(deps.agentStore.setModelProviderExtraBody).not.toHaveBeenCalled();
+    expect(out[0]).toBe(line);
+    expect(out.join("\n")).toMatch(/Restart `cogmo serve`/);
+  });
+
+  it.each([[["--effort", "high"]], [["--clear-effort"]]])(
+    "refuses %j on an openai_compatible row",
+    async (flags) => {
+      const deps = routed();
+      const { io, err } = captureIo();
+      const code = await run(["set", "qwen-3-6-plus", "--provider", "custom", ...flags], deps, io);
+      expect(code).toBe(2);
+      expect(err.join("\n")).toMatch(/--effort applies to Anthropic providers only/);
+      expect(deps.agentStore.setModelProviderEffort).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a level Anthropic doesn't define", async () => {
+    const deps = routed();
+    const { io, err } = captureIo();
+    const code = await run(
+      ["set", "qwen-3-6-plus", "--provider", "anthropic", "--effort", "extreme"],
+      deps,
+      io,
+    );
+    expect(code).toBe(2);
+    expect(err.join("\n")).toMatch(/low.*medium.*high.*xhigh.*max/);
+    expect(deps.agentStore.setModelProviderEffort).not.toHaveBeenCalled();
   });
 
   it("refuses --extra-body on an anthropic row", async () => {

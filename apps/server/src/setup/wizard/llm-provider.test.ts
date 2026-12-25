@@ -159,6 +159,7 @@ describe("stepConfigureProvider", () => {
         contextWindow: null,
         maxOutputTokens: null,
         extraBody: null,
+        effort: null,
       })),
     );
     deps.secretsStore.getSecretById.mockResolvedValue("sk-ant-test-1234567890");

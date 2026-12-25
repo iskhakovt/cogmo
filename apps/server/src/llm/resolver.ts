@@ -128,12 +128,15 @@ async function buildAdapter(row: ProviderRow, deps: DbResolverDeps): Promise<Llm
   // switch is exhaustive without a `default` branch. Adding a new enum value
   // is a code-and-migration change in one PR; the compiler flags this switch
   // before the new value can ship silently mis-routed.
+  // Each resolved model gets its own adapter, so the routing row's `effort` or
+  // `extraBody` applies to this model's calls only.
   switch (row.type) {
     case "anthropic":
       return new AnthropicProvider(apiKey, row.baseUrl ?? undefined, {
         ...(row.attrs.prefixMismatchBehavior && {
           prefixMismatchBehavior: row.attrs.prefixMismatchBehavior,
         }),
+        ...(row.effort !== null && { effort: row.effort }),
       });
     case "openai_compatible": {
       if (!row.baseUrl) {
@@ -141,8 +144,6 @@ async function buildAdapter(row: ProviderRow, deps: DbResolverDeps): Promise<Llm
           `Provider "${row.name}" (openai_compatible) requires a base URL. Re-run \`cogmo setup\` to reconfigure.`,
         );
       }
-      // Each resolved model gets its own adapter, so the routing row's extra
-      // request fields apply to this model's calls only.
       return new OpenAICompatibleProvider(row.name, {
         apiKey,
         baseURL: row.baseUrl,

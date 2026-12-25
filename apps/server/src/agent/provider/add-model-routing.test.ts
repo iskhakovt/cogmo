@@ -32,6 +32,7 @@ describe("addModelRouting", () => {
         contextWindow: null,
         maxOutputTokens: null,
         extraBody: null,
+        effort: null,
       }),
     );
   });

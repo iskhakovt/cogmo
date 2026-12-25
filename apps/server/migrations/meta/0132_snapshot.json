@@ -1,5 +1,5 @@
 {
-  "id": "9e985fe9-2bfb-4bbe-86a9-80acae707dd9",
+  "id": "defc5112-f27b-4699-8438-cc778d47fcd2",
   "prevId": "004c158d-9c32-4fc0-926f-939891b38097",
   "version": "7",
   "dialect": "postgresql",
@@ -278,12 +278,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "install_retry_at": {
-          "name": "install_retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -342,7 +336,7 @@
         },
         "chk_coding_tasks_queued_bare": {
           "name": "chk_coding_tasks_queued_bare",
-          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0 AND \"coding_tasks\".\"published_commit\" IS NULL AND \"coding_tasks\".\"verify_findings\" IS NULL AND \"coding_tasks\".\"install_retry_at\" IS NULL)"
+          "value": "\"coding_tasks\".\"status\" <> 'queued' OR (\"coding_tasks\".\"worktree_assignment\" IS NULL AND \"coding_tasks\".\"session_id\" IS NULL AND \"coding_tasks\".\"container_id\" IS NULL AND \"coding_tasks\".\"plan\" IS NULL AND \"coding_tasks\".\"plan_approved_at\" IS NULL AND \"coding_tasks\".\"pr_metadata\" IS NULL AND \"coding_tasks\".\"resource_usage\" IS NULL AND \"coding_tasks\".\"claimed_by_run_id\" IS NULL AND \"coding_tasks\".\"presubmit_verdict\" IS NULL AND \"coding_tasks\".\"presubmit_fix_passes\" = 0 AND \"coding_tasks\".\"published_commit\" IS NULL AND \"coding_tasks\".\"verify_findings\" IS NULL)"
         },
         "chk_coding_tasks_plan_at_gate": {
           "name": "chk_coding_tasks_plan_at_gate",
@@ -1497,6 +1491,13 @@
         "extra_body": {
           "name": "extra_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "effort": {
+          "name": "effort",
+          "type": "llm_effort",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": false
         },
@@ -7056,7 +7057,6 @@
         "auth_failed",
         "stage_failed",
         "install_failed",
-        "install_unavailable",
         "verify_failed",
         "verify_timed_out",
         "presubmit_refused",
@@ -7149,6 +7149,11 @@
       "name": "image_provider_type",
       "schema": "public",
       "values": ["fal", "openai_compatible", "venice"]
+    },
+    "public.llm_effort": {
+      "name": "llm_effort",
+      "schema": "public",
+      "values": ["low", "medium", "high", "xhigh", "max"]
     },
     "public.llm_provider_type": {
       "name": "llm_provider_type",

@@ -30,6 +30,7 @@ import {
   OutputCutOffError,
   ProviderProtocolError,
   parseProviderJson,
+  SchemaEnforcementError,
 } from "./errors.js";
 import { RefusalError } from "./fallback.js";
 import { toObjectJsonSchema } from "./json-schema.js";
@@ -66,8 +67,9 @@ export interface ChatTypedRepair {
    */
   jsonrepair?: boolean;
   /**
-   * Number of feedback-injection retries permitted on Zod validation failure
-   * or on a {@link MissingToolCallError}, from one shared budget. `0` disables
+   * Number of retries permitted on Zod validation failure, on a
+   * {@link MissingToolCallError} or on a {@link SchemaEnforcementError}, from
+   * one shared budget. `0` disables
    * retry (one attempt total). Has no effect when {@link onZodFailure} is
    * `"throw"`.
    *
@@ -81,7 +83,8 @@ export interface ChatTypedRepair {
    *   validation error, re-call the model with the same schema, count one
    *   retry against {@link maxRetries}.
    * - `"throw"`: surface the Zod error immediately, no retry. A
-   *   {@link MissingToolCallError} surfaces the same way.
+   *   {@link MissingToolCallError} or {@link SchemaEnforcementError} surfaces
+   *   the same way.
    *
    * Default: `"feedback"`.
    */
@@ -132,7 +135,8 @@ const DEFAULT_REPAIR: Required<ChatTypedRepair> = {
  * a validation-error user turn and re-calls the model up to
  * `repair.maxRetries` times. A {@link MissingToolCallError} spends the same
  * budget on a re-ask: the reply's text, then the adapter's instruction as
- * the user turn.
+ * the user turn. So does a {@link SchemaEnforcementError}, whose reply is
+ * discarded: the same request goes out again.
  *
  * {@link ProviderProtocolError} (returned by {@link parseProviderJson} when
  * `jsonrepair` also fails) propagates immediately — no feedback retry, no
@@ -171,6 +175,16 @@ export async function chatTyped<T>(params: TypedChatParams<T>): Promise<TypedCha
         ? provider.chat(request, { signal: params.signal })
         : provider.chat(request));
     } catch (err) {
+      if (err instanceof SchemaEnforcementError) {
+        totalUsage = sumUsage(totalUsage, err.usage);
+        logger.warn(
+          { name, model, retries, resend: canRetry() },
+          "chatTyped: the provider reported a reply that breaks the schema, discarding it",
+        );
+        if (!canRetry()) throw err;
+        retries++;
+        continue;
+      }
       if (!(err instanceof MissingToolCallError)) throw err;
       totalUsage = sumUsage(totalUsage, err.usage);
       if (!canRetry()) {
