@@ -10,6 +10,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 import { match } from "ts-pattern";
+import { logger } from "../../logger.js";
 import type { SandboxClient, SandboxSession, SandboxSessionState } from "../../sandbox/index.js";
 import type { Aborted } from "./aborted.js";
 import { loadTaskAndRepo } from "./coding-run.js";
@@ -24,7 +25,7 @@ import {
   runSignalledGit,
 } from "./container-git.js";
 import { failedExit, type OwnedWriteDeps, ownedWrite, type RunOwner } from "./fail-owned-task.js";
-import { INSTALL_CANNOT_PASS } from "./install-command.js";
+import { INSTALL_CANNOT_PASS, INSTALL_UNAVAILABLE } from "./install-command.js";
 import type { RunExit } from "./run-exit.js";
 import {
   CONTAINER_NOT_LIVE,
@@ -35,6 +36,8 @@ import {
 import { watchedWork } from "./task-watch.js";
 import { PRESUBMIT_FIX_PASSES } from "./types.js";
 import { runVerifyStreaming, type VerifyResult } from "./verify.js";
+
+const log = logger.child({ component: "coding.stage-tree" });
 
 /** The install command's cap, whose downloads the suite would otherwise make in its own. */
 const INSTALL_TIMEOUT_SECONDS = 10 * 60;
@@ -203,10 +206,18 @@ export interface StageTreeArgs extends RunOwner {
    * install command was handed back, whose history has no hand-back: the task fails.
    */
   fixPass?: number;
+  /**
+   * How long the run waits before it repeats an install command that exits
+   * {@link INSTALL_UNAVAILABLE}. Absent when it has no wait left: the task fails.
+   */
+  retryInSeconds?: number;
 }
 
-/** The staged commit, or the task handed back for a fix pass after a failed install command. */
-export type StageDecision = { sha: string } | "hand_back";
+/**
+ * The staged commit; the task handed back for a fix pass after a failed install
+ * command; or `unavailable`, its install to be repeated after the wait.
+ */
+export type StageDecision = { sha: string } | "hand_back" | "unavailable";
 
 type Staging =
   StageWorktreeResult | { kind: "install_failed"; verdict: VerifyResult } | { kind: "not_live" };
@@ -214,7 +225,9 @@ type Staging =
 /**
  * The `stageTree` activity: the staged commit's sha, `stage_failed` with git's
  * output, or a failed install command recorded for a fix pass. With no pass
- * left, or on {@link INSTALL_CANNOT_PASS}, that is the task's failure.
+ * left, or on {@link INSTALL_CANNOT_PASS}, that is the task's failure. One that
+ * exits {@link INSTALL_UNAVAILABLE} spends no pass: the run waits and repeats
+ * it, and with no wait left the task fails `install_unavailable`.
  */
 export async function stageTree(
   deps: StageTreeDeps,
@@ -278,9 +291,20 @@ async function recordInstallFailure(
   args: StageTreeArgs,
   verdict: VerifyResult,
 ): Promise<Result<StageDecision, RunExit>> {
-  const { taskId, token, fixPass } = args;
-  const reason = "install_failed";
+  const { taskId, token, fixPass, retryInSeconds } = args;
   const output = `exit ${verdict.exitCode}\n\n${verdict.output}`;
+  if (verdict.exitCode === INSTALL_UNAVAILABLE) {
+    if (retryInSeconds === undefined) {
+      return failedExit(deps, args, { reason: "install_unavailable", detail: output });
+    }
+    const installRetryAt = new Date(Date.now() + retryInSeconds * 1000);
+    log.warn({ taskId, installRetryAt, output }, "install command could not reach its downloads");
+    const waiting = await deps.runInTx((tx) =>
+      deps.store.setOwnedTaskFields(tx, taskId, token, { installRetryAt }),
+    );
+    return ownedWrite(waiting).map(() => "unavailable" as const);
+  }
+  const reason = "install_failed";
   const mayPass = verdict.exitCode !== INSTALL_CANNOT_PASS;
   if (!mayPass || fixPass === undefined || fixPass >= PRESUBMIT_FIX_PASSES) {
     return failedExit(deps, args, { reason, detail: output });

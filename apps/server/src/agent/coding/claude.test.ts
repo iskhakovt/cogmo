@@ -125,6 +125,7 @@ const task: CodingTaskRow = {
   prMetadata: null,
   publishedCommit: null,
   verifyFindings: null,
+  installRetryAt: null,
   status: "queued",
   failureReason: null,
   failureDetail: null,

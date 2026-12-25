@@ -1207,6 +1207,7 @@ describe("DrizzleCodingStore", () => {
             status: "queued",
             repoName: "cogmo",
             goal: "third",
+            installRetryAt: null,
             createdAt: third.createdAt,
           },
           {
@@ -1214,6 +1215,7 @@ describe("DrizzleCodingStore", () => {
             status: "cancelled",
             repoName: "skills",
             goal: "second",
+            installRetryAt: null,
             createdAt: second.createdAt,
           },
           {
@@ -1221,6 +1223,7 @@ describe("DrizzleCodingStore", () => {
             status: "queued",
             repoName: "cogmo",
             goal: "first",
+            installRetryAt: null,
             createdAt: first.createdAt,
           },
         ]);
@@ -1704,6 +1707,21 @@ describe("DrizzleCodingStore", () => {
         sql`UPDATE coding_tasks SET published_commit = '{"commitSha":"x"}'::jsonb WHERE id = ${id}`,
       );
       await expect(tx((trx) => store.getTask(trx, id))).rejects.toThrow();
+    });
+
+    it("holds an install's next try on no queued task, and lists it", async () => {
+      const id = await seedTask();
+      const installRetryAt = new Date("2026-12-25T12:00:00.000Z");
+      const setRetry = () =>
+        db.execute(
+          sql`UPDATE coding_tasks SET install_retry_at = ${installRetryAt.toISOString()} WHERE id = ${id}`,
+        );
+      expect(await violatedCheck(setRetry())).toBe("chk_coding_tasks_queued_bare");
+      await parkCodingTaskAt(tx, store, id, "verifying");
+      await setRetry();
+      expect(await tx((trx) => store.listTasks(trx))).toEqual([
+        expect.objectContaining({ id, installRetryAt }),
+      ]);
     });
 
     it("holds verify output only from verifying on", async () => {

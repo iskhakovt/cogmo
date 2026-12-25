@@ -15,6 +15,7 @@ import type { ContainerEgress, EgressGrant } from "./egress/container-egress.js"
 import { describeEgressUnavailable } from "./egress/egress-unavailable.js";
 import { RUNTIME_PYTHON } from "./protocol.js";
 import { readSkillFile, type SkillsRepo } from "./skill-files.js";
+import { PYYAML_VERSION } from "./toolchain.js";
 import { sessionNetwork, withEgressBridge } from "./worker-container/egress-bridge.js";
 import { asTaskUser } from "./worker-container/task-isolation.js";
 
@@ -118,7 +119,10 @@ export function parseLockfilePackageSpecs(contents: string): readonly string[] {
   return parseLockfileEntries(contents).map((e) => `${e.name}==${e.version}`);
 }
 
-/** `resolver_failed` → uv stderr (yanked / missing / typo). `transport_failed` → everything else. */
+/**
+ * `resolver_failed` → uv stderr (yanked / missing / typo) while the index
+ * answers. `transport_failed` → everything else, an index out of reach included.
+ */
 export type LockfileCompileError =
   { kind: "resolver_failed"; message: string } | { kind: "transport_failed"; message: string };
 
@@ -178,6 +182,16 @@ export const DEFAULT_DEPENDENCY_SESSION_LIMITS = {
 // Covers the cold-cache path (sandbox boot + PyPI metadata + hash downloads).
 const DEFAULT_COMPILE_TIMEOUT_MS = 180_000;
 
+/** The cap on the index check that follows a compile uv refused. */
+const INDEX_CHECK_TIMEOUT_MS = 30_000;
+
+/**
+ * Installs a package known to be on the index past uv's cache, as
+ * `.cogmo/prepare` does: uv's exit code is the same for an unknown package and
+ * an unreachable index.
+ */
+const INDEX_CHECK_SCRIPT = `target=$(mktemp -d) && uv pip install --quiet --no-cache --no-deps --only-binary :all: --python ${RUNTIME_PYTHON} --target "$target" pyyaml==${PYYAML_VERSION}`;
+
 /** The sandbox's cap on buffered stdout. Lockfiles fit comfortably. */
 const MAX_LOCKFILE_BYTES = 1024 * 1024;
 
@@ -217,10 +231,10 @@ export function makeSandboxLockfileCompiler(
       const signal = options?.signal;
       // A bare UUID: Local-Docker names the session's cgroup slice after it.
       const taskId = randomUUID();
-      // Buffer for slightly longer than the exec budget so an exec
+      // Buffer for slightly longer than the execs' budgets so an exec
       // timeout fires first and the reaper has a margin to clean up
       // if the host crashes before delete().
-      const expiresAt = new Date(Date.now() + timeoutMs + 30_000);
+      const expiresAt = new Date(Date.now() + timeoutMs + INDEX_CHECK_TIMEOUT_MS + 30_000);
 
       // Backend startup folds into the same error envelope as the exec.
       let session: SandboxSession;
@@ -368,7 +382,10 @@ async function runCompile(
     }
     if (exitCode !== 0) {
       const stderr = stderrChunks.join("").trim();
-      return failed("resolver_failed", stderr || `uv pip compile exited ${exitCode}`);
+      const refusal = stderr || `uv pip compile exited ${exitCode}`;
+      return (await indexAnswers(session, { signal, grant }))
+        ? failed("resolver_failed", refusal)
+        : failed("transport_failed", `the package index does not answer: ${refusal}`);
     }
     return ok(Buffer.concat(stdoutChunks).toString("utf-8"));
   } catch (e) {
@@ -377,6 +394,25 @@ async function runCompile(
     // Stopped before its session is deleted, so the delete does not race its
     // teardown. Resolves at once for an exec that exited.
     await started?.dispose().catch(() => {});
+  }
+}
+
+/** Whether the index serves {@link INDEX_CHECK_SCRIPT}'s package; a check that cannot run says no. */
+async function indexAnswers(
+  session: SandboxSession,
+  opts: { signal: AbortSignal | undefined; grant: EgressGrant | undefined },
+): Promise<boolean> {
+  try {
+    const { exitCode } = await session.exec(["sh", "-c", INDEX_CHECK_SCRIPT], {
+      ...DEPENDENCY_EXEC_OPTIONS,
+      env: uvExecEnv(opts.grant),
+      timeoutMs: INDEX_CHECK_TIMEOUT_MS,
+      ...(opts.signal && { signal: opts.signal }),
+    });
+    return exitCode === 0;
+  } catch (e) {
+    log.warn({ err: loggableError(e) }, "lockfile compile: the index check did not finish");
+    return false;
   }
 }
 

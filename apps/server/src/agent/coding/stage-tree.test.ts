@@ -352,18 +352,24 @@ describe("stageTree", () => {
   );
 
   describe("on a repo with an install command", () => {
-    async function installing(exitCode: number, fixPass: number | undefined) {
+    async function installing(
+      exitCode: number,
+      fixPass: number | undefined,
+      retryInSeconds?: number,
+    ) {
       const taskId = await verifyingTask();
       await tx((trx) =>
         trx.update(codingRepos).set({ verifyInstallCommand: INSTALL, authorRunsCode: false }),
       );
       const s = session(null, { stdout: "no wheel for left-pad", exitCode });
-      const args = { taskId, token: TOKEN, state: LIVE_STATE };
-      const staged = await stageTree(
-        s.deps,
-        fixPass === undefined ? args : { ...args, fixPass },
-        BOUNDS,
-      );
+      const args = {
+        taskId,
+        token: TOKEN,
+        state: LIVE_STATE,
+        ...(fixPass !== undefined && { fixPass }),
+        ...(retryInSeconds !== undefined && { retryInSeconds }),
+      };
+      const staged = await stageTree(s.deps, args, BOUNDS);
       const row = expectDefined(await tx((trx) => store.getTask(trx, taskId)), "the task");
       return { staged, row, commands: s.commands };
     }
@@ -390,6 +396,44 @@ describe("stageTree", () => {
         expect(row.verifyFindings?.output).toBe("exit 1\n\nno wheel for left-pad");
       },
     );
+
+    it("asks for the wait it is given on an exit 75, on any pass, with no findings", async () => {
+      const before = Date.now();
+      const { staged, row, commands } = await installing(75, 2, 900);
+
+      expect(expectOk(staged)).toBe("unavailable");
+      expect(commands).toHaveLength(1);
+      expect(row).toMatchObject({ status: "verifying", failureReason: null, verifyFindings: null });
+      const wait = expectDefined(row.installRetryAt, "the retry's time").getTime() - before;
+      expect(wait).toBeGreaterThanOrEqual(900_000);
+      expect(wait).toBeLessThan(960_000);
+    });
+
+    it.each([0, 2])(
+      "fails the task on an exit 75 with no wait left, at pass %i",
+      async (fixPass) => {
+        const { staged, row } = await installing(75, fixPass);
+
+        expect(staged._unsafeUnwrapErr()).toEqual({
+          kind: "recorded",
+          reason: "install_unavailable",
+        });
+        expect(row).toMatchObject({
+          status: "failed",
+          failureReason: "install_unavailable",
+          failureDetail: "exit 75\n\nno wheel for left-pad",
+          verifyFindings: null,
+          installRetryAt: null,
+        });
+      },
+    );
+
+    it("hands back an ordinary failure although a wait is left", async () => {
+      const { staged, row } = await installing(1, 0, 900);
+
+      expect(expectOk(staged)).toBe("hand_back");
+      expect(row.installRetryAt).toBeNull();
+    });
 
     it.each([
       { why: "no pass is left", exitCode: 1, fixPass: 2 },

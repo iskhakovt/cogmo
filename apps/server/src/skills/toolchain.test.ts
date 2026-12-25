@@ -260,6 +260,9 @@ describe("SKILLS_INSTALL_COMMAND", () => {
       '#!/bin/sh\necho "cwd=$PWD"; echo "args=$*"; echo "cache=$UV_CACHE_DIR python=$UV_PYTHON_INSTALL_DIR $UV_PYTHON_PREFERENCE"; cat .cogmo/prepare pyproject.toml\n',
     );
     await chmod(join(work, "bin", "uv"), 0o755);
+    // A login shell's files, the logout as Debian's ends with no console.
+    await writeFile(join(work, ".bash_profile"), `PATH="${join(work, "bin")}:$PATH"\n`);
+    await writeFile(join(work, ".bash_logout"), "false\n");
   });
 
   afterEach(async () => {
@@ -276,12 +279,12 @@ describe("SKILLS_INSTALL_COMMAND", () => {
     return git(worktree, "rev-parse", "HEAD");
   }
 
-  const install = (base: string | undefined) =>
-    execFileP("bash", ["-c", SKILLS_INSTALL_COMMAND], {
+  const install = (base: string | undefined, command = SKILLS_INSTALL_COMMAND) =>
+    execFileP("bash", ["-lc", command], {
       cwd: worktree,
       env: {
         ...process.env,
-        PATH: `${join(work, "bin")}:${process.env.PATH}`,
+        HOME: work,
         TMPDIR: work,
         COGMO_VERIFY_CACHE: "/cache",
         ...(base !== undefined && { COGMO_VERIFY_BASE: base }),
@@ -308,6 +311,55 @@ describe("SKILLS_INSTALL_COMMAND", () => {
     expect(cwd.startsWith(worktree)).toBe(false);
     expect(stdout).toContain(`python -I .cogmo/prepare ${worktree}`);
     expect(stdout).toContain("cache=/cache/uv python=/cache/python only-managed");
+  });
+
+  /** A base commit with the toolchain's files, and `uv` as `script`. */
+  async function withUv(script: string): Promise<string> {
+    await writeFile(join(work, "bin", "uv"), `#!/bin/sh\n${script}\n`);
+    return commitAll({ ".cogmo/prepare": "", "pyproject.toml": "", "uv.lock": "" });
+  }
+
+  /** The launcher's cap on the fetches, as the command spells it. */
+  const CAP = "540";
+
+  it("runs the script with nine minutes from its start, once an empty one ran", async () => {
+    const base = await withUv('echo "$* until $COGMO_INSTALL_DEADLINE"');
+    const before = Math.floor(Date.now() / 1000);
+
+    const lines = (await install(base)).stdout.trim().split("\n");
+
+    expect(lines).toEqual([
+      expect.stringMatching(/^run --locked --group dev --group prepare python -I -c {2}until \d+$/),
+      expect.stringContaining(`python -I .cogmo/prepare ${worktree} until `),
+    ]);
+    const deadline = Number(lines[1]?.split(" ").at(-1));
+    expect(deadline).toBeGreaterThanOrEqual(before + 540);
+    expect(deadline).toBeLessThan(before + 600);
+  });
+
+  it("exits 75 when the toolchain cannot be fetched, running no script", async () => {
+    const base = await withUv('echo "$*"; echo "dns error" >&2; exit 2');
+
+    await expect(install(base)).rejects.toMatchObject({
+      code: 75,
+      stdout: expect.not.stringContaining(".cogmo/prepare"),
+      stderr: expect.stringMatching(/dns error\nthe toolchain could not be fetched/),
+    });
+  });
+
+  it("exits 75 when the toolchain's fetch hangs", async () => {
+    const base = await withUv("exec sleep 60");
+    expect(SKILLS_INSTALL_COMMAND).toContain(`timeout --kill-after=5 ${CAP} uv`);
+
+    await expect(
+      install(base, SKILLS_INSTALL_COMMAND.replace(`=5 ${CAP} uv`, "=5 1 uv")),
+    ).rejects.toMatchObject({ code: 75 });
+  });
+
+  it.each([1, 75])("exits %i when the script does", async (code) => {
+    const base = await withUv(`case "$*" in *prepare\\ /*) exit ${code};; esac`);
+
+    await expect(install(base)).rejects.toMatchObject({ code });
   });
 
   it.each([

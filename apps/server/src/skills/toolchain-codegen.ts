@@ -8,7 +8,7 @@ import {
   SKILL_BODY_MAX_LINES,
 } from "./ast-rules.js";
 import { RUNTIME_PACKAGES } from "./runtime-packages.js";
-import { SKILLS_CHECK_COMMAND } from "./toolchain.js";
+import { PYYAML_VERSION, SKILLS_CHECK_COMMAND } from "./toolchain.js";
 import { SKILL_EFFECTS, SkillManifestSchema } from "./types.js";
 
 /**
@@ -43,11 +43,11 @@ const TOOL_PINS: Readonly<Record<string, string>> = {
 };
 
 /**
- * What `.cogmo/prepare` imports, pinned as {@link TOOL_PINS} are. A group of
+ * What `.cogmo/prepare` imports. A group of
  * its own, so a skill's checks never see a package the skill did not declare.
  */
 const PREPARE_PINS: Readonly<Record<string, string>> = {
-  pyyaml: "6.0.4",
+  pyyaml: PYYAML_VERSION,
 };
 
 /**

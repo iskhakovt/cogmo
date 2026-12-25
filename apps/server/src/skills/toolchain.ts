@@ -3,7 +3,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { err, ok, type Result } from "neverthrow";
-import { INSTALL_CANNOT_PASS } from "../agent/coding/install-command.js";
+import { INSTALL_CANNOT_PASS, INSTALL_UNAVAILABLE } from "../agent/coding/install-command.js";
 import { runGitIn } from "./git-ops.js";
 import { SKILL_FILES, SKILLS_DIR } from "./skill-files.js";
 
@@ -36,23 +36,47 @@ const VERIFY_UV_ENV =
 export const SKILLS_VERIFY_COMMAND = `${VERIFY_UV_ENV} UV_OFFLINE=1; ${SKILLS_CHECK_COMMAND}`;
 
 /**
+ * How long the install command's `uv` calls may run, from its start. It leaves
+ * the index check that follows a stopped one its 30 seconds within `stageTree`'s
+ * ten-minute cap, whose expiry would read as the author's failure.
+ */
+const INSTALL_FETCH_SECONDS = 9 * 60;
+
+/** The toolchain's own locked environment, which every command of the step runs in. */
+const TOOLCHAIN_PYTHON = "uv run --locked --group dev --group prepare python -I";
+
+/**
  * The skills repo's `verify_install_command` (design/coding-delegation.md → A
  * repo whose author runs no code): runs the base commit's `.cogmo/prepare` on
  * the worktree it starts in, from a copy of the base's toolchain outside it, so
  * nothing the branch holds is run or read as configuration. A base with no
- * `.cogmo/prepare` exits 78, since no change to the branch can add one.
+ * `.cogmo/prepare` exits 78, since no change to the branch can add one. Its
+ * environment is built first, for an empty script: all that reads is Cogmo's,
+ * so a failure there is the index's or the release's, and exits 75.
  */
 export const SKILLS_INSTALL_COMMAND = [
   "set -euo pipefail",
+  // A login shell's `exit` runs `~/.bash_logout` first, and under `set -e` a
+  // command failing there, as Debian's does with no console, exits 1 instead.
+  `quit() { exec sh -c "exit $1"; }`,
   `base="\${COGMO_VERIFY_BASE:-}"`,
-  `if [ -z "$base" ] || ! git cat-file -e "$base:.cogmo/prepare"; then echo "the base commit has no .cogmo/prepare" >&2; exit ${INSTALL_CANNOT_PASS}; fi`,
+  `if [ -z "$base" ] || ! git cat-file -e "$base:.cogmo/prepare"; then echo "the base commit has no .cogmo/prepare" >&2; quit ${INSTALL_CANNOT_PASS}; fi`,
   "worktree=$PWD",
   "toolchain=$(mktemp -d)",
   'git archive --format=tar "$base" .cogmo pyproject.toml uv.lock | tar -x -C "$toolchain"',
   'cd "$toolchain"',
   VERIFY_UV_ENV,
-  'exec uv run --locked --group dev --group prepare python -I .cogmo/prepare "$worktree"',
+  `export COGMO_INSTALL_DEADLINE=$(( $(date +%s) + ${INSTALL_FETCH_SECONDS} ))`,
+  `if ! timeout --kill-after=5 ${INSTALL_FETCH_SECONDS} ${TOOLCHAIN_PYTHON} -c ""; then echo "the toolchain could not be fetched" >&2; quit ${INSTALL_UNAVAILABLE}; fi`,
+  `exec ${TOOLCHAIN_PYTHON} .cogmo/prepare "$worktree"`,
 ].join("\n");
+
+/**
+ * What `.cogmo/prepare` imports, pinned by hand and followed by `uv lock` in
+ * `images/skills/toolchain/`. Also the package whose install tells an index
+ * that does not answer from a dependency it refuses.
+ */
+export const PYYAML_VERSION = "6.0.4";
 
 type ToolchainFileMode = "100644" | "100755";
 

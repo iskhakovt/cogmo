@@ -2,7 +2,8 @@
  * `coding-task-verify`'s run (design/coding-delegation.md → The workflows):
  * claim the task, then the suite's timeout, credentials → image, the three
  * sessions that stage the tree, run the suite and publish the commit, each
- * created once the one before is gone, the last one's release, and the
+ * created once the one before is gone, the first repeated after a wait while
+ * its install cannot reach what it downloads, the last one's release, and the
  * pre-submit, which hands back to a fix pass, fails the task, or proceeds to
  * `pushed`, the PR and its record at `pr_open`. Every `RunExit`, and every
  * failure the catch maps, takes the exit: release the sandbox, tear the
@@ -19,6 +20,7 @@ import {
   patched,
   proxyActivities,
   setHandler,
+  sleep,
   workflowInfo,
 } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
@@ -45,6 +47,7 @@ import {
   settleWorktree,
   type WorktreeFate,
 } from "./run-workflow.js";
+import type { StageDecision } from "./stage-tree.js";
 import type { CodingTaskActivities } from "./task-activities.js";
 
 type VerifyPhase = (typeof VERIFY_PHASES)[number];
@@ -182,6 +185,13 @@ interface Progress {
   running(phase: SessionPhase, sandbox: SandboxSessionState): void;
   released(): void;
 }
+
+/**
+ * How long the run waits before each repeat of an install command whose
+ * downloads are out of reach. The next try is the probe; past the last the
+ * task fails.
+ */
+const INSTALL_WAITS_SECONDS: ReadonlyArray<number> = [2 * 60, 15 * 60, 60 * 60, 2 * 60 * 60];
 
 /** The phases from which the task's branch may have an open PR. */
 const PAST_THE_PUSH = ["marking_pushed", "opening_pr", "recording_pr"] as const;
@@ -342,18 +352,52 @@ async function verifyInSessions(
   timeoutSeconds: number,
   progress: Progress,
 ): Promise<Published> {
-  const ids = ownerIds(owner);
-  progress.enter("creating_sandbox");
-  const stage = await createTaskSandbox({ ...ids, phase: "stage" });
-  if (!stage.ok) return stage;
-  progress.running("staging", stage.value);
-  const staged = await stageTree({ ...ids, state: stage.value, fixPass: owner.fixPass });
+  const staged = await stageWithWaits(owner, progress);
   if (!staged.ok) return staged;
   return match(staged.value)
     .returnType<Promise<Published>>()
     .with("hand_back", async () => ({ ok: true, value: { kind: "hand_back" } }))
     .with({ sha: P.string }, ({ sha }) => verifyStaged(owner, sha, timeoutSeconds, progress))
     .exhaustive();
+}
+
+/**
+ * The stage session, repeated over the same worktree after each wait while the
+ * install command's downloads are out of reach. No container is held through a
+ * wait. A Cancel meanwhile is found by the next activity's fence.
+ */
+async function stageWithWaits(
+  owner: VerifyOwner,
+  progress: Progress,
+): Promise<ActivityOutcome<Exclude<StageDecision, "unavailable">, RunExit>> {
+  const ids = ownerIds(owner);
+  const stageOnce = async (retryInSeconds: number | null) => {
+    progress.enter("creating_sandbox");
+    const stage = await createTaskSandbox({ ...ids, phase: "stage" });
+    if (!stage.ok) return stage;
+    progress.running("staging", stage.value);
+    return stageTree({
+      ...ids,
+      state: stage.value,
+      fixPass: owner.fixPass,
+      ...(retryInSeconds !== null && { retryInSeconds }),
+    });
+  };
+  for (const retryInSeconds of INSTALL_WAITS_SECONDS) {
+    const staged = await stageOnce(retryInSeconds);
+    if (!staged.ok) return staged;
+    if (staged.value !== "unavailable") return { ok: true, value: staged.value };
+    progress.enter("releasing");
+    const released = await releaseVerifySandbox(ids);
+    if (!released.ok) return released;
+    progress.released();
+    progress.enter("awaiting_install");
+    await sleep(retryInSeconds * 1000);
+  }
+  const last = await stageOnce(null);
+  if (!last.ok) return last;
+  if (last.value === "unavailable") throw new Error("stageTree asked for a wait it was not given");
+  return { ok: true, value: last.value };
 }
 
 /** The suite over the staged commit, then its publish. */

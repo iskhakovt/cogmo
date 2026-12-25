@@ -51,6 +51,10 @@ interface Script {
   steps: Partial<Record<ActivityName, Step>>;
   /** What `stageTree` decides, when not a commit staged. */
   stage?: StageDecision;
+  /** How many of the first `stageTree` calls find the install's downloads out of reach. */
+  unavailable?: number;
+  /** The create, counted from 0, that finds the task cancelled. */
+  cancelledAtCreate?: number;
   /** What `runVerify` decides of a suite that ran. */
   suite?: VerifyDecision;
   /** What `runPresubmit` decides. */
@@ -128,9 +132,31 @@ const activities: CodingTaskActivities = {
   readVerifyTimeout: (args) => plain("readVerifyTimeout", args, 60),
   checkTaskCredentials: (args) => scripted("checkTaskCredentials", args, "present" as const),
   ensureTaskImage: (args) => plain("ensureTaskImage", args, undefined),
-  createTaskSandbox: (args) => scripted("createTaskSandbox", args, sessionState(args.phase)),
-  stageTree: (args) =>
-    scripted("stageTree", args, scripts.get(args.taskId)?.stage ?? { sha: STAGED_SHA }),
+  createTaskSandbox: (args) => {
+    const cancelledAt = scripts.get(args.taskId)?.cancelledAtCreate;
+    if (cancelledAt !== undefined && count(args.taskId, "createTaskSandbox") === cancelledAt) {
+      const exit = { kind: "left", via: "ended", status: "cancelled" } as const;
+      return scripted("createTaskSandbox", args, null).then(() => ({ ok: false, error: exit }));
+    }
+    return scripted("createTaskSandbox", args, sessionState(args.phase));
+  },
+  stageTree: (args) => {
+    const script = scripts.get(args.taskId);
+    const waits = count(args.taskId, "stageTree") < (script?.unavailable ?? 0);
+    // As the activity decides it: with no wait left, the task fails.
+    if (waits && args.retryInSeconds === undefined) {
+      const reason = "install_unavailable";
+      return scripted("stageTree", args, null).then(() => ({
+        ok: false,
+        error: { kind: "recorded", reason },
+      }));
+    }
+    return scripted(
+      "stageTree",
+      args,
+      waits ? "unavailable" : (script?.stage ?? { sha: STAGED_SHA }),
+    );
+  },
   runVerify: (args) => scripted("runVerify", args, scripts.get(args.taskId)?.suite ?? "passed"),
   publishTree: (args) => scripted("publishTree", args, { branchSha: BRANCH_SHA }),
   commitAndPush: notCalled("commitAndPush"),
@@ -195,10 +221,12 @@ afterAll(async () => {
 async function start(
   fixPass: number,
   steps: Partial<Record<ActivityName, Step>>,
-  opts: Omit<Script, "steps"> = {},
+  opts: Omit<Script, "steps"> & { fastTimers?: boolean } = {},
 ): Promise<{ taskId: string; workflowId: string; token: () => Promise<string> }> {
-  const taskId = randomUUID();
-  scripts.set(taskId, { steps, ...opts });
+  const { fastTimers, ...script } = opts;
+  // The workflow id carries it to the fault interceptor.
+  const taskId = `${fastTimers ? "fast-timers-" : ""}${randomUUID()}`;
+  scripts.set(taskId, { steps, ...script });
   const event = buildCodingTaskCliDoneEvent({ taskId, fixPass });
   (await flow.dispatcher.emit([event]))._unsafeUnwrap();
   const workflowId = `coding-task-verify:${event.id}`;
@@ -287,6 +315,7 @@ describe.concurrent("codingVerifyWorkflow", () => {
       ...owner,
       state: sessionState("stage"),
       fixPass: 0,
+      retryInSeconds: 120,
     });
     expect(argsOf(taskId, "runVerify")).toEqual({
       ...owner,
@@ -339,6 +368,84 @@ describe.concurrent("codingVerifyWorkflow", () => {
     expect(argsOf(taskId, "stageTree")).toMatchObject({ fixPass: 1 });
     expect(argsOf(taskId, "handBackForFix")).toEqual({ ...owner, fixPass: 1 });
     await recordHistory(flow, "coding-task-verify-install-hand-back", workflowId, null);
+  });
+
+  it("repeats an install over the same worktree after each wait, and goes on once it passes", async () => {
+    const { taskId, workflowId, token } = await start(1, {}, { unavailable: 2, fastTimers: true });
+
+    expect(await result(workflowId)).toBe("pr_open");
+
+    const tried: ActivityName[] = ["createTaskSandbox", "stageTree", "releaseVerifySandbox"];
+    const beforeStage = TO_PRESUBMIT.slice(0, TO_PRESUBMIT.indexOf("createTaskSandbox"));
+    expect(names(taskId)).toEqual([
+      ...beforeStage,
+      ...tried,
+      ...tried,
+      ...TO_PRESUBMIT.slice(beforeStage.length),
+      ...PUBLISH,
+    ]);
+    const owner = { taskId, token: await token() };
+    expect(allArgsOf(taskId, "createTaskSandbox").slice(0, 3)).toEqual(
+      Array(3).fill({ ...owner, phase: "stage" }),
+    );
+    expect(allArgsOf(taskId, "stageTree")).toEqual(
+      [120, 900, 3600].map((retryInSeconds) => ({
+        ...owner,
+        state: sessionState("stage"),
+        fixPass: 1,
+        retryInSeconds,
+      })),
+    );
+    await recordHistory(flow, "coding-task-verify-install-waits", workflowId, null);
+  });
+
+  it("fails a task whose install stays out of reach on its fifth try, with no fix pass", async () => {
+    const { taskId, workflowId } = await start(
+      0,
+      {},
+      { unavailable: Number.POSITIVE_INFINITY, fastTimers: true },
+    );
+
+    expect(await result(workflowId)).toBe("failed");
+
+    expect(
+      allArgsOf(taskId, "stageTree").map((args) => Reflect.get(Object(args), "retryInSeconds")),
+    ).toEqual([120, 900, 3600, 7200, undefined]);
+    expect(count(taskId, "releaseVerifySandbox")).toBe(4);
+    expect(count(taskId, "handBackForFix")).toBe(0);
+    expect(names(taskId).slice(-3)).toEqual(["stageTree", ...EXIT]);
+  });
+
+  it("cleans up a task cancelled during a wait at its next create", async () => {
+    const { taskId, workflowId } = await start(
+      0,
+      {},
+      { unavailable: 1, cancelledAtCreate: 1, fastTimers: true },
+    );
+
+    expect(await result(workflowId)).toBe("ended");
+    expect(count(taskId, "stageTree")).toBe(1);
+    expect(names(taskId).slice(-3)).toEqual(["createTaskSandbox", ...EXIT]);
+  });
+
+  it("ends a run cancelled during a wait, holding no sandbox meanwhile", async ({ expect }) => {
+    const { taskId, workflowId } = await start(0, {}, { unavailable: 1 });
+    const handle = flow.temporal.client.workflow.getHandle(workflowId);
+    await until(
+      async () => (await handle.query(codingVerifyStateQuery)).phase === "awaiting_install",
+      15_000,
+    );
+    expect(await handle.query(codingVerifyStateQuery)).toEqual({
+      phase: "awaiting_install",
+      sandbox: null,
+    });
+
+    await handle.cancel();
+
+    await expect(handle.result()).rejects.toThrow();
+    expect((await handle.describe()).status.name).toBe("CANCELLED");
+    expect(argsOf(taskId, "recordRunFailure")).toMatchObject({ cause: { kind: "cancelled" } });
+    expect(names(taskId).slice(-2)).toEqual(EXIT);
   });
 
   it("hands a failed suite back for a fix, its container released and nothing published", async () => {
