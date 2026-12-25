@@ -305,7 +305,10 @@ describe.skipIf(API_KEY === undefined)("AnthropicProvider prompt caching (live)"
     console.table([first.usage, served.usage]);
     expect(served.inputTransformations).toHaveLength(thinking.length);
     for (const dropped of served.inputTransformations ?? []) {
-      expect(dropped).toMatchObject({ reason: "prefix_binding_mismatch" });
+      expect(dropped).toMatchObject({
+        type: "thinking_dropped",
+        reason: "prefix_binding_mismatch",
+      });
     }
   });
 });
