@@ -308,7 +308,7 @@ export type CodingTaskCancelReason = Extract<
 
 /**
  * A failure as its writer records it: the reason, and the masked text the
- * writer had. Step results and events carry it in this shape.
+ * writer had. The task's row holds it all; results and events carry the reason alone.
  * `usageResetsAt` is when a `usage_limited` session's limit renews, given only
  * with that reason (`chk_coding_tasks_usage_reset`) and only when credible.
  */
