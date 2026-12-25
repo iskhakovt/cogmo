@@ -44,7 +44,7 @@ export interface FlowHarness {
   journal: JournalEntry[];
   /** Plans for handler runs, by event id; an event with none runs at once and succeeds. */
   plans: Map<string, HandlerPlan>;
-  /** Holds for lanes' and windows' closing workflow tasks, by workflow id; each runs once. */
+  /** Holds for lanes', windows' and the test entity's closing workflow tasks, by workflow id; each runs once. */
   holds: Map<string, Hold>;
   /** Job ids whose failure report the worker's dispatcher refuses as a contract error. */
   refusedReports: Set<string>;

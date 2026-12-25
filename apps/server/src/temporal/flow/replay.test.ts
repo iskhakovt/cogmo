@@ -53,6 +53,7 @@ const EXPECTED = [
   "cron-tick",
   "debounce-router",
   "direct-reply-sweep",
+  "entity-buffered-completion",
   "idle-timer",
   "lane-alarms",
   "lane-buffered-completion",
