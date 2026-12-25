@@ -11,12 +11,14 @@
  * exactly what the one before it cached.
  *
  * Skipped unless `LIVE=1` and `ANTHROPIC_API_KEY` are set. Costs a few cents:
- * one ~5k-token cache write at the 1-hour rate, then reads. Counting is free.
+ * one ~5k-token cache write at the 1-hour rate, then reads,
+ * and three requests of ~100 tokens. Counting is free.
  *
  *   set -a; . ./.env; set +a; LIVE=1 pnpm test:live
  *
  * `LIVE_MODEL` runs the caching and count tests on another model than the
- * seeded profile's.
+ * seeded profile's. The count test needs one that runs the prefix check, since
+ * the adapter sends `block_binding` to no other.
  */
 
 import { randomUUID } from "node:crypto";
