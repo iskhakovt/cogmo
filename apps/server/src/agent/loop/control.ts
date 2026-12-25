@@ -26,6 +26,7 @@ import {
   formatCutOffToolArgsContent,
   formatVolumeClusterContent,
   freshBudgets,
+  limitOutputCapped,
   type PostStreamOutcome,
   type RepairBudgets,
   summarizeToolHistory,
@@ -61,12 +62,14 @@ interface ClassDState {
 
 /**
  * What the loop carries from one iteration to the next, besides its
- * transcript: the repair budgets left, Class D's counters, the stream ledger,
- * and the head chain (each request's head, and whether a response reported a
- * diverging transformation).
+ * transcript: the repair budgets left, the count of capped responses, Class
+ * D's counters, the stream ledger, and the head chain (each request's head,
+ * and whether a response reported a diverging transformation).
  */
 export interface LoopControl {
   budgets: Readonly<RepairBudgets>;
+  /** The turn's iterations whose response stopped at the output cap. */
+  outputCapped: number;
   classD: ClassDState;
   streamed: StreamedLedger;
   sent: ReadonlyArray<RequestHead>;
@@ -77,6 +80,7 @@ export interface LoopControl {
 export function initialLoopControl(): LoopControl {
   return {
     budgets: freshBudgets(),
+    outputCapped: 0,
     classD: { consecutive: null, cumulative: {} },
     streamed: { text: "", toolUseIds: [] },
     sent: [],
@@ -107,6 +111,12 @@ function appendStreamed(ledger: StreamedLedger, more: StreamedLedger): StreamedL
 
 function spend(budgets: Readonly<RepairBudgets>, subtype: BudgetedSubtype | null): RepairBudgets {
   return subtype === null ? { ...budgets } : { ...budgets, [subtype]: budgets[subtype] - 1 };
+}
+
+/** Counts a response toward {@link MAX_OUTPUT_CAPPED_ITERATIONS}. */
+function countOutputCap(control: LoopControl, stopReason: StopReason): LoopControl {
+  if (stopReason !== "max_tokens") return control;
+  return { ...control, outputCapped: control.outputCapped + 1 };
 }
 
 /** A drained response, its tool inputs canonical, with what its request added to the chain. */
@@ -162,8 +172,9 @@ export interface IterationDecision {
  * The post-stream decision on a drained response. `history` is what the loop
  * appended to the transcript before this response. Records the request
  * ({@link recordSent}), spends the replay's budget, runs `classifyPostStream`
- * and spends a repair's budget; a reply cut off at the output cap adds its
- * notice to the ledger.
+ * and spends a repair's budget; a turn at its limit of capped responses
+ * degrades instead of going on ({@link limitOutputCapped}); a reply cut off at
+ * the output cap adds its notice to the ledger.
  */
 export function decideIteration(
   control: LoopControl,
@@ -171,9 +182,13 @@ export function decideIteration(
   history: ReadonlyArray<Message>,
   tools: ToolLookup,
 ): IterationDecision {
-  const sent = recordSent(control, drained);
+  const sent = countOutputCap(recordSent(control, drained), drained.stopReason);
   const budgets = spend(sent.budgets, drained.repaired);
-  const postStream = classifyPostStream(drained.content, drained.stopReason, budgets);
+  const postStream = limitOutputCapped(
+    classifyPostStream(drained.content, drained.stopReason, budgets),
+    drained,
+    sent.outputCapped,
+  );
   const next: LoopControl = {
     ...sent,
     budgets: postStream.kind === "repair" ? spend(budgets, postStream.subtype) : budgets,
@@ -547,11 +562,14 @@ function replayIteration(
   tools: ToolLookup,
 ): LoopReplay {
   const { verdict } = outcome;
-  const sent = recordSent(replay.control, {
-    head: outcome.head,
-    transformations: outcome.transformations ?? [],
-    emitted: outcome.emitted,
-  });
+  const sent = countOutputCap(
+    recordSent(replay.control, {
+      head: outcome.head,
+      transformations: outcome.transformations ?? [],
+      emitted: outcome.emitted,
+    }),
+    outcome.stopReason,
+  );
   const budgets = spend(
     spend(sent.budgets, outcome.repaired),
     verdict.kind === "repair" ? verdict.subtype : null,

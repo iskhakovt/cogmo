@@ -321,6 +321,35 @@ function classifyOutputCap(
 }
 
 /**
+ * How many responses of one turn may stop at the output cap. Each is billed
+ * for a full cap of output on top of the grown input, and nothing else ends
+ * such a turn before the iteration cap: its responses differ, so Class D
+ * never trips.
+ */
+export const MAX_OUTPUT_CAPPED_ITERATIONS = 3;
+
+/**
+ * `outcome`, or a degrade when the turn has reached
+ * {@link MAX_OUTPUT_CAPPED_ITERATIONS} and this capped response's tool calls
+ * would carry it on; `outputCapped` counts this response. A capped reply with
+ * no calls ends the turn anyway, so its outcome stands.
+ */
+export function limitOutputCapped(
+  outcome: PostStreamOutcome,
+  response: { content: ReadonlyArray<ContentBlock>; stopReason: StopReason },
+  outputCapped: number,
+): PostStreamOutcome {
+  const goesOn =
+    response.stopReason === "max_tokens" && response.content.some((b) => b.type === "tool_use");
+  if (!goesOn || outputCapped < MAX_OUTPUT_CAPPED_ITERATIONS) return outcome;
+  return {
+    kind: "degrade",
+    reason: "the turn kept reaching the output token limit",
+    subtype: "max_tokens",
+  };
+}
+
+/**
  * The synthetic `is_error` tool_result content the loop puts in place of a
  * call whose arguments the output cap cut off. Names the cause so the model
  * doesn't read it as a tool failure it should retry unchanged, and the way

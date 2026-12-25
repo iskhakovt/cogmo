@@ -1,0 +1,1 @@
+A turn ends with the output-limit reply at its third response that stops at the model's output limit while calling tools. That response's calls don't run; what the earlier ones did stands. Each such response bills a full limit of output, and otherwise only the 20-iteration cap would end the turn.
