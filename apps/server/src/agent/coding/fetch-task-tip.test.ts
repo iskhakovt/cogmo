@@ -13,6 +13,7 @@ import { expectDefined } from "../../test/assertions.js";
 import {
   codingRepoRow,
   codingTaskRow,
+  FIXTURE_IDENTITY,
   FIXTURE_TASK_ID,
   identitySecrets,
 } from "../../test/coding-fixtures.js";
@@ -52,6 +53,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   server?.closeAllConnections();
   server?.close();
   server = undefined;
@@ -81,13 +83,18 @@ function fetchTip(
   );
 }
 
-/** An HTTP remote that answers `status`, or never answers; its URL, its first request, and that request's end. */
-async function httpRemote(
-  status: number | "never",
-): Promise<{ url: string; requested: Promise<void>; dropped: Promise<void> }> {
+/** An HTTP remote that answers `status`, or never answers; its URL, its first request, that request's end, and the credentials it was sent. */
+async function httpRemote(status: number | "never"): Promise<{
+  url: string;
+  requested: Promise<void>;
+  dropped: Promise<void>;
+  authorized: string[];
+}> {
   const requested = Promise.withResolvers<void>();
   const dropped = Promise.withResolvers<void>();
+  const authorized: string[] = [];
   const listening = createServer((req, res) => {
+    if (req.headers.authorization !== undefined) authorized.push(req.headers.authorization);
     req.socket.once("close", () => dropped.resolve());
     requested.resolve();
     if (status !== "never") res.writeHead(status, { "www-authenticate": "Basic" }).end();
@@ -99,6 +106,7 @@ async function httpRemote(
     url: `http://127.0.0.1:${port}/o/library.git`,
     requested: requested.promise,
     dropped: dropped.promise,
+    authorized,
   };
 }
 
@@ -153,11 +161,9 @@ describe("fetchTaskTip", () => {
   });
 
   it("reports credentials_unavailable with no GitHub identity", async () => {
-    const sha = await publish("attempt");
+    const opts = { remoteUrl: "https://git.example/o/r.git", secretsStore: mock<SecretsStore>() };
 
-    expect(await fetchTip(sha, { secretsStore: mock<SecretsStore>() })).toEqual(
-      err({ kind: "credentials_unavailable" }),
-    );
+    expect(await fetchTip("c".repeat(40), opts)).toEqual(err({ kind: "credentials_unavailable" }));
   });
 
   it.each([
@@ -168,6 +174,23 @@ describe("fetchTaskTip", () => {
     const { url } = await httpRemote(status);
 
     expect(await fetchTip("c".repeat(40), { remoteUrl: url })).toEqual(err({ kind }));
+  });
+
+  it("gives the PAT to an HTTPS remote and to no HTTP one", async () => {
+    const { url, authorized } = await httpRemote(401);
+    // git reaches the stand-in for the HTTPS remote.
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", `url.${url}.insteadOf`);
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "https://git.example/o/r.git");
+
+    expect(await fetchTip("c".repeat(40), { remoteUrl: url })).toEqual(
+      err({ kind: "auth_failed" }),
+    );
+    expect(authorized).toEqual([]);
+
+    await fetchTip("c".repeat(40), { remoteUrl: "https://git.example/o/r.git" });
+    const { pat } = FIXTURE_IDENTITY;
+    expect(authorized).toContain(`Basic ${Buffer.from(`${pat}:${pat}`).toString("base64")}`);
   });
 
   it("ends a fetch that hangs to its cap as unreachable, its transport helper too", async () => {
@@ -196,6 +219,14 @@ describe("fetchTaskTip", () => {
     cancellation.abort(reason);
 
     await settled;
+  });
+
+  it("throws the reason of a signal already aborted for a commit it holds", async () => {
+    const sha = await publish("attempt");
+    await fetchTip(sha);
+    const reason = new Error("cancelled");
+
+    await expect(fetchTip(sha, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   });
 
   it("throws for a task that published nothing", async () => {

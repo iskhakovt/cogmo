@@ -5,7 +5,7 @@
 
 import { err, ok, type Result, ResultAsync } from "neverthrow";
 import { logger } from "../../logger.js";
-import { runGit, withGitAskpass } from "../../secrets/git-askpass.js";
+import { type GitEnv, runGit, withGitAskpass } from "../../secrets/git-askpass.js";
 import { revParse } from "../../skills/git-ops.js";
 import { describeError } from "../../util/describe-error.js";
 import { loadTaskAndRepo } from "./coding-run.js";
@@ -45,20 +45,24 @@ export async function fetchTaskTip(
   const sha = task.publishedCommit.commitSha;
   const ref = `refs/cogmo-draft/${task.id}`;
   const held = await revParse(deps.skillsRepoPath, ref);
+  signal.throwIfAborted();
   if (held.isOk() && held.value === sha) return ok(sha);
-  const identity = await loadRepoIdentity(deps, repo);
-  if (identity.isErr()) return err({ kind: "credentials_unavailable" });
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
-  const fetched = await ResultAsync.fromPromise(
-    withGitAskpass(identity.value.pat, (env) =>
-      runGit(
-        ["-C", deps.skillsRepoPath, "fetch", "--no-tags", "--", repo.remoteUrl, `+${sha}:${ref}`],
-        env,
-        { signal: bounded, detached: true },
-      ),
-    ),
-    (error: unknown) => error,
-  );
+  const fetchTip = (askpass?: GitEnv) =>
+    runGit(
+      ["-C", deps.skillsRepoPath, "fetch", "--no-tags", "--", repo.remoteUrl, `+${sha}:${ref}`],
+      askpass,
+      { signal: bounded, detached: true, env: { GIT_TERMINAL_PROMPT: "0" } },
+    );
+  // Only HTTPS takes the PAT: SSH has its own keys, and HTTP would send it in clear.
+  let fetching: () => Promise<unknown> = fetchTip;
+  if (repo.remoteUrl.startsWith("https://")) {
+    const identity = await loadRepoIdentity(deps, repo);
+    if (identity.isErr()) return err({ kind: "credentials_unavailable" });
+    fetching = () => withGitAskpass(identity.value.pat, fetchTip);
+  }
+  const fetched = await ResultAsync.fromPromise(fetching(), (error: unknown) => error);
+  signal.throwIfAborted();
   if (fetched.isOk()) {
     // git exits 0 when it refuses the ref, as for a commit of a shallow remote.
     const kept = await revParse(deps.skillsRepoPath, ref);
@@ -66,7 +70,6 @@ export async function fetchTaskTip(
     log.warn({ taskId: task.id, sha }, "task's commit fetched but not kept");
     return err({ kind: "unreachable" });
   }
-  if (signal.aborted) throw signal.reason;
   log.warn({ err: fetched.error, taskId: task.id, sha }, "task's commit not fetched");
   return err({
     kind: looksLikeAuthFailure(describeError(fetched.error)) ? "auth_failed" : "unreachable",
