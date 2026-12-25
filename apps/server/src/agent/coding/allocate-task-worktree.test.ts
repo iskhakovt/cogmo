@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
 import { codingRepoRow, codingTaskRow } from "../../test/coding-fixtures.js";
 import { fakeRunInTx } from "../../test/factories.js";
-import type { CodingStore } from "./store/index.js";
+import type { CodingStore, CodingTriggerSource } from "./store/index.js";
 import type { WorktreeAssignment } from "./types.js";
 
 /** Each git and store effect the step had, in order. */
@@ -17,7 +17,7 @@ vi.mock("./worktree.js", () => worktreeMocks);
 import { allocateTaskWorktree } from "./allocate-task-worktree.js";
 
 const TASK_ID = "019e0df3-be2c-78b2-a392-c19ef36d1ff4";
-const BRANCH = "cogmo/019e0df3be2c";
+const BRANCH = `cogmo/${TASK_ID}`;
 const MOVED_MAIN = "2222222222222222222222222222222222222222";
 const PARENT_HEAD = "4444444444444444444444444444444444444444";
 const SAVED = "3333333333333333333333333333333333333333";
@@ -25,13 +25,18 @@ const REPO = codingRepoRow({ name: "skills", localPath: "/srv/skills.git" });
 const WORKTREES_DIR = "/srv/worktrees";
 const TOKEN = "coding-task-start-x@run-1";
 const SIGNAL = new AbortController().signal;
-const WORKTREE_PATH = `${WORKTREES_DIR}/skills/019e0df3be2c`;
+const WORKTREE_PATH = `${WORKTREES_DIR}/skills/${TASK_ID}`;
 
-function harness() {
+function harness(triggerSource: CodingTriggerSource = "user") {
   const store = mock<CodingStore>();
   let persisted: WorktreeAssignment | null = null;
   store.getTask.mockImplementation(async () =>
-    codingTaskRow({ id: TASK_ID, repoId: REPO.id, worktreeAssignment: persisted }),
+    codingTaskRow({
+      id: TASK_ID,
+      repoId: REPO.id,
+      triggerSource,
+      worktreeAssignment: persisted,
+    }),
   );
   store.getRepoById.mockResolvedValue(REPO);
   store.setOwnedTaskFields.mockImplementation(async (_tx, _id, _token, fields) => {
@@ -91,6 +96,40 @@ describe("allocateTaskWorktree on host-path", () => {
       // The activity's cancellation stops the clone.
       signal: SIGNAL,
     });
+  });
+
+  it.each([
+    ["evolution", `cogmo/${TASK_ID}`],
+    ["signal_pipeline", `cogmo/${TASK_ID}`],
+    ["skill_draft", `draft/${TASK_ID}`],
+  ] as const)(
+    "names a %s task's branch %s, its directory the task's id",
+    async (source, branch) => {
+      const h = harness(source);
+
+      expect((await h.allocate(null))._unsafeUnwrap()).toBe("allocated");
+
+      expect(worktreeMocks.allocateWorktree).toHaveBeenCalledWith(
+        expect.objectContaining({ branch, worktreePath: WORKTREE_PATH }),
+      );
+    },
+  );
+
+  it("a task named before keeps its names", async () => {
+    const h = harness();
+    const named: WorktreeAssignment = {
+      type: "host-path",
+      branch: "cogmo/019e0df3be2c",
+      worktreePath: `${WORKTREES_DIR}/skills/019e0df3be2c`,
+      baseSha: SAVED,
+    };
+
+    expect((await h.allocate(named))._unsafeUnwrap()).toBe("allocated");
+
+    expect(worktreeMocks.allocateWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: named.branch, worktreePath: named.worktreePath }),
+    );
+    expect(h.store.setOwnedTaskFields).not.toHaveBeenCalled();
   });
 
   it("a retry cuts at the saved base after the parent's HEAD moved, writing nothing", async () => {

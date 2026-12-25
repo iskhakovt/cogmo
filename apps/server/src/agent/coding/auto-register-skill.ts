@@ -5,7 +5,8 @@
  * into the local bare repo, calls `runner.register({ branch })`, and
  * announces the outcome in the task's conversation.
  *
- * Fetch target is the PR head branch (`cogmo/<idShort>`).
+ * Fetch target is the PR head branch (`cogmo/<taskId>`). A skill draft's task
+ * is skipped: the draft registers its own attempt.
  *
  * For human-mediated repos this is a no-op — they get the standard
  * "review + merge on GitHub" gate, no auto-register. The user's chat
@@ -78,6 +79,7 @@ export interface AutoRegisterSkillDeps {
 /** Why a task's PR registers nothing. */
 export type AutoRegisterSkipReason =
   | "task_not_found"
+  | "draft_task"
   | "repo_not_found"
   | "not_skills_repo"
   | "task_never_started"
@@ -138,6 +140,7 @@ export async function autoRegisterSkill(
   const snapshot = await deps.runInTx(async (tx) => {
     const task = await deps.store.getTask(tx, args.taskId);
     if (!task) return skipped(args.taskId, "task_not_found", {});
+    if (task.triggerSource === "skill_draft") return skipped(args.taskId, "draft_task", {});
     const repo = await deps.store.getRepoById(tx, task.repoId);
     if (!repo) return skipped(args.taskId, "repo_not_found", { repoId: task.repoId });
     if (repo.name !== SKILLS_CODING_REPO_NAME) {
@@ -176,7 +179,7 @@ export async function autoRegisterSkill(
   });
   if (snapshot.kind === "skipped") return snapshot;
   const { repo, identity, branch, origin, conversationId } = snapshot;
-  // Refuse anything outside the orchestrator's per-task namespace —
+  // Refuse anything outside `cogmo/`, a draft's `draft/<taskId>` included —
   // `git fetch +<branch>:<branch>` against `main` would clobber the bare repo's main.
   if (!branch.startsWith("cogmo/") || branch === "cogmo/" || branch.includes("..")) {
     return skipped(args.taskId, "unsafe_branch", { branch });

@@ -1,10 +1,11 @@
 /**
- * Admission for a `delegate_coding` submission: recover the task a retry
+ * Admission for a coding task, from `delegate_coding` or a skill draft: recover the task a retry
  * already inserted, or admit a new one against the repo's concurrency cap.
  * A task left `queued` owes its `coding/task/start`, recorded in the
  * admission's transaction (design/owed-events.md → Rollout).
  */
 
+import { match } from "ts-pattern";
 import type { Transaction } from "../../db/index.js";
 import { buildCodingTaskStartEvent } from "../../temporal/events.js";
 import {
@@ -12,10 +13,18 @@ import {
   type OwedEventStore,
   refusedOf,
 } from "../../temporal/store/index.js";
-import type { CodingRepoRow, CodingStore, CodingTaskRow } from "./store/index.js";
+import type { CodingRepoRow, CodingStore, CodingTaskRow, InsertTaskParams } from "./store/index.js";
 
 /** What an admission that left a task queued refused to owe; empty when the start is owed. */
 type Refused = ReadonlyArray<{ eventId: string; reason: OwedEventRefusal }>;
+
+/** Who asks for the task, with the idempotency key a skill draft must bring. */
+type AdmitSource =
+  | {
+      source: { kind: "user"; conversationId: string };
+      idempotencyKey: string | undefined;
+    }
+  | { source: { kind: "skill_draft"; draftId: string }; idempotencyKey: string };
 
 type AdmitOutcome =
   | { kind: "admitted"; task: CodingTaskRow; refused: Refused }
@@ -39,12 +48,7 @@ type AdmitOutcome =
 export async function admitCodingTask(
   tx: Transaction,
   deps: { store: CodingStore; owedEvents: Pick<OwedEventStore, "record"> },
-  args: {
-    repo: CodingRepoRow;
-    conversationId: string;
-    goal: string;
-    idempotencyKey: string | undefined;
-  },
+  args: { repo: CodingRepoRow; goal: string } & AdmitSource,
 ): Promise<AdmitOutcome> {
   const { store } = deps;
   const { repo, idempotencyKey } = args;
@@ -61,7 +65,7 @@ export async function admitCodingTask(
     const prior = await store.getTaskByIdempotencyKey(tx, idempotencyKey);
     if (prior) {
       // A scope check, not an expected case: the key embeds a
-      // conversation-scoped inbound id, so a cross-repo hit means the key
+      // conversation-scoped inbound id or a draft's id, so a cross-repo hit means the key
       // space itself is broken.
       assertSameRepo(prior, repo, idempotencyKey);
       return { kind: "recovered", task: prior, refused: await owe(prior) };
@@ -73,9 +77,8 @@ export async function admitCodingTask(
   }
   const values = {
     repoId: repo.id,
-    conversationId: args.conversationId,
     goal: args.goal,
-    triggerSource: "user" as const,
+    ...sourceValues(args.source),
     backend: "claude" as const,
   };
   if (idempotencyKey === undefined) {
@@ -93,6 +96,20 @@ export async function admitCodingTask(
   return insert.kind === "new"
     ? { kind: "admitted", task: insert.row, refused }
     : { kind: "recovered", task: insert.row, refused };
+}
+
+/** The columns that say where a task came from. A draft's task has no conversation: the draft posts for it. */
+function sourceValues(
+  source: AdmitSource["source"],
+): Pick<InsertTaskParams, "triggerSource" | "triggerRef" | "conversationId"> {
+  return match(source)
+    .returnType<Pick<InsertTaskParams, "triggerSource" | "triggerRef" | "conversationId">>()
+    .with({ kind: "user" }, ({ conversationId }) => ({ triggerSource: "user", conversationId }))
+    .with({ kind: "skill_draft" }, ({ draftId }) => ({
+      triggerSource: "skill_draft",
+      triggerRef: draftId,
+    }))
+    .exhaustive();
 }
 
 function assertSameRepo(task: CodingTaskRow, repo: CodingRepoRow, idempotencyKey: string): void {

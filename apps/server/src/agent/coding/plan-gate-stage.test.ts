@@ -65,14 +65,15 @@ async function plannedTask(
       })
       .then(expectOk),
   );
-  const task = await tx((trx) =>
-    store.insertTask(trx, {
+  const { row: task } = await tx((trx) =>
+    store.insertOrRecoverTask(trx, {
       repoId: repo.id,
       goal: "g",
       triggerSource,
       ...(triggerSource !== "user" && { triggerRef: "ref-1" }),
       ...(conversationId !== undefined && { conversationId }),
       backend: "claude",
+      idempotencyKey: `key-${triggerSource}`,
     }),
   );
   await tx((trx) =>
@@ -128,18 +129,21 @@ describe("parkPlan", () => {
     expect(d.relay.wake).not.toHaveBeenCalled();
   });
 
-  it("clears an automated task's gate in the park, owing plan-approved with it", async () => {
-    const taskId = await plannedTask("evolution");
-    const d = deps();
+  it.each(["evolution", "skill_draft"] as const)(
+    "clears a %s task's gate in the park, owing plan-approved with it",
+    async (source) => {
+      const taskId = await plannedTask(source);
+      const d = deps();
 
-    expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
+      expect(expectOk(await parkPlan(d, { taskId, token: TOKEN }))).toBe("parked");
 
-    const row = await tx((trx) => store.getTask(trx, taskId));
-    expect(row?.status).toBe("awaiting_approval");
-    expect(row?.planApprovedAt).toBeInstanceOf(Date);
-    expect(await owedNames()).toEqual([`plan-approved-${taskId}`]);
-    expect(d.relay.wake).toHaveBeenCalledTimes(1);
-  });
+      const row = await tx((trx) => store.getTask(trx, taskId));
+      expect(row?.status).toBe("awaiting_approval");
+      expect(row?.planApprovedAt).toBeInstanceOf(Date);
+      expect(await owedNames()).toEqual([`plan-approved-${taskId}`]);
+      expect(d.relay.wake).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("logs a refused plan-approved once the park commits", async () => {
     const taskId = await plannedTask("evolution");

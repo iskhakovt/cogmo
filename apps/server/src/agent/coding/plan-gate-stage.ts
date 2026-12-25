@@ -152,7 +152,7 @@ async function resolveGate(deps: TaskStoreDeps, task: CodingTaskRow): Promise<Ga
       );
       return mode === "on" ? "profile_autoapprove" : "human_tap";
     })
-    .with("evolution", "signal_pipeline", async () => "no_interactive_gate")
+    .with("evolution", "signal_pipeline", "skill_draft", async () => "no_interactive_gate")
     .exhaustive();
 }
 

@@ -602,6 +602,32 @@ describe("runPresubmit", () => {
     });
   });
 
+  it.each([null, "f".repeat(40)])(
+    "a stored moved base (live sha %s) proceeds with no dry run, and is no failure",
+    async (liveGitSha) => {
+      const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
+      const sha = await pushBranch();
+      const moved: PresubmitVerdict = {
+        kind: "base_moved",
+        sha,
+        liveGitSha,
+        runId: "verify-run-1",
+        fixPass: 0,
+        checkedAt: "2026-08-20T00:01:30.000Z",
+        releaseVersion: "2.17.0",
+      };
+      const h = harness(taskId, "verify-run-1");
+      await claimAs(taskId, moved.runId);
+      await tx((trx) => store.setTaskPresubmitVerdict(trx, taskId, moved));
+
+      expect(await h.judge({ branchSha: sha, fixPass: 0 })).toEqual(ok("proceed"));
+
+      expect(h.skillRunner.checkRegister).not.toHaveBeenCalled();
+      expect(await verdictOf(taskId)).toEqual(moved);
+      expect(() => presubmitFailure(moved)).toThrow("decided on base_moved");
+    },
+  );
+
   it("a stale base fails, its failure naming both shas", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
     const sha = await pushBranch();

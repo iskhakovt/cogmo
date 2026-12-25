@@ -102,7 +102,7 @@ export function createCodingService(
           { store: deps.codingStore, owedEvents: deps.owedEvents },
           {
             repo,
-            conversationId,
+            source: { kind: "user", conversationId },
             goal: input.goal,
             idempotencyKey: input.idempotencyKey,
           },
