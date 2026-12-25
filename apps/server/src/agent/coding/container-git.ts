@@ -45,6 +45,8 @@ export const NO_AMBIENT_ENV = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_ATTR_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "0",
+  GIT_CONFIG_PARAMETERS: "",
 } as const;
 export const NO_USER_ATTRIBUTES = ["-c", "core.attributesFile=/dev/null"] as const;
 

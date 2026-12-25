@@ -729,17 +729,30 @@ describe("allocateWorktree with a seed", () => {
 
   it("checks the directory out as committed, whatever filters the host has", async () => {
     const parent = await seededParent((path) => {
-      writeFileSync(join(path, SKILL, ".gitattributes"), "skill.py filter=host\n");
+      writeFileSync(
+        join(path, SKILL, ".gitattributes"),
+        "skill.py filter=host\nnew.py filter=env\n",
+      );
       writeFileSync(join(path, SKILL, "skill.py"), "attempt\n");
       writeFileSync(join(path, SKILL, "new.py"), "attempt\n");
     });
     const home = mkdtempSync(join(baseDir, "host-git-"));
     mkdirSync(join(home, "git"));
-    writeFileSync(join(home, "git", "attributes"), "new.py working-tree-encoding=UTF-16LE\n");
+    // `old.py` is the same on `main`, so the checkout before the overlay wrote
+    // it. The slow filter dates the index a second later: git rewrites a file
+    // as new as its index whether or not it differs.
+    writeFileSync(
+      join(home, "git", "attributes"),
+      `${SKILL}/*.py working-tree-encoding=UTF-16LE\nskills/other/* filter=slow\n`,
+    );
     const config = join(home, "gitconfig");
     await execFileP("git", ["config", "--file", config, "filter.host.smudge", "cat; echo smudged"]);
+    await execFileP("git", ["config", "--file", config, "filter.slow.smudge", "sleep 1.1; cat"]);
     vi.stubEnv("XDG_CONFIG_HOME", home);
     vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "filter.env.smudge");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", "cat; echo smudged");
     let worktreePath: string;
     try {
       worktreePath = await allocateSeeded(parent, SKILL);
@@ -747,8 +760,10 @@ describe("allocateWorktree with a seed", () => {
       vi.unstubAllEnvs();
     }
 
-    expect(readFileSync(join(worktreePath, SKILL, "skill.py"), "utf8")).toBe("attempt\n");
-    expect(readFileSync(join(worktreePath, SKILL, "new.py"), "utf8")).toBe("attempt\n");
+    const read = (file: string) => readFileSync(join(worktreePath, SKILL, file), "utf8");
+    expect(read("skill.py")).toBe("attempt\n");
+    expect(read("new.py")).toBe("attempt\n");
+    expect(read("old.py")).toBe("live\n");
     expect(await git(worktreePath, "status", "--porcelain")).toBe("");
   });
 

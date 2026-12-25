@@ -140,6 +140,7 @@ async function layOver(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const { commitSha, path } = from;
+  // With the host's config, as the clone was: its `safe.directory` may name the parent.
   await git(
     staging,
     [
@@ -164,6 +165,8 @@ async function layOver(
     );
   const entry = await run(["ls-tree", commitSha, "--", path]);
   if (!/^\d+ tree /.test(entry)) return;
+  // Removed first: `restore` leaves a file the base shares as the checkout wrote it.
+  await run(["rm", "-r", "--force", "--quiet", "--ignore-unmatch", "--", path]);
   await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
   if ((await run(["write-tree"])) === (await run(["rev-parse", "HEAD^{tree}"]))) return;
   await run([
