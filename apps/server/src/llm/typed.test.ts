@@ -3,7 +3,12 @@ import { z } from "zod";
 import { expectDefined } from "../test/assertions.js";
 import { captureLogLines } from "../test/log-lines.js";
 import { anthropicAttachmentLimits } from "./attachment-limits.js";
-import { MissingToolCallError, OutputCutOffError, ProviderProtocolError } from "./errors.js";
+import {
+  MissingToolCallError,
+  OutputCutOffError,
+  ProviderProtocolError,
+  SchemaEnforcementError,
+} from "./errors.js";
 import { RefusalError } from "./fallback.js";
 import type { LlmProvider } from "./provider.js";
 import { type ChatTypedRepair, chatTyped } from "./typed.js";
@@ -332,6 +337,59 @@ describe("chatTyped", () => {
 
     expect(result.data).toEqual({ name: "Alice", age: 30 });
     expect(result.retries).toBe(1);
+  });
+
+  describe("a reply the provider says breaks the schema", () => {
+    const broken = () => new SchemaEnforcementError({ inputTokens: 40, outputTokens: 6 });
+    const VALID = {
+      content: [{ type: "text" as const, text: '{"name":"Alice","age":30}' }],
+      stopReason: "end_turn" as const,
+      model: "test-model",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    };
+
+    function call(chat: LlmProvider["chat"], repair?: ChatTypedRepair) {
+      return chatTyped({
+        provider: { ...mockProvider([]), chat },
+        model: "test-model",
+        system: "sys",
+        messages: [{ role: "user", content: "Alice is 30" }],
+        schema: PersonSchema,
+        name: "extract_person",
+        ...(repair !== undefined && { repair }),
+      });
+    }
+
+    it("is discarded and the same request sent again, spending the retry", async () => {
+      const chat = vi.fn().mockRejectedValueOnce(broken()).mockResolvedValueOnce(VALID);
+
+      const result = await call(chat);
+
+      expect(result).toMatchObject({
+        data: { name: "Alice", age: 30 },
+        retries: 1,
+        usage: { inputTokens: 50, outputTokens: 11 },
+      });
+      expect(chat).toHaveBeenCalledTimes(2);
+      expect(chat.mock.calls[1]).toEqual(chat.mock.calls[0]);
+      expect(expectDefined(chat.mock.calls[1], "second call")[0].messages).toEqual([
+        { role: "user", content: "Alice is 30" },
+      ]);
+    });
+
+    it("throws once the retry is spent", async () => {
+      const chat = vi.fn().mockRejectedValue(broken());
+
+      await expect(call(chat)).rejects.toBeInstanceOf(SchemaEnforcementError);
+      expect(chat).toHaveBeenCalledTimes(2);
+    });
+
+    it("is not sent again when the caller allows no retry", async () => {
+      const chat = vi.fn().mockRejectedValue(broken());
+
+      await expect(call(chat, { maxRetries: 0 })).rejects.toBeInstanceOf(SchemaEnforcementError);
+      expect(chat).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("a reply that makes no tool call", () => {
