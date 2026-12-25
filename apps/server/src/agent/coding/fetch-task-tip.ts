@@ -18,10 +18,17 @@ const log = logger.child({ component: "coding.fetch-task-tip" });
 const FETCH_TIMEOUT_MS = 60_000;
 
 /**
- * For the fetch that carries the PAT: the host's credential helpers neither
- * answer for it nor store it, and no redirect or URL rewrite takes it to HTTP.
+ * Gives git the PAT for `origin` alone, so a redirect or a URL rewrite to
+ * another origin, HTTP included, goes without it. The host's own credential
+ * helpers and askpass neither answer nor store it.
  */
-const PAT_FLAGS = ["-c", "credential.helper=", "-c", "protocol.http.allow=never"];
+function patFor(origin: string, askpass: GitEnv): { flags: string[]; env: Record<string, string> } {
+  const helper = '!echo username=x-access-token; echo "password=$("$COGMO_PAT_HELPER")"; :';
+  return {
+    flags: ["-c", "credential.helper=", "-c", `credential.${origin}.helper=${helper}`],
+    env: { GIT_ASKPASS: "", COGMO_PAT_HELPER: askpass.GIT_ASKPASS },
+  };
+}
 
 /** `unreachable` includes a commit the remote no longer has. git's message is logged only. */
 export type FetchTipError =
@@ -54,10 +61,10 @@ export async function fetchTaskTip(
   signal.throwIfAborted();
   if (held.isOk() && held.value === sha) return ok(sha);
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
-  const fetchTip = (askpass?: GitEnv) =>
+  const fetchTip = (pat?: ReturnType<typeof patFor>) =>
     runGit(
       [
-        ...(askpass === undefined ? [] : PAT_FLAGS),
+        ...(pat?.flags ?? []),
         "-C",
         deps.skillsRepoPath,
         "fetch",
@@ -66,16 +73,18 @@ export async function fetchTaskTip(
         repo.remoteUrl,
         `+${sha}:${ref}`,
       ],
-      askpass,
-      { signal: bounded, detached: true, env: { GIT_TERMINAL_PROMPT: "0" } },
+      undefined,
+      { signal: bounded, detached: true, env: { GIT_TERMINAL_PROMPT: "0", ...pat?.env } },
     );
   // Only HTTPS takes the PAT: SSH has its own keys, and HTTP would send it in clear.
   let fetching: () => Promise<unknown> = fetchTip;
-  if (repo.remoteUrl.startsWith("https://")) {
+  const remote = URL.parse(repo.remoteUrl);
+  if (remote?.protocol === "https:") {
     const identity = await loadRepoIdentity(deps, repo);
     signal.throwIfAborted();
     if (identity.isErr()) return err({ kind: "credentials_unavailable" });
-    fetching = () => withGitAskpass(identity.value.pat, fetchTip);
+    fetching = () =>
+      withGitAskpass(identity.value.pat, (askpass) => fetchTip(patFor(remote.origin, askpass)));
   }
   const fetched = await ResultAsync.fromPromise(fetching(), (error: unknown) => error);
   signal.throwIfAborted();

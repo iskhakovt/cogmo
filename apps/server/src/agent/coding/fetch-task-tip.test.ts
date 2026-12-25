@@ -97,7 +97,10 @@ interface HttpRemote {
   authorized: string[];
 }
 
-/** An HTTP remote, over TLS with `tls`: it answers a status, redirects, or never answers. */
+/**
+ * An HTTP remote, over TLS with `tls`: it answers a status, redirects to a
+ * prefix, whose own requests get a 401, or never answers.
+ */
 async function httpRemote(
   answer: number | "never" | { redirect: string },
   opts: { tls?: true } = {},
@@ -110,8 +113,9 @@ async function httpRemote(
     req.socket.once("close", () => dropped.resolve());
     requested.resolve();
     if (answer === "never") return;
-    if (typeof answer === "number") {
-      res.writeHead(answer, { "www-authenticate": "Basic" }).end();
+    if (typeof answer === "number" || req.url?.startsWith(answer.redirect)) {
+      const status = typeof answer === "number" ? answer : 401;
+      res.writeHead(status, { "www-authenticate": "Basic" }).end();
     } else {
       res.writeHead(302, { location: `${answer.redirect}${req.url}` }).end();
     }
@@ -197,7 +201,9 @@ describe("fetchTaskTip", () => {
   });
 
   describe("the PAT", () => {
-    const basic = (user: string) => `Basic ${Buffer.from(`${user}:${user}`).toString("base64")}`;
+    const basic = (user: string, password: string) =>
+      `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+    const pat = basic("x-access-token", FIXTURE_IDENTITY.pat);
     const missing = "c".repeat(40);
 
     beforeEach(() => {
@@ -211,22 +217,48 @@ describe("fetchTaskTip", () => {
       const { url, authorized } = await httpRemote(401, { tls: true });
 
       expect(await fetchTip(missing, { remoteUrl: url })).toEqual(err({ kind: "auth_failed" }));
-      expect(new Set(authorized)).toEqual(new Set([basic(FIXTURE_IDENTITY.pat)]));
+      expect(new Set(authorized)).toEqual(new Set([pat]));
     });
 
     it("does not go to an HTTP remote", async () => {
       const { url, authorized } = await httpRemote(401);
 
       expect(await fetchTip(missing, { remoteUrl: url })).toEqual(err({ kind: "auth_failed" }));
-      expect(new Set(authorized)).toEqual(new Set([basic("host")]));
+      expect(new Set(authorized)).toEqual(new Set([basic("host", "host")]));
     });
 
-    it("does not follow an HTTPS remote's redirect to HTTP", async () => {
-      const plain = await httpRemote(401);
-      const { url } = await httpRemote({ redirect: new URL(plain.url).origin }, { tls: true });
+    it("follows a redirect within the remote's origin, as for a renamed repository", async () => {
+      const { url, authorized } = await httpRemote({ redirect: "/renamed" }, { tls: true });
 
-      expect(await fetchTip(missing, { remoteUrl: url })).toEqual(err({ kind: "unreachable" }));
-      expect(plain.authorized).toEqual([]);
+      expect(await fetchTip(missing, { remoteUrl: url })).toEqual(err({ kind: "auth_failed" }));
+      expect(new Set(authorized)).toEqual(new Set([pat]));
+    });
+
+    it.each([
+      ["HTTP", {}],
+      ["another HTTPS origin", { tls: true }],
+    ] as const)("does not go along with a redirect to %s", async (_, opts) => {
+      const other = await httpRemote(401, opts);
+      const { url } = await httpRemote({ redirect: new URL(other.url).origin }, { tls: true });
+
+      const fetched = await fetchTip(missing, { remoteUrl: url });
+
+      expect(fetched.isErr()).toBe(true);
+      await other.requested;
+      expect(other.authorized).toEqual([]);
+    });
+
+    it("does not go along with a URL rewrite to HTTP", async () => {
+      const other = await httpRemote(401);
+      vi.stubEnv("GIT_CONFIG_COUNT", "2");
+      vi.stubEnv("GIT_CONFIG_KEY_1", `url.${new URL(other.url).origin}/.insteadOf`);
+      vi.stubEnv("GIT_CONFIG_VALUE_1", "https://git.example/");
+
+      const fetched = await fetchTip(missing, { remoteUrl: "https://git.example/o/r.git" });
+
+      expect(fetched.isErr()).toBe(true);
+      await other.requested;
+      expect(other.authorized).toEqual([]);
     });
   });
 

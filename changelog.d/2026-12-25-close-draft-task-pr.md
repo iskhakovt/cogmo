@@ -6,4 +6,4 @@ Coding delegation can close a skill draft's pull request and keep the commit it 
 
 **`fetchTaskTip`** fetches a task's published commit into the local skills repo under `refs/cogmo-draft/<task-id>`, where `cogmo skills register --branch` can't name it.
 
-For every coding task, a GitHub token refused while the opened PR is being read fails the task `pr_auth_failed`, not `pr_open_failed`, and an open PR from the task's branch is found after its repository was renamed.
+For every coding task, a GitHub token refused while the opened PR is being read fails the task `pr_auth_failed`, not `pr_open_failed`; a GitHub rate limit answered with a 403 no longer counts as a refused token; and an open PR from the task's branch is found after its repository was renamed.

@@ -103,9 +103,15 @@ function prClient(...answers: [PrAnswer, ...PrAnswer[]]): {
   return { factory: () => ({ pulls: { get } }) as unknown as Octokit, get };
 }
 
-function requestError(status: number, message: string): RequestError {
+function requestError(
+  status: number,
+  message: string,
+  headers: Record<string, string> = {},
+): RequestError {
+  const url = "https://api.github.com/repos/o/r/pulls/9";
   return new RequestError(message, status, {
-    request: { method: "GET", url: "https://api.github.com/repos/o/r/pulls/9", headers: {} },
+    request: { method: "GET", url, headers: {} },
+    response: { status, url, headers, data: {} },
   });
 }
 
@@ -403,6 +409,28 @@ describe("recordPrOpened", () => {
     expect((await row(taskId)).failureReason).toBe("pr_auth_failed");
     expect(client.get).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["a spent quota", { "x-ratelimit-remaining": "0" }, "Forbidden"],
+    ["a retry-after", { "retry-after": "1" }, "Forbidden"],
+    ["its message", {}, "You have exceeded a secondary rate limit"],
+  ])(
+    "reads the PR again after a 403 that %s marks as a rate limit",
+    async (_, headers, message) => {
+      const taskId = await pushedTask();
+      const limited = requestError(403, message, headers);
+      const client = prClient(limited, { number: 9, sha: SHA });
+
+      const recorded = await recordPrOpened(
+        deps(client.factory),
+        { taskId, token: TOKEN, prNumber: 9, branchSha: SHA },
+        LIVE,
+      );
+
+      expect(recorded.isOk()).toBe(true);
+      expect((await row(taskId)).status).toBe("pr_open");
+    },
+  );
 
   it("reads the PR again after a 502 and records it", async () => {
     const taskId = await pushedTask();

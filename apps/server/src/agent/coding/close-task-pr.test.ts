@@ -59,9 +59,11 @@ function pull(overrides: PullOverrides = {}) {
   };
 }
 
-function requestError(status: number): RequestError {
+function requestError(status: number, headers: Record<string, string> = {}): RequestError {
+  const url = "https://api.github.com/repos/o/library/pulls/4";
   return new RequestError("refused", status, {
-    request: { method: "GET", url: "https://api.github.com/repos/o/library/pulls/4", headers: {} },
+    request: { method: "GET", url, headers: {} },
+    response: { status, url, headers, data: {} },
   });
 }
 
@@ -214,6 +216,13 @@ describe("closeTaskPr", () => {
       expect(await read.close()).toEqual(err({ kind }));
       expect(await closing.close()).toEqual(err({ kind }));
       expect(read.update).not.toHaveBeenCalled();
+    });
+
+    it("reports a close GitHub rate-limits as unreachable", async () => {
+      const h = harness(RECORDED);
+      h.update.mockRejectedValue(requestError(403, { "retry-after": "60" }));
+
+      expect(await h.close()).toEqual(err({ kind: "unreachable" }));
     });
 
     it.each([

@@ -308,15 +308,28 @@ export function readPull<T>(
   );
 }
 
-/** GitHub refused the identity: a 401 or a 403. */
+/** GitHub refused the identity: a 401, or a 403 that is no rate limit. */
 export function isGitHubAuthError(error: unknown): boolean {
-  return error instanceof RequestError && (error.status === 401 || error.status === 403);
+  if (!(error instanceof RequestError)) return false;
+  return error.status === 401 || (error.status === 403 && !isRateLimited(error));
 }
 
-/** A failure a repeat of the same read can clear: no status, a 5xx or a 429. */
+/** GitHub answers a primary or a secondary rate limit with a 429 or a 403. */
+function isRateLimited(error: RequestError): boolean {
+  if (error.status === 429) return true;
+  const headers = error.response?.headers;
+  return (
+    error.status === 403 &&
+    (headers?.["x-ratelimit-remaining"] === "0" ||
+      headers?.["retry-after"] !== undefined ||
+      /rate limit/i.test(error.message))
+  );
+}
+
+/** A failure a repeat of the same read can clear: no status, a 5xx or a rate limit. */
 function transientGitHubError(error: unknown): boolean {
   if (!(error instanceof RequestError)) return true;
-  return error.status >= 500 || error.status === 429;
+  return error.status >= 500 || isRateLimited(error);
 }
 
 /**
