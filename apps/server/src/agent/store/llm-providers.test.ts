@@ -209,6 +209,53 @@ describe("DrizzleLlmProviderStore", () => {
       );
     }
 
+    describe("effort", () => {
+      it("round-trips through add, both lists, set and clear, on the row it names", async () => {
+        const { id: providerId } = await seedProviderWithSecret("anthropic");
+        for (const [model, effort] of [
+          ["claude-sonnet-5-6", "high"],
+          ["claude-opus-5-6", undefined],
+        ] as const) {
+          expectOk(
+            await tx((trx) =>
+              store.addModelProvider(trx, {
+                model,
+                providerId,
+                position: 0,
+                userSelectable: true,
+                ...(effort !== undefined && { effort }),
+              }),
+            ),
+          );
+        }
+        const stored = async () => {
+          const all = await tx((trx) => store.listAllModelProviders(trx));
+          return Object.fromEntries(all.map((row) => [row.model, row.effort]));
+        };
+        expect(await stored()).toEqual({ "claude-sonnet-5-6": "high", "claude-opus-5-6": null });
+
+        const set = await tx((trx) =>
+          store.setModelProviderEffort(trx, "claude-opus-5-6", providerId, "xhigh"),
+        );
+        const cleared = await tx((trx) =>
+          store.setModelProviderEffort(trx, "claude-sonnet-5-6", providerId, null),
+        );
+
+        expect([set, cleared]).toEqual([true, true]);
+        expect(await stored()).toEqual({ "claude-sonnet-5-6": null, "claude-opus-5-6": "xhigh" });
+        const rows = await tx((trx) => store.listProvidersForModel(trx, "claude-opus-5-6"));
+        expect(rows.map((row) => row.effort)).toEqual(["xhigh"]);
+      });
+
+      it("returns false when no row matches", async () => {
+        const { id: providerId } = await seedProviderWithSecret("anthropic");
+
+        expect(
+          await tx((trx) => store.setModelProviderEffort(trx, "missing", providerId, "low")),
+        ).toBe(false);
+      });
+    });
+
     describe("extra body", () => {
       async function seedRow(extraBody?: ExtraBody | null) {
         const { id: providerId } = await seedProviderWithSecret("custom");

@@ -2,8 +2,8 @@
  * `cogmo model <command>` — manage `model_providers` routing rows post-setup.
  *
  * Mirrors the wizard's model picker step at the CLI: register a model
- * against an existing provider (with optional explicit limits and extra
- * request fields), change a row's extra request fields, list routing rows
+ * against an existing provider (with optional explicit limits, extra request
+ * fields and effort), change a row's extra request fields or effort, list routing rows
  * with their effective limits and source, or remove a row (or all rows for a
  * model). `refresh` asks `cogmo serve` to fetch the model catalog the
  * limits come from.
@@ -13,12 +13,14 @@ import { command, extendType, flag, option, positional, string, subcommands } fr
 import { addModelRouting } from "../agent/provider/add-model-routing.js";
 import { describeLlmCatalogError } from "../agent/store/errors.js";
 import type { AgentStore } from "../agent/store/index.js";
+import type { LlmProviderTypeValue } from "../agent/store/schema.js";
 import type { Transactor } from "../db/index.js";
+import { EFFORT_LEVELS, type Effort } from "../llm/effort.js";
 import { type ExtraBody, parseExtraBody } from "../llm/extra-body.js";
 import { liveCatalogStatus } from "../llm/litellm-data.js";
 import { resolveLimits } from "../llm/models.js";
 import { describeError } from "../util/describe-error.js";
-import { identifier, intAtLeast, optionalOption } from "./args.js";
+import { choice, identifier, intAtLeast, optionalOption } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
 export interface ModelCliDeps {
@@ -45,7 +47,24 @@ const EXTRA_BODY_HELP =
   "Extra chat-completions request fields, as a JSON object sent with every request for the " +
   "model — e.g. a reasoning model's thinking controls. OpenAI-compatible providers only.";
 
-const ADAPTER_SCOPE_ERROR = "--extra-body applies to OpenAI-compatible providers only";
+const EFFORT_HELP =
+  "How much work the model puts into each response, thinking included, sent with every request " +
+  "for the model. Anthropic providers only. Some models don't take every level, and refuse " +
+  "every request that asks for one.";
+
+/** Why a provider of `type` can't take the row settings given, or null when it can. */
+function scopeError(
+  type: LlmProviderTypeValue,
+  given: { extraBody: ExtraBody | undefined; effort: Effort | undefined },
+): string | null {
+  if (given.extraBody !== undefined && type !== "openai_compatible") {
+    return "--extra-body applies to OpenAI-compatible providers only";
+  }
+  if (given.effort !== undefined && type !== "anthropic") {
+    return "--effort applies to Anthropic providers only; an OpenAI-compatible endpoint that has its own effort field takes it through --extra-body";
+  }
+  return null;
+}
 
 export function modelCli(io: CliIo, loadDeps: LoadDeps<ModelCliDeps>) {
   return subcommands({
@@ -87,6 +106,11 @@ export function modelCli(io: CliIo, loadDeps: LoadDeps<ModelCliDeps>) {
             type: extraBody,
             description: `${EXTRA_BODY_HELP} Omitted, none.`,
           }),
+          effort: optionalOption({
+            long: "effort",
+            type: choice(EFFORT_LEVELS, "level"),
+            description: `${EFFORT_HELP} Omitted, the model's default.`,
+          }),
         },
         examples: [
           {
@@ -106,7 +130,8 @@ export function modelCli(io: CliIo, loadDeps: LoadDeps<ModelCliDeps>) {
       }),
       set: command({
         name: "set",
-        description: "Set or clear the extra request fields of one routing row, keeping the row.",
+        description:
+          "Set or clear the extra request fields or the effort of one routing row, keeping the row.",
         args: {
           model: positional({
             type: identifier("model-id"),
@@ -127,6 +152,15 @@ export function modelCli(io: CliIo, loadDeps: LoadDeps<ModelCliDeps>) {
             long: "clear-extra-body",
             description: "Remove the row's extra request fields.",
           }),
+          effort: optionalOption({
+            long: "effort",
+            type: choice(EFFORT_LEVELS, "level"),
+            description: EFFORT_HELP,
+          }),
+          clearEffort: flag({
+            long: "clear-effort",
+            description: "Go back to the model's default effort.",
+          }),
         },
         examples: [
           {
@@ -137,13 +171,17 @@ export function modelCli(io: CliIo, loadDeps: LoadDeps<ModelCliDeps>) {
             description: "Send only the adapter's own fields again",
             command: "cogmo model set some-reasoning-model --provider custom --clear-extra-body",
           },
+          {
+            description: "Raise a Claude model's effort",
+            command: "cogmo model set claude-sonnet-5-6 --provider anthropic --effort high",
+          },
         ],
         handler: async (args) => setModelCmd(args, loadDeps, io),
       }),
       list: command({
         name: "list",
         description:
-          "Show routing rows with their effective limits, each limit's source (db, litellm or default), and their extra request fields.",
+          "Show routing rows with their effective limits, each limit's source (db, litellm or default), their extra request fields and their effort.",
         args: {
           model: optionalOption({
             long: "model",
@@ -193,18 +231,20 @@ interface AddArgs {
   maxOutputTokens: number | undefined;
   position: number | undefined;
   extraBody: ExtraBody | undefined;
+  effort: Effort | undefined;
 }
 
 async function addModelCmd(args: AddArgs, deps: ModelCliDeps, io: CliIo): Promise<number> {
-  const { model, contextWindow, maxOutputTokens, position, extraBody } = args;
+  const { model, contextWindow, maxOutputTokens, position, extraBody, effort } = args;
   const rows = await deps.runInTx((tx) => deps.agentStore.listProviders(tx));
   const provider = rows.find((r) => r.name === args.provider);
   if (!provider) {
     io.err(`No provider named "${args.provider}". Run \`cogmo provider list\` to see options.`);
     return 1;
   }
-  if (extraBody !== undefined && provider.type !== "openai_compatible") {
-    io.err(ADAPTER_SCOPE_ERROR);
+  const outOfScope = scopeError(provider.type, { extraBody, effort });
+  if (outOfScope !== null) {
+    io.err(outOfScope);
     return EXIT_USAGE;
   }
 
@@ -215,6 +255,7 @@ async function addModelCmd(args: AddArgs, deps: ModelCliDeps, io: CliIo): Promis
     ...(maxOutputTokens !== undefined && { maxOutputTokens }),
     ...(position !== undefined && { position }),
     ...(extraBody !== undefined && { extraBody }),
+    ...(effort !== undefined && { effort }),
   });
   if (added.isErr()) {
     io.err(`Failed to add model routing: ${describeLlmCatalogError(added.error)}`);
@@ -234,6 +275,7 @@ async function addModelCmd(args: AddArgs, deps: ModelCliDeps, io: CliIo): Promis
     `  effective limits: context=${limits.contextWindow} (${limits.contextWindowSource}), max_output=${limits.maxOutputTokens} (${limits.maxOutputTokensSource})`,
   );
   if (extraBody !== undefined) io.out(`  extra body: ${JSON.stringify(extraBody)}`);
+  if (effort !== undefined) io.out(`  effort: ${effort}`);
   printRestartHint(io);
   return 0;
 }
@@ -253,6 +295,8 @@ interface SetArgs {
   provider: string;
   extraBody: ExtraBody | undefined;
   clearExtraBody: boolean;
+  effort: Effort | undefined;
+  clearEffort: boolean;
 }
 
 async function setModelCmd(
@@ -260,9 +304,10 @@ async function setModelCmd(
   loadDeps: LoadDeps<ModelCliDeps>,
   io: CliIo,
 ): Promise<number> {
-  const { model, provider, extraBody, clearExtraBody } = args;
-  if ((extraBody === undefined) === !clearExtraBody) {
-    io.err("Pass exactly one of --extra-body or --clear-extra-body.");
+  const { model, provider, extraBody, clearExtraBody, effort, clearEffort } = args;
+  const changes = [extraBody !== undefined, clearExtraBody, effort !== undefined, clearEffort];
+  if (changes.filter((given) => given).length !== 1) {
+    io.err("Pass exactly one of --extra-body, --clear-extra-body, --effort or --clear-effort.");
     return EXIT_USAGE;
   }
 
@@ -273,23 +318,28 @@ async function setModelCmd(
     io.err(`Model "${model}" is not routed via provider "${provider}".`);
     return 1;
   }
-  if (extraBody !== undefined && target.type !== "openai_compatible") {
-    io.err(ADAPTER_SCOPE_ERROR);
+  const outOfScope = scopeError(target.type, { extraBody, effort });
+  if (outOfScope !== null) {
+    io.err(outOfScope);
     return EXIT_USAGE;
   }
 
-  const value = extraBody ?? null;
+  const setsEffort = effort !== undefined || clearEffort;
   const updated = await deps.runInTx((tx) =>
-    deps.agentStore.setModelProviderExtraBody(tx, model, target.id, value),
+    setsEffort
+      ? deps.agentStore.setModelProviderEffort(tx, model, target.id, effort ?? null)
+      : deps.agentStore.setModelProviderExtraBody(tx, model, target.id, extraBody ?? null),
   );
   if (!updated) {
     io.err(`Model "${model}" is not routed via provider "${provider}".`);
     return 1;
   }
+  const setting = setsEffort ? "effort" : "extra body";
+  const value = setsEffort ? effort : extraBody && JSON.stringify(extraBody);
   io.out(
-    value === null
-      ? `Cleared the extra body of "${model}" → "${provider}".`
-      : `Set the extra body of "${model}" → "${provider}": ${JSON.stringify(value)}`,
+    value === undefined
+      ? `Cleared the ${setting} of "${model}" → "${provider}".`
+      : `Set the ${setting} of "${model}" → "${provider}": ${value}`,
   );
   printRestartHint(io);
   return 0;
@@ -315,7 +365,7 @@ async function listModels(args: ListArgs, deps: ModelCliDeps, io: CliIo): Promis
   }
 
   await deps.loadLiveCatalog();
-  io.out("model\tprovider\tposition\tcontext\tmax_output\tsource\textra_body");
+  io.out("model\tprovider\tposition\tcontext\tmax_output\tsource\textra_body\teffort");
   for (const row of filtered) {
     const limits = resolveLimits(row.model, {
       contextWindow: row.contextWindow,
@@ -337,6 +387,7 @@ async function listModels(args: ListArgs, deps: ModelCliDeps, io: CliIo): Promis
         source,
         // Compact JSON escapes any tab inside a string, so the column stays one cell.
         row.extraBody === null ? "-" : JSON.stringify(row.extraBody),
+        row.effort ?? "-",
       ].join("\t"),
     );
   }

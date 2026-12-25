@@ -51,7 +51,7 @@ export function recordChatUsage(
   provider: string,
   responseModel: string,
   usage: Usage,
-  stopReason: StopReason,
+  stopReason: StopReason | "schema_enforcement_failed",
 ): void {
   span.setAttributes({
     [ATTR_GEN_AI_RESPONSE_MODEL]: responseModel,
