@@ -429,6 +429,7 @@ export function buildCodingTaskPrOpenedEvent(data: { taskId: string; prNumber: n
  */
 const codingTaskFailureReasons = [
   "cli_exit_error",
+  "usage_limited",
   "no_plan_produced",
   "claude_auth_failed",
   "push_failed",
@@ -436,6 +437,7 @@ const codingTaskFailureReasons = [
   "auth_failed",
   "stage_failed",
   "install_failed",
+  "install_unavailable",
   "verify_failed",
   "verify_timed_out",
   "presubmit_refused",

@@ -153,6 +153,10 @@ export const codingTasks = pgTable(
     // the suite's output, a thrown error's message. Null when the reason
     // says everything (a Cancel), and whenever the reason is null.
     failureDetail: text("failure_detail"),
+    // When the usage limit behind `usage_limited` resets. Null when the CLI
+    // gave no credible time, and for every other reason
+    // (`chk_coding_tasks_usage_reset`).
+    usageResetsAt: timestamp("usage_resets_at", { withTimezone: true }),
     resourceUsage: jsonbZod("resource_usage", ResourceUsageSchema), // null = no stats poll yet
     // Caller-supplied deterministic-per-submission token, so an activity
     // that crashes after this row commits but before its result is recorded
@@ -188,6 +192,10 @@ export const codingTasks = pgTable(
     verifyFindings: jsonbZod("verify_findings", VerifyFindingsSchema),
     // What a skill draft's attempt continues and answers; null when nothing.
     seed: jsonbZod("seed", TaskSeedSchema),
+    // When the verify run repeats an install command that could not reach what
+    // it downloads, written by `stageTree` under the run's claim. It means a
+    // wait only at `verifying` and while the time is ahead, so nothing clears it.
+    installRetryAt: timestamp("install_retry_at", { withTimezone: true }),
     createdAt: ts(),
   },
   (t) => [
@@ -214,10 +222,15 @@ export const codingTasks = pgTable(
       "chk_coding_tasks_seed_from_draft",
       sql`${t.seed} IS NULL OR ${t.triggerSource} = 'skill_draft'`,
     ),
+    // `IS NOT DISTINCT FROM`, since a bare `=` is NULL on a null reason, which a CHECK accepts.
+    check(
+      "chk_coding_tasks_usage_reset",
+      sql`${t.usageResetsAt} IS NULL OR ${t.failureReason} IS NOT DISTINCT FROM 'usage_limited'`,
+    ),
     // Nothing is allocated, captured or claimed before the plan run's claim.
     check(
       "chk_coding_tasks_queued_bare",
-      sql`${t.status} <> 'queued' OR (${t.worktreeAssignment} IS NULL AND ${t.sessionId} IS NULL AND ${t.containerId} IS NULL AND ${t.plan} IS NULL AND ${t.planApprovedAt} IS NULL AND ${t.prMetadata} IS NULL AND ${t.resourceUsage} IS NULL AND ${t.claimedByRunId} IS NULL AND ${t.presubmitVerdict} IS NULL AND ${t.presubmitFixPasses} = 0 AND ${t.publishedCommit} IS NULL AND ${t.verifyFindings} IS NULL)`,
+      sql`${t.status} <> 'queued' OR (${t.worktreeAssignment} IS NULL AND ${t.sessionId} IS NULL AND ${t.containerId} IS NULL AND ${t.plan} IS NULL AND ${t.planApprovedAt} IS NULL AND ${t.prMetadata} IS NULL AND ${t.resourceUsage} IS NULL AND ${t.claimedByRunId} IS NULL AND ${t.presubmitVerdict} IS NULL AND ${t.presubmitFixPasses} = 0 AND ${t.publishedCommit} IS NULL AND ${t.verifyFindings} IS NULL AND ${t.installRetryAt} IS NULL)`,
     ),
     // `persist-plan` precedes `set-status-plan-ready`.
     check(

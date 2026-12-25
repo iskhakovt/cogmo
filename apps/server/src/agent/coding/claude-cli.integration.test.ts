@@ -223,9 +223,11 @@ function makeTask(taskId: string): CodingTaskRow {
     publishedCommit: null,
     verifyFindings: null,
     seed: null,
+    installRetryAt: null,
     status: "queued",
     failureReason: null,
     failureDetail: null,
+    usageResetsAt: null,
     resourceUsage: null,
     idempotencyKey: null,
     claimedByRunId: null,
@@ -233,6 +235,31 @@ function makeTask(taskId: string): CodingTaskRow {
     presubmitFixPasses: 0,
     verifyOutput: null,
     createdAt: new Date(),
+  };
+}
+
+const REFUSING_API_PORT = 8099;
+
+/** An API on the container's own loopback that refuses every message with a 429 and the headers in `argv[1]`. */
+const REFUSING_API = `
+const headers = JSON.parse(process.argv[1]);
+const body = JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Refused." } });
+require("node:http")
+  .createServer((req, res) => {
+    req.resume();
+    const message = req.method === "POST" && req.url.startsWith("/v1/messages");
+    res.writeHead(message ? 429 : 404, { "content-type": "application/json", ...(message && headers) });
+    res.end(body);
+  })
+  .listen(${REFUSING_API_PORT}, "127.0.0.1");
+`;
+
+/** The headers a spent subscription window's 429 carries. */
+function usageLimitHeaders(resetSeconds: number): Record<string, string> {
+  return {
+    "anthropic-ratelimit-unified-status": "rejected",
+    "anthropic-ratelimit-unified-reset": String(resetSeconds),
+    "anthropic-ratelimit-unified-representative-claim": "five_hour",
   };
 }
 
@@ -533,4 +560,74 @@ describe("ClaudeCodeBackend against cogmo-devbase:test", () => {
     },
     6 * 60_000,
   );
+
+  // The parser reads a usage limit from fields the CLI derives from the API's
+  // headers. No recording holds a refusal, so the CLI gets one from a server
+  // of its own, and the session needs no account and no network.
+  const resetSeconds = Math.floor(Date.now() / 1000) + 3600;
+  it.for([
+    {
+      name: "a 429 with a spent window's headers is a usage limit with its reset",
+      taskId: "019e5000-0000-7000-8000-000000000005",
+      headers: usageLimitHeaders(resetSeconds),
+      usageLimit: { resetsAt: new Date(resetSeconds * 1000) },
+    },
+    {
+      name: "a 429 without them is no usage limit",
+      taskId: "019e5000-0000-7000-8000-000000000006",
+      headers: {},
+      usageLimit: undefined,
+    },
+  ])("$name", { timeout: 2 * 60_000 }, async ({ taskId, headers, usageLimit }, ctx) => {
+    if (skipReason) {
+      ctx.skip(skipReason);
+      return;
+    }
+    const { sandbox } = await bootSandbox();
+    const homeVolume = uniqueName("cogmo-task-home");
+    homeVolumes.push(homeVolume);
+    const session = await sandbox.create({
+      taskId,
+      worktree: { hostPath: plantWorkspace() },
+      homeVolume: { volumeName: homeVolume },
+      image: DEVBASE_IMAGE,
+      resourceLimits: RESOURCE_LIMITS,
+      expiresAt: new Date(Date.now() + 5 * 60_000),
+      network: "none",
+      dockerSocket: false,
+      env: {
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${REFUSING_API_PORT}`,
+        // The CLI reads the headers only for a subscription's token.
+        CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-fake",
+        // A refusal that names no limit is retried for minutes otherwise.
+        CLAUDE_CODE_MAX_RETRIES: "0",
+      },
+    });
+    try {
+      const served = await session.exec([
+        "bash",
+        "-c",
+        `node -e "$0" "$1" > /dev/null 2>&1 &
+curl -s -o /dev/null --retry 50 --retry-delay 0 --retry-connrefused http://127.0.0.1:${REFUSING_API_PORT}/`,
+        REFUSING_API,
+        JSON.stringify(headers),
+      ]);
+      expect(served.exitCode, served.stderr).toBe(0);
+
+      const events = await collect(
+        new ClaudeCodeBackend({ model: "opus" }).plan({
+          task: makeTask(taskId),
+          repo,
+          container: session,
+        }),
+      );
+
+      const complete = events.at(-1);
+      assertKind(complete, "complete");
+      expect(complete).toMatchObject({ exitCode: 1, isError: true });
+      expect(complete.usageLimit).toEqual(usageLimit);
+    } finally {
+      await sandbox.deleteByTaskId(taskId);
+    }
+  });
 });

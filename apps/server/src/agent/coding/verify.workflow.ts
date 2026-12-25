@@ -2,7 +2,8 @@
  * `coding-task-verify`'s run (design/coding-delegation.md → The workflows):
  * claim the task, then the suite's timeout, credentials → image, the three
  * sessions that stage the tree, run the suite and publish the commit, each
- * created once the one before is gone, the last one's release, and the
+ * created once the one before is gone, the first repeated after a wait while
+ * its install cannot reach what it downloads, the last one's release, and the
  * pre-submit, which hands back to a fix pass, fails the task, or proceeds to
  * `pushed`, the PR and its record at `pr_open`. Every `RunExit`, and every
  * failure the catch maps, takes the exit: release the sandbox, tear the
@@ -19,6 +20,7 @@ import {
   patched,
   proxyActivities,
   setHandler,
+  sleep,
   workflowInfo,
 } from "@temporalio/workflow";
 import { match, P } from "ts-pattern";
@@ -183,6 +185,14 @@ interface Progress {
   released(): void;
 }
 
+/**
+ * How long the run waits before each repeat of an install command whose
+ * downloads are out of reach. The next try is the probe; past the last the
+ * task fails. A replay reads the list, and a run may already have taken its
+ * last wait, so dropping one goes behind `patched()`.
+ */
+const INSTALL_WAITS_SECONDS: ReadonlyArray<number> = [2 * 60, 15 * 60, 60 * 60, 2 * 60 * 60];
+
 /** The phases from which the task's branch may have an open PR. */
 const PAST_THE_PUSH = ["marking_pushed", "opening_pr", "recording_pr"] as const;
 
@@ -277,7 +287,7 @@ async function verify(owner: VerifyOwner, progress: Progress): Promise<Forward> 
   // Called at the first create: a run open across the deploy that has not
   // reached it takes the three sessions.
   const published = patched("coding-verify-three-sessions")
-    ? await verifyInSessions(owner, timeoutSeconds, progress)
+    ? await verifyInSessions(owner, timeoutSeconds, progress, INSTALL_WAITS_SECONDS)
     : await verifyInOneContainer(ids, timeoutSeconds, progress);
   if (!published.ok) return exited(published.error);
   progress.enter("releasing");
@@ -336,22 +346,50 @@ type Published = ActivityOutcome<
   RunExit
 >;
 
-/** Stage, suite and publish: each create first removes the container before it. */
+/**
+ * Stage, suite and publish: each create first removes the container before it.
+ * `waits` are those left for an install command whose downloads are out of
+ * reach: after each, the stage is repeated over the same worktree. No
+ * container is held through one, and a Cancel meanwhile is found by the next
+ * create's fence.
+ */
 async function verifyInSessions(
   owner: VerifyOwner,
   timeoutSeconds: number,
   progress: Progress,
+  waits: ReadonlyArray<number>,
 ): Promise<Published> {
   const ids = ownerIds(owner);
+  const [retryInSeconds, ...later] = waits;
   progress.enter("creating_sandbox");
   const stage = await createTaskSandbox({ ...ids, phase: "stage" });
   if (!stage.ok) return stage;
   progress.running("staging", stage.value);
-  const staged = await stageTree({ ...ids, state: stage.value, fixPass: owner.fixPass });
+  const staged = await stageTree({
+    ...ids,
+    state: stage.value,
+    fixPass: owner.fixPass,
+    ...(retryInSeconds !== undefined && { retryInSeconds }),
+  });
   if (!staged.ok) return staged;
   return match(staged.value)
     .returnType<Promise<Published>>()
     .with("hand_back", async () => ({ ok: true, value: { kind: "hand_back" } }))
+    .with("unavailable", async () => {
+      if (retryInSeconds === undefined) {
+        throw new Error("stageTree asked for a wait it was not given");
+      }
+      progress.enter("releasing");
+      const released = await releaseVerifySandbox(ids);
+      if (!released.ok) return released;
+      progress.released();
+      progress.enter("awaiting_install");
+      await sleep(retryInSeconds * 1000);
+      // A deploy during the wait can name another devbase image.
+      progress.enter("pulling_image");
+      await ensureTaskImage({ taskId: owner.taskId });
+      return verifyInSessions(owner, timeoutSeconds, progress, later);
+    })
     .with({ sha: P.string }, ({ sha }) => verifyStaged(owner, sha, timeoutSeconds, progress))
     .exhaustive();
 }

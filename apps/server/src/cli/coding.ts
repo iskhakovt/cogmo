@@ -11,6 +11,7 @@ import {
   type CancelCodingTaskError,
   cancelCodingTask,
 } from "../agent/coding/cancel-coding-task.js";
+import type { CodingTaskListing } from "../agent/coding/store/index.js";
 import { uuid } from "./args.js";
 import type { CliIo, LoadDeps } from "./run.js";
 
@@ -74,15 +75,29 @@ async function list(deps: CodingCliDeps, io: CliIo): Promise<number> {
     io.out("No coding tasks.");
     return 0;
   }
+  const now = new Date();
   io.out("id\tstatus\trepo\tcreated\tgoal");
   for (const row of rows) {
     io.out(
-      [row.id, row.status, row.repoName, row.createdAt.toISOString(), goalExcerpt(row.goal)].join(
-        "\t",
-      ),
+      [
+        row.id,
+        statusCell(row, now),
+        row.repoName,
+        row.createdAt.toISOString(),
+        goalExcerpt(row.goal),
+      ].join("\t"),
     );
   }
   return 0;
+}
+
+/** The status, and when a run waiting for its install's downloads tries again. */
+function statusCell(
+  { status, installRetryAt }: Pick<CodingTaskListing, "status" | "installRetryAt">,
+  now: Date,
+): string {
+  const waiting = status === "verifying" && installRetryAt !== null && installRetryAt > now;
+  return waiting ? `${status} (install retried at ${installRetryAt.toISOString()})` : status;
 }
 
 /**

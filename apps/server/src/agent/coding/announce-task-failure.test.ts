@@ -35,7 +35,12 @@ function harness(opts: { repoName?: string; task?: Partial<CodingTaskRow> | null
 const failed = (reason: CodingTaskFailureReason) => ({ taskId: FIXTURE_TASK_ID, reason });
 
 describe("announceTaskFailure", () => {
-  it.each(["presubmit_refused", "presubmit_stale_base", "install_failed"] as const)(
+  it.each([
+    "presubmit_refused",
+    "presubmit_stale_base",
+    "install_failed",
+    "install_unavailable",
+  ] as const)(
     "emits a skills-repo task's %s as a failure notice under its task's id",
     async (reason) => {
       const h = harness({ task: { failureDetail: "the detail" } });
@@ -57,20 +62,23 @@ describe("announceTaskFailure", () => {
     },
   );
 
-  it.each(["verify_failed", "pr_open_failed", "run_terminated", "unexpected_error"] as const)(
-    "announces no %s, which a run renders or no notice covers",
-    async (reason) => {
-      const h = harness();
+  it.each([
+    "usage_limited",
+    "verify_failed",
+    "pr_open_failed",
+    "run_terminated",
+    "unexpected_error",
+  ] as const)("announces no %s, which a run renders or no notice covers", async (reason) => {
+    const h = harness();
 
-      expect(await announceTaskFailure(h.deps, failed(reason))).toEqual({
-        kind: "skipped",
-        reason: "reason_not_announced",
-      });
-      expect(h.publisher.send).not.toHaveBeenCalled();
-    },
-  );
+    expect(await announceTaskFailure(h.deps, failed(reason))).toEqual({
+      kind: "skipped",
+      reason: "reason_not_announced",
+    });
+    expect(h.publisher.send).not.toHaveBeenCalled();
+  });
 
-  it.each(["cli_exit_error", "verify_failed", "unexpected_error"] as const)(
+  it.each(["cli_exit_error", "usage_limited", "verify_failed", "unexpected_error"] as const)(
     "announces a %s after a fix pass, which no run renders either",
     async (reason) => {
       const h = harness({ task: { presubmitFixPasses: 1, failureDetail: "the detail" } });

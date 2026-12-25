@@ -76,14 +76,16 @@ export type CodingTaskStatus =
  */
 export type CodingTaskForwardStatus = Exclude<CodingTaskStatus, "failed" | "cancelled">;
 
-/** The two failure columns as one write; a failure with no text has a null detail. */
+/** The failure columns as one write; a failure with no text has a null detail. */
 function failureColumns(failure: TaskFailure): {
   failureReason: CodingTaskFailureReason;
   failureDetail: string | null;
+  usageResetsAt: Date | null;
 } {
   return {
     failureReason: failure.reason,
     failureDetail: failure.detail === "" ? null : failure.detail,
+    usageResetsAt: failure.usageResetsAt ?? null,
   };
 }
 
@@ -196,6 +198,8 @@ export interface CodingTaskRow {
   failureReason: CodingTaskFailureReason | null;
   /** The masked text behind `failureReason`; null without a reason, and for a Cancel. */
   failureDetail: string | null;
+  /** When the usage limit behind `usage_limited` resets; null when no credible reset is known, and for any other reason. */
+  usageResetsAt: Date | null;
   resourceUsage: ResourceUsage | null;
   /**
    * Caller-supplied deterministic-per-submission token, or null when the
@@ -211,6 +215,8 @@ export interface CodingTaskRow {
   verifyFindings: VerifyFindings | null;
   /** What a skill draft's attempt continues and answers; null when nothing. */
   seed: TaskSeed | null;
+  /** When the verify run repeats its install command; a wait only at `verifying` and while ahead. */
+  installRetryAt: Date | null;
   /** Fix passes granted after failed suites and pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
   presubmitFixPasses: number;
   /** The suite's masked output, for the PR body; set at `verifying`, cleared by a hand-back to a fix pass. */
@@ -224,6 +230,7 @@ export interface CodingTaskListing {
   status: CodingTaskStatus;
   repoName: string;
   goal: string;
+  installRetryAt: Date | null;
   createdAt: Date;
 }
 
@@ -297,6 +304,7 @@ export interface OwnedTaskFields {
   verifyOutput?: string;
   publishedCommit?: PublishedCommit;
   verifyFindings?: VerifyFindings;
+  installRetryAt?: Date;
 }
 
 /** Where a task at `status` went from a run that no longer owns it. */
@@ -874,6 +882,7 @@ export class DrizzleCodingStore implements CodingStore {
         status: codingTasks.status,
         repoName: codingRepos.name,
         goal: codingTasks.goal,
+        installRetryAt: codingTasks.installRetryAt,
         createdAt: codingTasks.createdAt,
       })
       .from(codingTasks)

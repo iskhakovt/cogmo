@@ -41,6 +41,7 @@ const EXPECTED = [
   "coding-task-verify",
   "coding-task-verify-hand-back",
   "coding-task-verify-install-hand-back",
+  "coding-task-verify-install-waits",
   "coding-task-verify-lost-push-mark",
   "coding-task-verify-pr-failed",
   "coding-task-verify-presubmit-failed",

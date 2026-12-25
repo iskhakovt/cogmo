@@ -12,24 +12,51 @@ import type { CodingTaskFailureReason, TaskFailure } from "./types.js";
 
 /** `failure`, its detail masked. */
 export function maskTaskFailure(failure: TaskFailure): TaskFailure {
-  return { reason: failure.reason, detail: redactSecretsInText(failure.detail) };
+  return { ...failure, detail: redactSecretsInText(failure.detail) };
 }
 
 /** Longest CLI error text a failure's detail carries. */
 const ERROR_TEXT_MAX_CHARS = 500;
 
-/** The failure of a session that ended in an error: its exit code, then the CLI's own words. */
-export function cliExitFailure(
-  event: Pick<Extract<CodingEvent, { kind: "complete" }>, "exitCode" | "errorText">,
+/** How far ahead a usage limit's reset can lie: a day past the longest window, a week. */
+const USAGE_RESET_MAX_MS = 8 * 24 * 60 * 60 * 1000;
+
+/**
+ * The failure of a session that ended in an error: its exit code, then the
+ * CLI's own words; or, when the subscription's usage limit ended it, the reset
+ * if it is credible at `now`, then those words.
+ */
+export function sessionFailure(
+  event: Pick<Extract<CodingEvent, { kind: "complete" }>, "exitCode" | "errorText" | "usageLimit">,
+  now: Date,
 ): TaskFailure {
-  const exit = `claude exit code ${event.exitCode}`;
   // Masked before the cut, which could otherwise split a secret past recognition.
   const text = redactSecretsInText(event.errorText?.trim() ?? "").slice(0, ERROR_TEXT_MAX_CHARS);
+  if (event.usageLimit !== undefined) {
+    const { resetsAt } = event.usageLimit;
+    if (resetsAt === null || !isCredibleReset(resetsAt, now)) {
+      return { reason: "usage_limited", detail: text };
+    }
+    const resets = `resets at ${resetsAt.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    return {
+      reason: "usage_limited",
+      detail: text ? `${resets}. ${text}` : resets,
+      usageResetsAt: resetsAt,
+    };
+  }
+  const exit = `claude exit code ${event.exitCode}`;
   return { reason: "cli_exit_error", detail: text ? `${exit}: ${text}` : exit };
+}
+
+/** Ahead of `now`, and by no more than a window can last. An invalid date is neither. */
+function isCredibleReset(resetsAt: Date, now: Date): boolean {
+  const ahead = resetsAt.getTime() - now.getTime();
+  return ahead > 0 && ahead <= USAGE_RESET_MAX_MS;
 }
 
 const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
   cli_exit_error: "The CLI session failed",
+  usage_limited: "The subscription's usage limit was reached",
   no_plan_produced: "The plan session produced no plan",
   claude_auth_failed: "Claude Code authentication failed",
   push_failed: "The push failed",
@@ -37,6 +64,7 @@ const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
   auth_failed: "The push was rejected: GitHub authentication failed",
   stage_failed: "Preparing the tree for verify failed",
   install_failed: "The install command failed",
+  install_unavailable: "The install command could not reach what it downloads",
   verify_failed: "Verify failed",
   verify_timed_out: "Verify timed out",
   presubmit_refused: "The pre-submit refused the skill",
