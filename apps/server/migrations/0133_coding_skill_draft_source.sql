@@ -1,0 +1,2 @@
+ALTER TYPE "public"."coding_trigger_source" ADD VALUE 'skill_draft';--> statement-breakpoint
+ALTER TABLE "coding_tasks" ADD CONSTRAINT "chk_coding_tasks_draft_shape" CHECK ("coding_tasks"."trigger_source" IN ('user', 'evolution', 'signal_pipeline') OR ("coding_tasks"."trigger_ref" IS NOT NULL AND "coding_tasks"."idempotency_key" IS NOT NULL AND "coding_tasks"."conversation_id" IS NULL AND ("coding_tasks"."worktree_assignment" IS NULL OR "coding_tasks"."worktree_assignment"->>'branch' IS NOT DISTINCT FROM 'draft/' || "coding_tasks"."id"::text)));

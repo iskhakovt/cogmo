@@ -33,6 +33,7 @@ export const codingTriggerSource = pgEnum("coding_trigger_source", [
   "user",
   "evolution",
   "signal_pipeline",
+  "skill_draft",
 ]);
 
 export const codingTaskStatus = pgEnum("coding_task_status", [
@@ -112,7 +113,7 @@ export const codingTasks = pgTable(
       .notNull()
       .references(() => codingRepos.id),
     // Conversation that triggered this task — null for non-conversation triggers
-    // (evolution, signal_pipeline). Drives `/repo list` scoping and Telegram
+    // (evolution, signal_pipeline, skill_draft). Drives `/repo list` scoping and Telegram
     // delivery. Nullable FK: `conversations` lives in the same agent-store
     // module, and a non-null value always points at a real conversation in
     // production, so the constraint holds without coupling lifecycles. ON DELETE
@@ -122,7 +123,7 @@ export const codingTasks = pgTable(
     conversationId: uuid("conversation_id").references(() => conversations.id),
     goal: text("goal").notNull(),
     triggerSource: codingTriggerSource("trigger_source").notNull(),
-    triggerRef: text("trigger_ref"), // pointer into the originating subsystem (evolution proposal id, etc.)
+    triggerRef: text("trigger_ref"), // pointer into the originating subsystem (evolution proposal id, skill draft id)
     backend: codingBackend("backend").notNull(),
     // Worktree assignment — branch + host path derived from the task id by the
     // `allocateTaskWorktree` activity. Stored as one JSONB blob with a Zod-validated
@@ -201,6 +202,14 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_detail_with_reason",
       sql`${t.failureDetail} IS NULL OR ${t.failureReason} IS NOT NULL`,
+    ),
+    // A skill draft's task names its draft and its key, posts to no
+    // conversation, and takes no branch but `draft/<id>`, so a release that
+    // would name it otherwise fails the write. It lists the other sources
+    // rather than naming `skill_draft`, whose ADD VALUE shares its migration.
+    check(
+      "chk_coding_tasks_draft_shape",
+      sql`${t.triggerSource} IN ('user', 'evolution', 'signal_pipeline') OR (${t.triggerRef} IS NOT NULL AND ${t.idempotencyKey} IS NOT NULL AND ${t.conversationId} IS NULL AND (${t.worktreeAssignment} IS NULL OR ${t.worktreeAssignment}->>'branch' IS NOT DISTINCT FROM 'draft/' || ${t.id}::text))`,
     ),
     // `IS NOT DISTINCT FROM`, since a bare `=` is NULL on a null reason, which a CHECK accepts.
     check(

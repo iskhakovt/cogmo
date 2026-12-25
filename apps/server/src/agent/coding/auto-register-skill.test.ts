@@ -83,7 +83,7 @@ function fakeSecretsStore(secret: string | undefined): SecretsStore {
 
 async function seedRepoAndTask(
   repoName: string,
-  opts: { withWorktreeAssignment?: boolean; conversationId?: string } = {},
+  opts: { withWorktreeAssignment?: boolean; conversationId?: string; draftId?: string } = {},
 ): Promise<{ taskId: string; branch: string }> {
   const repo = await tx((trx) =>
     store
@@ -103,16 +103,19 @@ async function seedRepoAndTask(
       })
       .then(expectOk),
   );
-  const task = await tx((trx) =>
-    store.insertTask(trx, {
+  const { draftId } = opts;
+  const { row: task } = await tx((trx) =>
+    store.insertOrRecoverTask(trx, {
       repoId: repo.id,
       goal: "test",
-      triggerSource: "user",
+      triggerSource: draftId === undefined ? "user" : "skill_draft",
+      ...(draftId !== undefined && { triggerRef: draftId }),
+      idempotencyKey: `task-of-${draftId ?? "user"}`,
       backend: "claude",
       ...(opts.conversationId !== undefined && { conversationId: opts.conversationId }),
     }),
   );
-  const branch = `cogmo/${task.id.replace(/-/g, "").slice(0, 12)}`;
+  const branch = `${draftId === undefined ? "cogmo" : "draft"}/${task.id}`;
   if (opts.withWorktreeAssignment !== false) {
     await parkCodingTaskAt(tx, store, task.id, "planning");
     await tx((trx) =>
@@ -211,6 +214,28 @@ describe("autoRegisterSkill", () => {
       { taskId },
     );
     expect(result).toEqual({ kind: "skipped", reason: "identity_unavailable" });
+    expect(skillRunner.register).not.toHaveBeenCalled();
+  });
+
+  it("skips a skill draft's task, which the draft registers", async () => {
+    const { taskId } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME, { draftId: "draft-1" });
+    const skillRunner = mock<SkillRunner>();
+
+    const result = await autoRegisterSkill(
+      {
+        runInTx: tx,
+        store,
+        agentStore,
+        secretsStore: fakeSecretsStore(validIdentity),
+        skillRunner,
+        publisher: mock<EventPublisher>(),
+        postRejection: vi.fn<PostRejection>(),
+        skillsRepoPath: bareRepoPath,
+      },
+      { taskId },
+    );
+
+    expect(result).toEqual({ kind: "skipped", reason: "draft_task" });
     expect(skillRunner.register).not.toHaveBeenCalled();
   });
 
@@ -486,34 +511,37 @@ describe("autoRegisterSkill", () => {
     expect(skillRunner.register).not.toHaveBeenCalled();
   });
 
-  it("skips on unsafe branch names that would clobber main on fetch", async () => {
-    const { taskId } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME);
-    // Replace the assigned branch with an unsafe value the orchestrator
-    // would never produce — defends the boundary against a future bug.
-    await tx((trx) =>
-      store.setTaskWorktreeAssignment(trx, taskId, {
-        type: "host-path",
-        branch: "main",
-        worktreePath: `/worktrees/skills/${taskId}`,
-      }),
-    );
-    const skillRunner = mock<SkillRunner>();
-    const result = await autoRegisterSkill(
-      {
-        runInTx: tx,
-        store,
-        agentStore,
-        secretsStore: fakeSecretsStore(validIdentity),
-        skillRunner,
-        publisher: mock<EventPublisher>(),
-        postRejection: vi.fn<PostRejection>(),
-        skillsRepoPath: bareRepoPath,
-      },
-      { taskId },
-    );
-    expect(result).toEqual({ kind: "skipped", reason: "unsafe_branch" });
-    expect(skillRunner.register).not.toHaveBeenCalled();
-  });
+  it.each(["main", "draft/019e0df3-be2c-78b2-a392-c19ef36d1ff4"])(
+    "skips %s, a branch outside cogmo/, before it fetches",
+    async (branch) => {
+      const { taskId } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME);
+      // Names a user's task never gets: `main` would clobber the bare repo's,
+      // and a draft's stays off whatever source its row reads.
+      await tx((trx) =>
+        store.setTaskWorktreeAssignment(trx, taskId, {
+          type: "host-path",
+          branch,
+          worktreePath: `/worktrees/skills/${taskId}`,
+        }),
+      );
+      const skillRunner = mock<SkillRunner>();
+      const result = await autoRegisterSkill(
+        {
+          runInTx: tx,
+          store,
+          agentStore,
+          secretsStore: fakeSecretsStore(validIdentity),
+          skillRunner,
+          publisher: mock<EventPublisher>(),
+          postRejection: vi.fn<PostRejection>(),
+          skillsRepoPath: bareRepoPath,
+        },
+        { taskId },
+      );
+      expect(result).toEqual({ kind: "skipped", reason: "unsafe_branch" });
+      expect(skillRunner.register).not.toHaveBeenCalled();
+    },
+  );
 
   it("runs register under a 300 s deadline", async () => {
     const { taskId, branch } = await seedRepoAndTask(SKILLS_CODING_REPO_NAME);

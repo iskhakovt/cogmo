@@ -1673,6 +1673,59 @@ describe("DrizzleCodingStore", () => {
       ).toBe("chk_coding_tasks_queued_bare");
     });
 
+    describe("a skill draft's task", () => {
+      async function seedDraftTask(): Promise<string> {
+        const repoId = await seedRepo("skills");
+        const { row } = await tx((trx) =>
+          store.insertOrRecoverTask(trx, {
+            repoId,
+            goal: "g",
+            triggerSource: "skill_draft",
+            triggerRef: "draft-1",
+            backend: "claude",
+            idempotencyKey: "skill-draft:draft-1:1:1",
+          }),
+        );
+        return row.id;
+      }
+
+      it("names its draft and its key, and no conversation", async () => {
+        const id = await seedDraftTask();
+        const conversationId = await seedConversation();
+        for (const wrong of [
+          sql`trigger_ref = NULL`,
+          sql`idempotency_key = NULL`,
+          sql`conversation_id = ${conversationId}`,
+        ]) {
+          expect(
+            await violatedCheck(db.execute(sql`UPDATE coding_tasks SET ${wrong} WHERE id = ${id}`)),
+          ).toBe("chk_coding_tasks_draft_shape");
+        }
+      });
+
+      it("takes only its own draft/ branch", async () => {
+        const id = await seedDraftTask();
+        await parkCodingTaskAt(tx, store, id, "planning");
+        const name = (branch: string) =>
+          tx((trx) =>
+            store.setTaskWorktreeAssignment(trx, id, {
+              type: "host-path",
+              branch,
+              worktreePath: "/worktrees/skills/t",
+            }),
+          );
+        // The name a release without drafts derives, and another task's.
+        for (const branch of [
+          `cogmo/${id.replaceAll("-", "").slice(0, 12)}`,
+          `cogmo/${id}`,
+          "draft/019e0df3-be2c-78b2-a392-c19ef36d1ff4",
+        ]) {
+          expect(await violatedCheck(name(branch))).toBe("chk_coding_tasks_draft_shape");
+        }
+        await name(`draft/${id}`);
+      });
+    });
+
     it("refuses awaiting_approval without a plan", async () => {
       const id = await seedTask();
       await parkCodingTaskAt(tx, store, id, "planning");

@@ -1,5 +1,5 @@
 {
-  "id": "7f79d298-8a9f-4a68-9ad7-ec03afc2e624",
+  "id": "610ff9e7-2685-4654-84c1-b8493a42bd84",
   "prevId": "defc5112-f27b-4699-8438-cc778d47fcd2",
   "version": "7",
   "dialect": "postgresql",
@@ -229,12 +229,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "usage_resets_at": {
-          "name": "usage_resets_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "resource_usage": {
           "name": "resource_usage",
           "type": "jsonb",
@@ -339,6 +333,10 @@
         "chk_coding_tasks_detail_with_reason": {
           "name": "chk_coding_tasks_detail_with_reason",
           "value": "\"coding_tasks\".\"failure_detail\" IS NULL OR \"coding_tasks\".\"failure_reason\" IS NOT NULL"
+        },
+        "chk_coding_tasks_draft_shape": {
+          "name": "chk_coding_tasks_draft_shape",
+          "value": "\"coding_tasks\".\"trigger_source\" IN ('user', 'evolution', 'signal_pipeline') OR (\"coding_tasks\".\"trigger_ref\" IS NOT NULL AND \"coding_tasks\".\"idempotency_key\" IS NOT NULL AND \"coding_tasks\".\"conversation_id\" IS NULL AND (\"coding_tasks\".\"worktree_assignment\" IS NULL OR \"coding_tasks\".\"worktree_assignment\"->>'branch' IS NOT DISTINCT FROM 'draft/' || \"coding_tasks\".\"id\"::text))"
         },
         "chk_coding_tasks_queued_bare": {
           "name": "chk_coding_tasks_queued_bare",
@@ -7056,7 +7054,6 @@
       "schema": "public",
       "values": [
         "cli_exit_error",
-        "usage_limited",
         "no_plan_produced",
         "claude_auth_failed",
         "push_failed",
@@ -7102,7 +7099,7 @@
     "public.coding_trigger_source": {
       "name": "coding_trigger_source",
       "schema": "public",
-      "values": ["user", "evolution", "signal_pipeline"]
+      "values": ["user", "evolution", "signal_pipeline", "skill_draft"]
     },
     "public.pipeline_run_failure_reason": {
       "name": "pipeline_run_failure_reason",

@@ -143,7 +143,9 @@ export type PresubmitUnavailableCause = (typeof PRESUBMIT_UNAVAILABLE_CAUSES)[nu
  * (`coding_tasks.presubmit_verdict`): register's dry run (`RegisterDryRun`)
  * under its key, flat so `->>'kind'` reads the variant
  * (design/coding-delegation.md → Skills-repo pre-submit). `unavailable` has
- * no sha when the fetch failed.
+ * no sha when the fetch failed. `base_moved` is a skill draft's alone: the
+ * skill went live at another sha than the one the draft started from. Nothing
+ * writes it yet.
  */
 export const PresubmitVerdictSchema = z.discriminatedUnion("kind", [
   z
@@ -168,6 +170,15 @@ export const PresubmitVerdictSchema = z.discriminatedUnion("kind", [
       kind: z.literal("stale_base"),
       sha: BaseShaSchema,
       mainSha: BaseShaSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...PresubmitKeyShape,
+      kind: z.literal("base_moved"),
+      sha: BaseShaSchema,
+      /** The skill's live sha; null when it has none. */
+      liveGitSha: BaseShaSchema.nullable(),
     })
     .strict(),
   z
