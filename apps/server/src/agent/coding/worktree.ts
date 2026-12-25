@@ -161,7 +161,8 @@ async function layOver(
         ...args,
       ],
       signal,
-      NO_AMBIENT_ENV,
+      // The process's environment can hold git config too.
+      { ...NO_AMBIENT_ENV, GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "" },
     );
   const entry = await run(["ls-tree", commitSha, "--", path]);
   if (!/^\d+ tree /.test(entry)) return;

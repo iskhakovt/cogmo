@@ -36,7 +36,7 @@ export const HARDENED_CONFIG_FLAGS: ReadonlyArray<string> = [
 ];
 
 /**
- * With {@link NO_USER_ATTRIBUTES}, git reads no config or attributes but the
+ * With {@link NO_USER_ATTRIBUTES}, git reads no config or attributes file but the
  * repository's own, so no filter of the user's or the system's changes the
  * files it checks out. Git reads the user's attributes file with no config
  * naming it, so that takes a flag of its own.
@@ -45,8 +45,6 @@ export const NO_AMBIENT_ENV = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_ATTR_NOSYSTEM: "1",
-  GIT_CONFIG_COUNT: "0",
-  GIT_CONFIG_PARAMETERS: "",
 } as const;
 export const NO_USER_ATTRIBUTES = ["-c", "core.attributesFile=/dev/null"] as const;
 
