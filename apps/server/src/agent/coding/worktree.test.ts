@@ -727,7 +727,7 @@ describe("allocateWorktree with a seed", () => {
     expect(await salvage()).toMatchObject({ kind: "needs_push" });
   });
 
-  it("checks the directory out as committed, whatever filters the host has", async () => {
+  it("checks the tree out as committed, whatever filters and hooks the host has", async () => {
     const parent = await seededParent((path) => {
       writeFileSync(
         join(path, SKILL, ".gitattributes"),
@@ -747,16 +747,15 @@ describe("allocateWorktree with a seed", () => {
     );
     const home = mkdtempSync(join(baseDir, "host-git-"));
     mkdirSync(join(home, "git"));
-    // `old.py` is the same on `main`, so the checkout before the overlay wrote
-    // it. The slow filter dates the index a second later: git rewrites a file
-    // as new as its index whether or not it differs.
-    writeFileSync(
-      join(home, "git", "attributes"),
-      `${SKILL}/*.py working-tree-encoding=UTF-16LE\nskills/other/* filter=slow\n`,
-    );
+    writeFileSync(join(home, "git", "attributes"), "*.py working-tree-encoding=UTF-16LE\n");
+    const hooks = join(home, "hooks");
+    mkdirSync(hooks);
+    writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\ntouch hooked\ngit add hooked\n", {
+      mode: 0o755,
+    });
     const config = join(home, "gitconfig");
     await execFileP("git", ["config", "--file", config, "filter.host.smudge", "cat; echo smudged"]);
-    await execFileP("git", ["config", "--file", config, "filter.slow.smudge", "sleep 1.1; cat"]);
+    await execFileP("git", ["config", "--file", config, "core.hooksPath", hooks]);
     vi.stubEnv("XDG_CONFIG_HOME", home);
     vi.stubEnv("GIT_CONFIG_GLOBAL", config);
     vi.stubEnv("GIT_TEMPLATE_DIR", template);
@@ -776,6 +775,8 @@ describe("allocateWorktree with a seed", () => {
     expect(read("notes.txt")).toBe("attempt\n");
     expect(read("run.sh")).toBe("attempt\n");
     expect(read("old.py")).toBe("live\n");
+    expect(read("../other/skill.py")).toBe("other v2\n");
+    expect(existsSync(join(worktreePath, "hooked"))).toBe(false);
     expect(await git(worktreePath, "status", "--porcelain")).toBe("");
   });
 

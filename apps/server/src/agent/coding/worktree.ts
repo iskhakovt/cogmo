@@ -107,14 +107,19 @@ export async function allocateWorktree(
   const staging = stagingPathFor(worktreePath);
   await rm(staging, { recursive: true, force: true });
   log.info({ worktreePath, branch }, "materializing standalone clone");
-  // The host's git template can hold config and attributes, which would be the
-  // clone's own and so apply to the seed ({@link layOver}).
-  const template = seedFrom === null ? [] : ["--template="];
-  await execFileP("git", ["clone", "--no-hardlinks", ...template, repoPath, staging], { signal });
+  // A seeded tree is checked out below, by a git that reads no config or
+  // attributes of the host's. Its template would make them the clone's own.
+  const [cloneFlags, checkoutGit] =
+    seedFrom === null ? [[], git] : [["--no-checkout", "--template="], isolatedGit];
+  await execFileP("git", ["clone", "--no-hardlinks", ...cloneFlags, repoPath, staging], { signal });
   // `-B` rather than `-b`: the parent repo may carry this branch from a
   // crashed prior attempt (it gets copied into the clone's refs), and the
   // task always starts from its base, or the parent's HEAD tip without one.
-  await git(staging, ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])], signal);
+  await checkoutGit(
+    staging,
+    ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])],
+    signal,
+  );
   if (seedFrom !== null) await layOver(staging, repoPath, seedFrom, signal);
   await git(staging, ["remote", "set-url", "origin", remoteUrl], signal);
   await rename(staging, worktreePath);
@@ -133,9 +138,7 @@ const SEED_REF = "refs/remotes/cogmo/seed";
  * deletions included, and commits that on the checked-out branch
  * (design/coding-delegation.md → The seed). A commit without the directory
  * lays nothing over, and a directory that is already the same commits nothing.
- * The commit is never published: `publishTree` takes the tree alone. No filter
- * of the host's applies, or the files would differ from the commit and teardown
- * would read the untouched tree as edited.
+ * The commit is never published: `publishTree` takes the tree alone.
  */
 async function layOver(
   staging: string,
@@ -154,24 +157,9 @@ async function layOver(
     ],
     signal,
   );
-  const run = (args: readonly string[]) =>
-    git(
-      staging,
-      [
-        ...HARDENED_CONFIG_FLAGS,
-        ...NO_USER_ATTRIBUTES,
-        ...NO_BACKGROUND_MAINTENANCE_FLAGS,
-        "--literal-pathspecs",
-        ...args,
-      ],
-      signal,
-      // The process's environment can hold git config too.
-      { ...NO_AMBIENT_ENV, GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "" },
-    );
+  const run = (args: readonly string[]) => isolatedGit(staging, args, signal);
   const entry = await run(["ls-tree", commitSha, "--", path]);
   if (!/^\d+ tree /.test(entry)) return;
-  // Removed first: `restore` leaves a file the base shares as the checkout wrote it.
-  await run(["rm", "-r", "--force", "--quiet", "--ignore-unmatch", "--", path]);
   await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
   if ((await run(["write-tree"])) === (await run(["rev-parse", "HEAD^{tree}"]))) return;
   await run([
@@ -325,4 +313,25 @@ async function git(
     env: { ...process.env, ...env },
   });
   return stdout;
+}
+
+/**
+ * {@link git} under none of the host's config, attributes or hooks. A filter or
+ * hook of the host's would make a seeded tree differ from its commits, which
+ * teardown would salvage as the session's work.
+ */
+function isolatedGit(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
+  return git(
+    cwd,
+    [
+      ...HARDENED_CONFIG_FLAGS,
+      ...NO_USER_ATTRIBUTES,
+      ...NO_BACKGROUND_MAINTENANCE_FLAGS,
+      "--literal-pathspecs",
+      ...args,
+    ],
+    signal,
+    // The process's environment can hold git config too.
+    { ...NO_AMBIENT_ENV, GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "" },
+  );
 }
