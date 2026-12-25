@@ -1302,7 +1302,7 @@ The column is null for every other source, and for a draft's first attempt unles
 **What the worktree starts as.** Local `main`, with the seed's directory laid over it:
 
 1. `allocateTaskWorktree` reads local `main` and saves the assignment, `baseSha` included, as for any task.
-2. In the staging clone, before the rename and before any sandbox has the tree mounted, `allocateWorktree` cuts the branch at `baseSha`, fetches `from.commitSha` from the parent repo, where the draft has put it ([The attempt's commit](#the-attempts-commit-confirmed)), and, when that commit has a directory at the path, runs `git restore --source=<commitSha> --staged --worktree -- <path>` with literal pathspecs. That makes the directory the commit's exactly, its deletions included. Without one nothing is laid over, and `main`'s stays.
+2. In the staging clone, before the rename and before any sandbox has the tree mounted, `allocateWorktree` cuts the branch at `baseSha`, fetches `from.commitSha` from the parent repo, where the draft has put it ([The attempt's commit](#the-attempts-commit-confirmed)), and, when that commit has a directory at the path, removes the clone's and runs `git restore --source=<commitSha> --staged --worktree -- <path>`, with literal pathspecs. Removing it first checks every file out under the commit's own `.gitattributes`. That makes the directory the commit's exactly, its deletions included. Without one nothing is laid over, and `main`'s stays.
 3. When that changed anything, it commits the result on the task's branch and points `refs/remotes/cogmo/seed` at the commit.
 4. The clone is renamed into place.
 

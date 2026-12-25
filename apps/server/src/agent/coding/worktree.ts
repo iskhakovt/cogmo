@@ -162,6 +162,9 @@ async function layOver(
   const run = (args: readonly string[]) => isolatedGit(staging, args, signal);
   const entry = await run(["ls-tree", commitSha, "--", path]);
   if (!/^\d+ tree /.test(entry)) return;
+  // Removed first: `restore` keeps a file whose blob the base shares, though the
+  // seed's own `.gitattributes` may check it out differently.
+  await run(["rm", "-r", "--force", "--quiet", "--ignore-unmatch", "--", path]);
   await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
   if ((await run(["write-tree"])) === (await run(["rev-parse", "HEAD^{tree}"]))) return;
   await run([

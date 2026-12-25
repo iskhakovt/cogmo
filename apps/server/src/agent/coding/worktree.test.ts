@@ -647,7 +647,10 @@ describe("allocateWorktree with a seed", () => {
    * at, with that attempt's commit held by a ref outside `refs/heads/`, as a
    * draft leaves it.
    */
-  async function seededParent(attempt: (path: string) => void) {
+  async function seededParent(
+    attempt: (path: string) => void,
+    base: (path: string) => void = () => {},
+  ) {
     const path = join(baseDir, `seeded-${Math.random().toString(36).slice(2, 10)}`);
     await execFileP("git", ["init", "--initial-branch=main", path]);
     mkdirSync(join(path, SKILL), { recursive: true });
@@ -655,6 +658,7 @@ describe("allocateWorktree with a seed", () => {
     writeFileSync(join(path, SKILL, "skill.py"), "live\n");
     writeFileSync(join(path, SKILL, "old.py"), "live\n");
     writeFileSync(join(path, "skills/other/skill.py"), "other v1\n");
+    base(path);
     await commitChange(path, "base");
     await execFileP("git", ["-C", path, "checkout", "--quiet", "--detach"]);
     attempt(path);
@@ -796,6 +800,18 @@ describe("allocateWorktree with a seed", () => {
     const worktreePath = await allocateSeeded(parent, SKILL);
 
     expect(await git(worktreePath, "rev-list", "HEAD", "--not", "--remotes")).toBe("");
+  });
+
+  it("checks a file main shares out again when the seed changes its attributes", async () => {
+    const parent = await seededParent(
+      (path) => rmSync(join(path, SKILL, ".gitattributes")),
+      (path) => writeFileSync(join(path, SKILL, ".gitattributes"), "old.py text eol=crlf\n"),
+    );
+
+    const worktreePath = await allocateSeeded(parent, SKILL);
+
+    expect(readFileSync(join(worktreePath, SKILL, "old.py"), "utf8")).toBe("live\n");
+    expect(await git(worktreePath, "status", "--porcelain")).toBe("");
   });
 
   it("keeps main's directory when the commit has none at the path", async () => {
