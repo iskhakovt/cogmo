@@ -8,7 +8,7 @@ import { expectDefined } from "../test/assertions.js";
 import { drainFrames } from "../test/factories.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import type { CacheDialect } from "./cache-dialect.js";
-import { ProviderProtocolError, ToolArgsCutOffError } from "./errors.js";
+import { ProviderProtocolError, ToolArgsCutOffError, UnfinishedReplyError } from "./errors.js";
 import type { ExtraBody } from "./extra-body.js";
 import { isRetriableProviderError, RefusalError } from "./fallback.js";
 import { toObjectJsonSchema } from "./json-schema.js";
@@ -877,6 +877,137 @@ describe("OpenAICompatibleProvider", () => {
         );
       expect(error).toBeInstanceOf(ProviderProtocolError);
       expect(error).not.toBeInstanceOf(ToolArgsCutOffError);
+    });
+  });
+
+  describe("how a reply ends", () => {
+    const params = {
+      model: "m",
+      system: "sys",
+      messages: [{ role: "user" as const, content: "hi" }],
+    };
+    const text = (content: string) => ({
+      model: "m",
+      choices: [{ delta: { content }, finish_reason: null }],
+      usage: null,
+    });
+    const usageChunk = {
+      model: "m",
+      choices: [],
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+    };
+    const finish = (finish_reason: string) => ({
+      model: "m",
+      choices: [{ delta: {}, finish_reason }],
+      usage: null,
+    });
+    const partialCall = {
+      model: "m",
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: "call_1", function: { name: "write", arguments: '{"text":"half' } },
+            ],
+          },
+          finish_reason: null,
+        },
+      ],
+      usage: null,
+    };
+
+    async function failure(chunks: unknown[]) {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(mockStream(chunks));
+      const frames: ChatStreamFrame[] = [];
+      let error: unknown;
+      try {
+        for await (const frame of provider.chatStream(params)) frames.push(frame);
+      } catch (err) {
+        error = err;
+      }
+      return { frames, error };
+    }
+
+    it("fails a stream that ends part-way as a dropped connection", async () => {
+      const { frames, error } = await failure([text("Half a rep")]);
+
+      expect(frames).toEqual([{ type: "text_delta", text: "Half a rep" }]);
+      expect(error).toBeInstanceOf(UnfinishedReplyError);
+      expect(isRetriableProviderError(error)).toBe(true);
+    });
+
+    it("yields no tool call from a stream that ends part-way", async () => {
+      const { frames, error } = await failure([partialCall]);
+
+      expect(frames).toEqual([]);
+      expect(error).toBeInstanceOf(UnfinishedReplyError);
+    });
+
+    it("doesn't take running usage on a content chunk for the end of the reply", async () => {
+      const { error } = await failure([{ ...text("Half"), usage: usageChunk.usage }]);
+
+      expect(error).toBeInstanceOf(UnfinishedReplyError);
+    });
+
+    it("takes the closing usage chunk for the end of a reply with no finish reason", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(mockStream([text("Whole reply."), usageChunk]));
+
+      const { frames, meta } = await drainFrames(provider.chatStream(params));
+
+      expect(frames).toEqual([{ type: "text_delta", text: "Whole reply." }]);
+      expect(meta.stopReason).toBe("end_turn");
+    });
+
+    it.each(["error", "aborted", "insufficient_system_resource", "something_new"])(
+      "fails a reply that finishes with %s",
+      async (reason) => {
+        const { error } = await failure([text("Half"), finish(reason), usageChunk]);
+        expect(error).toBeInstanceOf(UnfinishedReplyError);
+
+        const provider = createProvider();
+        mockCreate.mockResolvedValueOnce({
+          choices: [{ message: { content: "Half" }, finish_reason: reason }],
+          model: "m",
+        });
+        await expect(provider.chat(params)).rejects.toBeInstanceOf(UnfinishedReplyError);
+      },
+    );
+
+    it.each([
+      ["eos", "end_turn"],
+      ["function_call", "tool_use"],
+    ])("maps finish reason %s to %s", async (reason, expected) => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(mockStream([text("ok"), finish(reason)]));
+
+      const { meta } = await drainFrames(provider.chatStream(params));
+
+      expect(meta.stopReason).toBe(expected);
+    });
+
+    it("reads the refusal field as a refusal, though the finish reason is stop", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(
+        mockStream([
+          {
+            model: "m",
+            choices: [{ delta: { refusal: "I can't help." }, finish_reason: null }],
+            usage: null,
+          },
+          finish("stop"),
+        ]),
+      );
+      const { frames, meta } = await drainFrames(provider.chatStream(params));
+      expect(frames).toEqual([]);
+      expect(meta.stopReason).toBe("refusal");
+
+      mockCreate.mockResolvedValueOnce({
+        choices: [{ message: { content: null, refusal: "I can't help." }, finish_reason: "stop" }],
+        model: "m",
+      });
+      expect((await provider.chat(params)).stopReason).toBe("refusal");
     });
   });
 

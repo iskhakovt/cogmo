@@ -31,6 +31,13 @@ interface LlmProvider {
 
 The metadata rides in the stream because the agent loop, the only consumer, drains every frame anyway: one iterable settles on every path by construction, and the fallback wrapper passes it through with `for await`. It is the provider-level shape of the Vercel AI SDK (`doStream`, whose last part is `finish`) and of OpenAI's final usage chunk. The loop fails an iteration whose stream ends without `done` or sends anything after it.
 
+**A reply the provider didn't finish is a failure.** `[confirmed]` An adapter yields `done` only once the provider has marked the reply complete; otherwise it throws `UnfinishedReplyError`, which has no HTTP status and so is retried as the dropped connection it stands for (Class A in [agent-resilience.md](agent-resilience.md)). A retry takes back what the failed attempt streamed.
+
+- **Anthropic:** a `message_delta` with a stop reason, or `message_stop`. Every content block comes before both.
+- **OpenAI-compatible:** a finish reason, or the closing usage chunk (`choices: []`), which OpenAI doesn't send for an interrupted stream. The chunk counts because some servers finish a reply without a reason (reported for some Groq models); it is then read as `end_turn`. Usage on a chunk that has choices doesn't count, since a server may send it with every chunk. OpenRouter and DeepSeek send usage with the finish reason.
+- **Finish reasons:** `stop` and Together's `eos` are `end_turn`, `tool_calls` and the older `function_call` are `tool_use`, `length` is `max_tokens`, `content_filter` is `refusal`. Any other value fails, streaming or not, and is logged: `error` (OpenRouter), `aborted` and `insufficient_system_resource` (DeepSeek), or one the adapter doesn't know.
+- **The `refusal` field:** a reply that fills it is a `refusal`, whatever its finish reason. Its text isn't shown; the turn answers with its own refusal reply.
+
 `ChatOptions.signal` cancels a call: the request is aborted, and the call rejects or the stream throws with `signal.reason` as soon as the signal fires. Both SDKs take the signal as a request option and abort the request when it fires, a retry's backoff included. The adapters close two gaps in how they report it:
 
 - They throw their own `APIUserAbortError`; the adapter throws the reason instead (`src/llm/abort.ts`).

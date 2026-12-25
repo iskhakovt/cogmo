@@ -102,6 +102,22 @@ export class SchemaEnforcementError extends ProviderProtocolError {
 }
 
 /**
+ * A reply the provider didn't finish: a stream whose body ended before the
+ * provider marked the reply complete, or a finish reason that isn't one of a
+ * finished reply (`error`, `aborted`, or a value the adapter doesn't know).
+ *
+ * A plain {@link Error} with no `status`, so it classifies as the dropped
+ * connection it stands for: the provider chain, the activity's attempts and
+ * the turn's pause retry it, and the retry takes back what was streamed.
+ */
+export class UnfinishedReplyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnfinishedReplyError";
+  }
+}
+
+/**
  * Parse a JSON payload streamed by a provider (e.g. buffered tool-use
  * argument chunks). Try `JSON.parse` first; on failure, run `jsonrepair`
  * (handles trailing commas, unclosed strings within reason, missing

@@ -26,6 +26,7 @@ import {
   parseToolArgs,
   SchemaEnforcementError,
   ToolArgsCutOffError,
+  UnfinishedReplyError,
 } from "./errors.js";
 import { definitionsOf } from "./json-schema.js";
 import { withFailureLogging } from "./logging-fetch.js";
@@ -156,6 +157,7 @@ export class AnthropicProvider implements LlmProvider {
         const thinkingBlocks = new Map<number, { signature: string; chunks: string[] }>();
         let model = "";
         let stopReason: StopReason = "end_turn";
+        let ended = false;
         let usage: Usage = { inputTokens: 0, outputTokens: 0 };
         let inputTransformations: InputTransformation[] | undefined;
         // A tool block whose arguments failed to parse, held until the stream
@@ -268,6 +270,7 @@ export class AnthropicProvider implements LlmProvider {
                 throw new SchemaEnforcementError(usage);
               }
               stopReason = reason;
+              if (event.delta.stop_reason !== null) ended = true;
               // Carried only after a server-side model fallback mid-stream:
               // the serving model's entries, which replace `message_start`'s.
               if (event.input_transformations != null) {
@@ -275,11 +278,18 @@ export class AnthropicProvider implements LlmProvider {
               }
               break;
             }
+
+            case "message_stop":
+              ended = true;
+              break;
           }
         }
 
         signal?.throwIfAborted();
         if (unparsed !== undefined) throw unparsed;
+        // Every content block precedes the stop reason, so either event marks
+        // the reply whole; with neither, the connection dropped part-way.
+        if (!ended) throw new UnfinishedReplyError("the stream ended without a stop reason");
         recordChatUsage(span, providerName, model, usage, stopReason);
         completed = true;
         yield {

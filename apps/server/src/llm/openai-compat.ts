@@ -8,7 +8,12 @@ import { type AttachmentLimits, openAICompatibleAttachmentLimits } from "./attac
 import type { CacheDialect } from "./cache-dialect.js";
 import { cacheMarker } from "./cache-marker.js";
 import { isTextLikeDocumentMediaType } from "./content.js";
-import { type ProviderProtocolError, parseToolArgs, ToolArgsCutOffError } from "./errors.js";
+import {
+  type ProviderProtocolError,
+  parseToolArgs,
+  ToolArgsCutOffError,
+  UnfinishedReplyError,
+} from "./errors.js";
 import type { ExtraBody } from "./extra-body.js";
 import { RefusalError } from "./fallback.js";
 import { estimateImageTokens } from "./image-tokens.js";
@@ -164,7 +169,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
       const usage: Usage = response.usage
         ? fromOpenAIUsage(response.usage)
         : { inputTokens: 0, outputTokens: 0 };
-      const stopReason = fromOpenAIFinishReason(choice.finish_reason);
+      const stopReason = choice.message.refusal
+        ? "refusal"
+        : fromOpenAIFinishReason(choice.finish_reason);
       recordChatUsage(span, this.name, response.model, usage, stopReason);
       recordReasoningChars(span, reasoningText(choice.message)?.length ?? 0);
 
@@ -233,7 +240,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
 
         let model = params.model;
         let usage: Usage = { inputTokens: 0, outputTokens: 0 };
-        let finishReason: StopReason = "end_turn";
+        let finishReason: StopReason | undefined;
+        let usageChunk = false;
+        let refused = false;
 
         // Accumulate tool call arguments per index (streamed as deltas)
         const toolCalls = new Map<number, { id: string; name: string; argumentChunks: string[] }>();
@@ -244,6 +253,8 @@ export class OpenAICompatibleProvider implements LlmProvider {
           // Usage comes in the final chunk (stream_options: include_usage)
           if (chunk.usage) {
             usage = fromOpenAIUsage(chunk.usage);
+            // The extra chunk `include_usage` asks for, sent once the reply is over.
+            if (chunk.choices.length === 0) usageChunk = true;
           }
 
           const delta = chunk.choices[0]?.delta;
@@ -256,6 +267,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
           if (!delta) continue;
 
           reasoningChars += reasoningText(delta)?.length ?? 0;
+
+          // The refusal's own text isn't forwarded: the turn answers with its refusal reply.
+          if (delta.refusal) refused = true;
 
           // Text content
           if (delta.content) {
@@ -286,6 +300,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
         // The SDK ends its stream quietly when the signal fires.
         signal?.throwIfAborted();
 
+        // Before the tool calls: a call the cut left short can still parse.
+        const stopReason = streamStopReason({ finishReason, usageChunk, refused });
+
         // Yield accumulated tool calls as complete tool_start events.
         const calls = [...toolCalls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
         for (const [position, call] of calls.entries()) {
@@ -293,15 +310,15 @@ export class OpenAICompatibleProvider implements LlmProvider {
             call.argumentChunks.join(""),
             call.name,
             "OpenAI-compatible streamed tool_calls arguments",
-            finishReason === "max_tokens" && position === calls.length - 1,
+            stopReason === "max_tokens" && position === calls.length - 1,
           );
           if (input.isErr()) throw input.error;
           yield { type: "tool_start", id: call.id, name: call.name, input: input.value };
         }
 
-        recordChatUsage(span, providerName, model, usage, finishReason);
+        recordChatUsage(span, providerName, model, usage, stopReason);
         completed = true;
-        yield { type: "done", meta: { stopReason: finishReason, model, usage } };
+        yield { type: "done", meta: { stopReason, model, usage } };
       } catch (err) {
         completed = true;
         const cause = abortReasonOr(err, signal);
@@ -884,11 +901,41 @@ function toRefusalErrorIfMatches(err: unknown): RefusalError | undefined {
   return new RefusalError(err.message, err);
 }
 
+/**
+ * How a stream that ran to its end stopped. A stream with neither a finish
+ * reason nor the usage chunk was cut off, and throws
+ * {@link UnfinishedReplyError}. The usage chunk alone is enough because some
+ * servers finish a reply without a reason, and OpenAI sends no usage chunk
+ * for an interrupted stream.
+ */
+function streamStopReason(end: {
+  finishReason: StopReason | undefined;
+  usageChunk: boolean;
+  refused: boolean;
+}): StopReason {
+  if (end.finishReason === undefined && !end.usageChunk) {
+    throw new UnfinishedReplyError("the stream ended without a finish reason");
+  }
+  if (end.refused) return "refusal";
+  return end.finishReason ?? "end_turn";
+}
+
+/**
+ * The canonical stop reason for a finish reason. `eos` is Together's name for
+ * a natural stop, and `function_call` is OpenAI's older name for `tool_calls`.
+ * Null comes only from a whole response, whose body arrived complete. Any
+ * other value throws {@link UnfinishedReplyError}: the ones providers document
+ * mean the reply failed part-way (`error` on OpenRouter, `aborted` and
+ * `insufficient_system_resource` on DeepSeek).
+ */
 function fromOpenAIFinishReason(reason: string | null): StopReason {
   switch (reason) {
     case "stop":
+    case "eos":
+    case null:
       return "end_turn";
     case "tool_calls":
+    case "function_call":
       return "tool_use";
     case "length":
       return "max_tokens";
@@ -904,6 +951,10 @@ function fromOpenAIFinishReason(reason: string | null): StopReason {
       // shim are acceptable per the design.
       return "refusal";
     default:
-      return "end_turn";
+      logger.warn(
+        { finishReason: reason },
+        "the provider's finish reason isn't a finished reply's",
+      );
+      throw new UnfinishedReplyError(`the reply ended with finish reason "${reason}"`);
   }
 }
