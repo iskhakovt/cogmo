@@ -5,6 +5,9 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { logger } from "../../logger.js";
 import { describeError } from "../../util/describe-error.js";
+import { HARDENED_CONFIG_FLAGS } from "./container-git.js";
+import { NO_BACKGROUND_MAINTENANCE_FLAGS } from "./git-maintenance.js";
+import type { TaskSeed } from "./types.js";
 
 const execFileP = promisify(execFile);
 const log = logger.child({ component: "coding.worktree" });
@@ -25,6 +28,8 @@ export interface AllocateWorktreeParams {
   remoteUrl: string;
   /** The assignment's `baseSha` to cut `branch` at; null cuts at the parent's HEAD. */
   baseSha: string | null;
+  /** The directory to lay over the base, and the parent's commit to take it from; null for neither. */
+  seedFrom: TaskSeed["from"];
   /** Kills the clone and checkout in flight. */
   signal?: AbortSignal;
 }
@@ -73,7 +78,7 @@ export interface AllocateWorktreeResult {
 export async function allocateWorktree(
   params: AllocateWorktreeParams,
 ): Promise<AllocateWorktreeResult> {
-  const { repoPath, branch, worktreePath, remoteUrl, baseSha, signal } = params;
+  const { repoPath, branch, worktreePath, remoteUrl, baseSha, seedFrom, signal } = params;
   await mkdir(dirname(worktreePath), { recursive: true });
 
   const existing = await classifyPath(worktreePath);
@@ -107,9 +112,62 @@ export async function allocateWorktree(
   // crashed prior attempt (it gets copied into the clone's refs), and the
   // task always starts from its base, or the parent's HEAD tip without one.
   await git(staging, ["checkout", "-B", branch, ...(baseSha === null ? [] : [baseSha])], signal);
+  if (seedFrom !== null) await layOver(staging, repoPath, seedFrom, signal);
   await git(staging, ["remote", "set-url", "origin", remoteUrl], signal);
   await rename(staging, worktreePath);
   return { adopted: false };
+}
+
+/**
+ * What teardown's `rev-list HEAD --not --remotes` finds the seed commit under,
+ * so a seeded tree nobody touched is clean: an earlier attempt pushed its content.
+ */
+const SEED_REF = "refs/remotes/origin/cogmo-seed";
+
+/**
+ * Makes `from.path` in the staging clone what it is at `from.commitSha`, its
+ * deletions included, and commits that on the checked-out branch
+ * (design/coding-delegation.md → The seed). A commit without the directory
+ * lays nothing over, and a directory that is already the same commits nothing.
+ * The commit is never published: `publishTree` takes the tree alone.
+ */
+async function layOver(
+  staging: string,
+  repoPath: string,
+  from: NonNullable<TaskSeed["from"]>,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const { commitSha, path } = from;
+  const run = (args: readonly string[]) =>
+    git(
+      staging,
+      [
+        ...HARDENED_CONFIG_FLAGS,
+        ...NO_BACKGROUND_MAINTENANCE_FLAGS,
+        "--literal-pathspecs",
+        ...args,
+      ],
+      signal,
+    );
+  await run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoPath, commitSha]);
+  const entry = await run(["ls-tree", commitSha, "--", path]);
+  if (!/^\d+ tree /.test(entry)) return;
+  await run(["restore", `--source=${commitSha}`, "--staged", "--worktree", "--", path]);
+  if ((await run(["write-tree"])) === (await run(["rev-parse", "HEAD^{tree}"]))) return;
+  await run([
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "user.email=cogmo-bot@noreply.local",
+    "-c",
+    "user.name=Cogmo (seed)",
+    "commit",
+    "--quiet",
+    "--no-verify",
+    "-m",
+    `seed: ${path} at ${commitSha}`,
+  ]);
+  await run(["update-ref", SEED_REF, "HEAD"]);
 }
 
 /**
@@ -236,6 +294,7 @@ async function headBranch(path: string): Promise<string | null> {
   }
 }
 
-async function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
-  await execFileP("git", ["-C", cwd, ...args], { signal });
+async function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
+  const { stdout } = await execFileP("git", ["-C", cwd, ...args], { signal });
+  return stdout;
 }

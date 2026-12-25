@@ -1,0 +1,2 @@
+ALTER TABLE "coding_tasks" ADD COLUMN "seed" jsonb;--> statement-breakpoint
+ALTER TABLE "coding_tasks" ADD CONSTRAINT "chk_coding_tasks_seed_from_draft" CHECK ("coding_tasks"."seed" IS NULL OR "coding_tasks"."trigger_source" = 'skill_draft');

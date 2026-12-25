@@ -116,6 +116,26 @@ export const VerifyFindingsSchema = z
   .strict();
 export type VerifyFindings = z.infer<typeof VerifyFindingsSchema>;
 
+/**
+ * What a skill draft's task starts from (`coding_tasks.seed`), written at its
+ * insert and never after. `from` names the skill's directory to lay over the
+ * base commit, as `commitSha` has it; null lays nothing over. `findings` is a
+ * `fitFindings` text: what the attempt answers, empty when nothing.
+ */
+export const TaskSeedSchema = z
+  .object({
+    from: z
+      .object({
+        commitSha: BaseShaSchema,
+        path: z.string().regex(/^skills\/[a-z][a-z0-9_-]*$/, "expected skills/<name>"),
+      })
+      .strict()
+      .nullable(),
+    findings: z.string(),
+  })
+  .strict();
+export type TaskSeed = z.infer<typeof TaskSeedSchema>;
+
 /** The key every pre-submit verdict carries: the run and fix pass that wrote it, when, under which release. */
 const PresubmitKeyShape = {
   /** The verify run that claimed the task, its `claimed_by_run_id`. */

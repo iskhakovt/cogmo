@@ -222,6 +222,7 @@ function makeTask(taskId: string): CodingTaskRow {
     prMetadata: null,
     publishedCommit: null,
     verifyFindings: null,
+    seed: null,
     status: "queued",
     failureReason: null,
     failureDetail: null,

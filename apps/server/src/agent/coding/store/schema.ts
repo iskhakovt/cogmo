@@ -21,6 +21,7 @@ import {
   PrMetadataSchema,
   PublishedCommitSchema,
   ResourceUsageSchema,
+  TaskSeedSchema,
   VerifyFindingsSchema,
   WorktreeAssignmentSchema,
 } from "../types.js";
@@ -185,6 +186,9 @@ export const codingTasks = pgTable(
     // pass; null until the first. The fix session reads it, and the next
     // failed suite overwrites it.
     verifyFindings: jsonbZod("verify_findings", VerifyFindingsSchema),
+    // What a skill draft's attempt starts from, written at insert; null for a
+    // draft's first attempt that answers nothing, and for every other source.
+    seed: jsonbZod("seed", TaskSeedSchema),
     createdAt: ts(),
   },
   (t) => [
@@ -206,6 +210,10 @@ export const codingTasks = pgTable(
     check(
       "chk_coding_tasks_draft_shape",
       sql`${t.triggerSource} IN ('user', 'evolution', 'signal_pipeline') OR (${t.triggerRef} IS NOT NULL AND ${t.idempotencyKey} IS NOT NULL AND ${t.conversationId} IS NULL AND (${t.worktreeAssignment} IS NULL OR ${t.worktreeAssignment}->>'branch' IS NOT DISTINCT FROM 'draft/' || ${t.id}::text))`,
+    ),
+    check(
+      "chk_coding_tasks_seed_from_draft",
+      sql`${t.seed} IS NULL OR ${t.triggerSource} = 'skill_draft'`,
     ),
     // Nothing is allocated, captured or claimed before the plan run's claim.
     check(

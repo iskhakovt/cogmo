@@ -28,7 +28,7 @@ export interface AllocateTaskWorktreeDeps extends TaskStoreDeps {
  *
  * The worktree is a standalone host clone on the task branch. An empty
  * parent names no HEAD, so its assignment carries no base, and the branch
- * is cut at the parent's current HEAD. A saved base the parent no longer
+ * is cut at the parent's current HEAD. A seed's directory is laid over it. A saved base the parent no longer
  * holds fails the checkout, which throws. A persisted `git-remote`
  * assignment is an invariant violation: only a terminal row from an earlier
  * release holds one.
@@ -64,6 +64,7 @@ export async function allocateTaskWorktree(
     worktreePath: assignment.worktreePath,
     remoteUrl: repo.remoteUrl,
     baseSha: assignment.baseSha ?? null,
+    seedFrom: task.seed?.from ?? null,
     signal,
   });
   return ok("allocated");

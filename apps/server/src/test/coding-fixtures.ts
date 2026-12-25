@@ -87,6 +87,7 @@ export function codingTaskRow(overrides: Partial<CodingTaskRow> = {}): CodingTas
     prMetadata: null,
     publishedCommit: null,
     verifyFindings: null,
+    seed: null,
     status: "queued",
     failureReason: null,
     failureDetail: null,
