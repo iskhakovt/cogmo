@@ -26,8 +26,8 @@ type Gate = "human_tap" | "profile_autoapprove" | "no_interactive_gate";
  * Every trigger parks the plan at `awaiting_approval`, and the execute run
  * stays the only writer of `executing`. What differs is who clears the gate:
  * the human's tap for a `user` task with autoapprove off; this hand-off for
- * autoapprove on, and for `evolution` / `signal_pipeline`, which have no
- * interactive gate (the PR merge is their human checkpoint).
+ * autoapprove on, and for an automated trigger, which has no interactive
+ * gate.
  *
  * One transaction: `planning → awaiting_approval` under the run's token and,
  * when the gate clears here, the `plan_approved_at` stamp and

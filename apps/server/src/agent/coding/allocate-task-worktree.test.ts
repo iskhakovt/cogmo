@@ -27,7 +27,7 @@ const TOKEN = "coding-task-start-x@run-1";
 const SIGNAL = new AbortController().signal;
 const WORKTREE_PATH = `${WORKTREES_DIR}/skills/${TASK_ID}`;
 
-function harness(triggerSource: CodingTriggerSource = "user") {
+function harness(triggerSource: CodingTriggerSource) {
   const store = mock<CodingStore>();
   let persisted: WorktreeAssignment | null = null;
   store.getTask.mockImplementation(async () =>
@@ -68,7 +68,7 @@ beforeEach(() => {
 
 describe("allocateTaskWorktree on host-path", () => {
   it("reads the parent's HEAD, saves it with the assignment, then cuts the branch at it", async () => {
-    const h = harness();
+    const h = harness("user");
 
     const outcome = await h.allocate(null);
 
@@ -116,7 +116,7 @@ describe("allocateTaskWorktree on host-path", () => {
   );
 
   it("a task named before keeps its names", async () => {
-    const h = harness();
+    const h = harness("user");
     const named: WorktreeAssignment = {
       type: "host-path",
       branch: "cogmo/019e0df3be2c",
@@ -133,7 +133,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("a retry cuts at the saved base after the parent's HEAD moved, writing nothing", async () => {
-    const h = harness();
+    const h = harness("user");
     worktreeMocks.readHeadSha.mockResolvedValue(MOVED_MAIN);
     const saved: WorktreeAssignment = {
       type: "host-path",
@@ -150,7 +150,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("an assignment saved before the base was recorded cuts at the parent's HEAD", async () => {
-    const h = harness();
+    const h = harness("user");
     const legacy: WorktreeAssignment = {
       type: "host-path",
       branch: BRANCH,
@@ -164,7 +164,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("an empty parent saves no base and cuts as without one", async () => {
-    const h = harness();
+    const h = harness("user");
     worktreeMocks.readHeadSha.mockResolvedValue(null);
 
     const outcome = await h.allocate(null);
@@ -175,7 +175,7 @@ describe("allocateTaskWorktree on host-path", () => {
   });
 
   it("saves no assignment when the base cannot be read", async () => {
-    const h = harness();
+    const h = harness("user");
     worktreeMocks.readHeadSha.mockRejectedValue(new Error("HEAD names no commit"));
 
     await expect(h.allocate(null)).rejects.toThrow("HEAD names no commit");
@@ -187,7 +187,7 @@ describe("allocateTaskWorktree on host-path", () => {
 
 describe("allocateTaskWorktree for a run that lost the task", () => {
   it("cuts nothing once the assignment's write finds the task moved on", async () => {
-    const h = harness();
+    const h = harness("user");
     h.store.setOwnedTaskFields.mockResolvedValue({
       kind: "left",
       via: "ended",
@@ -203,7 +203,7 @@ describe("allocateTaskWorktree for a run that lost the task", () => {
 
 describe("allocateTaskWorktree's invariants", () => {
   it("throws on a persisted git-remote assignment, cutting nothing", async () => {
-    const h = harness();
+    const h = harness("user");
 
     await expect(
       h.allocate({ type: "git-remote", branch: BRANCH, baseSha: SAVED }),

@@ -220,7 +220,7 @@ CREATE TYPE coding_task_failure_reason AS ENUM (
 coding_tasks (
   id                      UUID v7 PK,
   repo_id                 UUID NOT NULL REFERENCES coding_repos(id),
-  conversation_id         UUID REFERENCES conversations(id),       -- triggering conversation; null for automated triggers (evolution, signal_pipeline) and, [proposed], a skill draft's tasks. Nullable FK (ON DELETE no-action — same agent-store module, conversations are not pruned).
+  conversation_id         UUID REFERENCES conversations(id),       -- triggering conversation; null for automated triggers (evolution, signal_pipeline, skill_draft). Nullable FK (ON DELETE no-action — same agent-store module, conversations are not pruned).
   goal                    TEXT NOT NULL,                          -- the task description (user-authored or machine-authored)
   trigger_source          coding_trigger_source NOT NULL,         -- determines gating (plan approval path)
   trigger_ref             TEXT,                                   -- optional pointer into the originating subsystem (evolution proposal id, signal batch id; [proposed] the skill draft's id)
@@ -590,7 +590,7 @@ ClaudeCodeBackend.plan()
 plan_ready event
   · trigger_source=user        → Telegram inline keyboard [Approve] [Revise] [Cancel]
   · trigger_source=evolution/
-    signal_pipeline            → plan run clears the gate itself (no keyboard)
+    signal_pipeline/skill_draft → plan run clears the gate itself (no keyboard)
         │
         ▼ (coding/task/plan-approved, from the tap or from the plan run)
 ClaudeCodeBackend.execute()
@@ -863,7 +863,7 @@ Each orchestrator's PR adds the re-arm rows of the statuses it moves, in `agent/
 | `queued` | `coding/task/start`, `task-start-<taskId>`; with no coding sandbox configured, `failTaskIfNonTerminal` with `cutover_abandoned`, since no run could plan it | 2 |
 | `planning` | `failTaskIfNonTerminal` with `cutover_abandoned` | 2 |
 | `awaiting_approval`, unstamped, source `user` | `dispatcher.startRun` of `coding-progress` as `coding-progress:task-start-<taskId>` with the task's `coding/task/start` envelope: the worker runs it after the channels start, and the renderer posts the plan keyboard from the row | 2 |
-| `awaiting_approval`, stamped; or unstamped with source `evolution` / `signal_pipeline` | `approvePlanIfPending` for the second, then `plan-approved-<taskId>`; with no coding sandbox configured, `cutover_abandoned` | 3 |
+| `awaiting_approval`, stamped; or unstamped with source `evolution`, `signal_pipeline` or `skill_draft` | `approvePlanIfPending` for the second, then `plan-approved-<taskId>`; with no coding sandbox configured, `cutover_abandoned` | 3 |
 | `executing` | `cutover_abandoned` | 3 |
 | `pending_fix` | Remove the task's containers through their rows (`deleteByTaskId`) and release its askpass dir, then `presubmit-refused` at the row's `presubmit_fix_passes`; a failed removal is logged, and the fix run's `createTaskSandbox` removes first. With no coding sandbox configured, `cutover_abandoned` | 3 |
 | `pending_verify` | Remove the task's containers through their rows (`deleteByTaskId`) and release its askpass dir, stamping `deleted_at` under the parked row's claimant once none is left (no stamp when the removal is unconfirmed or the row names no claimant), then `cli-done` at the row's `presubmit_fix_passes`. With no coding sandbox configured, `cutover_abandoned` | 4 |
@@ -1678,7 +1678,7 @@ Gating depends on `trigger_source`:
 - **`user`** — Plan posted to Telegram with inline keyboard: **Approve**, **Revise** (cancels the task and asks the user to describe what should change; the agent's next turn issues a fresh `delegate_coding`), **Cancel**. No edits happen until approved. Approval writes `plan_approved_at` and records `coding/task/plan-approved` owed in the same transaction, which triggers the execute orchestrator. Identity check: `callback.from.id` resolves via `transportStore.resolveUser` to a Cogmo `userId` and must match the conversation owner — another allowlisted user in the same chat gets `identity_rejected`, and a stranger's tap never reaches the handler ([transport/identity.md](transport/identity.md) → Allowlist enforcement).
 - **`evolution` / `signal_pipeline`** — No interactive gate exists: there is no conversation to render a keyboard into and nobody to tap it. The plan run therefore clears the gate itself on the same code path as per-profile auto-approve — `parkPlan`'s transaction stamps `plan_approved_at` (`approvePlanIfPending`) and records `coding/task/plan-approved` owed — and the task parks at `awaiting_approval` for the microseconds until `coding-task-execute` claims it. The PR merge gate remains the single human checkpoint. `plan_approved_at` records when the gate cleared, not that a human cleared it; `trigger_source` is what distinguishes the two.
 
-- **`skill_draft`** — the owner already approved the skill's spec card or tapped Repair, or a panel reviews the edit ([skills.md → Two taps](skills.md#two-taps)), so the plan run clears the gate as for `evolution`.
+- **`skill_draft`** — the plan run clears the gate as for `evolution`. `[proposed]` The draft has had its own approval by then: the owner approved the skill's spec card or tapped Repair, or a panel reviews the edit ([skills.md → Two taps](skills.md#two-taps)).
 
 This keeps automated self-improvement flows non-blocking while preserving a human veto where it matters — at PR review. An automated task that produces a bad plan wastes its own tokens and parks a PR; it cannot modify the system without the human reviewer.
 

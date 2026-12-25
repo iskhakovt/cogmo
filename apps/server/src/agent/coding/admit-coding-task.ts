@@ -1,6 +1,7 @@
 /**
- * Admission for a coding task, from `delegate_coding` or a skill draft: recover the task a retry
- * already inserted, or admit a new one against the repo's concurrency cap.
+ * Admission for a coding task, from `delegate_coding` or a skill draft:
+ * recover the task a retry already inserted, or admit a new one against the
+ * repo's concurrency cap.
  * A task left `queued` owes its `coding/task/start`, recorded in the
  * admission's transaction (design/owed-events.md → Rollout).
  */
@@ -65,8 +66,8 @@ export async function admitCodingTask(
     const prior = await store.getTaskByIdempotencyKey(tx, idempotencyKey);
     if (prior) {
       // A scope check, not an expected case: the key embeds a
-      // conversation-scoped inbound id or a draft's id, so a cross-repo hit means the key
-      // space itself is broken.
+      // conversation-scoped inbound id or a draft's id, so a cross-repo hit
+      // means the key space itself is broken.
       assertSameRepo(prior, repo, idempotencyKey);
       return { kind: "recovered", task: prior, refused: await owe(prior) };
     }

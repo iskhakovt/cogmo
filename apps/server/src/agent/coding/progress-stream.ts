@@ -9,8 +9,8 @@ export interface PlanStreamHandle {
   /**
    * Finalize the plan stream. `autoApproved` tells subscribers this run
    * clears the approval gate itself — either the profile carries
-   * `coding_autoapprove_mode = 'on'`, or the task came from an `evolution` /
-   * `signal_pipeline` trigger, which has no interactive gate. The Telegram
+   * `coding_autoapprove_mode = 'on'`, or the task came from an automated
+   * trigger, which has no interactive gate. The Telegram
    * progress renderer skips the approve/revise/cancel keyboard when it is
    * set, since the orchestrator emits `coding/task/plan-approved` unattended
    * in the next step.

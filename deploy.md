@@ -243,7 +243,7 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 | `CODING_CLAUDE_MODEL` | `opus` | Claude Code model for coding tasks: an alias or a full model id. A `model` in the target repo's `.claude/settings.json` wins over it. Set `sonnet` for an account without Opus, or to use up a Claude plan more slowly. For Haiku, use the full id: the CLI ignores the alias as a default. |
 | `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Idle TTL after which a task container is reaped. |
 
-Each task pushes a branch of its own, `cogmo/<task-id>`. A task that authors a skill draft pushes `draft/<task-id>` to the skills repo's remote. If a remote's rules limit which branches Cogmo's identity can create and push, allow `cogmo/*`, and on the skills repo's remote `draft/*` too.
+Each task pushes a branch of its own, `cogmo/<task-id>`. The tasks of skill drafts, which no release starts yet, will push `draft/<task-id>` to the skills repo's remote. If a remote's rules limit which branches Cogmo's identity can create and push, allow `cogmo/*`, and on the skills repo's remote `draft/*` too.
 
 #### Skills runtime
 

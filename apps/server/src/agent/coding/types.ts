@@ -144,7 +144,8 @@ export type PresubmitUnavailableCause = (typeof PRESUBMIT_UNAVAILABLE_CAUSES)[nu
  * under its key, flat so `->>'kind'` reads the variant
  * (design/coding-delegation.md → Skills-repo pre-submit). `unavailable` has
  * no sha when the fetch failed. `base_moved` is a skill draft's alone: the
- * skill went live at another sha than the one the draft started from.
+ * skill went live at another sha than the one the draft started from. Nothing
+ * writes it yet.
  */
 export const PresubmitVerdictSchema = z.discriminatedUnion("kind", [
   z
