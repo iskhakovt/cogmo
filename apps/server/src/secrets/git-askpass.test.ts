@@ -132,6 +132,31 @@ describe("runGit", () => {
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow("ESRCH"), 10_000);
   });
 
+  it("sends no SIGKILL to a group that SIGTERM ended", async () => {
+    const dir = tempRepoDir("cogmo-runGit-abort-");
+    const started = join(dir, "started");
+    const abort = new AbortController();
+    const running = runGit(["ls-remote", "ssh://git.example/o/r.git"], undefined, {
+      signal: abort.signal,
+      detached: true,
+      env: { GIT_SSH_COMMAND: `touch "${started}"; exec sleep 30; :` },
+    });
+    const settled = expect(running).rejects.toThrow(/abort/i);
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true));
+    const kill = vi.spyOn(process, "kill");
+
+    try {
+      abort.abort();
+      await settled;
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+
+      expect(kill).toHaveBeenCalledWith(expect.any(Number), "SIGTERM");
+      expect(kill).not.toHaveBeenCalledWith(expect.any(Number), "SIGKILL");
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
   it("passes opts.env through, so a caller can set git config for one call", async () => {
     // This helper deliberately leaves background maintenance alone, because
     // nearly every caller operates on a repo that outlives the command and

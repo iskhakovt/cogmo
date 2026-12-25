@@ -28,6 +28,7 @@ import { join } from "node:path";
 
 /** How long an aborted process group has to end by itself. */
 const KILL_GRACE_MS = 2_000;
+const KILL_POLL_MS = 50;
 
 export interface GitEnv {
   /** Absolute path to the helper script — set as `GIT_ASKPASS`. */
@@ -124,10 +125,7 @@ export function runGit(
     const { pid } = child;
     const signal = opts?.signal;
     if (opts?.detached && signal && pid !== undefined) {
-      const killGroup = () => {
-        signalProcessGroup(pid, "SIGTERM");
-        setTimeout(() => signalProcessGroup(pid, "SIGKILL"), KILL_GRACE_MS);
-      };
+      const killGroup = () => endProcessGroup(pid);
       if (signal.aborted) killGroup();
       else signal.addEventListener("abort", killGroup, { once: true });
       child.on("close", () => signal.removeEventListener("abort", killGroup));
@@ -154,12 +152,28 @@ export function runGit(
   });
 }
 
-/** Signals the group `pid` leads; one that already ended is no error. */
-function signalProcessGroup(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
+/**
+ * SIGTERM to the group `pid` leads, then SIGKILL if any of it is left after
+ * the grace. The polling stops once the group is gone, since its id can then
+ * be another group's.
+ */
+function endProcessGroup(pid: number): void {
+  if (!signalProcessGroup(pid, "SIGTERM")) return;
+  const deadline = performance.now() + KILL_GRACE_MS;
+  const poll = setInterval(() => {
+    const expired = performance.now() >= deadline;
+    if (!signalProcessGroup(pid, expired ? "SIGKILL" : 0) || expired) clearInterval(poll);
+  }, KILL_POLL_MS);
+}
+
+/** Signals the group `pid` leads, 0 only asking after it; false when it has ended. */
+function signalProcessGroup(pid: number, signal: "SIGTERM" | "SIGKILL" | 0): boolean {
   try {
     process.kill(-pid, signal);
+    return true;
   } catch (e) {
-    if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e;
+    if (e instanceof Error && "code" in e && e.code === "ESRCH") return false;
+    throw e;
   }
 }
 

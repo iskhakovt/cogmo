@@ -223,6 +223,17 @@ describe("runOpenPr", () => {
     expect(result.kind).toBe("auth_failed");
   });
 
+  it("maps a rate limit's 403 to kind=failed", async () => {
+    const create = vi.fn(async () => {
+      throw requestError(403, "You have exceeded a secondary rate limit");
+    });
+    const result = await runOpenPr({
+      ...BASE_PARAMS,
+      octokit: fakeOctokit(create),
+    });
+    expect(result.kind).toBe("failed");
+  });
+
   it("maps 422 to kind=validation_failed (e.g. PR already exists)", async () => {
     const create = vi.fn(async () => {
       throw requestError(422, "A pull request already exists for cogmo/abc12345");
