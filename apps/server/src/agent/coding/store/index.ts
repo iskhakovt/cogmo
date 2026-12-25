@@ -211,6 +211,8 @@ export interface CodingTaskRow {
   presubmitVerdict: PresubmitVerdict | null;
   /** Why the latest failed suite handed the task back; null until the first. */
   verifyFindings: VerifyFindings | null;
+  /** When the verify run repeats its install command; a wait only at `verifying` and while ahead. */
+  installRetryAt: Date | null;
   /** Fix passes granted after failed suites and pre-submit refusals, 0 to `PRESUBMIT_FIX_PASSES`. */
   presubmitFixPasses: number;
   /** The suite's masked output, for the PR body; set at `verifying`, cleared by a hand-back to a fix pass. */
@@ -224,6 +226,7 @@ export interface CodingTaskListing {
   status: CodingTaskStatus;
   repoName: string;
   goal: string;
+  installRetryAt: Date | null;
   createdAt: Date;
 }
 
@@ -297,6 +300,7 @@ export interface OwnedTaskFields {
   verifyOutput?: string;
   publishedCommit?: PublishedCommit;
   verifyFindings?: VerifyFindings;
+  installRetryAt?: Date;
 }
 
 /** Where a task at `status` went from a run that no longer owns it. */
@@ -873,6 +877,7 @@ export class DrizzleCodingStore implements CodingStore {
         status: codingTasks.status,
         repoName: codingRepos.name,
         goal: codingTasks.goal,
+        installRetryAt: codingTasks.installRetryAt,
         createdAt: codingTasks.createdAt,
       })
       .from(codingTasks)

@@ -384,6 +384,39 @@ describe.skipIf(!SHOULD_RUN)("the verify run's sessions (runc on a rootless daem
     await suitePasses(d, owner, suite);
   }, 600_000);
 
+  it("waits for an index out of reach, and charges a dependency it lacks to the author", async () => {
+    const d = deps();
+    const refused = "export HTTPS_PROXY=http://127.0.0.1:9";
+    const { taskId } = await executingTask(
+      "unreachable",
+      copyToolchain,
+      {
+        ...SKILL_WITH_DEPENDENCY,
+        "skills/echo/SKILL.md": SKILL_WITH_DEPENDENCY["skills/echo/SKILL.md"].replace(
+          "idna==3.10",
+          "idna==0.0.0",
+        ),
+      },
+      {
+        verifyCommand: SKILLS_VERIFY_COMMAND,
+        verifyInstallCommand: `${refused}\n${SKILLS_INSTALL_COMMAND}`,
+      },
+    );
+    await toVerifying(taskId);
+    const owner = { taskId, token: TOKEN };
+    const stage = async () => {
+      const state = expectOk(await createTaskSandbox(d, { ...owner, phase: "stage" }, LIVE));
+      return stageTree(d, { ...owner, state, fixPass: 0, retryInSeconds: 120 }, BOUNDS);
+    };
+
+    expect(expectOk(await stage())).toBe("unavailable");
+
+    await db.update(codingRepos).set({ verifyInstallCommand: SKILLS_INSTALL_COMMAND });
+    expect(expectOk(await stage())).toBe("hand_back");
+    const row = await tx((trx) => store.getTask(trx, taskId));
+    expect(row?.verifyFindings?.output).toContain("the dependencies do not resolve to wheels");
+  }, 600_000);
+
   /** Runs the task's verify command in its suite session and expects it to pass. */
   async function suitePasses(
     d: ReturnType<typeof deps>,

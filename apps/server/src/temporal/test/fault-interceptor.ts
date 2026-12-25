@@ -8,7 +8,9 @@
  * - a window whose id contains `slow-fire` holds `startRun` for a second, so
  *   the test can signal it while it fires;
  * - a workflow whose id contains `fast-retry` retries its activities after
- *   100 ms, so a test spends seconds on a production retry policy.
+ *   100 ms, so a test spends seconds on a production retry policy;
+ * - a workflow whose id contains `fast-timers` has its timers run 10,000 times
+ *   as fast, so a wait of hours takes under a second.
  */
 
 import { RetryState } from "@temporalio/common";
@@ -32,6 +34,10 @@ export const interceptors: WorkflowInterceptorsFactory = () => ({
           return next({ ...input, options: { ...input.options, workflowExecutionTimeout: "1s" } });
         }
         return next(input);
+      },
+      startTimer(input, next) {
+        if (!workflowInfo().workflowId.includes("fast-timers")) return next(input);
+        return next({ ...input, durationMs: Math.ceil(input.durationMs / 10_000) });
       },
       async scheduleActivity(input, next) {
         const { workflowId } = workflowInfo();

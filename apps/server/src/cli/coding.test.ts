@@ -109,6 +109,7 @@ describe("codingCli", () => {
           status: "executing",
           repoName: "cogmo",
           goal: "Fix the\tflaky\n\n  test",
+          installRetryAt: null,
           createdAt: new Date("2026-12-04T10:00:00.000Z"),
         },
         {
@@ -116,6 +117,7 @@ describe("codingCli", () => {
           status: "pr_open",
           repoName: "skills",
           goal: `${"a".repeat(70)} tail`,
+          installRetryAt: null,
           createdAt: new Date("2026-12-03T10:00:00.000Z"),
         },
       ]);
@@ -131,6 +133,35 @@ describe("codingCli", () => {
     });
 
     it.each([
+      { status: "verifying", inMs: 60_000, shown: true },
+      { status: "verifying", inMs: -60_000, shown: false },
+      { status: "failed", inMs: 60_000, shown: false },
+    ] as const)(
+      "shows an install's next try while the run waits for it: $status, $inMs ms ahead",
+      async ({ status, inMs, shown }) => {
+        const installRetryAt = new Date(Date.now() + inMs);
+        const d = deps();
+        d.codingStore.listTasks.mockResolvedValue([
+          {
+            id: TASK_ID,
+            status,
+            repoName: "skills",
+            goal: "Add echo",
+            installRetryAt,
+            createdAt: new Date("2026-12-04T10:00:00.000Z"),
+          },
+        ]);
+        const { io, out } = captureIo();
+
+        expect(await run(["list"], d, io)).toBe(0);
+        const cell = shown
+          ? `${status} (install retried at ${installRetryAt.toISOString()})`
+          : status;
+        expect(out[1]?.split("\t")[1]).toBe(cell);
+      },
+    );
+
+    it.each([
       ["an ANSI sequence", "\x1b[2K\x1b[1Arm -rf\x1b[0m done", "rm -rf done"],
       ["C0 controls", "back\x08\x08space\x00bell\x07", "back space bell"],
       ["an 8-bit CSI sequence", "csi\x9b2Kend", "csiend"],
@@ -144,6 +175,7 @@ describe("codingCli", () => {
           status: "queued",
           repoName: "cogmo",
           goal,
+          installRetryAt: null,
           createdAt: new Date("2026-12-04T10:00:00.000Z"),
         },
       ]);

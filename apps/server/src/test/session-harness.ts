@@ -47,6 +47,12 @@ export function sessionHarness(...scripts: ExecScript[]): SessionHarness {
         entry.stdin = input;
       });
     });
+    // A buffered exec, the compile's index check, succeeds and takes no script.
+    session.exec.mockImplementation(async (cmd, opts) => {
+      state.execs.push({ cmd, stdin: "" });
+      state.envs.push(opts?.env);
+      return { exitCode: 0, stdout: "", stderr: "", wallTimeSeconds: 0, truncated: false };
+    });
     return session;
   });
   sandbox.delete.mockImplementation(async () => {
