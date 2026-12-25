@@ -1022,15 +1022,15 @@ describe("OpenAICompatibleProvider", () => {
       expect(meta.stopReason).toBe("refusal");
     });
 
-    it("keeps a streamed refusal when the connection drops", async () => {
+    it.each([
+      ["refusal field", { delta: { refusal: "I can't" }, finish_reason: null }],
+      ["content_filter", { delta: {}, finish_reason: "content_filter" }],
+      ["content_filter with no delta", { finish_reason: "content_filter" }],
+    ])("keeps a streamed refusal when the connection drops: %s", async (_name, choice) => {
       const provider = createProvider();
       mockCreate.mockResolvedValueOnce(
         (async function* () {
-          yield {
-            model: "m",
-            choices: [{ delta: { refusal: "I can't" }, finish_reason: null }],
-            usage: null,
-          };
+          yield { model: "m", choices: [choice], usage: null };
           throw new Error("terminated");
         })(),
       );

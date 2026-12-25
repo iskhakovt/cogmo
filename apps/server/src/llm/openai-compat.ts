@@ -264,13 +264,12 @@ export class OpenAICompatibleProvider implements LlmProvider {
 
           const delta = chunk.choices[0]?.delta;
           reason = chunk.choices[0]?.finish_reason || reason;
+          // The refusal's own text isn't forwarded: the turn answers with its refusal reply.
+          if (delta?.refusal || reason === "content_filter") refused = true;
 
           if (!delta) continue;
 
           reasoningChars += reasoningText(delta)?.length ?? 0;
-
-          // The refusal's own text isn't forwarded: the turn answers with its refusal reply.
-          if (delta.refusal) refused = true;
 
           // Text content
           if (delta.content) {
