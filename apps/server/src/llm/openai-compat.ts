@@ -257,9 +257,10 @@ export class OpenAICompatibleProvider implements LlmProvider {
           // Usage comes in the final chunk (stream_options: include_usage)
           if (chunk.usage) {
             usage = fromOpenAIUsage(chunk.usage);
-            // The extra chunk `include_usage` asks for, sent once the reply is over.
-            if (chunk.choices.length === 0) usageChunk = true;
           }
+          // The extra chunk `include_usage` asks for, sent once the reply is
+          // over: a chunk with choices after it says it wasn't.
+          usageChunk = chunk.choices.length === 0 && (usageChunk || chunk.usage != null);
 
           const delta = chunk.choices[0]?.delta;
           reason = chunk.choices[0]?.finish_reason || reason;
@@ -933,7 +934,6 @@ function fromOpenAIFinishReason(reason: string | null): Result<StopReason, Unfin
     case null:
       return ok("end_turn");
     case "tool_calls":
-    case "function_call":
       return ok("tool_use");
     case "length":
       return ok("max_tokens");

@@ -950,6 +950,12 @@ describe("OpenAICompatibleProvider", () => {
       expect(error).toBeInstanceOf(UnfinishedReplyError);
     });
 
+    it("doesn't take a usage chunk that content follows for the end of the reply", async () => {
+      const { error } = await failure([usageChunk, text("Half")]);
+
+      expect(error).toBeInstanceOf(UnfinishedReplyError);
+    });
+
     it("takes the closing usage chunk for the end of a reply with no finish reason", async () => {
       const provider = createProvider();
       mockCreate.mockResolvedValueOnce(mockStream([text("Whole reply."), usageChunk]));
@@ -960,7 +966,7 @@ describe("OpenAICompatibleProvider", () => {
       expect(meta.stopReason).toBe("end_turn");
     });
 
-    it.each(["error", "aborted", "insufficient_system_resource", "something_new"])(
+    it.each(["error", "aborted", "insufficient_system_resource", "function_call", "something_new"])(
       "fails a reply that finishes with %s",
       async (reason) => {
         const { error } = await failure([text("Half"), finish(reason), usageChunk]);
@@ -975,16 +981,13 @@ describe("OpenAICompatibleProvider", () => {
       },
     );
 
-    it.each([
-      ["eos", "end_turn"],
-      ["function_call", "tool_use"],
-    ])("maps finish reason %s to %s", async (reason, expected) => {
+    it("maps finish reason eos to end_turn", async () => {
       const provider = createProvider();
-      mockCreate.mockResolvedValueOnce(mockStream([text("ok"), finish(reason)]));
+      mockCreate.mockResolvedValueOnce(mockStream([text("ok"), finish("eos")]));
 
       const { meta } = await drainFrames(provider.chatStream(params));
 
-      expect(meta.stopReason).toBe(expected);
+      expect(meta.stopReason).toBe("end_turn");
     });
 
     it("ends a whole response that names no finish reason", async () => {

@@ -270,7 +270,8 @@ export class AnthropicProvider implements LlmProvider {
                 throw new SchemaEnforcementError(usage);
               }
               stopReason = reason;
-              if (event.delta.stop_reason !== null) ended = true;
+              // An endpoint other than Anthropic's may leave the field out.
+              if (event.delta.stop_reason != null) ended = true;
               // Carried only after a server-side model fallback mid-stream:
               // the serving model's entries, which replace `message_start`'s.
               if (event.input_transformations != null) {

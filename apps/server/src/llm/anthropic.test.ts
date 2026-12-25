@@ -465,6 +465,10 @@ describe("AnthropicProvider", () => {
     it.each([
       ["no closing event", [start, half]],
       ["a message_delta without a stop reason", [start, half, delta(null)]],
+      [
+        "a message_delta that omits the stop reason",
+        [start, half, { type: "message_delta", delta: {}, usage: { output_tokens: 3 } }],
+      ],
     ])("fails a stream that ends with %s as a dropped connection", async (_name, events) => {
       const provider = createProvider();
       mockCreate.mockResolvedValueOnce(mockStream(events));
