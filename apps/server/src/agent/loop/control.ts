@@ -113,7 +113,7 @@ function spend(budgets: Readonly<RepairBudgets>, subtype: BudgetedSubtype | null
   return subtype === null ? { ...budgets } : { ...budgets, [subtype]: budgets[subtype] - 1 };
 }
 
-/** Counts a response toward {@link MAX_OUTPUT_CAPPED_ITERATIONS}. */
+/** Counts a response that stopped at the output cap, for {@link limitOutputCapped}. */
 function countOutputCap(control: LoopControl, stopReason: StopReason): LoopControl {
   if (stopReason !== "max_tokens") return control;
   return { ...control, outputCapped: control.outputCapped + 1 };

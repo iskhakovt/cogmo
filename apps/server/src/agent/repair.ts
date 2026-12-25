@@ -51,8 +51,9 @@ import { countServerMismatches } from "./server-mismatches.js";
  *    pre-flight per turn, outside the loop.
  *  - `max_tokens` — the reply hit its output cap. The repair answers a
  *    cut-off tool call with an `is_error` tool_result so the model can
- *    retry it smaller; the degrade covers budget exhaustion and a reply
- *    with no text to keep ({@link classifyPostStream}). A cut-off reply
+ *    retry it smaller; the degrade covers budget exhaustion, a turn that
+ *    keeps reaching the cap ({@link limitOutputCapped}) and a reply with no
+ *    text to keep ({@link classifyPostStream}). A cut-off reply
  *    that *does* carry text is neither — see the `truncated` arm of
  *    {@link TurnOutcome}.
  *  - `stuck_loop`, `stuck_loop_cumulative` — Class D loop-pathology trips
@@ -321,10 +322,10 @@ function classifyOutputCap(
 }
 
 /**
- * How many responses of one turn may stop at the output cap. Each is billed
- * for a full cap of output on top of the grown input, and nothing else ends
- * such a turn before the iteration cap: its responses differ, so Class D
- * never trips.
+ * Which capped response of a turn degrades it instead of carrying it on. Each
+ * is billed for a full cap of output on top of the grown input, and nothing
+ * else ends such a turn before the iteration cap: its responses differ, so
+ * Class D never trips.
  */
 export const MAX_OUTPUT_CAPPED_ITERATIONS = 3;
 
