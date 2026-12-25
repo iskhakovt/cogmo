@@ -202,6 +202,9 @@ function makeFakeExec(): FakeExec {
   };
 }
 
+/** The index check's exec, its package installed. */
+const INDEX_ANSWERS = { exitCode: 0, stdout: "", stderr: "", wallTimeSeconds: 0, truncated: false };
+
 interface CompilerHarness {
   sandbox: MockProxy<SandboxClient>;
   session: MockProxy<SandboxSession>;
@@ -214,6 +217,8 @@ function buildCompilerHarness(execFactory: () => FakeExec): CompilerHarness & { 
   const exec = execFactory();
   const session = mock<SandboxSession>();
   session.execStreaming.mockResolvedValue(exec.handle);
+  // The index check after a compile uv refused: the index answers.
+  session.exec.mockResolvedValue(INDEX_ANSWERS);
 
   const sandbox = mock<SandboxClient>();
   const ensureCalls: string[] = [];
@@ -309,6 +314,39 @@ describe("makeSandboxLockfileCompiler", () => {
     if (!result.isErr()) return;
     expect(result.error.kind).toBe("resolver_failed");
     expect(result.error.message).toMatch(/Distribution not found/);
+    expect(h.deleteCalls).toBe(1);
+  });
+
+  it.each<[string, (session: MockProxy<SandboxSession>) => void]>([
+    [
+      "refuses the check",
+      (session) => session.exec.mockResolvedValue({ ...INDEX_ANSWERS, exitCode: 2 }),
+    ],
+    ["hangs past the check", (session) => session.exec.mockRejectedValue(new Error("timed out"))],
+  ])("returns transport_failed when uv fails and the index %s", async (_name, arrange) => {
+    const h = buildCompilerHarness(makeFakeExec);
+    arrange(h.session);
+    const compiler = makeSandboxLockfileCompiler({
+      sandbox: h.sandbox,
+      image: "cogmo-skills:test",
+    });
+
+    const promise = compiler.compile(["idna==3.10"]);
+    await new Promise((r) => setImmediate(r));
+    h.exec.stderrSource.write("error: Failed to fetch: https://pypi.org/simple/idna/\n");
+    h.exec.waitResolve(2);
+
+    expect(await promise).toEqual(
+      err({
+        kind: "transport_failed",
+        message:
+          "the package index does not answer: error: Failed to fetch: https://pypi.org/simple/idna/",
+      }),
+    );
+    expect(h.session.exec).toHaveBeenCalledWith(
+      ["sh", "-c", expect.stringMatching(/uv pip install .*--no-cache .*pyyaml==\S+$/)],
+      expect.objectContaining({ workingDir: "/", timeoutMs: 30_000 }),
+    );
     expect(h.deleteCalls).toBe(1);
   });
 
@@ -605,6 +643,9 @@ describe("makeSandboxLockfileCompiler behind the egress proxy", () => {
       kind: "resolver_failed",
       message: "error: proxy http://metadata:[egress credential]@127.0.0.1:3128 refused",
     });
+    // The index check goes out as the compile does.
+    expect(h.envs).toHaveLength(3);
+    expect(h.envs[2]).toEqual(h.envs[1]);
   });
 
   it.each<[string, (exec: FakeExec, failure: Error) => void]>([

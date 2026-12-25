@@ -64,6 +64,7 @@ const FAILURE_LABELS: Readonly<Record<CodingTaskFailureReason, string>> = {
   auth_failed: "The push was rejected: GitHub authentication failed",
   stage_failed: "Preparing the tree for verify failed",
   install_failed: "The install command failed",
+  install_unavailable: "The install command could not reach what it downloads",
   verify_failed: "Verify failed",
   verify_timed_out: "Verify timed out",
   presubmit_refused: "The pre-submit refused the skill",

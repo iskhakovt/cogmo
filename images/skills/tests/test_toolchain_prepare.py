@@ -9,9 +9,11 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 _IMAGE = Path(__file__).parent.parent
 _UNTRACKED = shutil.ignore_patterns("__pycache__", "*.py[co]", ".venv", ".ruff_cache", ".pytest_cache")
@@ -24,10 +26,14 @@ pytestmark = pytest.mark.skipif(
 
 _FAKE_UV = """\
 #!{python}
-import json, os, sys
+import json, os, sys, time
 stdin = sys.stdin.read() if "compile" in sys.argv else ""
 with open({log!r}, "a") as log:
     log.write(json.dumps({{"argv": sys.argv[1:], "stdin": stdin, "cwd": os.getcwd()}}) + "\\n")
+if os.environ.get("FAKE_INDEX") == "refuses":
+    sys.exit("error sending request: connection refused")
+if os.environ.get("FAKE_INDEX") == "hangs" or "slow==1.0" in stdin:
+    time.sleep(60)
 if "nowheel==1.0" in stdin:
     sys.exit("nowheel has no usable wheels")
 if "compile" in sys.argv:
@@ -74,9 +80,10 @@ class Repo:
         path.write_text(text)
         return path
 
-    def prepare(self, base: str | None = None) -> subprocess.CompletedProcess[str]:
+    def prepare(self, base: str | None = None, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {
             **os.environ,
+            **extra,
             "PATH": os.pathsep.join([str(self.bin), str(Path(sys.executable).parent), os.environ.get("PATH", "")]),
             "COGMO_VERIFY_BASE": self.base if base is None else base,
         }
@@ -258,6 +265,64 @@ def test_it_says_what_the_author_must_change(repo: Repo, skill_md: str | None, s
     assert "prepare: echo: " in result.stderr
     assert says in result.stderr
     assert not (repo.root / "skills/echo/requirements.lock").exists()
+
+
+_WITH_DEPENDENCY = _SKILL_MD.format(extra='dependencies: ["idna==3.10"]\n')
+
+
+def test_it_checks_the_index_with_its_own_pyyaml_past_the_cache(repo: Repo) -> None:
+    repo.write("skills/echo/SKILL.md", _SKILL_MD.format(extra='dependencies: ["nowheel==1.0"]\n'))
+    assert repo.prepare().returncode == 1
+    _, check = repo.uv_calls()
+    argv = check["argv"]
+    assert isinstance(argv, list)
+    assert argv[:2] == ["pip", "install"]
+    assert "--no-cache" in argv
+    assert argv[-1] == f"pyyaml=={yaml.__version__}"
+    assert check["cwd"] == str(repo.toolchain)
+
+
+def test_it_exits_75_at_once_while_the_index_refuses(repo: Repo) -> None:
+    for name in ("echo", "other"):
+        repo.write(f"skills/{name}/SKILL.md", _WITH_DEPENDENCY)
+    result = repo.prepare(FAKE_INDEX="refuses")
+    assert result.returncode == 75
+    assert (
+        "prepare: echo: the package index does not answer; the dependencies do not resolve to wheels:\nerror sending"
+        in result.stderr
+    )
+    # The compile and the check: the second skill would meet the same index.
+    assert len(repo.uv_calls()) == 2
+
+
+def test_it_exits_75_when_the_index_hangs_past_the_deadline_and_the_check(repo: Repo) -> None:
+    script = repo.toolchain / ".cogmo" / "prepare"
+    text = script.read_text()
+    assert "INDEX_CHECK_SECONDS = 30\n" in text
+    script.write_text(text.replace("INDEX_CHECK_SECONDS = 30\n", "INDEX_CHECK_SECONDS = 1\n"))
+    repo.write("skills/echo/SKILL.md", _WITH_DEPENDENCY)
+    result = repo.prepare(FAKE_INDEX="hangs", COGMO_INSTALL_DEADLINE=str(int(time.time()) + 1))
+    assert result.returncode == 75
+    assert "still running when the step's time ran out" in result.stderr
+
+
+@pytest.mark.parametrize("ahead", [1, -1])
+def test_an_install_that_is_merely_slow_is_the_authors(repo: Repo, ahead: int) -> None:
+    repo.write("skills/echo/SKILL.md", _SKILL_MD.format(extra='dependencies: ["slow==1.0"]\n'))
+    result = repo.prepare(COGMO_INSTALL_DEADLINE=str(int(time.time()) + ahead))
+    assert result.returncode == 1
+    assert "still running when the step's time ran out" in result.stderr
+
+
+def test_it_prepares_no_further_skill_once_its_time_ran_out(repo: Repo) -> None:
+    for name in ("echo", "other", "third"):
+        repo.write(f"skills/{name}/SKILL.md", _SKILL_MD.format(extra='dependencies: ["slow==1.0"]\n'))
+    result = repo.prepare(COGMO_INSTALL_DEADLINE=str(int(time.time()) - 1))
+    assert result.returncode == 1
+    assert "prepare: echo: " in result.stderr
+    assert "no skill after it was prepared" in result.stderr
+    assert "prepare: other: " not in result.stderr
+    assert sum("--no-cache" in str(call["argv"]) for call in repo.uv_calls()) == 1
 
 
 def test_it_leaves_an_unchanged_skill_alone(repo: Repo) -> None:

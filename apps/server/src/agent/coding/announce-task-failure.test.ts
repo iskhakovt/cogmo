@@ -35,7 +35,12 @@ function harness(opts: { repoName?: string; task?: Partial<CodingTaskRow> | null
 const failed = (reason: CodingTaskFailureReason) => ({ taskId: FIXTURE_TASK_ID, reason });
 
 describe("announceTaskFailure", () => {
-  it.each(["presubmit_refused", "presubmit_stale_base", "install_failed"] as const)(
+  it.each([
+    "presubmit_refused",
+    "presubmit_stale_base",
+    "install_failed",
+    "install_unavailable",
+  ] as const)(
     "emits a skills-repo task's %s as a failure notice under its task's id",
     async (reason) => {
       const h = harness({ task: { failureDetail: "the detail" } });

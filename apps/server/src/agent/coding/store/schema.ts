@@ -189,6 +189,10 @@ export const codingTasks = pgTable(
     // pass; null until the first. The fix session reads it, and the next
     // failed suite overwrites it.
     verifyFindings: jsonbZod("verify_findings", VerifyFindingsSchema),
+    // When the verify run repeats an install command that could not reach what
+    // it downloads, written by `stageTree` under the run's claim. It means a
+    // wait only at `verifying` and while the time is ahead, so nothing clears it.
+    installRetryAt: timestamp("install_retry_at", { withTimezone: true }),
     createdAt: ts(),
   },
   (t) => [
@@ -219,7 +223,7 @@ export const codingTasks = pgTable(
     // Nothing is allocated, captured or claimed before the plan run's claim.
     check(
       "chk_coding_tasks_queued_bare",
-      sql`${t.status} <> 'queued' OR (${t.worktreeAssignment} IS NULL AND ${t.sessionId} IS NULL AND ${t.containerId} IS NULL AND ${t.plan} IS NULL AND ${t.planApprovedAt} IS NULL AND ${t.prMetadata} IS NULL AND ${t.resourceUsage} IS NULL AND ${t.claimedByRunId} IS NULL AND ${t.presubmitVerdict} IS NULL AND ${t.presubmitFixPasses} = 0 AND ${t.publishedCommit} IS NULL AND ${t.verifyFindings} IS NULL)`,
+      sql`${t.status} <> 'queued' OR (${t.worktreeAssignment} IS NULL AND ${t.sessionId} IS NULL AND ${t.containerId} IS NULL AND ${t.plan} IS NULL AND ${t.planApprovedAt} IS NULL AND ${t.prMetadata} IS NULL AND ${t.resourceUsage} IS NULL AND ${t.claimedByRunId} IS NULL AND ${t.presubmitVerdict} IS NULL AND ${t.presubmitFixPasses} = 0 AND ${t.publishedCommit} IS NULL AND ${t.verifyFindings} IS NULL AND ${t.installRetryAt} IS NULL)`,
     ),
     // `persist-plan` precedes `set-status-plan-ready`.
     check(
