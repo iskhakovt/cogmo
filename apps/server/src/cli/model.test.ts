@@ -589,13 +589,16 @@ describe("cogmo model set", () => {
   });
 
   it("refuses a level Anthropic doesn't define", async () => {
-    const { io } = captureIo();
+    const deps = routed();
+    const { io, err } = captureIo();
     const code = await run(
       ["set", "qwen-3-6-plus", "--provider", "anthropic", "--effort", "extreme"],
-      routed(),
+      deps,
       io,
     );
     expect(code).toBe(2);
+    expect(err.join("\n")).toMatch(/low.*medium.*high.*xhigh.*max/);
+    expect(deps.agentStore.setModelProviderEffort).not.toHaveBeenCalled();
   });
 
   it("refuses --extra-body on an anthropic row", async () => {
