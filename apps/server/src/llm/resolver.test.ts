@@ -6,6 +6,7 @@ import type { Transactor } from "../db/index.js";
 import type { SecretsStore } from "../secrets/store/index.js";
 import { expectDefined } from "../test/assertions.js";
 import { mockProvider } from "../test/factories.js";
+import type { Effort } from "./effort.js";
 import type { ExtraBody } from "./extra-body.js";
 import { FallbackLlmProvider } from "./fallback.js";
 import { constantResolver, createDbProviderResolver, ProviderConfigError } from "./resolver.js";
@@ -23,6 +24,7 @@ type ProviderRow = {
   contextWindow: number | null;
   maxOutputTokens: number | null;
   extraBody: ExtraBody | null;
+  effort: Effort | null;
 };
 
 function row(overrides: Partial<ProviderRow> = {}): ProviderRow {
@@ -36,6 +38,7 @@ function row(overrides: Partial<ProviderRow> = {}): ProviderRow {
     contextWindow: null,
     maxOutputTokens: null,
     extraBody: null,
+    effort: null,
     ...overrides,
   };
 }
@@ -249,7 +252,7 @@ describe("createDbProviderResolver — happy path", () => {
     });
   });
 
-  describe("an anthropic row's binding controls", () => {
+  describe("an anthropic row's request settings", () => {
     /** Send one chat to Opus 5.5 through the resolved provider; return what went out. */
     async function sendThrough(overrides: Partial<ProviderRow>): Promise<Request> {
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
@@ -294,6 +297,14 @@ describe("createDbProviderResolver — happy path", () => {
         thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
       });
       expect(request.headers.get("anthropic-beta")).toBe("thinking-binding-controls-2026-08-01");
+    });
+
+    it("sends the row's effort, and no output_config when it has none", async () => {
+      const set = await sendThrough({ effort: "high" });
+      const unset = await sendThrough({});
+
+      expect(await set.json()).toMatchObject({ output_config: { effort: "high" } });
+      expect(await unset.json()).not.toHaveProperty("output_config");
     });
 
     it("sends the header and no thinking parameter when the row sets no behaviour", async () => {

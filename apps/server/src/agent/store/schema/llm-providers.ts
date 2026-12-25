@@ -2,6 +2,7 @@ import { boolean, integer, pgEnum, pgTable, text, unique, uuid } from "drizzle-o
 import { z } from "zod";
 import { jsonbZod, pk, ts } from "../../../db/helpers.js";
 import { CacheDialectSchema } from "../../../llm/cache-dialect.js";
+import { EFFORT_LEVELS } from "../../../llm/effort.js";
 import { StoredExtraBodySchema } from "../../../llm/extra-body.js";
 import { PrefixMismatchBehaviorSchema } from "../../../llm/prefix-mismatch-behavior.js";
 import { logger } from "../../../logger.js";
@@ -56,6 +57,8 @@ export const llmProviders = pgTable("llm_providers", {
   createdAt: ts(),
 });
 
+export const llmEffort = pgEnum("llm_effort", EFFORT_LEVELS);
+
 /**
  * For a given model, which providers can serve it and in what order.
  *
@@ -68,6 +71,10 @@ export const llmProviders = pgTable("llm_providers", {
  * model on an OpenAI-compatible provider; null sends only the adapter's own.
  * Writes are checked against `ExtraBodySchema`, reads against the more
  * lenient `StoredExtraBodySchema`. Anthropic rows never carry one.
+ *
+ * `effort` is the level an Anthropic provider's requests for the model ask
+ * for; null sends none, which keeps the model's own default. OpenAI-compatible
+ * rows never carry one: theirs goes in `extraBody`, where the endpoint takes it.
  */
 export const modelProviders = pgTable(
   "model_providers",
@@ -82,6 +89,7 @@ export const modelProviders = pgTable(
     contextWindow: integer("context_window"), // null → resolver falls back
     maxOutputTokens: integer("max_output_tokens"), // null → resolver falls back
     extraBody: jsonbZod("extra_body", StoredExtraBodySchema), // null → the adapter's fields only
+    effort: llmEffort("effort"), // null → the model's default
     createdAt: ts(),
   },
   (t) => [

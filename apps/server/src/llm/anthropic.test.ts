@@ -10,7 +10,13 @@ import { captureLogLines } from "../test/log-lines.js";
 import { type OtelHarness, setupOtelHarness } from "../test/otel-harness.js";
 import { AnthropicProvider, type AnthropicProviderOptions } from "./anthropic.js";
 import { extractText } from "./content.js";
-import { MissingToolCallError, ProviderProtocolError, ToolArgsCutOffError } from "./errors.js";
+import { EFFORT_LEVELS } from "./effort.js";
+import {
+  MissingToolCallError,
+  ProviderProtocolError,
+  SchemaEnforcementError,
+  ToolArgsCutOffError,
+} from "./errors.js";
 import { toObjectJsonSchema } from "./json-schema.js";
 import { CLEARED_PLACEHOLDER } from "./tool-result-clearing.js";
 import type {
@@ -1965,10 +1971,16 @@ describe("AnthropicProvider", () => {
     });
 
     it.each([
-      "claude-opus-5-5",
+      "claude-fable-5-2",
+      "claude-mythos-5-2",
       "claude-fable-5-1",
+      "claude-mythos-5-1",
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-sonnet-5-5-20261001",
+      "claude-haiku-5-5",
     ])("sends block_binding with adaptive thinking to %s", async (model) => {
       const bodies = await sentBodies(provider(undefined, { prefixMismatchBehavior: "error" }), {
         model,
@@ -1984,7 +1996,7 @@ describe("AnthropicProvider", () => {
       }
     });
 
-    it.each(["claude-sonnet-5", "claude-haiku-4-5", "claude-mythos-5-1", "claude-opus-5"])(
+    it.each(["claude-sonnet-5", "claude-haiku-4-5", "claude-mythos-5", "claude-opus-5"])(
       "sends no thinking parameter to %s, which runs no prefix check",
       async (model) => {
         const bodies = await sentBodies(
@@ -2003,6 +2015,191 @@ describe("AnthropicProvider", () => {
       const bodies = await sentBodies(provider(), { model: "claude-opus-5-5", ...PARAMS });
 
       for (const body of Object.values(bodies)) expect(body).not.toHaveProperty("thinking");
+    });
+  });
+
+  describe("effort", () => {
+    const PARAMS = {
+      model: "claude-sonnet-5-6",
+      system: "sys",
+      messages: [{ role: "user" as const, content: "hi" }],
+    };
+    const FORMAT: ResponseFormat = {
+      type: "json_schema",
+      name: "person",
+      schema: {
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    };
+    /** An open object, which goes on the tool path. */
+    const OPEN_FORMAT: ResponseFormat = {
+      type: "json_schema",
+      name: "bag",
+      schema: { type: "object", additionalProperties: {} },
+    };
+
+    const outputConfig = (body: string): unknown =>
+      z.looseObject({ output_config: z.unknown() }).partial().parse(JSON.parse(body)).output_config;
+
+    /** The JSON of the chat, stream and count request for `params`. */
+    async function sentJson(
+      options: AnthropicProviderOptions,
+      params: CountTokensParams,
+    ): Promise<{ chat: string; stream: string; count: string }> {
+      mockCreate.mockReset();
+      mockCountTokens.mockReset();
+      const p = new AnthropicProvider("test-key", undefined, options);
+      mockCreate.mockResolvedValueOnce({
+        content: [{ type: "tool_use", id: "tu_1", name: "bag", input: {} }],
+        stop_reason: "tool_use",
+        model: params.model,
+        usage: { input_tokens: 5, output_tokens: 1 },
+      });
+      await p.chat(params);
+      mockCreate.mockResolvedValueOnce(
+        mockStream([
+          {
+            type: "message_start",
+            message: { model: params.model, usage: { input_tokens: 5, output_tokens: 0 } },
+          },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 1 },
+          },
+        ]),
+      );
+      await drainFrames(p.chatStream(params));
+      mockCountTokens.mockResolvedValueOnce({ input_tokens: 5 });
+      await p.countTokens(params);
+      return {
+        chat: JSON.stringify(expectDefined(mockCreate.mock.calls[0], "chat call")[0]),
+        stream: JSON.stringify(expectDefined(mockCreate.mock.calls[1], "stream call")[0]),
+        count: JSON.stringify(expectDefined(mockCountTokens.mock.calls[0], "count call")[0]),
+      };
+    }
+
+    it.each(EFFORT_LEVELS)("sends %s on messages and counts", async (effort) => {
+      const sent = await sentJson({ effort }, PARAMS);
+
+      for (const body of Object.values(sent)) {
+        expect(outputConfig(body)).toEqual({ effort });
+      }
+    });
+
+    it("sends the bytes it would send without the setting when there is none", async () => {
+      const sent = await sentJson({}, PARAMS);
+
+      const system = '"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}]';
+      const messages = '"messages":[{"role":"user","content":"hi"}]';
+      const betas = '"betas":["thinking-binding-controls-2026-08-01"]';
+      const chat = `{"model":"claude-sonnet-5-6","max_tokens":8192,${system},${messages},${betas}}`;
+      expect(sent).toEqual({
+        chat,
+        stream: `${chat.slice(0, -1)},"stream":true}`,
+        count: `{"model":"claude-sonnet-5-6",${messages},${system},${betas}}`,
+      });
+    });
+
+    it("goes beside a structured output's format, which goes alone without it", async () => {
+      const withEffort = await sentJson({ effort: "high" }, { ...PARAMS, responseFormat: FORMAT });
+      const without = await sentJson({}, { ...PARAMS, responseFormat: FORMAT });
+
+      for (const body of Object.values(withEffort)) {
+        expect(outputConfig(body)).toEqual({
+          format: { type: "json_schema", schema: FORMAT.schema },
+          effort: "high",
+        });
+      }
+      for (const body of Object.values(without)) {
+        expect(outputConfig(body)).toEqual({
+          format: { type: "json_schema", schema: FORMAT.schema },
+        });
+      }
+    });
+
+    it("goes out on the tool path, which sends no output_config without it", async () => {
+      const withEffort = await sentJson(
+        { effort: "low" },
+        { ...PARAMS, responseFormat: OPEN_FORMAT },
+      );
+      const without = await sentJson({}, { ...PARAMS, responseFormat: OPEN_FORMAT });
+
+      for (const body of Object.values(withEffort)) {
+        expect(outputConfig(body)).toEqual({ effort: "low" });
+      }
+      for (const body of Object.values(without)) {
+        expect(outputConfig(body)).toBeUndefined();
+      }
+    });
+
+    it("goes to a third-party endpoint too, where the operator set it", async () => {
+      const sent = await sentJson({ effort: "high", firstParty: false }, PARAMS);
+
+      for (const body of Object.values(sent)) {
+        expect(outputConfig(body)).toEqual({ effort: "high" });
+      }
+    });
+  });
+
+  describe("schema_enforcement_failed", () => {
+    const PARAMS = {
+      model: "claude-sonnet-5-6",
+      system: "sys",
+      messages: [{ role: "user" as const, content: "hi" }],
+    };
+
+    it("throws from chat instead of returning the reply, with what it cost", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce({
+        content: [{ type: "text", text: '{"name":', citations: null }],
+        stop_reason: "schema_enforcement_failed",
+        model: "claude-sonnet-5-6",
+        usage: { input_tokens: 50, output_tokens: 20 },
+      });
+
+      const error = await provider.chat(PARAMS).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(SchemaEnforcementError);
+      expect(error).toMatchObject({ usage: { inputTokens: 50, outputTokens: 20 } });
+    });
+
+    it("fails the stream before its done frame, as the error the loop's replay takes", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce(
+        mockStream([
+          {
+            type: "message_start",
+            message: {
+              model: "claude-sonnet-5-6",
+              usage: { input_tokens: 50, output_tokens: 0 },
+            },
+          },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "tu_1", name: "write", input: {} },
+          },
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "schema_enforcement_failed" },
+            usage: { output_tokens: 20 },
+          },
+          { type: "message_stop" },
+        ]),
+      );
+
+      const types: string[] = [];
+      const drain = async () => {
+        for await (const frame of provider.chatStream(PARAMS)) types.push(frame.type);
+      };
+
+      await expect(drain()).rejects.toBeInstanceOf(ProviderProtocolError);
+      expect(types).not.toContain("done");
     });
   });
 
@@ -2984,6 +3181,29 @@ describe("AnthropicProvider", () => {
 
       expect(extractText(result.content)).toBe("Who is Alice?");
       expect(result.stopReason).toBe("end_turn");
+    });
+
+    it("reads a structured-output reply from its last text block", async () => {
+      const provider = createProvider();
+      mockCreate.mockResolvedValueOnce({
+        content: [
+          { type: "thinking", thinking: "", signature: "sig" },
+          { type: "text", text: '{"name":"Al', citations: null },
+          { type: "text", text: '{"name":"Alice","age":30}', citations: null },
+        ],
+        stop_reason: "end_turn",
+        model: "claude-sonnet-5-6",
+        usage: { input_tokens: 50, output_tokens: 20 },
+      });
+
+      const result = await provider.chat({
+        model: "claude-sonnet-5-6",
+        system: "Extract structured data",
+        messages: [{ role: "user", content: "Alice is 30" }],
+        responseFormat: PERSON_FORMAT,
+      });
+
+      expect(extractText(result.content)).toBe('{"name":"Alice","age":30}');
     });
 
     it("counts a structured-output request with its output format", async () => {
