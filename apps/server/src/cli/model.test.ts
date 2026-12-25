@@ -575,18 +575,17 @@ describe("cogmo model set", () => {
     expect(out.join("\n")).toMatch(/Restart `cogmo serve`/);
   });
 
-  it("refuses --effort on an openai_compatible row", async () => {
-    const deps = routed();
-    const { io, err } = captureIo();
-    const code = await run(
-      ["set", "qwen-3-6-plus", "--provider", "custom", "--effort", "high"],
-      deps,
-      io,
-    );
-    expect(code).toBe(2);
-    expect(err.join("\n")).toMatch(/--effort applies to Anthropic providers only/);
-    expect(deps.agentStore.setModelProviderEffort).not.toHaveBeenCalled();
-  });
+  it.each([[["--effort", "high"]], [["--clear-effort"]]])(
+    "refuses %j on an openai_compatible row",
+    async (flags) => {
+      const deps = routed();
+      const { io, err } = captureIo();
+      const code = await run(["set", "qwen-3-6-plus", "--provider", "custom", ...flags], deps, io);
+      expect(code).toBe(2);
+      expect(err.join("\n")).toMatch(/--effort applies to Anthropic providers only/);
+      expect(deps.agentStore.setModelProviderEffort).not.toHaveBeenCalled();
+    },
+  );
 
   it("refuses a level Anthropic doesn't define", async () => {
     const deps = routed();

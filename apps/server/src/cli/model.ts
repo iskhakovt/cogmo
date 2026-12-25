@@ -55,12 +55,12 @@ const EFFORT_HELP =
 /** Why a provider of `type` can't take the row settings given, or null when it can. */
 function scopeError(
   type: LlmProviderTypeValue,
-  given: { extraBody: ExtraBody | undefined; effort: Effort | undefined },
+  given: { extraBody: ExtraBody | undefined; effort: Effort | undefined; clearEffort: boolean },
 ): string | null {
   if (given.extraBody !== undefined && type !== "openai_compatible") {
     return "--extra-body applies to OpenAI-compatible providers only";
   }
-  if (given.effort !== undefined && type !== "anthropic") {
+  if ((given.effort !== undefined || given.clearEffort) && type !== "anthropic") {
     return "--effort applies to Anthropic providers only; an OpenAI-compatible endpoint that has its own effort field takes it through --extra-body";
   }
   return null;
@@ -242,7 +242,7 @@ async function addModelCmd(args: AddArgs, deps: ModelCliDeps, io: CliIo): Promis
     io.err(`No provider named "${args.provider}". Run \`cogmo provider list\` to see options.`);
     return 1;
   }
-  const outOfScope = scopeError(provider.type, { extraBody, effort });
+  const outOfScope = scopeError(provider.type, { extraBody, effort, clearEffort: false });
   if (outOfScope !== null) {
     io.err(outOfScope);
     return EXIT_USAGE;
@@ -318,7 +318,7 @@ async function setModelCmd(
     io.err(`Model "${model}" is not routed via provider "${provider}".`);
     return 1;
   }
-  const outOfScope = scopeError(target.type, { extraBody, effort });
+  const outOfScope = scopeError(target.type, { extraBody, effort, clearEffort });
   if (outOfScope !== null) {
     io.err(outOfScope);
     return EXIT_USAGE;
