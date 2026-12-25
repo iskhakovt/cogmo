@@ -128,6 +128,7 @@ const task: CodingTaskRow = {
   status: "queued",
   failureReason: null,
   failureDetail: null,
+  usageResetsAt: null,
   resourceUsage: null,
   idempotencyKey: null,
   claimedByRunId: null,
@@ -321,6 +322,74 @@ describe("ClaudeCodeBackend.plan", () => {
       ),
     );
     expect(events.at(-1)).toMatchObject({ kind: "complete", exitCode: 1, errorText: text });
+  });
+
+  // The fields as Claude Code 2.1.355 writes them; claude-cli.integration.test.ts holds the pinned CLI to them.
+  const RESET = 1_798_232_727;
+  const rateLimit = (status: string, resetsAt?: unknown) => ({
+    type: "rate_limit_event",
+    rate_limit_info: { status, resetsAt, rateLimitType: "five_hour", isUsingOverage: false },
+  });
+  const failedResult = (fields: object) => ({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    api_error_status: 429,
+    ...fields,
+  });
+  const LIMIT_TEXT = "You've hit your 5-hour limit · resets 9:05pm (UTC)";
+  const LIMITED = failedResult({ api_error: "usage_limit_reached", result: LIMIT_TEXT });
+
+  async function completionOf(frames: readonly object[], exitCode = 1) {
+    const { container } = fakeContainer(
+      `${frames.map((f) => JSON.stringify(f)).join("\n")}\n`,
+      exitCode,
+    );
+    const events = await collect(
+      new ClaudeCodeBackend({ model: "opus" }).plan({ task, repo, container }),
+    );
+    const complete = events.at(-1);
+    assertKind(complete, "complete");
+    return complete;
+  }
+
+  it.each([
+    ["the reset of the refusal", [rateLimit("allowed", 1), rateLimit("rejected", RESET)], RESET],
+    ["the last refusal's reset", [rateLimit("rejected", 1), rateLimit("rejected", RESET)], RESET],
+    [
+      "no reset the last refusal left out",
+      [rateLimit("rejected", RESET), rateLimit("rejected")],
+      null,
+    ],
+    [
+      "no reset the last refusal garbled",
+      [rateLimit("rejected", RESET), rateLimit("rejected", null)],
+      null,
+    ],
+    ["no reset of a request that was allowed", [rateLimit("allowed", RESET)], null],
+  ])("reports a session the usage limit ended, with %s", async (_, limits, reset) => {
+    expect(await completionOf([...limits, LIMITED])).toMatchObject({
+      isError: true,
+      errorText: LIMIT_TEXT,
+      usageLimit: { resetsAt: reset === null ? null : new Date(reset * 1000) },
+    });
+  });
+
+  it("takes only the CLI's code for a usage limit, never a 429, a refusal or its text", async () => {
+    const complete = await completionOf([
+      rateLimit("rejected", RESET),
+      failedResult({ result: LIMIT_TEXT }),
+    ]);
+    expect(complete.isError).toBe(true);
+    expect(complete).not.toHaveProperty("usageLimit");
+  });
+
+  it("reports no usage limit for a session that went on past a refusal", async () => {
+    const complete = await completionOf(
+      [rateLimit("rejected", RESET), { type: "result", is_error: false, api_error: null }],
+      0,
+    );
+    expect(complete).toEqual({ kind: "complete", exitCode: 0, isError: false, usage: {} });
   });
 
   it("leaves a successful session's closing text out of the error text", async () => {

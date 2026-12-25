@@ -939,6 +939,20 @@
       "when": 1798229835868,
       "tag": "0133_coding_skill_draft_source",
       "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1798232295615,
+      "tag": "0134_coding_usage_limited",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1798232296430,
+      "tag": "0135_coding_usage_reset_check",
+      "breakpoints": true
     }
   ]
 }
