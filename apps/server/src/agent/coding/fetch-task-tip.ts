@@ -17,6 +17,12 @@ const log = logger.child({ component: "coding.fetch-task-tip" });
 /** The fetch's cap: one task's commits take seconds. */
 const FETCH_TIMEOUT_MS = 60_000;
 
+/**
+ * For the fetch that carries the PAT: the host's credential helpers neither
+ * answer for it nor store it, and no redirect or URL rewrite takes it to HTTP.
+ */
+const PAT_FLAGS = ["-c", "credential.helper=", "-c", "protocol.http.allow=never"];
+
 /** `unreachable` includes a commit the remote no longer has. git's message is logged only. */
 export type FetchTipError =
   { kind: "credentials_unavailable" } | { kind: "auth_failed" } | { kind: "unreachable" };
@@ -51,8 +57,7 @@ export async function fetchTaskTip(
   const fetchTip = (askpass?: GitEnv) =>
     runGit(
       [
-        // The host's helpers neither answer for the PAT nor store it.
-        ...(askpass === undefined ? [] : ["-c", "credential.helper="]),
+        ...(askpass === undefined ? [] : PAT_FLAGS),
         "-C",
         deps.skillsRepoPath,
         "fetch",
@@ -65,10 +70,10 @@ export async function fetchTaskTip(
       { signal: bounded, detached: true, env: { GIT_TERMINAL_PROMPT: "0" } },
     );
   // Only HTTPS takes the PAT: SSH has its own keys, and HTTP would send it in clear.
-  // The rest of the host's git config, a URL rewrite included, is the operator's to decide.
   let fetching: () => Promise<unknown> = fetchTip;
   if (repo.remoteUrl.startsWith("https://")) {
     const identity = await loadRepoIdentity(deps, repo);
+    signal.throwIfAborted();
     if (identity.isErr()) return err({ kind: "credentials_unavailable" });
     fetching = () => withGitAskpass(identity.value.pat, fetchTip);
   }
@@ -77,6 +82,7 @@ export async function fetchTaskTip(
   if (fetched.isOk()) {
     // git exits 0 when it refuses the ref, as for a commit of a shallow remote.
     const kept = await revParse(deps.skillsRepoPath, ref);
+    signal.throwIfAborted();
     if (kept.isOk() && kept.value === sha) return ok(sha);
     log.warn({ taskId: task.id, sha }, "task's commit fetched but not kept");
     return err({ kind: "unreachable" });

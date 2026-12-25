@@ -67,12 +67,12 @@ function requestError(status: number): RequestError {
 
 function harness(
   row: Partial<CodingTaskRow>,
-  opts: { secretsStore?: SecretsStore; signal?: AbortSignal } = {},
+  opts: { secretsStore?: SecretsStore; signal?: AbortSignal; remoteUrl?: string } = {},
 ) {
   const store = mock<CodingStore>();
   store.getTask.mockResolvedValue(codingTaskRow({ triggerSource: "skill_draft", ...row }));
   store.getRepoById.mockResolvedValue(
-    codingRepoRow({ remoteUrl: "https://github.com/o/library.git" }),
+    codingRepoRow({ remoteUrl: opts.remoteUrl ?? "https://github.com/o/library.git" }),
   );
   const list = vi.fn<() => Promise<unknown>>().mockResolvedValue({ data: [] });
   const get = vi.fn<() => Promise<unknown>>().mockResolvedValue(pull());
@@ -137,6 +137,13 @@ describe("closeTaskPr", () => {
 
       expect(await h.close()).toEqual(ok({ kind: "none" }));
       expect(h.update).not.toHaveBeenCalled();
+    });
+
+    it("finds none once the remote names no GitHub repository", async () => {
+      const h = harness(PUBLISHED, { remoteUrl: "/srv/skills.git" });
+
+      expect(await h.close()).toEqual(ok({ kind: "none" }));
+      expect(h.list).not.toHaveBeenCalled();
     });
 
     it("looks nothing up for a task that published nothing", async () => {
@@ -220,13 +227,16 @@ describe("closeTaskPr", () => {
       expect(await h.close()).toEqual(expected);
     });
 
-    it("throws the signal's reason once aborted", async () => {
+    it.each([
+      ["fails", () => Promise.reject(new Error("aborted"))],
+      ["succeeds", () => Promise.resolve(pull({ state: "closed" }))],
+    ])("throws the signal's reason when aborted as the close %s", async (_, settle) => {
       const controller = new AbortController();
       const h = harness(RECORDED, { signal: controller.signal });
       const reason = new Error("cancelled");
-      h.update.mockImplementation(async () => {
+      h.update.mockImplementation(() => {
         controller.abort(reason);
-        throw new Error("aborted");
+        return settle();
       });
 
       await expect(h.close()).rejects.toBe(reason);

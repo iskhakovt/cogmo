@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type RequestListener, type Server } from "node:http";
+import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { generateCACertificate } from "mockttp";
 import { err, ok } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mock } from "vitest-mock-extended";
@@ -28,7 +30,7 @@ const REF = `refs/cogmo-draft/${FIXTURE_TASK_ID}`;
 let dir: string;
 let remote: string;
 let skillsRepoPath: string;
-let server: Server | undefined;
+let servers: Server[] = [];
 
 async function git(repo: string, ...args: string[]): Promise<string> {
   const identity = ["-c", "user.name=test", "-c", "user.email=test@cogmo"];
@@ -54,9 +56,11 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  server?.closeAllConnections();
-  server?.close();
-  server = undefined;
+  for (const server of servers) {
+    server.closeAllConnections();
+    server.close();
+  }
+  servers = [];
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -83,30 +87,43 @@ function fetchTip(
   );
 }
 
-/**
- * An HTTP remote that answers `status`, or never answers: its URL, its first
- * request, that request's end, and the credentials it was sent.
- */
-async function httpRemote(status: number | "never"): Promise<{
+interface HttpRemote {
   url: string;
+  /** Its first request. */
   requested: Promise<void>;
+  /** That request's connection, closed. */
   dropped: Promise<void>;
+  /** Every `Authorization` it was sent. */
   authorized: string[];
-}> {
+}
+
+/** An HTTP remote, over TLS with `tls`: it answers a status, redirects, or never answers. */
+async function httpRemote(
+  answer: number | "never" | { redirect: string },
+  opts: { tls?: true } = {},
+): Promise<HttpRemote> {
   const requested = Promise.withResolvers<void>();
   const dropped = Promise.withResolvers<void>();
   const authorized: string[] = [];
-  const listening = createServer((req, res) => {
+  const listener: RequestListener = (req, res) => {
     if (req.headers.authorization !== undefined) authorized.push(req.headers.authorization);
     req.socket.once("close", () => dropped.resolve());
     requested.resolve();
-    if (status !== "never") res.writeHead(status, { "www-authenticate": "Basic" }).end();
-  });
-  server = listening;
-  await new Promise<void>((resolve) => listening.listen(0, "127.0.0.1", resolve));
-  const { port } = expectDefined(listening.address(), "the address") as AddressInfo;
+    if (answer === "never") return;
+    if (typeof answer === "number") {
+      res.writeHead(answer, { "www-authenticate": "Basic" }).end();
+    } else {
+      res.writeHead(302, { location: `${answer.redirect}${req.url}` }).end();
+    }
+  };
+  const server = opts.tls
+    ? createTlsServer(await generateCACertificate({ subject: { commonName: "test" } }), listener)
+    : createServer(listener);
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = expectDefined(server.address(), "the address") as AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}/o/library.git`,
+    url: `${opts.tls ? "https" : "http"}://127.0.0.1:${port}/o/library.git`,
     requested: requested.promise,
     dropped: dropped.promise,
     authorized,
@@ -179,25 +196,38 @@ describe("fetchTaskTip", () => {
     expect(await fetchTip("c".repeat(40), { remoteUrl: url })).toEqual(err({ kind }));
   });
 
-  it("gives the PAT, and it alone, to an HTTPS remote and to no HTTP one", async () => {
-    const { url, authorized } = await httpRemote(401);
-    // git reaches the stand-in for the HTTPS remote.
-    vi.stubEnv("GIT_CONFIG_COUNT", "2");
-    vi.stubEnv("GIT_CONFIG_KEY_1", "credential.helper");
-    vi.stubEnv("GIT_CONFIG_VALUE_1", "!echo username=host; echo password=host; :");
-    vi.stubEnv("GIT_CONFIG_KEY_0", `url.${url}.insteadOf`);
-    vi.stubEnv("GIT_CONFIG_VALUE_0", "https://git.example/o/r.git");
-
+  describe("the PAT", () => {
     const basic = (user: string) => `Basic ${Buffer.from(`${user}:${user}`).toString("base64")}`;
+    const missing = "c".repeat(40);
 
-    expect(await fetchTip("c".repeat(40), { remoteUrl: url })).toEqual(
-      err({ kind: "auth_failed" }),
-    );
-    expect(new Set(authorized)).toEqual(new Set([basic("host")]));
+    beforeEach(() => {
+      vi.stubEnv("GIT_SSL_NO_VERIFY", "1");
+      vi.stubEnv("GIT_CONFIG_COUNT", "1");
+      vi.stubEnv("GIT_CONFIG_KEY_0", "credential.helper");
+      vi.stubEnv("GIT_CONFIG_VALUE_0", "!echo username=host; echo password=host; :");
+    });
 
-    authorized.length = 0;
-    await fetchTip("c".repeat(40), { remoteUrl: "https://git.example/o/r.git" });
-    expect(new Set(authorized)).toEqual(new Set([basic(FIXTURE_IDENTITY.pat)]));
+    it("goes to an HTTPS remote, ahead of the host's credential helper", async () => {
+      const { url, authorized } = await httpRemote(401, { tls: true });
+
+      expect(await fetchTip(missing, { remoteUrl: url })).toEqual(err({ kind: "auth_failed" }));
+      expect(new Set(authorized)).toEqual(new Set([basic(FIXTURE_IDENTITY.pat)]));
+    });
+
+    it("does not go to an HTTP remote", async () => {
+      const { url, authorized } = await httpRemote(401);
+
+      expect(await fetchTip(missing, { remoteUrl: url })).toEqual(err({ kind: "auth_failed" }));
+      expect(new Set(authorized)).toEqual(new Set([basic("host")]));
+    });
+
+    it("does not follow an HTTPS remote's redirect to HTTP", async () => {
+      const plain = await httpRemote(401);
+      const { url } = await httpRemote({ redirect: new URL(plain.url).origin }, { tls: true });
+
+      expect(await fetchTip(missing, { remoteUrl: url })).toEqual(err({ kind: "unreachable" }));
+      expect(plain.authorized).toEqual([]);
+    });
   });
 
   it("ends a fetch that hangs to its cap as unreachable, its transport helper too", async () => {

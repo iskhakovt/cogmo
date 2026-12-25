@@ -80,7 +80,7 @@ export async function closeTaskPr(
     task.prMetadata === null
       ? await closeUnrecorded(deps, octokit, task, repo, signal)
       : await closeRecorded(deps, octokit, task, task.prMetadata, signal);
-  if (closed.isErr() && signal.aborted) throw signal.reason;
+  signal.throwIfAborted();
   return closed.map((outcome) => {
     log.info({ taskId: task.id, outcome: outcome.kind }, "task's PR close settled");
     return outcome;
@@ -95,7 +95,8 @@ async function closeUnrecorded(
   signal: AbortSignal,
 ): Promise<Result<CloseOutcome, CloseError>> {
   const remote = parseRemoteUrl(repo.remoteUrl);
-  if (remote === null) throw new Error(`coding repo ${repo.id}'s remote URL does not parse`);
+  // The remote names no GitHub repository any more, so no PR can be found by it.
+  if (remote === null) return ok({ kind: "none" });
   if (task.worktreeAssignment === null || task.publishedCommit === null) {
     throw new Error(`coding task ${task.id} published nothing to look a PR up by`);
   }
