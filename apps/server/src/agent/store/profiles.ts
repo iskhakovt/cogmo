@@ -172,6 +172,9 @@ export interface ProfileStore {
    */
   deleteProfile(tx: Transaction, profileId: string): Promise<Result<void, ProfileInUse>>;
 
+  /** Whether any profile is private, org profiles included. */
+  hasPrivateProfile(tx: Transaction): Promise<boolean>;
+
   /**
    * Set or clear a profile's `profile_class`. `className: null` clears it.
    * A non-null `className` must be registered for the profile's user, and
@@ -326,6 +329,15 @@ export class DrizzleProfileStore implements ProfileStore {
       .where(and(eq(profiles.id, profileId), eq(profiles.private, false)))
       .returning({ id: profiles.id });
     return marked.length > 0;
+  }
+
+  async hasPrivateProfile(tx: Transaction): Promise<boolean> {
+    const rows = await tx
+      .select({ id: profiles.id })
+      .from(profiles)
+      .where(eq(profiles.private, true))
+      .limit(1);
+    return rows.length > 0;
   }
 
   async countProfileReferences(

@@ -586,6 +586,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
     holdProfileMark: vi.fn().mockResolvedValue({ private: false }),
+    hasPrivateProfile: vi.fn().mockResolvedValue(false),
     markProfilePrivate: vi.fn().mockResolvedValue(true),
     updateProfile: vi.fn().mockResolvedValue(
       ok({

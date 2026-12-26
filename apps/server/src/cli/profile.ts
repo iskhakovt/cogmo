@@ -23,6 +23,7 @@ import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
 import { isPlainToolPattern } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
+import { ATTACHMENT_PREFIXES } from "../transport/attachment-store.js";
 import { identifier, text } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
@@ -209,8 +210,8 @@ const WHAT_THE_MARK_DOES = [
   "- Its conversations can't be switched to another profile.",
   "- It can read the file workspace but not write to it, and can't define or activate pipelines or register skills.",
   "- Other profiles don't see its scheduled tasks.",
-  "- Other profiles can still read the images, documents and voice clips in its conversations with their file tools.",
-  "- Telegram still fetches the links in its replies to show previews.",
+  "- In every profile, file tools and skills stop reaching stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
+  `- A workspace file saved under ${ATTACHMENT_PREFIXES.map((prefix) => `${prefix}/`).join(", ")} is hidden with them, in every profile: move it first.`,
   "- A tool server's tools still go to every other profile whose tool set matches them.",
   "- It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
   "- Memories, rules, core memory, files, pipelines and skills made before stay where they are.",

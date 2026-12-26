@@ -122,6 +122,7 @@ beforeAll(async () => {
     transport: mockTransport(),
     attachments: mockAttachmentStore(),
     boundary: { promptTimeoutMs: 30_000, minUserTurns: 3 },
+    linkPreviewsOff: async () => false,
   });
   const channels = {
     runInTx: fakeRunInTx,

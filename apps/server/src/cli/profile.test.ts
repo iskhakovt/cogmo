@@ -162,6 +162,9 @@ describe("profileCli", () => {
       expect(await run("private", "research")).toBe(0);
       expect(agentStore.markProfilePrivate).not.toHaveBeenCalled();
       expect(out[0]).toContain("can't be undone. With --yes:");
+      expect(out.join("\n")).toContain(
+        "saved under generated/, inbound/, normalized/, direct-voice/ is hidden",
+      );
       expect(out.join("\n")).toContain("Its models: claude-test.");
       expect(err.join("\n")).toContain("offer nothing: *");
     });
