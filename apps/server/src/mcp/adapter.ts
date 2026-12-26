@@ -213,7 +213,7 @@ function shownUri(uri: string): string {
 }
 
 /** Text that starts with a `data:` URI: its header, and all that follows the comma. */
-const DATA_URI = /^data:((?:[\w.+-]+\/[\w.+-]+)?(?:;\s?[^,;\s]+)*),(\S.*)$/is;
+const DATA_URI = /^data:((?:[\w.+-]+\/[\w.+-]+)?(?:;\s?[^,;\s]+)*),(.+)$/is;
 
 /** Text that is one `data:` URI, shown as {@link shownUri} does; other text is kept. */
 function withoutInlineData(text: string): string {
@@ -225,8 +225,11 @@ function withoutInlineData(text: string): string {
 
 /** Base64 an encoder may have broken into lines, with nothing else beside it. */
 function isWrappedBase64(text: string): boolean {
+  const bare = bareBase64(text);
   return (
-    /^[\w+/]+$/.test(bareBase64(text)) &&
+    /^[\w+/]+$/.test(bare) &&
+    // No bytes encode to a length one over a multiple of four.
+    bare.length % 4 !== 1 &&
     text.split(/[\r\n]+/).every((line) => !/\s/.test(line.trim()))
   );
 }

@@ -320,12 +320,13 @@ describe("mcpDescriptorToToolSpec", () => {
     it("cuts a base64 data URI wrapped into lines, and keeps prose after one", async () => {
       const structuredContent = {
         preview: `data:image/png;base64,${data.slice(0, 4)}\r\n${data.slice(4)}\n`,
+        nextLine: `data:image/png;base64,\r\n${data}`,
         note: "data:text/plain;base64,aGVsbG8=\nDecodes to a greeting.",
+        status: "data:text/plain;base64,aGVsbG8h\nERROR",
       };
+      const shown = "data:image/png;base64,…";
       expect((await call({ content: [], structuredContent }))._unsafeUnwrap()).toBe(
-        externalContent(
-          JSON.stringify({ ...structuredContent, preview: "data:image/png;base64,…" }),
-        ),
+        externalContent(JSON.stringify({ ...structuredContent, preview: shown, nextLine: shown })),
       );
     });
 
