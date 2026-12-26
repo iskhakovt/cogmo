@@ -57,6 +57,11 @@ describe("validateCron", () => {
     expect(result._unsafeUnwrapErr().kind).toBe("malformed");
   });
 
+  it("rejects a single date spelled in five words, which croner reads as one fire", () => {
+    const result = validateCron("January 1, 2099 00:00:00 GMT", "UTC");
+    expect(result._unsafeUnwrapErr().kind).toBe("malformed");
+  });
+
   it("orders checks so field count fires before timezone validation", () => {
     // 4 fields + bad tz — we want the field-count error, not the tz error.
     const result = validateCron("* * * *", "Atlantis/Capital");

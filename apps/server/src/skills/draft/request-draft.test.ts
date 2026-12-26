@@ -187,7 +187,7 @@ describe("requestDraft", () => {
     ["web_search", undefined, "name_reserved"],
     ["tide-times", "every day", "schedule_invalid"],
     ["tide-times", "0 0 31 2 *", "schedule_invalid"],
-    ["tide-times", "2099-01-01T00:00:00Z", "schedule_invalid"],
+    ["tide-times", "January 1, 2099 00:00:00 GMT", "schedule_invalid"],
   ] as const)("refuses %s on %s: %s", async (name, schedule, kind) => {
     const spec = skillSpec({ name, ...(schedule !== undefined && { schedule }) });
     expect((await ask("k1", spec))._unsafeUnwrapErr().kind).toBe(kind);

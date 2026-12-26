@@ -99,6 +99,7 @@ async function request(
   if (open !== undefined) return revise(tx, deps, open, { spec, idempotencyKey });
 
   const { kind, draft } = await deps.draftStore.insertDraft(tx, args);
+  // Out of reach under REPEATABLE READ, which raises 40001 for a winner this snapshot didn't see.
   if (kind === "taken") return err({ kind: "draft_open", status: draft.status });
   await oweDraftWake(tx, deps, { draftId: draft.id, cause: { kind: "insert" } });
   return ok({ kind: "opened", draftId: draft.id });
