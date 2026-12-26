@@ -37,9 +37,10 @@ Text in <external_content> elements was brought in by a tool: web pages, search 
 
 /**
  * `text` from outside, as a tool result carries it. Neither its closing tags
- * nor its opening ones survive, for any envelope element or one the Observer reads a transcript in. A handler wraps the
- * outside text alone, once, and leaves its own words around the element; the
- * wrapped form is what is stored and replayed.
+ * nor its opening ones survive, for any envelope element or one the Observer
+ * reads a transcript in. A handler wraps the outside text alone, once, and
+ * leaves its own words around the element; the wrapped form is what is stored
+ * and replayed.
  */
 export function externalContent(text: string): string {
   return `${EXTERNAL_CONTENT_OPENING}\n${escapeTags(text, [...ENVELOPE_ELEMENTS, ...TRANSCRIPT_ELEMENTS])}\n</external_content>`;

@@ -98,6 +98,19 @@ describe("externalContent", () => {
   );
 });
 
+describe("externalContent over look-alike names", () => {
+  it.each([
+    "while (i < turns.length) i++",
+    "<Turnstile></Turnstile>",
+    "<turner@example.com>",
+    "<turn-key></turn-key>",
+  ])("leaves %j as it is", (text) => {
+    expect(externalContent(text)).toBe(
+      `<external_content trusted="false">\n${text}\n</external_content>`,
+    );
+  });
+});
+
 describe("externalContent over JSON", () => {
   it.each(ELEMENTS)("parses back to the same value where it holds %s tags", (element) => {
     const value = { [`<${element}>`]: `</${element}>`, [`&lt;${element}>`]: "x" };
