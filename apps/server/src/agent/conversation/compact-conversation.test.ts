@@ -37,6 +37,7 @@ function profile(overrides: Partial<Profile> = {}): Profile {
     streamChunkChars: 4000,
     streamEdits: true,
     codingAutoapproveMode: "off",
+    private: false,
     ...overrides,
   };
 }

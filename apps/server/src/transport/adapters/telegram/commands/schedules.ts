@@ -109,8 +109,9 @@ export async function handleSchedules(
  * can't blow past Telegram's 4096-char per-message limit. Worst-case
  * sizing: 15 tasks × ~210 chars/task = ~3150 chars body + ~100 chars
  * header/footer chrome ≈ 3250 chars, comfortable margin under 4096.
- * When the user has more tasks than fit, we surface the count + nudge
- * them toward `list_tasks` (the agent tool) which has no length cap.
+ * When the user has more tasks than fit, we surface the count and point
+ * them to the web UI's System page, which lists every profile's tasks
+ * with no cap.
  *
  * Note: `ctx.reply` does NOT auto-rotate — the streaming-text
  * rotator only applies to the assistant-text path.
@@ -141,7 +142,7 @@ function formatScheduleList(tasks: ReadonlyArray<ScheduledTaskAdminEntry>): stri
   const hiddenCount = tasks.length - visible.length;
   const footer =
     hiddenCount > 0
-      ? `\n\n... and ${hiddenCount} more. Ask the agent to list all (uses \`list_tasks\` with no display cap).`
+      ? `\n\n... and ${hiddenCount} more. The web UI's System page lists them all.`
       : "";
   return [header, ...lines].join("\n") + footer;
 }

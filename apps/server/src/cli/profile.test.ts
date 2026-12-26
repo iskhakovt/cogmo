@@ -17,6 +17,7 @@ const RESEARCH: Profile = {
   streamChunkChars: 4000,
   streamEdits: true,
   codingAutoapproveMode: "off",
+  private: false,
   id: "p-1",
   userId: "user-1",
   name: "research",
@@ -42,7 +43,7 @@ describe("profileCli", () => {
   it("lists profiles with their owner and tools", async () => {
     const { run, out } = setup();
     expect(await run("list")).toBe(0);
-    expect(out).toEqual(["name\tid\towner\ttools", "research\tp-1\tuser\t*"]);
+    expect(out).toEqual(["name\tid\towner\tprivate\ttools", "research\tp-1\tuser\tno\t*"]);
   });
 
   it("sets the tools given", async () => {
@@ -60,7 +61,7 @@ describe("profileCli", () => {
       listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, toolSet: ["!a b", "c"] }]),
     });
     expect(await run("list")).toBe(0);
-    expect(out[1]).toBe('research\tp-1\tuser\t"!a b" c');
+    expect(out[1]).toBe('research\tp-1\tuser\tno\t"!a b" c');
   });
 
   it("takes a profile whose name starts with a dash, after --", async () => {
@@ -140,7 +141,58 @@ describe("profileCli", () => {
     expect(agentStore.updateProfile).not.toHaveBeenCalled();
   });
 
-  it.each([[["--help"]], [["tools", "--help"]], [["list", "--help"]]])(
+  it("says what in a private profile's tool set reaches outside, and what offers nothing", async () => {
+    const mail = { ...RESEARCH, private: true };
+    const { run, err } = setup({
+      listProfiles: vi.fn().mockResolvedValue([mail]),
+      updateProfile: vi.fn(async (_tx, _id, changes) => ok({ ...mail, ...changes })),
+    });
+    const tools = ["memory_recall", "mcp__mail__*", "web_search", "write_file", "sub*"];
+    expect(await run("tools", "research", ...tools)).toBe(0);
+    expect(err).toEqual([
+      expect.stringContaining("somewhere else: mcp__mail__*, web_search."),
+      expect.stringContaining("not offered in a private profile: write_file"),
+      expect.stringContaining("offer nothing: sub*"),
+    ]);
+  });
+
+  describe("private", () => {
+    it("says what would change and changes nothing without --yes", async () => {
+      const { run, agentStore, out, err } = setup();
+      expect(await run("private", "research")).toBe(0);
+      expect(agentStore.markProfilePrivate).not.toHaveBeenCalled();
+      expect(out[0]).toContain("can't be undone. With --yes:");
+      expect(out.join("\n")).toContain("Its models: claude-test.");
+      expect(err.join("\n")).toContain("offer nothing: *");
+    });
+
+    it("marks it with --yes", async () => {
+      const { run, agentStore, out } = setup();
+      expect(await run("private", "research", "--yes")).toBe(0);
+      expect(agentStore.markProfilePrivate).toHaveBeenCalledWith(expect.anything(), "p-1");
+      expect(out[0]).toBe('Profile "research" is private.');
+    });
+
+    it("says so when it already is", async () => {
+      const { run, out } = setup({
+        listProfiles: vi.fn().mockResolvedValue([{ ...RESEARCH, private: true }]),
+        markProfilePrivate: vi.fn().mockResolvedValue(false),
+      });
+      expect(await run("private", "research", "--yes")).toBe(0);
+      expect(out[0]).toBe('Profile "research" is already private.');
+    });
+
+    it("refuses the profile new chats start with (exit 1)", async () => {
+      const { run, agentStore, err } = setup({
+        getDefaultProfile: vi.fn().mockResolvedValue({ id: "p-1" }),
+      });
+      expect(await run("private", "research", "--yes")).toBe(1);
+      expect(err.join("\n")).toContain("the profile new chats start with");
+      expect(agentStore.markProfilePrivate).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([[["--help"]], [["tools", "--help"]], [["list", "--help"]], [["private", "--help"]]])(
     "prints help for %j, loading nothing",
     async (argv) => {
       const { run, loadDeps } = setup();

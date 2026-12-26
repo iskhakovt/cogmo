@@ -99,11 +99,11 @@ describe("handleSchedules", () => {
     expect(ctx.reply.mock.calls[0]?.[0]).toContain("not authorized");
   });
 
-  it("truncates the list at 15 entries and surfaces the hidden count + agent nudge", async () => {
+  it("truncates the list at 15 entries and surfaces the hidden count + where the rest is", async () => {
     // Telegram's 4096-char per-message cap would 400 with MESSAGE_TOO_LONG
     // if we rendered all 200 cap'd tasks (each ~210 chars worst case).
     // Cap the rendered list at 15 and tell the user the rest is reachable
-    // via the agent's `list_tasks` (no display cap).
+    // on the web UI's System page (no display cap).
     const total = 50;
     const tasks = Array.from({ length: total }, (_, i) => ({
       id: `019e2900-0000-7000-8000-${String(i).padStart(12, "0")}`,
@@ -130,7 +130,7 @@ describe("handleSchedules", () => {
     expect(reply).not.toContain(tasks[15]!.id);
     // Footer surfaces the hidden count + steers to the agent tool.
     expect(reply).toContain(`... and ${total - 15} more`);
-    expect(reply).toContain("list_tasks");
+    expect(reply).toContain("System page");
     // Stays comfortably under Telegram's 4096-char cap.
     expect(reply.length).toBeLessThan(4096);
   });

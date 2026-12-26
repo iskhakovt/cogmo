@@ -78,6 +78,7 @@ afterAll(async () => {
 function makeMockMemory(): SkillRunServices["memory"] {
   const memory = mock<SkillRunServices["memory"]>();
   memory.recall.mockResolvedValue({ memories: [] });
+  memory.stageRetain.mockResolvedValue(ok(undefined));
   return memory;
 }
 

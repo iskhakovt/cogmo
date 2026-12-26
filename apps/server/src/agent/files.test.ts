@@ -125,6 +125,10 @@ function conversationFiles(
 const T0 = new Date("2026-05-19T10:00:00Z");
 const T1 = new Date("2026-05-19T11:00:00Z");
 
+it("says a private profile can only read the workspace", () => {
+  expect(describeFileError({ kind: "private_profile" })).toContain("it can only be read here");
+});
+
 describe("createFileWorkspace.read", () => {
   it("returns file content from S3 GET", async () => {
     const { client, calls } = s3Mock({

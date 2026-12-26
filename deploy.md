@@ -455,7 +455,7 @@ The image entrypoint dispatches based on the first arg:
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
 | `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store the one a tool server's config names. See [Replacing a secret](#replacing-a-secret). |
-| `profile` | List the profiles with their tool sets (`list`) and replace one's tool set (`tools <profile> <tool>...`), org profiles included; see [Profiles](#profiles). |
+| `profile` | List the profiles with their tool sets (`list`), replace one's tool set (`tools <profile> <tool>...`) and mark one private (`private <profile> --yes`), org profiles included; see [Profiles](#profiles). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
@@ -524,6 +524,18 @@ docker exec cogmo node dist/main.js profile tools assistant --none              
 ```
 
 Quote patterns, or the shell may expand them. `*` allows every tool, those of tool servers and skills added later included. An exclusion takes nothing away from the entries beside it: `'*' '!mcp__github__*'` still allows every tool. To keep one out, list the ones you want.
+
+**A private profile** is for data that must not reach your other profiles, such as a mailbox behind a tool server ([`design/agents.md` → Private Profiles](design/agents.md#private-profiles-confirmed)). Create it in chat with `/profile new`, name its tools, then mark it:
+
+```bash
+docker exec cogmo node dist/main.js profile tools mail memory_recall 'mcp__mail__*'
+docker exec cogmo node dist/main.js profile private mail         # says what would change
+docker exec cogmo node dist/main.js profile private mail --yes   # marks it
+```
+
+Nothing from its conversations goes to long-term memory, learned rules, core memory or the file workspace, and they can't be switched to another profile. It is offered only the tools its set names in full, and one server's by a pattern that spells the server out: `*` offers nothing. The command warns about each named tool that may send what the profile reads somewhere else. The mark is permanent, and the profile new chats start with can't have it. A release without the mark ignores it, so don't run an older one on this database.
+
+The mark is on the profile, not on the server: a profile whose set holds `*` is still offered the server's tools, and `/profile new` gives a profile `*`. Before you add the server, name each other profile's tools instead, and do the same for every profile you create later.
 
 ## Web UI
 

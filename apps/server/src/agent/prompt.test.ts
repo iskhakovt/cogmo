@@ -46,6 +46,7 @@ function profile(overrides: Partial<Profile> = {}): Profile {
     streamChunkChars: 4000,
     streamEdits: true,
     codingAutoapproveMode: "off",
+    private: false,
     ...overrides,
   };
 }
@@ -285,6 +286,25 @@ describe("DefaultPromptSource", () => {
     expect(prompt).toContain("# Capabilities");
     expect(prompt).toContain("Test memory guidance.");
     expect(prompt).toContain("Test files guidance.");
+  });
+
+  it("tells a private profile what it can't save, after the sections that ask it to", async () => {
+    const source = new DefaultPromptSource({ serviceGuidance: ["Save files often."] });
+    const context = (isPrivate: boolean) => ({
+      profile: profile({ private: isPrivate }),
+      rules: [],
+      coreMemory: NO_BLOCKS,
+    });
+
+    for (const prompt of [
+      await source.assemble(context(true)),
+      await source.configuration(context(true)),
+    ]) {
+      expect(prompt.indexOf("# Private profile")).toBeGreaterThan(
+        prompt.indexOf("Save files often."),
+      );
+    }
+    expect(await source.assemble(context(false))).not.toContain("# Private profile");
   });
 
   it("omits capabilities section when no services active", async () => {

@@ -123,7 +123,7 @@ Pinning the hash defends against schema rug-pull (CyberArk-documented attack: Da
 
 ### Private servers `[proposed]`
 
-`mcp_servers.private` marks a server whose data must stay with the profiles meant to have it. A private server's tools are offered only to a [private profile](../agents.md#private-profiles-proposed) whose `tool_set` names the server: an entry that starts with a literal `mcp__<server>__` and matches the tool. `*`, `mcp__*` and `!x` never offer them. `resolveTools({ profile, budget })` takes the profile's `toolSet` and `private`, and applies this where it applies the globs.
+`mcp_servers.private` marks a server whose data must stay with the profiles meant to have it. A private server's tools are offered only to a [private profile](../agents.md#private-profiles-confirmed) whose `tool_set` names the server: an entry that starts with a literal `mcp__<server>__` and matches the tool. `*`, `mcp__*` and `!x` never offer them. `resolveTools({ profile, budget })` takes the profile's `toolSet` and `private`, and applies this where it applies the globs.
 
 - **Its secrets are its own.** `ctx.secrets.get` refuses a name any private server's config refers to, whatever the skill's manifest declares, as it refuses the egress CA's. Removing the server ends that; the secret's row stays. Another server may name the same secret, which is the operator's to decide, and its tools then reach what the secret opens; `cogmo mcp private` lists the servers that do and aren't private.
 - **Setting it.** `cogmo mcp private <server>`. It names each profile that loses the tools, and why: not private, or not naming the server. `/mcp list` shows the mark. Nothing takes it off but removing the server; one added again starts without tools and without the mark.
@@ -168,7 +168,7 @@ export interface McpRegistry {
 
   // per conversation turn — returns ToolSpecs to merge with native registry
   resolveTools(params: {
-    toolGlobs: readonly string[];            // from profile.toolSet; empty = no MCP tools. [proposed] profile: { toolSet, private }
+    profile: ProfileToolSet;                 // { toolSet, private }; an empty tool set = no MCP tools
     budget?: number;                         // overrides the registry's cap for this call
   }): Promise<readonly ToolSpec[]>;
 
@@ -194,8 +194,8 @@ Expected failures are values. A database failure in the registry's own reads thr
 The turn's tool list merges them (`src/agent/handle-message/live-tool-catalog.ts`):
 
 ```ts
-const mcpTools = await mcpRegistry.resolveTools({ toolGlobs: toolSetGlobs });
-return composeTurnTools({ builtIns, skillTools, mcpTools, toolSetGlobs });
+const mcpTools = await mcpRegistry.resolveTools({ profile });
+return composeTurnTools({ builtIns, skillTools, mcpTools, profile });
 ```
 
 `ToolRegistry` stays static; MCP merge is per-conversation. Stateless per invocation, per [architecture.md](../architecture.md).

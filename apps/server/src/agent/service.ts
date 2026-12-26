@@ -1,4 +1,4 @@
-import type { Result } from "neverthrow";
+import { ok, type Result } from "neverthrow";
 import type {
   MemoryProvider,
   RecallOptions,
@@ -58,7 +58,12 @@ export type FileError =
   | { kind: "empty_old_string"; path: string }
   | { kind: "identical_strings"; path: string }
   | { kind: "old_string_not_found"; path: string }
-  | { kind: "ambiguous_old_string"; path: string; occurrences: number };
+  | { kind: "ambiguous_old_string"; path: string; occurrences: number }
+  /** The turn's profile is private, and every profile reads the workspace. */
+  | { kind: "private_profile" };
+
+/** Why a memory write stored nothing: the turn's profile is private, and every profile reads memory. */
+export type RetainRefused = { kind: "private_profile" };
 
 /** Prompt guidance for the memory Service namespace. */
 export const MEMORY_PROMPT_GUIDANCE = `You have persistent memory across conversations. Use it well:
@@ -92,12 +97,15 @@ export type StageRetainOptions = { context?: string } & (
  * Pre-bound to a user — `createService` injects a closure that captures
  * userId so the tool surface stays user-agnostic.
  */
-export type StageRetainFn = (content: string, opts?: StageRetainOptions) => Promise<void>;
+export type StageRetainFn = (
+  content: string,
+  opts?: StageRetainOptions,
+) => Promise<Result<void, RetainRefused>>;
 
 export interface Service {
   memory: {
     recall(query: string, opts?: RecallOptions): Promise<RecallResult>;
-    retain(content: string, opts?: RetainOptions): Promise<void>;
+    retain(content: string, opts?: RetainOptions): Promise<Result<void, RetainRefused>>;
     reflect(query: string, opts?: ReflectOptions): Promise<ReflectResult>;
     /**
      * Stage a fact for Observer classification + retention to Hindsight.
@@ -197,7 +205,7 @@ export function createService(
           query,
           applyScopeToRecall(memoryScope, speakerClass, restrictedClassNames, opts),
         ),
-      retain: (content, opts) => memory.retain(bankId, content, opts),
+      retain: async (content, opts) => ok(await memory.retain(bankId, content, opts)),
       reflect: (query, opts) =>
         memory.reflect(
           bankId,

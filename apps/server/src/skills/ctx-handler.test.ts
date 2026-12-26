@@ -84,6 +84,7 @@ interface Deps {
 function deps(overrides?: Partial<Deps>): Deps {
   const memory = mock<SkillRunServices["memory"]>();
   memory.recall.mockResolvedValue({ memories: [] });
+  memory.stageRetain.mockResolvedValue(ok(undefined));
   return {
     secretsStore: mock<SecretsStore>(),
     memory,
@@ -1323,6 +1324,19 @@ describe("DefaultCtxHandler", () => {
         context: "from skill 'test-skill', tagged world, work",
         source: "skill",
         skillName: "test-skill",
+      });
+    });
+
+    it("remember refuses when the run's profile is private", async () => {
+      const d = deps();
+      vi.mocked(d.memory.stageRetain).mockResolvedValue(err({ kind: "private_profile" }));
+      const h = makeHandler(manifest("effects:\n  - writes_memory"), d);
+
+      const outcome = await h.handle({ method: "memory.remember", args: { content: "a fact" } });
+
+      expect(outcome._unsafeUnwrapErr()).toMatchObject({
+        kind: "write_failed",
+        message: expect.stringContaining("private"),
       });
     });
   });

@@ -343,6 +343,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
       streamChunkChars: 4000,
       streamEdits: true,
       codingAutoapproveMode: "off",
+      private: false,
     }),
     getDefaultProfile: vi.fn().mockResolvedValue({ id: "profile-1" }),
     createProfile: vi.fn().mockResolvedValue(
@@ -362,6 +363,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       }),
     ),
     insertOrRecoverProfile: vi.fn().mockResolvedValue({ kind: "new", id: "profile-1" }),
@@ -583,6 +585,8 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
     // --- Admin (Chunk 3) ---
     listProfiles: vi.fn().mockResolvedValue([]),
     getProfileOwner: vi.fn().mockResolvedValue(null),
+    holdProfileMark: vi.fn().mockResolvedValue({ private: false }),
+    markProfilePrivate: vi.fn().mockResolvedValue(true),
     updateProfile: vi.fn().mockResolvedValue(
       ok({
         id: "profile-1",
@@ -600,6 +604,7 @@ export function mockAgentStore(overrides?: Partial<AgentStore>): AgentStore {
         streamChunkChars: 4000,
         streamEdits: true,
         codingAutoapproveMode: "off",
+        private: false,
       }),
     ),
     countProfileReferences: vi.fn().mockResolvedValue({ conversations: 0, messages: 0 }),
