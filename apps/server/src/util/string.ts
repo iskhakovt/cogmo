@@ -25,13 +25,13 @@ export function escapeClosingTags(text: string, names: ReadonlyArray<string>): s
 }
 
 /**
- * `escapeClosingTags` for opening tags as well: `<name` becomes `&lt;name`,
- * so text placed inside a named element can't open one either. Both escapes
- * leave JSON text parseable, where a backslash before a name would not.
+ * `escapeClosingTags` for opening tags as well: `<name` becomes `\u003cname`,
+ * so text placed inside a named element can't open one either. In JSON text both
+ * are escapes of the same character, so parsing gives the original back.
  */
 export function escapeTags(text: string, names: ReadonlyArray<string>): string {
   const opening = new RegExp(`<(\\s*(?:${names.join("|")}))`, "gi");
-  return escapeClosingTags(text, names).replace(opening, "&lt;$1");
+  return escapeClosingTags(text, names).replace(opening, "\\u003c$1");
 }
 
 /** `text` with the backslash `escapeClosingTags` puts before each named closing tag's slash removed. */

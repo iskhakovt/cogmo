@@ -1118,6 +1118,10 @@ describe("fetch_url", () => {
 });
 
 describe("a reply that isn't what the API promises", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.each([
     ["web_search", { query: "q" }, "web_search failed: the service's reply could not be read"],
     ["web_answer", { question: "q" }, "web_answer failed: the service's reply could not be read"],
@@ -1130,7 +1134,6 @@ describe("a reply that isn't what the API promises", () => {
     );
 
     expect((await tool.handler(input, stubService()))._unsafeUnwrapErr().message).toBe(message);
-    vi.restoreAllMocks();
   });
 
   it("rejects fetch_url's Tavily fallback without quoting it", async () => {
@@ -1149,7 +1152,6 @@ describe("a reply that isn't what the API promises", () => {
     expect(outcome._unsafeUnwrapErr().message).toBe(
       "Failed to fetch URL. Direct fetch: Fetch failed: 403 Forbidden. Tavily fallback: the service's reply could not be read",
     );
-    vi.restoreAllMocks();
   });
 });
 
