@@ -246,7 +246,7 @@ describe("handleSkills", () => {
     });
     const ctx = mkCtx();
     await handleSkills(transport, ctx);
-    expect(ctx.reply.mock.calls[0]?.[0]).toContain("No skills registered");
+    expect(ctx.reply.mock.calls[0]?.[0]).toContain("No skills yet");
   });
 
   it("shows the skills remote's lag with no skills registered", async () => {

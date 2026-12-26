@@ -711,6 +711,7 @@ export function mockTransportStore(overrides?: Partial<TransportStore>): Transpo
     getAllChannels: vi.fn().mockResolvedValue([]),
     getChannelByType: vi.fn().mockResolvedValue(null),
     getChannelIdentityMode: vi.fn().mockResolvedValue("fixed"),
+    listTurnChats: vi.fn().mockResolvedValue([]),
     createChannel: vi.fn().mockResolvedValue({ id: "ch-1" }),
     insertOrRecoverFixedChannel: vi.fn().mockResolvedValue({ kind: "new", id: "ch-1" }),
     resolveSession: vi.fn().mockResolvedValue(null),

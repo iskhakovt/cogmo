@@ -145,7 +145,7 @@ What a turn's tools may do depends on who started the turn. A user turn acts wit
 | `rule_set`, `rule_remove` | `user_turn` | refused | The non-user refusal [evolution.md](evolution.md#tools) specifies; the tools are not built yet. |
 | `core_memory_update` | `user_turn` | refused | Core memory renders into every system prompt, so a write is a standing instruction. |
 | `register_skill` | `user_turn` | refused | It deploys code, and register's risk tier ([skills.md → Risk tiers without a human](skills.md#risk-tiers-without-a-human)) can put the skill live with no human tap. |
-| `draft_skill` | `user_turn` | refused | Not built yet. It starts a skill draft ([skill-drafts.md](skill-drafts.md)), which only the owner's turn may do. Once a reviewer panel is calibrated, an edit that keeps the live spec skips the spec card, so its coding, review and deploy can run with no human tap, at most three such drafts per skill in 24 h; until then every draft takes the owner's two taps ([skills.md → Two taps](skills.md#two-taps)). |
+| `draft_skill` | `user_turn` | refused | It starts a skill draft ([skill-drafts.md](skill-drafts.md)), which only the owner's turn may do. Once a reviewer panel is calibrated, an edit that keeps the live spec skips the spec card, so its coding, review and deploy can run with no human tap, at most three such drafts per skill in 24 h; until then every draft takes the owner's two taps ([skills.md → Two taps](skills.md#two-taps)). |
 | `define_pipeline`, `activate_pipeline`, `start_pipeline` | `user_turn` | refused | Activation's preview/confirm gate needs the user; a definition's cron trigger, once it ships, is how a pipeline runs unattended. |
 | `memory_retain` | `any_turn` | allowed | Recording what it found is the point of many tasks. Tagging the staged row with the turn source, so the Observer can weigh a fact no user stated, is designed in turn-authority slice 3 (`todo.md`). |
 | `web_search`, `web_answer`, `fetch_url` | `any_turn` | allowed | A digest needs them; `fetch_url`'s destination check applies in every turn, and the refusals above limit what returned content can trigger. |
@@ -227,13 +227,13 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
 | Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
-| `define_pipeline`, `activate_pipeline`, `register_skill` | Not offered: every profile sees the definitions and the skills' names and descriptions, and runs the active definition |
+| `define_pipeline`, `activate_pipeline`, `register_skill`, `draft_skill` | Not offered, and `Service` refuses `draft_skill`: every profile sees the definitions and the skills' names and descriptions, and runs the active definition |
 | `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
 | `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new <profile>` starts a conversation there |
 | Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
 
-`rule_set` and `draft_skill` will be closed the same way when they are built.
+`rule_set` will be closed the same way when it is built.
 
 **What it leaves to the tool set, by name only.** In a private profile an entry offers a tool in one of two ways, and any other entry (`*`, `sub*`, `!x`) offers nothing:
 

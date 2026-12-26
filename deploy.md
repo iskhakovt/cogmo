@@ -243,7 +243,7 @@ See [`design/coding-delegation.md`](design/coding-delegation.md) for the full li
 | `CODING_CLAUDE_MODEL` | `opus` | Claude Code model for coding tasks: an alias or a full model id. A `model` in the target repo's `.claude/settings.json` wins over it. Set `sonnet` for an account without Opus, or to use up a Claude plan more slowly. For Haiku, use the full id: the CLI ignores the alias as a default. |
 | `CODING_TASK_IDLE_TTL_MINUTES` | `20` | Idle TTL after which a task container is reaped. |
 
-Each task pushes a branch of its own, `cogmo/<task-id>`. The tasks of skill drafts, which no release starts yet, will push `draft/<task-id>` to the skills repo's remote. If a remote's rules limit which branches Cogmo's identity can create and push, allow `cogmo/*`, and on the skills repo's remote `draft/*` too.
+Each task pushes a branch of its own, `cogmo/<task-id>`. The tasks of [skill drafts](#skill-drafts) push `draft/<task-id>` to the skills repo's remote. If a remote's rules limit which branches Cogmo's identity can create and push, allow `cogmo/*`, and on the skills repo's remote `draft/*` too.
 
 #### Skills runtime
 
@@ -261,6 +261,10 @@ See [`design/skills.md`](design/skills.md) for two-tier (Pyodide + container) ex
 `cogmo skills egress-check` lists what in the enabled container-tier skills would not work with the egress proxy as their only way out: no `network:` block, hosts it does not list, private addresses, and clients that cannot use the proxy. Setting `COGMO_SKILLS_EGRESS_DIR` puts that restriction in force; without it, container-tier skills reach the network directly. So run the command before you set it, and fix what it lists. It reads the deployed code without running it and changes nothing, so it misses hosts built at run time and what a dependency does. It takes the same environment as `serve` but connects only to the database, which must already be on this release's schema, and reads the repo at `COGMO_SKILLS_PATH`.
 
 The proxy's request log, `skill_egress`, keeps each request's host and path, never its query, headers or body. A daily clean-up at 03:17 UTC deletes requests older than 30 days, with the proxy on or off; one a crash cut off goes after the next start with the proxy on. A database backup keeps the rows it was made with, so older requests stay in it for as long as you keep the backup.
+
+#### Skill drafts
+
+The owner asks for a new skill in a private Telegram chat, approves its plan on a card, and approves the finished skill on another ([design](design/skill-drafts.md)). Each time it is written takes one coding task on the `skills` repo, so a draft needs what a coding task there does: the [sandbox](#sandbox-backend), Claude credentials, and a remote for the skills repo where Cogmo can open pull requests. `/skills` lists the open drafts, and `/skills abandon <name>` ends one.
 
 #### MCP
 
@@ -799,6 +803,17 @@ A coding task's tests run without credentials from the release after 3.0.0 ([des
 1. Before stopping `serve`, let every coding task finish, or cancel it with `cogmo coding cancel <task-id>` (`cogmo coding list` shows them) and delegate it again after the upgrade. A task stopped while its tests run, or before their result is pushed, fails. So does a task on the skills repo that was planned before the upgrade and has yet to run its tests: approving its plan afterwards runs the author, then fails.
 2. Back up the database and the skills repo (`COGMO_SKILLS_PATH`) together. 3.0.0 starts on an upgraded database, but can't add a coding repo to it, so going back means [restoring the backup](#restoring-cogmos-database).
 3. Check each coding repo's verify command, except the skills repo's, which Cogmo sets. It runs in a container of its own, with no git token, no Claude token and nothing the author's session left in its home directory. Git-ignored files in the worktree, such as `node_modules`, are copied in. A command that needs anything else must fetch it itself.
+
+### Rolling back with a skill draft open
+
+To 3.1.0, nothing needs doing first: an open draft waits there, its cards' buttons do nothing, and the first hourly sweep after you upgrade again takes it on. An owed `skills/draft.wake` is listed as refused meanwhile. A finished skill that waits for approval can still be approved or denied there.
+
+To an older release, whose sandbox runs a skill's tests beside the credentials that push its code, stop `serve` first, so that no draft starts another task. Then list the drafts' unfinished tasks and cancel each with `cogmo coding cancel <task-id>` before you start the older release:
+
+```sql
+SELECT id, status FROM coding_tasks
+WHERE trigger_source = 'skill_draft' AND status NOT IN ('pr_open', 'failed', 'cancelled');
+```
 
 ### Losing Temporal's databases
 

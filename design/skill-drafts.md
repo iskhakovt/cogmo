@@ -1,4 +1,4 @@
-# Skill drafts: the first version `[proposed]`
+# Skill drafts: the first version `[confirmed]`
 
 You ask for a skill in chat, approve what it may do, and later approve the result. In between Cogmo writes it with one coding task, whose own checks and fix passes do the correcting. When that isn't enough, the draft stops and asks.
 
@@ -42,7 +42,7 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 
 The whole takes 64 KB at most as JSON: the task's goal holds it, and the goal is the commit's message.
 
-The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
+The tool offers the model a plainer shape of the same fields, without the schema's patterns and without what few skills need (`isolation`, `triggers`, `cpu_shares`, the cost fields), and parses each call with `SkillSpecSchema`. The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet. While the egress proxy is off, a container-tier skill's own code can reach any host, and the card says so. The limit is measured at the longest these lines get, since the proxy or the store can change before the card is posted.
 
@@ -244,4 +244,4 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 | 2 `[confirmed]` | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
 | 3 `[confirmed]` | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
 | 4 `[confirmed]` | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
-| 5 | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |
+| 5 `[confirmed]` | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |

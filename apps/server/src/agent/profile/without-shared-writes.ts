@@ -7,7 +7,7 @@ import type { Service } from "../service.js";
  * write another profile would read (design/agents.md → Private Profiles).
  */
 export function withoutSharedWrites(service: Service): Service {
-  const { coding } = service;
+  const { coding, skills } = service;
   const refused = async () => err({ kind: "private_profile" } as const);
   return {
     ...service,
@@ -32,5 +32,6 @@ export function withoutSharedWrites(service: Service): Service {
             : coding.delegate(input),
       },
     }),
+    ...(skills !== undefined && { skills: { ...skills, draft: refused } }),
   };
 }

@@ -67,6 +67,7 @@ export const PRIVATE_PROFILE_CLOSED_TOOLS: ReadonlySet<string> = new Set([
   "define_pipeline",
   "activate_pipeline",
   "register_skill",
+  "draft_skill",
 ]);
 
 /**
@@ -103,7 +104,7 @@ export const TOOLS_REACHING_OUTSIDE: ReadonlySet<string> = new Set([
  * server's, whether that tool is there or not: while it isn't, nothing else
  * would keep a skill from standing in for it.
  */
-function isReservedFromSkills(name: string): boolean {
+export function isReservedFromSkills(name: string): boolean {
   return (
     TOOLS_KNOWN_INSIDE.has(name) ||
     TOOLS_REACHING_OUTSIDE.has(name) ||

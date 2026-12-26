@@ -5,6 +5,7 @@
  * prompt from the same lists so they measure what production sends.
  */
 
+import { draftSkillTool } from "../skills/draft/draft-skill-tool.js";
 import { registerSkillTool, SKILLS_PROMPT_GUIDANCE } from "../skills/skills-tool.js";
 import { DELEGATE_CODING_GUIDANCE, delegateCodingTool } from "./coding/tool.js";
 import { coreMemoryTools } from "./core-memory-tools.js";
@@ -47,5 +48,6 @@ export function builtInToolSpecs(deps: {
     ...pipelineTools,
     delegateCodingTool,
     registerSkillTool,
+    draftSkillTool,
   ];
 }

@@ -1,0 +1,3 @@
+**Ask Cogmo for a new skill.** In a private Telegram chat, the owner says what the skill should do. The agent settles what is unclear, and a card then shows the plan: what the skill takes and returns, examples, and every host, secret, package and effect it may use. Approve has it written and tested in a coding task, and a second card asks before it goes live. A step that fails posts a card that says why, with Retry and Abandon; saying what to change brings a new plan. `/skills` lists the open drafts, and `/skills abandon <name>` ends one.
+
+Only the installation's owner can ask, never from a group, the web UI or a private profile. A skill that has been live is changed with a coding task, as before. `deploy.md` says what a draft needs and how to roll back with one open.
