@@ -83,6 +83,7 @@ Two new tables. Designs are intent — refine as Phase A reveals issues.
   //   { transport: "http",  url,    headers: { [k]: McpValueSource } }
   //   { transport: "sse",   url,    headers: { [k]: McpValueSource } }
   enabled: boolean("enabled").notNull(),
+  private: boolean("private").notNull(),     // [proposed] see Private servers
   approvalStatus: pgEnum("pending" | "approved" | "needs_reapproval").notNull(),
   lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
   lastError: text("last_error"),
@@ -120,6 +121,14 @@ Pinning the hash defends against schema rug-pull (CyberArk-documented attack: Da
 
 **Extend `profiles.toolSet` semantics in place.** Today it's a flat string array. Make entries support globs (`"mcp__github__*"`, `"mcp__linear__list_*"`) for both native and MCP tools — exact names still work. One field, both worlds. No new column.
 
+### Private servers `[proposed]`
+
+`mcp_servers.private` marks a server whose data must stay with the profiles meant to have it. A private server's tools are offered only to a [private profile](../agents.md#private-profiles-proposed) whose `tool_set` names the server: an entry that starts with `mcp__<server>__`. `*`, `mcp__*` and an exclusion of something else never offer them. `resolveTools` takes the profile, and applies this where it applies the globs.
+
+- **Its secrets are its own.** `ctx.secrets.get` refuses a name any private server's config refers to, whatever the skill's manifest declares, as it refuses the egress CA's. Removing the server ends that; the secret's row stays.
+- **Setting it.** `cogmo mcp private <server>`, and `cogmo mcp public <server>` to undo it: conversations that read the server are held by their profile's mark, not by this one. The command names each profile that loses the tools, and why: not private, or not naming the server. `/mcp list` shows the mark.
+- **From before the mark.** A conversation under a profile that isn't private keeps what it read, and the Observer may still extract it. Mark a new server before `/mcp approve`, when it has no tools yet.
+
 ### Secrets
 
 Reuse `secrets` ([infrastructure.md](../infrastructure.md)) verbatim. `McpServerConfigSchema` references secrets by name through a typed `SecretRef`:
@@ -142,7 +151,7 @@ type McpValueSource =
 }
 ```
 
-The runner resolves and injects at spawn time. Naming convention `mcp:<server>:<key>` is documentation, not enforcement.
+The runner resolves and injects at spawn time. Naming convention `mcp:<server>:<key>` is documentation, not enforcement. The value is stored with `cogmo secrets set <name>`, which creates a row a server's config refers to ([infrastructure.md](../infrastructure.md#replacing-a-secret-confirmed)), so it never passes through chat. `[proposed]`
 
 This avoids OpenCode's `{env:VAR}` interpolation hack — typed `SecretRef` is cleaner than string-templating.
 

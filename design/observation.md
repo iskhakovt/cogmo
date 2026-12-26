@@ -679,6 +679,10 @@ Recommendation: a later spike behind a flag, measured on the memory routing eval
 
 <a id="slice-1a"></a>
 
+## Private Profiles `[proposed]`
+
+A conversation under a [private profile](agents.md#private-profiles-proposed) is not observed. `loadObserverFire` returns `skipped: private_profile`, which `/reflect` shows, and `discoverTurns` returns an empty plan in the transaction that would insert the rows, for a conversation switched to the profile while a fire runs. No row is written for its turns.
+
 ## Slice 1a: Corrections by Turn `[confirmed]`
 
 The first step of PR 1 (Rollout): the corrections phase on the turn unit, with the part of the state machine that gives the Observer a durable cursor. Each fire extracts corrections from the turns no fire has observed, one model call per turn, and a turn's corrections commit once. Memory extraction keeps reading the whole transcript until PR 2. Slice 1a is `[confirmed]` on its own, ahead of the rest of this document.
