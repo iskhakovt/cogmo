@@ -23,6 +23,7 @@ import type { TranscriptHead } from "../transcript-head.js";
 import type { TurnContext } from "../turn-context.js";
 import {
   conversationSummaries,
+  conversations,
   type MessageRole,
   messages,
   type SummarySourceValue,
@@ -872,14 +873,19 @@ export class DrizzleTranscriptStore implements TranscriptStore {
     tx: Transaction,
     conversationIds: ReadonlyArray<string>,
   ): Promise<ReadonlyMap<string, Date>> {
-    const rows = await tx
-      .selectDistinctOn([messages.conversationId], {
-        conversationId: messages.conversationId,
-        createdAt: messages.createdAt,
-      })
+    // One index entry per conversation, however long it is.
+    const last = tx
+      .select({ createdAt: messages.createdAt })
       .from(messages)
-      .where(inArray(messages.conversationId, [...conversationIds]))
-      .orderBy(messages.conversationId, desc(messages.id));
+      .where(eq(messages.conversationId, conversations.id))
+      .orderBy(desc(messages.id))
+      .limit(1)
+      .as("last");
+    const rows = await tx
+      .select({ conversationId: conversations.id, createdAt: last.createdAt })
+      .from(conversations)
+      .crossJoinLateral(last)
+      .where(inArray(conversations.id, [...conversationIds]));
     return new Map(rows.map((row) => [row.conversationId, row.createdAt]));
   }
 

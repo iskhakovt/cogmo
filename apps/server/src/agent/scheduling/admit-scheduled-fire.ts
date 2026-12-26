@@ -82,8 +82,9 @@ export type AdmissionVerdict =
 
 /**
  * Where a dispatch lands. A `rotate` moves `channels`, none when every tab is
- * closed; it is then `after` the user's newest conversation, whose row
- * it writes so that a second fire that read the same one decides again.
+ * closed. For a user with only the Web UI it is `after` their newest
+ * conversation, whose row it writes: a second fire that read the same one
+ * decides again, whichever tabs each saw open.
  */
 type Destination =
   | { kind: "reuse"; conversationId: string }
@@ -181,15 +182,14 @@ async function readDestination(
   const channels = reachable.filter(
     (channel) => channel.receive !== "all" || deps.isTabOpen(channel.platformAddress),
   );
+  const newest = reachable.some((channel) => channel.receive === "all")
+    ? await deps.agentStore.findNewestPrivateConversation(tx, task.userId)
+    : undefined;
   // With every tab closed and no other reader, the user next sees their newest
   // conversation, which `/chat` opens, unless that runs another profile.
   const read = channels.filter(hasReader);
-  const newest =
-    read.length === 0 && channels.length < reachable.length
-      ? await deps.agentStore.findNewestPrivateConversation(tx, task.userId)
-      : undefined;
   const shown =
-    newest === undefined
+    read.length > 0 || newest === undefined
       ? (read.length > 0 ? read : channels)
           .map((channel) => channel.current)
           .filter((current) => current !== null)

@@ -117,7 +117,12 @@ async function seedClosedTab() {
       });
       return taskId;
     };
-    return { old: old.id, first: await owedTask("stretch"), second: await owedTask("drink") };
+    return {
+      old: old.id,
+      tab: `tab-${tag}`,
+      first: await owedTask("stretch"),
+      second: await owedTask("drink"),
+    };
   });
 }
 
@@ -271,6 +276,26 @@ describe("admitScheduledFire against concurrent writers (real Postgres)", () => 
 
     assertDispatched(won);
     expect(won.conversationId).not.toBe(old);
+    expect(lost).toMatchObject({
+      kind: "fulfilled",
+      value: { kind: "dispatched", conversationId: won.conversationId },
+    });
+    expect(attempts).toBe(2);
+  });
+
+  it("two tasks, the only tab closing between them: the loser retries onto the winner's conversation", async () => {
+    const { tab, first, second } = await seedClosedTab();
+    const idle = new Date(Date.now() + 60 * 60_000);
+    const { won, lost, attempts } = await race(
+      (runInTx) =>
+        admitScheduledFire(
+          { ...deps(runInTx, idle), isTabOpen: (address) => address === tab },
+          admitArgs(first, SLOT),
+        ),
+      (runInTx) => admitScheduledFire(deps(runInTx, idle), admitArgs(second, SLOT)),
+    );
+
+    assertDispatched(won);
     expect(lost).toMatchObject({
       kind: "fulfilled",
       value: { kind: "dispatched", conversationId: won.conversationId },

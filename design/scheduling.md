@@ -269,7 +269,7 @@ An automatic re-drive is deferred. It needs an exhaustion signal the outbox cann
 | Crash after the claim statement, before the commit | `owed` | The transaction rolls back whole: no inbound, no arrival, no rotation, no `last_dispatched_for`. |
 | The admission commits and its result is lost | `dispatched`, the arrival owed | The retry returns the verdict; the relay publishes the arrival. |
 | Two admissions of one task at once, same fire or not | One decides after the other | The task lock, and `40001` for the one whose snapshot is stale. |
-| Two tasks' fires open a fresh conversation at once | One conversation, holding both | Each writes a row the other read: a session both move or, with every tab closed, the newest conversation (`claimConversation`). The second fails with `40001` and decides again. |
+| Two tasks' fires open a fresh conversation at once | One conversation, holding both | Each writes a row the other read: a session both move or, for a user with only the Web UI, whose tabs can close between the two, the newest conversation (`claimConversation`). The second fails with `40001` and decides again. |
 | A discard or the sweep races an admission of one fire | One of the two | Each writes `WHERE status = 'owed'`. If the skip commits first, the admission's claim fails before any inbound or rotation; if the claim does, the skip returns `dispatched` and cancels nothing. |
 | The task removed while its fire is `owed` | No fire | Delete and admission take the task lock. Delete first: `not_found`. Admission first: the inbound and its owed arrival are committed, and the cascade removes only the fire. |
 | The clock steps back | A fire past `expires_at` reads live | It is `superseded` if a later slot dispatched; otherwise it runs once, late. |

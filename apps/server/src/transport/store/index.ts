@@ -663,7 +663,11 @@ function finishedOriginal(row: {
     });
 }
 
-/** Whether someone can read what is sent to the address: a Direct address outside a client's has no feed. */
+/**
+ * Whether someone can read what is sent to the address: a Direct address
+ * outside a client's has no feed. A channel type this build has no adapter
+ * for counts: setup creates none, and its liveness check always warns.
+ */
 export function hasReader({ channelType, platformAddress }: ReachableChannel): boolean {
   return channelType !== "direct" || isClientAddress(platformAddress);
 }
