@@ -40,7 +40,7 @@ The draft keeps the chat it was asked for in, the channel's type and `platform_a
 - `inputs`, `outputs`: name, type, description, and whether it is required;
 - `examples`: one to five, each an input and what should come out.
 
-The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that doesn't parse or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
+The tool refuses, as issues the agent can answer and with nothing written: a spec that doesn't parse; a name one of Cogmo's own tools has; a name that has ever gone live, by any `live` or `rolled_back` deploy, so that one only denied is free; a name with a pending deploy or another open draft; a schedule that isn't a valid five-field cron or never comes round, or one with a required input, since a scheduled run is given none; no `coding_repos` row for the skills repo; no coding sandbox.
 
 **A card shows every permission or there is no draft.** The rendered permissions must fit one message with room for the prose, so a spec whose permissions exceed 2,500 characters is refused. Only the prose is shortened on the card. A secret is listed with what the skill receives, its value or a placeholder for one destination, as a deploy's facts say it ([skills.md → Egress proxy](skills.md#egress-proxy-proposed)), and marked when Cogmo doesn't store it yet.
 
@@ -184,7 +184,7 @@ loop:
 | `draft_skill` runs again after its commit | the same row | recovered by `idempotency_key`; the wake has the same id |
 | A replayed `draft_skill` call lands after a later revision | `specifying`, the older spec | `[residual]` a new card shows it, and nothing starts without its Approve |
 | A register of the name commits as the draft is inserted | a draft beside a live or pending version | the two transactions don't see each other. `startDraftTask` and register look again: `skill_exists`, or `register_unavailable` until the deploy is resolved. `[residual]` at most one task spent |
-| Two calls for one name at once | one row | the partial unique index on `skill_name`; the loser answers `draft_open` |
+| Two calls for one name at once | one row | the partial unique index on `skill_name`; the later call runs again and revises the draft the first opened, as it would have a moment later |
 | An edge transition commits, Temporal is down | moved, the workflow asleep | the wake is owed; the relay delivers it |
 | Two taps, or a tap on an old card | the first one's | the button's state and `park_seq`; the second is told what the draft is now |
 | The owner revises while a card is being posted | `specifying`, `cardPostedAt` null | the stamp carries the old `park_seq` and misses, so the new card is posted next |
@@ -208,8 +208,8 @@ loop:
 
 ```sql
 CREATE TYPE skill_draft_status AS ENUM ('specifying', 'authoring', 'registering', 'awaiting_approval', 'blocked', 'live', 'abandoned');
-CREATE TYPE skill_draft_blocked_reason AS ENUM ('checks_refused', 'task_failed', 'task_cancelled', 'main_moved', 'repo_unconfigured',
-  'denied', 'sandbox_unavailable', 'commit_unavailable', 'register_unavailable', 'skill_exists', 'internal');
+CREATE TYPE skill_draft_blocked_reason AS ENUM ('checks_refused', 'task_failed', 'task_cancelled', 'main_moved', 'denied',
+  'repo_unconfigured', 'sandbox_unavailable', 'commit_unavailable', 'register_unavailable', 'skill_exists', 'internal');
 
 skill_drafts (
   id               UUID v7 PK,
@@ -237,7 +237,7 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 
 | # | Contains | Migration |
 |-|-|-|
-| 1 | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
+| 1 `[confirmed]` | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
 | 2 | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
 | 3 | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
 | 4 | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
