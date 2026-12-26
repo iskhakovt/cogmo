@@ -41,7 +41,7 @@ export async function finishDraft(
   for (const taskId of taskIds) {
     if (taskId !== deployed) {
       const closed = await closeTaskPr({ ...deps, store: deps.codingStore }, { taskId }, signal);
-      if (closed.isErr() && isTransient(closed.error)) unreachable = true;
+      if (closed.isErr() && isTransient(closed.error, { draftId, taskId })) unreachable = true;
     }
     signal.throwIfAborted();
     await deleteRef(deps.skillsRepoPath, draftTipRef(taskId));
@@ -51,7 +51,7 @@ export async function finishDraft(
   return ok(undefined);
 }
 
-function isTransient(error: CloseError): boolean {
+function isTransient(error: CloseError, of: { draftId: string; taskId: string }): boolean {
   return match(error)
     .with({ kind: "unreachable" }, () => true)
     .with(
@@ -60,7 +60,7 @@ function isTransient(error: CloseError): boolean {
       { kind: "credentials_unavailable" },
       { kind: "auth_failed" },
       ({ kind }) => {
-        log.warn({ kind }, "a finished draft's PR stays open");
+        log.warn({ ...of, kind }, "a finished draft's PR stays open");
         return false;
       },
     )

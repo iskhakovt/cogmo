@@ -51,7 +51,7 @@ export function skillDraftFunctions(): RegisteredFunction[] {
   ];
 }
 
-/** What a card's post came to; anything but `posted` is tried again. */
+/** What the port that posts a card answers; anything but `posted` is tried again. */
 export type DraftCardPosted = "posted" | "not_owed" | "moved" | "post_failed";
 
 export type SkillDraftActivityDeps = StartDraftTaskDeps &

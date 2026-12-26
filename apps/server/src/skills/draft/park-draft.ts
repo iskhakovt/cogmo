@@ -13,13 +13,18 @@ export async function parkDraft(
 ): Promise<boolean> {
   return deps.runInTx(async (tx) => {
     const draft = await deps.draftStore.getDraft(tx, at.id);
-    const target = match(draft?.state)
+    if (draft === undefined) return false;
+    const target = match(draft.state)
       .returnType<SkillDraftTarget | null>()
       .with({ status: P.union("authoring", "registering") }, (state) => ({
         state: { status: "blocked", taskId: state.taskId, retry: state, cardPostedAt: null },
         blockedReason: "internal",
       }))
-      .otherwise(() => null);
+      .with(
+        { status: P.union("specifying", "awaiting_approval", "blocked", "live", "abandoned") },
+        () => null,
+      )
+      .exhaustive();
     if (target === null) return false;
     return (await deps.draftStore.transitionDraft(tx, at, target)).kind === "transitioned";
   });

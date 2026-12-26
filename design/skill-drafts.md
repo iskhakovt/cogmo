@@ -111,7 +111,7 @@ Each is a use case in `src/skills/draft/` and one conditional UPDATE on `id`, `s
 | `authoring` → `blocked` | activity: `settleDraftTask` | the task is `failed` or `cancelled` | [Why it stops](#why-it-stops) |
 | `registering` → `awaiting_approval` | activity: `registerDraft`, in register's transaction | register filed the deploy | `deployId`, `park_seq + 1` |
 | `registering` → `blocked` | activity: `registerDraft` | register refused, or could not run | [Why it stops](#why-it-stops) |
-| `awaiting_approval` → `live` | activity: `settleDraftDeploy` | the deploy's row is `live` | |
+| `awaiting_approval` → `live` | activity: `settleDraftDeploy` | the deploy's row is `live`, or `rolled_back` since | |
 | `awaiting_approval` → `blocked` | activity: `settleDraftDeploy` | the deploy's row is `denied` | `denied`, `park_seq + 1`; Retry restores `authoring` without a task |
 | `blocked` → `retry`'s status | edge: Retry | the reason has a Retry | `state.retry` |
 | `specifying`, `authoring`, `registering`, `blocked` → `abandoned` | edge: Abandon. A card's button matches only the parked state and `park_seq` it was posted for; `/skills abandon` takes any of the four | | the draft's task cancelled (`cancelTaskIfActive`), in the same transaction |

@@ -60,6 +60,16 @@ describe("parkDraft", () => {
     expect(await read(draft.id)).toEqual(admitted);
   });
 
+  it("changes nothing when it runs again after its commit", async () => {
+    const draft = await seed({ state: { status: "registering", taskId: TASK } });
+    await parkDraft({ runInTx: tx, draftStore }, draft);
+    const parked = await read(draft.id);
+
+    expect(await parkDraft({ runInTx: tx, draftStore }, draft)).toBe(false);
+
+    expect(await read(draft.id)).toEqual(parked);
+  });
+
   it("leaves one its owner abandoned", async () => {
     const draft = await seed({ state: { status: "registering", taskId: TASK } });
     await tx((trx) => draftStore.transitionDraft(trx, draft, { state: { status: "abandoned" } }));

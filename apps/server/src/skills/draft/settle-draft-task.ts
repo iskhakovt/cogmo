@@ -85,5 +85,31 @@ function stopReason(
       () => "checks_refused" as const,
     )
     .with("presubmit_stale_base", () => "main_moved" as const)
-    .otherwise(() => "task_failed" as const);
+    .with(
+      P.union(
+        "cli_exit_error",
+        "usage_limited",
+        "no_plan_produced",
+        "claude_auth_failed",
+        "push_failed",
+        "branch_conflict",
+        "auth_failed",
+        "stage_failed",
+        "install_unavailable",
+        "pr_auth_failed",
+        "pr_validation_failed",
+        "pr_open_failed",
+        "credentials_unavailable",
+        "run_terminated",
+        "cutover_abandoned",
+        "sandbox_not_released",
+        "start_emit_failed",
+        "unexpected_error",
+        "user_cancelled",
+        "user_requested_revisions",
+        "unknown",
+      ),
+      () => "task_failed" as const,
+    )
+    .exhaustive();
 }

@@ -1,6 +1,11 @@
 import { ok, type Result } from "neverthrow";
+import { match } from "ts-pattern";
 import { admitCodingTask } from "../../agent/coding/admit-coding-task.js";
-import { type FetchTaskTipDeps, fetchTaskTip } from "../../agent/coding/fetch-task-tip.js";
+import {
+  type FetchTaskTipDeps,
+  type FetchTipError,
+  fetchTaskTip,
+} from "../../agent/coding/fetch-task-tip.js";
 import type { CodingStore } from "../../agent/coding/store/index.js";
 import type { TaskSeed } from "../../agent/coding/types.js";
 import { logger } from "../../logger.js";
@@ -56,7 +61,12 @@ export async function startDraftTask(
   const outcome = await runInTx(async (tx): Promise<StartDraftTaskOutcome> => {
     // First, so a draft that moved starts no task.
     if (!(await draftStore.lockDraft(tx, draft))) return "stale";
-    if ((await draftStore.findNameHolder(tx, draft.skillName)) === "went_live") {
+    const wentLive = match(await draftStore.findNameHolder(tx, draft.skillName))
+      .with("went_live", () => true)
+      // Register refuses it if the deploy still waits by then.
+      .with("pending", undefined, () => false)
+      .exhaustive();
+    if (wentLive) {
       await draftStore.transitionDraft(tx, draft, {
         state: { status: "blocked", taskId: null, retry: null, cardPostedAt: null },
         blockedReason: "skill_exists",
@@ -98,7 +108,7 @@ async function seedFrom(
   { skillName }: SkillDraftRow,
   publishedTaskId: string | undefined,
   signal: AbortSignal,
-): Promise<Result<TaskSeed["from"], { kind: string }>> {
+): Promise<Result<TaskSeed["from"], FetchTipError>> {
   if (publishedTaskId === undefined) return ok(null);
   const tip = await fetchTaskTip(
     { ...deps, store: deps.codingStore },

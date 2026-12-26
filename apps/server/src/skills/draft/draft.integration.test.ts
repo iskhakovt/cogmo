@@ -28,12 +28,12 @@ import type { DraftView } from "./read-draft.js";
 /** What an activity finds or answers, in the order it is called; `lost` is out of attempts. */
 interface Script {
   readDraft: (DraftView | "lost")[];
-  postDraftCard?: Awaited<ReturnType<SkillDraftActivities["postDraftCard"]>>[];
+  postDraftCard?: (Awaited<ReturnType<SkillDraftActivities["postDraftCard"]>> | "lost")[];
   startDraftTask?: (Awaited<ReturnType<SkillDraftActivities["startDraftTask"]>> | "lost")[];
-  settleDraftTask?: Awaited<ReturnType<SkillDraftActivities["settleDraftTask"]>>[];
+  settleDraftTask?: (Awaited<ReturnType<SkillDraftActivities["settleDraftTask"]>> | "lost")[];
   registerDraft?: (Awaited<ReturnType<SkillDraftActivities["registerDraft"]>> | "lost")[];
-  settleDraftDeploy?: Awaited<ReturnType<SkillDraftActivities["settleDraftDeploy"]>>[];
-  parkDraft?: boolean[];
+  settleDraftDeploy?: (Awaited<ReturnType<SkillDraftActivities["settleDraftDeploy"]>> | "lost")[];
+  parkDraft?: (boolean | "lost")[];
   finishDraft?: ({ ok: true; value: undefined } | "lost")[];
 }
 
@@ -92,6 +92,8 @@ function draft(script: (at: { id: string; parkSeq: number; attempt: number }) =>
   scripts.set(id, script({ id, parkSeq: 1, attempt: 1 }));
   const callsOf = () => calls.get(id) ?? [];
   let wakes = 0;
+  const run = flow.temporal.client.workflow.getHandle(`skill-draft:${id}`);
+  const events = async () => (await run.fetchHistory()).events ?? [];
   return {
     callsOf,
     wake: async () => {
@@ -99,9 +101,27 @@ function draft(script: (at: { id: string; parkSeq: number; attempt: number }) =>
       const event = buildSkillDraftWakeEvent({ draftId: id, cause });
       expect((await flow.dispatcher.emit([event])).isOk()).toBe(true);
     },
-    /** Resolves once the workflow has called this many activities. */
-    called: (count: number) => until(() => callsOf().length >= count, 15_000),
-    run: flow.temporal.client.workflow.getHandle(`skill-draft:${id}`),
+    /**
+     * Resolves once the workflow has called this many activities and waits:
+     * its last task scheduled no other.
+     */
+    waiting: async (count: number) => {
+      await until(async () => {
+        if (callsOf().length < count) return false;
+        const last = (await events()).at(-1);
+        return Boolean(
+          last?.workflowTaskCompletedEventAttributes ?? last?.timerStartedEventAttributes,
+        );
+      }, 15_000);
+      expect(callsOf()).toHaveLength(count);
+    },
+    /** The timed waits so far, in seconds. */
+    timers: async () =>
+      (await events())
+        .map((e) => e.timerStartedEventAttributes?.startToFireTimeout?.seconds)
+        .filter((seconds) => seconds !== undefined && seconds !== null)
+        .map(Number),
+    run,
   };
 }
 
@@ -128,13 +148,13 @@ describe.concurrent("skillDraftWorkflow", () => {
     }));
 
     await d.wake();
-    await d.called(2);
+    await d.waiting(2);
     await d.wake();
-    await d.called(4);
+    await d.waiting(4);
     await d.wake();
-    await d.called(8);
+    await d.waiting(8);
     await d.wake();
-    await d.called(15);
+    await d.waiting(15);
     await d.wake();
     await d.run.result();
 
@@ -149,6 +169,8 @@ describe.concurrent("skillDraftWorkflow", () => {
       ...["readDraft", "settleDraftDeploy"],
       ...["readDraft", "finishDraft"],
     ]);
+    // The busy repo, then the running task.
+    expect(await d.timers()).toEqual([300, 120]);
     await recordHistory(flow, "skill-draft", d.run.workflowId, null);
   });
 
@@ -166,7 +188,7 @@ describe.concurrent("skillDraftWorkflow", () => {
     }));
 
     await d.wake();
-    await d.called(5);
+    await d.waiting(5);
     await d.wake();
     // What finishing left undone is logged; the draft's run still completes.
     await d.run.result();
@@ -176,7 +198,61 @@ describe.concurrent("skillDraftWorkflow", () => {
       ...["readDraft", "postDraftCard"],
       ...["readDraft", "finishDraft"],
     ]);
+    expect(await d.timers()).toEqual([600]);
     await recordHistory(flow, "skill-draft-parked", d.run.workflowId, null);
+  });
+
+  it.each(["startDraftTask", "settleDraftTask"] as const)(
+    "parks a draft whose %s is out of attempts, and waits when that fails too",
+    async (stage) => {
+      const d = draft((at) => {
+        const view: DraftView = {
+          kind: stage === "startDraftTask" ? "unstarted" : "writing",
+          at: { ...at, status: "authoring" },
+        };
+        return {
+          readDraft: [view, view, ENDED],
+          [stage]: ["lost", "lost"],
+          parkDraft: ["lost", true],
+          finishDraft: [DONE],
+        };
+      });
+      await d.wake();
+      await d.waiting(3);
+      await d.wake();
+      await d.run.result();
+      expect(d.callsOf()).toEqual([
+        ...["readDraft", stage, "parkDraft"],
+        ...["readDraft", stage, "parkDraft"],
+        ...["readDraft", "finishDraft"],
+      ]);
+      expect(await d.timers()).toEqual([300]);
+    },
+  );
+
+  it("reads again after a card or a look at the deploy whose result is lost", async () => {
+    const d = draft(() => ({
+      readDraft: [
+        { kind: "awaiting_approval", cardOwed: true },
+        { kind: "awaiting_approval", cardOwed: true },
+        ENDED,
+      ],
+      settleDraftDeploy: ["lost", "pending"],
+      postDraftCard: ["lost"],
+      finishDraft: [DONE],
+    }));
+    await d.wake();
+    await d.waiting(2);
+    await d.wake();
+    await d.waiting(5);
+    await d.wake();
+    await d.run.result();
+    expect(d.callsOf()).toEqual([
+      ...["readDraft", "settleDraftDeploy"],
+      ...["readDraft", "settleDraftDeploy", "postDraftCard"],
+      ...["readDraft", "finishDraft"],
+    ]);
+    expect(await d.timers()).toEqual([300, 600]);
   });
 
   it("reads again at once when the draft moved under its card", async () => {
@@ -193,7 +269,7 @@ describe.concurrent("skillDraftWorkflow", () => {
   it("reads again on a wake after a read that kept failing", async () => {
     const d = draft(() => ({ readDraft: ["lost", { kind: "gone" }] }));
     await d.wake();
-    await d.called(1);
+    await d.waiting(1);
     await d.wake();
     await d.run.result();
     expect(d.callsOf()).toEqual(["readDraft", "readDraft"]);
@@ -202,12 +278,12 @@ describe.concurrent("skillDraftWorkflow", () => {
   it("posts no card twice, and starts again from the row once terminated", async () => {
     const d = draft(() => ({ readDraft: [DECIDING, DECIDING, ENDED], finishDraft: [DONE] }));
     await d.wake();
-    await d.called(1);
+    await d.waiting(1);
     await d.wake();
-    await d.called(2);
+    await d.waiting(2);
     await d.run.terminate();
     await d.wake();
-    await d.called(4);
+    await d.run.result();
     expect(d.callsOf()).toEqual(["readDraft", "readDraft", "readDraft", "finishDraft"]);
   });
 });
