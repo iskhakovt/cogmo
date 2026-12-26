@@ -102,6 +102,18 @@ describe("core_memory_update", () => {
     expect(result._unsafeUnwrapErr().message).toBe("Core memory isn't available in this profile.");
   });
 
+  it("rejects the call when the service refuses it for a private profile", async () => {
+    const svc = mockService({
+      update: vi.fn().mockResolvedValue(err({ code: "private_profile" })),
+    });
+
+    const result = await coreMemoryUpdate.handler({ key: "identity", content: "x" }, svc);
+
+    expect(result._unsafeUnwrapErr().message).toBe(
+      "This profile is private: core memory is shared, so it can only be read here.",
+    );
+  });
+
   it.each(["# System", "notes\n# Rules", "Preferences"])(
     "rejects the key %j before it reaches the service",
     async (key) => {

@@ -55,11 +55,10 @@ describe("compileToolMatchers", () => {
 });
 
 describe("profileToolMatcher", () => {
-  const offered = (toolSet: string[], isPrivate = true) =>
-    profileToolMatcher({ toolSet, private: isPrivate });
+  const offered = (toolSet: string[]) => profileToolMatcher({ toolSet, private: true });
 
   it("reads a shared profile's entries as patterns, whatever the source", () => {
-    const match = offered(["*"], false);
+    const match = profileToolMatcher({ toolSet: ["*"], private: false });
     for (const source of ["cogmo", "skill", "mcp"] as const) {
       expect(match("mcp__mail__send", source)).toBe(true);
     }
@@ -97,6 +96,12 @@ describe("profileToolMatcher", () => {
     for (const source of ["cogmo", "skill", "mcp"] as const) {
       expect(offered([name])(name, source)).toBe(false);
     }
+  });
+
+  it("doesn't let a skill take the name of a built-in known to stay inside", () => {
+    const match = offered(["core_memory_read"]);
+    expect(match("core_memory_read", "cogmo")).toBe(true);
+    expect(match("core_memory_read", "skill")).toBe(false);
   });
 
   it("doesn't let a skill take a server's tool or a sub-agent's name", () => {

@@ -46,6 +46,28 @@ export const PRIVATE_PROFILE_CLOSED_TOOLS: ReadonlySet<string> = new Set([
   "register_skill",
 ]);
 
+/**
+ * The built-ins known to stay inside: they reach Cogmo's own stores and the
+ * chat, and nothing else. Any other named tool is reported
+ * to the operator (`privateToolReach`), and a skill of one of these names is
+ * never offered, since it would run unreported.
+ */
+export const TOOLS_KNOWN_INSIDE: ReadonlySet<string> = new Set([
+  "get_current_time",
+  "memory_recall",
+  "memory_reflect",
+  "core_memory_read",
+  "read_file",
+  "list_files",
+  "send_document",
+  "schedule_task",
+  "list_tasks",
+  "remove_task",
+  "list_pipelines",
+  "activate_pipeline",
+  "start_pipeline",
+]);
+
 /** The server prefix an MCP entry spells out: a server's name holds no `__` and no glob character. */
 const LITERAL_SERVER_PREFIX = /^mcp__[a-z0-9]+(?:_[a-z0-9]+)*__/;
 
@@ -71,7 +93,8 @@ export function readPrivateToolEntry(entry: string): PrivateToolEntry {
  * Which tools a profile offers, for every source. A shared profile's entries
  * are the patterns of {@link compileToolMatchers}. A private one's offer only
  * what they name, so nothing added later is in it unasked, and a skill can't
- * stand in for a tool server's tool or a sub-agent by taking its name.
+ * stand in for a tool server's tool, a sub-agent or a built-in known to stay
+ * inside by taking its name.
  */
 export function profileToolMatcher(
   profile: ProfileToolSet,
@@ -95,6 +118,6 @@ export function profileToolMatcher(
   );
   return (name, source) =>
     !PRIVATE_PROFILE_CLOSED_TOOLS.has(name) &&
-    !(source === "skill" && /^(?:mcp|subagent)__/.test(name)) &&
+    !(source === "skill" && (TOOLS_KNOWN_INSIDE.has(name) || /^(?:mcp|subagent)__/.test(name))) &&
     offers.some((offer) => offer(name, source));
 }

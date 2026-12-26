@@ -168,7 +168,7 @@ export interface McpRegistry {
 
   // per conversation turn — returns ToolSpecs to merge with native registry
   resolveTools(params: {
-    toolGlobs: readonly string[];            // from profile.toolSet; empty = no MCP tools. [proposed] profile: { toolSet, private }
+    profile: ProfileToolSet;                 // { toolSet, private }; an empty tool set = no MCP tools
     budget?: number;                         // overrides the registry's cap for this call
   }): Promise<readonly ToolSpec[]>;
 
@@ -194,8 +194,8 @@ Expected failures are values. A database failure in the registry's own reads thr
 The turn's tool list merges them (`src/agent/handle-message/live-tool-catalog.ts`):
 
 ```ts
-const mcpTools = await mcpRegistry.resolveTools({ toolGlobs: toolSetGlobs });
-return composeTurnTools({ builtIns, skillTools, mcpTools, toolSetGlobs });
+const mcpTools = await mcpRegistry.resolveTools({ profile });
+return composeTurnTools({ builtIns, skillTools, mcpTools, profile });
 ```
 
 `ToolRegistry` stays static; MCP merge is per-conversation. Stateless per invocation, per [architecture.md](../architecture.md).

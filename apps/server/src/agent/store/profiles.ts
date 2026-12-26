@@ -78,6 +78,11 @@ export interface ProfileUpdates {
   streamChunkChars?: number;
   streamEdits?: boolean;
   codingAutoapproveMode?: CodingAutoapproveMode;
+  /**
+   * Only `markProfilePrivate` writes the mark. Naming it here makes a whole
+   * `Profile`, read before the mark, a type error as a set of changes.
+   */
+  private?: never;
 }
 
 /**

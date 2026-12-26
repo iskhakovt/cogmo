@@ -240,7 +240,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 - it is the tool's exact name; or
 - it starts with a literal `mcp__<server>__`, and the tool, one of that server's, matches the whole entry. `mcp__mail__read_*` offers `mcp__mail__read_thread` and not `mcp__mail__send`. A tool the server adds later is still offered only once the user approves it.
 
-So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`) isn't offered there at all, so it can't stand in for the one the operator named.
+So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`), or like a built-in known to stay inside, isn't offered there at all, so it can't stand in for the one the operator named.
 
 What can then carry text out is a list the operator wrote: `web_search`, `web_answer`, `fetch_url`, `generate_image`, `subagent__<name>`, `delegate_coding`, a skill (to its manifest's hosts where the [egress proxy](skills.md#egress-proxy-proposed) runs; without it a container skill reaches any host), another server, and the private server's own tools: a mailbox that can send is a way out by itself. A run `start_pipeline` starts stays under the profile, and its stages only narrow these tools.
 

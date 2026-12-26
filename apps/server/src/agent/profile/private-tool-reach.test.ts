@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { builtInToolSpecs } from "../built-ins.js";
-import { PRIVATE_PROFILE_CLOSED_TOOLS } from "../tool-matchers.js";
-import { privateToolReach, TOOLS_KNOWN_INSIDE } from "./private-tool-reach.js";
+import { PRIVATE_PROFILE_CLOSED_TOOLS, TOOLS_KNOWN_INSIDE } from "../tool-matchers.js";
+import { privateToolReach } from "./private-tool-reach.js";
 
 describe("privateToolReach", () => {
   it("reports what may reach outside, what is closed and what offers nothing", () => {
