@@ -455,6 +455,7 @@ The image entrypoint dispatches based on the first arg:
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
 | `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store the one a tool server's config names. See [Replacing a secret](#replacing-a-secret). |
+| `profile` | List the profiles with their tool sets (`list`) and replace one's tool set (`tools <profile> <tool>...`), org profiles included; see [Profiles](#profiles). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
@@ -510,6 +511,19 @@ docker exec -i cogmo node dist/main.js secrets set mcp:mail:authorization < auth
 ```
 
 The command stores a new secret only under a name that starts with `mcp:` and that a server's config refers to.
+
+### Profiles
+
+A profile's tool set is a list of tool names and patterns; a tool is offered when any one of them matches it. A new list replaces the whole old one; a tool added is offered from the next turn, and one removed stops at the next call. The profile setup makes is `assistant`:
+
+```bash
+docker exec cogmo node dist/main.js profile list
+docker exec cogmo node dist/main.js profile tools assistant                                        # show
+docker exec cogmo node dist/main.js profile tools assistant web_search fetch_url 'mcp__github__*'  # replace
+docker exec cogmo node dist/main.js profile tools assistant --none                                 # no tools
+```
+
+Quote patterns, or the shell may expand them. `*` allows every tool, those of tool servers and skills added later included. An exclusion takes nothing away from the entries beside it: `'*' '!mcp__github__*'` still allows every tool. To keep one out, list the ones you want.
 
 ## Web UI
 
