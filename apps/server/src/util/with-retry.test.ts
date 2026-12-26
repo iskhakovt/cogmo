@@ -61,6 +61,18 @@ describe("withRetry", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it("unwraps AbortError with RETRY_DISABLED set, as it does with retries on", async () => {
+    vi.stubEnv("RETRY_DISABLED", "true");
+    const original = new Error("client error");
+    const fn = vi.fn().mockRejectedValue(new AbortError(original));
+
+    const caught = await withRetry(fn).catch((e: unknown) => e);
+    vi.unstubAllEnvs();
+
+    expect(caught).toBe(original);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   // The message survives an abort but the CLASS does not: p-retry rethrows the
   // AbortError's `originalError`, which it builds from the message when the
   // abort was constructed from a string. Callers that branch on the error's
