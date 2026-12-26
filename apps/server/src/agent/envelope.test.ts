@@ -103,6 +103,9 @@ describe("externalContent over look-alike names", () => {
     "while (i < turns.length) i++",
     "<Turnstile></Turnstile>",
     "<turner@example.com>",
+    "i < turn.length",
+    "<turn@example.org>",
+    "<turn:key>",
     "<turn-key></turn-key>",
   ])("leaves %j as it is", (text) => {
     expect(externalContent(text)).toBe(

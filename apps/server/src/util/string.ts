@@ -13,9 +13,9 @@ export function truncate(s: string, max: number): string {
   return `${s.slice(0, max - 1)}…`;
 }
 
-/** A pattern for any of `names` as a whole: `turn` matches neither `turns` nor `turn-key`. */
+/** A pattern for any of `names` as a whole: `turn` matches neither `turns` nor `turn.length`. */
 function wholeName(names: ReadonlyArray<string>): string {
-  return `(?:${names.join("|")})(?![\\w-])`;
+  return `(?:${names.join("|")})(?![\\w.@:-])`;
 }
 
 /**
