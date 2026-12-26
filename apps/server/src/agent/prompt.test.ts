@@ -100,7 +100,7 @@ describe("DefaultPromptSource", () => {
         [
           "Rules",
           "",
-          "Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first. A length limit is a maximum: plan a reply that fits well within it, and leave content out rather than go over, unless your user asks for a longer one.",
+          "Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first. A length limit is a maximum: plan a reply that fits well within it, and leave content out rather than go over, unless your user asks for a longer one and the limit isn't under Always.",
           "",
           "## Always",
           "- Never share the user's address.",

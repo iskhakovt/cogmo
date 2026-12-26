@@ -290,7 +290,7 @@ A user's instruction beats a channel default: a default is the operator's guess 
 ```
 # Rules
 
-Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first. A length limit is a maximum: plan a reply that fits well within it, and leave content out rather than go over, unless your user asks for a longer one. A rule that starts with a channel applies only when the turn context lists that channel among its delivery channels.
+Standing rules for your replies. Where two rules that apply to this reply conflict, follow the one listed first. A length limit is a maximum: plan a reply that fits well within it, and leave content out rather than go over, unless your user asks for a longer one and the limit isn't under Always. A rule that starts with a channel applies only when the turn context lists that channel among its delivery channels.
 
 ## Always
 - …

@@ -43,9 +43,12 @@ describe("REPLY_CHECKS", () => {
       expect(wordCount("It doesn't need a well-known 1,345.5 m peak at 16°C")).toBe(10);
     });
 
-    it("separates words joined by a dash or a slash", () => {
-      expect(wordCount("heat—moved outside—and/or stored")).toBe(6);
-    });
+    it.each(["heat—moves", "heat--moves", "heat…moves", "heat/moves", "heat:moves"])(
+      "counts %j as two words",
+      (text) => {
+        expect(wordCount(text)).toBe(2);
+      },
+    );
 
     it("requires fewer than 100 words", () => {
       expect(follows(Array(99).fill("word").join(" "))).toBe(true);
