@@ -17,16 +17,26 @@ export interface PrivateProfileCheckDeps {
  * every profile (design/agents.md → Private Profiles). It reads the database
  * each time, so a mark another process sets, or the last private profile's
  * deletion, shows at the next call. It never rejects: a read that fails, or
- * takes longer than {@link READ_DEADLINE_MS}, answers yes.
+ * takes longer than {@link READ_DEADLINE_MS}, answers yes, and while one that
+ * ran out of time is still open so does every call, without a read of its own:
+ * reads stuck in the database would otherwise use up the pool.
  */
 export function createPrivateProfileCheck(deps: PrivateProfileCheckDeps): () => Promise<boolean> {
+  let stuck = 0;
   return async () => {
+    if (stuck > 0) return true;
+    const deadline = AbortSignal.timeout(READ_DEADLINE_MS);
+    const read = deps.runInTx((tx) => deps.agentStore.hasPrivateProfile(tx));
     try {
-      return await abortable(
-        deps.runInTx((tx) => deps.agentStore.hasPrivateProfile(tx)),
-        AbortSignal.timeout(READ_DEADLINE_MS),
-      );
+      return await abortable(read, deadline);
     } catch (error) {
+      if (deadline.aborted) {
+        stuck += 1;
+        const settled = () => {
+          stuck -= 1;
+        };
+        void read.then(settled, settled);
+      }
       logger.warn(
         { err: loggableError(error) },
         "could not read whether a private profile exists; acting as if one does",

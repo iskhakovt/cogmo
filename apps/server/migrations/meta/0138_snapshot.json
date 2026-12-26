@@ -1,5 +1,5 @@
 {
-  "id": "f366020b-31e0-4c44-af32-656c9c3315de",
+  "id": "fa1ed451-dd0c-430d-9336-12e7c6eca0e7",
   "prevId": "e0e9e82a-e857-457c-94a3-8d45a35462df",
   "version": "7",
   "dialect": "postgresql",
@@ -1848,13 +1848,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "private": {
-          "name": "private",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "created_at": {
           "name": "created_at",
@@ -4930,6 +4923,12 @@
         },
         "restores_git_sha": {
           "name": "restores_git_sha",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_git_sha": {
+          "name": "reviewed_git_sha",
           "type": "text",
           "primaryKey": false,
           "notNull": false

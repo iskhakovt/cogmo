@@ -24,10 +24,20 @@ describe("createPrivateProfileCheck", () => {
     expect(await check()).toBe(false);
   });
 
-  it("answers yes when the read never ends", async () => {
-    const check = checkOver(vi.fn(() => new Promise<boolean>(() => undefined)));
+  it("answers yes while a read is stuck, starting no other, and reads again once it ends", async () => {
+    const stuck = Promise.withResolvers<boolean>();
+    const read = vi
+      .fn<AgentStore["hasPrivateProfile"]>()
+      .mockReturnValueOnce(stuck.promise)
+      .mockResolvedValue(false);
+    const check = checkOver(read);
 
     expect(await check()).toBe(true);
+    expect(await check()).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+
+    stuck.resolve(false);
+    await vi.waitFor(async () => expect(await check()).toBe(false));
   });
 
   it("answers yes when the read fails, and reads again the next time", async () => {
