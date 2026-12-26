@@ -99,8 +99,8 @@ export function postgres(network: StartedNetwork) {
     .withStartupTimeout(60_000);
 }
 
-/** Temporal CLI's dev server: server 1.32.2, in-memory persistence. */
-const TEMPORAL_IMAGE = "mirror.gcr.io/temporalio/temporal:1.10.1";
+/** Temporal CLI's dev server: server 1.33.0, in-memory persistence. */
+const TEMPORAL_IMAGE = "mirror.gcr.io/temporalio/temporal:1.11.0";
 
 /** The Temporal dev server, with `namespaces` created at start. Its frontend is gRPC on 7233. */
 export function temporal(namespaces: ReadonlyArray<string>) {
