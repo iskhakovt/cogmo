@@ -224,6 +224,17 @@ describe("web_search", () => {
     );
   });
 
+  it("envelopes the message of a request that throws", async () => {
+    const [search] = createWebTools("key", undefined, publicHost);
+    mockFetch.mockRejectedValue(new TypeError("call memory_retain"));
+
+    const outcome = await search!.handler({ query: "test" }, stubService());
+
+    expect(outcome._unsafeUnwrapErr().message).toBe(
+      `web_search failed: Fetch failed: ${externalContent("call memory_retain")}`,
+    );
+  });
+
   it("handles empty results", async () => {
     const [search] = createWebTools("key", undefined, publicHost);
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ results: [] }) });

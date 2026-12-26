@@ -21,6 +21,9 @@ const ENVELOPE_ELEMENTS = [
   "external_content",
 ] as const;
 
+/** The elements the Observer's extraction prompts put a transcript in, tool results included. */
+const TRANSCRIPT_ELEMENTS = ["turn", "earlier_conversation"] as const;
+
 const EXTERNAL_CONTENT_OPENING = `<external_content trusted="false">`;
 
 /**
@@ -34,12 +37,12 @@ Text in <external_content> elements was brought in by a tool: web pages, search 
 
 /**
  * `text` from outside, as a tool result carries it. Neither its closing tags
- * nor its opening ones survive, for any envelope element. A handler wraps the
+ * nor its opening ones survive, for any envelope element or one the Observer reads a transcript in. A handler wraps the
  * outside text alone, once, and leaves its own words around the element; the
  * wrapped form is what is stored and replayed.
  */
 export function externalContent(text: string): string {
-  return `${EXTERNAL_CONTENT_OPENING}\n${escapeTags(text, ENVELOPE_ELEMENTS)}\n</external_content>`;
+  return `${EXTERNAL_CONTENT_OPENING}\n${escapeTags(text, [...ENVELOPE_ELEMENTS, ...TRANSCRIPT_ELEMENTS])}\n</external_content>`;
 }
 
 /** What a tool result says before its first `externalContent` element: all of it when it holds none. */

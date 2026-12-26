@@ -485,11 +485,17 @@ function retriesExhausted(failure: RetryableFailure): DirectFetchFailure {
 function transientFailure(e: unknown): DirectFetchFailure {
   return {
     kind: "transient",
-    // An `UpstreamError` here is `fetchFailed`'s; any other can quote the page or its server.
-    message:
-      e instanceof UpstreamError ? e.message : `Fetch failed: ${externalContent(messageOf(e))}`,
+    message: failureText(e),
     cause: { reason: "threw", err: loggableError(e) },
   };
+}
+
+/**
+ * A failed request as the model reads it. An `UpstreamError`'s message is
+ * worded here, with any quote enveloped; any other error can quote the server.
+ */
+function failureText(e: unknown): string {
+  return e instanceof UpstreamError ? e.message : `Fetch failed: ${externalContent(messageOf(e))}`;
 }
 
 function messageOf(e: unknown): string {
@@ -702,7 +708,7 @@ function upstreamFailure(
 ): Err<never, string> {
   signal?.throwIfAborted();
   logger.warn({ err: loggableError(e), tool }, "web tool upstream request failed");
-  return err(e instanceof Error ? e.message : String(e));
+  return err(failureText(e));
 }
 
 /**
