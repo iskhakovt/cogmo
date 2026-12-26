@@ -206,6 +206,7 @@ async function markPrivate(
 
 const WHAT_THE_MARK_DOES = [
   "- Nothing from its conversations, earlier turns included, goes to long-term memory, learned rules or core memory.",
+  "- A turn or a memory extraction already running when it is marked can still finish what it was saving.",
   "- Its conversations can't be switched to another profile.",
   "- It can read the file workspace but not write to it, and can't define or activate pipelines or register skills.",
   "- Other profiles don't see its scheduled tasks.",
