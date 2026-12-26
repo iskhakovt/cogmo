@@ -317,6 +317,26 @@ describe("mcpDescriptorToToolSpec", () => {
       );
     });
 
+    it("cuts a base64 data URI wrapped into lines, and keeps prose after one", async () => {
+      const structuredContent = {
+        preview: `data:image/png;base64,${data.slice(0, 4)}\r\n${data.slice(4)}\n`,
+        note: "data:text/plain;base64,aGVsbG8=\nDecodes to a greeting.",
+      };
+      expect((await call({ content: [], structuredContent }))._unsafeUnwrap()).toBe(
+        externalContent(
+          JSON.stringify({ ...structuredContent, preview: "data:image/png;base64,…" }),
+        ),
+      );
+    });
+
+    it("leaves out a copy of the bytes with other padding or the URL-safe alphabet", async () => {
+      const image = { type: "image", data: "+/+/aGVsbG8=", mimeType: "image/png" };
+      const structuredContent = { unpadded: "+/+/aGVsbG8", urlSafe: "-_-_aGVsbG8" };
+      expect((await call({ content: [image], structuredContent }))._unsafeUnwrap()).toContain(
+        '{"unpadded":"…","urlSafe":"…"}',
+      );
+    });
+
     it("keeps empty strings beside an empty file", async () => {
       const file = { type: "resource", resource: { uri: "file:///empty", blob: "" } };
       const out = await call({ content: [file], structuredContent: { result: "" } });

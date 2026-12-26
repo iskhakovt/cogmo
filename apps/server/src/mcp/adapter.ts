@@ -146,12 +146,12 @@ function serializeCallToolResult(result: unknown): ToolOutcome {
       content
         .map(bytesOf)
         .filter((data) => data !== "")
-        .map(withoutWhitespace),
+        .map(bareBase64),
     );
     lines.push(
       JSON.stringify(structuredContent, (_key, value: unknown) => {
         if (typeof value !== "string") return value;
-        return bytes.has(withoutWhitespace(value)) ? "…" : withoutInlineData(value);
+        return bytes.has(bareBase64(value)) ? "…" : withoutInlineData(value);
       }),
     );
   }
@@ -212,13 +212,32 @@ function shownUri(uri: string): string {
   return /^data:/i.test(uri) ? `${uri.split(",", 1)[0]?.slice(0, 100)},…` : uri;
 }
 
+/** Text that starts with a `data:` URI: its header, and all that follows the comma. */
+const DATA_URI = /^data:((?:[\w.+-]+\/[\w.+-]+)?(?:;\s?[^,;\s]+)*),(\S.*)$/is;
+
 /** Text that is one `data:` URI, shown as {@link shownUri} does; other text is kept. */
 function withoutInlineData(text: string): string {
-  return /^data:(?:[\w.+-]+\/[\w.+-]+)?(?:;\s?[^,;\s]+)*,\S+$/i.test(text) ? shownUri(text) : text;
+  const [, header, content] = DATA_URI.exec(text) ?? [];
+  if (header === undefined || content === undefined) return text;
+  const whole = /^\S+$/.test(content) || (/;\s?base64$/i.test(header) && isWrappedBase64(content));
+  return whole ? shownUri(text) : text;
 }
 
-function withoutWhitespace(text: string): string {
-  return text.replace(/\s+/g, "");
+/** Base64 an encoder may have broken into lines, with nothing else beside it. */
+function isWrappedBase64(text: string): boolean {
+  return (
+    /^[\w+/]+$/.test(bareBase64(text)) &&
+    text.split(/[\r\n]+/).every((line) => !/\s/.test(line.trim()))
+  );
+}
+
+/** Base64 without what an encoder may vary: line breaks, padding and the URL-safe alphabet. */
+function bareBase64(text: string): string {
+  return text
+    .replace(/\s+/g, "")
+    .replace(/={1,2}$/, "")
+    .replaceAll("-", "+")
+    .replaceAll("_", "/");
 }
 
 /** The base64 a block carries, empty for one that carries none. */
