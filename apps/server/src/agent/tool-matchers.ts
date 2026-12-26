@@ -1,44 +1,16 @@
 import picomatch from "picomatch";
 
-/** Innermost braces, with what they hold. */
-const BRACE_GROUP = /\{([^{}]*)\}/;
-
-/** The matcher makes a range a character class, so each end is one character. */
-const BRACE_RANGE = /^[^{},.]\.\.[^{},.]$/;
-
-/** {@link toolPatternProblem} of the braces, innermost first, and of what is outside them. */
-function braceProblem(pattern: string): string | null {
-  const group = BRACE_GROUP.exec(pattern);
-  if (group === null) {
-    if (/[{}]/.test(pattern)) return "its braces don't pair up";
-    return pattern.includes(",")
-      ? "it holds a list: give each tool by itself, or put alternatives in braces"
-      : null;
-  }
-  const [braces, held = ""] = group;
-  if (!held.includes(",") && !BRACE_RANGE.test(held)) {
-    return "its braces must hold alternatives, as in {a,b}, or a range of single characters, as in {1..3}";
-  }
-  // A resolved group stands as one character of the name around it.
-  return braceProblem(pattern.replace(braces, () => "x"));
-}
+/** Names, `*`, `?` and alternatives in braces, all of it excluded by a leading `!`. */
+const PLAIN_PATTERN = /^!?(?:[\w*?-]|\{[\w*?-]+(?:,[\w*?-]+)+\})+$/;
 
 /**
- * Why a pattern can't mean what it says, or null. The matcher itself takes an
- * unbalanced brace or bracket, braces around one alternative, or a comma
- * outside braces, and reads them as part of a name, which no tool has: the
- * pattern matches nothing, or, after `!`, everything.
+ * Whether a pattern is one the CLI takes. The matcher knows more syntax, and
+ * reads what it can't make sense of (an unpaired brace, a list of names) as
+ * part of a name, which no tool has: such a pattern matches nothing, or, after
+ * `!`, everything.
  */
-export function toolPatternProblem(pattern: string): string | null {
-  const braces = braceProblem(pattern);
-  if (braces !== null) return braces;
-  if (pattern === "!") return "it excludes nothing";
-  try {
-    picomatch.makeRe(pattern, { dot: false, nocase: false, debug: true, strictBrackets: true });
-    return null;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
+export function isPlainToolPattern(pattern: string): boolean {
+  return PLAIN_PATTERN.test(pattern);
 }
 
 /**
