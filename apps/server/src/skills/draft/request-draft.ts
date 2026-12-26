@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
+import { match, P } from "ts-pattern";
 import type { CodingStore } from "../../agent/coding/store/index.js";
-import { nextOccurrence } from "../../agent/scheduling/cron.js";
+import { type CronValidationError, validateCron } from "../../agent/scheduling/cron.js";
 import type { Transaction } from "../../db/index.js";
 import { SKILLS_CODING_REPO_NAME } from "../repo.js";
 import type { SkillDraftRow, SkillDraftStatus } from "../store/drafts.js";
@@ -30,8 +31,7 @@ export interface RequestDraftArgs {
 /** Why no spec card follows; nothing was written. */
 export type RequestDraftRefusal =
   | { kind: "name_reserved" }
-  | { kind: "schedule_invalid"; message: string }
-  | { kind: "schedule_never_runs" }
+  | { kind: "schedule_invalid"; reason: CronValidationError }
   | { kind: "sandbox_unconfigured" }
   | { kind: "skills_repo_unconfigured" }
   /** The name went live before: this version drafts new skills only. */
@@ -54,8 +54,6 @@ export async function requestDraft(
   deps: RequestDraftDeps,
   args: RequestDraftArgs,
 ): Promise<Result<RequestDraftOutcome, RequestDraftRefusal>> {
-  const unusable = unusableSpec(deps, args.spec);
-  if (unusable !== null) return err(unusable);
   const outcome = await deps.runInTx((tx) => request(tx, deps, args));
   if (outcome.isOk()) void deps.relay.wake();
   return outcome;
@@ -66,9 +64,8 @@ function unusableSpec(deps: RequestDraftDeps, spec: SkillSpec): RequestDraftRefu
   const { name, schedule } = spec.manifest;
   if (deps.reservedNames.has(name)) return { kind: "name_reserved" };
   if (schedule !== undefined) {
-    const next = nextOccurrence(schedule, deps.userTimezone, new Date());
-    if (next.isErr()) return { kind: "schedule_invalid", message: next.error.message };
-    if (next.value === null) return { kind: "schedule_never_runs" };
+    const valid = validateCron(schedule, deps.userTimezone);
+    if (valid.isErr()) return { kind: "schedule_invalid", reason: valid.error };
   }
   return deps.sandboxConfigured ? null : { kind: "sandbox_unconfigured" };
 }
@@ -84,15 +81,22 @@ async function request(
   const prior = await deps.draftStore.getDraftByIdempotencyKey(tx, idempotencyKey);
   if (prior !== undefined) return ok({ kind: "recovered", draftId: prior.id });
 
+  const unusable = unusableSpec(deps, spec);
+  if (unusable !== null) return err(unusable);
   const repo = await deps.codingStore.getRepoByName(tx, SKILLS_CODING_REPO_NAME);
   if (repo === undefined) return err({ kind: "skills_repo_unconfigured" });
-  const holder = await deps.draftStore.findNameHolder(tx, name);
-  if (holder === "went_live") return err({ kind: "skill_exists" });
-
-  // Before the pending deploy, which may be the draft's own.
   const open = await deps.draftStore.getOpenDraftByName(tx, name);
+  const held = match(await deps.draftStore.findNameHolder(tx, name))
+    .returnType<RequestDraftRefusal | null>()
+    .with("went_live", () => ({ kind: "skill_exists" }))
+    // Its own deploy, which the draft waits on, is no other writer's.
+    .with("pending", () =>
+      open?.status === "awaiting_approval" ? null : { kind: "pending_deploy" },
+    )
+    .with(undefined, () => null)
+    .exhaustive();
+  if (held !== null) return err(held);
   if (open !== undefined) return revise(tx, deps, open, { spec, idempotencyKey });
-  if (holder === "pending") return err({ kind: "pending_deploy" });
 
   const { kind, draft } = await deps.draftStore.insertDraft(tx, args);
   if (kind === "taken") return err({ kind: "draft_open", status: draft.status });
@@ -106,18 +110,24 @@ async function revise(
   draft: SkillDraftRow,
   revision: { spec: SkillSpec; idempotencyKey: string },
 ): Promise<Result<RequestDraftOutcome, RequestDraftRefusal>> {
-  const { state } = draft;
-  if (state.status !== "specifying" && state.status !== "blocked") {
-    return err({ kind: "draft_open", status: draft.status });
-  }
-  // Its task may still run, and would go on for a spec that was replaced.
-  if (
-    state.status === "blocked" &&
-    state.retry?.status === "authoring" &&
-    state.retry.taskId !== null
-  ) {
-    return err({ kind: "task_unsettled" });
-  }
+  const refused = match(draft.state)
+    .returnType<RequestDraftRefusal | null>()
+    .with({ status: "specifying" }, () => null)
+    // Its task may still run, and would go on for a spec that was replaced.
+    .with({ status: "blocked", retry: { status: "authoring", taskId: P.string } }, () => ({
+      kind: "task_unsettled",
+    }))
+    .with({ status: "blocked" }, () => null)
+    .with(
+      { status: "authoring" },
+      { status: "registering" },
+      { status: "awaiting_approval" },
+      { status: "live" },
+      { status: "abandoned" },
+      ({ status }) => ({ kind: "draft_open", status }),
+    )
+    .exhaustive();
+  if (refused !== null) return err(refused);
   const moved = await deps.draftStore.transitionDraft(
     tx,
     draft,

@@ -2,9 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Database, Transactor } from "../../db/index.js";
 import { DrizzleOwedEventStore } from "../../temporal/store/index.js";
 import { owedEvents as owedEventsTable } from "../../temporal/store/schema.js";
-import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
+import { expectDefined, expectOk } from "../../test/assertions.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
-import { seedUser, skillSpec } from "../../test/skill-drafts.js";
+import { seedDraft, seedUser } from "../../test/skill-drafts.js";
 import {
   DrizzleSkillDraftStore,
   type SkillDraftRow,
@@ -12,7 +12,6 @@ import {
 } from "../store/drafts.js";
 import { abandonDraft } from "./abandon-draft.js";
 import { approveDraftSpec } from "./approve-draft-spec.js";
-import { retryDraft } from "./retry-draft.js";
 import type { SkillDraftState } from "./state.js";
 
 const TASK = "019e0df3-be2c-78b2-a392-c19ef36d1ff4";
@@ -22,10 +21,6 @@ const unfinished: Extract<SkillDraftState, { status: "authoring" }> = {
   taskId: null,
   findings: ["the suite failed"],
 };
-const stopped = {
-  state: { status: "blocked" as const, taskId: TASK, retry: unfinished, cardPostedAt: null },
-  blockedReason: "checks_refused" as const,
-} satisfies SkillDraftTarget;
 
 let db: Database;
 let tx: Transactor;
@@ -58,25 +53,6 @@ const deps = () => ({
   codingStore: { cancelTaskIfActive },
 });
 
-/** A draft at the end of `path`. */
-async function draftAt(...path: SkillDraftTarget[]): Promise<SkillDraftRow> {
-  return tx(async (trx) => {
-    let { draft } = await draftStore.insertDraft(trx, {
-      ownerUserId: owner,
-      channelType: "telegram",
-      platformAddress: "1",
-      spec: skillSpec(),
-      idempotencyKey: "k1",
-    });
-    for (const to of path) {
-      const moved = await draftStore.transitionDraft(trx, draft, to);
-      assertKind(moved, "transitioned");
-      draft = moved.draft;
-    }
-    return draft;
-  });
-}
-
 const tapOn = (draft: SkillDraftRow) => ({
   draftId: draft.id,
   parkSeq: draft.parkSeq,
@@ -86,76 +62,11 @@ const read = async (id: string) =>
   expectDefined(await tx((trx) => draftStore.getDraft(trx, id)), "draft");
 const wakeIds = async () => (await db.select().from(owedEventsTable)).map((row) => row.eventId);
 
-describe("approveDraftSpec", () => {
-  it("starts the authoring and owes the wake of the park it leaves", async () => {
-    const draft = await draftAt();
-    expectOk(await approveDraftSpec(deps(), tapOn(draft)));
-    expect((await read(draft.id)).state).toEqual({
-      status: "authoring",
-      taskId: null,
-      findings: [],
-    });
-    expect(await wakeIds()).toEqual([`skill-draft-wake-${draft.id}-tap-p0`]);
-  });
-
-  it("takes one tap of two", async () => {
-    const draft = await draftAt();
-    expectOk(await approveDraftSpec(deps(), tapOn(draft)));
-    expect((await approveDraftSpec(deps(), tapOn(draft)))._unsafeUnwrapErr()).toEqual({
-      kind: "stale",
-      status: "authoring",
-    });
-  });
-
-  it("refuses a card of an earlier spec, and anyone but the owner", async () => {
-    const draft = await draftAt({ state: { status: "specifying", cardPostedAt: null } });
-    expect(
-      (await approveDraftSpec(deps(), { ...tapOn(draft), parkSeq: 0 }))._unsafeUnwrapErr().kind,
-    ).toBe("stale");
-    const other = await seedUser(db);
-    expect(
-      (await approveDraftSpec(deps(), { ...tapOn(draft), userId: other }))._unsafeUnwrapErr(),
-    ).toEqual({
-      kind: "not_owner",
-    });
-    expect((await read(draft.id)).status).toBe("specifying");
-    expect(await wakeIds()).toEqual([]);
-  });
-
-  it("tells a draft that isn't there", async () => {
-    const draft = await draftAt();
-    expect(
-      (await approveDraftSpec(deps(), { ...tapOn(draft), draftId: TASK }))._unsafeUnwrapErr(),
-    ).toEqual({
-      kind: "not_found",
-    });
-  });
-});
-
-describe("retryDraft", () => {
-  it("restores what the stop kept", async () => {
-    const draft = await draftAt({ state: unfinished }, stopped);
-    expectOk(await retryDraft(deps(), tapOn(draft)));
-    expect(await read(draft.id)).toMatchObject({ state: unfinished, blockedReason: null });
-    expect(await wakeIds()).toEqual([`skill-draft-wake-${draft.id}-tap-p1`]);
-  });
-
-  it("refuses where trying again can't help", async () => {
-    const draft = await draftAt(
-      { state: unfinished },
-      { state: { ...stopped.state, retry: null }, blockedReason: "skill_exists" },
-    );
-    expect((await retryDraft(deps(), tapOn(draft)))._unsafeUnwrapErr()).toEqual({
-      kind: "no_retry",
-    });
-  });
-});
-
 describe("abandonDraft", () => {
   const command = { kind: "command" } as const;
 
   it("ends the draft, cancels its task and owes the wake", async () => {
-    const draft = await draftAt({ state: { ...unfinished, taskId: TASK } });
+    const draft = await seedDraft(tx, owner, { state: { ...unfinished, taskId: TASK } });
     expectOk(await abandonDraft(deps(), { draftId: draft.id, userId: owner, by: command }));
     expect((await read(draft.id)).status).toBe("abandoned");
     expect(cancelTaskIfActive).toHaveBeenCalledExactlyOnceWith(
@@ -167,7 +78,7 @@ describe("abandonDraft", () => {
   });
 
   it("doesn't let the spec card's Abandon undo its Approve", async () => {
-    const draft = await draftAt();
+    const draft = await seedDraft(tx, owner);
     expectOk(await approveDraftSpec(deps(), tapOn(draft)));
     const by = { kind: "card", status: "specifying", parkSeq: draft.parkSeq } as const;
     expect(
@@ -177,14 +88,37 @@ describe("abandonDraft", () => {
   });
 
   it("takes the card's Abandon at its own park, with no task to cancel", async () => {
-    const draft = await draftAt();
+    const draft = await seedDraft(tx, owner);
     const by = { kind: "card", status: "specifying", parkSeq: 0 } as const;
     expectOk(await abandonDraft(deps(), { draftId: draft.id, userId: owner, by }));
     expect(cancelTaskIfActive).not.toHaveBeenCalled();
   });
 
+  it("ends a stopped draft by its own card only, with the task it stopped on", async () => {
+    const stop: SkillDraftTarget = {
+      state: { status: "blocked", taskId: TASK, retry: unfinished, cardPostedAt: null },
+      blockedReason: "task_failed",
+    };
+    const draft = await seedDraft(tx, owner, stop, { state: unfinished }, stop);
+    const abandon = (parkSeq: number) =>
+      abandonDraft(deps(), {
+        draftId: draft.id,
+        userId: owner,
+        by: { kind: "card", status: "blocked", parkSeq },
+      });
+    expect((await abandon(draft.parkSeq - 1))._unsafeUnwrapErr()).toEqual({
+      kind: "stale",
+      status: "blocked",
+    });
+    expect(cancelTaskIfActive).not.toHaveBeenCalled();
+    expectOk(await abandon(draft.parkSeq));
+    expect(cancelTaskIfActive).toHaveBeenCalledWith(expect.anything(), TASK, "user_cancelled");
+  });
+
   it("leaves a pending deploy to Deny, and an ended draft as it is", async () => {
-    const pending = await draftAt(
+    const pending = await seedDraft(
+      tx,
+      owner,
       { state: unfinished },
       {
         state: { status: "awaiting_approval", taskId: TASK, deployId: DEPLOY, cardPostedAt: null },
@@ -206,7 +140,7 @@ describe("abandonDraft", () => {
   });
 
   it("refuses anyone but the owner", async () => {
-    const draft = await draftAt();
+    const draft = await seedDraft(tx, owner);
     const args = { draftId: draft.id, userId: await seedUser(db), by: command };
     expect((await abandonDraft(deps(), args))._unsafeUnwrapErr()).toEqual({ kind: "not_owner" });
   });

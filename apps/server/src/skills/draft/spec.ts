@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withoutNul } from "../../util/without-nul.js";
 import { SkillInvocationInputsSchema, SkillManifestSchema } from "../types.js";
 
 /** One field of a skill's input or output, as the spec card lists it. */
@@ -43,7 +44,7 @@ export const SkillSpecSchema = z
       .min(1)
       .max(5),
   })
-  .refine((spec) => !JSON.stringify(spec).includes("\\u0000"), "holds a NUL character")
+  .refine((spec) => withoutNul(spec).unwrapOr(null) === spec, "holds a NUL character")
   .refine((spec) => spec.manifest.schedule === undefined || spec.inputs.every((f) => !f.required), {
     path: ["inputs"],
     message: "a scheduled run is given no input, so none can be required",

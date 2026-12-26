@@ -90,7 +90,11 @@ describe("requestDraft", () => {
   it("answers a replayed call with its draft, even one that has ended, and writes nothing", async () => {
     const { draftId } = expectOk(await ask("k1"));
     await move({ state: { status: "abandoned" } });
-    expect(expectOk(await ask("k1"))).toEqual({ kind: "recovered", draftId });
+    // Whatever the deployment has become since.
+    expect(expectOk(await ask("k1", skillSpec(), { sandboxConfigured: false }))).toEqual({
+      kind: "recovered",
+      draftId,
+    });
     expect(await wakeIds()).toHaveLength(1);
   });
 
@@ -127,6 +131,34 @@ describe("requestDraft", () => {
     expect((await openDraft()).status).toBe("blocked");
   });
 
+  it.each(["specifying", "blocked"] as const)(
+    "refuses to revise a draft at %s over another deploy of the name",
+    async (status) => {
+      expectOk(await ask("k1"));
+      if (status === "blocked") {
+        await move({
+          state: { status, taskId: TASK, retry: unfinished, cardPostedAt: null },
+          blockedReason: "register_unavailable",
+        });
+      }
+      await seedDeploy(db, "tide-times", "pending_approval");
+      expect((await ask("k2"))._unsafeUnwrapErr()).toEqual({ kind: "pending_deploy" });
+      expect(await openDraft()).toMatchObject({ status, idempotencyKey: "k1" });
+    },
+  );
+
+  it("speaks of the draft while its own deploy waits", async () => {
+    expectOk(await ask("k1"));
+    const deployId = await seedDeploy(db, "tide-times", "pending_approval");
+    await move({
+      state: { status: "awaiting_approval", taskId: TASK, deployId, cardPostedAt: null },
+    });
+    expect((await ask("k2"))._unsafeUnwrapErr()).toEqual({
+      kind: "draft_open",
+      status: "awaiting_approval",
+    });
+  });
+
   it("refuses a second request while the first is being written", async () => {
     expectOk(await ask("k1"));
     await move({ state: unfinished });
@@ -154,7 +186,8 @@ describe("requestDraft", () => {
   it.each([
     ["web_search", undefined, "name_reserved"],
     ["tide-times", "every day", "schedule_invalid"],
-    ["tide-times", "0 0 31 2 *", "schedule_never_runs"],
+    ["tide-times", "0 0 31 2 *", "schedule_invalid"],
+    ["tide-times", "2099-01-01T00:00:00Z", "schedule_invalid"],
   ] as const)("refuses %s on %s: %s", async (name, schedule, kind) => {
     const spec = skillSpec({ name, ...(schedule !== undefined && { schedule }) });
     expect((await ask("k1", spec))._unsafeUnwrapErr().kind).toBe(kind);

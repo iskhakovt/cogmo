@@ -11,6 +11,11 @@ describe("SkillSpecSchema", () => {
     );
   });
 
+  it("keeps text that only spells a NUL out", () => {
+    const spelled = { ...spec, behaviour: "Strips \\u0000 from the page." };
+    expect(SkillSpecSchema.parse(spelled).behaviour).toBe(spelled.behaviour);
+  });
+
   it.each([
     [
       "inputs in the manifest",

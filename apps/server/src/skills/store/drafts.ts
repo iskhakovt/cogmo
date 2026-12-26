@@ -1,4 +1,5 @@
 import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { match } from "ts-pattern";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import type { SkillSpec } from "../draft/spec.js";
@@ -16,11 +17,13 @@ export type SkillDraftStatus = (typeof skillDraftStatus.enumValues)[number];
 export type SkillDraftBlockedReason = (typeof skillDraftBlockedReason.enumValues)[number];
 export type SkillDraftRow = typeof skillDrafts.$inferSelect;
 
-/** The states that wait on the owner; each entry to one grows `park_seq`. */
-const PARKED = ["specifying", "awaiting_approval", "blocked"] as const satisfies readonly [
-  SkillDraftStatus,
-  ...SkillDraftStatus[],
-];
+/** Whether a draft waits on its owner there; each entry to such a state grows `park_seq`. */
+function isParked(status: SkillDraftStatus): boolean {
+  return match(status)
+    .with("specifying", "awaiting_approval", "blocked", () => true)
+    .with("authoring", "registering", "live", "abandoned", () => false)
+    .exhaustive();
+}
 
 /** Where a transition leads, with the reason a stop owes. */
 export type SkillDraftTarget =
@@ -157,7 +160,6 @@ export class DrizzleSkillDraftStore implements SkillDraftStore {
     to: SkillDraftTarget,
     revision?: { spec: SkillSpec; idempotencyKey: string },
   ): Promise<SkillDraftTransition> {
-    const parks = PARKED.some((status) => status === to.state.status);
     const rows = await tx
       .update(skillDrafts)
       .set({
@@ -165,7 +167,7 @@ export class DrizzleSkillDraftStore implements SkillDraftStore {
         state: to.state,
         blockedReason: "blockedReason" in to ? to.blockedReason : null,
         transitionedAt: new Date(),
-        ...(parks && { parkSeq: from.parkSeq + 1 }),
+        ...(isParked(to.state.status) && { parkSeq: from.parkSeq + 1 }),
         ...revision,
       })
       .where(

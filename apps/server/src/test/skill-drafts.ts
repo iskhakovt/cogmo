@@ -1,10 +1,15 @@
 import { users } from "../agent/store/schema.js";
-import type { Database } from "../db/index.js";
+import type { Database, Transactor } from "../db/index.js";
 import type { SkillSpec } from "../skills/draft/spec.js";
 import { SkillSpecSchema } from "../skills/draft/spec.js";
+import {
+  DrizzleSkillDraftStore,
+  type SkillDraftRow,
+  type SkillDraftTarget,
+} from "../skills/store/drafts.js";
 import { skillDeploys, skills } from "../skills/store/schema.js";
 import { ClassifierLogSchema } from "../skills/types.js";
-import { expectDefined } from "./assertions.js";
+import { assertKind, expectDefined } from "./assertions.js";
 
 /** A spec that parses, with `manifest` over its frontmatter. */
 export function skillSpec(manifest: Partial<SkillSpec["manifest"]> = {}): SkillSpec {
@@ -65,4 +70,28 @@ export async function seedDeploy(
     })
     .returning({ id: skillDeploys.id });
   return expectDefined(deploy, "deploy").id;
+}
+
+/** `ownerUserId`'s draft of `skillSpec()`, moved along `path`. */
+export async function seedDraft(
+  tx: Transactor,
+  ownerUserId: string,
+  ...path: SkillDraftTarget[]
+): Promise<SkillDraftRow> {
+  const store = new DrizzleSkillDraftStore();
+  return tx(async (trx) => {
+    let { draft } = await store.insertDraft(trx, {
+      ownerUserId,
+      channelType: "telegram",
+      platformAddress: "1",
+      spec: skillSpec(),
+      idempotencyKey: "k1",
+    });
+    for (const to of path) {
+      const moved = await store.transitionDraft(trx, draft, to);
+      assertKind(moved, "transitioned");
+      draft = moved.draft;
+    }
+    return draft;
+  });
 }

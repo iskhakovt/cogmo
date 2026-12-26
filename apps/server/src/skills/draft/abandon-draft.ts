@@ -37,10 +37,8 @@ export async function abandonDraft(
     if (by.kind === "card" && (draft.status !== by.status || draft.parkSeq !== by.parkSeq)) {
       return err({ kind: "stale", status: draft.status });
     }
-    if (draft.status === "awaiting_approval") return err({ kind: "awaiting_approval" });
-    if (draft.status === "live" || draft.status === "abandoned") {
-      return err({ kind: "stale", status: draft.status });
-    }
+    const refused = refusalAt(draft.status);
+    if (refused !== null) return err(refused);
     const moved = await deps.draftStore.transitionDraft(tx, draft, {
       state: { status: "abandoned" },
     });
@@ -53,6 +51,16 @@ export async function abandonDraft(
   });
   if (outcome.isOk()) void deps.relay.wake();
   return outcome;
+}
+
+/** Why a draft can't be abandoned where it is; null where it can. */
+function refusalAt(status: SkillDraftStatus): AbandonDraftError | null {
+  return match(status)
+    .returnType<AbandonDraftError | null>()
+    .with("specifying", "authoring", "registering", "blocked", () => null)
+    .with("awaiting_approval", () => ({ kind: "awaiting_approval" }))
+    .with("live", "abandoned", () => ({ kind: "stale", status }))
+    .exhaustive();
 }
 
 /** The task a draft waits on, or stopped on. */
