@@ -227,11 +227,11 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
 | Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
-| `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
+| `define_pipeline`, `activate_pipeline`, `register_skill` | Not offered: every profile sees the definitions and runs the active one, and the skills' names and descriptions |
 | `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
-| `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new` starts a conversation there |
-| Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
+| `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new <profile>` starts a conversation there |
+| `[proposed]` Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
 
 `rule_set` and `draft_skill` will be closed the same way when they are built.
 
@@ -258,7 +258,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 **Existing rows.** Every profile and server migrates as not private, and until one is marked nothing behaves differently.
 
-**Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. No tool or chat command sets the mark or a tool set.
+**Operating it.** `cogmo profile list`, `cogmo profile tools <profile> [<tool>...]` and `cogmo profile private <profile> --yes`; without `--yes` the last prints what would change and changes nothing. They act on org profiles too, which chat commands can't edit. A profile is given by name or id; a name that an org profile and the user's own share is refused with both ids. No tool or chat command sets the mark or a tool set.
 
 The mark is a boolean, not an enum: it has two values, one move between them and no data of its own.
 
@@ -277,7 +277,7 @@ The mark is a boolean, not an enum: it has two values, one move between them and
 | A switch away and the mark at once | The switch locks the outgoing profile's row `FOR SHARE`, and the mark updates that row | The one that commits second fails with `40001` or waits, so a switch either commits before the mark or is refused by it: no private turn runs in between |
 | Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Remove the private servers first, and don't run the older release on this database |
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
-| The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
+| The mark can't be read, or not within two seconds, before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 
 **Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own. `generate_image` takes a stored image by its path in any profile, so a path copied out of a private conversation gives that image away; the path holds a random id, and no other profile's tool shows it.
 

@@ -217,7 +217,9 @@ describe("handleProfile", () => {
     });
     const ctx = mkCtx("switch coder");
     await handleProfile(transport, ctx, mkDialogs());
-    expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("Use /new to start one"));
+    expect(ctx.reply).toHaveBeenCalledWith(
+      expect.stringContaining("Use /new <profile> to start one"),
+    );
   });
 
   it("complains when switching to unknown profile", async () => {

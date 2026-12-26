@@ -221,7 +221,7 @@ async function markPrivate(
 const WHAT_THE_MARK_DOES = [
   "- Nothing from its conversations, earlier turns included, goes to long-term memory, learned rules or core memory.",
   "- Its conversations can't be switched to another profile.",
-  "- It can read the file workspace but not write to it, and can't define pipelines or register skills.",
+  "- It can read the file workspace but not write to it, and can't define or activate pipelines or register skills.",
   "- Other profiles don't see its scheduled tasks.",
   "- In every profile, file tools and skills stop reaching stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
   `- A workspace file saved under ${ATTACHMENT_PREFIXES.map((prefix) => `${prefix}/`).join(", ")} is hidden with them, in every profile: move it first.`,
