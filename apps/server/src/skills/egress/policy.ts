@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "neverthrow";
 import { match, P } from "ts-pattern";
-import { isWriteRequest } from "../ast-rules.js";
+import { isWriteRequest, type RequestPath } from "../ast-rules.js";
 import {
   type Destination,
   defaultPort,
@@ -166,7 +166,11 @@ export function decideEgress(
         return { kind: "shadow", subject: known.subject, target, bindings };
       }
       const filled = sites.flatMap(({ at }) => (at.kind === "path" ? [at.index] : []));
-      const path = { kind: "literal", path: url.value.pathname, filled } as const;
+      // An encoded slash moves the segments a server reads off the ones counted here.
+      const path: RequestPath =
+        filled.length > 0 && /%2f/i.test(url.value.pathname)
+          ? { kind: "templated" }
+          : { kind: "literal", path: url.value.pathname, filled };
       if (known.shadow && isWriteRequest(request.method, host, path)) {
         return { kind: "shadow", subject: known.subject, target, bindings };
       }

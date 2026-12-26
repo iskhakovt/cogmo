@@ -210,6 +210,8 @@ describe("decideEgress", () => {
       ["/{{value}}/*", "sendMessage", "shadow"],
       ["/{{value}}/*", "getMe", "forward"],
       ["/bot{{value}}/*", "getMe", "forward"],
+      // One segment as sent, two as the server reads it.
+      ["/bot1%2F{{value}}", null, "shadow"],
     ] as const)("%s makes a shadow run's GET of %s a %s", (path, method, kind) => {
       const destination = "https://api.telegram.org/*";
       const telegram = {
@@ -218,11 +220,9 @@ describe("decideEgress", () => {
         shadow: true,
         bound: [{ name: "key", binding: { destination, location: "path" as const, path } }],
       };
-      const token = path.split("/")[1]?.replace("{{value}}", PLACEHOLDER);
+      const sent = path.replace("{{value}}", PLACEHOLDER).replace("*", method ?? "");
 
-      expect(
-        decide({ url: `https://api.telegram.org/${token}/${method}` }, telegram),
-      ).toMatchObject({ kind });
+      expect(decide({ url: `https://api.telegram.org${sent}` }, telegram)).toMatchObject({ kind });
     });
 
     it("is reported withheld from a request that isn't sent, though in its place", () => {

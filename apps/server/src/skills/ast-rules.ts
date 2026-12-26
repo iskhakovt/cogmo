@@ -292,7 +292,8 @@ const WRITE_ENDPOINTS: readonly WriteEndpoint[] = [
  * Whether a request is a write: a method other than `GET`; a `GET` to a host
  * with `WRITE_ENDPOINTS` entries whose path is templated, since a field can
  * form any of them; or a `GET` whose literal path, percent-decoded, matches
- * one, a filled segment matching anything. `method` is uppercased, as `cogmo_ctx` sends it.
+ * one, a filled segment matching anything. `method` is uppercased, as
+ * `cogmo_ctx` sends it.
  */
 export function isWriteRequest(method: string, host: string, path: RequestPath): boolean {
   if (method !== "GET") return true;
