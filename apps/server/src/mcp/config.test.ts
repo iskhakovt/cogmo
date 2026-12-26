@@ -3,8 +3,11 @@ import {
   assertValidServerName,
   composeMcpToolName,
   MCP_TOOL_NAME_PREFIX,
+  type McpServerConfig,
   McpServerConfigSchema,
+  type McpValueSource,
   McpValueSourceSchema,
+  secretNamesOf,
   ToolSchemaSnapshotSchema,
 } from "./config.js";
 
@@ -94,6 +97,25 @@ describe("McpServerConfigSchema", () => {
       }),
     ).toThrow();
   });
+});
+
+describe("secretNamesOf", () => {
+  const vars: Record<string, McpValueSource> = {
+    A: { kind: "secret", name: "mcp:x:a" },
+    B: { kind: "literal", value: "mcp:x:b" },
+    C: { kind: "secret", name: "mcp:x:c" },
+  };
+
+  it.each([
+    { transport: "stdio", command: "npx", args: [], env: vars },
+    { transport: "http", url: "https://x.example/mcp", headers: vars },
+    { transport: "sse", url: "https://x.example/sse", headers: vars },
+  ] satisfies McpServerConfig[])(
+    "names the secrets of a $transport server, not its literals",
+    (config) => {
+      expect(secretNamesOf(config)).toEqual(["mcp:x:a", "mcp:x:c"]);
+    },
+  );
 });
 
 describe("ToolSchemaSnapshotSchema", () => {

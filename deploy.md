@@ -454,7 +454,7 @@ The image entrypoint dispatches based on the first arg:
 | `gen-key` | Print a fresh `COGMO_MASTER_KEY` to stdout. |
 | `web-token` | Print the web UI login token, derived from `COGMO_MASTER_KEY`. |
 | `provider`, `model` | Add, list, change and remove LLM providers and model routing rows without re-running the wizard ([`design/setup.md` → Post-setup CLI](design/setup.md#post-setup-cli)). |
-| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`. See [Replacing a secret](#replacing-a-secret). |
+| `secrets set <name>` | Replace a stored secret in place, such as `llm_provider:anthropic` or `telegram_bot_token`, or store the one a tool server's config names. See [Replacing a secret](#replacing-a-secret). |
 | `subagent`, `image-provider`, `image-model` | Manage sub-agents, image providers and image models. |
 | `skills` | Register, approve, deny, roll back, deregister, run and list skills. |
 | `connector` | Add a connector and print its token once, rotate or revoke its token, and list connectors. See [Connectors](#connectors). |
@@ -495,6 +495,21 @@ SELECT 'image', p.name, s.name FROM image_providers p JOIN secrets s ON s.id = p
 ```
 
 A skill or an MCP server may still read a provider's key under its old name, `<provider>_api_key`. Point it at the provider's own row instead of replacing the old one: `tavily_api_key` and `fal_api_key` are also web search's and the built-in fal's.
+
+### A tool server's secret
+
+A tool server's password or token never has to go through chat. Name it in the config you give `/mcp add`, as `mcp:<server>:<key>`, and store it with `cogmo secrets set` before you approve the server:
+
+```
+/mcp add mail {"transport":"http","url":"https://mail.example/mcp","headers":{"Authorization":{"kind":"secret","name":"mcp:mail:authorization"}}}
+```
+
+```bash
+# The file holds the header's whole value, such as: Bearer <token>
+docker exec -i cogmo node dist/main.js secrets set mcp:mail:authorization < authorization.txt
+```
+
+The command stores a new secret only under a name that starts with `mcp:` and that a server's config refers to.
 
 ## Web UI
 
