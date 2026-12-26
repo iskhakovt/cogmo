@@ -10,7 +10,8 @@
  * The core-memory tools run their production handlers against an in-memory
  * `EvalCoreMemory`, which the prompt's `# User` section also renders from, so
  * a later turn sees what an earlier one wrote. Every other handler returns a
- * canned result, or the caller's (`toolResult`): nothing is persisted and
+ * canned result, or the caller's (`toolResult`), to arguments its schema
+ * accepts: nothing is persisted and
  * nothing outside the model is called. `editSystemPrompt` rewrites the prompt.
  *
  * `EVAL_REPEATS` (default 1) runs every case that many times. Summary rates
@@ -35,7 +36,7 @@ import { DefaultPromptSource } from "../agent/prompt.js";
 import type { SectionedRule } from "../agent/rule-sections.js";
 import type { CoreMemoryBlock, Service } from "../agent/service.js";
 import type { Profile } from "../agent/store/index.js";
-import { createDefaultTools, ToolRegistry } from "../agent/tools.js";
+import { createDefaultTools, reject, ToolRegistry } from "../agent/tools.js";
 import {
   NO_CORE_MEMORY_UPDATES,
   renderTurnContext,
@@ -209,8 +210,12 @@ export class EvalCoreMemory implements CoreMemoryNamespace {
   }
 }
 
-/** The production tool definitions; handlers other than core memory's return the case's result or a canned one. */
-function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry {
+/**
+ * The production tool definitions. A handler other than core memory's refuses
+ * the arguments production refuses, then returns the case's result or a
+ * canned one.
+ */
+export function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry {
   const production = createDefaultTools(
     builtInToolSpecs({
       webTools: createWebTools(undefined, undefined, (hostname) => lookup(hostname, { all: true })),
@@ -225,7 +230,15 @@ function evalTools(toolResult: EvalOverrides["toolResult"]): ToolRegistry {
         ? spec
         : {
             ...spec,
-            handler: async (input) => ok(toolResult?.(spec.name, input) ?? cannedResult(spec.name)),
+            handler: async (input) => {
+              try {
+                spec.normalizeInput?.(input);
+              } catch (e) {
+                if (e instanceof z.ZodError) return reject(e.message);
+                throw e;
+              }
+              return ok(toolResult?.(spec.name, input) ?? cannedResult(spec.name));
+            },
           },
     );
   }
