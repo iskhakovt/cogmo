@@ -118,6 +118,8 @@ list_tasks() → Array<{ id, cron, prompt, nextRunAt, enabled }>
 remove_task({ id }) → Result<void, NotFound>
 ```
 
+`[proposed]` Both leave out the tasks of a [private profile](agents.md#private-profiles-proposed) other than the caller's; `/schedules`, which only the user reads, shows them all, up to its display cap; the web UI's System page lists them, with their ids and no cap.
+
 Each `schedule` branch is strict: an unknown field, `catchupMissed` included, is refused, as is a `grace` outside 300 to 31,536,000 whole seconds (`invalid_grace` from the service for a caller past the tool's schema). Cron strings are validated with `croner` (zero-dep, `Intl.DateTimeFormat`-backed for IANA tz). The handler restricts to standard 5-field cron (rejecting croner's optional 6-field-with-seconds form so "minutes" stays the smallest unit) and enforces a per-user task cap (200, `DEFAULT_SCHEDULED_TASK_CAP`). Validation errors are structured (`unsupported_field_count` / `invalid_timezone` / `malformed` / `interval_too_short` / `no_next_occurrence`) so the LLM can self-correct from the `tool_result` — the openclaw#9283 cautionary tale shows unstructured cron errors cause infinite retry loops.
 
 DST contract (verified empirically in `src/agent/scheduling/cron.test.ts`):

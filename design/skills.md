@@ -2213,6 +2213,7 @@ Staging is per task, never per container: a warm worker serves many tasks and sk
 2. At deploy time, every listed secret must exist in the `secrets` table.
 3. At runtime, `ctx.secrets.get(name)` checks the manifest, reads the encrypted `secrets` row, returns the value (a placeholder for a bound secret, once the proxy substitutes: [Egress proxy](#egress-proxy-proposed) → Substitution) and records the access, by name, in `skill_context_calls`.
 4. Rotation needs no change to skill code: the next `get` returns the new value.
+5. `[proposed]` A secret a [private tool server](integrations/mcp.md#private-servers-proposed) uses is refused, declared or not. A run under a [private profile](agents.md#private-profiles-proposed) is refused `ctx.memory.remember` and `ctx.files.write`.
 
 What the host guarantees: Cogmo puts no secret in a worker's or a task's environment; writes none, of its own accord, to `skill_runs.inputs` or `output` or to a log (ctx replies are not logged at the framing layer, and `skill_context_calls` holds names only); and hands a secret to the worker only as the reply to the skill's own `get`. None of this binds the skill's code. A skill holding a raw secret has the plaintext and can return it, log it through `ctx.log`, write it to memory or a file, or send it to any allowed host, and nothing checks the value ([Risk tiers](#risk-tiers-without-a-human), rule 5). Scrubbing the exact values issued to a run from those sinks is p3.
 
@@ -2708,6 +2709,8 @@ skill_deploys (
   schemas         JSONB,                   -- SkillSchemasSchema: the inputs and outputs register checked, which approve and rollback put live; nullable: null only on rows from before the column (Contracts)
   restores_git_sha TEXT,                   -- nullable: a rollback's target (git_sha is the commit it put live), never itself a restoring commit; set iff status = 'rolled_back';
                                            -- backfill: the row's own git_sha, which an update-ref rollback restored
+  reviewed_git_sha TEXT,                   -- the commit whose files the deploy was judged on: git_sha, as register and rollback write it; nothing reads it yet;
+                                           -- nullable: null only on rows written by a release without the column, so an older release still deploys
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   resolved_at     TIMESTAMPTZ,             -- nullable: set iff status is terminal (every status but pending_approval)
   CHECK ((status = 'pending_approval') = (resolved_at IS NULL)),          -- chk_skill_deploys_resolved_at_iff_terminal
@@ -3029,9 +3032,10 @@ egress_ca_generations (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 )
 
+-- skill_deploys.reviewed_git_sha becomes NOT NULL, null rows backfilled from git_sha: the tip register classified and the draft verified and
+--   reviewed; git_sha is the deployed commit, which differs only on a live row an approve-time merge wrote: CHECK (reviewed_git_sha = git_sha OR status = 'live')
+
 -- skill_deploys gains:
-  reviewed_git_sha   TEXT NOT NULL,  -- the tip register classified and the draft verified and reviewed; git_sha is the deployed commit, which differs only
-                                     -- on a live row an approve-time merge wrote: CHECK (reviewed_git_sha = git_sha OR status = 'live'); backfill: git_sha
   refused_against_sha TEXT,          -- build step 4; nullable: the main sha the latest approve was refused against, which settleApproval reads;
                                      -- CHECK refused_against_sha IS NULL OR status IN ('pending_approval', 'superseded')
 
