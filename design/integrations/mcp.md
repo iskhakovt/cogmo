@@ -125,9 +125,9 @@ Pinning the hash defends against schema rug-pull (CyberArk-documented attack: Da
 
 `mcp_servers.private` marks a server whose data must stay with the profiles meant to have it. A private server's tools are offered only to a [private profile](../agents.md#private-profiles-confirmed) whose `tool_set` names the server: an entry that starts with a literal `mcp__<server>__` and matches the tool. `*`, `mcp__*` and `!x` never offer them. `resolveTools({ profile, budget })` takes the profile's `toolSet` and `private`, and applies this where it applies the globs.
 
-- **Its secrets are its own.** `ctx.secrets.get` refuses a name any private server's config refers to, whatever the skill's manifest declares, as it refuses the egress CA's. Removing the server ends that; the secret's row stays.
+- **Its secrets are its own.** `ctx.secrets.get` refuses a name any private server's config refers to, whatever the skill's manifest declares, as it refuses the egress CA's. Removing the server ends that; the secret's row stays. Another server may name the same secret, which is the operator's to decide, and its tools then reach what the secret opens; `cogmo mcp private` lists the servers that do and aren't private.
 - **Setting it.** `cogmo mcp private <server>`. It names each profile that loses the tools, and why: not private, or not naming the server. `/mcp list` shows the mark. Nothing takes it off but removing the server; one added again starts without tools and without the mark.
-- **From before the mark.** A conversation under a profile that isn't private keeps what it read, and the Observer may still extract it. Mark a new server before `/mcp approve`, when it has no tools yet.
+- **From before the mark.** A conversation under a profile that isn't private keeps what it read, and the Observer may still extract it. Mark a new server before storing its credential and before `/mcp approve`, while it has nothing to give away. A skill could have read the credential of one already in use: replace it where it was issued, then with `cogmo secrets set`.
 
 A call that listed the tools before the mark finishes; the next finds none.
 

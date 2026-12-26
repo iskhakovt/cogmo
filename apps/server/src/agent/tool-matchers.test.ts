@@ -98,11 +98,14 @@ describe("profileToolMatcher", () => {
     }
   });
 
-  it("doesn't let a skill take the name of a built-in known to stay inside", () => {
-    const match = offered(["core_memory_read"]);
-    expect(match("core_memory_read", "cogmo")).toBe(true);
-    expect(match("core_memory_read", "skill")).toBe(false);
-  });
+  it.each(["core_memory_read", "generate_image"])(
+    "doesn't let a skill take the name of the built-in %s",
+    (name) => {
+      const match = offered([name]);
+      expect(match(name, "cogmo")).toBe(true);
+      expect(match(name, "skill")).toBe(false);
+    },
+  );
 
   it("doesn't let a skill take a server's tool or a sub-agent's name", () => {
     const match = offered(["mcp__mail__read", "mcp__mail__*", "subagent__writer"]);

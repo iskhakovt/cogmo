@@ -15,14 +15,17 @@ export interface MarkProfilePrivateDeps {
   agentStore: Pick<AgentStore, "listProfiles" | "getDefaultProfile" | "markProfilePrivate">;
 }
 
-/**
- * The profile, and whether this call marked it. `apply: false` answers the
- * same and writes nothing, so what it would do can be shown first.
- */
+export interface ProfileMark {
+  /** `would_mark` is the answer to `apply: false`, which writes nothing. */
+  kind: "marked" | "already_private" | "would_mark";
+  /** The profile as it was before this call. */
+  profile: Profile;
+}
+
 export async function markProfilePrivate(
   deps: MarkProfilePrivateDeps,
   args: { userId: string; nameOrId: string; apply: boolean },
-): Promise<Result<{ profile: Profile; marked: boolean }, MarkProfilePrivateError>> {
+): Promise<Result<ProfileMark, MarkProfilePrivateError>> {
   return deps.runInTx(async (tx) => {
     const found = await findProfile(tx, deps.agentStore, args);
     if (found.isErr()) return err(found.error);
@@ -30,7 +33,9 @@ export async function markProfilePrivate(
     if ((await deps.agentStore.getDefaultProfile(tx))?.id === profile.id) {
       return err({ kind: "default_profile" });
     }
-    const marked = args.apply && (await deps.agentStore.markProfilePrivate(tx, profile.id));
-    return ok({ profile, marked });
+    if (profile.private) return ok({ kind: "already_private", profile });
+    if (!args.apply) return ok({ kind: "would_mark", profile });
+    const marked = await deps.agentStore.markProfilePrivate(tx, profile.id);
+    return ok({ kind: marked ? "marked" : "already_private", profile });
   });
 }

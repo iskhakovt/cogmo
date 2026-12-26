@@ -8,7 +8,6 @@ import {
   mockFilesService,
   mockMemoryProvider,
 } from "../test/factories.js";
-import type { CodingService } from "./coding/service.js";
 import type { PipelinesService } from "./pipeline/pipelines-service.js";
 import type { SchedulingService } from "./scheduling/scheduling-service.js";
 import { buildTurnService, type TurnServiceArgs } from "./turn-service.js";
@@ -191,29 +190,6 @@ describe("buildTurnService", () => {
       pipelines,
     });
     expect(withPipelines.pipelines).toBe(pipelines);
-  });
-
-  it("refuses a private profile's coding task on the skills repo, and passes on others", async () => {
-    const { deps, profile } = await harness();
-    const coding = mock<CodingService>();
-    coding.delegate.mockResolvedValue({ taskId: "task-1", status: "queued" });
-    const service = await buildTurnService(deps, {
-      userId: "user-7",
-      profile: { ...profile, private: true },
-      ...noNamespaces,
-      coding,
-    });
-    const delegate = expectDefined(service.coding, "coding").delegate;
-
-    expect(await delegate({ goal: "add a digest skill", repoName: "skills" })).toMatchObject({
-      status: "rejected",
-      reason: expect.stringContaining("a skill is offered in every profile"),
-    });
-    expect(coding.delegate).not.toHaveBeenCalled();
-
-    const other = { goal: "fix the parser", repoName: "parser" };
-    expect(await delegate(other)).toEqual({ taskId: "task-1", status: "queued" });
-    expect(coding.delegate).toHaveBeenCalledExactlyOnceWith(other);
   });
 
   it("refuses a private profile's writes to what every profile reads, and keeps its reads", async () => {

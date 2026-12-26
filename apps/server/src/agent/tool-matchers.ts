@@ -48,9 +48,8 @@ export const PRIVATE_PROFILE_CLOSED_TOOLS: ReadonlySet<string> = new Set([
 
 /**
  * The built-ins known to stay inside: they reach Cogmo's own stores and the
- * chat, and nothing else. Any other named tool is reported
- * to the operator (`privateToolReach`), and a skill of one of these names is
- * never offered, since it would run unreported.
+ * chat, and nothing else. Any other named tool is reported to the operator
+ * (`privateToolReach`).
  */
 export const TOOLS_KNOWN_INSIDE: ReadonlySet<string> = new Set([
   "get_current_time",
@@ -67,6 +66,29 @@ export const TOOLS_KNOWN_INSIDE: ReadonlySet<string> = new Set([
   "activate_pipeline",
   "start_pipeline",
 ]);
+
+/** The built-ins that reach something else: the web, an image provider, a repo. */
+export const TOOLS_REACHING_OUTSIDE: ReadonlySet<string> = new Set([
+  "web_search",
+  "web_answer",
+  "fetch_url",
+  "generate_image",
+  "delegate_coding",
+]);
+
+/**
+ * Whether the name is one of Cogmo's own tools', a sub-agent's or a tool
+ * server's, whether that tool is there or not: while it isn't, nothing else
+ * would keep a skill from standing in for it.
+ */
+function isReservedFromSkills(name: string): boolean {
+  return (
+    TOOLS_KNOWN_INSIDE.has(name) ||
+    TOOLS_REACHING_OUTSIDE.has(name) ||
+    PRIVATE_PROFILE_CLOSED_TOOLS.has(name) ||
+    /^(?:mcp|subagent)__/.test(name)
+  );
+}
 
 /** The server prefix an MCP entry spells out: a server's name holds no `__` and no glob character. */
 const LITERAL_SERVER_PREFIX = /^mcp__[a-z0-9]+(?:_[a-z0-9]+)*__/;
@@ -118,6 +140,6 @@ export function profileToolMatcher(
   );
   return (name, source) =>
     !PRIVATE_PROFILE_CLOSED_TOOLS.has(name) &&
-    !(source === "skill" && (TOOLS_KNOWN_INSIDE.has(name) || /^(?:mcp|subagent)__/.test(name))) &&
+    !(source === "skill" && isReservedFromSkills(name)) &&
     offers.some((offer) => offer(name, source));
 }

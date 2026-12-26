@@ -1,5 +1,6 @@
 import { and, asc, count, eq, isNull, or, sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
+import * as R from "remeda";
 import { single } from "../../db/helpers.js";
 import type { Transaction } from "../../db/index.js";
 import { skillRuns, skills } from "../../skills/store/schema.js";
@@ -16,6 +17,7 @@ import {
   conversations,
   messages,
   type ProfileMemoryScope,
+  pendingMemories,
   profiles,
   scheduledTasks,
   steeringRules,
@@ -164,6 +166,7 @@ export interface ProfileStore {
    * Delete a profile atomically: checks `conversations`, `messages`, the schedules that run as
    * it (`scheduled_tasks`, `skills.run_as_profile_id`), the skill runs that ran as it and the
    * steering rules scoped to it inside the same transaction and deletes nothing if any exist.
+   * Memories a private profile staged count too: without their profile the drain would take them.
    * Historical messages and skill runs pin the profile as audit data — a profile that has ever
    * been used in a turn or run a skill stays undeletable.
    */
@@ -295,7 +298,8 @@ export class DrizzleProfileStore implements ProfileStore {
           single(
             await sp
               .update(profiles)
-              .set(changes)
+              // A caller's whole `Profile` passes as `Partial` changes, its mark along with it.
+              .set(R.omit(changes, ["private"]))
               .where(eq(profiles.id, profileId))
               .returning(PROFILE_COLUMNS),
           ),
@@ -344,24 +348,34 @@ export class DrizzleProfileStore implements ProfileStore {
   async deleteProfile(tx: Transaction, profileId: string): Promise<Result<void, ProfileInUse>> {
     // Refs are counted in the caller's transaction, so the count and the delete
     // read one snapshot.
-    const [convRows, msgRows, taskRows, skillRows, runRows, ruleRows] = await Promise.all([
-      tx
-        .select({ value: count() })
-        .from(conversations)
-        .where(eq(conversations.profileId, profileId)),
-      tx.select({ value: count() }).from(messages).where(eq(messages.profileId, profileId)),
-      tx
-        .select({ value: count() })
-        .from(scheduledTasks)
-        .where(eq(scheduledTasks.profileId, profileId)),
-      tx.select({ value: count() }).from(skills).where(eq(skills.runAsProfileId, profileId)),
-      tx.select({ value: count() }).from(skillRuns).where(eq(skillRuns.runAsProfileId, profileId)),
-      tx
-        .select({ value: count() })
-        .from(steeringRules)
-        .where(eq(steeringRules.profileId, profileId)),
-    ]);
-    const refRows = [convRows, msgRows, taskRows, skillRows, runRows, ruleRows];
+    const [convRows, msgRows, taskRows, skillRows, runRows, ruleRows, heldRows] = await Promise.all(
+      [
+        tx
+          .select({ value: count() })
+          .from(conversations)
+          .where(eq(conversations.profileId, profileId)),
+        tx.select({ value: count() }).from(messages).where(eq(messages.profileId, profileId)),
+        tx
+          .select({ value: count() })
+          .from(scheduledTasks)
+          .where(eq(scheduledTasks.profileId, profileId)),
+        tx.select({ value: count() }).from(skills).where(eq(skills.runAsProfileId, profileId)),
+        tx
+          .select({ value: count() })
+          .from(skillRuns)
+          .where(eq(skillRuns.runAsProfileId, profileId)),
+        tx
+          .select({ value: count() })
+          .from(steeringRules)
+          .where(eq(steeringRules.profileId, profileId)),
+        tx
+          .select({ value: count() })
+          .from(pendingMemories)
+          .innerJoin(profiles, eq(profiles.id, pendingMemories.profileId))
+          .where(and(eq(profiles.id, profileId), eq(profiles.private, true))),
+      ],
+    );
+    const refRows = [convRows, msgRows, taskRows, skillRows, runRows, ruleRows, heldRows];
     if (refRows.some((rows) => (rows[0]?.value ?? 0) > 0)) return err({ kind: "profile_in_use" });
     await tx.delete(profiles).where(eq(profiles.id, profileId));
     return ok(undefined);
