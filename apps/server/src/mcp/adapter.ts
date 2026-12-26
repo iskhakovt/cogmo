@@ -204,10 +204,7 @@ function label(kind: string, facts: ReadonlyArray<string | undefined>): string {
 
 /** Text with each `data:` URI in it cut to its media type, since the rest is the content itself. */
 function withoutInlineData(text: string): string {
-  if (/^data:(?:[\w.+-]+\/[\w.+-]+)?\s*(?:;[^,;]*)*,/i.test(text)) {
-    return `${text.split(",", 1)[0]?.slice(0, 100)},…`;
-  }
-  return text.replace(/(data:[\w.+-]+\/[\w.+-]+(?:;[^,;\s]*)*;base64,)[A-Za-z0-9+/=_-]+/gi, "$1…");
+  return text.replace(/(data:(?:[\w.+-]+\/[\w.+-]+)?(?:;\s?[^,;\s]{1,100})*,)[^\s"'<>)]+/gi, "$1…");
 }
 
 /** The base64 a block carries, if any. */

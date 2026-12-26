@@ -315,6 +315,16 @@ describe("mcpDescriptorToToolSpec", () => {
       expect(out).toContain('"data":"…"');
     });
 
+    it("keeps the text around a data URI, wherever it is", async () => {
+      const link = { type: "resource_link", name: "a", uri: "file:///a" };
+      const description = `data:image/png;base64,${data} (thumbnail), or data:;base64,${data} plain`;
+      expect((await call({ content: [{ ...link, description }] }))._unsafeUnwrap()).toBe(
+        externalContent(
+          "[link: a, file:///a]\ndata:image/png;base64,… (thumbnail), or data:;base64,… plain",
+        ),
+      );
+    });
+
     it("keeps a long list of ids in structured content", async () => {
       const ids = Array.from({ length: 120 }, (_, i) => `ticket-${i}`).join("\n");
       expect((await call({ content: [], structuredContent: { ids } }))._unsafeUnwrap()).toBe(
