@@ -226,12 +226,12 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `memory_retain`, a skill's `ctx.memory.remember` | The tool isn't offered and `Service` refuses the write. Every read of `pending_memories` for the drain, by id included and before its row limit, leaves out rows a private profile staged, those from before the mark too |
 | `core_memory_update` | Not offered; `Service` refuses the write. Blocks still render |
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
-| `[proposed]` Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
+| Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | The file tools and `ctx.files` don't reach them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other. A workspace file someone saved under one is hidden too, so the command names the prefixes for the operator to move it first |
 | `define_pipeline`, `activate_pipeline`, `register_skill` | Not offered: every profile sees the definitions and runs the active one, and the skills' names and descriptions |
 | `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
 | `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new <profile>` starts a conversation there |
-| `[proposed]` Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
+| Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
 
 `rule_set` and `draft_skill` will be closed the same way when they are built.
 
