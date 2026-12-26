@@ -214,7 +214,7 @@ A refusal costs one tool-result row and one more iteration; no handler runs. Imp
 
 ### Private Profiles `[proposed]`
 
-A tool server can hold private data, a mailbox for instance, and that data can carry instructions. A **private profile** is where such a server is used: nothing Cogmo keeps from its conversations reaches another profile, and only tools the operator named can carry anything out. `profiles.private` is the mark; [private servers](integrations/mcp.md#private-servers-proposed) are the other half.
+A tool server can hold private data, a mailbox for instance, and that data can carry instructions. A **private profile** is where such a server is used: nothing Cogmo keeps from its conversations reaches another profile, and only tools the operator named can carry anything out. `profiles.private` is the mark; [private servers](integrations/mcp.md#private-servers-proposed) are the other half. It is unrelated to `conversations.is_private`, a one-to-one chat.
 
 **What is inside.** The operator's own systems, which see every profile's text: the database, object storage, Hindsight and the models it calls, the profile's model, summarization and voice providers, logs, and the chat the user reads it in. The mark is about other profiles, and about everything else.
 
@@ -268,12 +268,12 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 | Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: the turns the fire had planned, at most ten a phase and all from before the mark, may still be extracted |
 | `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
 | A turn is being prepared under a shared profile, its conversation is switched away, then the profile is marked | The turn runs on, and its result would land in the other profile's conversation | Its tool calls find the conversation under another profile and get no private tool |
-| Two switches, or a switch and the mark, at once | Both read the conversation's profile and write its row | A switch away that read the shared profile commits as one from before the mark |
+| A switch away and the mark at once | The switch locks the outgoing profile's row `FOR SHARE`, and the mark updates that row | The one that commits second fails with `40001` or waits, so a switch either commits before the mark or is refused by it: no private turn runs in between |
 | Rolled back to a release without the mark | It ignores the mark: it offers the server's tools by wildcard, observes the conversations and drains the staged rows | Not protected. Disable the private servers, and don't run the older release on this database |
 | Switched to the profile during a fire | Discovery reads the conversation's profile | None of the private turns is observed; earlier ones not yet discovered aren't either |
 | The mark can't be read before a Telegram send or a file read | Treated as private | A preview or an attachment is missing, nothing leaks |
 
-**Residuals.** The user can click a link in a reply, forward it, or act on what it says: injected text can try to persuade them. Telegram answers in private chats only. What a named tool does with its input is its own.
+**Residuals.** The user can click a link in a reply, open a file it sent, forward it, or act on what it says: injected text can try to persuade them. A model that browses the web by itself is a way out no tool set lists, so `cogmo profile private` prints the profile's models. What a named tool does with its input is its own.
 
 ## Routing: Agents-as-Tools `[confirmed]`
 
