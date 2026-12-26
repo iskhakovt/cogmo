@@ -1,14 +1,29 @@
 import picomatch from "picomatch";
 
+/** Braces around one alternative, which isn't a range such as `{1..3}`. */
+const LONE_ALTERNATIVE = /\{(?![^{},.]+\.\.[^{},.]+\})[^{},]*\}/;
+
+/** Innermost braces, with what they hold. */
+const BRACE_GROUP = /\{[^{}]*\}/g;
+
+function outsideBraces(pattern: string): string {
+  const rest = pattern.replace(BRACE_GROUP, "");
+  return rest === pattern ? rest : outsideBraces(rest);
+}
+
 /**
  * Why a pattern can't mean what it says, or null. The matcher itself takes an
- * unbalanced brace or bracket, or braces around one alternative, and reads
- * them as part of a name, which no tool has: the pattern matches nothing, or,
- * after `!`, everything.
+ * unbalanced brace or bracket, braces around one alternative, or a comma
+ * outside braces, and reads them as part of a name, which no tool has: the
+ * pattern matches nothing, or, after `!`, everything.
  */
 export function toolPatternProblem(pattern: string): string | null {
   if (pattern.split("{").length !== pattern.split("}").length) return "its braces don't pair up";
-  if (/\{[^{},]*\}/.test(pattern)) return "its braces hold one alternative: write it without them";
+  if (LONE_ALTERNATIVE.test(pattern))
+    return "its braces hold one alternative: write it without them";
+  if (outsideBraces(pattern).includes(",")) {
+    return "it holds a list: give each tool by itself, or put alternatives in braces";
+  }
   if (pattern === "!") return "it excludes nothing";
   try {
     picomatch.makeRe(pattern, { dot: false, nocase: false, debug: true, strictBrackets: true });
@@ -28,12 +43,15 @@ export function toolPatternProblem(pattern: string): string | null {
  * picomatch-compatible glob (`"mcp__github__*"`, `"memory_*"`,
  * `"mcp__{github,linear}__*"`). picomatch is invoked with `dot: false` and
  * `nocase: false`; the matcher is case-sensitive. Empty patterns array
- * returns a matcher that rejects everything (chat-only profile).
+ * returns a matcher that rejects everything (chat-only profile), and an empty
+ * pattern matches nothing.
  *
  * Compiles each pattern once per call — safe to invoke once per resolveTools.
  */
 export function compileToolMatchers(patterns: readonly string[]): (name: string) => boolean {
-  if (patterns.length === 0) return () => false;
-  const matchers = patterns.map((p) => picomatch(p, { dot: false, nocase: false }));
+  // picomatch throws on an empty pattern, which a stored tool set can hold.
+  const matchers = patterns
+    .filter((p) => p !== "")
+    .map((p) => picomatch(p, { dot: false, nocase: false }));
   return (name) => matchers.some((m) => m(name));
 }
