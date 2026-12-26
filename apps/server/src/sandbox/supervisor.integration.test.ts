@@ -28,11 +28,11 @@ import { InMemoryVolumeNameLock } from "./volume-name-lock.js";
 
 // Tiny image with /bin/sleep + sh + echo. Pulled once, cached on the host.
 const TEST_IMAGE =
-  "mirror.gcr.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf";
+  "mirror.gcr.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e";
 
 // `/bin/sh` is dash here, as in the devbase (Ubuntu) and skills (Debian) images.
 const DASH_IMAGE =
-  "mirror.gcr.io/library/debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a";
+  "mirror.gcr.io/library/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0";
 
 const RESOURCE_LIMITS: ResourceLimits = {
   cpus: 0.5,
