@@ -90,6 +90,7 @@ export function placeSecrets(
   request: PlacementRequest,
   secrets: ReadonlyArray<HeldSecret>,
 ): Placement {
+  if (secrets.length === 0) return { sites: [], misused: [] };
   // Read once, whatever number of secrets the skill binds.
   const { url, headers, body } = request;
   const bytes = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
@@ -189,10 +190,11 @@ export function substitute(
 /** `value` as it is written at `at`, its template's text around it; null when it cannot be. */
 function textAt(at: SecretSite["at"], value: string): string | null {
   return match(at)
-    .with({ kind: "header" }, ({ before, after }) =>
-      // Printable ASCII: a line break would end the header.
-      /^[ -~]+$/.test(value) ? `${before}${value}${after}` : null,
-    )
+    .with({ kind: "header" }, ({ before, after }) => {
+      const header = `${before}${value}${after}`;
+      // Printable ASCII: a line break would end the header. A server drops spaces at its ends.
+      return /^[ -~]+$/.test(value) && header === header.trim() ? header : null;
+    })
     .with({ kind: "query" }, () => encoded(value))
     .with({ kind: "path" }, ({ before, after }) => {
       const text = encoded(value);

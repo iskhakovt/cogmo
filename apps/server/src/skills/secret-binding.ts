@@ -94,7 +94,7 @@ export const PlacedBindingSchema = z.discriminatedUnion("location", [
       .describe("The path the skill requests, as in `/bot{{value}}/*`."),
   }),
 ]);
-export type PlacedBinding = z.infer<typeof PlacedBindingSchema>;
+export type PlacedBinding = Readonly<z.infer<typeof PlacedBindingSchema>>;
 
 /**
  * A binding that names no place, whose secret is raw: the skill gets its value.
@@ -128,7 +128,10 @@ export const BoundSecretSchema = z.object({
   name: z.string().min(1),
   binding: PlacedBindingSchema,
 });
-export type BoundSecret = z.infer<typeof BoundSecretSchema>;
+export interface BoundSecret {
+  readonly name: string;
+  readonly binding: PlacedBinding;
+}
 
 export function secretName(secret: SkillSecret): string {
   return typeof secret === "string" ? secret : secret.name;

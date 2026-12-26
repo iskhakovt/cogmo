@@ -152,6 +152,12 @@ describe("substitute", () => {
       sent(HEADER, "https://api.test/v1/a", "k\r\nX: y", [["Authorization", `Bearer ${PH}`]]),
     ],
     [
+      "a header's value a server would trim",
+      sent({ ...HEADER, header: "X-Key: {{value}}" }, "https://api.test/v1/a", "k ", [
+        ["X-Key", PH],
+      ]),
+    ],
+    [
       "a segment that climbs the path",
       sent({ ...PATH, path: "/{{value}}/*" }, `https://api.test/${PH}/a`, ".."),
     ],
