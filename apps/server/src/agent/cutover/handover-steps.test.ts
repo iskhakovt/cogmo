@@ -37,6 +37,7 @@ const STEPS = [
   "pipeline-gate-waiter",
   "coding-task",
   "pipeline-stage-runner",
+  "skill-draft",
 ];
 
 /** Every row a step may write. */
@@ -83,6 +84,7 @@ describe("handoverSteps", () => {
       "scheduled-task-fire": 1,
       "pipeline-gate-waiter": 1,
       "coding-task": 2,
+      "skill-draft": 1,
       "pipeline-stage-runner": 1,
     });
   });
@@ -120,6 +122,7 @@ describe("handoverSteps", () => {
       "scheduled-task-fire": 1,
       "pipeline-gate-waiter": 1,
       "coding-task": 1,
+      "skill-draft": 1,
       "pipeline-stage-runner": 1,
     });
 
@@ -129,6 +132,9 @@ describe("handoverSteps", () => {
     expect(owes("turn-settled-")).toHaveLength(3);
     expect(owes("cooldown-lapse-armed-")).toHaveLength(1);
     expect(owes("pipeline-gate-pending-")).toEqual([expect.stringMatching(/:w2$/)]);
+    expect(owes("skill-draft-wake-")).toEqual([
+      expect.stringMatching(new RegExp(`-handover-${next}$`)),
+    ]);
     expect(owes("pipeline-stage-due-")).toEqual([
       expect.stringMatching(new RegExp(`:handover-${next}$`)),
     ]);

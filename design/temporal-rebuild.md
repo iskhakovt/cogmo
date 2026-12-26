@@ -82,8 +82,9 @@ Both kinds run one list, in this order, over rows created before the handover ro
 | 7 | **Parked gates** | `gate(w)` → `gate(w + 1)` with its owed `pipeline/gate.pending`, w read under the row's lock | w is 0 |
 | 8 | **Coding tasks** | By status ([coding-delegation.md → Cutover re-arm](coding-delegation.md#cutover-re-arm)) | Unchanged |
 | 9 | **Running stages** | [Stages](#stages) | Every run is `none` |
+| 10 | **Open skill drafts** | `skills/draft.wake`, `skill-draft-wake-<draftId>-handover-<cutoverId>`. The draft's workflow reads its row and goes on ([skill-drafts.md → The workflow](skill-drafts.md#the-workflow)), after step 8 has settled its task | None exist |
 
-Steps 1, 2, 5, 6, 7 and 9 record owed events, which the relay publishes after `done`; 3, 4 and part of 8 call the dispatcher. No worker runs until `done`, so only the order of signals to one window matters: idle before inbound, so a newer inbound cancels the timer. After `done` come the relay, the channels, the Schedules' reconcile and the worker, in today's order.
+Steps 1, 2, 5, 6, 7, 9 and 10 record owed events, which the relay publishes after `done`; 3, 4 and part of 8 call the dispatcher. No worker runs until `done`, so only the order of signals to one window matters: idle before inbound, so a newer inbound cancels the timer. After `done` come the relay, the channels, the Schedules' reconcile and the worker, in today's order.
 
 **The fence.** The bootstrap lock is lost with its connection, and another boot can then finish and start serving while this one runs on. So each transaction a step writes in first reads its handover row `FOR SHARE` and stops the boot unless it is still `rearming`. The move to `done` needs that row, so it waits for a step's transaction in flight; a transaction whose snapshot predates it raises `40001`, retries, and reads `done`. An effect outside any transaction, a dispatcher call or one step of a task's sandbox teardown (a kill, a container, network or volume removal, the askpass release), reads the row just before. Residual: the one effect already past its check when the row moves. It sends one item twice, under its fixed id, or takes one object, or the askpass dir, of a task the other boot is running, which can fail its run.
 
@@ -126,8 +127,6 @@ The run and its finished stages stay, and only the current stage starts again:
 | Events recorded and not published | The relay |
 | **An `owed` reply delivery** | The reconciler, changed: an unknown owner of a row created before the current handover is lost with its Temporal, so the reply is sent, up to 50 a run, every 5 minutes. A later row's is left, as today. The scan reads only rows younger than the namespace's retention (720 h): an older reply stays in the transcript alone |
 | Boundary holds; skill runs; Observer fires; Schedules and cron ticks | `boundary-janitor`; `skill-runs-sweeper`; the next idle timer; the Schedules' reconcile at boot, and the tickers' due rows |
-
-**Skill drafts** `[proposed]`, with the draft lifecycle (todo.md → Skills autonomy S10). A tenth step, after the coding tasks', records `skills/draft.wake` for every non-terminal `skill_drafts` row under `skill-draft-wake-<draftId>:handover-<cutoverId>`. Each wake starts the draft's workflow, which reads its row and carries on; a repeat records the same ids. What each state resumes as is the loop's in [skill-drafts.md → The workflow](skill-drafts.md#the-workflow). A draft's register then runs from its row, so the registration lost below is a draftless task's alone.
 
 ## The command
 

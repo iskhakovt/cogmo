@@ -240,5 +240,5 @@ Each pull request works and merges alone. Until the last, nothing can insert a d
 | 1 `[confirmed]` | The table and its store, `SkillSpecSchema`, the edge transitions, the `skills/draft.wake` event | the only one: `skill_drafts` and its enums |
 | 2 `[confirmed]` | Register for a draft: by commit, the spec comparison there and in the pre-submit, the raised tier, `draft_open`, the draft's move in the transaction, the wake owed by approve and deny | none |
 | 3 `[confirmed]` | The cards and their buttons, `/skills` listing drafts, `/skills abandon` | none |
-| 4 | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
+| 4 `[confirmed]` | The workflow, its activities, the sweep and the rebuild's step, with their replay histories | none |
 | 5 | `draft_skill` (retry class `safe`), its guidance and its refusals (owner, chat, private profile); `deploy.md` on rolling back; the changelog | none |
