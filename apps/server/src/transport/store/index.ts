@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, ne, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, notExists, notLike, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import * as R from "remeda";
 import { match, P } from "ts-pattern";
@@ -467,9 +467,9 @@ export interface TransportStore
    * Closed sessions are included — a `/end`-ed Telegram chat is still
    * reachable, the rotation just opens a fresh session against the same
    * `(channelId, platformAddress)`. A revoked Direct client's addresses are
-   * not: nobody can read what is sent there. A chat whose newest session is on
-   * a group's conversation is not either: these callers send private text no
-   * member asked for. Nor is an address another profile or user is active at. A `receive: "all"` address is a
+   * not: nobody can read what is sent there. A Telegram group is not either, nor
+   * a chat whose newest session is on a group's conversation: these callers
+   * send private text no member asked for. Nor is an address another profile or user is active at. A `receive: "all"` address is a
    * Web UI tab, which chooses the conversation it shows and may be closed for
    * good, so tabs are returned only for a user no other channel reaches.
    */
@@ -1612,6 +1612,9 @@ export class DrizzleTransportStore implements TransportStore {
         and(
           eq(conversations.userId, userId),
           eq(conversations.profileId, profileId),
+          // Telegram gives a group a negative id. The bot answers in no group, but
+          // may have a session at one, recorded as private.
+          or(ne(channels.type, "telegram"), notLike(channelSessions.platformAddress, "-%")),
           notExists(
             tx
               .select({ x: sql<number>`1` })

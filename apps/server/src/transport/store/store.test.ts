@@ -1370,14 +1370,30 @@ describe("DrizzleTransportStore", () => {
         agentStore.createConversation(trx, { userId, profileId, isPrivate: false }),
       );
       await seedSession(channelId, conversationId, "42");
-      const old = await seedSession(channelId, conversationId, "-100");
+      const old = await seedSession(channelId, conversationId, "43");
       await tx((trx) => store.closeSession(trx, old));
-      await seedSession(channelId, group, "-100");
+      await seedSession(channelId, group, "43");
 
       const result = await tx((trx) =>
         store.findReachableChannelsForUserProfile(trx, userId, profileId),
       );
       expect(result.map((channel) => channel.platformAddress)).toEqual(["42"]);
+    });
+
+    it("leaves out a Telegram group whose conversation is marked private, open or closed", async () => {
+      const { userId, profileId, conversationId } = await seedConversation();
+      const telegram = await seedChannel("telegram");
+      const direct = await seedChannel();
+      await seedSession(telegram, conversationId, "42");
+      await seedSession(telegram, conversationId, "-100");
+      const closed = await seedSession(telegram, conversationId, "-200");
+      await tx((trx) => store.closeSession(trx, closed));
+      await seedSession(direct, conversationId, "-300");
+
+      const result = await tx((trx) =>
+        store.findReachableChannelsForUserProfile(trx, userId, profileId),
+      );
+      expect(result.map((channel) => channel.platformAddress).sort()).toEqual(["-300", "42"]);
     });
 
     it("leaves out a revoked Direct client's addresses and keeps an active one's", async () => {
