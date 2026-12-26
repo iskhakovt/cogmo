@@ -220,7 +220,7 @@ describe("postDraftCard", () => {
       expect.objectContaining({
         card: expect.objectContaining({
           permissions: expect.arrayContaining([
-            "Secrets: stored (raw), missing (raw), not stored yet",
+            "Secrets: stored (raw), missing (raw) [not stored yet]",
           ]),
         }),
       }),

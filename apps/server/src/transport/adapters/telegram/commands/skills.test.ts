@@ -41,7 +41,7 @@ describe("handleSkills: drafts", () => {
     const ctx = mkCtx();
     await handleSkills(transport, ctx);
     expect(ctx.reply.mock.calls[0]?.[0]).toBe(
-      "Drafts (/skills abandon <name> ends one):\necho — being written, since 2026-05-01 08:30 UTC\nnews — waiting for another coding task to end, since 2026-05-01 08:30 UTC\ntides — stopped (main moved), since 2026-05-01 08:30 UTC",
+      "Drafts (/skills abandon <name> ends one):\necho — being written, since 2026-05-01 08:30 UTC\nnews — waiting for a coding task to start, since 2026-05-01 08:30 UTC\ntides — stopped (main moved), since 2026-05-01 08:30 UTC",
     );
   });
 

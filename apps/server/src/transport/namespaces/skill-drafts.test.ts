@@ -166,6 +166,17 @@ describe("transport.skillDrafts.list", () => {
     expect(expectOk(await wired().list("owner"))).toEqual([]);
   });
 
+  it("is queued from its approval until its coding task is admitted", async () => {
+    const authoring = (taskId: string | null): SkillDraftTarget => ({
+      state: { status: "authoring", taskId, findings: [] },
+    });
+    const approved = await seed(authoring(null));
+    expect(expectOk(await wired().list("owner"))).toMatchObject([{ queued: true }]);
+
+    await tx((trx) => draftStore.transitionDraft(trx, approved, authoring(TASK)));
+    expect(expectOk(await wired().list("owner"))).toMatchObject([{ queued: false }]);
+  });
+
   it("is off where skills aren't wired", async () => {
     const off = drafts({ draftStore: undefined });
     expect((await off.list("owner"))._unsafeUnwrapErr()).toEqual({ code: "skills_disabled" });

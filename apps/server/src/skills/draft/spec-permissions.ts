@@ -45,7 +45,7 @@ export function specPermissions(
       secretFacts(manifest, proxied).map((secret) =>
         stored.has(secret.name)
           ? describeSecret(secret)
-          : `${describeSecret(secret)}, not stored yet`,
+          : `${describeSecret(secret)} [not stored yet]`,
       ),
     ),
     ...listed("Dependencies", dependencies),

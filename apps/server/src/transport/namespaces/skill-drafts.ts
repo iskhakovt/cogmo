@@ -21,7 +21,7 @@ export interface SkillDraftListEntry {
   status: SkillDraftStatus;
   /** Why it stopped; null unless it is `blocked`. */
   blockedReason: SkillDraftBlockedReason | null;
-  /** Approved, and no coding task yet: another one holds the skills repo's slot. */
+  /** Approved, and its coding task hasn't started: another one may hold the skills repo's slot. */
   queued: boolean;
   /** When it came to this status, or got its task. */
   since: Date;

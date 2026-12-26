@@ -36,7 +36,7 @@ describe("specPermissions", () => {
       "Runs in: the container tier",
       "Effects: sends_message",
       "Hosts: api.example.com",
-      "Secrets: legacy_token (raw), not stored yet, api_key (only to https://api.example.com/* while the egress proxy is on)",
+      "Secrets: legacy_token (raw) [not stored yet], api_key (only to https://api.example.com/* while the egress proxy is on)",
       "Dependencies: httpx==0.27.0",
       "Schedule: 0 8 * * * — runs as whoever approves the result",
       "Cost per call: $0.01",

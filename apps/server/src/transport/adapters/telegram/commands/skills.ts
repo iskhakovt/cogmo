@@ -87,7 +87,7 @@ function draftSection(drafts: readonly SkillDraftListEntry[]): string[] {
 }
 
 function draftLine({ name, status, blockedReason, queued, since }: SkillDraftListEntry): string {
-  const where = queued ? "waiting for another coding task to end" : describeDraftStatus(status);
+  const where = queued ? "waiting for a coding task to start" : describeDraftStatus(status);
   const why = blockedReason === null ? "" : ` (${blockedReason.replaceAll("_", " ")})`;
   return `${name} — ${where}${why}, since ${since.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
