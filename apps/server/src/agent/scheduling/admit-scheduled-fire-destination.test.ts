@@ -48,8 +48,9 @@ async function openUser() {
   }
 
   return {
+    userId,
     first,
-    openConversation: async (isPrivate: boolean, owner = userId) =>
+    openConversation: async (isPrivate: boolean, owner: string) =>
       (
         await tx((trx) =>
           agentStore.createConversation(trx, { userId: owner, profileId, isPrivate }),
@@ -136,7 +137,7 @@ async function openUser() {
 describe("a fire, for a user with one chat", () => {
   it("lands on the older conversation the chat resumed and is talking on", async () => {
     const user = await openUser();
-    const newer = await user.openConversation(true);
+    const newer = await user.openConversation(true, user.userId);
     await user.say(newer, 600);
     await user.say(user.first, 1);
     await user.show("telegram", "42", user.first, 30);
@@ -147,7 +148,7 @@ describe("a fire, for a user with one chat", () => {
 
   it("does not land on a newer conversation the chat has left", async () => {
     const user = await openUser();
-    const newer = await user.openConversation(true);
+    const newer = await user.openConversation(true, user.userId);
     await user.say(user.first, 10);
     await user.say(newer, 5);
     // A tab still shows the newer one; the chat went back to the older.
@@ -195,7 +196,7 @@ describe("a fire, for a user with one chat", () => {
 
   it("stays out of a group: it lands on the tab and the group keeps its conversation", async () => {
     const user = await openUser();
-    const group = await user.openConversation(false);
+    const group = await user.openConversation(false, user.userId);
     await user.say(group, 1);
     await user.show("telegram", "-100", group, 30);
     await user.say(user.first, 5);
@@ -207,7 +208,7 @@ describe("a fire, for a user with one chat", () => {
 
   it("leaves a group where it is when it moves an idle chat", async () => {
     const user = await openUser();
-    const group = await user.openConversation(false);
+    const group = await user.openConversation(false, user.userId);
     await user.say(group, 1);
     await user.show("telegram", "-100", group, 30);
     await user.say(user.first, 300);
@@ -222,7 +223,7 @@ describe("a fire, for a user with one chat", () => {
 describe("a fire, for a user with two chats on different conversations", () => {
   it("lands where the user is talking and moves neither chat", async () => {
     const user = await openUser();
-    const other = await user.openConversation(true);
+    const other = await user.openConversation(true, user.userId);
     await user.say(user.first, 1);
     await user.show("telegram", "42", user.first, 600);
     await user.say(other, 300);
@@ -235,7 +236,7 @@ describe("a fire, for a user with two chats on different conversations", () => {
 
   it("lands on the later of two the user is talking on, and moves neither chat", async () => {
     const user = await openUser();
-    const other = await user.openConversation(true);
+    const other = await user.openConversation(true, user.userId);
     await user.say(other, 10);
     await user.show("telegram", "43", other, 600);
     await user.say(user.first, 2);
@@ -247,7 +248,7 @@ describe("a fire, for a user with two chats on different conversations", () => {
 
   it("moves both onto one fresh conversation when both are idle", async () => {
     const user = await openUser();
-    const other = await user.openConversation(true);
+    const other = await user.openConversation(true, user.userId);
     await user.say(user.first, 300);
     await user.show("telegram", "42", user.first, 600);
     await user.say(other, 400);
@@ -261,7 +262,7 @@ describe("a fire, for a user with two chats on different conversations", () => {
 
   it("moves both when the user's only recent chat was ended", async () => {
     const user = await openUser();
-    const other = await user.openConversation(true);
+    const other = await user.openConversation(true, user.userId);
     await user.say(user.first, 300);
     await user.show("telegram", "42", user.first, 600);
     await user.say(other, 1);
@@ -275,7 +276,7 @@ describe("a fire, for a user with two chats on different conversations", () => {
 
   it("does not land at a Direct address nobody reads", async () => {
     const user = await openUser();
-    const other = await user.openConversation(true);
+    const other = await user.openConversation(true, user.userId);
     await user.say(user.first, 5);
     await user.show("telegram", "42", user.first, 600);
     await user.say(other, 1);
@@ -286,7 +287,7 @@ describe("a fire, for a user with two chats on different conversations", () => {
 
   it("lands on the chat, not on the web tab the user talked in last", async () => {
     const user = await openUser();
-    const other = await user.openConversation(true);
+    const other = await user.openConversation(true, user.userId);
     await user.say(user.first, 300);
     await user.show("telegram", "42", user.first, 600);
     await user.say(other, 1);
