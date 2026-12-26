@@ -307,6 +307,16 @@ describe("mcpDescriptorToToolSpec", () => {
       expect(out).toContain('"data":"…"');
     });
 
+    it("leaves out bytes wrapped into lines, in an address or a repeat", async () => {
+      const wrapped = `${data.slice(0, 4)}\r\n${data.slice(4)}`;
+      const link = { type: "resource_link", name: "a", uri: `data:text/plain;base64,${wrapped}` };
+      const image = { type: "image", data: wrapped, mimeType: "image/png" };
+      const out = await call({ content: [link, image], structuredContent: { preview: data } });
+      expect(out._unsafeUnwrap()).toContain(
+        '[link: a, data:text/plain;base64,…]\n[image: image/png, 1 kB]\n{"preview":"…"}',
+      );
+    });
+
     it("keeps empty strings beside an empty file", async () => {
       const file = { type: "resource", resource: { uri: "file:///empty", blob: "" } };
       const out = await call({ content: [file], structuredContent: { result: "" } });
@@ -323,7 +333,11 @@ describe("mcpDescriptorToToolSpec", () => {
 
     it("keeps values that only look like bytes, and lines after a data URI", async () => {
       const file = { type: "resource", resource: { uri: "file:///a", blob: "true" } };
-      const structuredContent = { success: true, note: "data:text/plain,a\nTotal: 123" };
+      const structuredContent = {
+        success: true,
+        note: "data:text/plain,a\nTotal: 123",
+        event: 'data:{"count":1,"state":"done"}',
+      };
       expect((await call({ content: [file], structuredContent }))._unsafeUnwrap()).toContain(
         JSON.stringify(structuredContent),
       );
