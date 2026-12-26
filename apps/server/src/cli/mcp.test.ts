@@ -45,7 +45,7 @@ describe("mcpCli private", () => {
     expect(mcpStore.markServerPrivate).toHaveBeenCalledWith(expect.anything(), "mcp-1");
     expect(out).toEqual([
       'Tool server "mail" is private.',
-      "Offered to: post (p-1)",
+      "Named by these private profiles, which get the tools their entries match: post (p-1)",
       "Withheld from these, which aren't private: chat (p-2)",
       "Refused to skills: mcp:mail:authorization",
     ]);

@@ -198,7 +198,11 @@ export const listTasks = defineTool({
   handler: async (_input, service) => {
     if (!service.scheduling) return reject(SCHEDULING_UNAVAILABLE);
     const tasks = await service.scheduling.list();
-    return ok(tasks.length === 0 ? "No scheduled tasks." : formatTaskList(tasks));
+    return ok(
+      tasks.length === 0
+        ? "No scheduled tasks this profile can see. /schedules shows the user all of theirs."
+        : formatTaskList(tasks),
+    );
   },
 });
 
@@ -313,7 +317,7 @@ function formatTaskList(tasks: ReadonlyArray<ScheduledTaskSummary>): string {
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
     return a.nextRunAt.getTime() - b.nextRunAt.getTime();
   });
-  const header = `You have ${tasks.length} scheduled task${tasks.length === 1 ? "" : "s"}:`;
+  const header = `This profile can see ${tasks.length} scheduled task${tasks.length === 1 ? "" : "s"}:`;
   const lines = sorted.map((t, i) => {
     const schedule =
       t.kind === "recurring" ? `cron '${t.cron}' (${t.timezone})` : `one-off (${t.timezone})`;

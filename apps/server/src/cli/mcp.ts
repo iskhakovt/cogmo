@@ -45,8 +45,8 @@ async function markPrivate(name: string, deps: McpCliDeps, io: CliIo): Promise<n
       io.out(`Tool server "${server.name}" is ${marked ? "private" : "already private"}.`);
       io.out(
         offeredTo.length > 0
-          ? `Offered to: ${names(offeredTo)}`
-          : `Offered to no profile yet: name it in one's tool set, such as 'mcp__${server.name}__*', and mark the profile with \`cogmo profile private\`.`,
+          ? `Named by these private profiles, which get the tools their entries match: ${names(offeredTo)}`
+          : `No private profile names it yet: put it in one's tool set, such as 'mcp__${server.name}__*', and mark the profile with \`cogmo profile private\`.`,
       );
       if (withheldFrom.length > 0) {
         io.out(`Withheld from these, which aren't private: ${names(withheldFrom)}`);

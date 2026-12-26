@@ -1,6 +1,6 @@
 {
-  "id": "a2a9d4aa-73be-4cc5-af27-3c1eeb78affb",
-  "prevId": "f366020b-31e0-4c44-af32-656c9c3315de",
+  "id": "6889f612-5a00-45ed-8c5c-8abe4cb98df6",
+  "prevId": "fa1ed451-dd0c-430d-9336-12e7c6eca0e7",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3899,13 +3899,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "private": {
-          "name": "private",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "last_connected_at": {
           "name": "last_connected_at",
           "type": "timestamp with time zone",
@@ -4937,6 +4930,12 @@
         },
         "restores_git_sha": {
           "name": "restores_git_sha",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_git_sha": {
+          "name": "reviewed_git_sha",
           "type": "text",
           "primaryKey": false,
           "notNull": false

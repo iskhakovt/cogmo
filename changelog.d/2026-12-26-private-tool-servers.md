@@ -4,4 +4,4 @@ A tool server can be marked private with `cogmo mcp private <server>`, for data 
 - **Its secrets go to no skill.** `ctx.secrets.get` refuses a secret the server's config names, even one the skill's manifest declares.
 - `/mcp list` shows the mark. Only removing the server takes it off.
 
-Migration `0139` adds `mcp_servers.private`, false for every existing server, which changes nothing for them. An older release ignores the mark.
+Migration `0140` adds `mcp_servers.private`, false for every existing server, which changes nothing for them. An older release ignores the mark.
