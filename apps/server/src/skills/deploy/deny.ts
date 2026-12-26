@@ -37,7 +37,7 @@ export async function denyDeploy(
   const transition = await deps.runInTx(async (tx) => {
     const denied = await deps.store.denyPendingDeploy(tx, { pendingId: opts.pendingId });
     if (denied.kind === "transitioned") {
-      await oweAwaitingDraftWake(tx, deps.drafts, opts.pendingId);
+      await oweAwaitingDraftWake(tx, deps.drafts, denied.deployId);
     }
     return denied;
   });

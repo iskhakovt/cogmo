@@ -11,6 +11,7 @@ import { mock } from "vitest-mock-extended";
 import type { Database, Transactor } from "../../db/index.js";
 import { SKILLS_CODING_REPO_NAME } from "../../skills/repo.js";
 import type { RegisterDryRun } from "../../skills/runner.js";
+import type { SkillDraftRow } from "../../skills/store/drafts.js";
 import { assertKind, expectDefined, expectOk } from "../../test/assertions.js";
 import { identitySecrets, parkCodingTaskAt } from "../../test/coding-fixtures.js";
 import { createTestDatabase, truncateAll } from "../../test/pglite.js";
@@ -75,7 +76,7 @@ afterAll(async () => {
 });
 
 /** Pushes `BRANCH` upstream with one more commit; its tip. */
-async function pushBranch(branch = BRANCH): Promise<string> {
+async function pushBranch(branch: string): Promise<string> {
   await git("-C", upstream, "checkout", "-q", "-B", branch);
   await git(
     "-C",
@@ -197,7 +198,7 @@ describe("runPresubmit", () => {
 
   it("dry-runs the fetched tip and records the verdict under the run's token, the scratch ref gone", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     const refused: RegisterDryRun = {
       kind: "refused",
@@ -229,7 +230,7 @@ describe("runPresubmit", () => {
     const h = harness(taskId, "verify-run-1");
     h.skillRunner.checkRegister.mockResolvedValue({ kind: "passed", sha, riskTier: "auto" });
     const spec = skillSpec();
-    h.draftStore.getDraft.mockResolvedValue({ spec } as never);
+    h.draftStore.getDraft.mockResolvedValue(mock<SkillDraftRow>({ spec }));
 
     expect(await h.judge({ branchSha: sha, fixPass: 0 })).toEqual(ok("proceed"));
 
@@ -252,7 +253,7 @@ describe("runPresubmit", () => {
 
   it("a re-run after its own write decides on the stored verdict with no second dry run; a later run judges afresh", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const args = { branchSha: sha, fixPass: 0 };
     const h = harness(taskId, "verify-run-1");
     h.skillRunner.checkRegister.mockResolvedValue({ kind: "passed", sha, riskTier: "notify" });
@@ -273,7 +274,7 @@ describe("runPresubmit", () => {
 
   it("judges nothing when another push moved the branch, or the fetch fails", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
 
     expect(await h.judge({ branchSha: "c".repeat(40), fixPass: 0 })).toEqual(ok("proceed"));
@@ -303,7 +304,7 @@ describe("runPresubmit", () => {
 
   it("judges nothing at the deadline, and throws on any other dry-run failure", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const args = { branchSha: sha, fixPass: 0 };
     const deadline = new AbortController();
     vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
@@ -359,7 +360,7 @@ describe("runPresubmit", () => {
     timeout: 5_000,
   }, async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     const deadline = stageDeadline();
     h.skillRunner.checkRegister.mockImplementation(() => {
@@ -389,7 +390,7 @@ describe("runPresubmit", () => {
     },
     async ({ settle }) => {
       const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-      const sha = await pushBranch();
+      const sha = await pushBranch(BRANCH);
       const late = Promise.withResolvers<RegisterDryRun>();
       const h = harness(taskId, "verify-run-1");
       const deadline = stageDeadline();
@@ -415,7 +416,7 @@ describe("runPresubmit", () => {
 
   it("a scratch ref that will not delete leaves the verdict recorded", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     const ref = scratchRef({ taskId, token: "verify-run-1", fixPass: 0, branchSha: sha }, 1);
     h.skillRunner.checkRegister.mockImplementation(async () => {
@@ -432,7 +433,7 @@ describe("runPresubmit", () => {
 
   it("two overlapping attempts both return the verdict that landed first, each on its own scratch ref", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     const first = Promise.withResolvers<RegisterDryRun>();
     const second = Promise.withResolvers<RegisterDryRun>();
@@ -469,7 +470,7 @@ describe("runPresubmit", () => {
 
   it("a stalled attempt of an earlier pass removes only its own scratch ref", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const earlier = harness(taskId, "verify-run-0");
     const later = harness(taskId, "verify-run-1");
     const released = Promise.withResolvers<RegisterDryRun>();
@@ -501,7 +502,7 @@ describe("runPresubmit", () => {
 
   it("two runs at the same pass and attempt fetch to two scratch refs", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const first = harness(taskId, "verify-run-1");
     const second = harness(taskId, "verify-run-2");
     const released = Promise.withResolvers<RegisterDryRun>();
@@ -539,7 +540,7 @@ describe("runPresubmit", () => {
 
   it("fetches beside a scratch ref a released build left at the task's old name", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     // As a released build's fetch leaves it when its ref delete fails.
     await git("-C", bare, "fetch", "-q", upstream, `+${BRANCH}:refs/cogmo-presubmit/${taskId}`);
@@ -553,7 +554,7 @@ describe("runPresubmit", () => {
 
   it("a refusal with no pass left fails, its findings cut at 8 KiB at a finding boundary", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     const findings = Array.from(
       { length: 100 },
@@ -579,7 +580,7 @@ describe("runPresubmit", () => {
     "a refusal at pass %i, keyed to the run and pass, is handed back",
     async (fixPass) => {
       const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-      const sha = await pushBranch();
+      const sha = await pushBranch(BRANCH);
       const h = harness(taskId, "verify-run-1");
       const findings = ["ruff: skills/echo/skill.py:1:1: E501"];
       h.skillRunner.checkRegister.mockResolvedValue({ kind: "refused", sha, findings });
@@ -608,7 +609,7 @@ describe("runPresubmit", () => {
 
     it("for the same tip and release fails with no dry run or write", async () => {
       const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-      const sha = await pushBranch();
+      const sha = await pushBranch(BRANCH);
       const earlier = await storeEarlierRefusal(taskId, sha, "2.17.0");
       const h = harness(taskId, "verify-run-1");
 
@@ -628,7 +629,7 @@ describe("runPresubmit", () => {
       { name: "a moved tip", release: "2.17.0", tip: () => "d".repeat(40) },
     ])("under $name gets a fresh dry run", async ({ release, tip }) => {
       const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-      const sha = await pushBranch();
+      const sha = await pushBranch(BRANCH);
       await storeEarlierRefusal(taskId, tip(sha), release);
       const h = harness(taskId, "verify-run-1");
       h.skillRunner.checkRegister.mockResolvedValue({ kind: "passed", sha, riskTier: "auto" });
@@ -648,7 +649,7 @@ describe("runPresubmit", () => {
     "a stored moved base (live sha %s) proceeds with no dry run, and is no failure",
     async (liveGitSha) => {
       const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-      const sha = await pushBranch();
+      const sha = await pushBranch(BRANCH);
       const moved: PresubmitVerdict = {
         kind: "base_moved",
         sha,
@@ -672,7 +673,7 @@ describe("runPresubmit", () => {
 
   it("a stale base fails, its failure naming both shas", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const mainSha = "e".repeat(40);
     const h = harness(taskId, "verify-run-1");
     h.skillRunner.checkRegister.mockResolvedValue({ kind: "stale_base", sha, mainSha });
@@ -687,7 +688,7 @@ describe("runPresubmit", () => {
 
   it("a task the run no longer holds on entry gets no dry run and no verdict", async () => {
     const { taskId } = await seed("pushed", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
 
     expect(await h.judge({ branchSha: sha, fixPass: 0 })).toEqual(
@@ -700,7 +701,7 @@ describe("runPresubmit", () => {
 
   it("a Cancel during the dry run leaves the cancelled row as it is", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     h.skillRunner.checkRegister.mockImplementation(async () => {
       await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
@@ -715,7 +716,7 @@ describe("runPresubmit", () => {
 
   it("the watch stops a dry run the task left within its poll", { timeout: 5_000 }, async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     h.skillRunner.checkRegister.mockImplementation(async ({ signal }) => {
       await tx((trx) => store.cancelTaskIfActive(trx, taskId, "user_cancelled"));
@@ -733,7 +734,7 @@ describe("runPresubmit", () => {
 
   it("a cancellation before the stage judges throws it, with no dry run and no verdict", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
 
     await expect(
@@ -749,7 +750,7 @@ describe("runPresubmit", () => {
     timeout: 5_000,
   }, async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     const controller = new AbortController();
     h.skillRunner.checkRegister.mockImplementation(({ signal }) => {
@@ -770,7 +771,7 @@ describe("runPresubmit", () => {
 
   it("a missing GitHub identity fails the task credentials_unavailable", async () => {
     const { taskId } = await seed("verifying", SKILLS_CODING_REPO_NAME);
-    const sha = await pushBranch();
+    const sha = await pushBranch(BRANCH);
     const h = harness(taskId, "verify-run-1");
     h.deps.secretsStore.getSecret.mockResolvedValue(undefined);
 

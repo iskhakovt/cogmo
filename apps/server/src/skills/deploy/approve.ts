@@ -183,7 +183,7 @@ export async function approveDeploy(
       outputs: schemas.outputs,
       runAs: deployRunAs(deps.defaultRunAs, opts.origin),
       applyFilesystem: async () => {
-        await oweAwaitingDraftWake(tx, deps.drafts, opts.pendingId);
+        await oweAwaitingDraftWake(tx, deps.drafts, deploy.id);
         await deps.store.markMainAdvanced(tx, deploy.gitSha);
         await advanceMain(repoPath, deploy.gitSha, { kind: "fast_forward" });
       },

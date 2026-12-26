@@ -4734,14 +4734,19 @@ async def run(inputs, ctx):
         { state: { status: "registering", taskId: TASK } },
       );
     }
-    const pushTides = (manifest = TIDES) =>
+    const pushTides = (manifest: string) =>
       pushFeatureBranch({ work: repo.work, branch: "draft/t", manifest, body: ECHO_BODY });
-    const registerDraft = (runner: SkillRunnerImpl, sha: string, draft: SkillDraftRow) =>
+    const registerDraft = (
+      runner: SkillRunnerImpl,
+      sha: string,
+      draft: SkillDraftRow,
+      manifest = approved,
+    ) =>
       runner.registerDraft({
         sha,
-        draft,
+        draft: { ...draft, status: "registering" },
         taskId: TASK,
-        approved,
+        approved: manifest,
         signal: new AbortController().signal,
       });
     const draftNow = async (id: string) =>
@@ -4752,7 +4757,7 @@ async def run(inputs, ctx):
       const runner = await makeRunner();
       const draft = await registering();
       const main = await getMainSha(repo.bare);
-      const sha = await pushTides();
+      const sha = await pushTides(TIDES);
 
       const result = await registerDraft(runner, sha, draft);
 
@@ -4772,14 +4777,63 @@ async def run(inputs, ctx):
       });
       expect(await getMainSha(repo.bare)).toBe(main);
       expect(await registerDraft(runner, sha, draft)).toEqual({ kind: "stale" });
+      expect(await db.select().from(skillDeploys)).toHaveLength(1);
+    });
+
+    it("keeps the classifier's reasons, and names the missing review panel once", async () => {
+      const runner = await makeRunner();
+      const draft = await registering();
+      const sha = await pushTides(
+        TIDES.replace("tier: wasm", "tier: wasm\neffects: [sends_message]"),
+      );
+
+      const result = await registerDraft(runner, sha, draft, {
+        ...approved,
+        effects: ["sends_message"],
+      });
+
+      assertKind(result, "filed");
+      const deploy = await tx((trx) => store.getDeployById(trx, result.deployId));
+      expect(deploy?.riskTier).toBe("approve");
+      const reasons = deploy?.classifierLog.reasons ?? [];
+      expect(reasons.length).toBeGreaterThan(1);
+      expect(reasons.filter((reason) => reason === "no_review_panel")).toHaveLength(1);
+    });
+
+    it("files nothing for a draft that ended, and leaves it ended", async () => {
+      const runner = await makeRunner();
+      const ended = await seedDraft(tx, await seedUser(db), { state: { status: "abandoned" } });
+
+      expect(await registerDraft(runner, await pushTides(TIDES), ended)).toEqual({ kind: "stale" });
+
+      expect((await draftNow(ended.id)).status).toBe("abandoned");
+      expect(await db.select().from(skillDeploys)).toEqual([]);
+    });
+
+    it("files nothing while a check can't run, and says why within bounds", async () => {
+      const cpythonChecks = mock<CpythonChecks>();
+      cpythonChecks.check.mockResolvedValue(
+        err({ kind: "unavailable", detail: `daemon unreachable ${"x".repeat(100_000)}` }),
+      );
+      const runner = await makeRunner({ cpythonChecks });
+      const draft = await registering();
+
+      const result = await registerDraft(runner, await pushTides(TIDES), draft);
+
+      assertKind(result, "unavailable");
+      expect(result.detail).toContain("daemon unreachable");
+      expect(result.detail.length).toBeLessThan(5_000);
+      expect((await draftNow(draft.id)).status).toBe("registering");
+      expect(await db.select().from(skillDeploys)).toEqual([]);
     });
 
     it.each(["approve", "deny"] as const)("owes the draft's wake with its %s", async (verdict) => {
       const runner = await makeRunner();
       const draft = await registering();
-      const filed = await registerDraft(runner, await pushTides(), draft);
+      const filed = await registerDraft(runner, await pushTides(TIDES), draft);
       assertKind(filed, "filed");
-      const pendingId = filed.deployId;
+      // As a CLI argument may spell it; the wake goes by the row's own id.
+      const pendingId = filed.deployId.toUpperCase();
 
       if (verdict === "approve") {
         assertStatus(await runner.approveDeploy({ pendingId, origin: OWNER }), "live");
@@ -4787,7 +4841,7 @@ async def run(inputs, ctx):
         expectOk(await runner.denyDeploy({ pendingId }));
       }
 
-      expect(await wakeIds()).toEqual([`skill-draft-wake-${draft.id}-deploy-${pendingId}`]);
+      expect(await wakeIds()).toEqual([`skill-draft-wake-${draft.id}-deploy-${filed.deployId}`]);
     });
 
     it("refuses a commit whose manifest is not the approved one, and files nothing", async () => {
@@ -4814,7 +4868,7 @@ async def run(inputs, ctx):
       const draft = await registering();
       await seedDeploy(db, approved.name, status);
 
-      expect((await registerDraft(runner, await pushTides(), draft)).kind).toBe(kind);
+      expect((await registerDraft(runner, await pushTides(TIDES), draft)).kind).toBe(kind);
 
       expect((await draftNow(draft.id)).status).toBe("registering");
       expect(await db.select().from(skillDeploys)).toHaveLength(1);
@@ -4823,7 +4877,7 @@ async def run(inputs, ctx):
     it("says that main moved off the commit's base", async () => {
       const runner = await makeRunner();
       const draft = await registering();
-      const sha = await pushTides();
+      const sha = await pushTides(TIDES);
       await resetToMain(repo);
       await pushFeatureBranch({
         work: repo.work,
@@ -4839,7 +4893,7 @@ async def run(inputs, ctx):
     it("refuses any other register of the name while the draft is open", async () => {
       const runner = await makeRunner();
       await registering();
-      await pushTides();
+      await pushTides(TIDES);
 
       const result = await runner.register({ branch: "draft/t", origin: OWNER });
 

@@ -12,8 +12,8 @@ export interface RegisterDraftCommitOpts {
   /** The commit the draft's task published. */
   sha: string;
   taskId: string;
-  /** The draft at `registering`, as its caller read it. */
-  draft: SkillDraftAt;
+  /** The draft as its caller read it; only one at `registering` takes a deploy. */
+  draft: SkillDraftAt & { status: "registering" };
   /** The manifest its owner approved. */
   approved: SkillManifest;
   signal: AbortSignal;
@@ -22,7 +22,7 @@ export interface RegisterDraftCommitOpts {
 export type RegisterDraftCommitResult =
   /** The deploy waits for the owner, and the draft on it. */
   | { kind: "filed"; deployId: string }
-  /** The draft moved meanwhile; nothing was written. */
+  /** The draft moved meanwhile; no deploy was filed. */
   | { kind: "stale" }
   /** The commit is refused, with register's findings, bounded. */
   | { kind: "refused"; findings: readonly string[] }
@@ -66,16 +66,18 @@ export async function registerDraftCommit(
 
   const filed = await runDeployTx(deps.runInTx, async (tx): Promise<RegisterDraftCommitResult> => {
     const { store } = deps.drafts;
-    // First, so a draft that moved writes nothing.
+    // First, so a draft that moved files no deploy.
     if (!(await store.lockDraft(tx, draft))) return { kind: "stale" };
-    const holder = await store.findNameHolder(tx, approved.name);
-    if (holder === "went_live") return { kind: "skill_exists" };
-    if (holder === "pending") {
-      return {
+    const held = match(await store.findNameHolder(tx, approved.name))
+      .returnType<RegisterDraftCommitResult | undefined>()
+      .with("went_live", () => ({ kind: "skill_exists" }))
+      .with("pending", () => ({
         kind: "unavailable",
         detail: "another deploy of this skill waits for approval; approve or deny it first",
-      };
-    }
+      }))
+      .with(undefined, () => undefined)
+      .exhaustive();
+    if (held !== undefined) return held;
     const result = await deps.store.executeRegister(tx, {
       ...registerParams(deps, sha, prepared),
       // Written only where a deploy goes live, which this one doesn't.
