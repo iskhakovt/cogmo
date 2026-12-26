@@ -30,7 +30,6 @@ beforeEach(() => {
 describe("boundSecretValues", () => {
   it("answers with the secrets asked for that the skill binds", async () => {
     expect(await values(["a", "unset", "raw"])).toEqual(new Map([["a", "v-a"]]));
-    expect(getSecret.mock.calls.map(([, name]) => name)).toEqual(["a", "unset"]);
   });
 
   it("never answers with Cogmo's own", async () => {
@@ -38,10 +37,12 @@ describe("boundSecretValues", () => {
     expect(getSecret).not.toHaveBeenCalled();
   });
 
-  it("answers nothing for a run no longer admitted", async () => {
-    admit.mockResolvedValue({ kind: "revoked", subject });
+  it("answers nothing for a run that ended while they were read", async () => {
+    getSecret.mockImplementation(async () => {
+      admit.mockResolvedValue({ kind: "revoked", subject });
+      return "v";
+    });
 
     expect(await values(["a"])).toBeNull();
-    expect(getSecret).not.toHaveBeenCalled();
   });
 });

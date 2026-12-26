@@ -24,21 +24,22 @@ export async function boundSecretValues(
   subject: EgressSubject,
   names: ReadonlyArray<string>,
 ): Promise<ReadonlyMap<string, string> | null> {
-  const admission = await deps.admit(subject);
-  if (admission.kind !== "admitted") return null;
   // Cogmo's own key is never one to send, whatever the manifest declares.
-  const wanted = admission.bound
-    .map(({ name }) => name)
-    .filter((name) => names.includes(name) && !isEgressCaSecret(name));
+  const readable = names.filter((name) => !isEgressCaSecret(name));
   const values = new Map<string, string>();
   await deps.runInTx(async (tx) => {
     // Filled again from the start when the transaction is retried.
     values.clear();
-    for (const name of wanted) {
+    for (const name of readable) {
       const value = await deps.secretsStore.getSecret(tx, name);
       if (value !== undefined) values.set(name, value);
     }
   });
+  // Admitted after the read, so that a run that ended meanwhile gets none.
+  const admission = await deps.admit(subject);
+  if (admission.kind !== "admitted") return null;
+  const bound = new Set(admission.bound.map(({ name }) => name));
+  for (const name of names) if (!bound.has(name)) values.delete(name);
   const missing = names.filter((name) => !values.has(name));
   if (missing.length > 0) log.warn({ missing }, "a skill's bound secret has no value to send");
   return values;

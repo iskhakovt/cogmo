@@ -30,6 +30,12 @@ const LITERAL = "[A-Za-z0-9._~!$&'()+,;=:@%-]*";
 const SEGMENT = `/(?:\\*|${LITERAL})`;
 const LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
 
+/** A URL parser resolves these away, so no request's path holds one. */
+function hasDotSegment(path: string): boolean {
+  return path.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment));
+}
+const NO_DOT_SEGMENT = "must have no '.' or '..' segment";
+
 const DestinationSchema = z
   .string()
   // An approval message lists each one.
@@ -39,6 +45,7 @@ const DestinationSchema = z
     "must be https://host, optionally with :port and a path whose segments are literal or '*'",
   )
   .refine((destination) => URL.canParse(destination), "must be a URL, its port at most 65535")
+  .refine((destination) => !hasDotSegment(destination), NO_DOT_SEGMENT)
   .describe(
     "The only destination the value is sent to: https, one exact host, and optionally a path. " +
       "`*` stands for one path segment, or as the last one for the rest of the path.",
@@ -83,6 +90,7 @@ export const PlacedBindingSchema = z.discriminatedUnion("location", [
         new RegExp(`^(?:${SEGMENT})*/${LITERAL}\\{\\{value\\}\\}${LITERAL}(?:${SEGMENT})*$`),
         "must be a path with {{value}} in one segment, the others literal or '*'",
       )
+      .refine((path) => !hasDotSegment(path), NO_DOT_SEGMENT)
       .describe("The path the skill requests, as in `/bot{{value}}/*`."),
   }),
 ]);

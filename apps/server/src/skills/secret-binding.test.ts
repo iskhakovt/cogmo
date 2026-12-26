@@ -13,6 +13,7 @@ describe("SkillSecretSchema", () => {
     { destination, location: "path", path: "/bot{{value}}/*" },
     { destination, location: "path", path: "/{{value}}" },
     { destination: "https://api.test:65535", location: "query", query: "k" },
+    { destination: `https://api.test/${"a".repeat(183)}`, location: "query", query: "k" },
   ])("takes a binding that names its place: %o", (binding) => {
     expect(accepts(binding)).toBe(true);
   });
@@ -29,6 +30,12 @@ describe("SkillSecretSchema", () => {
     [
       "a path a URL would encode",
       { destination: "https://api.test/é", location: "query", query: "k" },
+    ],
+    ["a dot segment", { destination: "https://api.test/a/%2E/*", location: "query", query: "k" }],
+    ["a dot segment in a template", { destination, location: "path", path: "/../{{value}}" }],
+    [
+      "a destination past 200 characters",
+      { destination: `https://api.test/${"a".repeat(184)}`, location: "query", query: "k" },
     ],
     ["a query", { destination: "https://api.test/a?b", location: "query", query: "k" }],
     ["a header without the slot", { destination, location: "header", header: "X-Key: k" }],
