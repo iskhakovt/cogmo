@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { Database, Transactor } from "../db/index.js";
+import type { SecretMeta, SecretsStore } from "../secrets/store/index.js";
 import type { SkillRunner } from "../skills/runner.js";
 import {
   DrizzleSkillDraftStore,
@@ -12,7 +13,7 @@ import { expectDefined } from "../test/assertions.js";
 import { codingTaskRow } from "../test/coding-fixtures.js";
 import { mockTransportStore } from "../test/factories.js";
 import { createTestDatabase, truncateAll } from "../test/pglite.js";
-import { seedDraft, seedUser } from "../test/skill-drafts.js";
+import { seedDraft, seedUser, skillSpec } from "../test/skill-drafts.js";
 import { deployFactsFixture } from "../test/skills-fixtures.js";
 import type { ChannelActions } from "./channel-actions.js";
 import { postDraftCard } from "./post-draft-card.js";
@@ -31,6 +32,8 @@ const blocked = (
   },
   blockedReason,
 });
+
+const REVISED: SkillDraftTarget = { state: { status: "specifying", cardPostedAt: null } };
 
 let db: Database;
 let tx: Transactor;
@@ -59,6 +62,7 @@ function setup() {
   );
   const codingStore = mock<Pick<CodingStore, "getTask">>();
   const skillRunner = mock<Pick<SkillRunner, "loadDeployOutcome">>();
+  const secretsStore = mock<Pick<SecretsStore, "getSecretMeta">>();
   const getChannelByType = vi.fn().mockResolvedValue({ id: "tg" });
   const deps = {
     runInTx: tx,
@@ -67,9 +71,10 @@ function setup() {
     transportStore: mockTransportStore({ getChannelByType }),
     skillRunner,
     channelActions,
-    bindingsSubstituted: true,
+    proxied: true,
+    secretsStore,
   };
-  return { deps, channelActions, codingStore, skillRunner, getChannelByType };
+  return { deps, channelActions, codingStore, skillRunner, secretsStore, getChannelByType };
 }
 
 const seed = async (...path: SkillDraftTarget[]) => seedDraft(tx, await seedUser(db), ...path);
@@ -93,7 +98,7 @@ describe("postDraftCard", () => {
       card: {
         kind: "spec",
         spec: draft.spec,
-        permissions: ["Runs in: the wasm tier", "Effects: none", "Hosts: none, no network"],
+        permissions: ["Runs in: the wasm tier", "Effects: none", "Hosts: none"],
       },
     });
     expect((await read(draft)).state).toEqual({
@@ -184,14 +189,41 @@ describe("postDraftCard", () => {
     expect(h.channelActions.perform).not.toHaveBeenCalled();
   });
 
-  it("leaves the next park's card owed when the draft moved during the send", async () => {
+  it("leaves a revised spec's card owed when the revision lands during the send", async () => {
     const h = setup();
     const draft = await seed();
     h.channelActions.perform.mockImplementation(async () => {
-      await tx((trx) => draftStore.transitionDraft(trx, draft, blocked("denied")));
+      await tx((trx) => draftStore.transitionDraft(trx, draft, REVISED));
       return { kind: "performed", action: "post_skill_draft_card", outcome: "posted" };
     });
     expect(await postDraftCard(h.deps, draft.id)).toBe("moved");
-    expect((await read(draft)).state).toMatchObject({ status: "blocked", cardPostedAt: null });
+    expect(await read(draft)).toMatchObject({
+      status: "specifying",
+      parkSeq: 1,
+      state: { cardPostedAt: null },
+    });
+  });
+
+  it("says which of the spec's secrets Cogmo doesn't store", async () => {
+    const h = setup();
+    h.secretsStore.getSecretMeta.mockImplementation(async (_tx, name) =>
+      name === "stored" ? mock<SecretMeta>() : undefined,
+    );
+    const draft = await seed();
+    const spec = skillSpec({ secrets: ["stored", "missing"] });
+    await tx((trx) =>
+      draftStore.transitionDraft(trx, draft, REVISED, { spec, idempotencyKey: "k2" }),
+    );
+    await postDraftCard(h.deps, draft.id);
+    expect(h.channelActions.perform).toHaveBeenCalledWith(
+      "tg",
+      expect.objectContaining({
+        card: expect.objectContaining({
+          permissions: expect.arrayContaining([
+            "Secrets: stored (raw), missing (raw), not stored yet",
+          ]),
+        }),
+      }),
+    );
   });
 });

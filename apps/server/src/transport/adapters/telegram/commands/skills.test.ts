@@ -4,14 +4,36 @@ import { mkCtx, transportWith } from "../../../../test/telegram/command-fixtures
 import { handleDisable, handleEnable, handleSkills } from "./skills.js";
 
 describe("handleSkills: drafts", () => {
+  it("still lists the skills when the drafts don't read", async () => {
+    const alpha = {
+      name: "alpha",
+      tier: "wasm",
+      riskTier: "auto",
+      disabled: false,
+      gitSha: "1234567abcdef",
+      pendingDeploy: null,
+    };
+    const transport = transportWith({
+      skills: { list: vi.fn().mockResolvedValue(ok([alpha])) },
+      skillDrafts: { list: vi.fn().mockResolvedValue(err({ code: "identity_rejected" })) },
+    });
+    const ctx = mkCtx();
+    await handleSkills(transport, ctx);
+    expect(ctx.reply.mock.calls[0]?.[0]).toBe(
+      "Skills:\nalpha [wasm/auto] @ 1234567\nYou're not authorized on this bot.",
+    );
+  });
+
   it("lists the caller's open drafts, also with no skill yet", async () => {
+    const since = new Date("2026-05-01T08:30:10Z");
     const transport = transportWith({
       skills: { list: vi.fn().mockResolvedValue(ok([])) },
       skillDrafts: {
         list: vi.fn().mockResolvedValue(
           ok([
-            { name: "echo", status: "authoring", blockedReason: null },
-            { name: "tides", status: "blocked", blockedReason: "main_moved" },
+            { name: "echo", status: "authoring", blockedReason: null, queued: false, since },
+            { name: "news", status: "authoring", blockedReason: null, queued: true, since },
+            { name: "tides", status: "blocked", blockedReason: "main_moved", queued: false, since },
           ]),
         ),
       },
@@ -19,7 +41,7 @@ describe("handleSkills: drafts", () => {
     const ctx = mkCtx();
     await handleSkills(transport, ctx);
     expect(ctx.reply.mock.calls[0]?.[0]).toBe(
-      "Drafts (/skills abandon <name> ends one):\necho — being written\ntides — stopped (main moved)",
+      "Drafts (/skills abandon <name> ends one):\necho — being written, since 2026-05-01 08:30 UTC\nnews — waiting for another coding task to end, since 2026-05-01 08:30 UTC\ntides — stopped (main moved), since 2026-05-01 08:30 UTC",
     );
   });
 

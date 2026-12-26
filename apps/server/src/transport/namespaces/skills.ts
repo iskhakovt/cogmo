@@ -181,7 +181,7 @@ export function createSkills(
       // Nothing to rebase by hand: the draft's next task starts from the new main.
       const advice =
         draftName !== null && reason === NON_FAST_FORWARD_AT_APPROVE
-          ? "another skill went live since. Tap Deny, then Retry on the draft's card"
+          ? "the skill library has changed since. Tap Deny, then Retry on the draft's card"
           : reason;
       return err({ code: "skill_deploy_register_failed" as const, pendingId, reason: advice });
     },

@@ -21,6 +21,10 @@ export interface SkillDraftListEntry {
   status: SkillDraftStatus;
   /** Why it stopped; null unless it is `blocked`. */
   blockedReason: SkillDraftBlockedReason | null;
+  /** Approved, and no coding task yet: another one holds the skills repo's slot. */
+  queued: boolean;
+  /** When it came to this status, or got its task. */
+  since: Date;
 }
 
 /** What its owner does with a skill draft: the cards' buttons and `/skills` (design/skill-drafts.md). */
@@ -88,10 +92,12 @@ export function createSkillDrafts(
       const { deps, userId } = begun.value;
       const drafts = await runInTx((tx) => deps.draftStore.listOpenDrafts(tx, userId));
       return ok(
-        drafts.map(({ skillName, status, blockedReason }) => ({
+        drafts.map(({ skillName, status, state, blockedReason, transitionedAt }) => ({
           name: skillName,
           status,
           blockedReason,
+          queued: state.status === "authoring" && state.taskId === null,
+          since: transitionedAt,
         })),
       );
     },

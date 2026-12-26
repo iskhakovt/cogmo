@@ -2,9 +2,12 @@ import { match } from "ts-pattern";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { Transactor } from "../db/index.js";
 import { logger } from "../logger.js";
+import type { SecretsStore } from "../secrets/store/index.js";
 import { specPermissions } from "../skills/draft/spec-permissions.js";
 import type { SkillRunner } from "../skills/runner.js";
+import { secretName } from "../skills/secret-binding.js";
 import type { SkillDraftRow, SkillDraftStore } from "../skills/store/drafts.js";
+import type { SkillManifest } from "../skills/types.js";
 import type { ChannelActions } from "./channel-actions.js";
 import type { TransportStore } from "./store/index.js";
 import type { ChannelAction } from "./types.js";
@@ -16,8 +19,10 @@ export interface PostDraftCardDeps {
   transportStore: Pick<TransportStore, "getChannelByType">;
   skillRunner: Pick<SkillRunner, "loadDeployOutcome">;
   channelActions: ChannelActions;
-  /** Whether the egress proxy fills bound secrets in. */
-  bindingsSubstituted: boolean;
+  /** Tells the spec's card which of its secrets are missing. */
+  secretsStore: Pick<SecretsStore, "getSecretMeta">;
+  /** Whether skills run behind the egress proxy. */
+  proxied: boolean;
 }
 
 type PostDraftCard = Extract<ChannelAction, { kind: "post_skill_draft_card" }>;
@@ -76,6 +81,20 @@ export async function postDraftCard(
   );
 }
 
+/** The secrets of `manifest` that Cogmo stores a value for. */
+function storedSecrets(
+  { runInTx, secretsStore }: PostDraftCardDeps,
+  manifest: SkillManifest,
+): Promise<ReadonlySet<string>> {
+  return runInTx(async (tx) => {
+    const stored = new Set<string>();
+    for (const name of manifest.secrets.map(secretName)) {
+      if ((await secretsStore.getSecretMeta(tx, name)) !== undefined) stored.add(name);
+    }
+    return stored;
+  });
+}
+
 type ParkedDraft = Omit<SkillDraftRow, "state"> & {
   state: Extract<SkillDraftRow["state"], { cardPostedAt: string | null }>;
 };
@@ -100,7 +119,10 @@ async function cardOf(
       card({
         kind: "spec",
         spec,
-        permissions: specPermissions(spec.manifest, deps.bindingsSubstituted),
+        permissions: specPermissions(spec.manifest, {
+          proxied: deps.proxied,
+          stored: await storedSecrets(deps, spec.manifest),
+        }),
       }),
     )
     .with({ status: "blocked" }, async ({ taskId, retry }) => {

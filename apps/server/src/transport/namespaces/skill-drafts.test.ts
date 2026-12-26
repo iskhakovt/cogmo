@@ -153,7 +153,13 @@ describe("transport.skillDrafts.list", () => {
   it("lists the caller's open drafts and nobody else's", async () => {
     const draft = await seed(EXISTS);
     expect(expectOk(await wired().list("owner"))).toEqual([
-      { name: "tide-times", status: "blocked", blockedReason: "skill_exists" },
+      {
+        name: "tide-times",
+        status: "blocked",
+        blockedReason: "skill_exists",
+        queued: false,
+        since: draft.transitionedAt,
+      },
     ]);
     expect(expectOk(await wired().list("other"))).toEqual([]);
     await tx((trx) => draftStore.transitionDraft(trx, draft, { state: { status: "abandoned" } }));

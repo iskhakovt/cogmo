@@ -48,7 +48,6 @@ function deps(over: Partial<RequestDraftDeps> = {}): RequestDraftDeps {
     reservedNames: new Set(["web_search"]),
     sandboxConfigured: true,
     userTimezone: "Europe/London",
-    bindingsSubstituted: false,
     ...over,
   };
 }

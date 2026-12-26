@@ -38,7 +38,7 @@ export async function handleSkills(
   const mirror = await transport.skills.mirrorStatus(handle);
   const remote = mirror.isOk() && mirror.value !== null ? mirrorLine(mirror.value) : null;
   const drafts = await transport.skillDrafts.list(handle);
-  const draftLines = drafts.isOk() ? drafts.value.map(draftLine) : [errorMessage(drafts.error)];
+  const draftLines = drafts.match(draftSection, (error) => [errorMessage(error)]);
   if (res.value.length === 0 && draftLines.length === 0) {
     const none =
       "No skills registered. Use `cogmo skills register <branch>` from the CLI or the agent's `register_skill` tool.";
@@ -62,9 +62,7 @@ export async function handleSkills(
   // deploy id is never cut.
   for (const part of packTelegramMessages([
     ...(lines.length === 0 ? [] : ["Skills:", ...lines]),
-    ...(draftLines.length === 0
-      ? []
-      : ["Drafts (/skills abandon <name> ends one):", ...draftLines]),
+    ...draftLines,
     ...(remote === null ? [] : [remote]),
   ])) {
     await ctx.reply(part);
@@ -82,9 +80,16 @@ async function abandonDraftByName(
   return res.isErr() ? errorMessage(res.error) : `Draft of ${res.value.skillName} abandoned.`;
 }
 
-function draftLine({ name, status, blockedReason }: SkillDraftListEntry): string {
+function draftSection(drafts: readonly SkillDraftListEntry[]): string[] {
+  return drafts.length === 0
+    ? []
+    : ["Drafts (/skills abandon <name> ends one):", ...drafts.map(draftLine)];
+}
+
+function draftLine({ name, status, blockedReason, queued, since }: SkillDraftListEntry): string {
+  const where = queued ? "waiting for another coding task to end" : describeDraftStatus(status);
   const why = blockedReason === null ? "" : ` (${blockedReason.replaceAll("_", " ")})`;
-  return `${name} — ${describeDraftStatus(status)}${why}`;
+  return `${name} — ${where}${why}, since ${since.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 /**
