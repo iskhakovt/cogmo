@@ -193,6 +193,13 @@ describe("requestDraft", () => {
     expect((await ask("k1", spec))._unsafeUnwrapErr().kind).toBe(kind);
   });
 
+  it("refuses a spec whose permissions no card could show whole", async () => {
+    const allow = Array.from({ length: 40 }, (_, i) => `${"h".repeat(60)}${i}.example.com`);
+    const refusal = (await ask("k1", skillSpec({ network: { allow } })))._unsafeUnwrapErr();
+    expect(refusal).toMatchObject({ kind: "permissions_too_long", max: 2_500 });
+    expect(await wakeIds()).toEqual([]);
+  });
+
   it("refuses where no task could run", async () => {
     expect((await ask("k1", skillSpec(), { sandboxConfigured: false }))._unsafeUnwrapErr()).toEqual(
       {

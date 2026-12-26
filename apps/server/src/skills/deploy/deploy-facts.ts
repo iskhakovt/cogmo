@@ -3,6 +3,31 @@ import { boundSecrets, secretName } from "../secret-binding.js";
 import type { SkillDeployRow } from "../store/index.js";
 import type { SkillEffect, SkillManifest } from "../types.js";
 
+/** A declared secret as a message lists it. */
+export interface SecretFact {
+  name: string;
+  /** The one destination the egress proxy sends its value to; null where the skill gets the value. */
+  boundTo: string | null;
+}
+
+/** What the skill receives of each secret `manifest` declares; `substituted` while the proxy fills bound ones in. */
+export function secretFacts(manifest: SkillManifest, substituted: boolean): SecretFact[] {
+  const destinations = new Map(
+    substituted
+      ? boundSecrets(manifest.secrets).map(({ name, binding }) => [name, binding.destination])
+      : [],
+  );
+  return manifest.secrets.map((secret) => ({
+    name: secretName(secret),
+    boundTo: destinations.get(secretName(secret)) ?? null,
+  }));
+}
+
+/** `secret` in a message's words. */
+export function describeSecret({ name, boundTo }: SecretFact): string {
+  return `${name} (${boundTo === null ? "raw" : `only to ${boundTo} while the egress proxy is on`})`;
+}
+
 /**
  * What a deploy outcome tells the user about the version it concerns
  * (design/skills.md → Notifications and undo): what the manifest declares,
@@ -18,7 +43,7 @@ export interface DeployFacts {
    * to; null for a raw one, whose value the skill gets. As the proxy was at
    * register: a run while it is off gets every value raw.
    */
-  secrets: readonly { name: string; boundTo: string | null }[];
+  secrets: readonly SecretFact[];
   dependencies: readonly string[];
   schedule: string | null;
   reasons: readonly SkillRiskReason[];
@@ -41,19 +66,11 @@ export function replacedGitSha(deploy: {
 /** The facts of `deploy`, whose version `manifest` is the manifest of. */
 export function deployFacts(manifest: SkillManifest, deploy: SkillDeployRow): DeployFacts {
   const log = deploy.classifierLog;
-  const destinations = new Map(
-    log.capabilities?.bindingsSubstituted === true
-      ? boundSecrets(manifest.secrets).map(({ name, binding }) => [name, binding.destination])
-      : [],
-  );
   return {
     description: manifest.description,
     effects: { declared: [...log.declared_effects], detected: [...log.detected_effects] },
     hosts: [...(manifest.network?.allow ?? [])],
-    secrets: manifest.secrets.map((secret) => ({
-      name: secretName(secret),
-      boundTo: destinations.get(secretName(secret)) ?? null,
-    })),
+    secrets: secretFacts(manifest, log.capabilities?.bindingsSubstituted === true),
     dependencies: [...manifest.dependencies],
     schedule: manifest.schedule ?? null,
     reasons: [...log.reasons],

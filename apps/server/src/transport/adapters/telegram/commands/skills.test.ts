@@ -3,6 +3,79 @@ import { describe, expect, it, vi } from "vitest";
 import { mkCtx, transportWith } from "../../../../test/telegram/command-fixtures.js";
 import { handleDisable, handleEnable, handleSkills } from "./skills.js";
 
+describe("handleSkills: drafts", () => {
+  it("still lists the skills when the drafts don't read", async () => {
+    const alpha = {
+      name: "alpha",
+      tier: "wasm",
+      riskTier: "auto",
+      disabled: false,
+      gitSha: "1234567abcdef",
+      pendingDeploy: null,
+    };
+    const transport = transportWith({
+      skills: { list: vi.fn().mockResolvedValue(ok([alpha])) },
+      skillDrafts: { list: vi.fn().mockResolvedValue(err({ code: "identity_rejected" })) },
+    });
+    const ctx = mkCtx();
+    await handleSkills(transport, ctx);
+    expect(ctx.reply.mock.calls[0]?.[0]).toBe(
+      "Skills:\nalpha [wasm/auto] @ 1234567\nYou're not authorized on this bot.",
+    );
+  });
+
+  it("lists the caller's open drafts, also with no skill yet", async () => {
+    const since = new Date("2026-05-01T08:30:10Z");
+    const transport = transportWith({
+      skills: { list: vi.fn().mockResolvedValue(ok([])) },
+      skillDrafts: {
+        list: vi.fn().mockResolvedValue(
+          ok([
+            { name: "echo", status: "authoring", blockedReason: null, queued: false, since },
+            { name: "news", status: "authoring", blockedReason: null, queued: true, since },
+            { name: "tides", status: "blocked", blockedReason: "main_moved", queued: false, since },
+          ]),
+        ),
+      },
+    });
+    const ctx = mkCtx();
+    await handleSkills(transport, ctx);
+    expect(ctx.reply.mock.calls[0]?.[0]).toBe(
+      "Drafts (/skills abandon <name> ends one):\necho — being written, since 2026-05-01 08:30 UTC\nnews — waiting for a coding task to start, since 2026-05-01 08:30 UTC\ntides — stopped (main moved), since 2026-05-01 08:30 UTC",
+    );
+  });
+
+  it("abandons one by name", async () => {
+    const transport = transportWith({});
+    const ctx = mkCtx("abandon echo");
+    await handleSkills(transport, ctx);
+    expect(transport.skillDrafts.abandon).toHaveBeenCalledWith(expect.any(String), "echo");
+    expect(ctx.reply).toHaveBeenCalledWith("Draft of echo abandoned.");
+  });
+
+  it.each(["abandon", "abandon two names", "drop echo"])(
+    "answers `/skills %s` with its usage",
+    async (match) => {
+      const transport = transportWith({});
+      const ctx = mkCtx(match);
+      await handleSkills(transport, ctx);
+      expect(transport.skillDrafts.abandon).not.toHaveBeenCalled();
+      expect(ctx.reply).toHaveBeenCalledWith("Usage: /skills, or /skills abandon <name>");
+    },
+  );
+
+  it("says why it could not abandon one", async () => {
+    const transport = transportWith({
+      skillDrafts: {
+        abandon: vi.fn().mockResolvedValue(err({ code: "skill_draft_none_open", name: "echo" })),
+      },
+    });
+    const ctx = mkCtx("abandon echo");
+    await handleSkills(transport, ctx);
+    expect(ctx.reply).toHaveBeenCalledWith('No open draft named "echo". Use /skills to list.');
+  });
+});
+
 describe("handleSkills", () => {
   it("renders one line per skill, with disabled marker", async () => {
     const transport = transportWith({

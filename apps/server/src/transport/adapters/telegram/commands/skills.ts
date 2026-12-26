@@ -1,11 +1,14 @@
 /** `/skills`, `/disable`, `/enable`: the skill library. */
 
 import { match } from "ts-pattern";
+import { describeDraftStatus } from "../../../../skills/draft/describe-status.js";
 import type { SkillsMirrorView } from "../../../../skills/runner.js";
+import type { SkillDraftListEntry } from "../../../namespaces/skill-drafts.js";
 import type { Transport } from "../../../transport.js";
 import { packTelegramMessages } from "../message-limit.js";
 import { errorMessage, type TelegramCommandContext } from "./reply.js";
 
+const SKILLS_USAGE = "Usage: /skills, or /skills abandon <name>";
 const DISABLE_USAGE = "Usage: /disable <name>";
 const ENABLE_USAGE = "Usage: /enable <name>";
 
@@ -14,13 +17,19 @@ const ENABLE_USAGE = "Usage: /enable <name>";
  * disabled marker is the whole point: an operator who deregistered a
  * skill needs to see it here to remember the name before `/enable`. A
  * deploy awaiting approval shows on its skill's line with its full id,
- * which the owner pastes into `cogmo skills approve <id>`.
+ * which the owner pastes into `cogmo skills approve <id>`. The caller's open
+ * drafts follow, and `/skills abandon <name>` ends one.
  */
 export async function handleSkills(
   transport: Transport,
   ctx: TelegramCommandContext,
 ): Promise<void> {
   const handle = String(ctx.from.id);
+  const args = ctx.match?.trim() ?? "";
+  if (args !== "") {
+    await ctx.reply(await abandonDraftByName(transport, handle, args));
+    return;
+  }
   const res = await transport.skills.list(handle);
   if (res.isErr()) {
     await ctx.reply(errorMessage(res.error));
@@ -28,7 +37,9 @@ export async function handleSkills(
   }
   const mirror = await transport.skills.mirrorStatus(handle);
   const remote = mirror.isOk() && mirror.value !== null ? mirrorLine(mirror.value) : null;
-  if (res.value.length === 0) {
+  const drafts = await transport.skillDrafts.list(handle);
+  const draftLines = drafts.match(draftSection, (error) => [errorMessage(error)]);
+  if (res.value.length === 0 && draftLines.length === 0) {
     const none =
       "No skills registered. Use `cogmo skills register <branch>` from the CLI or the agent's `register_skill` tool.";
     await ctx.reply(remote === null ? none : `${none}\n${remote}`);
@@ -50,12 +61,35 @@ export async function handleSkills(
   // One message when it fits; otherwise split between skills, so a pending
   // deploy id is never cut.
   for (const part of packTelegramMessages([
-    "Skills:",
-    ...lines,
+    ...(lines.length === 0 ? [] : ["Skills:", ...lines]),
+    ...draftLines,
     ...(remote === null ? [] : [remote]),
   ])) {
     await ctx.reply(part);
   }
+}
+
+async function abandonDraftByName(
+  transport: Transport,
+  handle: string,
+  args: string,
+): Promise<string> {
+  const name = /^abandon\s+(\S+)$/.exec(args)?.[1];
+  if (name === undefined) return SKILLS_USAGE;
+  const res = await transport.skillDrafts.abandon(handle, name);
+  return res.isErr() ? errorMessage(res.error) : `Draft of ${res.value.skillName} abandoned.`;
+}
+
+function draftSection(drafts: readonly SkillDraftListEntry[]): string[] {
+  return drafts.length === 0
+    ? []
+    : ["Drafts (/skills abandon <name> ends one):", ...drafts.map(draftLine)];
+}
+
+function draftLine({ name, status, blockedReason, queued, since }: SkillDraftListEntry): string {
+  const where = queued ? "waiting for a coding task to start" : describeDraftStatus(status);
+  const why = blockedReason === null ? "" : ` (${blockedReason.replaceAll("_", " ")})`;
+  return `${name} — ${where}${why}, since ${since.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 /**

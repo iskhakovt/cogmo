@@ -17,6 +17,7 @@ import type {
   SkillRunner,
   SkillSummary,
 } from "../../skills/runner.js";
+import type { SkillDraftRow, SkillDraftStore } from "../../skills/store/drafts.js";
 import type { SkillDeployRow, SkillRow, SkillStore } from "../../skills/store/index.js";
 import { mockAgentStore, mockTransportStore } from "../../test/factories.js";
 import { liveRegisterResult } from "../../test/skills-fixtures.js";
@@ -74,8 +75,17 @@ function makeSkills(opts: {
   store?: SkillStore;
   agentStore?: AgentStore;
   transportStore?: TransportStore;
+  /** The skill whose draft waits on every deploy. */
+  draftOf?: string;
+  wake?: () => Promise<void>;
 }) {
+  const draftStore = mock<Pick<SkillDraftStore, "getDraftAwaiting">>();
+  draftStore.getDraftAwaiting.mockResolvedValue(
+    opts.draftOf === undefined ? undefined : mock<SkillDraftRow>({ skillName: opts.draftOf }),
+  );
   return createSkills({
+    draftStore,
+    relay: { wake: opts.wake ?? (async () => {}) },
     channelId: "ch-1",
     runInTx: fakeRunInTx,
     transportStore: opts.transportStore ?? makeTransportStore(),
@@ -614,6 +624,51 @@ describe("Transport.skills.approveDeploy", () => {
   });
 });
 
+describe("a deploy a skill draft waits on", () => {
+  it("is approved or denied with the draft's wake hurried, and Deny names the draft", async () => {
+    const runner = mock<SkillRunner>();
+    runner.approveDeploy.mockResolvedValue(liveRegisterResult({ name: "echo", gitSha: "abc" }));
+    runner.denyDeploy.mockResolvedValue(ok(undefined));
+    const store = mock<SkillStore>();
+    store.getDeployById.mockResolvedValue(makeDeployRow());
+    const wake = vi.fn(async () => {});
+    const skills = makeSkills({ runner, store, draftOf: "echo", wake });
+
+    expect((await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT)).isOk()).toBe(true);
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect((await skills.denyDeploy(PENDING_ID, KNOWN_HANDLE))._unsafeUnwrap()).toEqual({
+      pendingId: PENDING_ID,
+      draftName: "echo",
+    });
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["echo", /Tap Deny, then Retry on the draft's card/],
+    [undefined, /^non_fast_forward_at_approve_time$/],
+  ])("once main has moved, points the owner of draft %s on", async (draftOf, advice) => {
+    const runner = mock<SkillRunner>();
+    runner.approveDeploy.mockResolvedValue({
+      name: "",
+      riskTier: "approve",
+      status: "rejected",
+      gitSha: "abc",
+      errors: ["non_fast_forward_at_approve_time"],
+    });
+    const store = mock<SkillStore>();
+    store.getDeployById.mockResolvedValue(makeDeployRow());
+    const skills = makeSkills({ runner, store, ...(draftOf !== undefined && { draftOf }) });
+
+    const refused = await skills.approveDeploy(PENDING_ID, KNOWN_HANDLE, CHAT);
+
+    expect(refused._unsafeUnwrapErr()).toEqual({
+      code: "skill_deploy_register_failed",
+      pendingId: PENDING_ID,
+      reason: expect.stringMatching(advice),
+    });
+  });
+});
+
 describe("Transport.skills.denyDeploy", () => {
   it("happy path: runner.denyDeploy transitions → ok({pendingId})", async () => {
     const runner = mock<SkillRunner>();
@@ -623,7 +678,7 @@ describe("Transport.skills.denyDeploy", () => {
 
     const result = await skills.denyDeploy(PENDING_ID, KNOWN_HANDLE);
 
-    expect(result._unsafeUnwrap()).toEqual({ pendingId: PENDING_ID });
+    expect(result._unsafeUnwrap()).toEqual({ pendingId: PENDING_ID, draftName: null });
     expect(runner.denyDeploy).toHaveBeenCalledWith({ pendingId: PENDING_ID });
   });
 

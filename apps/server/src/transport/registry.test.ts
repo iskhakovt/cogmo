@@ -4,6 +4,9 @@ import { mock } from "vitest-mock-extended";
 import type { CodingStore } from "../agent/coding/store/index.js";
 import type { CodingStreamingRegistry } from "../agent/coding/streaming-registry.js";
 import { logger } from "../logger.js";
+import type { SkillRunner } from "../skills/runner.js";
+import type { SkillDraftStore } from "../skills/store/drafts.js";
+import type { SkillStore } from "../skills/store/index.js";
 import type { EventPublisher } from "../temporal/event-publisher.js";
 import type { OwedEventRelay } from "../temporal/owed/relay.js";
 import type { OwedEventStore } from "../temporal/store/index.js";
@@ -243,6 +246,21 @@ describe("startChannels", () => {
     ).rejects.toThrow("bad token");
 
     expect(modules.alpha.setup).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the Transport every store its skills and skill drafts read", async () => {
+    modules.alpha.setup.mockResolvedValue({ adapter: mockAdapter() });
+    const wired = {
+      codingStore: mock<CodingStore>(),
+      skillRunner: mock<SkillRunner>(),
+      skillStore: mock<SkillStore>(),
+      skillDraftStore: mock<SkillDraftStore>(),
+    };
+
+    await startChannels(registryDeps([channel("ch-1", "alpha", {})], wired));
+
+    const [passed] = expectDefined(vi.mocked(createTransport).mock.calls[0], "createTransport");
+    expect(passed).toMatchObject(wired);
   });
 
   it("leaves optional wiring out when its deps are absent", async () => {
