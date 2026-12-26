@@ -228,6 +228,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 | `write_file`, `edit_file`, a skill's `ctx.files.write` | Not offered; `Service` refuses the write. The workspace is one bucket for every profile. Reading stays |
 | Documents, images, uploads and voice replies in the same bucket (`generated/`, `inbound/`, `normalized/`, `direct-voice/`) | `read_file`, `list_files` and `ctx.files` don't see them in any profile, once a private profile exists. The file service hides the prefixes the attachment store declares, and the store takes no other |
 | `define_pipeline`, `register_skill` | Not offered: every profile sees the definitions, and the skills' names and descriptions |
+| `delegate_coding` on the `skills` repo | `Service` refuses it, though the tool set names the tool: a task there registers its skill when its pull request opens, for every profile |
 | `list_tasks`, `remove_task` in another profile | They don't see a private profile's tasks. A fire runs under the profile that scheduled it, so scheduling itself stays |
 | `/profile switch` to any other profile | Refused, since the history would go along, to another private profile with other tools as well. `/new` starts a conversation there |
 | Telegram's link previews, which fetch a URL the moment a reply holds it, query string included | Off for the whole bot, once a private profile exists |
@@ -239,7 +240,7 @@ A tool server can hold private data, a mailbox for instance, and that data can c
 - it is the tool's exact name; or
 - it starts with a literal `mcp__<server>__`, and the tool, one of that server's, matches the whole entry. `mcp__mail__read_*` offers `mcp__mail__read_thread` and not `mcp__mail__send`. A tool the server adds later is still offered only once the user approves it.
 
-So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`) isn't offered there at all, so it can't stand in for the one the operator named.
+So a skill or server added next month is never in the profile unasked. A skill named like an MCP or sub-agent tool (`mcp__…`, `subagent__…`), or like a built-in known to stay inside, isn't offered there at all, so it can't stand in for the one the operator named.
 
 What can then carry text out is a list the operator wrote: `web_search`, `web_answer`, `fetch_url`, `generate_image`, `subagent__<name>`, `delegate_coding`, a skill (to its manifest's hosts where the [egress proxy](skills.md#egress-proxy-proposed) runs; without it a container skill reaches any host), another server, and the private server's own tools: a mailbox that can send is a way out by itself. A run `start_pipeline` starts stays under the profile, and its stages only narrow these tools.
 
@@ -264,7 +265,7 @@ One function decides, `profileToolMatcher({ toolSet, private })`, for the built-
 
 | Case | State | Why safe, or the residual |
 |-|-|-|
-| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline or skill |
+| Marked while a turn runs | Its next tool call rebuilds the handlers from the marked row | A call that read the profile before the mark finishes as a call of the shared profile it was: one search, file, block, pipeline or skill. A coding task delegated before the mark runs on, one on the `skills` repo included |
 | Marked while an Observer fire runs | Discovery finds no turn once the mark commits | Residual: the turns the fire had planned, at most ten a phase and all from before the mark, may still be extracted |
 | `memory_retain` settles as the mark commits | The row is staged | The drain leaves it out. Residual: a row the drain had read when the mark commits is retained, as is one staged before rows recorded their profile |
 | A turn is being prepared under a shared profile, its conversation is switched away, then the profile is marked | The turn runs on, and its result would land in the other profile's conversation | Its tool calls find the conversation under another profile and get no private tool |

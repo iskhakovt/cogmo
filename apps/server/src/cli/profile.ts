@@ -45,7 +45,7 @@ export function profileCli(io: CliIo, loadDeps: LoadDeps<ProfileCliDeps>) {
       tools: command({
         name: "tools",
         description:
-          "Replace a profile's tool set, or show it when no tool is given. Takes effect on the next turn.",
+          "Replace a profile's tool set, or show it when no tool is given. A tool added is offered from the next turn; one removed stops at the next call.",
         args: {
           profile: profileArg,
           none: flag({ long: "none", description: "Leave the profile without tools." }),
@@ -137,7 +137,7 @@ async function setTools(
       const excluding = profile.toolSet.filter((entry) => entry.startsWith("!"));
       if (excluding.length > 0 && profile.toolSet.length > 1) {
         io.err(
-          `warning: a tool is allowed when any one entry matches it, so ${excluding.join(", ")} allows every other tool. Name the tools you want instead.`,
+          `warning: a tool is allowed when any one entry matches it, so ${excluding.join(", ")} takes nothing away from the other entries. Name the tools you want instead.`,
         );
       }
       return 0;

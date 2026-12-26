@@ -28,23 +28,23 @@ async function profile(name: string): Promise<string> {
 }
 const isPrivate = async (id: string) =>
   (await runInTx((tx) => agentStore.getProfile(tx, id)))?.private;
-const mark = (nameOrId: string, apply = true) =>
-  markProfilePrivate({ runInTx, agentStore }, { userId, nameOrId, apply });
+const mark = (nameOrId: string, opts: { apply: boolean }) =>
+  markProfilePrivate({ runInTx, agentStore }, { userId, nameOrId, ...opts });
 
 describe("markProfilePrivate", () => {
   it("marks the profile, and a repeat changes nothing", async () => {
     const id = await profile("mail");
     expect(await isPrivate(id)).toBe(false);
 
-    expect((await mark("mail"))._unsafeUnwrap().marked).toBe(true);
+    expect((await mark("mail", { apply: true }))._unsafeUnwrap().marked).toBe(true);
     expect(await isPrivate(id)).toBe(true);
-    expect((await mark("mail"))._unsafeUnwrap().marked).toBe(false);
+    expect((await mark("mail", { apply: true }))._unsafeUnwrap().marked).toBe(false);
     expect(await isPrivate(id)).toBe(true);
   });
 
   it("writes nothing without apply", async () => {
     const id = await profile("mail");
-    expect((await mark("mail", false))._unsafeUnwrap()).toMatchObject({
+    expect((await mark("mail", { apply: false }))._unsafeUnwrap()).toMatchObject({
       marked: false,
       profile: { id },
     });
@@ -52,7 +52,11 @@ describe("markProfilePrivate", () => {
   });
 
   it("refuses the default profile, and an unknown one", async () => {
-    expect((await mark("default"))._unsafeUnwrapErr()).toEqual({ kind: "default_profile" });
-    expect((await mark("male"))._unsafeUnwrapErr()).toMatchObject({ kind: "unknown_profile" });
+    expect((await mark("default", { apply: true }))._unsafeUnwrapErr()).toEqual({
+      kind: "default_profile",
+    });
+    expect((await mark("male", { apply: true }))._unsafeUnwrapErr()).toMatchObject({
+      kind: "unknown_profile",
+    });
   });
 });

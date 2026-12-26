@@ -3,28 +3,13 @@
  * and after marking it (design/agents.md → Private Profiles).
  */
 
+import * as R from "remeda";
 import { match } from "ts-pattern";
-import { PRIVATE_PROFILE_CLOSED_TOOLS, readPrivateToolEntry } from "../tool-matchers.js";
-
-/**
- * The built-ins known to stay inside: they reach Cogmo's own stores and the
- * chat, and nothing else. Any other named tool is reported.
- */
-export const TOOLS_KNOWN_INSIDE: ReadonlySet<string> = new Set([
-  "get_current_time",
-  "memory_recall",
-  "memory_reflect",
-  "core_memory_read",
-  "read_file",
-  "list_files",
-  "send_document",
-  "schedule_task",
-  "list_tasks",
-  "remove_task",
-  "list_pipelines",
-  "activate_pipeline",
-  "start_pipeline",
-]);
+import {
+  PRIVATE_PROFILE_CLOSED_TOOLS,
+  readPrivateToolEntry,
+  TOOLS_KNOWN_INSIDE,
+} from "../tool-matchers.js";
 
 export interface PrivateToolReach {
   /** Entries offering a tool not known to stay inside. */
@@ -36,19 +21,18 @@ export interface PrivateToolReach {
 }
 
 export function privateToolReach(toolSet: ReadonlyArray<string>): PrivateToolReach {
-  const kindOf = (entry: string) =>
-    match(readPrivateToolEntry(entry))
-      .returnType<keyof PrivateToolReach | "inside">()
-      .with({ kind: "ignored" }, () => "ignored")
-      .with({ kind: "server" }, () => "outside")
-      .with({ kind: "exact" }, ({ name }) => {
-        if (PRIVATE_PROFILE_CLOSED_TOOLS.has(name)) return "closed";
-        return TOOLS_KNOWN_INSIDE.has(name) ? "inside" : "outside";
-      })
-      .exhaustive();
-  return {
-    outside: toolSet.filter((entry) => kindOf(entry) === "outside"),
-    closed: toolSet.filter((entry) => kindOf(entry) === "closed"),
-    ignored: toolSet.filter((entry) => kindOf(entry) === "ignored"),
-  };
+  const reach = R.groupBy(toolSet, reachOf);
+  return { outside: reach.outside ?? [], closed: reach.closed ?? [], ignored: reach.ignored ?? [] };
+}
+
+function reachOf(entry: string): keyof PrivateToolReach | "inside" {
+  return match(readPrivateToolEntry(entry))
+    .returnType<keyof PrivateToolReach | "inside">()
+    .with({ kind: "ignored" }, () => "ignored")
+    .with({ kind: "server" }, () => "outside")
+    .with({ kind: "exact" }, ({ name }) => {
+      if (PRIVATE_PROFILE_CLOSED_TOOLS.has(name)) return "closed";
+      return TOOLS_KNOWN_INSIDE.has(name) ? "inside" : "outside";
+    })
+    .exhaustive();
 }

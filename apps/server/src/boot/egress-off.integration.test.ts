@@ -1,7 +1,7 @@
-import { ok } from "neverthrow";
 /// <reference path="../../test/vitest.d.ts" />
 
 import { eq, sql } from "drizzle-orm";
+import { ok } from "neverthrow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "../db/index.js";
 import { env } from "../env.js";

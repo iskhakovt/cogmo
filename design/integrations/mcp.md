@@ -83,7 +83,7 @@ Two new tables. Designs are intent — refine as Phase A reveals issues.
   //   { transport: "http",  url,    headers: { [k]: McpValueSource } }
   //   { transport: "sse",   url,    headers: { [k]: McpValueSource } }
   enabled: boolean("enabled").notNull(),
-  private: boolean("private").notNull(),     // [proposed] see Private servers
+  private: boolean("private").notNull().default(false), // [proposed] see Private servers; the default lets an older release still add one
   approvalStatus: pgEnum("pending" | "approved" | "needs_reapproval").notNull(),
   lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
   lastError: text("last_error"),
@@ -168,7 +168,7 @@ export interface McpRegistry {
 
   // per conversation turn — returns ToolSpecs to merge with native registry
   resolveTools(params: {
-    toolGlobs: readonly string[];            // from profile.toolSet; empty = no MCP tools. [proposed] profile: { toolSet, private }
+    profile: ProfileToolSet;                 // { toolSet, private }; an empty tool set = no MCP tools
     budget?: number;                         // overrides the registry's cap for this call
   }): Promise<readonly ToolSpec[]>;
 
@@ -194,8 +194,8 @@ Expected failures are values. A database failure in the registry's own reads thr
 The turn's tool list merges them (`src/agent/handle-message/live-tool-catalog.ts`):
 
 ```ts
-const mcpTools = await mcpRegistry.resolveTools({ toolGlobs: toolSetGlobs });
-return composeTurnTools({ builtIns, skillTools, mcpTools, toolSetGlobs });
+const mcpTools = await mcpRegistry.resolveTools({ profile });
+return composeTurnTools({ builtIns, skillTools, mcpTools, profile });
 ```
 
 `ToolRegistry` stays static; MCP merge is per-conversation. Stateless per invocation, per [architecture.md](../architecture.md).

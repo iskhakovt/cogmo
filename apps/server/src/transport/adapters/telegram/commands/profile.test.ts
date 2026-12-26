@@ -181,6 +181,45 @@ describe("handleProfile", () => {
     expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("switched"));
   });
 
+  it("says a private profile's conversation stays with it", async () => {
+    const setProfile = vi.fn().mockResolvedValue(err({ code: "private_profile_conversation" }));
+    const transport = transportWith({
+      profiles: {
+        list: vi.fn().mockResolvedValue(
+          ok([
+            {
+              id: "p1",
+              userId: "u",
+              name: "coder",
+              basePrompt: "",
+              model: "m",
+              summarizationModel: null,
+              extractionModel: null,
+              autoRecall: "heuristic",
+              toolSet: [],
+            },
+          ]),
+        ),
+        create: vi.fn().mockResolvedValue(ok({} as never)),
+        update: vi.fn().mockResolvedValue(ok({} as never)),
+        delete: vi.fn().mockResolvedValue(ok(undefined)),
+      },
+      conversations: {
+        list: vi.fn().mockResolvedValue(ok([])),
+        getCurrent: vi
+          .fn()
+          .mockResolvedValue(
+            ok({ conversationId: "c1", profileId: "p-old", profileName: "x", model: "m" }),
+          ),
+        setAlias: vi.fn().mockResolvedValue(ok(undefined)),
+        setProfile,
+      },
+    });
+    const ctx = mkCtx("switch coder");
+    await handleProfile(transport, ctx, mkDialogs());
+    expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("Use /new to start one"));
+  });
+
   it("complains when switching to unknown profile", async () => {
     const transport = transportWith({
       profiles: {
