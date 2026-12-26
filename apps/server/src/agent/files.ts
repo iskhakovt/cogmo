@@ -181,10 +181,10 @@ export function createFileWorkspace(
 }
 
 /**
- * Whether `path` is under one of the attachment store's prefixes; a file
- * named like one isn't. An
- * S3-compatible server that maps keys to file names can resolve `./` and
- * `//`, so the path is compared as it would.
+ * Whether `path` is under one of the attachment store's prefixes, or is one
+ * with its slash; a file named like a prefix isn't. An S3-compatible server
+ * that maps keys to file names can resolve `./` and `//`, so the path is
+ * compared as it would.
  */
 function isAttachmentPath(path: string): boolean {
   const key = posix.normalize(`/${path}`).slice(1);
@@ -405,6 +405,7 @@ function createFiles(
 
     // TODO: handle pagination for >1000 files (ListObjectsV2 returns max 1000 per call)
     async list(prefix, opts) {
+      if (prefix && (await isHidden(prefix))) return [];
       const page = (token: string | undefined) =>
         client.send(
           new ListObjectsV2Command({

@@ -21,8 +21,9 @@ import {
 import { privateToolReach } from "../agent/profile/private-tool-reach.js";
 import { setProfileTools } from "../agent/profile/set-profile-tools.js";
 import type { AgentStore, Profile } from "../agent/store/index.js";
-import { compileToolMatchers } from "../agent/tool-matchers.js";
+import { toolPatternProblem } from "../agent/tool-matchers.js";
 import type { Transactor } from "../db/index.js";
+import { ATTACHMENT_PREFIXES } from "../transport/attachment-store.js";
 import { identifier, text } from "./args.js";
 import { type CliIo, EXIT_USAGE, type LoadDeps } from "./run.js";
 
@@ -47,8 +48,8 @@ const toolEntry: Type<string, string> = extendType(identifier("tool"), {
     if (/\s/.test(value)) {
       throw new Error(`expected one tool or pattern, got "${value}": quote each by itself`);
     }
-    // A pattern the matcher can't compile would fail every turn of the profile.
-    compileToolMatchers([value]);
+    const problem = toolPatternProblem(value);
+    if (problem !== null) throw new Error(`not a valid pattern: ${problem}`);
     return value;
   },
 });
@@ -209,6 +210,7 @@ const WHAT_THE_MARK_DOES = [
   "- It can read the file workspace but not write to it, and can't define pipelines or register skills.",
   "- Other profiles don't see its scheduled tasks.",
   "- In every profile, file tools and skills stop reaching stored images, documents and voice clips, and the Telegram bot stops showing link previews.",
+  `- A workspace file saved under ${ATTACHMENT_PREFIXES.map((prefix) => `${prefix}/`).join(", ")} is hidden with them, in every profile: move it first.`,
   "- It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",
   "- Memories, rules, core memory, files, pipelines and skills made before stay where they are.",
 ];

@@ -2,6 +2,19 @@ import picomatch from "picomatch";
 import { match } from "ts-pattern";
 
 /**
+ * Why a pattern can't be compiled, or null. The matcher itself takes one with
+ * an unclosed bracket and then matches nothing.
+ */
+export function toolPatternProblem(pattern: string): string | null {
+  try {
+    picomatch.makeRe(pattern, { dot: false, nocase: false, debug: true, strictBrackets: true });
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/**
  * Compile a list of tool-name patterns (exact names or picomatch globs) into a
  * single matcher predicate. Used by the per-turn tool composer in
  * `composeTurnTools` to gate every tool source — built-ins, skills, MCP —
@@ -115,8 +128,8 @@ export function readPrivateToolEntry(entry: string): PrivateToolEntry {
  * Which tools a profile offers, for every source. A shared profile's entries
  * are the patterns of {@link compileToolMatchers}. A private one's offer only
  * what they name, so nothing added later is in it unasked, and a skill can't
- * stand in for a tool server's tool, a sub-agent or a built-in known to stay
- * inside by taking its name.
+ * stand in for a tool server's tool, a sub-agent or one of Cogmo's own tools
+ * by taking its name.
  */
 export function profileToolMatcher(
   profile: ProfileToolSet,

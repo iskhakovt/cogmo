@@ -1,5 +1,6 @@
 import { ok } from "neverthrow";
 import { match, P } from "ts-pattern";
+import { externalContent } from "../agent/envelope.js";
 import { type ProfileToolSet, profileToolMatcher } from "../agent/tool-matchers.js";
 import { reject, ToolRegistry, type ToolRejection, type ToolSpec } from "../agent/tools.js";
 import { logger } from "../logger.js";
@@ -56,7 +57,9 @@ function toolRejection(name: string, rejection: SkillInvokeRejection): ToolRejec
 /**
  * A failed run as the model reads it, by what its error means: an
  * `output_invalid` run acted and returned the kept output, a `lost` one may
- * have acted, a `pausing` one may succeed later.
+ * have acted, a `pausing` one may succeed later. The error and the output are
+ * the skill's, which may have read them anywhere, so they are enveloped; the
+ * advice around them is ours.
  */
 function runFailureMessage(
   name: string,
@@ -65,8 +68,9 @@ function runFailureMessage(
   return match(run)
     .returnType<string>()
     .with({ errorKind: "output_invalid" }, ({ runId, error, output }) => {
-      const returned = output === undefined ? "" : ` It returned: ${quotedOutput(output)}`;
-      return `skill ${name} ran, but its output failed validation (run ${runId}): ${error}. Its effects happened.${returned}`;
+      const returned =
+        output === undefined ? "" : ` It returned: ${externalContent(quotedOutput(output))}`;
+      return `skill ${name} ran, but its output failed validation (run ${runId}): ${externalContent(error)}. Its effects happened.${returned}`;
     })
     .with({ errorKind: P.not("output_invalid") }, ({ runId, error, errorKind }) =>
       match(skillRunErrorClass(errorKind))
@@ -74,17 +78,20 @@ function runFailureMessage(
         .with(
           "lost",
           () =>
-            `skill ${name} lost its result (run ${runId}, ${errorKind}): ${error}. It may have done everything, nothing, or stopped partway. Do not run it again on your own: tell the user what was attempted and ask them to check the result before deciding.`,
+            `skill ${name} lost its result (run ${runId}, ${errorKind}): ${externalContent(error)}. It may have done everything, nothing, or stopped partway. Do not run it again on your own: tell the user what was attempted and ask them to check the result before deciding.`,
         )
         .with(
           "pausing",
           () =>
-            `skill ${name} hit a temporary failure (run ${runId}, ${errorKind}): ${error}. A later attempt may succeed.`,
+            `skill ${name} hit a temporary failure (run ${runId}, ${errorKind}): ${externalContent(error)}. A later attempt may succeed.`,
         )
-        .with("skipped", () => `skill ${name} did not run (run ${runId}, ${errorKind}): ${error}`)
+        .with(
+          "skipped",
+          () => `skill ${name} did not run (run ${runId}, ${errorKind}): ${externalContent(error)}`,
+        )
         .with(
           P.union("defect", "expected", "legacy"),
-          () => `skill ${name} failed (run ${runId}, ${errorKind}): ${error}`,
+          () => `skill ${name} failed (run ${runId}, ${errorKind}): ${externalContent(error)}`,
         )
         .exhaustive(),
     )
@@ -109,7 +116,7 @@ export interface SkillToolTurn {
  * Convert a registered skill into a per-turn LLM tool. The tool's name + JSON
  * Schema come from the manifest; the handler calls `runner.invoke` as the
  * turn's user, through the turn's scoped `Service`, and returns the
- * JSON-stringified output, or rejects with the run's error.
+ * JSON-stringified output as external content, or rejects with the run's error.
  *
  * One tool per skill — matches the progressive-disclosure design (see
  * `design/skills.md` → Invocation). The orchestrator rebuilds the tool list
@@ -157,7 +164,11 @@ export function buildSkillToolSpec(
         .andThen((run) =>
           run.status === "error"
             ? reject(runFailureMessage(def.name, run))
-            : ok(JSON.stringify({ ok: true, runId: run.runId, output: run.output ?? null })),
+            : ok(
+                externalContent(
+                  JSON.stringify({ ok: true, runId: run.runId, output: run.output ?? null }),
+                ),
+              ),
         );
     },
   };

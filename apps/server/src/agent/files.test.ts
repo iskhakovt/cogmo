@@ -946,6 +946,13 @@ describe("createFileWorkspace — attachments in the bucket", () => {
     expect(await files.read("generated")).toEqual(ok("bytes"));
   });
 
+  it("lists nothing under a hidden prefix, without reaching the bucket", async () => {
+    const { files, calls } = filesOver(async () => true);
+
+    expect(await files.list("inbound/")).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
   it("reads on past pages of hidden keys to the first file", async () => {
     const pages: Record<string, ListResponse> = {
       first: { Contents: [{ Key: "generated/a.png" }], NextContinuationToken: "second" },
