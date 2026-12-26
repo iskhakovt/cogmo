@@ -129,7 +129,7 @@
                         "properties": {
                           "destination": {
                             "type": "string",
-                            "maxLength": 1000,
+                            "maxLength": 200,
                             "pattern": "^https:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::[1-9][0-9]{0,4})?(?:\\/(?:\\*|[A-Za-z0-9._~!$&'()+,;=:@%-]*))*$",
                             "description": "The only destination the value is sent to: https, one exact host, and optionally a path. `*` stands for one path segment, or as the last one for the rest of the path."
                           },
@@ -156,7 +156,7 @@
                         "properties": {
                           "destination": {
                             "type": "string",
-                            "maxLength": 1000,
+                            "maxLength": 200,
                             "pattern": "^https:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::[1-9][0-9]{0,4})?(?:\\/(?:\\*|[A-Za-z0-9._~!$&'()+,;=:@%-]*))*$",
                             "description": "The only destination the value is sent to: https, one exact host, and optionally a path. `*` stands for one path segment, or as the last one for the rest of the path."
                           },
@@ -183,7 +183,7 @@
                         "properties": {
                           "destination": {
                             "type": "string",
-                            "maxLength": 1000,
+                            "maxLength": 200,
                             "pattern": "^https:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::[1-9][0-9]{0,4})?(?:\\/(?:\\*|[A-Za-z0-9._~!$&'()+,;=:@%-]*))*$",
                             "description": "The only destination the value is sent to: https, one exact host, and optionally a path. `*` stands for one path segment, or as the last one for the rest of the path."
                           },

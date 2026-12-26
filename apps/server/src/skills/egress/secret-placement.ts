@@ -34,10 +34,11 @@ export const EgressBindingsSchema = z.array(
   z.object({
     name: z.string().min(1),
     /**
-     * `substituted`: the value written in; the row's outcome says whether it was sent. `misuse`: the placeholder stood
-     * where its binding does not put it, and went no further than as itself.
-     * `unavailable`: no value to put there, so the request was refused.
-     * `withheld`: in its place, on a request not sent for another reason.
+     * `substituted`: the value written in; the row's outcome says whether it
+     * was sent. `misuse`: the placeholder stood where its binding does not put
+     * it, and went no further than as itself. `unavailable`: no value to put
+     * there, so the request was refused. `withheld`: in its place, on a request
+     * not sent for another reason.
      */
     use: z.enum(["substituted", "misuse", "unavailable", "withheld"]),
   }),

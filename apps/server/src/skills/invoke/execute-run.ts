@@ -2,6 +2,7 @@ import { match, P } from "ts-pattern";
 import type { Transactor } from "../../db/index.js";
 import { logger } from "../../logger.js";
 import type { SecretsStore } from "../../secrets/store/index.js";
+import { loggableError } from "../../util/loggable-error.js";
 import { truncate } from "../../util/string.js";
 import { DefaultCtxHandler } from "../ctx-handler.js";
 import { type DirectCtxHttpOptions, directCtxHttp } from "../ctx-http.js";
@@ -204,7 +205,11 @@ async function blameEgress(
     )
     .exhaustive();
   if (!skillsOwn) return outcome;
-  const unavailable = await egress.unavailableSecrets(runId);
+  const unavailable = await egress.unavailableSecrets(runId).catch((err: unknown) => {
+    // What the skill ended with is known, and is what the run records then.
+    log.warn({ err: loggableError(err), runId }, "could not read a run's refused secrets");
+    return [];
+  });
   if (unavailable.length > 0) {
     return {
       kind: "error",

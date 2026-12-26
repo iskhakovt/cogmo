@@ -388,6 +388,17 @@ describe("executeRun", () => {
       },
     );
 
+    it("keeps the skill's own error when the refused secrets cannot be read", async () => {
+      const egress = egressStub(true);
+      egress.unavailableSecrets.mockRejectedValue(new Error("database down"));
+      vi.mocked(dispatchToRuntime).mockImplementation(sendingRuntime(RAISED));
+
+      const executed = await execute(egress, NETWORK);
+
+      assertKind(executed, "executed");
+      expect(executed.outcome).toMatchObject({ kind: "error", error: { kind: "skill_raised" } });
+    });
+
     it("records credential_unavailable, naming the secrets, whether or not the proxy is up", async () => {
       vi.mocked(dispatchToRuntime).mockImplementation(sendingRuntime(RAISED));
       for (const healthy of [true, false]) {

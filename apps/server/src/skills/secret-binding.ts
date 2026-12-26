@@ -32,7 +32,8 @@ const LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
 
 const DestinationSchema = z
   .string()
-  .max(1_000)
+  // An approval message lists each one.
+  .max(200)
   .regex(
     new RegExp(`^https://${LABEL}(?:\\.${LABEL})+(?::[1-9][0-9]{0,4})?(?:${SEGMENT})*$`),
     "must be https://host, optionally with :port and a path whose segments are literal or '*'",
