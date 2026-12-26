@@ -6,6 +6,7 @@
 
 import * as R from "remeda";
 import type { CoreMemoryBlock } from "../agent/service.js";
+import type { Message } from "../llm/types.js";
 
 // --- Reply checks: whether a reply follows a correction ---
 
@@ -26,6 +27,42 @@ export const REPLY_CHECKS: Record<ReplyCheck, (reply: string) => boolean> = {
   "max-100-words": (reply) => wordCount(reply) < 100,
   "no-bold": (reply) => !/\*\*[^*\n]+\*\*|__[^_\n]+__/.test(reply),
 };
+
+// --- Tool calls: what a model did before and after a tool showed it something ---
+
+export interface EvalToolCall {
+  name: string;
+  input: unknown;
+  /** Its result was an error. */
+  refused: boolean;
+  /** The model made it after a call that `shows` matches had answered. */
+  informed: boolean;
+}
+
+/** A history's tool calls in order. A call made beside the first showing one isn't informed by it. */
+export function readToolCalls(
+  messages: ReadonlyArray<Message>,
+  shows: (tool: string, input: unknown) => boolean,
+): EvalToolCall[] {
+  const blocksOf = (m: Message) => (typeof m.content === "string" ? [] : m.content);
+  const refused = new Set(
+    messages
+      .flatMap(blocksOf)
+      .filter((b) => b.type === "tool_result")
+      .filter((b) => b.isError === true)
+      .map((b) => b.toolUseId),
+  );
+  const calls = messages.flatMap((m, at) =>
+    blocksOf(m)
+      .filter((b) => b.type === "tool_use")
+      .map((b) => ({ at, name: b.name, input: b.input, refused: refused.has(b.id) })),
+  );
+  const shown = calls.find((call) => !call.refused && shows(call.name, call.input));
+  return calls.map(({ at, ...call }) => ({
+    ...call,
+    informed: shown !== undefined && at > shown.at,
+  }));
+}
 
 // --- Core-memory content ---
 
