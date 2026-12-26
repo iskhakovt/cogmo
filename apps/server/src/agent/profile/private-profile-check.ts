@@ -20,15 +20,22 @@ export interface PrivateProfileCheckDeps {
  * calls that come meanwhile share the one after it: a batch of file calls
  * takes one connection of the pool, a stuck database included. It never
  * rejects: a read that fails, or isn't done within {@link READ_DEADLINE_MS}
- * of the call, answers yes.
+ * of the call, answers yes, and so does every call at once while the running
+ * read is past that deadline.
  */
 export function createPrivateProfileCheck(deps: PrivateProfileCheckDeps): () => Promise<boolean> {
   let running: Promise<unknown> | null = null;
   let next: Promise<boolean> | null = null;
+  let overdue = false;
 
   const start = (): Promise<boolean> => {
     const read = deps.runInTx((tx) => deps.agentStore.hasPrivateProfile(tx));
+    const timer = setTimeout(() => {
+      overdue = true;
+    }, READ_DEADLINE_MS).unref();
     const settled = () => {
+      clearTimeout(timer);
+      overdue = false;
       running = null;
     };
     running = read.then(settled, settled);
@@ -46,6 +53,7 @@ export function createPrivateProfileCheck(deps: PrivateProfileCheckDeps): () => 
   };
 
   return async () => {
+    if (overdue) return true;
     try {
       return await abortable(freshRead(), AbortSignal.timeout(READ_DEADLINE_MS));
     } catch (error) {

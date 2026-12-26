@@ -70,6 +70,8 @@ describe("SystemScreen", () => {
     await render(<SystemScreen />);
 
     await expect.element(page.getByText("Daily digest")).toBeVisible();
+    // The full id, which `/schedules disable|enable|delete` takes.
+    await expect.element(page.getByText("s1", { exact: true })).toBeVisible();
     await expect.element(page.getByText("0 9 * * *")).toBeVisible();
     // Evolution row: trigger + the corrections summary cell.
     await expect.element(page.getByText("manual")).toBeVisible();
