@@ -206,7 +206,7 @@ async function markPrivate(
 const WHAT_THE_MARK_DOES = [
   "- Nothing from its conversations, earlier turns included, goes to long-term memory, learned rules or core memory.",
   "- Its conversations can't be switched to another profile.",
-  "- It can read the file workspace but not write to it, and can't define pipelines or register skills.",
+  "- It can read the file workspace but not write to it, and can't define or activate pipelines or register skills.",
   "- Other profiles don't see its scheduled tasks.",
   "- Other profiles can still read the images, documents and voice clips in its conversations with their file tools.",
   "- It is offered only the tools its tool set names, or a tool server's by a pattern such as 'mcp__mail__*'.",

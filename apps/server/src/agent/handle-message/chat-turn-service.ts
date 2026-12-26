@@ -84,6 +84,7 @@ export async function buildChatTurnService(
     agentStore: deps.agentStore,
     userId,
     profileId,
+    profilePrivate: args.profile?.private === true,
     defaultTimezone: deps.userTimezone,
   });
   // Pipelines service compiles on the conversation's current model and
